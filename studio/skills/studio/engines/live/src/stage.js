@@ -273,7 +273,8 @@ export class Stage {
 
   /**
    * Pixel boxes of every named node drawn this frame and visible (the engine's `boxes`), each with
-   * its fill and stroke as the browser resolves them ("rgb(…)", "none") and its `means` tag, if any.
+   * its fill and stroke as the browser resolves them ("rgb(…)", "none") and its `means` tag, if any,
+   * its key, and a text node's text (the dense checks read them).
    */
   boxes() {
     const origin = this.svg.getBoundingClientRect()
@@ -290,8 +291,8 @@ export class Stage {
       if (r.width <= 0 || r.height <= 0) continue
       // camera: drawn under a camera that has moved (not the ui layer), whose crop is the inframe check's, not bounds'
       out.push({ name, kind: node.getAttribute('data-kind') ?? '', x: (r.left - origin.left) * sx, y: (r.top - origin.top) * sy, w: r.width * sx, h: r.height * sy,
-        opacity, camera: !!this.moved && this.camera.contains(node),
-        ...paint(node) })
+        opacity, camera: !!this.moved && this.camera.contains(node), key,
+        ...(node.tagName === 'text' ? { text: node.textContent } : {}), ...paint(node) })
     }
     return out
   }

@@ -439,6 +439,14 @@ class Context:
         return self._boxes
 
     @property
+    def dense(self):
+        """Boxes at the dense samples (dense.py), measured once for the dense checks."""
+        if getattr(self, "_dense", None) is None:
+            from . import dense
+            self._dense = dense.boxes(self.video, self.engine, self.clips)
+        return self._dense
+
+    @property
     def measured_boxes(self):
         return self._boxes
 
@@ -485,6 +493,18 @@ def _checks():
               chapter=True, help="a look: a nearly empty screen while words are spoken (pixels.py)"),
         Check("stale", "rendered", lambda x: m("pixels").check_stale(x.video, x.engine, x.clips_for("stale"), x.fmt), _with_kind,
               chapter=True, help="a look: a new sentence starts while the picture does not change (pixels.py)"),
+        Check("overlap-dense", "dense", lambda x: m("dense").overlap_dense(x.video, x.dense), _with_kind, chapter=True,
+              help="a look: text on text at any dense sample, during moves too (dense.py)"),
+        Check("cutoff", "dense", lambda x: m("dense").cutoff(x.video, x.dense), _with_kind, chapter=True,
+              help="a look: visible text cut by the frame's edge"),
+        Check("legible-dense", "dense", lambda x: m("dense").legible_dense(x.video, x.dense), _with_kind, chapter=True,
+              help="a look: visible text under video.json min_text_px at any dense sample"),
+        Check("symbols", "dense", lambda x: m("dense").symbols(x.video, x.dense), _with_kind, chapter=True,
+              help="a look: a glyph standing in for a word"),
+        Check("layout-shift", "dense", lambda x: m("dense").layout_shift(x.video, x.dense), _with_kind, chapter=True,
+              help="a look: a highlight that moves other elements"),
+        Check("pops", "dense", lambda x: m("dense").pops(x.video, x.dense, x.engine), _with_kind, chapter=True,
+              help="a look: an element at full strength in one frame"),
         Check("dead", "film", lambda x: m("motion").dead_beats(x.video, engine=x.engine), _never, help="motion: dead beats"),
         Check("loop", "film", lambda x: m("motion").loop_seam(x.video, x.engine), lambda v: bool(config(v).get("loop")),
               help="motion: a loop meets itself"),
