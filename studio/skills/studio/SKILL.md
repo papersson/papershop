@@ -107,10 +107,14 @@ to inspect expendable caches. After recording or shipping, `studio media push VI
 `studio media pull VIDEO`. Keep the kit unchanged while making a video. Put reproducible
 helpers in `sims/` or the chapter's data folder and run them through `studio run`.
 
-After the video, fold lasting lessons from the user's notes into `references/taste.md` and log the
-note with its reason in `references/taste/notes.md`. Read `references/taste/comic.md` only
-when the user asks for comedy. For other kinds of video, use `references/by-hand.md`.
+Read `references/taste/comic.md` only when the user asks for comedy. For other kinds of video,
+use `references/by-hand.md`. `DESIGN.md` records the reasons behind the tools.
 
-The seven working references are `taste.md`, `staging.md`, `story.md`, `script.md`, `shoot.md`,
-`desk.md` and `kit.md`.
-`DESIGN.md` records the reasons behind the tools.
+## Keep these instructions lean
+
+After the video, fold lasting lessons from the user's notes into `references/taste.md` and log the
+note with its reason in `references/taste/notes.md`. Whenever you change this file or a reference,
+read the whole file and remove or merge what the change makes redundant, in the same change:
+replace before you append, and give each rule one home that other files point to. Instructions
+hold what an agent needs in order to act; reasons go in `DESIGN.md`. Fix small redundancy you
+notice in passing and tell the user about the rest. There is no word limit, only this habit.

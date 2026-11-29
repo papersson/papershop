@@ -86,4 +86,6 @@ edited. Plugin hooks don't run this way: studio's shoot-activity hook only matte
 
 Bump the version in the plugin's `.claude-plugin/plugin.json` and in its `marketplace.json` entry
 together, and add a `HISTORY.md` entry where the plugin keeps one. Commit message: `<plugin> <version>:
-<what changed>`.
+<what changed>`. A studio release that changes its instructions says in the entry how many words the
+core reading has before and after (`SKILL.md` plus the `taste`, `story`, `shoot`, `desk` and `kit`
+references); `SKILL.md` itself says how the instructions are kept lean.
