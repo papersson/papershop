@@ -90,6 +90,12 @@ that line. The command checks every chapter, finishes the mix, renders a final c
 Report actual resolution, frame rate, duration and file paths.
 External uploading follows the user's requested destination.
 
+When the director settles a question a reviewer might reopen, add one line to
+`research/decisions.md`; every review brief carries the list.
+
 Mark `studio stage VIDEO waiting` while waiting for feedback and `finished` when done. Use
-`studio stage VIDEO --report` for elapsed time. Fold lasting preferences from the user's notes
-into `taste.md` and log them in `taste/notes.md`; keep individual corrections with the video.
+`studio stage VIDEO --report` for elapsed time. Each film ends by updating what the next one
+starts from: fold lasting preferences from the user's notes into `taste.md` and log them in
+`taste/notes.md`, keeping individual corrections with the video; turn a mistake the checks could
+have caught into a check or a proposal for one; and save beats that won a blind comparison with
+`studio pattern add`. `studio publish` records the film's first-cut findings in `films.jsonl`.

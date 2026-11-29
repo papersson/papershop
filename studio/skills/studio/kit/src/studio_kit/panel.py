@@ -15,7 +15,9 @@ ROLES = {
               "and what reads it. Quote the sentence that states it, or say that none does. "
               "Then, for each screen note, say what a viewer could wrongly conclude from the order or grouping it describes that is not true "
               "of the subject, for example that two parties take turns because the picture shows them one at a time. Quote the sentence or "
-              "screen note that prevents the wrong conclusion, or say that none does.",
+              "screen note that prevents the wrong conclusion, or say that none does. "
+              "Last, for each chapter's main idea, say whether its screen notes and boards would let a viewer with the sound off "
+              "feel how the mechanism works, and if not, what picture could.",
     "editor": "Check canonical lecture order, useful insights, hero moments, numerical density, omissions and content-sized holds. A governing question and protagonist are optional. Point out scope that obscures the explanation. "
               f"Hear the narration against {ROOT / 'references/script.md'}: quote sentences where attention drops, the camera is narrated, a claim is defended or no question is open, and say whether the ending answers the opening.",
 }

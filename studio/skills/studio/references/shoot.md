@@ -24,12 +24,15 @@ data folder and reports it back. Shared work should be small enough to keep the 
 independent. The live kit supplies CodePanel, Editor, RunTerminal, ProgramWindow, Terminal and
 HelperCard; all read the same typing and code-view data.
 
-### One shared library
+### One shared library, one example, one cast
 
 Keep a film's look, parts and overlay once, in its shared scene files; chapters import them and
-never keep private copies. One machine, one drawing function. A film of several videos keeps a
-canonical `shared/` folder, synced into each act by a script and checked identical before a render
-(the Save film's five acts had drifted apart, and drew one server two ways).
+never keep private copies. One machine, one drawing function. The same holds for decisions:
+the example lives in `data/world.json` and the cast's meanings in `data/cast.json` (`story.md`),
+which chapters read and never retype; each chapter job carries the cast and the names of proven
+beats from `studio pattern list`. A film of several videos keeps a canonical `shared/` folder,
+synced into each act by a script and checked identical before a render (the Save film's five acts
+had drifted apart, and drew one server two ways).
 
 ## Dispatch the chapter agents
 
@@ -72,10 +75,13 @@ Treat shared files as read-only, including the script, narration, layout, boards
 audio files and shared scene helpers. Report any needed shared change with its reason.
 Place sound or typing proposals in data/CLIP/ for the main session to apply.
 
-Run STUDIO check VIDEO --chapter CLIP and inspect the frames under
-VIDEO/.cache/chapters/CLIP/. Correct deterministic errors in your own files.
-Run STUDIO attention VIDEO --chapter CLIP --where too: fix failures, judge warnings on their frames.
-Return the paths you changed, both results, which frames you inspected, and
+Run STUDIO check VIDEO --chapter CLIP and STUDIO attention VIDEO --chapter CLIP --where, and
+inspect the frames under VIDEO/.cache/chapters/CLIP/. Fix every FAIL in your own files. Fix
+each LOOK, or answer it with STUDIO intended VIDEO --chapter CLIP --check NAME --at T --reason
+"why it is meant". Then watch the chapter once, muted, at full speed (STUDIO watch VIDEO
+--chapter CLIP), record what you saw with --note FILE, and finish with STUDIO done VIDEO
+--chapter CLIP, which refuses until all of that holds for the current version.
+Return the paths you changed, the results, which frames you inspected, and
 any shared changes needed. Do not make a cut, narrate, publish, or edit another chapter.
 ```
 
@@ -108,7 +114,13 @@ Once every chapter has landed, run `studio timeline VIDEO --events`, `studio che
 A first version 10–15 minutes after story lock is the target; stage timing records what happened.
 Keep final resolution for the user's shipping decision.
 
-## Two reviewers per chapter
+## Reviewers per chapter, from the kind
+
+An overview has no reviewers: its checks and the done gate are its review. A topic gets one pass
+of two reviewers per chapter, below; a polished film goes on to `polish.md`. Before the first
+cut, `studio watch VIDEO --fresh` sends each chapter draft to a fresh viewer, from a different
+model family when `models.json` has one (`kit.md`), and writes `research/reviews/fresh-N.md`;
+without a configured watcher, a fresh agent of the main session watches instead.
 
 After the first cut, run `studio review-pack VIDEO --chapter CLIP` for each chapter. These commands
 can run concurrently because each writes its own folder under `research/reviews/cutN/CLIP/`.

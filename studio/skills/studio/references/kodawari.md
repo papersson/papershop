@@ -13,18 +13,12 @@ director's attention, not minutes, because the director has to see work, react a
 
 ## Decide whether this film deserves it
 
-Turn it on with `"kodawari": true` in `video.json` (or `studio new NAME --kodawari`) only when one
-of these is true, and write the reason in the brief:
+A polished film (`story.md`, "Three kinds", says when) runs this process; `"kodawari": true` in
+`video.json` (or `studio new NAME --kodawari`) turns it on too. A film made with `studio new --from`
+a kodawari film inherits the flag, the bible and the ledger. It only adds what is new, and it reads
+the bible instead of running the routes again.
 
-- It is the first film of a series that will have a recurring world, cast or look.
-- It is the series' flagship, the film people will judge the series by.
-- The director asked for it.
-
-A one-off explainer, a quick update or a film whose series already has a bible does not need the
-full process. A film made with `studio new --from` a kodawari film inherits the flag, the bible
-and the ledger. It only adds what is new, and it reads the bible instead of running the routes again.
-
-With the flag on, `studio shoot` refuses to start until `research/kodawari/bible.md` exists, and every
+With the process on, `studio shoot` refuses to start until `research/kodawari/bible.md` exists, and every
 chapter job carries the bible next to the style frames.
 
 ## Two sources: the director and the subject

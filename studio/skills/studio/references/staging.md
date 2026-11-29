@@ -20,7 +20,8 @@ it out. If you cannot say what the eye should be on, do not draw anything new.
 
 ## The rules
 
-1. **One subject per sentence.** The screen note names it.
+1. **One subject per sentence.** The screen note names it, and `plan.json`, when the film keeps
+   one, names it as the sentence's `subject` (`story.md`), which `studio check` holds the scene to.
 2. **Size is importance (Hitchcock).** The subject is the largest lit thing and sits in the middle
    of the frame (at 1080p, screen x 360 to 1560, y 190 to 830). Its key text is at least 56 px on
    screen and a key object at least 90 px. Get there with the camera, not by drawing things bigger:
@@ -84,6 +85,7 @@ measures and their aims, with the Save film's Act 4 before staging in brackets:
 | hero: the largest lit thing | at least 3% of the frame | 1.6% |
 | rest_motion: movement inside a marked rest | 0 s | not measured |
 | bursts: three or more separate things arriving in the same 0.2 s | none | not measured |
+| fill: the lit subject spans 60% of the frame's width or height (a film with a kind) | at least 80% of the drawn time | not measured |
 
 The numbers are a proxy for where an eye goes. A camera move reads as movement over the whole
 frame, and a thing travelling under a following camera reads as a far jump, so look at the frames

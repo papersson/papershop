@@ -21,11 +21,11 @@ anything. If something is missing, use the setup guidance in `references/kit.md`
 Read `references/taste.md`, `references/staging.md` and `references/story.md`. For an origins film, historical journey,
 or a request to explain a modern system through its history, also read
 [`references/origins.md`](references/origins.md). Its story order and reference selection take
-precedence over the lecture defaults below. When `video.json` has `"kodawari": true` or the
-user asks for kodawari or a film that is unmistakably theirs (new or existing), also read
-[`references/kodawari.md`](references/kodawari.md): an opt-in process for a series' own world,
-cast and look, ending in a bible the shoot obeys. Ask only what changes the story and cannot
-be inferred. Otherwise default to a canonical undergraduate lecture with one small example and few numbers.
+precedence over the lecture defaults below. Say which kind the request is (`references/story.md`,
+"Three kinds") and record it with `studio kind VIDEO KIND`; the kind sets the director's part, the
+script's review and the review depth. A polished film, or a request for kodawari, also reads
+[`references/kodawari.md`](references/kodawari.md) for its own world, cast and look, and
+`references/polish.md` for its review. Ask only what changes the story and cannot be inferred. Otherwise default to a canonical undergraduate lecture with one small example and few numbers.
 Three or four ideas is guidance, not a cap; breadth is welcome when each idea has room. Put the level and tone into ordinary sentences in the brief.
 
 First run `/elicit:elicit` on the request and known context (or the short fallback in `story.md`).
@@ -36,8 +36,8 @@ Convert the panel and brief into `research/brief.md`: the viewer, story order (h
 narration and screen notes. Write and revise the narration to `references/script.md`, and read it aloud before anyone else hears it. Draw rough boards that make the picture and its scale visible.
 
 Run `studio reel VIDEO` for boards held to the real narration and its pacing report. Start
-`studio desk VIDEO` and give the user its address within minutes of the first draft. Run
-`studio panel VIDEO` once: expert, viewer and editor read the brief and script in parallel; `studio shoot` needs it.
+`studio desk VIDEO` and give the user its address within minutes of the first draft. Unless the
+film is an overview, run `studio panel VIDEO` once: expert, viewer and editor read the brief and script in parallel; `studio shoot` needs it.
 Bring their findings and uncertainties to the user alongside the reel. Revise the story together.
 
 **Decision 1 is story lock.** Record the user's agreement in the brief. Existing authorization
@@ -56,27 +56,20 @@ Read `references/shoot.md`; use `references/kit.md` for commands and scene APIs.
 `studio shoot VIDEO`. It narrates with the configured voice, rebuilds the timeline and writes
 one short chapter job in `research/shoot/<clip>.md`.
 
-Use the main session's Agent tool to spawn one agent per chapter in parallel, each with that
-job and the taste file. Each agent writes only `scenes/<clip>.js`, `cues/<clip>.json` and
-`data/<clip>/`, runs `studio check` and `studio attention` with `--chapter CLIP`, and inspects its rendered frames.
-A needed shared change comes back to you to apply. Live supplies the code editor, terminal and
-program-window components as well as diagrams and 3D; screen films use
-`references/screens.md`.
-
-Build the performed hero moments to match the accepted style frames. Sound is absent unless a
-listed tactile event earns it; that picture and sound use the same named cue. For mouse clicks,
-use the auditioned `kit:mouse-click-pixeliota` recording (see `references/kit.md`).
-Keep one voice and speed, readable subjects that fill the frame, and time for each idea to settle.
+Spawn one agent per chapter in parallel from the printed jobs (`references/shoot.md`). Each
+writes only its own files, runs its checks, watches its chapter once muted and ends with
+`studio done`; a shared change comes back to you. Screen films use `references/screens.md`.
+Build the performed hero moments to match the accepted style frames, with sound only for a listed
+tactile event. Keep one voice and speed, readable subjects that fill the frame, and time to settle.
 
 As chapters land, apply their reported shared changes and sound plans. Run the voice check,
 build the timeline and make one `studio cut VIDEO`. Aim for a first playable version on the desk
 10–15 minutes after story lock. Measure with `studio stage`; report actual elapsed time.
 
-Make `studio review-pack VIDEO --chapter CLIP` for every chapter. Dispatch two reviewers per
-chapter in parallel, once: one inspects motion and frames together, the other only where the
-viewer's eye is and what the picture's order would wrongly teach. Import their findings with
-`studio suggest VIDEO FILE`. They appear as suggested notes that the user accepts or dismisses.
-Review findings are plain files under `research/reviews/`; they never authorize production.
+Before that first cut, `studio watch VIDEO --fresh` shows the drafts to a fresh viewer when one is
+configured. Then review each chapter with the reviewers its kind asks for (`references/shoot.md`)
+and import their findings with `studio suggest VIDEO FILE`, as suggested notes the user accepts or
+dismisses. Review findings are plain files under `research/reviews/`; they never authorize production.
 
 ## Review on the desk
 

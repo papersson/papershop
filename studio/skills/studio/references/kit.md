@@ -26,8 +26,21 @@ that could not run; a missing renderer is not evidence that its frames passed.
 `studio new NAME [--dir PATH] [--title TITLE] [--source REPO]` creates the
 folder. `--duration SECONDS` creates a silent scene test. `--from VIDEO` inherits the look and
 lexicon for a series, and a kodawari film's flag, bible and ledger; repeat `--include RELATIVE_PATH`
-for explicit dependencies. `--kodawari` opts a new film in to `kodawari.md`. The default
-engine is live. Existing videos keep the kit they were made with.
+for explicit dependencies. `--kind overview|topic|polished` records the kind (`story.md`);
+`--kodawari` opts a new film in to `kodawari.md`. The default engine is live. Existing videos keep
+the kit they were made with.
+
+`STUDIO_HOME/models.json` names the models Studio may start, by role, and belongs to the user,
+never to a video. `reader` reads briefs (the story panel), `watcher` watches drafts as a fresh
+viewer, `judge` decides blind comparisons; `family` lets builder and judges differ, and `video` and
+`audio` say what an entry can take. Without the file the reader is `STUDIO_REVIEW_COMMAND`, else
+`claude -p`, and watchers and judges are the main session's own agents. `studio preflight` lists
+the roles.
+
+```json
+{"roles": {"reader": {"command": "claude -p", "family": "a"},
+           "watcher": {"command": "my-video-agent --stdin", "family": "b", "video": true, "audio": true}}}
+```
 
 | Path | What belongs there |
 |---|---|
@@ -38,6 +51,9 @@ engine is live. Existing videos keep the kit they were made with.
 | `narration.json`, `lexicon.json` | Voice, pronunciation and deliberate holds. |
 | `audio/timings.json`, `audio/words.json` | Synthesized sentence timing and recognized word alignment. |
 | `cues/<clip>.json` | One chapter's named events. An existing `cues.json` is also read. |
+| `data/world.json`, `data/cast.json`, `plan.json` | The example, the cast's meanings and the per-sentence plan (`story.md`). |
+| `data/<clip>/intended.json`, `intended.json` | A chapter's (or the video's) answers to check looks, written by `studio intended`. |
+| `research/decisions.md`, `research/polish.json` | The director's decisions, copied into every review brief; a polish's budget and rounds. |
 | `scenes/<clip>.js`, `data/<clip>/` | One live chapter's picture and its data. |
 | `layout.json`, `video.json` | Frame, engine, legend and optional plates. |
 | `boards/boards.json` | Rough picture layouts held to narration in the reel. |
@@ -48,6 +64,7 @@ engine is live. Existing videos keep the kit they were made with.
 | `review/notes.jsonl`, `review/status.json` | The desk's notes and progress. |
 | `cuts/cutN/`, `out/`, `.cache/` | Saved versions, publish outputs and disposable build caches. |
 | `sims/` | Reproducible evidence or shared build helpers. |
+| `STUDIO_HOME/patterns/`, `STUDIO_HOME/films.jsonl` | Proven beats and one line per published film, outside every video and the plugin. |
 
 Use `studio run VIDEO SCRIPT [ARGS...]` for Python or Node helpers in the video. Python sees the
 kit and its packages. The working directory is VIDEO and arguments pass through unchanged.
@@ -320,8 +337,15 @@ that pronunciation or balance sounds right. A missing listening pass never block
 |---|---|
 | `panel VIDEO` | Parallel expert, viewer and editor findings in a plain review file. |
 | `shoot VIDEO` | Narration, timeline and chapter briefs with spawn prompts. |
-| `check VIDEO --chapter CLIP` | Private chapter checks and stills under `.cache/chapters/CLIP/`. |
-| `attention VIDEO [--chapter CLIP]` | staging.md's audit. |
+| `check VIDEO --chapter CLIP` | Private chapter checks and stills under `.cache/chapters/CLIP/`: a FAIL is a limit to fix, a LOOK a place to inspect. |
+| `intended VIDEO [--chapter CLIP] --check NAME --at T [--to T] --reason TEXT` | Answers a LOOK with why it is meant; a changed sentence reopens it, and a limit cannot be answered. |
+| `watch VIDEO --chapter CLIP [--note FILE]`, `watch VIDEO --fresh`, `done VIDEO --chapter CLIP` | The muted self-watch and its record, a fresh viewer, and the gate that ends a chapter job. |
+| `kind VIDEO [KIND]`, `world VIDEO`, `lifetimes VIDEO --chapter CLIP` | The film's kind and what it needs; the example walked through every chapter; the owners on screen per sentence. |
+| `attention VIDEO [--chapter CLIP] [--movie FILE [--range A B]]` | staging.md's audit, of a fresh draft or an existing file. |
+| `variant VIDEO --chapter CLIP --scene FILE --out MP4`, `blind VIDEO NAME --pair CLIP OLD NEW` / `--tally` | Another version of a moment from `data/CLIP/variants/`, and a blind comparison with its tally. |
+| `frame-diff VIDEO OLD NEW`, `findings VIDEO --shared DIR`, `polish VIDEO --status` | The polish tools (`polish.md`). |
+| `voice-check VIDEO --drift`, `takes VIDEO --paragraph ID [--fetch] [--choose N]` | A paragraph whose voice sounds unlike the rest, and other takes of it chosen blind. |
+| `pattern add VIDEO --chapter CLIP --range A B --name NAME --reason TEXT`, `pattern list` | Proven beats kept in the user's Studio home. |
 | `cut VIDEO [--stills-only] [--quality draft|final]` | Saved stills and an incremental playable version. |
 | `review-pack VIDEO --chapter CLIP [--cut N]` | Frame, motion and sound evidence from that cut, with one brief for the combined review and one for attention. |
 | `suggest VIDEO FILE` | Reviewer findings as suggested desk notes. |
@@ -333,7 +357,7 @@ that pronunciation or balance sounds right. A missing listening pass never block
 | `sheets VIDEO OUTDIR [--strip CLIP T] [--windows FILE]` | Contact sheets, strips and label crops from a cut. |
 | `look-sheet VIDEO` | Optional element and state sheets in the video's own engine. |
 | `capture URL VIDEO`, `asset add|library|restore|list VIDEO` | Images and sound assets with provenance; `list --credits` prints credits. |
-| `stage VIDEO NAME`, `stage VIDEO --report` | Timing marks and elapsed time; `waiting` separates user wait. |
+| `stage VIDEO NAME`, `stage VIDEO --report` | Timing marks and elapsed time; `waiting` separates user wait; the render times of each cut and the first-cut findings of past films. |
 | `publish VIDEO --by NAME` | The shipping decision, final master, caption file, web copy, poster, page and colophon. |
 | `captions VIDEO` | The caption file `out/captions.vtt` from the timeline, without rendering. |
 | `export VIDEO --formats 16:9,9:16,1:1` | Reframed formats on the same timeline with separate layout checks and caches. |

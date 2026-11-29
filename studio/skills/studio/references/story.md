@@ -3,6 +3,26 @@
 Read `taste.md`. Start with the user's question and the viewer's assumed knowledge. Ask about
 unknowns that would change the explanation, such as audience, length or a reference.
 
+## Three kinds
+
+Say which kind the request is, and record it with `studio kind VIDEO KIND` (or `studio new NAME
+--kind KIND`). A film can move up a kind later without starting over; moving up only adds steps.
+
+| | `overview`: a quick overview | `topic`: the director's own topic | `polished`: a polished film |
+|---|---|---|---|
+| Director's part | Watch the result | Plan the argument and example, hear the narration | Notes at checkpoints |
+| Script | Written, not reviewed by the panel | Agreed before pictures | Locked before polishing |
+| Cast and look | Reused from a house look (`studio new --from`) | Designed first | Designed first, from real options (`kodawari.md`) |
+| Review | Scripted checks only | One review pass (`shoot.md`) | Hill climbing with blind panels (`polish.md`) |
+
+A film is `polished` when it is the first of a series with a recurring world, cast or look, the
+series' flagship, or the director asks for it; write the reason in the brief. A film without a
+kind is a `topic`, or `polished` with `"kodawari": true`. Every kind keeps the cast, one place to
+look, and word and picture in step.
+
+Settle the argument and the example before anything is drawn. Settle the wording after a rough
+read over rough pictures (the reel). Record the final voice last, and lock it before polishing.
+
 Before drafting anything, run `/elicit:elicit` with the user's request and what you know of the
 context as its arguments. Follow that skill yourself: its panel and rich brief are raw material,
 not a second production plan. Save the panel and its brief in `research/elicit.md`, so the user
@@ -60,6 +80,7 @@ what we carry in and hand on].
 Our hero moments are:
 - In [chapter], [action] becomes [visible result]. We see [framing and motion], hear [permitted tactile event or silence],
   while the voice adds [why, cost or failure]; after the payoff, hold still and silent for [1.5–3 s].
+  Felt muted: [how a viewer with the sound off feels the mechanism work, or how the boards could let them].
 
 Permitted sound events: [exact touches and named cues, or none]. Abstract operations stay silent.
 
@@ -84,9 +105,13 @@ Write the beats before filling the narration. Use this table in `SCRIPT.md`, one
 beat. Name key points and section ends in `Breath`, setups and returns in `Sets up or returns`,
 and `—` elsewhere; chapter ids tell agents their rows.
 
-| Chapter | Beat | Insight | Picture introduced | Action and sound | Breath | Voice adds | Sets up or returns | Exit state |
-|---|---|---|---|---|---|---|---|---|
-| s1 | s1-open | An input selects a colour. | One large pixel and its input. | The input changes with a key click. | Key point: 2 s after s1_01. | Explain how the input selects it. | Returns in s3. | The viewer can predict a second input. |
+| Chapter | Beat | Insight | Picture introduced | Action and sound | Breath | Voice adds | Sets up or returns | Exit state | Felt, muted |
+|---|---|---|---|---|---|---|---|---|---|
+| s1 | s1-open | An input selects a colour. | One large pixel and its input. | The input changes with a key click. | Key point: 2 s after s1_01. | Explain how the input selects it. | Returns in s3. | The viewer can predict a second input. | 2: the colour follows the input. |
+
+`Felt, muted` scores each chapter's main idea from 0 (only the voice carries it) to 3 (a viewer
+with the sound off can feel how it works), with the picture that does it. For the moments that
+matter, build several versions (`studio variant`) and let blind judges choose (`studio blind`).
 
 Plan flowing action inside each idea, then stillness and silence when it lands: 1.5–3 s after
 key points and hero payoffs, 3–4 s between sections including a stage reset. Do not add a hold
@@ -112,7 +137,7 @@ give the user its local address and show the reel within minutes of the first dr
 Fill the terms line from real tools' documentation before the panel: a clear definition the
 field uses differently still misleads.
 
-Run `studio panel VIDEO` once during this story session; `studio shoot` refuses to start without it. Expert, viewer and editor each read the
+Run `studio panel VIDEO` once during this story session; `studio shoot` refuses to start without it unless the film is an overview. Expert, viewer and editor each read the
 brief and the script if present, in parallel and in an empty working folder. They ask about factual
 claims, prerequisites and the shape of the explanation. The viewer also says, for each screen
 note, what its order or grouping would wrongly teach, where a fix still costs one sentence. Their findings are saved together as
@@ -127,6 +152,16 @@ about whether production may continue.
 
 Ask for story lock when the user has seen the brief and reel and the open questions are clear.
 Record their agreement in the brief. Then make the style frames below before proceeding to `shoot.md`.
+
+## The example world, the cast and the plan
+
+Before the shoot, store what every chapter must agree on as data, once. `data/world.json` holds
+the example: its items and their text, its states and each chapter's step from one state to the
+next (`kit.md`). Walk it with `studio world VIDEO`: every step starts where the last one left the
+example and changes something. `data/cast.json` says what each cast member stands for, what it
+must never stand for, and the module that draws it. `plan.json` may name, per sentence, the
+subject, what it keeps, what enters and what leaves, using the owners of `c.own`. Write
+the director's decisions in `research/decisions.md`, one line each; every review brief carries them.
 
 ## Style frames, before the shoot
 
