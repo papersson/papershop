@@ -127,7 +127,12 @@ COMMANDS = {
         A("--duration", type=float, help="seconds for a silent scene test"),
         A("--engine", choices=["live"], help="which engine renders the scenes (default: live)"),
         A("--kodawari", action="store_true", help="opt in to the kodawari process (references/kodawari.md): the shoot then needs research/kodawari/bible.md"),
+        A("--kind", choices=["overview", "topic", "polished"], help="the kind of film (story.md, Three kinds): what the director, script and review take"),
     ], "new:main"),
+    "kind": ("print the film's kind and what it requires, or set it (moving up only adds requirements)", [
+        W("video"), A("kind", nargs="?", choices=["overview", "topic", "polished"]),
+        A("--down", action="store_true", help="allow moving to a lighter kind"),
+    ], "kinds:main"),
     "narrate": ("narration from SCRIPT.md into audio/ and the timeline", [
         W("video"),
         A("--plan", action="store_true", help="report cached chunks and what would be synthesised"),

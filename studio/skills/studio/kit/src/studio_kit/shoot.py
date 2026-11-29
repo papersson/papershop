@@ -10,11 +10,12 @@ from .env import ROOT
 def kodawari_bible(video):
     """The bible of a film that opted in to kodawari (references/kodawari.md), else None. An opted-in
     film without one cannot shoot: its chapters would fall back to the generic look."""
-    if not settings.raw(video).get('kodawari'):
+    from . import kinds
+    if not kinds.needs(video, 'bible'):
         return None
     path = Path(video) / 'research' / 'kodawari' / 'bible.md'
     if not path.is_file() or not path.read_text().strip():
-        raise SystemExit(f'{video} opted in to kodawari but has no research/kodawari/bible.md. Write the bible '
+        raise SystemExit(f'{video} opted in to kodawari (or is a polished film) but has no research/kodawari/bible.md. Write the bible '
                          f'({ROOT / "references/kodawari.md"}) and show its proof frame to the director before the shoot.')
     return path.read_text().strip()
 
@@ -24,7 +25,8 @@ def prepare(video):
     brief = video / 'research' / 'brief.md'
     if not brief.is_file():
         raise SystemExit(f'Write the agreed story to {brief} before preparing the shoot.')
-    if not list((video / 'research' / 'reviews').glob('panel-*.md')):
+    from . import kinds
+    if kinds.needs(video, 'panel') and not list((video / 'research' / 'reviews').glob('panel-*.md')):
         raise SystemExit(f'Run `studio panel {video}` and bring its findings to the user before the story locks; '
                          'the shoot starts from a story the panel has read.')
     bible = kodawari_bible(video)

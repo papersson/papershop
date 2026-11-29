@@ -1,8 +1,9 @@
 """Read video.json over the rendering defaults.
 
 The file holds title, engine, destination, layout choices, source provenance, git.sign, keep_cuts,
-poster, target_minutes, duration or clips for silent scenes, legend, gl, motion, plates, sound and
-kodawari (true opts in to references/kodawari.md; the shoot then needs research/kodawari/bible.md).
+poster, target_minutes, duration or clips for silent scenes, legend, gl, motion, plates, sound,
+kodawari (true opts in to references/kodawari.md; the shoot then needs research/kodawari/bible.md)
+and kind (overview, topic or polished: kinds.py; absent in a film made before kinds).
 The brief holds the audience and the way the story should feel. Sound settings control the shared
 room, ducking, presence and music level processing; the narration settings stay in narration.json.
 """
@@ -17,7 +18,9 @@ DEFAULTS = {
     "motion": "full",
 }
 
-CHOICES = {"engine": ("live",), "gl": ("cpu", "gpu"), "motion": ("full", "reduced")}
+CHOICES = {"engine": ("live",), "gl": ("cpu", "gpu"), "motion": ("full", "reduced"),
+           "kind": ("overview", "topic", "polished")}
+OPTIONAL = {"kind"}      # checked only when present: a film made before kinds has none
 
 
 def raw(video):
@@ -30,6 +33,8 @@ def load(video):
     """video.json over the defaults, with enumerated values checked."""
     cfg = {**DEFAULTS, **raw(video)}
     for key, allowed in CHOICES.items():
+        if key in OPTIONAL and key not in cfg:
+            continue
         if cfg.get(key) not in allowed:
             raise SystemExit(f"video.json {key} must be one of {', '.join(allowed)} (got {cfg.get(key)!r})")
     return cfg
