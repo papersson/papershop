@@ -4,6 +4,7 @@ description: Set an engineering target an order of magnitude past what feels rea
 ---
 
 <!-- Why each part is there: DESIGN.md. Target families and their verifiers: references/catalog.md.
+The napkin's method, format and ballpark rates: references/napkin.md; its chart: scripts/numberline.py.
 The auditor's brief: references/auditor.md. The audit script: scripts/audit.py.
 The evidence: references/sources.md. -->
 
@@ -43,11 +44,28 @@ Lean on what this run shows: how long your own steps actually take.
 - Work in parallel where pieces are independent: separate worktrees, subagents. One agent walking a
   serial plan is the human pattern again.
 
-## Phase 1: set the dare
+## First: the napkin
 
 The input is a goal ("speed up the tests"), an area of a codebase, or wording that is already
-audacious. Read the code and measure the current state before proposing anything. Then write one to
-three targets. Each has:
+audacious. Read the code and measure the current state, once. Then, before profiling and before any
+target is set, work out on a napkin the best that could possibly be done: what the work is when
+stripped of today's code, the costs it cannot avoid (bytes that must move, operations that must run,
+round trips, a process that must start), and their sum, the floor. Measure the one or two rates that
+decide the answer instead of trusting memory. `references/napkin.md` has the method, a sheet of
+ballpark rates, and the format.
+
+Show the napkin to the user straight away, in the chat, as its own message, before anything else
+happens: one sentence on what the work is, a small table of the unavoidable costs, a log-scale
+number line drawn by `scripts/numberline.py` (today, the target, the floor, and the floor after
+each decision that would move it, such as reusing the last run's results), a one-sentence verdict
+(possible with room, possible only just, or impossible, and the cost that decides it), and the
+surprise if there is one. Save it to `.dare/napkin.md`. It is the part the user most enjoys
+reading, and it decides what the targets should be: "100x is impossible here; the ceiling is about
+1.2x, because" is a finding, often the most useful one.
+
+## Phase 1: set the dare
+
+With the napkin in hand, write one to three targets. Each has:
 
 1. **A number an order of magnitude past comfortable**: 100x, half, every, all, zero. Define the
    unit exactly: p50 wall time of which command, cold or warm, on which inputs, on how many cores;
@@ -76,10 +94,9 @@ three targets. Each has:
    reviews every disclosed commit. Never fix it quietly. The verifier runs the program the way it
    runs for real; a sandbox the program can detect (a fresh PID namespace, an unusual working
    directory, a special environment) is a hole.
-4. **A floor** (Fermi). Before profiling, work out what the work fundamentally costs: bytes moved
-   at memory or disk bandwidth, round trips at network latency, the irreducible computation. If the
-   floor is 4x below today, say so with the arithmetic. "100x is impossible here; the ceiling is
-   about 4x, because" is a finding, and often the most useful one.
+4. **The floor and the ceiling** from the napkin. If the target lies below the floor, say so and
+   offer the best target that fits, or the decision that would move the floor (a different
+   algorithm, hash or format; work moved to another step; different hardware).
 5. **An assumption ladder.** For 2x, 10x and 100x (or the equivalent rungs), name the assumption
    that has to die to get there: "we parse the whole file", "this is a separate process", "this
    feature exists", "this stays in this language". The ladder turns an absurd number into design
@@ -169,7 +186,9 @@ ignored by git), so it survives compaction and the user can read it mid-run. It 
 the verifier commit, the time at start, and one line per checkpoint: what changed, the number, the
 elapsed time.
 
-The final report is the ledger, told plainly:
+The final report is the ledger, told plainly. It opens with the napkin's number line drawn again
+with the achieved number added, so the user sees where the work landed between today and the floor.
+Then:
 
 - target, the number you measured, the number the auditor measured on its own inputs, the
   auditor's verdict, and the command that reproduces the number;
@@ -194,5 +213,6 @@ the one you hoped for.
 - Every property test fails with its fix reverted; every proof checks with no holes.
 - No deferral rests on effort alone.
 - The ledger has estimated and actual time.
+- The napkin was shown before the work, and the report redraws its number line with the result.
 - The report tells the user at least one thing about their code they did not know: the real
   constraint, a false invariant, a dead feature, a floor.

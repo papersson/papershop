@@ -25,6 +25,19 @@ The differential oracle uses the old build because tests are editable and the ol
 It gives up flexibility: a verifier that turns out to be wrong is fixed in the open, with the ledger
 saying so, never quietly.
 
+## The napkin comes first, and it is shown
+
+The floor used to be one item among six in phase 1, and nobody read it. It is now the first thing
+the run produces and the first thing the user sees: what the work is when stripped of today's code,
+the costs it cannot avoid with the deciding rates measured, a log-scale number line, a verdict and
+the surprise. It answers the question the user actually has (can this be done at all?) in a minute,
+before any money is spent, and it sets the targets: a target below the floor is renegotiated, not
+chased. It is meant to be enjoyable to read, because a reader who understands the floor trusts the
+rest of the report. The number line is drawn by a script because hand-drawn charts come out
+misaligned. Rows for decisions that would move the floor (reusing the last run, a compiled binary,
+a different hash) turn "impossible" into a choice for the user. It gives up a few minutes at the
+start of every run.
+
 ## The doer does not grade its own work
 
 A frozen verifier stops the obvious fake, but the same agent still wrote it, ran it, picked the
