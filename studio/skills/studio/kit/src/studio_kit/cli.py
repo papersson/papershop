@@ -289,6 +289,15 @@ COMMANDS = {
         V("video"), A("--chapter", required=True), P("--scene", required=True), P("--out", required=True),
         A("--range", nargs=2, type=float, metavar=("A", "B")),
     ], "variant:main"),
+    "frame-diff": ("the time ranges where two renders of the same stretch differ (a single-element fix's proof)", [
+        V("video"), P("old"), P("new"), A("--every", type=float, default=0.5, help="seconds between compared samples"),
+    ], "polish:main_diff"),
+    "findings": ("the findings two reviewers share: same moment (within 1.5 s) and dimension", [
+        V("video"), P("--shared", required=True, help="the folder of reviewers' findings files"),
+    ], "polish:main_findings"),
+    "polish": ("a long polish's budget in hours and agent runs against what was used, and its rounds (research/polish.json)", [
+        V("video"), A("--status", action="store_true"),
+    ], "polish:main_status"),
     "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
         W("video"), A("--chapter", required=True),
     ], "lifetimes:main"),

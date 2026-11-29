@@ -106,7 +106,8 @@ always go back. A shipped film keeps the kit it was made with.
 
 **6. Prove it on one scene.** Before remaking or shooting a whole film, render the style frames
 (`story.md`) in the bible's look. Put one of them beside the same moment drawn the generic way
-(`taste.md` alone), unlabelled and in random order, and ask which one is theirs. Record the answer
+(`taste.md` alone) with `studio blind VIDEO NAME --pair CLIP GENERIC KODAWARI`, which labels them
+at random and keeps the key, and ask the director which one is theirs. Record the answer
 in the ledger and the style-frame manifest. Shoot only after the director picks the kodawari frame
 and can name a detail in it that also explains the subject.
 
