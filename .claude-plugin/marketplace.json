@@ -51,8 +51,8 @@
     {
       "name": "dare",
       "source": "./dare",
-      "version": "0.1.0",
-      "description": "Set an engineering target an order of magnitude past comfortable (100x faster, half the code, every bug as a property, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time, then chase it and report the verified number, the floor and estimated against actual time."
+      "version": "0.2.0",
+      "description": "Set an engineering target an order of magnitude past comfortable (100x faster, half the code, every bug as a property, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time, chase it, then have it audited by a script and an independent agent before reporting the verified number, the floor and estimated against actual time."
     }
   ]
 }

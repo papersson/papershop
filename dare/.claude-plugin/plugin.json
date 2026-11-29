@@ -1,7 +1,7 @@
 {
   "name": "dare",
-  "version": "0.1.0",
-  "description": "Set an engineering target an order of magnitude past what feels reasonable (100x faster, half the code, every fixed bug as a property test, every invariant proved or refuted, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time instead of human time, then chase the target and report honestly against it: the number the verifier printed, the floor, which assumptions fell, and estimated against actual time.",
+  "version": "0.2.0",
+  "description": "Set an engineering target an order of magnitude past what feels reasonable (100x faster, half the code, every fixed bug as a property test, every invariant proved or refuted, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time instead of human time, then chase the target and have it audited (a script that checks every commit and scans for cheats, and an independent agent that measures on its own inputs) before reporting honestly against it: the number the verifier printed, the floor, which assumptions fell, and estimated against actual time.",
   "author": {
     "name": "Patrik Persson"
   }

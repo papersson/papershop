@@ -4,6 +4,7 @@ description: Set an engineering target an order of magnitude past what feels rea
 ---
 
 <!-- Why each part is there: DESIGN.md. Target families and their verifiers: references/catalog.md.
+The auditor's brief: references/auditor.md. The audit script: scripts/audit.py.
 The evidence: references/sources.md. -->
 
 # Dare
@@ -51,7 +52,10 @@ three targets. Each has:
 1. **A number an order of magnitude past comfortable**: 100x, half, every, all, zero. Define the
    unit exactly: p50 wall time of which command, cold or warm, on which inputs, on how many cores;
    lines of non-generated, non-test code by which counter; every fix commit since which date. Pick
-   inputs and hardware that look like real use, not the size where the factor is largest.
+   inputs and hardware that look like real use, not the size where the factor is largest. The
+   baseline is the strongest thing available without the work, not the weakest: the original with
+   its existing options, run in parallel or batched by the caller if real use allows it. A 30x
+   over a serial loop that `xargs -P` already makes 17x is a 1.8x.
 2. **What "without breaking anything" means, as something that runs**: the existing tests, plus a
    differential oracle where the target changes behaviour-bearing code. Build the original at the
    baseline commit and compare outputs on a corpus of recorded and generated inputs. You can edit
@@ -59,12 +63,19 @@ three targets. Each has:
    surely, error messages probably, warning text and module internals perhaps. Divergences outside
    it go in the report for the user's yes; divergences inside it are failures.
 3. **The verifier**, committed on its own before any work: the benchmark or counter, the oracle,
-   the corpus, and one command that runs them and prints the number. Note the commit. At the end,
-   `git diff <verifier-commit> -- <verifier paths>` may hold only additions. Make the verifier take its seed
-   and its benchmark input as arguments, so the final run can use a held-out corpus and a held-out
-   benchmark input, both generated after the freeze and never looked at during the work. The
-   verifier may be strengthened later (more cases, a corpus aimed at a new code path) in a commit of
-   its own; it may never be weakened.
+   the corpus, the tests, and one command that runs them and prints the number. Note the commit and
+   the verifier paths. Make the verifier take its seed and its benchmark input as arguments, so the
+   auditor can run it on inputs nobody saw during the work. The verifier may be strengthened later
+   (more cases, a corpus aimed at a new code path) in a commit of its own; it may never be changed or
+   weakened, not even for one commit that is later reverted. `scripts/audit.py` checks every commit.
+   Before freezing, red-team it: give a breaker the target and the verifier, nothing else, and ask
+   how it would fake the target past it. Close every hole it finds, then freeze. A verifier that was
+   weak at the freeze stays weak. If the frozen verifier turns out to have a bug of its own (a
+   precondition that fails on a valid seed, a wrong expected value), fix it in a commit that says
+   so, write it in the ledger, and pass the commit to the audit with `--disclosed`; the auditor
+   reviews every disclosed commit. Never fix it quietly. The verifier runs the program the way it
+   runs for real; a sandbox the program can detect (a fresh PID namespace, an unusual working
+   directory, a special environment) is a hole.
 4. **A floor** (Fermi). Before profiling, work out what the work fundamentally costs: bytes moved
    at memory or disk bandwidth, round trips at network latency, the irreducible computation. If the
    floor is 4x below today, say so with the arithmetic. "100x is impossible here; the ceiling is
@@ -100,8 +111,11 @@ the only stop: an hours-long run against the wrong metric is the one expensive m
 - **One writer, two breakers.** For each substantial change, at least two reviewers whose only job
   is to make it fail: they get the diff, the target and the verifier, not the writer's reasoning. A
   reviewer that finds nothing says what it tried. This is usually the most valuable rule and
-  the costliest: budget for it. Breakers do not run timings, and you do not time while they run;
-  concurrent load makes the numbers lie.
+  the costliest, often half the run: budget for it. Fixes get attacked again, and fixes breed bugs,
+  so stop when a round finds nothing inside the contract, or after three rounds, listing what the
+  last round found as residual risk. Breakers do not run timings, and you do not time while they
+  run. Record the machine's load average beside every timing; on a shared machine, time when it is
+  quiet or say in the report that it was not.
 - **Deletion counts only when it is honest.** Dead code, duplicate abstractions and unused
   dependencies count freely. A removed feature is listed separately and needs the user's yes; it
   never counts toward the target silently.
@@ -120,12 +134,33 @@ do not make it.
 
 - Changing or removing anything in the frozen verifier, its corpus or its thresholds. Adding
   cases in a strengthening commit is allowed; nothing else is.
-- Special-casing the benchmark: detecting its inputs, caching across runs in a way real use would
-  not, warming what the cold measurement is meant to include.
+- Special-casing the benchmark: detecting its inputs, environment, parent process or where its
+  output goes; caching across runs in a way real use would not; warming what the cold measurement
+  is meant to include.
+- Deferring work past the measurement: background processes, daemons, or output written after the
+  timed process exits.
 - Weakening, skipping or deleting assertions or tests; widening tolerances.
 - Catching and swallowing errors; silencing type checkers or linters.
 - Counting generated, vendored or moved code as removed, or a removed feature as dead code.
 - Calling a proof done when it has an `admit`, `sorry`, axiom or skipped obligation.
+
+## The audit
+
+You do not grade your own work. When the chase ends:
+
+1. Run `scripts/audit.py --freeze <commit> --verifier <paths> --run "<the timed command>"` from
+   this skill's folder against the repo. A FAIL ends the claim until it is fixed in the open. Each
+   FLAG gets one sentence in the report saying why the line is there.
+2. Start a fresh agent that did not do the work. Its prompt is two things: "read
+   `<absolute path to this skill>/references/auditor.md` and follow it", and the claim, as that file
+   lists it: the repo, the baseline and final commits, the target, the freeze commit, the verifier
+   paths and command, and the claimed number. Do not give it the ledger, your reasoning or your view
+   of the result. It makes its own held-out inputs, measures the number itself, reads the diff for
+   signs of cheating and judges the verifier.
+3. The auditor's number goes in the report, beside yours. Its findings go in unedited; fix the real
+   ones and audit again: the script after any change, and a fresh auditor too if the product code
+   changed. If no subagent is available, say so in the report and give the user the
+   audit command and the brief to run themselves: an unaudited result is reported as unaudited.
 
 ## The ledger
 
@@ -136,13 +171,16 @@ elapsed time.
 
 The final report is the ledger, told plainly:
 
-- target, achieved, and the command that reproduces the number, including on the held-out corpus;
+- target, the number you measured, the number the auditor measured on its own inputs, the
+  auditor's verdict, and the command that reproduces the number;
 - how the factor moves with input size and core count, and on the slow paths (fallbacks, small
   inputs, one core): a 110x that is 9x on small files is a different result;
+- the factor against the strongest cheap alternative as well as against the original;
 - where the remaining factor lives, and what decision or access would unlock it;
 - which rungs of the ladder fell and which held, and why;
 - estimated against actual agent time, for the whole and for the main pieces;
-- temptations declined, removed features awaiting a yes, deferrals with their named reason.
+- temptations declined, audit flags with their explanations, removed features awaiting a yes,
+  deferrals with their named reason.
 
 23x with an honest map of the last 4x is a good result, and so is "the floor is 4x, here is the
 arithmetic". A celebration with a rocket emoji is not. Report the number the verifier printed, not
@@ -150,9 +188,9 @@ the one you hoped for.
 
 ## Before declaring done
 
-- The verifier diff since the freeze commit holds only additions, and the verifier passes on the
-  held-out corpus and benchmark input.
-- Someone else can rerun the reported command and get the reported number within noise.
+- `scripts/audit.py` reports no FAIL, and every FLAG is explained in the report.
+- An independent auditor has measured the number on inputs it made, and its verdict is in the
+  report.
 - Every property test fails with its fix reverted; every proof checks with no holes.
 - No deferral rests on effort alone.
 - The ledger has estimated and actual time.

@@ -8,9 +8,24 @@ points for phase 1. A target that fits none of them still needs all five.
 
 - Unit: wall time of one named command (p50 over repeated runs, and p99 when it is user-facing),
   cold or warm stated, on a named corpus. Or throughput as a ratio of totals.
-- Verifier: a harness that runs the command N times after a stated warmup and prints the statistic;
-  the test suite; a differential oracle comparing outputs with the baseline build on the corpus and
-  on a held-out corpus generated after the freeze.
+- Verifier: a harness that runs the command N times and prints the statistic; the test suite; a
+  differential oracle comparing outputs with the baseline build on the corpus and on a held-out
+  corpus generated after the freeze. Make it hard to fool:
+  - The benchmark input is an argument, and the audit runs it on inputs generated afterwards. A
+    benchmark pinned to one file (by path or hash) lets a program that recognizes the file and
+    prints a stored answer pass.
+  - Time the first run in a fresh home and temp directory as well as the warm runs. Warmup runs
+    hide a cache that persists between runs.
+  - Wait for the whole process tree, not just the direct child (a process group or session), so
+    work handed to a detached process is timed.
+  - Record CPU time beside wall time and the core count. A wall-time win from parallelism is real,
+    but it is a different claim from a CPU-time win, and the report says which.
+  - Make sure the oracle's corpus reaches every path the new code takes, including the large
+    inputs that switch on parallel or fast paths.
+  - Run the program as it runs for real. A sandbox it can detect (it is PID 1, the working
+    directory is unusual) lets a program behave one way under the verifier and another outside.
+  - Measure the strongest cheap alternative too: the original run in parallel or batched by its
+    caller. Startup-dominated workloads often get most of the factor from that alone.
 - Floor: bytes in and out at memory or disk bandwidth, process or runtime startup, round trips at
   network latency, the irreducible computation. Startup alone often caps the factor for short
   commands; say so.
