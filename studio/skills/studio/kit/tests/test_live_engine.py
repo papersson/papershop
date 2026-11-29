@@ -131,7 +131,7 @@ export default function draw(c) {
     right = next(b for b in frames[0]["boxes"] if b["name"] == "right box")
     assert right["camera"] is True and right["x"] > lay["width"]
     rows = check.bounds(tmp_path, boxes=(lay, frames))
-    assert rows[0]["ok"] and not rows[1]["ok"] and "'stray box' leaves the frame" in rows[1]["detail"]
+    assert check.tier(rows[0]) is None and check.tier(rows[1]) == "look" and "'stray box' leaves the frame" in rows[1]["detail"]
 
 
 PAN_AND_OVERLAY = """
@@ -380,7 +380,7 @@ export default function draw(c) {
     assert slab["clipped"] is True and slab["x"] >= 0 and slab["x"] + slab["w"] <= 960 and slab["y"] + slab["h"] <= 920
     assert "clipped" not in gear
     from studio_kit import check
-    assert all(r["ok"] for r in check.bounds(tmp_path, samples=1))
+    assert all(check.tier(r) is None for r in check.bounds(tmp_path, samples=1))
     assert any("'slab'" in r["detail"] for r in check.in_frame(tmp_path, samples=1))
 
 

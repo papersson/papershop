@@ -124,13 +124,17 @@ def final_cut(video):
 def gate(video):
     """The full check, every chapter, before anything is published."""
     from . import check
+    from . import intended
     rows = check.run(video, everything=True)
-    bad = [r for r in rows if not r["ok"]]
+    # A look the kit failed on before 0.40.0 (marked "gate") still stops a publish until it is fixed or
+    # answered with a reason, so reclassifying it loosened the inner loop, not this gate.
+    bad = [r for r in rows if not r["ok"]] + [r for r in intended.open_looks(rows) if r.get("gate")]
     print(f"publish gate: full check, {len(rows)} results, {len(bad)} failed")
     if bad:
         for r in bad[:20]:
-            print(f"FAIL  {r['check']:11} {r.get('clip', '')} {r.get('t', '')} {r['detail']}")
-        raise SystemExit("publish stopped: the full check failed (fix, then `studio publish` again)")
+            print(f"{'FAIL' if not r['ok'] else 'LOOK'}  {r['check']:11} {r.get('clip', '')} {r.get('t', '')} {r['detail']}")
+        raise SystemExit("publish stopped: the full check failed (fix a FAIL; fix a LOOK or answer it with `studio intended`, "
+                         "then `studio publish` again)")
 
 
 def ship_it(video, by=None):

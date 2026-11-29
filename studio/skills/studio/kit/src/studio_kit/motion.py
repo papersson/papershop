@@ -1,10 +1,10 @@
 """Measure picture motion, legibility and asset provenance from rendered evidence.
 
-  dead      something new must happen every few seconds: frames sampled every second, and a run of
-            identical frames longer than --limit seconds is a dead beat
+  dead      a look: frames sampled every second, and a run of identical frames longer than --limit
+            seconds outside marked breaths and predictions (as pacing exempts them)
   loop      with video.json "loop": true, the last frame must equal the first (within a whisker), or
             the loop stutters at the seam
-  legible   every text box is at least 18 px tall at 1080p
+  legible   a look: a text box under video.json min_text_px (MIN_TEXT_PX at 1080p by default)
   provenance  every asset a scene refers to is in assets/ with a provenance row
   pacing    warn on crowded changes and unchanged pictures outside marked prediction and breath intervals
   flash     no more than FLASH_MAX general flashes in any second (WCAG 2.2 SC 2.3.1, approximately)
@@ -26,8 +26,9 @@ from . import assets
 from . import timeline as tl
 from .engine import Engine
 
-MIN_TEXT_PX = 18
-DEAD_LIMIT = 4.0
+MIN_TEXT_PX = 26        # text floor at 1080p by default; staging.md rule 9's number, a stand-in never measured in Studio (video.json min_text_px sets a film's own)
+OLD_MIN_TEXT_PX = 18    # the floor that failed before 0.40.0; the publish gate still wants an answer for text under it
+DEAD_LIMIT = 4.0        # seconds of identical frames before a look; a stand-in, the same 4 s the stale check uses
 SEAM_TOLERANCE = 0.005          # fraction of bytes allowed to differ between first and last frame
 
 
@@ -40,8 +41,21 @@ def at_global(t, seconds):
     return c["id"], round(c["end"] - c["start"] - 1 / t["fps"], 3)
 
 
+def min_text(video):
+    """The film's text floor in px at 1080p: video.json min_text_px, else MIN_TEXT_PX."""
+    from . import settings
+    return settings.raw(video).get("min_text_px", MIN_TEXT_PX)
+
+
+def rests(t):
+    """[(start, end)] video seconds of the marked breaths and predictions."""
+    return [(s["pause"]["start"], s["pause"]["end"]) for s in t["tracks"].get("narration", [])
+            if s.get("pause") and (s["pause"].get("breath") or s["pause"].get("prediction"))]
+
+
 def dead_beats(video, step=1.0, limit=DEAD_LIMIT, engine=None):
     engine, t = engine or Engine(video), tl.load(video)
+    marked = rests(t)
     times = [i * step for i in range(int(t["duration"] / step))]
     with tempfile.TemporaryDirectory() as tmp:
         reqs = []
@@ -55,10 +69,12 @@ def dead_beats(video, step=1.0, limit=DEAD_LIMIT, engine=None):
         j = i
         while j + 1 < len(hashes) and hashes[j + 1] == hashes[i]:
             j += 1
-        span = (j - i + 1) * step
+        a, b = times[i], times[j] + step
+        span = (b - a) - sum(max(0.0, min(b, y) - max(a, x)) for x, y in marked)      # a marked rest is meant to be still
         if span > limit:
-            rows.append({"check": "dead", "clip": "all", "t": times[i], "ok": False,
-                         "detail": f"nothing changes from {times[i]:.0f} s to {times[j] + step:.0f} s ({span:.0f} s)"})
+            rows.append({"check": "dead", "clip": "all", "t": times[i], "end": b, "ok": True, "severity": "warning", "gate": True,
+                         "detail": f"nothing changes from {a:.0f} s to {b:.0f} s ({span:.0f} s outside marked rests): "
+                                   "look whether the hold is meant, or something new should happen"})
         i = j + 1
     return rows or [{"check": "dead", "clip": "all", "ok": True, "detail": f"something changes at least every {limit:.0f} s"}]
 
@@ -83,11 +99,14 @@ def legible(video, samples=3, engine=None, boxes=None):
     from .check import _boxes
     engine = engine or Engine(video)
     _, frames = boxes or _boxes(video, samples, engine)
-    rows = []
+    least, rows = min_text(video), []
     for f in frames:
-        small = sorted({(b["name"], round(b["h"])) for b in f["boxes"] if b.get("kind") == "text" and b["h"] < MIN_TEXT_PX and b["w"] > 2})
-        rows.append({"check": "legible", "clip": f["clip"], "t": f["t"], "ok": not small,
-                     "detail": "; ".join(f"{n[:28]!r} is {h} px tall" for n, h in small[:4])})
+        small = sorted({(b["name"], round(b["h"])) for b in f["boxes"] if b.get("kind") == "text" and b["h"] < least and b["w"] > 2})
+        old = any(h < OLD_MIN_TEXT_PX for _, h in small)
+        rows.append({"check": "legible", "clip": f["clip"], "t": f["t"], "ok": True,
+                     **({"severity": "warning", **({"gate": True} if old else {})} if small else {}),
+                     "detail": "; ".join(f"{n[:28]!r} is {h} px tall" for n, h in small[:4])
+                               + (f", under {least} px: look whether it reads at the size it is watched" if small else "")})
     return rows
 
 

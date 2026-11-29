@@ -37,7 +37,7 @@ def test_small_text_is_measured_against_the_films_setting(tmp_path):
     (tmp_path / "video.json").write_text('{"min_text_px": 26}')
     rows = dense.legible_dense(tmp_path, frames([text("small", 100, 100, h=22), text("big", 100, 300, h=30)]))
     assert len(rows) == 1 and "'small' is 22 px tall, under 26 px" in rows[0]["detail"]
-    (tmp_path / "video.json").write_text("{}")
+    (tmp_path / "video.json").write_text('{"min_text_px": 18}')
     assert all(check.tier(r) is None for r in dense.legible_dense(tmp_path, frames([text("small", 100, 100, h=22)])))
 
 

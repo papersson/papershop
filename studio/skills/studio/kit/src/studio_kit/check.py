@@ -2,8 +2,8 @@
 
   length       each clip's frame count, as the engine computes it, equals the timeline's
   determinism  sample frames rendered twice in separate engine calls have the same hash
-  bounds       every named element lies inside the frame
-  overlap      no two text elements cover each other (more than 30% of the smaller one's box) at a sample
+  bounds       a look: a named element that leaves the frame (an exit through the edge can be meant)
+  overlap      a look: two text elements covering each other (more than 30% of the smaller one's box) at a sample
   inframe      the element being narrated stays in frame (in_frame): at each sentence's sample, a named
                element whose label the sentence or its screen note says lies inside the visible stage,
                below the layout's header. A warning: the match is by name
@@ -56,10 +56,10 @@ from . import settings
 from . import timeline as tl
 from .engine import Engine
 
-SLACK = 1.0                              # px of tolerance on box edges
+SLACK = 1.0                              # px of tolerance on box edges; antialiasing reaches a pixel past a shape
 
 
-OVERLAP = 0.3                            # share of the smaller text box another text box may cover
+OVERLAP = 0.3                            # share of the smaller text box another text box may cover; a stand-in, set when the check was written, never measured
 
 
 def sample_times(t, per_clip, clips=None):
@@ -149,7 +149,9 @@ def bounds(video, samples=3, engine=None, boxes=None):
             out = b["x"] < -SLACK or b["y"] < -SLACK or b["x"] + b["w"] > W + SLACK or b["y"] + b["h"] > H + SLACK
             if out and not b.get("camera") and not b.get("clipped") and b.get("named", True):
                 bad.append(f"{b['name']!r} leaves the frame")
-        rows.append({"check": "bounds", "clip": f["clip"], "t": f["t"], "ok": not bad, "detail": "; ".join(bad)})
+        rows.append({"check": "bounds", "clip": f["clip"], "t": f["t"], "ok": True,
+                     **({"severity": "warning", "gate": True} if bad else {}),
+                     "detail": "; ".join(bad) + (": look whether it is meant to leave through the edge" if bad else "")})
     return rows
 
 
@@ -170,7 +172,9 @@ def overlap(video, samples=3, engine=None, boxes=None):
                 h = min(a["y"] + a["h"], b["y"] + b["h"]) - max(a["y"], b["y"])
                 if w > 0 and h > 0 and w * h > OVERLAP * min(a["w"] * a["h"], b["w"] * b["h"]):
                     bad.append(f"{a['name'][:24]!r} and {b['name'][:24]!r} overlap")
-        rows.append({"check": "overlap", "clip": f["clip"], "t": f["t"], "ok": not bad, "detail": "; ".join(bad[:4])})
+        rows.append({"check": "overlap", "clip": f["clip"], "t": f["t"], "ok": True,
+                     **({"severity": "warning", "gate": True} if bad else {}),
+                     "detail": "; ".join(bad[:4]) + (": look whether one is meant to cover the other" if bad else "")})
     return rows
 
 
@@ -496,11 +500,11 @@ def _checks():
         Check("occluded", "samples", lambda x: occluded(x.video, x.samples, x.engine, x.boxes, x.clips), chapter=True,
               help="a narrated 3D element is not hidden"),
         Check("overlap", "samples", lambda x: overlap(x.video, x.samples, x.engine, x.boxes), chapter=True,
-              help="no text on top of other text"),
+              help="a look: text on top of other text"),
         Check("legible", "samples", lambda x: m("motion").legible(x.video, x.samples, x.engine, x.boxes), chapter=True,
-              help="text at least 18 px tall"),
+              help="a look: text under video.json min_text_px (26 px at 1080p by default)"),
         Check("bounds", "samples", lambda x: bounds(x.video, x.samples, x.engine, x.boxes), chapter=True,
-              help="every named element inside the frame"),
+              help="a look: a named element leaving the frame"),
         Check("legend", "film", lambda x: m("legend").check(x.video, x.samples, x.engine, x.measured_boxes, x.clips, x.fmt, x.keys),
               help="one colour, one meaning; with video.json legend"),
         Check("pacing", "rendered", lambda x: m("motion").pacing(x.video, x.engine, x.clips_for("pacing"), stills=not x.default),

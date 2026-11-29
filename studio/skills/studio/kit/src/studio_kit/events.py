@@ -30,6 +30,12 @@ def read(video):
     return sorted(rows, key=lambda e: e.get('ts', 0))
 
 
+def stops(row):
+    """Whether a check row shows on the desk as failing: a limit, or an unanswered look that failed
+    before 0.40.0 (marked "gate"), which the publish gate still stops on."""
+    return not row.get('ok') or (row.get('gate') and not row.get('intended'))
+
+
 def emit(video, kind, message='', **fields):
     e = {'id': uuid.uuid4().hex[:12], 'ts': time.time(), 'kind': kind,
          'message': message, 'source': 'studio', **{k: v for k, v in fields.items() if v is not None}}
@@ -109,7 +115,7 @@ class Observer:
                     if f.name == 'check.json' and not initial:
                         for row in json.loads(f.read_text()):
                             if row.get('t') is not None:
-                                emit(self.video, 'check.passed' if row.get('ok') else 'check.failed', row.get('detail', ''),
+                                emit(self.video, 'check.failed' if stops(row) else 'check.passed', row.get('detail', ''),
                                      lane=lane, t=chapters.get(lane, {}).get('start', 0) + row['t'],
                                      check=row.get('check'), source=rel, evidence=e['id'], run=e['id'])
                 except (OSError, ValueError):

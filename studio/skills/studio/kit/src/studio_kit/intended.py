@@ -102,21 +102,22 @@ def apply(video, rows):
     if not answers:
         return rows
     t = _timeline(video)
+    chapters = {c["id"] for c in t["tracks"]["scene"]} if t else set()
+    same = lambda a, r: a.get("clip") == r.get("clip") or (a.get("clip") is None and r.get("clip") not in chapters)  # noqa: E731
     used = set()
     for r in rows:
         if tier(r) != "look":
             continue
         here = about(t, r)
         for i, a in enumerate(answers):
-            if a["check"] == r["check"] and a.get("clip") == r.get("clip") and overlaps(span(r), span(a)) \
+            if a["check"] == r["check"] and same(a, r) and overlaps(span(r), span(a)) \
                     and (a.get("sentence"), a.get("text")) == here:
                 r["intended"] = a["reason"]
                 used.add(i)
                 break
-    ran = {(r["check"], r.get("clip")) for r in rows}
     spare = [{"check": a["check"], "clip": a.get("clip"), **({"t": a["from"]} if a.get("from") is not None else {}),
               "ok": True, "tier": "note", "detail": f"answer without a finding: {a['reason']}"}
-             for i, a in enumerate(answers) if i not in used and (a["check"], a.get("clip")) in ran]
+             for i, a in enumerate(answers) if i not in used and any(a["check"] == r["check"] and same(a, r) for r in rows)]
     return rows + spare
 
 

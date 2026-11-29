@@ -43,7 +43,7 @@ def test_bounds_flags_elements_off_the_frame_on_every_side(tmp_path):
         {"name": "runaway", "x": 1900, "y": 100, "w": 100, "h": 20},
         {"name": "sunk", "x": 100, "y": 1060, "w": 200, "h": 40},
         {"name": "low label", "x": 100, "y": 1000, "w": 200, "h": 40}]))
-    assert not rows[0]["ok"] and "'runaway'" in rows[0]["detail"] and "'sunk'" in rows[0]["detail"]
+    assert check.tier(rows[0]) == "look" and "'runaway'" in rows[0]["detail"] and "'sunk'" in rows[0]["detail"]
     assert "low label" not in rows[0]["detail"]
 
 
@@ -117,9 +117,9 @@ def test_overlap_flags_text_on_text_but_not_text_on_a_shape():
         {"name": "card", "kind": "", "x": 90, "y": 90, "w": 400, "h": 200},
         {"name": "far", "kind": "text", "x": 900, "y": 100, "w": 100, "h": 40}]}]
     rows = check.overlap(None, engine=object(), boxes=({}, frames))
-    assert not rows[0]["ok"] and rows[0]["detail"] == "'label a' and 'label b' overlap"
+    assert check.tier(rows[0]) == "look" and rows[0]["detail"].startswith("'label a' and 'label b' overlap: look")
     frames[0]["boxes"][1]["x"] = 600
-    assert check.overlap(None, engine=object(), boxes=({}, frames))[0]["ok"]
+    assert check.tier(check.overlap(None, engine=object(), boxes=({}, frames))[0]) is None
 
 
 def test_inframe_warns_when_a_narrated_element_leaves_the_visible_stage(tmp_path):
@@ -161,7 +161,7 @@ def test_bounds_leaves_elements_under_a_moved_camera_alone(tmp_path):
     frames = [{"clip": "s1", "t": 1.0, "boxes": [box("cropped", 1800, camera=True), box("gone", 2500, camera=True)]},
               {"clip": "s1", "t": 2.0, "boxes": [box("placed off", 1800)]}]
     rows = check.bounds(tmp_path, engine=object(), boxes=(lay, frames))
-    assert rows[0]["ok"] and rows[1]["detail"] == "'placed off' leaves the frame"
+    assert check.tier(rows[0]) is None and rows[1]["detail"].startswith("'placed off' leaves the frame: look")
 
 
 def test_inframe_flags_a_narrated_element_pushed_off_the_top_past_the_header(tmp_path):
@@ -185,7 +185,7 @@ def test_bounds_leaves_a_shape_with_no_name_of_its_own_alone(tmp_path):
     frames = [{"clip": "s1", "t": 1.0, "boxes": [{"name": "rect", "kind": "", "x": 1800, "y": 100, "w": 300, "h": 100, "named": False},
                                                  {"name": "node db", "kind": "", "x": 1800, "y": 300, "w": 300, "h": 100}]}]
     rows = check.bounds(tmp_path, engine=object(), boxes=(lay, frames))
-    assert rows[0]["detail"] == "'node db' leaves the frame"
+    assert rows[0]["detail"].startswith("'node db' leaves the frame: look")
 
 
 def test_occluded_warns_when_a_narrated_3d_element_is_hidden_at_a_sample_or_an_event(tmp_path):

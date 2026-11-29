@@ -103,7 +103,7 @@ class CheckEngine:
     def durations(self, clips):
         self.asked += list(clips)
         t = tl.load(self.video)
-        return {c: tl.frames(t, c)[1] for c in clips}
+        return {c: tl.frames(t, c)[1] + (1 if c in self.fail else 0) for c in clips}
 
     def stills(self, requests):
         self.asked += [r["clip"] for r in requests]
@@ -127,9 +127,9 @@ def test_check_reruns_only_changed_chapters_and_forgets_failures(tmp_path, capsy
     assert check.run(tmp_path, samples=1, engine=eng, everything=False) == [] or not eng.asked
     assert "skipping s1, s2" in capsys.readouterr().out
     (tmp_path / "scenes" / "s2.js").write_text("// s2, edited\n")
-    eng = CheckEngine(tmp_path, fail={"s2"})                      # the edit makes s2's text illegible
+    eng = CheckEngine(tmp_path, fail={"s2"})                      # the edit makes s2 a frame too long
     rows = check.run(tmp_path, samples=1, engine=eng, everything=False)
-    assert set(eng.asked) == {"s2"} and any(not r["ok"] and r["check"] == "legible" for r in rows)
+    assert set(eng.asked) == {"s2"} and any(not r["ok"] and r["check"] == "length" for r in rows)
     eng = CheckEngine(tmp_path)
     check.run(tmp_path, samples=1, engine=eng, everything=False)
     assert set(eng.asked) == {"s2"}                               # a failure is never remembered as a pass

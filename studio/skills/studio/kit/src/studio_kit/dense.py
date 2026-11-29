@@ -5,7 +5,7 @@ on by default only for a film with a kind; `--only` runs them on any film.
   overlap-dense  text on text (as overlap), at any sampled moment: during a cross-fade or a slide
   cutoff         a text box partly outside the frame while it is visibly there; unlike bounds, a box
                  under a moved camera counts, as its words are cut all the same
-  legible-dense  text under video.json min_text_px (default MIN_TEXT_PX) while visibly there
+  legible-dense  text under video.json min_text_px (motion.MIN_TEXT_PX by default) while visibly there
   symbols        on-screen text that uses a glyph in place of a word (an arrow for "becomes");
                  video.json "symbols" replaces the list
   layout-shift   a node changes its paint (a highlight) while another node, unchanged, moves: a
@@ -21,7 +21,6 @@ from . import timeline as tl
 
 STEP = 5                 # frames between dense samples: 6 a second at 30 fps, the analysis's proposal; measure the cost on long chapters
 SHOWN = 0.2              # opacity from which text counts as there to be read; a fade's first fifth is still arriving
-MIN_TEXT_PX = 18         # the default text floor, the kit's legible check's; video.json min_text_px sets the film's own
 SHIFT_PX = 4             # px another node must move during a paint change to count as a shift; above antialiasing jitter
 POP_FROM, POP_TO = 0.05, 0.9   # a pop goes from under POP_FROM (or absent) to at least POP_TO in one frame
 SYMBOLS = ("→", "←", "↑", "↓", "↔", "⇒", "⇐", "⇔", "⟶", "⟵", "➜", "➔")   # arrows standing for words; staging.md rule 9
@@ -119,7 +118,8 @@ def cutoff(video, dense):
 
 
 def min_text(video):
-    return settings.raw(video).get("min_text_px", MIN_TEXT_PX)
+    from . import motion
+    return motion.min_text(video)
 
 
 def legible_dense(video, dense):

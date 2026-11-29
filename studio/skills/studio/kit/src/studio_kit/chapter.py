@@ -74,7 +74,7 @@ def check(video, clip, samples=3, only=None, fmt=None):
                           source=f'.cache/chapters/{clip}/check.json')['id']
         for row in rows:
             if row.get('t') is not None:
-                events.emit(video, 'check.passed' if row.get('ok') else 'check.failed', row.get('detail', ''),
+                events.emit(video, 'check.failed' if events.stops(row) else 'check.passed', row.get('detail', ''),
                             lane=clip, t=start + row['t'], check=row['check'], run=run,
                             source=f'.cache/chapters/{clip}/check.json')
     print(f"Chapter checks and stills: {output}")

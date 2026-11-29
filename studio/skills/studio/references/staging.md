@@ -38,7 +38,8 @@ it out. If you cannot say what the eye should be on, do not draw anything new.
    by item, never all at once.
 5. **Eye trace (Murch).** The next subject appears where the eye already is (within about 350
    screen px), or the eye is carried there by one visible movement: the thing itself travels, a
-   line draws, or the camera follows.
+   line draws, or the camera follows. The 350 px is the aim; the audit's `far_jumps` counts only
+   jumps past 0.3 of the frame's width (about 580 px), where a missed aim becomes plain.
 6. **The camera follows the subject.** It moves only to follow something that travels, or at the
    first words of a sentence to go to that sentence's subject. One move per sentence at most, 0.8
    to 1.4 s, with a heavy ease. While it moves nothing else starts, except what the move itself
@@ -53,7 +54,8 @@ it out. If you cannot say what the eye should be on, do not draw anything new.
 9. **Words are names on things.** A word on screen names the thing it touches, appears with it,
    and is at most four words. Do not print what the voice is saying (Mayer's redundancy
    principle). The exceptions are code, measured numbers and the hero words the screen notes
-   give. Nothing is under 26 px on screen at 1080p, at every camera zoom. A label over a busy
+   give. Nothing is under the film's text floor on screen, at every camera zoom: `video.json`
+   `min_text_px`, 26 px at 1080p by default, which `studio check` looks at. A label over a busy
    picture sits on a knockout in the exact ground colour, with no border.
 10. **Nothing is on screen that the sentence does not need.** Layers the sentence is not about are
     out of frame or a whisper. Do not add labels, legends, captions, counters or reminders the

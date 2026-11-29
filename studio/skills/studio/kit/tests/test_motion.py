@@ -15,14 +15,18 @@ class Frames:
         return [{**r, **f} for r, f in zip(requests, self.frames)]
 
 
-def test_legible_flags_text_under_18_px_only(tmp_path):
+def test_legible_looks_at_text_under_the_films_floor(tmp_path):
     make_video(tmp_path)
     frames = [{"band": {}, "boxes": [{"name": "tiny label", "kind": "text", "x": 0, "y": 0, "w": 90, "h": 14},
                                      {"name": "big", "kind": "text", "x": 0, "y": 0, "w": 90, "h": 26},
                                      {"name": "a box", "kind": "", "x": 0, "y": 0, "w": 90, "h": 4}]}]
     lay = {"width": 1920, "height": 1080, "band": {"height": 160}}
     rows = motion.legible(tmp_path, boxes=(lay, [{"clip": "s1", "t": 1.0, **frames[0]}]))
-    assert not rows[0]["ok"] and "tiny label" in rows[0]["detail"] and "big" not in rows[0]["detail"]
+    assert rows[0]["ok"] and rows[0]["severity"] == "warning" and rows[0]["gate"]          # under 18 px: the gate asks for an answer
+    assert "tiny label" in rows[0]["detail"] and "big" not in rows[0]["detail"]          # 26 px meets the default floor
+    frames[0]["boxes"][0]["h"] = 22
+    rows = motion.legible(tmp_path, boxes=(lay, [{"clip": "s1", "t": 1.0, **frames[0]}]))
+    assert rows[0]["severity"] == "warning" and "gate" not in rows[0] and "under 26 px" in rows[0]["detail"]
 
 
 def test_at_global_maps_timeline_seconds_to_clip_time(tmp_path):

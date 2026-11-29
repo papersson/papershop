@@ -22,7 +22,7 @@ import json
 import re
 from pathlib import Path
 
-LEAD = 0.6
+LEAD = 0.6      # seconds a highlight lights before the words that name it, so the line is found before it is read; a stand-in, never measured (staging.md rule 4 wants other onsets on the word)
 KEYWORDS = set("""as break const continue crate else enum false fn for if impl in let loop match mod move mut pub
 ref return self Self static struct super trait true type unsafe use where while int float double char bool void
 def var function import from class new None True False and or not lambda print""".split())
@@ -134,8 +134,9 @@ def check(video):
             if h.get("refer") is not None:
                 gap = when(h["refer"], cues) - when(h["from"], cues)
                 if gap < lead - 1e-6:
-                    rows.append(bad(f"highlight {h['lines']} lights {gap:.2f} s before the words that name it; it leads by "
-                                    f"{lead:g} s", when(h["from"], cues)))
+                    rows.append({**bad(f"highlight {h['lines']} lights {gap:.2f} s before the words that name it, under the "
+                                       f"{lead:g} s lead: look whether the line can be found before it is read", when(h["from"], cues)),
+                                 "ok": True, "severity": "warning", "gate": True})
         if view.get("payoff") is None:
             rows.append(bad("no payoff: the video should end on the complete program (set `payoff` to its cue)"))
         else:

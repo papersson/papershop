@@ -25,7 +25,10 @@ conflicts (each reported by event id, one row apiece, with the seconds):
   loop-runs-on          a loop has no stop, or runs past the next intro
   unknown-reference     introduced_by names no event
 
-The rules are references/taste.md's; the numbers are starting values to be tuned by watching.
+The rules are references/taste.md's; the numbers are starting values to be tuned by watching. So the
+timing conflicts (unsettled, question-not-held, intro-under-voice, loop-runs-on) are looks, to fix
+or answer with `studio intended`; a replay under the wrong sentence and an unknown reference are
+limits, as the declarations disagree with each other.
 """
 import json
 from pathlib import Path
@@ -33,7 +36,9 @@ from pathlib import Path
 from . import timeline as tl
 
 KINDS = ("intro", "replay", "typing", "question", "loop")
-SETTLE, QUESTION_PAUSE = 1.0, 2.0
+SETTLE = 1.0            # seconds an introduction settles before the voice explains it; a starting value from taste.md, to be tuned by watching
+QUESTION_PAUSE = 2.0    # seconds a question is held in silence; a starting value from taste.md, to be tuned by watching
+LOOKS = ("unsettled", "question-not-held", "intro-under-voice", "loop-runs-on")   # conflicts a correct film can have for a reason
 
 
 def load(video):
@@ -135,7 +140,9 @@ def check(video):
         found = conflicts(T, spec)
     except ValueError as e:
         return [{"check": "staging", "clip": "staging", "ok": False, "t": 0.0, "detail": str(e)}]
-    rows = [{"check": "staging", "clip": "staging", "ok": False, "t": round(t, 2), "conflict": kind, "events": ids,
-             "detail": f"{kind}: {detail}"} for kind, ids, t, detail in found]
+    rows = [{"check": "staging", "clip": "staging", "ok": kind in LOOKS, "t": round(t, 2), "conflict": kind, "events": ids,
+             **({"severity": "warning", "gate": True} if kind in LOOKS else {}),
+             "detail": f"{kind}: {detail}" + (": look whether the timing is meant" if kind in LOOKS else "")}
+            for kind, ids, t, detail in found]
     return rows or [{"check": "staging", "clip": "staging", "ok": True,
                      "detail": f"{len(spec.get('events', []))} staged events, no conflicts with the narration"}]
