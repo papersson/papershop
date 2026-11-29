@@ -146,7 +146,15 @@ COMMANDS = {
         W("video"), A("--model", default="small.en"),
         A("--below", type=float, default=0.8, help="flag sentences scoring under this"),
         A("--all", action="store_true", help="transcribe every sentence again, ignoring the cache"),
+        A("--drift", action="store_true", help="instead, per paragraph: does the voice sound unlike the rest of the film (voice_drift.py)"),
     ], "voice_check:main"),
+    "takes": ("other takes of one synthesised paragraph, cached, laid out for a blind choice; --choose records one", [
+        W("video"), A("--paragraph", required=True, help="the paragraph's first sentence id"),
+        A("--count", type=int, default=3, help="takes after the first"),
+        A("--fetch", action="store_true", help="fetch the takes not yet cached (asks before spending, as narrate does)"),
+        A("--yes", action="store_true", help="with --fetch: spend credits past the confirmation limit"),
+        A("--choose", type=int, help="record this take in narration.json retakes (0: the first take)"),
+    ], "voice_drift:main_takes"),
     "align": ("word timings for the narration; re-chunk captions", [W("video"), A("--model", default="small.en")], "align:main"),
     "take": ("clean a recorded voice take to studio's level, measure it, and say what to change at the mic", [
         P("file"), P("--out", help="the cleaned take (default FILE.clean.wav)"),

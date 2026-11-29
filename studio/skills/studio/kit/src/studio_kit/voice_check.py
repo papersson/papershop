@@ -36,6 +36,9 @@ def score(expected, heard):
 
 
 def main(args):
+    if getattr(args, "drift", False):
+        from . import voice_drift
+        return voice_drift.main_drift(args)
     try:
         import numpy as np
         import soundfile as sf

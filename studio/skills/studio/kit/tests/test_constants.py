@@ -5,7 +5,7 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "studio_kit"
 # The modules written under the rule; the older ones are listed in DESIGN.md's inventory to follow.
-MODULES = ["intended.py", "roles.py", "pixels.py", "dense.py", "lifetimes.py", "world.py", "watch.py", "blind.py", "polish.py"]
+MODULES = ["intended.py", "roles.py", "pixels.py", "dense.py", "lifetimes.py", "world.py", "watch.py", "blind.py", "polish.py", "voice_drift.py"]
 
 
 def numbers_without_reason(path):

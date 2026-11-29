@@ -103,6 +103,9 @@ class Settings:
         self.late = 0.35 if self.engine == "elevenlabs" and v4 else 0.2
         self.tail = cfg.get("tail", 6.0)
         self.holds = cfg.get("holds", {})
+        # Another take of a paragraph, keyed by its first sentence: {"s3_05": 2}. A chunk with none
+        # keeps the request, and so the cache file, it always had.
+        self.retakes = cfg.get("retakes", {})
         timing = dict(cfg.get("timing", {}))
         # Retired variation settings may remain in existing videos; they never change delivery.
         timing.pop("pause", None)
@@ -361,8 +364,10 @@ def eleven_words(full, alignment):
     return words
 
 
-def eleven_request(S, full, prev, nxt):
-    """The request body for one chunk, and the cache file its response lives in."""
+def eleven_request(S, full, prev, nxt, take=0):
+    """The request body for one chunk, and the cache file its response lives in. Take n of a chunk
+    (narration.json retakes) adds n to the seed, or with no seed marks the key alone, never the body;
+    take 0 is the request as it always was."""
     E = S.eleven
     body = {"text": full, "model_id": E["model"], "voice_settings": {k: E[k] for k in S.voice_settings}}
     if prev:
@@ -370,9 +375,21 @@ def eleven_request(S, full, prev, nxt):
     if nxt:
         body["next_text"] = nxt
     if E["seed"] is not None:
-        body["seed"] = E["seed"]
-    key = hashlib.sha256(json.dumps([E["voice"], E["voice_id"], body], sort_keys=True).encode()).hexdigest()[:16]
+        body["seed"] = E["seed"] + take
+    named = [E["voice"], E["voice_id"], body] + ([{"take": take}] if take and E["seed"] is None else [])
+    key = hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()[:16]
     return body, S.audio / "elevenlabs_cache" / f"{key}.json"
+
+
+def take_of(S, chunk):
+    """The take narration.json asks for a chunk, by its first sentence's id (0: the first take)."""
+    return int(getattr(S, "retakes", {}).get(chunk[0][0], 0)) if chunk else 0
+
+
+def taken(S, chunk):
+    """The take argument for eleven_request: none for the first take, so its call is the one it always was."""
+    n = take_of(S, chunk)
+    return [n] if n else []
 
 
 def secrets_file():
@@ -460,7 +477,7 @@ def eleven_fetch(S, chunks, yes=False, tags=None):
     """Call ElevenLabs for every chunk not yet in the cache, each sentence's delivery `tags` in front of it."""
     todo, tags = [], tags or {}
     for chunk, prev, nxt in chunks:
-        body, f = eleven_request(S, voiced(chunk, tags)[0], prev, nxt)
+        body, f = eleven_request(S, voiced(chunk, tags)[0], prev, nxt, *taken(S, chunk))
         if not f.exists():
             todo.append((body, f))
     n = sum(len(b["text"]) for b, _ in todo)
@@ -504,10 +521,11 @@ def eleven_engine(S, chunks, yes=False):
     tags = delivery_tags(S)
     eleven_fetch(S, chunks, yes, tags)
     sent = {" ".join(t for _, t, _ in chunk): voiced(chunk, tags) for chunk, _, _ in chunks}
+    takes = {" ".join(t for _, t, _ in chunk): take_of(S, chunk) for chunk, _, _ in chunks}
 
     def synth(full, prev, nxt):
         text, where = sent[full]
-        _, f = eleven_request(S, text, prev, nxt)
+        _, f = eleven_request(S, text, prev, nxt, *([takes[full]] if takes[full] else []))
         r = json.loads(f.read_text())
         pcm = proc.ffmpeg("-i", "pipe:0", "-f", "f32le", "-ac", "1", "-ar", RATE, "pipe:1",
                           input=base64.b64decode(r["audio_base64"]), capture_output=True).stdout
@@ -711,7 +729,7 @@ def plan(video, config=None):
     for chunk, prev, nxt in chunks:
         full = " ".join(t for _, t, _ in chunk)
         if S.engine == "elevenlabs":
-            cached = eleven_request(S, voiced(chunk, delivery_tags(S))[0], prev, nxt)[1].exists()
+            cached = eleven_request(S, voiced(chunk, delivery_tags(S))[0], prev, nxt, *taken(S, chunk))[1].exists()
         else:
             marked = " ".join(S.marked(t, lid) for lid, t, _ in chunk)
             cached = (S.video / ".cache" / "narration" / f"{kokoro_key(S, marked)}.npy").exists()
