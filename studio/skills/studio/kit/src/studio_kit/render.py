@@ -157,7 +157,9 @@ def make_cut(video, quality="draft", stills_only=False, changelog=None, engine=N
 
     clips, sound = [], None
     if not stills_only:
+        t_render = time.monotonic()
         files, clips = render_clips(video, timeline, engine, quality)
+        timings["render"] = round(time.monotonic() - t_render, 1)
         t1 = time.monotonic()
         sound = composite(video, timeline, files, d / "video.mp4").name
         timings["composite"] = round(time.monotonic() - t1, 1)
@@ -179,6 +181,7 @@ def make_cut(video, quality="draft", stills_only=False, changelog=None, engine=N
                                      for p in place(json.loads((video / "audio" / "sfx.json").read_text()), timeline, strict=False)])
     if script_path.exists():
         shutil.copyfile(script_path, d / "SCRIPT.md")
+    from . import env
     record = {
         "media": media, "final": quality == "final" and not stills_only,
         "cut": n, "kind": "boards" if boards else "stills" if stills_only else "final" if quality == "final" else "cut",
@@ -189,7 +192,7 @@ def make_cut(video, quality="draft", stills_only=False, changelog=None, engine=N
         "stills": [{k: r[k] for k in ("id", "clip", "kind", "time", "caption", "at")} | {"file": f"stills/{r['id']}.jpg"}
                    | ({"note": notes[r["id"]]} if r["id"] in notes else {}) for r in reqs],
         "changelog": changelog or [],
-        "seconds": timings,
+        "seconds": timings, "workers": env.render_workers(),
     }
     if prev:
         _keep_befores(video, prev_n, d, record)

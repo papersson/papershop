@@ -407,3 +407,23 @@ def test_many_stills_are_shared_between_browsers(monkeypatch):
     e = Engine()
     render._stills(e, [{"clip": "a", "t": i} for i in range(10)])       # too few to be worth a second browser
     assert e.sessions == [(10, True)]
+
+
+def test_the_render_table_flags_a_cut_slow_only_against_the_videos_own_cuts(tmp_path):
+    from studio_kit import stage
+    make_video(tmp_path)
+    for n, per in [(1, 0.2), (2, 0.22), (3, 0.5)]:
+        cuts.allocate(tmp_path)
+        cuts.write(tmp_path, n, {"cut": n, "kind": "cut", "quality": "draft", "workers": 4, "seconds": {"render": 30.0},
+                                 "clips": [{"id": "s1", "key": str(n), "rendered": True, "seconds": per * 100, "frames": 100}]})
+    lines = stage.renders(tmp_path)
+    assert "s/frame" in lines[1] and "slow" not in lines[2] and "slow" not in lines[3]
+    assert "slow: 2.4 times the earlier draft cuts" in lines[4] and " 4 " in lines[4]
+
+
+def test_a_cut_records_its_workers(tmp_path):
+    from test_build import StillEngine
+    (tmp_path / "video.json").write_text(json.dumps({"title": "Reel", "duration": 3}))
+    tl.build(tmp_path)
+    rec = render.make_cut(tmp_path, stills_only=True, engine=StillEngine())
+    assert isinstance(rec["workers"], int) and rec["workers"] >= 1

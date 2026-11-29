@@ -44,6 +44,34 @@ def report(video, now=None):
     return out + [f"{'total':<{width}}  {fmt(total):>7}", f"active {fmt(active)} · waiting {fmt(total - active)}"]
 
 
+SLOW = 1.5     # times the median seconds a frame of the earlier cuts at the same quality from which a cut is flagged slow; a look, compared with this video's own cuts, never a fixed number
+
+
+def renders(video):
+    """Lines: each rendered cut's frames, browser seconds a frame, workers and wall time, with a cut
+    flagged slow against the median of the earlier cuts of this video at the same quality."""
+    import statistics
+    from . import cuts
+    rows = []
+    for n, rec in sorted(cuts.records(video).items()):
+        done = [c for c in rec.get("clips", []) if c.get("rendered") and c.get("frames")]
+        frames = sum(c["frames"] for c in done)
+        if not frames:
+            continue
+        per = sum(c.get("seconds", 0) for c in done) / frames
+        rows.append((n, rec.get("quality", "?"), frames, per, rec.get("workers"), (rec.get("seconds") or {}).get("render")))
+    if not rows:
+        return []
+    out = ["", f"{'cut':>4} {'quality':>7} {'frames':>7} {'s/frame':>8} {'workers':>7} {'wall':>8}"]
+    for i, (n, q, frames, per, workers, wall) in enumerate(rows):
+        earlier = [r[3] for r in rows[:i] if r[1] == q]
+        slow = earlier and per > SLOW * statistics.median(earlier)
+        out.append(f"{n:>4} {q:>7} {frames:>7} {per:>8.3f} {workers if workers is not None else '-':>7} "
+                   f"{fmt(wall) if wall is not None else '-':>8}"
+                   + (f"  slow: {per / statistics.median(earlier):.1f} times the earlier {q} cuts; look at what changed" if slow else ""))
+    return out
+
+
 def mark(video, name, now=None):
     """Append the start of a stage and report the preceding stage's elapsed time."""
     now = time.time() if now is None else now
@@ -61,5 +89,5 @@ def mark(video, name, now=None):
 
 
 def main(args):
-    print("\n".join(report(args.video) if args.report or not args.name else mark(args.video, args.name)))
+    print("\n".join(report(args.video) + renders(args.video) if args.report or not args.name else mark(args.video, args.name)))
     return 0
