@@ -278,6 +278,17 @@ COMMANDS = {
     "done": ("mark a chapter done: its current version checked, every look fixed or answered, and watched", [
         V("video"), A("--chapter", required=True), A("message", nargs="*", help="what the event says"),
     ], "watch:main_done"),
+    "blind": ("lay out versions for blind judges under random letters, or tally their verdicts (--tally)", [
+        V("video"), A("name"),
+        A("--pair", nargs=3, action="append", metavar=("CLIP", "OLD", "NEW"), help="an old and a new version of one item (repeatable)"),
+        A("--item", nargs="+", action="append", metavar="CLIP_OR_FILE", help="CLIP then two or more versions (repeatable)"),
+        A("--question", help="what the judges decide (default: which explains its moment better)"),
+        A("--judges", type=int, default=3), A("--tally", action="store_true", help="read the judges' verdicts and un-blind them"),
+    ], "blind:main"),
+    "variant": ("render another version of a chapter's scene from data/CLIP/variants/, leaving the live scene alone", [
+        V("video"), A("--chapter", required=True), P("--scene", required=True), P("--out", required=True),
+        A("--range", nargs=2, type=float, metavar=("A", "B")),
+    ], "variant:main"),
     "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
         W("video"), A("--chapter", required=True),
     ], "lifetimes:main"),
