@@ -44,6 +44,9 @@ import { flatShot, frameOn3, shotAt } from '../../shared/camera3d.js'
 // Film grammar defaults (references/kit.md, "Joins, shots, focus and callbacks").
 const SHOT_MOVE = 1.1          // seconds a shot change takes
 const FOCUS_IN = 0.35, FOCUS_OUT = 0.5
+// Owners (c.own): fade in over OWN_IN from the span's start, so the onset lands on its word; leave at
+// the first word of the next sentence, fading over OWN_OUT, so a marked rest after the span stays still.
+const OWN_IN = 0.35, OWN_OUT = 0.4
 const JOIN_MAX = 0.6, JOIN_MIN = 0.2, JOIN_CLEAR = 0.1   // a join's length, and the quiet it leaves after the last word
 const DEFAULT_LAYOUT = { width: 1920, height: 1080, fps: 30 }
 
@@ -246,12 +249,47 @@ export async function boot({ svg, canvas, light: lightCanvas, video, layout: lay
       focus: (names, from, o = {}) => asked.focus.push({ names: [].concat(names), from, ...o, sentences }),
       shots: (keys, o = {}) => { asked.shots = { keys, ...o } },
       scene: (other, at, o = {}) => nestScene(other, at, o),
+      own: (name, span, fn, o = {}) => ownSpan(t, sentences, at, end, name, span, fn, o),
+      ground: fn => ownSpan(t, sentences, at, end, 'ground', null, fn, {}),
       recall: (other, at = 'end', o = {}) => nestScene(other, at, { layer: 'over', ...o }),
     }
   }
 
+  /**
+   * Draw `fn(p)` as owner `name` for `span`: a sentence id ('03'), a range (['03', '05']: the start of
+   * 03 to the end of 05), or {from, until}, each a time in clip seconds or a sentence id. p fades in
+   * over o.in (OWN_IN) from the start and out over o.out (OWN_OUT) from the first word of the sentence
+   * after the span (o.leave 'end': from the span's last word; an `until` time: from that time).
+   * Every node drawn inside carries the owner and fades with it; owners nest, multiplying their
+   * fades. The ground (span null) lives the whole chapter. Returns p.
+   */
+  function ownSpan(t, sentences, at, end, name, span, fn, o) {
+    const id = x => typeof x === 'string' ? x : null
+    let from = 0, leave = Infinity, last = null
+    if (span !== null) {
+      const [a, b] = Array.isArray(span) ? span : typeof span === 'object' ? [span.from, span.until] : [span, span]
+      from = id(a) ? at(a) : a ?? 0
+      if (id(b)) {
+        last = b
+        const full = b.includes('_') ? b : sentences.find(s => s.id.endsWith('_' + b))?.id
+        const i = sentences.findIndex(s => s.id === full)
+        if (o.leave === 'end') leave = end(b)
+        else if (i >= 0 && i + 1 < sentences.length) leave = sentences[i + 1].start
+        // the chapter's last sentence: the owner stays to the chapter's end
+      } else if (typeof b === 'number') leave = b
+    }
+    const p = span === null ? 1 : kit.prog(t, from, o.in ?? OWN_IN) * (1 - kit.prog(t, leave, o.out ?? OWN_OUT))
+    asked.owners.push({ name, from, leave: Number.isFinite(leave) ? leave : null, until: last })
+    if (p <= 0.001) return p
+    const saved = [stage.owner, stage.fade]
+    stage.owner = name
+    stage.fade = saved[1] * p
+    try { fn(p) } finally { [stage.owner, stage.fade] = saved }
+    return p
+  }
+
   // What a scene asked of this frame (`asked`), resolved after it has drawn: focus calls and shots.
-  let asked = { focus: [], shots: null }
+  let asked = { focus: [], shots: null, owners: [] }
   let depth = 0
 
   /** Draw chapter `other` at its time `at` (seconds, or 'end') inside this frame: fitted into `into`
@@ -264,7 +302,7 @@ export async function boot({ svg, canvas, light: lightCanvas, video, layout: lay
     const H = L.height
     const transform = into ? `translate(${into[0]} ${into[1]}) scale(${into[2] / L.width} ${into[3] / H})` : undefined
     const saved = asked, focusing = stage.focusing
-    asked = { focus: [], shots: null }
+    asked = { focus: [], shots: null, owners: [] }
     depth += 1
     try {
       return stage.nest(key ?? `${other}@${t.toFixed(3)}`, { opacity: op, transform }, () => {
@@ -381,20 +419,24 @@ export async function boot({ svg, canvas, light: lightCanvas, video, layout: lay
    * all (the scene) | background (the bare background).
    * Returns {error} when the scene throws: the CLI reports it as an engine error.
    */
+  let declared = []    // the owners the last drawn frame's scene declared (owners())
   let available = null // desk replay: boards remain until an actual scene-save event
   function draw(clip, f, layers = 'all') {
     const { first, frames } = clipRange(clip)
     const frame = Math.min(frames - 1, Math.max(0, f))
     const t = frame / T.fps
     begin()
+    declared = []
     pending = []
     let error = null
     if (layers !== 'background') {
       const c = context(clip, t)
-      asked = { focus: [], shots: null }
+      asked = { focus: [], shots: null, owners: [] }
       try {
         if (scenes[clip] && (!available || available.has(clip))) {
-          scenes[clip](c)
+          stage.inScene = true
+          try { scenes[clip](c) } finally { stage.inScene = false }
+          declared = asked.owners
           resolveFrame(c)
           joinOut(clip, c)
         } else board(c)
@@ -535,6 +577,8 @@ export async function boot({ svg, canvas, light: lightCanvas, video, layout: lay
     draw, drawAt, lookPages, look,
     setAvailable: clips => { available = clips == null ? null : new Set(clips) },
     boxes: () => ({ boxes: [...stage.boxes(), ...(stage3d?.boxes() ?? [])] }),
+    /** The owners the scene declared this frame and every node it drew that shows (lifetimes). */
+    owners: () => ({ declared, nodes: stage.owners() }),
     /** The WebGL renderer this page uses (doctor prints it); makes the 3D stage if no scene has. */
     gl: () => G().info(),
     info: () => ({ fps: T.fps, width: L.width, height: L.height, duration: T.duration,

@@ -34,6 +34,10 @@ export class Stage {
     this.nodes = new Map()        // key -> {node, layer, attrs: Set}
     this.order = []               // keys in this frame's drawing order
     this.prefix = ''              // prepended to every key while a nested scene draws (nest)
+    this.owner = null             // the owner c.own is drawing for (lifetimes): its nodes carry it
+    this.fade = 1                 // and their opacity is multiplied by its fade
+    this.inScene = false          // while the chapter's own scene draws (not the header or overlay)
+    this.sceneKeys = new Set()    // the keys the scene drew this frame (owners() reports them)
   }
 
   make(tag, parent) {
@@ -45,6 +49,9 @@ export class Stage {
   begin() {
     this.order = []
     this.drawn = new Set()
+    this.owner = null
+    this.fade = 1
+    this.sceneKeys = new Set()
     this.focusing = null
     for (const g of [this.layers.back, this.camera, this.layers.over]) g.removeAttribute('opacity')   // a join fades them
     this.cam(this.width / 2, this.height / 2, 1)
@@ -92,6 +99,13 @@ export class Stage {
     rec.parent = parent
     if (!this.drawn.has(key)) this.order.push(key)
     this.drawn.add(key)
+    if (this.inScene) this.sceneKeys.add(key)
+    // An owned node carries its owner and fades with it, unless its group already does. With no
+    // owner, nothing here runs: a scene that never calls c.own draws exactly as before.
+    if (this.owner !== null) {
+      attrs = { ...attrs, 'data-owner': this.owner }
+      if (this.fade !== 1 && !this.scope?.getAttribute('data-owner')) attrs.opacity = Number(attrs.opacity ?? 1) * this.fade
+    }
     const now = new Set()
     for (const [k, v] of Object.entries(attrs)) {
       if (v === undefined || v === null) continue
@@ -269,6 +283,26 @@ export class Stage {
     }
     f.firstChild.setAttribute('stdDeviation', sd)
     return sd > 0.05 ? `url(#${id})` : undefined
+  }
+
+  /**
+   * Every node the scene drew this frame and that shows, named or not, with its owner (c.own; none
+   * for a node drawn outside one), layer and opacity: what the lifetimes checks compare with the
+   * declarations. Nested chapters (a join, a callback) are left out, as in boxes().
+   */
+  owners() {
+    const out = []
+    for (const key of this.order) {
+      if (!this.sceneKeys.has(key)) continue
+      const { node } = this.nodes.get(key)
+      if (node.tagName === 'g' || node.closest('[data-nest]')) continue
+      let opacity = 1
+      for (let p = node; p && p !== this.svg; p = p.parentElement) opacity *= Number(p.getAttribute('opacity') ?? 1)
+      if (opacity <= 0.001 || !node.textContent && node.tagName === 'text') continue
+      const layer = Object.keys(this.layers).find(k => this.layers[k].contains(node)) ?? (this.ui.contains(node) ? 'ui' : 'main')
+      out.push({ key, owner: node.getAttribute('data-owner') ?? null, layer, opacity, kind: node.getAttribute('data-kind') ?? '' })
+    }
+    return out
   }
 
   /**

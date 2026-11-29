@@ -8,6 +8,7 @@
 //   node cli.mjs render   --video DIR --clip ID --out MP4 [--quality draft|final] [--range A B]
 //   node cli.mjs boxes    --video DIR --clip ID --t SEC
 //   node cli.mjs boxesAt  --video DIR --requests JSON
+//   node cli.mjs ownersAt --video DIR --requests JSON
 //   node cli.mjs duration --video DIR --clip ID
 //   node cli.mjs look     --video DIR --out DIR   the look sheet: look-<n>.png per page, with its boxes
 //   node cli.mjs gl       --video DIR       the browser and the WebGL renderer the 3D stage gets (doctor prints it)
@@ -164,6 +165,19 @@ async function boxesAt(video, requests) {
   return { frames }
 }
 
+async function ownersAt(video, requests) {
+  const t = timeline(video)
+  const frames = await withPage(video, async page => {
+    const out = []
+    for (const r of requests) {
+      await drawn(page, r.clip, frameIn(t, r.clip, r.t))
+      out.push({ clip: r.clip, t: Number(r.t), ...await page.evaluate(() => window.studio.owners()) })
+    }
+    return out
+  })
+  return { frames }
+}
+
 async function render(video, clip, out, quality, range) {
   const q = QUALITY[quality ?? 'draft']
   if (!q) throw new Error(`unknown quality ${quality}`)
@@ -227,6 +241,7 @@ const ops = {
     return { clip: opt.clip, t: Number(opt.t), boxes: { boxes: frames[0].boxes } }
   },
   boxesAt: () => boxesAt(opt.video, JSON.parse(readFileSync(opt.requests, 'utf8'))),
+  ownersAt: () => ownersAt(opt.video, JSON.parse(readFileSync(opt.requests, 'utf8'))),
   duration: async () => duration(opt.video, opt.clip),
   look: () => look(opt.video, path.resolve(opt.out)),
   gl: () => withPage(opt.video, async (page, browser) => ({ backend: opt.gl ?? 'cpu', browser: browser.version(), ...await page.evaluate(() => window.studio.gl()) })),

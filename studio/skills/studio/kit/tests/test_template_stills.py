@@ -86,4 +86,4 @@ def test_template_stills_hash_as_recorded(tmp_path):
         RECORD.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
     if key not in record:
         pytest.skip(f"no template still hashes recorded for {key}; record them with STUDIO_RECORD_STILLS=1 before an engine change")
-    assert got == record[key]
+    assert {name: got.get(name) for name in record[key]} == record[key]      # a template added later has no record

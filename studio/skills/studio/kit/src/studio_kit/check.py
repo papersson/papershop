@@ -419,6 +419,12 @@ def _with_kind(video):
     return "kind" in settings.raw(video)
 
 
+def _declares(video):
+    """The lifetimes checks run where a scene declares owners (c.own), or for a film with a kind."""
+    from . import lifetimes
+    return _with_kind(video) or lifetimes.any_declared(video)
+
+
 class Context:
     """What a check's run reads: the video, the engine, the chapters due, and the boxes at the check
     samples, measured once for every check that reads them."""
@@ -445,6 +451,14 @@ class Context:
             from . import dense
             self._dense = dense.boxes(self.video, self.engine, self.clips)
         return self._dense
+
+    @property
+    def owners(self):
+        """The owners at the dense samples of the declared chapters (lifetimes.py), measured once."""
+        if getattr(self, "_owners", None) is None:
+            from . import lifetimes
+            self._owners = lifetimes.frames(self.video, self.engine, self.clips)
+        return self._owners
 
     @property
     def measured_boxes(self):
@@ -505,6 +519,10 @@ def _checks():
               help="a look: a highlight that moves other elements"),
         Check("pops", "dense", lambda x: m("dense").pops(x.video, x.dense, x.engine), _with_kind, chapter=True,
               help="a look: an element at full strength in one frame"),
+        Check("orphan", "owners", lambda x: m("lifetimes").orphan(x.video, x.owners), _declares, chapter=True,
+              help="in a chapter that calls c.own, a visible node no owner drew (lifetimes.py)"),
+        Check("owners", "owners", lambda x: m("lifetimes").owners(x.video, x.owners), _declares, chapter=True,
+              help="in a chapter that calls c.own, nothing but the ground under spoken words; with plan.json, looks at owners that outstay and subjects not shown"),
         Check("dead", "film", lambda x: m("motion").dead_beats(x.video, engine=x.engine), _never, help="motion: dead beats"),
         Check("loop", "film", lambda x: m("motion").loop_seam(x.video, x.engine), lambda v: bool(config(v).get("loop")),
               help="motion: a loop meets itself"),

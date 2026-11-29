@@ -149,6 +149,18 @@ class Engine:
         finally:
             Path(f.name).unlink(missing_ok=True)
 
+    def owners_at(self, requests):
+        """The owners each frame's scene declared and every node it drew that shows, with its owner,
+        layer and opacity (c.own, lifetimes.py), in one browser session: [{clip, t}] -> [{clip, t,
+        declared, nodes}]. Live only."""
+        self._plates(requests)
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(requests, f)
+        try:
+            return self._call("ownersAt", "--requests", f.name)["frames"]
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
     def boxes(self, clip, t):
         """Pixel boxes of every labelled element at clip time t."""
         self._plates([{"clip": clip, "t": t}])

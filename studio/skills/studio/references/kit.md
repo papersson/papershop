@@ -149,15 +149,26 @@ Boards and code components use eight-unit, centre-origin coordinates with y up.
 ```js
 export default function draw(c) {
   const {S, W, H, kit} = c
-  const p = c.P(c.cue('s1-enter') - 0.35, 0.35, kit.ease.out)
-  S.rect('pixel', W * 0.25, H * 0.12, W * 0.5, H * 0.76, {
-    fill: kit.C.cold, stroke: kit.C.edge, op: p, box: 'pixel', means: 'subject',
-  })
-  S.text('pixel-label', W / 2, H * 0.52, 'pixel', {
-    size: 56, anchor: 'middle', op: p,
+  c.ground(() => S.rect('floor', 0, H * 0.83, W, 4, {fill: kit.C.edge}))
+  c.own('pixel', ['01', '02'], p => {
+    S.rect('pixel', W * 0.25, H * 0.12 + 30 * (1 - p), W * 0.5, H * 0.76, {
+      fill: kit.C.cold, stroke: kit.C.edge, box: 'pixel', means: 'subject',
+    })
+    S.text('pixel-label', W / 2, H * 0.52, 'pixel', {size: 56, anchor: 'middle'})
   })
 }
 ```
+
+Write each thing on screen inside `c.own(name, span, draw)`. Its nodes fade in from the span's
+start and leave at the first word of the next sentence, so a picture leaves with its sentence
+unless its span says otherwise. A span is a sentence id, a range `['01', '02']`, or
+`{from, until}` with times or ids; `{leave: 'end'}` leaves at the span's last word. `draw` receives
+the fade `p` for a movement that goes with it. Owners nest, and `c.ground(draw)` holds furniture
+for the whole chapter. In a chapter that calls `c.own`, `studio check` fails a visible node drawn
+outside any owner (`orphan`) and spoken words over nothing but the ground (`owners`).
+`studio lifetimes VIDEO --chapter CLIP` prints what is on in each sentence.
+`templates/live/scenes/example-lifetimes.js` is a whole chapter. Chapters without `c.own` keep
+their hand-timed `c.P` opacities and are not checked this way.
 
 Nodes have stable keys. A node not drawn in a frame is hidden, and attributes reset between
 frames. Text keys identify text to the checks; name a shape with `{box: 'pixel'}` so bounds and
@@ -169,6 +180,7 @@ mapping in `video.json.legend` and keep it consistent in every chapter.
 | `c.t`, `c.dur` | Current clip time and duration in seconds. |
 | `c.at('01')`, `c.end('01')`, `c.word('01', 2)`, `c.phrase('01', 'new colour')` | Narration times within the clip. |
 | `c.cue('s1-enter')`, `c.P(start, seconds, ease)` | An event's local time and animation progress. |
+| `c.own(name, span, draw)`, `c.ground(draw)` | Declared lifetimes: what each thing is for and how long it stays. |
 | `c.S.rect`, `circle`, `text`, `line`, `path` | Keyed SVG primitives; templates show signatures and options. |
 | `c.S.strike`, `callout`, `closeUp`, `blur`, `el` | Subject treatments and an escape hatch for SVG elements. |
 | `c.asset(file)` | An asset URL that works on the desk and in the renderer. |

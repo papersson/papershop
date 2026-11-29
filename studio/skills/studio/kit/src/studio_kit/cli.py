@@ -270,6 +270,9 @@ COMMANDS = {
         A("--reason", required=True, help="why the moment is meant, in a sentence a reviewer can judge"),
         A("--by", help="who answers (the chapter's builder, the main session)"),
     ], "intended:main"),
+    "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
+        W("video"), A("--chapter", required=True),
+    ], "lifetimes:main"),
     "attention": ("the attention audit on a chapter's draft render: one thing lit, one place changing, still rests (staging.md)", [
         W("video"), A("--chapter", help="audit one chapter in its private work folder"),
         A("--where", action="store_true", help="list the clip seconds behind each measure"),
@@ -314,7 +317,7 @@ ENGINE_READS = {"boxes", "duration"}
 
 
 def reads_only(args):
-    return ((args.cmd == "clean" and args.dry_run) or (args.cmd in ("check", "attention") and args.chapter)
+    return ((args.cmd == "clean" and args.dry_run) or (args.cmd in ("check", "attention", "lifetimes") and args.chapter)
             or (args.cmd == "media" and args.action == "pull" and args.dry_run))
 
 
