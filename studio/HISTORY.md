@@ -3,6 +3,20 @@
 What each release changed and why, moved out of the skill's DESIGN.md so agents reading the skill
 see current rules, not their history. DESIGN.md keeps the standing rationale.
 
+## Loose ends of 0.40.0 (0.40.1)
+
+- The voice-drift hint was tried on real drift, and it does not hear an accent. On one film's
+  re-taken paragraphs (twenty takes of three paragraphs, labelled by blind listening), `studio
+  voice-check --drift` raised none of the seven drifting takes and one sound paragraph; a drifting
+  take sat farther from the film's voice than a sound one four times in five, which is too little to
+  act on. The command, its row and `kit.md` now say it hints at a different voice or setting, and
+  `polish.md` gives accent to a listener who can hear. Re-takes chosen blind (`studio takes`) are
+  the part that worked.
+- Without a key, `studio narrate` and `studio media` now name the general fix first (set
+  `ELEVENLABS_API_KEY`, or the `RCLONE_CONFIG_R2_*` variables, in the environment) and the papershop
+  checkout's encrypted secrets second. The old messages only made sense inside that checkout.
+- The core reading went from 13,283 words to 13,304.
+
 ## A good first cut with little involvement (0.40.0)
 
 One 23-minute film was polished for about 21 hours, and after ten rounds of review it still had 84

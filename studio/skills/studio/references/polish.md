@@ -38,8 +38,9 @@ round of the same one. Stop at the budget, or when a round finds only matters of
 
 Word and picture together; each thing's lifetime (`c.own`); where the eye is; scale and frame
 fill; rhythm and rests; motion; type and grid; one cast member, one meaning; what can be taken
-away; openings and joins; the film watched muted; the film heard without the picture; whether the
-mechanism is felt, not only told.
+away; openings and joins; the film watched muted; the film heard without the picture, by a
+listener who can hear, paragraph by paragraph, for a voice that changes accent; whether the mechanism
+is felt, not only told.
 
 ## After the film
 

@@ -19,8 +19,9 @@ Engines (narration.json "engine"):
                     `align` extra) and matched to the script; restarts are fine, the last full reading
                     of a paragraph wins. "recorded": takes (folder, default audio/takes), model.
                     48 kHz. See recorded.py.
-  elevenlabs        hosted; text not yet cached needs a key (eleven_key: ELEVENLABS_API_KEY, or
-                    decrypted from papershop's secrets/secrets.json). "elevenlabs": voice (a name from your voice list) or voice_id,
+  elevenlabs        hosted; text not yet cached needs a key (eleven_key: ELEVENLABS_API_KEY in the
+                    environment; a papershop checkout can decrypt it from its own secrets/secrets.json
+                    instead). "elevenlabs": voice (a name from your voice list) or voice_id,
                     model (default eleven_multilingual_v2; eleven_v4 works too; eleven_v3 returns no
                     timestamps), stability, similarity_boost, style, speed (v4 takes neither style nor
                     speed), seed. Each call gets the neighbouring paragraphs
@@ -417,10 +418,11 @@ def eleven_key():
     return secret("ELEVENLABS_API_KEY")
 
 
-NO_KEY = ("no ElevenLabs key, and this text is not in audio/elevenlabs_cache/ yet. This machine can't decrypt "
-          "papershop's secrets/secrets.json: in a cloud session, set SOPS_AGE_KEY in the environment's "
-          "variables and start a new session; elsewhere, `script/secrets init NAME` (see script/doctor). "
-          "Nothing was spent")
+NO_KEY = ("no ElevenLabs key, and this text is not in audio/elevenlabs_cache/ yet. Set ELEVENLABS_API_KEY in "
+          "the environment (in your shell's profile or the session's variables, never inline on a command line). "
+          "In a papershop checkout the key can come from its encrypted secrets/secrets.json instead: in a cloud "
+          "session, set SOPS_AGE_KEY in the environment's variables and start a new session; elsewhere, "
+          "`script/secrets init NAME` (see script/doctor). Nothing was spent")
 
 
 def eleven_call(key, method, path, body=None):

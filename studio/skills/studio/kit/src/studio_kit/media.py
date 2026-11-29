@@ -9,8 +9,9 @@ listed file stays listed. Objects are named by content, so a file that comes bac
 nothing, two videos sharing a sound share one object, and a download is checked against its hash
 before it replaces anything.
 
-The bucket speaks S3 (Cloudflare R2). Its credentials are papershop's RCLONE_CONFIG_R2_* secrets (the
-names rclone reads), from the environment or decrypted at the moment of a transfer; requests are
+The bucket speaks S3 (Cloudflare R2). Its credentials are the RCLONE_CONFIG_R2_* variables (the names
+rclone reads), from the environment, or in a papershop checkout decrypted from its secrets at the
+moment of a transfer; requests are
 signed here with AWS Signature V4, so no client needs installing.
 """
 import datetime
@@ -61,9 +62,11 @@ def sign(method, url, headers, access, secret, region="auto", now=None, payload=
 
 # --- the bucket ------------------------------------------------------------------------------------
 
-NO_KEYS = ("no media bucket credentials: this machine can't decrypt papershop's RCLONE_CONFIG_R2_* secrets. "
-           "In a cloud session, set SOPS_AGE_KEY in the environment's variables and allow the bucket's host; "
-           "elsewhere, `script/secrets init NAME` (see script/doctor). Nothing was transferred")
+NO_KEYS = ("no media bucket credentials. Set RCLONE_CONFIG_R2_ENDPOINT, RCLONE_CONFIG_R2_ACCESS_KEY_ID and "
+           "RCLONE_CONFIG_R2_SECRET_ACCESS_KEY in the environment (and STUDIO_MEDIA_BUCKET for a bucket of your "
+           "own). In a papershop checkout they can come from its encrypted secrets instead: in a cloud session, "
+           "set SOPS_AGE_KEY in the environment's variables and allow the bucket's host; elsewhere, "
+           "`script/secrets init NAME` (see script/doctor). Nothing was transferred")
 
 
 class Bucket:

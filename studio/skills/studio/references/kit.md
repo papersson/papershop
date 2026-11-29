@@ -105,8 +105,8 @@ ElevenLabs remains available in `narration.json.engine`, with its settings under
 Choose it before scene timing when the user asks. `--plan` reports work, `--fetch-only` fills the
 response cache, and `--yes` authorizes spending beyond the command's confirmation threshold.
 Commit `audio/elevenlabs_cache/` with the video, so a rebuild reuses paid responses and a machine without
-the key builds. Only text not yet cached needs the key (`ELEVENLABS_API_KEY`, or decrypted from
-papershop's `secrets/secrets.json`); never print it, echo it or write it inline on a command line. Do not change the voice as
+the key builds. Only text not yet cached needs the key (`ELEVENLABS_API_KEY` in the environment; a
+papershop checkout can decrypt it from its own secrets); never print it, echo it or write it inline on a command line. Do not change the voice as
 an incidental finishing step.
 
 `studio timeline VIDEO --events` rebuilds the shared timeline and prints each cue's absolute time,
@@ -344,7 +344,7 @@ that pronunciation or balance sounds right. A missing listening pass never block
 | `attention VIDEO [--chapter CLIP] [--movie FILE [--range A B]]` | staging.md's audit, of a fresh draft or an existing file. |
 | `variant VIDEO --chapter CLIP --scene FILE --out MP4`, `blind VIDEO NAME --pair CLIP OLD NEW` / `--tally` | Another version of a moment from `data/CLIP/variants/`, and a blind comparison with its tally. |
 | `frame-diff VIDEO OLD NEW`, `findings VIDEO --shared DIR`, `polish VIDEO --status` | The polish tools (`polish.md`). |
-| `voice-check VIDEO --drift`, `takes VIDEO --paragraph ID [--fetch] [--choose N]` | A paragraph whose voice sounds unlike the rest, and other takes of it chosen blind. |
+| `voice-check VIDEO --drift`, `takes VIDEO --paragraph ID [--fetch] [--choose N]` | A hint at a paragraph in a different voice or setting (it misses a drifting accent, which a listener hears), and other takes of a paragraph chosen blind. |
 | `pattern add VIDEO --chapter CLIP --range A B --name NAME --reason TEXT`, `pattern list` | Proven beats kept in the user's Studio home. |
 | `cut VIDEO [--stills-only] [--quality draft|final]` | Saved stills and an incremental playable version. |
 | `review-pack VIDEO --chapter CLIP [--cut N]` | Frame, motion and sound evidence from that cut, with one brief for the combined review and one for attention. |

@@ -5,8 +5,11 @@
         BANDS mel-spaced bands, the spectral centroid and the median pitch by autocorrelation); a
         paragraph whose distance from the film's median, in median absolute deviations per feature,
         exceeds DRIFT_MADS is a look ("listen to it beside its neighbours"). Synthesised voices can
-        drift in accent or timbre from one request to the next; a speaker model would hear it better,
-        but this needs no new dependency. Whether such features catch accent drift is unverified.
+        drift in accent or timbre from one request to the next. This measure is a hint at a different
+        voice or setting, not at an accent: on one film's real accent drift (three paragraphs, twenty
+        takes labelled by blind listening) it raised none of the seven drifting takes and one sound
+        paragraph, though a drifting take sat farther from the film's voice than a sound one four
+        times in five. For an accent, have a listener who can hear go through the paragraphs.
   studio takes VIDEO --paragraph ID [--count 3] [--fetch] [--yes]
         takes 0..count of the paragraph that begins at sentence ID (ElevenLabs: narration.json
         "retakes" and the seed, narration.py), which are cached, and with --fetch the missing ones,
@@ -22,7 +25,7 @@ from pathlib import Path
 from . import timeline as tl
 
 BANDS = 20          # mel bands in the timbre vector; enough to see spectral tilt without chasing phonemes
-DRIFT_MADS = 4.0    # median absolute deviations from the film's median timbre past which a paragraph is a look; uncalibrated on real drift, set so two paragraphs of one synthetic voice stay under it
+DRIFT_MADS = 4.0    # median absolute deviations from the film's median timbre past which a paragraph is a look; set so two paragraphs of one synthetic voice stay under it. One film's real accent drift scored 1.6 to 2.5 against a film median of 1.4, so no value of this number separates an accent
 FRAME = 2048        # samples per analysis frame at the narration's rate
 MIN_SECONDS = 1.0   # a paragraph shorter than this is too short to judge
 
@@ -106,7 +109,7 @@ def check(video):
             rows.append({"check": "drift", "clip": pid.split("_")[0], "t": round(a, 2), "end": round(b, 2), "ok": True,
                          "severity": "warning", "paragraph": pid,
                          "detail": f"paragraph {pid} sounds unlike the rest ({d:.1f} deviations from the film's voice): "
-                                   "listen to it beside its neighbours; `studio takes` makes another take"})
+                                   "listen to it beside its neighbours; `studio takes` makes another take. A quiet result here does not clear an accent"})
     return rows, far
 
 
