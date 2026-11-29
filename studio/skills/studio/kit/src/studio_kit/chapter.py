@@ -67,6 +67,8 @@ def check(video, clip, samples=3, only=None, fmt=None):
         if set(kinds) - {"script", "pauses", "staging", "code-view"}:
             Engine(work, fmt=fmt).stills(stills)
         atomic_json(output / "check.json", rows)
+        from . import keys, watch
+        watch.record_check(video, clip, keys.clip_key(work, timeline, clip, "check"))
         start = tl.clip(timeline, clip)['start']
         run = events.emit(video, 'checks.ran', 'Chapter checks ran', lane=clip,
                           source=f'.cache/chapters/{clip}/check.json')['id']

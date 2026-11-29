@@ -271,6 +271,13 @@ COMMANDS = {
         A("--by", help="who answers (the chapter's builder, the main session)"),
     ], "intended:main"),
     "world": ("walk the example (data/world.json) through every chapter and check it stays true", [V("video")], "world:main"),
+    "watch": ("render a chapter's draft and muted strip to watch, record what you saw (--note), or send drafts to a fresh viewer (--fresh)", [
+        W("video"), A("--chapter"), P("--note", help="a file with what you saw, muted at full speed"),
+        A("--fresh", action="store_true", help="every chapter draft to the configured watcher role"),
+    ], "watch:main_watch"),
+    "done": ("mark a chapter done: its current version checked, every look fixed or answered, and watched", [
+        V("video"), A("--chapter", required=True), A("message", nargs="*", help="what the event says"),
+    ], "watch:main_done"),
     "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
         W("video"), A("--chapter", required=True),
     ], "lifetimes:main"),
@@ -318,7 +325,7 @@ ENGINE_READS = {"boxes", "duration"}
 
 
 def reads_only(args):
-    return ((args.cmd == "clean" and args.dry_run) or (args.cmd in ("check", "attention", "lifetimes") and args.chapter)
+    return ((args.cmd == "clean" and args.dry_run) or (args.cmd in ("check", "attention", "lifetimes", "watch") and args.chapter)
             or (args.cmd == "media" and args.action == "pull" and args.dry_run))
 
 

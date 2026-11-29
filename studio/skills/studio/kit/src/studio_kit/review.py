@@ -5,11 +5,13 @@ import tempfile
 from . import proc
 
 
-def run_reviewer(text, runner=None, role="reader"):
+def run_reviewer(text, runner=None, role="reader", entry=None):
     """The answer of the configured command for `role` (roles.py: STUDIO_HOME/models.json; the reader
-    falls back to STUDIO_REVIEW_COMMAND, then `claude -p`), run on `text` in an empty directory."""
+    falls back to STUDIO_REVIEW_COMMAND, then `claude -p`), or of one chosen `entry` of it, run on
+    `text` in an empty directory."""
+    import shlex
     from . import roles
-    command = roles.command(role) or []
+    command = shlex.split(entry["command"]) if entry else roles.command(role) or []
     if runner is None and (not command or not shutil.which(command[0])):
         raise RuntimeError(f"No {role} command is available ({' '.join(command) or 'none configured'}). "
                            f"Name one in {roles.path()} or set STUDIO_REVIEW_COMMAND.")
