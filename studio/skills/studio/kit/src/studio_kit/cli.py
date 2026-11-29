@@ -270,6 +270,7 @@ COMMANDS = {
         A("--reason", required=True, help="why the moment is meant, in a sentence a reviewer can judge"),
         A("--by", help="who answers (the chapter's builder, the main session)"),
     ], "intended:main"),
+    "world": ("walk the example (data/world.json) through every chapter and check it stays true", [V("video")], "world:main"),
     "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
         W("video"), A("--chapter", required=True),
     ], "lifetimes:main"),

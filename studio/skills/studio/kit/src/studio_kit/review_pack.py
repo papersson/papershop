@@ -53,9 +53,18 @@ def attention(n, chapter, start):
 
 
 def context(video, chapter):
-    """What both reviewers read beside the pictures: the builder's answers to the checks (intended.py)."""
-    from . import intended
-    return intended.brief(video, chapter)
+    """What both reviewers read beside the pictures: the director's decisions (research/decisions.md),
+    the cast's meanings (data/cast.json) and the builder's answers to the checks (intended.py)."""
+    from . import intended, world
+    out = ''
+    decisions = Path(video) / 'research' / 'decisions.md'
+    if decisions.is_file() and decisions.read_text().strip():
+        out += ("\n\n## Director's decisions, not findings\n\nThe director decided these. Do not report them as findings; "
+                'say so only if one makes something else wrong.\n\n' + decisions.read_text().strip() + '\n')
+    cast = world.meanings(video)
+    if cast:
+        out += '\n\n## The cast\n\nEach member stands for one thing. A member drawn for something else is a finding.\n\n' + '\n'.join(cast) + '\n'
+    return out + intended.brief(video, chapter)
 
 
 def make(video, chapter, cut=None):

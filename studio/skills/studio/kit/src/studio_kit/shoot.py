@@ -3,7 +3,7 @@ import json
 import shlex
 from pathlib import Path
 
-from . import agent_hook, chapter, narration, script, settings, timeline as tl
+from . import agent_hook, chapter, narration, script, settings, world, timeline as tl
 from .env import ROOT
 
 
@@ -82,6 +82,11 @@ def prepare(video):
             lines += [f'- {f["role"]}, local {f["t"]} s: {video / f["file"]}' for f in frames]
         else:
             lines += ['No style frame recorded for this chapter. Report the missing look target to the main session.']
+        cast = world.meanings(video)
+        if cast:
+            lines += ['', '## The cast', '', 'Draw each member only through its module, and only for what it stands for:', *cast]
+        if (video / 'data' / 'world.json').exists():
+            lines += ['', '## The example', '', 'Read the example from data/world.json (kit.md); never retype its items. `studio world VIDEO` walks it through every chapter.']
         if bible:
             lines += ['', '## Kodawari bible', '',
                       'This film opted in to kodawari. The bible below is binding: its spine, palette, line, motion, cast, world and never-list override defaults. Report anything it does not cover to the main session.', '',
