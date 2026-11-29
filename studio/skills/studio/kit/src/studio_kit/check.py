@@ -46,7 +46,9 @@ import tempfile
 import shutil
 import struct
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from . import moments
 from . import proc
@@ -57,8 +59,6 @@ from .engine import Engine
 SLACK = 1.0                              # px of tolerance on box edges
 
 
-RENDERED = ("pacing", "flash")      # per-chapter checks that read the cut's rendered clips
-PER_CLIP = ("length", "determinism", "bounds", "legible", "overlap", "pacing", "flash", "inframe", "occluded")
 OVERLAP = 0.3                            # share of the smaller text box another text box may cover
 
 
@@ -313,9 +313,6 @@ def contrast_ratio(a, b):
 
 
 CHECKS = ("length", "determinism", "bounds")
-MORE = ("legible (text at least 18 px tall), overlap (no text on top of other text), pacing (crowding and dead time), flash (at most three flashes a second), "
-        "inframe (the narrated element stays in frame), occluded (a narrated 3D element is not hidden), legend (one colour, one meaning; with video.json legend), "
-        "provenance (assets used are recorded), dead and loop (motion)")
 
 
 def config(video):
@@ -390,89 +387,174 @@ def open_warnings(video, rows, kinds, samples=3, fmt=None):
             for r in entry["rows"]]
 
 
+# --- the table of checks ----------------------------------------------------------------------------
+# One row per check, in the order `studio check` runs them. scope says what a check reads: "video"
+# (files and the timeline, before any browser), "clip" (the engine, per chapter), "samples" (element
+# boxes at the check samples), "rendered" (the cut's rendered clips), "film" (the whole video through
+# the engine). chapter: incremental per chapter and part of `studio check --chapter`. default: whether
+# a run without --only includes it. A row that fails is a limit (it stops work) and a warning is a look
+# (fix it, or answer it with `studio intended`); see the tier function.
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    scope: str
+    run: Callable
+    default: Callable = lambda video: True
+    chapter: bool = False
+    help: str = ""
+
+
+def _exists(*parts):
+    return lambda video: Path(video, *parts).exists()
+
+
+def _never(video):
+    return False
+
+
+def _with_kind(video):
+    """New checks are on by default only for a film that names its kind (kinds.py), so a film made
+    before them checks exactly as it did."""
+    return "kind" in settings.raw(video)
+
+
+class Context:
+    """What a check's run reads: the video, the engine, the chapters due, and the boxes at the check
+    samples, measured once for every check that reads them."""
+
+    def __init__(self, video, samples, engine, fmt, default, clips, due, keys):
+        self.video, self.samples, self.engine, self.fmt, self.default = video, samples, engine, fmt, default
+        self.clips, self.due, self.keys, self._boxes = clips, due, keys, None
+
+    def clips_for(self, name):
+        """The chapters a check runs on: those due for it alone when it reads rendered clips (a cut can
+        make it due without re-running the others), else those due for any per-chapter check."""
+        return self.due.get(name, self.clips) if REGISTRY[name].scope == "rendered" else self.clips
+
+    @property
+    def boxes(self):
+        if self._boxes is None:
+            self._boxes = _boxes(self.video, self.samples, self.engine, self.clips)
+        return self._boxes
+
+    @property
+    def measured_boxes(self):
+        return self._boxes
+
+
+def _module(name):
+    import importlib
+    return importlib.import_module(f".{name}", __package__)
+
+
+def _checks():
+    m = _module
+    return [
+        Check("script", "video", lambda x: m("script_check").run(x.video), _exists("SCRIPT.md"),
+              help="the narration against the script rules (script_check.py; no browser)"),
+        Check("pauses", "video", lambda x: m("audio_check").guard(x.video),
+              help="no effect peaks over -24 dBFS during a spoken word"),
+        Check("staging", "video", lambda x: m("staging").check(x.video), _exists("staging.json"),
+              help="staging.json against the narration"),
+        Check("code-view", "video", lambda x: m("codeview").check(x.video), _exists("data", "codeview.json"),
+              help="data/codeview.json's folds and highlights"),
+        Check("screens", "video", lambda x: m("screens").check(x.video), _exists("data", "screens.json"),
+              help="data/screens.json's desktops, typing and sounds"),
+        Check("length", "clip", lambda x: length(x.video, x.engine, x.clips), chapter=True,
+              help="each clip's frame count equals the timeline's"),
+        Check("determinism", "clip", lambda x: determinism(x.video, x.samples, x.engine, x.clips), chapter=True,
+              help="sample frames rendered twice have the same hash"),
+        Check("inframe", "samples", lambda x: in_frame(x.video, x.samples, x.engine, x.boxes), chapter=True,
+              help="the narrated element stays in frame"),
+        Check("occluded", "samples", lambda x: occluded(x.video, x.samples, x.engine, x.boxes, x.clips), chapter=True,
+              help="a narrated 3D element is not hidden"),
+        Check("overlap", "samples", lambda x: overlap(x.video, x.samples, x.engine, x.boxes), chapter=True,
+              help="no text on top of other text"),
+        Check("legible", "samples", lambda x: m("motion").legible(x.video, x.samples, x.engine, x.boxes), chapter=True,
+              help="text at least 18 px tall"),
+        Check("bounds", "samples", lambda x: bounds(x.video, x.samples, x.engine, x.boxes), chapter=True,
+              help="every named element inside the frame"),
+        Check("legend", "film", lambda x: m("legend").check(x.video, x.samples, x.engine, x.measured_boxes, x.clips, x.fmt, x.keys),
+              help="one colour, one meaning; with video.json legend"),
+        Check("pacing", "rendered", lambda x: m("motion").pacing(x.video, x.engine, x.clips_for("pacing"), stills=not x.default),
+              chapter=True, help="crowding and dead time"),
+        Check("flash", "rendered", lambda x: m("motion").flashes(x.video, x.clips_for("flash"), x.fmt), chapter=True,
+              help="at most three flashes a second"),
+        Check("dead", "film", lambda x: m("motion").dead_beats(x.video, engine=x.engine), _never, help="motion: dead beats"),
+        Check("loop", "film", lambda x: m("motion").loop_seam(x.video, x.engine), lambda v: bool(config(v).get("loop")),
+              help="motion: a loop meets itself"),
+        Check("provenance", "film", lambda x: m("motion").provenance(x.video), _exists("assets", "provenance.json"),
+              help="assets used are recorded"),
+    ]
+
+
+REGISTRY = {c.name: c for c in _checks()}
+PER_CLIP = tuple(c.name for c in REGISTRY.values() if c.chapter)
+RENDERED = tuple(c.name for c in REGISTRY.values() if c.chapter and c.scope == "rendered")
+
+
+def more():
+    """The help line for --only: every check the table knows beyond the three that always run."""
+    return ", ".join(f"{c.name} ({c.help})" for c in REGISTRY.values() if c.name not in CHECKS)
+
+
+MORE = more()
+
+
+def chapter_checks(video):
+    """The checks `studio check --chapter` runs by default: the per-chapter rows of the table that are
+    on for this video."""
+    return [c.name for c in REGISTRY.values() if c.chapter and c.default(video)]
+
+
+def tier(row):
+    """A row's tier: "limit" for a failure, which stops work; "look" for a warning, which asks to be
+    fixed or answered with a reason (`studio intended`); "note" for information; None for a pass.
+    Derived from ok and severity, so the rows the checks made before tiers keep their shape."""
+    return row.get("tier") or ("limit" if not row["ok"] else "look" if row.get("severity") == "warning" else None)
+
+
 def run(video, samples=3, only=None, engine=None, fmt=None, everything=True, chapter=None):
-    """The checks. With everything=False, the per-chapter checks run only on chapters whose clip
-    key changed since they last passed (see changed_clips); a pass is remembered either way."""
+    """The checks of the table, in its order. With everything=False, the per-chapter checks run only on
+    chapters whose clip key changed since they last passed (see changed_clips); a pass is remembered
+    either way."""
     default = only is None
-    always = ("legible", "overlap", "pacing", "flash", "inframe", "occluded", "legend") + (("provenance",) if (Path(video) / "assets" / "provenance.json").exists() else ())
-    only = set(only or CHECKS + always)
-    known = set(CHECKS) | {"legible", "overlap", "pacing", "flash", "inframe", "occluded", "legend", "provenance", "dead", "loop", "script", "pauses", "staging", "code-view", "screens"}
-    if only - known:
-        raise SystemExit("unknown checks: " + ", ".join(sorted(only - known)))
-    preflight = []
-    if "script" in only or (default and (Path(video) / "SCRIPT.md").exists()):
-        from . import script_check
-        preflight += script_check.run(video)
-    if "pauses" in only or default:      # video-wide, from the sound alone; nothing without effects
-        from . import audio_check
-        preflight += audio_check.guard(video)
-    if "staging" in only or (default and (Path(video) / "staging.json").exists()):
-        from . import staging
-        preflight += staging.check(video)
-    if "code-view" in only or (default and (Path(video) / "data" / "codeview.json").exists()):
-        from . import codeview
-        preflight += codeview.check(video)
-    if "screens" in only or (default and (Path(video) / "data" / "screens.json").exists()):
-        from . import screens
-        preflight += screens.check(video)
-    if only <= {"script", "pauses", "staging", "code-view", "screens"}:
-        return preflight
+    only = set(only) if only else {c.name for c in REGISTRY.values() if c.default(video)}
+    if only - set(REGISTRY):
+        raise SystemExit("unknown checks: " + ", ".join(sorted(only - set(REGISTRY))))
+    chosen = [c for c in REGISTRY.values() if c.name in only]
+    before = Context(video, samples, None, fmt, default, None, {}, {})
+    rows = [r for c in chosen if c.scope == "video" for r in c.run(before)]
+    if all(c.scope == "video" for c in chosen):
+        return _finish(video, rows)
     engine = engine or Engine(video, fmt=fmt)
     kinds = sorted(only & set(PER_CLIP))
     keys, by_kind = changed_clips(video, kinds, samples, fmt)
     todo = set().union(*by_kind.values())
-    # pacing and flash read the cut's clips, so a cut can make them due alone: they don't re-run the others
+    # checks of the rendered clips can be due alone, after a cut: they don't re-run the others
     clips = None if everything else set().union(*(v for k, v in by_kind.items() if k not in RENDERED))
-    pacing_clips = None if everything else by_kind.get("pacing", set())
-    flash_clips = None if everything else by_kind.get("flash", set())
+    due = {k: None if everything else v for k, v in by_kind.items() if k in RENDERED}
     if chapter:
         clips = {chapter} if clips is None else clips & {chapter}
-        pacing_clips = {chapter} if pacing_clips is None else pacing_clips & {chapter}
-        flash_clips = {chapter} if flash_clips is None else flash_clips & {chapter}
+        due = {k: {chapter} if v is None else v & {chapter} for k, v in due.items()}
     if not everything:
         skipped = sorted(set(keys) - todo, key=lambda c: list(keys).index(c))
         print(f"check: {len(todo)} chapter(s) changed since their last pass"
               + (f"; skipping {', '.join(skipped)} (unchanged, passed before)" if skipped else "")
               + " (--all checks every chapter)", flush=True)
-    rows = preflight
-    if "length" in only:
-        rows += length(video, engine, clips)
-    if "determinism" in only:
-        rows += determinism(video, samples, engine, clips)
-    boxes = None
-    if only & {"bounds", "legible", "overlap", "inframe", "occluded"}:
-        boxes = _boxes(video, samples, engine, clips)
-        if "inframe" in only:
-            rows += in_frame(video, samples, engine, boxes)
-        if "occluded" in only:
-            rows += occluded(video, samples, engine, boxes, clips)
-        if "overlap" in only:
-            rows += overlap(video, samples, engine, boxes)
-        if "legible" in only:
-            from . import motion
-            rows += motion.legible(video, samples, engine, boxes)
-        if "bounds" in only:
-            rows += bounds(video, samples, engine, boxes)
-    if "legend" in only:      # video-wide: the other chapters' elements come from its cache
-        from . import legend
-        rows += legend.check(video, samples, engine, boxes, clips, fmt, keys)
-    if "pacing" in only:
-        from . import motion
-        rows += motion.pacing(video, engine, pacing_clips, stills=not default)
-    if "flash" in only:
-        from . import motion
-        rows += motion.flashes(video, flash_clips, fmt)
-    if "dead" in only:
-        from . import motion
-        rows += motion.dead_beats(video, engine=engine)
-    if "loop" in only or (default and config(video).get("loop")):
-        from . import motion
-        rows += motion.loop_seam(video, engine)
-    if "provenance" in only:
-        from . import motion
-        rows += motion.provenance(video)
+    ctx = Context(video, samples, engine, fmt, default, clips, due, keys)
+    for c in chosen:
+        if c.scope != "video":
+            rows += c.run(ctx)
     remember(video, rows, keys, kinds, samples, fmt)
-    return rows + open_warnings(video, rows, kinds, samples, fmt)
+    return _finish(video, rows + open_warnings(video, rows, kinds, samples, fmt))
+
+
+def _finish(video, rows):
+    """The rows with the builder's answers (intended.py) matched to the looks."""
+    from . import intended
+    return intended.apply(video, rows)
 
 
 def summary(rows):
@@ -497,8 +579,10 @@ def main(args):
         rows = run(args.video, args.samples, only, fmt=args.format, everything=getattr(args, "all", False))
     for r in rows:
         where = f"{r['clip']}" + (f" t={r['t']}" if "t" in r else "")
-        mark = "WARN" if r.get("severity") == "warning" else "skip" if r.get("skipped") else "ok  " if r["ok"] else "FAIL"
+        mark = ("LOOK" if tier(r) == "look" else "note" if tier(r) == "note" else "skip" if r.get("skipped")
+                else "ok  " if r["ok"] else "FAIL")
         again = " (open since an earlier check; the chapter is unchanged)" if r.get("remembered") else ""
-        print(f"{mark}  {r['check']:11} {where:16} {r['detail']}{again}".rstrip())
+        answer = f" (intended: {r['intended']})" if r.get("intended") else ""
+        print(f"{mark}  {r['check']:11} {where:16} {r['detail']}{again}{answer}".rstrip())
     print(summary(rows))
     return 1 if any(not r["ok"] for r in rows) else 0

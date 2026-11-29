@@ -52,6 +52,12 @@ def attention(n, chapter, start):
         + '\n\nUse an empty findings list when the eye always had one place to go and nothing misled. Each finding becomes a suggested desk note.\n')
 
 
+def context(video, chapter):
+    """What both reviewers read beside the pictures: the builder's answers to the checks (intended.py)."""
+    from . import intended
+    return intended.brief(video, chapter)
+
+
 def make(video, chapter, cut=None):
     video = Path(video).resolve()
     n, rec = cuts.resolve(video, cut)
@@ -98,8 +104,9 @@ def make(video, chapter, cut=None):
               'Do not edit the video. Write findings.json using absolute video seconds and this shape:\n\n'
               + shape(n, chapter, tl.clip(t, chapter)['start'], 'Describe the observed issue and a specific proposed change.')
               + '\n\nUse an empty findings list when you found no issues. Each finding becomes a suggested desk note.\n')
-    (out / 'PROMPT.md').write_text(prompt)
-    (out / 'ATTENTION.md').write_text(attention(n, chapter, tl.clip(t, chapter)['start']))
+    shared = context(video, chapter)
+    (out / 'PROMPT.md').write_text(prompt + shared)
+    (out / 'ATTENTION.md').write_text(attention(n, chapter, tl.clip(t, chapter)['start']) + shared)
     return out
 
 

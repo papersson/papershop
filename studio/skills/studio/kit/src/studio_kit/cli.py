@@ -258,6 +258,13 @@ COMMANDS = {
         A("--format", help="check this format's layout (9:16, 1:1); default 16:9"),
         A("--all", action="store_true", help="check every chapter, not only those changed since their last pass"),
     ], "check:main"),
+    "intended": ("answer a check's look-here row with the reason it is meant (a limit cannot be answered)", [
+        V("video"), A("--chapter", help="the chapter whose check it is (default: a video-wide check)"),
+        A("--check", required=True), A("--at", type=float, help="clip seconds of the row (its t)"),
+        A("--to", type=float, help="the end of the row's range, when it has one"),
+        A("--reason", required=True, help="why the moment is meant, in a sentence a reviewer can judge"),
+        A("--by", help="who answers (the chapter's builder, the main session)"),
+    ], "intended:main"),
     "attention": ("the attention audit on a chapter's draft render: one thing lit, one place changing, still rests (staging.md)", [
         W("video"), A("--chapter", help="audit one chapter in its private work folder"),
         A("--where", action="store_true", help="list the clip seconds behind each measure"),

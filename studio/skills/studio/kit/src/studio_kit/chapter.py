@@ -59,7 +59,7 @@ def check(video, clip, samples=3, only=None, fmt=None):
     from .engine import Engine
     with working_copy(video, clip) as (work, timeline):
         # Keep other chapter ids in the timeline: cache keys need to distinguish their code from helpers.
-        kinds = only or list(checks.CHECKS) + ["legible", "overlap", "pacing", "flash", "inframe", "occluded"]
+        kinds = only or checks.chapter_checks(work)
         rows = checks.run(work, samples, kinds, fmt=fmt, chapter=clip)
         output = Path(video) / ".cache" / "chapters" / clip
         stills = [{"clip": clip, "t": r["t"], "out": str(output / f"frame-{i}.png"), "scale": 0.5}
