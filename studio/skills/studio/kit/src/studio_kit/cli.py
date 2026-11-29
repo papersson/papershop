@@ -274,6 +274,8 @@ COMMANDS = {
         W("video"), A("--chapter", help="audit one chapter in its private work folder"),
         A("--where", action="store_true", help="list the clip seconds behind each measure"),
         P("--json", help="also write the measures here"),
+        P("--movie", help="audit this existing file of the chapter (from its start) instead of a fresh render"),
+        A("--range", nargs=2, type=float, metavar=("A", "B"), help="with --movie: only these clip seconds"),
     ], "attention:main"),
     "sheets": ("contact sheets, a phone-width sheet, strips and full-resolution label crops", [
         W("video"), P("outdir"), A("--cut", type=int),

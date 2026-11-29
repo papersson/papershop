@@ -89,3 +89,13 @@ def test_the_command_is_wired():
     from studio_kit import cli
     help_, _, handler = cli.COMMANDS["attention"]
     assert handler == "attention:main"
+
+
+def test_fill_counts_samples_whose_lit_subject_spans_the_frame():
+    wide = frame((0, 100, 30), (400, 100, 30))           # two lit marks spanning most of the width
+    small = frame((200, 100, 30))
+    s = a.summarise(a.analyse(hold(wide, 2) + hold(small, 2)), "s1")
+    assert 0.4 <= s["fill"] <= 0.6
+    assert any(w.startswith("fill") for w in a.verdict(s, new=True)[1])
+    assert not any(w.startswith("fill") for w in a.verdict(s)[1])     # a film without a kind audits as before
+    assert a.summarise(a.analyse(hold(np.zeros((a.H, a.W, 3), np.uint8), 1) + hold(wide, 2)), "s1")["fill"] == 1.0

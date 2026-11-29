@@ -60,6 +60,17 @@ def sentence_at(t, clip, at):
     return s["id"], digest(s.get("text", ""))
 
 
+def about(t, row):
+    """(id, text hash) of the sentence a row is about: the one it names (a new sentence over a still
+    picture), else the one spoken at its start."""
+    if not t:
+        return None, None
+    if row.get("sentence"):
+        s = next((s for s in t["tracks"].get("narration", []) if s["id"] == row["sentence"]), None)
+        return (s["id"], digest(s.get("text", ""))) if s else (None, None)
+    return sentence_at(t, row.get("clip"), span(row)[0]) if span(row)[0] is not None else (None, None)
+
+
 def span(row):
     a = row.get("t", row.get("from"))
     b = row.get("end", row.get("to", a))
@@ -95,7 +106,7 @@ def apply(video, rows):
     for r in rows:
         if tier(r) != "look":
             continue
-        here = sentence_at(t, r.get("clip"), span(r)[0]) if t and span(r)[0] is not None else (None, None)
+        here = about(t, r)
         for i, a in enumerate(answers):
             if a["check"] == r["check"] and a.get("clip") == r.get("clip") and overlaps(span(r), span(a)) \
                     and (a.get("sentence"), a.get("text")) == here:
@@ -129,7 +140,9 @@ def add(video, check, reason, clip=None, at=None, to=None, by="", rows=None):
             raise SystemExit(f"{check} at {r.get('t')} is a limit, which stops work: fix it rather than answer it "
                              f"({r.get('detail', '')})")
     t = _timeline(video)
-    sid, text = sentence_at(t, clip, at) if t and clip and at is not None else (None, None)
+    row = next((r for r in rows or [] if r["check"] == check and r.get("clip") == clip and checks.tier(r) == "look"
+                and overlaps(span(r), here)), {"clip": clip, "t": at})
+    sid, text = about(t, row) if clip and at is not None else (None, None)
     entry = {"check": check, "clip": clip, "from": at, "to": to if to is not None else at, "sentence": sid,
              "text": text, "reason": reason.strip(), "by": by, "at": clock.strftime("%Y-%m-%d %H:%M")}
     f = file_for(video, clip)

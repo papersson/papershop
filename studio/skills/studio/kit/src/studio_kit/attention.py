@@ -5,7 +5,7 @@ stillness in every marked rest. These are references/staging.md's measures, port
 film's audit (click-save-film/tools/attention.py, which held Act 4 to them), so a chapter agent can
 see a staging mistake on its own render before any reviewer does.
 
-  studio attention VIDEO [--chapter CLIP] [--where] [--json FILE]
+  studio attention VIDEO [--chapter CLIP] [--where] [--json FILE] [--movie FILE [--range A B]]
 
 Renders each chapter as a draft (a chapter agent's in its private work folder), samples it at
 5 fps, 480 by 270, in tiles of 15 px (32 by 18), and prints one row per chapter against the aims.
@@ -17,7 +17,10 @@ of `split`; a thing travelling under a following camera can read as a far jump.
 Aims, with the Save film's Act 4 before staging in brackets: lit_over2 under 15% (82%), split under
 8% (26%), far_jumps under 10% (27%), fast_onsets under 10% (22%), hero at least 3% (1.6%),
 rest_motion 0 s, and no bursts: a group of three or more separate things arriving in the same
-instant, where staging.md wants them one at a time (a stagger).
+instant, where staging.md wants them one at a time (a stagger). For a film with a kind, `fill` (the
+share of drawn samples whose lit subject spans FILL_SPAN of the frame's width or height) aims at
+FILL_AIM. --movie audits an existing file (a saved cut's chapter, a variant) instead of a fresh
+render, --range a part of it.
 """
 import json
 import tempfile
@@ -30,6 +33,10 @@ GX, GY = W // T, H // T
 AIMS = [("lit_over2", 0.15, "max"), ("split", 0.08, "max"), ("far_jumps", 0.10, "max"),
         ("fast_onsets", 0.10, "max"), ("hero", 0.03, "min"), ("rest_motion", 0.0, "fail"), ("bursts", 0, "none")]
 BURST = 3          # separate new things in one sample (0.2 s) that make a group arriving all at once
+FILL_SPAN = 0.6    # share of the frame's width or height the lit subject spans to fill it; one film's own frame-fill measure (2026-11)
+FILL_AIM = 0.8     # share of drawn samples that should fill the frame; the analysis's proposal, a look for films with a kind, uncalibrated
+DARK = 0.002       # drawn share under which a sample is a dark frame (a black beat, a fade), left out of fill
+NEW_AIMS = [("fill", FILL_AIM, "min")]   # aims that apply only to a film with a kind, so older films audit as before
 
 
 def _np():
@@ -92,6 +99,26 @@ def distance(a, b):
     return ((a[0] - b[0]) ** 2 + ((a[1] - b[1]) * 9 / 16) ** 2) ** .5
 
 
+def _drawn(lum):
+    """The tiles where anything is visibly there: different from the frame's median ground."""
+    np = _np()
+    return tiles((np.abs(lum - np.median(lum)) > 14).astype(float)) > .02
+
+
+def drawn_share(im):
+    """The share of a frame's tiles that hold anything (analyse's `drawn`), for one RGB frame."""
+    np = _np()
+    return float(_drawn(np.asarray(im, float) @ np.array([.2126, .7152, .0722])).mean())
+
+
+def span(mask):
+    """The larger of the width and height share of the frame the marked tiles' bounding box spans."""
+    ys, xs = mask.nonzero()
+    if not len(ys):
+        return 0.0
+    return max((xs.max() - xs.min() + 1) / GX, (ys.max() - ys.min() + 1) / GY)
+
+
 def analyse(images):
     """One row per frame from RGB arrays of shape (H, W, 3)."""
     np = _np()
@@ -100,12 +127,11 @@ def analyse(images):
         im = np.asarray(im, float)
         lum = im @ np.array([.2126, .7152, .0722])
         sat = im.max(2) - im.min(2)
-        ground = np.median(lum)
-        drawn = tiles((np.abs(lum - ground) > 14).astype(float)) > .02                    # anything visibly there
+        drawn = _drawn(lum)                                                                # anything visibly there
         strong = tiles(((lum > 150) | ((sat > 70) & (lum > 110))).astype(float)) > .03    # full ink or a colour
         lit = comps(strong)
         r = dict(drawn=float(drawn.mean()), lit=len(lit), share=float(strong.sum() / max(1, drawn.sum())),
-                 big=max((len(c) for c in lit), default=0) / (GX * GY))
+                 big=max((len(c) for c in lit), default=0) / (GX * GY), span=float(span(strong)))
         # Things that were not there a sample ago, each at least three tiles: a group arriving at once
         # shows as several of them in the same sample, a stagger as one or two per sample.
         r["born"] = 0 if was is None else group_size([c for c in comps(drawn & ~was) if len(c) >= 3])
@@ -198,13 +224,21 @@ def summarise(rows, name, rests=(), where=False):
         still=sum(1 for r in rows if not r["moving"]) / n, onsets=len(onsets),
         onset_gap=_median(gaps), fast_onsets=sum(1 for g in gaps if g < 1.2) / max(1, len(gaps)),
         jump=_median(jumps), far_jumps=sum(1 for j in jumps if j > .3) / max(1, len(jumps)),
-        holds_2s=sum(1 for h in holds if h >= 2), longest_hold=max(holds, default=0), bursts=len(bursts))
+        holds_2s=sum(1 for h in holds if h >= 2), longest_hold=max(holds, default=0), bursts=len(bursts),
+        fill=_fill(rows))
 
 
-def verdict(s):
-    """(failures, warnings): the aims this chapter's measures miss, each as one line."""
+def _fill(rows):
+    """The share of samples that are not dark whose lit subject spans FILL_SPAN of the frame."""
+    shown = [r for r in rows if r["drawn"] >= DARK]
+    return sum(1 for r in shown if r.get("span", 0) >= FILL_SPAN) / len(shown) if shown else 0.0
+
+
+def verdict(s, new=False):
+    """(failures, warnings): the aims this chapter's measures miss, each as one line. new: also the
+    aims for a film with a kind (NEW_AIMS)."""
     fails, warns = [], []
-    for key, aim, kind in AIMS:
+    for key, aim, kind in AIMS + (NEW_AIMS if new else []):
         v = s[key]
         if kind == "fail" and v > aim:
             fails.append(f"{key} {v:.1f} s, aim {aim:g} s: the picture moves during a marked rest")
@@ -217,11 +251,12 @@ def verdict(s):
     return fails, warns
 
 
-def read_frames(movie):
-    """RGB frames of a video at FPS, W by H, through ffmpeg."""
+def read_frames(movie, start=None, end=None):
+    """RGB frames of a video at FPS, W by H, through ffmpeg; from `start` to `end` seconds when given."""
     np = _np()
     from . import proc
-    raw = proc.ffmpeg("-i", movie, "-vf", f"fps={FPS},scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    window = (["-ss", f"{start:.3f}"] if start else []) + (["-to", f"{end:.3f}"] if end is not None else [])
+    raw = proc.ffmpeg(*window, "-i", str(movie), "-vf", f"fps={FPS},scale={W}:{H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
                       capture_output=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
 
@@ -232,7 +267,7 @@ def rests_of(timeline, clip):
             for n in timeline["tracks"]["narration"] if n.get("clip") == clip and n.get("pause")]
 
 
-def audit(folder, timeline, clips, where=False):
+def audit(folder, timeline, clips, where=False, new=False):
     from .engine import Engine
     engine = Engine(folder)
     out = []
@@ -241,14 +276,24 @@ def audit(folder, timeline, clips, where=False):
             movie = Path(tmp) / f"{clip}.mp4"
             engine.render(clip, str(movie), "draft")
             s = summarise(analyse(read_frames(movie)), clip, rests_of(timeline, clip), where)
-            s["fail"], s["warn"] = verdict(s)
+            s["fail"], s["warn"] = verdict(s, new)
             out.append(s)
     return out
 
 
+def audit_file(movie, timeline, clip, span=None, where=False, new=False):
+    """The audit of an existing file holding the chapter `clip` from its start: a saved cut's chapter,
+    a variant, a blind panel's version; `span` (a, b) clip seconds audits part of it."""
+    a, b = span or (None, None)
+    rests = [(x - (a or 0), y - (a or 0)) for x, y in rests_of(timeline, clip)] if timeline else []
+    s = summarise(analyse(read_frames(movie, a, b)), clip, rests, where)
+    s["fail"], s["warn"] = verdict(s, new)
+    return s
+
+
 COLS = [("clip", "{}"), ("seconds", "{:.0f}"), ("lit_over2", "{:.0%}"), ("split", "{:.0%}"), ("far_jumps", "{:.0%}"),
         ("fast_onsets", "{:.0%}"), ("hero", "{:.1%}"), ("rest_motion", "{:.1f}"), ("still", "{:.0%}"),
-        ("onsets", "{}"), ("onset_gap", "{:.1f}"), ("bursts", "{}"), ("whole_frame_s", "{:.1f}")]
+        ("onsets", "{}"), ("onset_gap", "{:.1f}"), ("bursts", "{}"), ("whole_frame_s", "{:.1f}"), ("fill", "{:.0%}")]
 
 
 def report(rows):
@@ -261,18 +306,26 @@ def report(rows):
 
 def main(args):
     from . import timeline as tl
+    from . import kinds
     video = Path(args.video)
-    if args.chapter:
+    new = kinds.declared(video) is not None
+    if getattr(args, "movie", None):
+        if not args.chapter:
+            raise SystemExit("--movie needs --chapter: the chapter the file holds, from its start")
+        rows = [audit_file(args.movie, tl.load(video), args.chapter, args.range, args.where, new)]
+        dest = None
+    elif args.chapter:
         from . import chapter
         with chapter.working_copy(video, args.chapter) as (work, timeline):
-            rows = audit(work, timeline, [args.chapter], args.where)
+            rows = audit(work, timeline, [args.chapter], args.where, new)
         dest = video / ".cache" / "chapters" / args.chapter / "attention.json"
     else:
         timeline = tl.load(video)
-        rows = audit(video, timeline, [c["id"] for c in timeline["tracks"]["scene"]], args.where)
+        rows = audit(video, timeline, [c["id"] for c in timeline["tracks"]["scene"]], args.where, new)
         dest = video / ".cache" / "attention.json"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(json.dumps(rows, indent=1))
+    if dest:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(rows, indent=1))
     if args.json:
         Path(args.json).write_text(json.dumps(rows, indent=1))
     print(report(rows))
