@@ -3,6 +3,65 @@
 What each release changed and why, moved out of the skill's DESIGN.md so agents reading the skill
 see current rules, not their history. DESIGN.md keeps the standing rationale.
 
+## A good first cut with little involvement (0.40.0)
+
+One 23-minute film was polished for about 21 hours, and after ten rounds of review it still had 84
+serious findings, almost none about taste: pictures that stayed after their sentence, an empty screen
+under narration, text sliding over text in a move, an example retyped differently from chapter to
+chapter. This release moves each kind of mistake to the earliest place that can stop it. All of it
+is reasoned from that one film.
+
+- Checks are one table, and every row has a tier: a `limit` stops work, a `look` names a place to
+  inspect and can be answered with `studio intended VIDEO --chapter CLIP --check NAME --at T
+  --reason TEXT`. An answer reaches both review briefs and lapses when its sentence changes.
+- A film has a kind, `overview`, `topic` or `polished` (`studio new --kind`, `studio kind`), which
+  sets the panel, the bible and the reviewer count. A film without one is a topic, or polished with
+  kodawari, so every existing film shoots as before; read once from every film in the home, each
+  derived the kind its flags already implied.
+- Models by role in `STUDIO_HOME/models.json` (reader, watcher, judge, with families); without it
+  the panel reads as it did, and `studio preflight` lists the roles.
+- Pixel checks on a chapter's rendered clip: `empty` (under 1% drawn for a second of speech) and
+  `stale` (a sentence starting inside a 4 s stretch where the picture does not change). On the one
+  film's saved clips, an earlier cut's 2 s empty screen gave one row, another cut's 11 s still
+  stretch under a new sentence was found (with one 5 s stretch beside it), and the accepted cut's
+  empty check gave none. `studio attention` gains `fill` and `--movie FILE
+  --range A B`.
+- Dense box checks every fifth frame: `overlap-dense`, `cutoff`, `legible-dense`, `symbols`,
+  `layout-shift` and `pops`, all looks. A two-minute chapter's samples take about 8 s.
+- Declared lifetimes: `c.own(name, span, draw)` and `c.ground(draw)` tag what a scene draws and
+  fade it with its span, so a picture leaves with its sentence by default. In a chapter that calls
+  them, `orphan` and `owners` fail an undeclared node and spoken words over nothing but the ground;
+  `plan.json` adds looks at owners that outstay and missing subjects. `studio lifetimes` prints
+  them per sentence; `templates/live/scenes/example-lifetimes.js` is a whole chapter.
+- Decisions as data: `data/world.json` with `studio world` and its check, `data/cast.json` with
+  the `cast` look, and `research/decisions.md`, which every review brief carries with the cast.
+- `studio watch` (a muted self-watch, recorded per version, and `--fresh` for a configured
+  watcher) and `studio done`, which ends a chapter job only when its current version is checked,
+  every look is fixed or answered, and a watch is recorded. It cannot prove anyone watched.
+- A render-time table in `studio stage --report`, slow only against the video's own earlier cuts.
+- `studio blind` (two or more versions under random letters, the key kept apart, a tally that never
+  guesses) and `studio variant`. Starting the judges stays with the main session.
+- An opt-in `references/polish.md` with `studio frame-diff`, `studio findings --shared` and
+  `studio polish --status`.
+- Voice: a test holds the narration cache names to those recorded before this release, so no paid
+  response is fetched again; `retakes` in narration.json, `studio takes` (ElevenLabs only; Kokoro
+  gives the same audio for the same text) and `studio voice-check --drift`, calibrated on synthetic
+  audio only.
+- `studio pattern add|list` keeps proven beats in `STUDIO_HOME/patterns/`, listed by name in every
+  chapter job, and `studio publish` appends each film's first-cut findings to
+  `STUDIO_HOME/films.jsonl`.
+- Stand-in numbers prompt instead of failing: bounds, overlap, dead (now leaving marked rests
+  alone), staging's timing rules and the code-view lead are looks, and text size is one setting,
+  `min_text_px`, 26 px by default. This loosens checks for existing films, as some failures become
+  prompts, and text between 18 and 26 px now raises a prompt. The publish gate and the desk still
+  stop on a look that used to fail until it is fixed or answered.
+
+Not built, as the evidence is one film: a comparison of the dense and pixel checks against the
+previous cut, Kokoro re-takes, a Kokoro two-voice drift test, and the lifetimes check on 3D
+elements. The core reading went from 12,065 words to 13,283; SKILL.md went from 120 lines to 113
+by moving passages that restated shoot.md. The live engine changed (owners and box text, same
+pixels, held by stored template stills), so every clip of every film re-renders once.
+
 ## A cut's stills share the browsers too (0.39.1)
 
 After 0.39.0 the slowest step of a cut was its stills: 250 of them took 63 s in one browser while

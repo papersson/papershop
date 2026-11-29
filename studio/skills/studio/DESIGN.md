@@ -144,7 +144,72 @@ only the actual marked prediction interval and discounts ambient motion.
 Small readable label arrivals count. Pixel changes cannot prove semantic novelty: ornamental
 movement is not a valid fix, and the existing review still judges reading demand. Asset provenance and code-view checks preserve
 source relationships. Some checks are heuristic warnings; the story explains whether a hold or
-an overlap is intentional.
+an overlap is intentional. Pacing measures stillness whatever is said over it; the `stale` look
+asks only where a new sentence starts over a picture that does not change.
+
+## Numbers that stop work, and numbers that say "look here"
+
+One long polish showed what fixed numbers do to work: a word cap pushed guidance out of the file it
+belonged in, a brief that expected a number of findings made reviewers fill it, and a scoring rule
+hid real progress. So every check row has a tier. A `limit` stops work: an outside limit (WCAG's
+flashes), a measured floor, or determinism and consistency (the engine and the timeline disagree,
+a scene breaks its own declarations, the example contradicts itself). Every other number is a
+`look`: the row names the place and what to inspect, and the builder fixes it or answers it with
+`studio intended` and a reason. The answer lives in a file the chapter's agent owns, reaches both
+reviewers' briefs, and lapses when the sentence under it changes, because the reason may no longer
+hold. Every new number carries its reason and origin on its own line (`test_constants.py`). Where
+two versions exist, a blind comparison of them is the main signal: it judged better than scores
+against fixed rules.
+
+Decided in 0.40.0: the stand-in numbers that failed became looks, as a correct film can break each
+for a reason. These are bounds (an exit through the edge), overlap, dead (which now also leaves
+marked rests alone), staging's settle and question-pause times and its intro-under-voice and
+loop-runs-on rules, and the code-view highlight lead. Text size is one setting, `min_text_px`,
+26 px at 1080p by default, which was already staging.md's rule; the kit had failed only under
+18 px. This loosens the inner loop for existing films and adds one prompt: text between 18 and
+26 px. The publish gate and the desk keep treating a look that used to fail (and text under 18 px)
+as failing until it is fixed or answered, so no film ships past one unseen. Eye travel keeps both
+numbers with different jobs: about 350 px is staging's aim, and the audit's 0.3 of the frame is
+where it flags. Frame fill has one aim, 80% of the drawn time with the lit subject spanning 60% of
+width or height, taken from one film's own measure and only for films with a kind.
+
+Left open for the owner, for want of evidence: whether 26 px is a measured floor or a taste (no
+legibility test in Studio backs either number); the pause guard's -24 dBFS and the hitstop frame
+range, which were not verified well enough to touch; that taste.md asks for 1.5 to 3 s of
+stillness after a key point and 3 to 4 s at a section break while pacing warns at 3 s and dead
+and stale look at 4 s, so a correct section pause outside a marked breath still prompts; the
+attention aims, which come from one film's act; and whether `staging.json` is kept at all, as no
+film has used it since per-sentence plans arrived.
+
+The new checks are calibrated on one film's chapter clips, read without changing them. An empty
+screen is a look under 1% drawn for a second of speech: the cut that had a two-second empty screen
+gives one row, and its accepted successor, whose nearly empty runs were cross-fades of at most
+0.6 s, gives none. A still picture under a new sentence is a look at 4 s: read literally, "no
+change for four seconds under narration" gave about thirty prompts on the accepted cut, nearly all
+inside one sentence; read as a sentence starting inside the stretch, about eight, the longest
+5.5 s. They are on by default only for a film that names its kind, so a film made before them
+checks as it did.
+
+## Pictures leave with their sentence by construction
+
+Visibility was opacity computed by hand per element, so nothing tied a picture to its sentence
+and a forgotten fade-out left it on screen. `c.own(name, span, draw)` makes leaving the default:
+its nodes carry the owner and fade with the span. Owners are a tag and a multiplier on each node,
+not an SVG group, because a group would pull every child into one layer and the camera layers
+would break. With no owner set the stage runs exactly as before, which the template stills hold
+to stored hashes. Declarations name the element; the pixel checks on the rendered clip cover every
+film, declared or not, but can only name a time. Both are kept. Decisions every chapter must
+share (the example, the cast's meanings, the director's rulings) are data the scenes and briefs
+read, because a fact retyped per chapter drifts.
+
+## Judges are configured, never assumed
+
+How agents start, and which models a user has, differs per person. The kit owns what is general
+about a blind comparison (random letters, a key kept away from the judges, the brief, the verdict
+format and a tally that never guesses) and leaves starting the judges to the main session. Roles
+come from the user's `models.json`; with none, the panel reads as it always did and fresh viewers
+and judges are the main session's own agents. The blinding keeps context from a judge, not
+secrets, like the panel's empty folder.
 
 Setup is inspectable through preflight and doctor. The launcher enters a pinned environment and
 caches it to avoid repeated startup cost. Exports keep separate layouts and cache keys while
