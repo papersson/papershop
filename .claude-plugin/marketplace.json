@@ -47,6 +47,12 @@
       "source": "./correctness",
       "version": "0.2.0",
       "description": "Find the bugs example tests cannot reach in stateful, concurrent or message-driven code: a property catalog with evidence, verified fakes, a workload with faults (Hegel, or Bombadil for UIs), input review, mutation testing and an audit of stored data. Follows Antithesis's public skills, without needing the product."
+    },
+    {
+      "name": "dare",
+      "source": "./dare",
+      "version": "0.1.0",
+      "description": "Set an engineering target an order of magnitude past comfortable (100x faster, half the code, every bug as a property, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time, then chase it and report the verified number, the floor and estimated against actual time."
     }
   ]
 }
