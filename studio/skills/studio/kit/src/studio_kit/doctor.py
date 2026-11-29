@@ -358,6 +358,12 @@ def main_preflight(args):
         from . import plates
         if plates.config(args.video):
             rows.append(check_blender(args.video))
+    from . import roles
+    for role, line, configured in roles.describe():
+        rows.append((OK if configured else WARN, f"role {role}", line, f"name a {role} in {roles.path()} (references/kit.md)"))
+    if not roles.can_watch():
+        rows.append((WARN, "role video", "no configured watcher or judge takes video: fresh viewers and blind panels use the main session's agents",
+                     f"add \"video\": true to a watcher in {roles.path()}"))
     print("No installs, downloads or browser/model launches. Model weights are verified during setup with doctor --speech.")
     return report(rows, "preflight")
 
