@@ -72,6 +72,18 @@ def renders(video):
     return out
 
 
+def films():
+    """Lines: the published films in STUDIO_HOME/films.jsonl, with the findings in their first cut."""
+    from . import patterns
+    past = patterns.history()
+    if not past:
+        return []
+    return ["", "films (STUDIO_HOME/films.jsonl): first-cut findings across films"] + [
+        f"  {f['published'][:10]} {f['film']} ({f['kind']}, {f['minutes']} min): "
+        + (f"{f['first_cut_findings']} in cut {f['first_cut']}" if f.get("first_cut") is not None else "no review")
+        + f", {f['rounds']} round(s), {f.get('intended', 0)} answered looks" for f in past]
+
+
 def mark(video, name, now=None):
     """Append the start of a stage and report the preceding stage's elapsed time."""
     now = time.time() if now is None else now
@@ -89,5 +101,5 @@ def mark(video, name, now=None):
 
 
 def main(args):
-    print("\n".join(report(args.video) + renders(args.video) if args.report or not args.name else mark(args.video, args.name)))
+    print("\n".join(report(args.video) + renders(args.video) + films() if args.report or not args.name else mark(args.video, args.name)))
     return 0

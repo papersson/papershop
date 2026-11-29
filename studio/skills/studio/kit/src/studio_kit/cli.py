@@ -306,6 +306,10 @@ COMMANDS = {
     "polish": ("a long polish's budget in hours and agent runs against what was used, and its rounds (research/polish.json)", [
         V("video"), A("--status", action="store_true"),
     ], "polish:main_status"),
+    "pattern": ("save a beat that won a blind comparison to STUDIO_HOME/patterns/, or list them", [
+        A("action", choices=["add", "list"]), V("video", nargs="?"), A("--chapter"),
+        A("--range", nargs=2, type=float, metavar=("A", "B")), A("--name"), A("--reason"),
+    ], "patterns:main"),
     "lifetimes": ("per sentence, the owners a declared chapter (c.own) shows, and what enters and leaves", [
         W("video"), A("--chapter", required=True),
     ], "lifetimes:main"),

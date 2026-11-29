@@ -196,6 +196,9 @@ def build(video, skip_gate=False):
     print(f"cut {rec['cut']} (final) → {page}/index.html, video {size:.1f} MB")
     (out / "colophon.md").write_text(colophon(video, master))
     print("The mix is measured. Listen on the desk to judge its balance and pronunciation.")
+    from . import patterns
+    line = patterns.record_film(video)
+    print(f"films.jsonl: first-cut findings {line['first_cut_findings']}, {line['rounds']} review round(s)")
     return page
 
 

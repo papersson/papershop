@@ -39,6 +39,8 @@ def prepare(video):
     out.mkdir(parents=True, exist_ok=True)
     active = agent_hook.activate(video, timeline['tracks']['scene'])
     jobs = []
+    from . import patterns
+    proven = patterns.listed()
     style_path = video / 'research' / 'style-frames' / 'manifest.json'
     style = json.loads(style_path.read_text()) if style_path.exists() else {}
     sound_path = video / 'research' / 'sound.json'
@@ -82,6 +84,9 @@ def prepare(video):
             lines += [f'- {f["role"]}, local {f["t"]} s: {video / f["file"]}' for f in frames]
         else:
             lines += ['No style frame recorded for this chapter. Report the missing look target to the main session.']
+        if proven:
+            lines += ['', '## Proven beats', '', f'Beats that won a blind comparison in earlier films (STUDIO_HOME/patterns/, `studio pattern list`); read one when its reason fits a moment here:',
+                      *[f'- {n}: {r}' for n, r in proven]]
         cast = world.meanings(video)
         if cast:
             lines += ['', '## The cast', '', 'Draw each member only through its module, and only for what it stands for:', *cast]
