@@ -1,0 +1,189 @@
+"""stage: time, who is on stage, where, and the code's keys; geometry and arithmetic, no pixels."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from film import cast, story, words
+from film.pictures import frames, stage
+from film.pictures.stage import FPS
+
+LOOK = cast.Look(colours={"paper": "#17191f", "ink": "#ece6d6", "accent": "#f2a541", "accent2": "#ef6f6c",
+                          "muted": "#5d6475"}, stroke=5.0, seed=3)
+
+
+def drawing(member, w, h, parts):
+    frag = {p: f'<rect x="{x}" y="{y}" width="{pw}" height="{ph}" fill="accent"/>' for p, (x, y, pw, ph) in parts.items()}
+    pivots = {p: (x + pw / 2, y + ph / 2) for p, (x, y, pw, ph) in parts.items()}
+    return cast.Drawing(member, (0, 0, w, h), frag, pivots, {}, {
+        "a": {}, "b": {p: cast.Shift(turn=20, opacity=0.5) for p in parts}})
+
+
+DRAWINGS = {"tag": drawing("tag", 100, 150, {"card": (0, 0, 100, 150)}),
+            "hasher": drawing("hasher", 200, 200, {"hopper": (60, 0, 80, 50), "body": (20, 50, 160, 150)}),
+            "table": drawing("table", 300, 100, {"slot2": (100, 10, 50, 80), "row": (0, 0, 300, 100)})}
+PLAN = story.Plan("t", "r", "x", "warm", {
+    "tag": story.Member("tag", "a key", ("card",), ("a", "b"), "small"),
+    "hasher": story.Member("hasher", "the hash", ("hopper", "body"), ("a", "b"), "medium"),
+    "table": story.Member("table", "the table", ("slot2", "row"), ("a", "b"), "wide")},
+    {"find": story.Code("find", "python", ("def find(table, key):", "    return table[hash(key) % 5]"))}, ())
+
+
+def sentence(text, beat, *changes):
+    return story.Sentence(text, tuple(text.split()), (), tuple(changes), beat)
+
+
+C = story.Change
+CHAPTER = story.Chapter(1, ("one", "two", "three"), (
+    sentence("A table keeps keys in slots.", 0, C("pose", "table", "a", word=1)),
+    sentence("Here is a key called bee.", 0, C("pose", "tag:bee", "a", "bee", word=4)),
+    sentence("We hash bee and it lands in slot two.", 1, C("move", "tag:bee", "hasher.hopper", word=1),
+             C("pose", "hasher", "b", "2", word=7)),
+    sentence("So bee goes into slot two of the table.", 1, C("move", "tag:bee", "table.slot2", word=5),
+             C("pose", "table", "b", word=7)),
+    sentence("In code the lookup is two short lines.", 2, C("type", "find", "1-2", word=3)),
+    sentence("The second line does the hashing.", 2, C("mark", "find", "2", word=5),
+             C("link", "find", "table", word=2)),
+))
+
+
+def speak(s: story.Sentence) -> words.Spoken:
+    t, starts, ends = 0.0, [], []
+    for w in s.words:
+        starts.append(t)
+        t += 0.1 + 0.05 * len(w)
+        ends.append(t)
+        t += 0.04
+    return words.Spoken(np.zeros(int(ends[-1] * words.RATE), np.float32), tuple(starts), tuple(ends))
+
+
+SPOKEN = [speak(s) for s in CHAPTER.sentences]
+
+
+@pytest.fixture(scope="module")
+def tl():
+    return stage.stage(CHAPTER, PLAN, DRAWINGS, SPOKEN, LOOK)
+
+
+def actor(tl, aid):
+    return next(a for a in tl.tracks if a.id == aid)
+
+
+def word_time(tl, k, c):
+    return tl.sentences[k][0] + (SPOKEN[k].starts[c.word] if c.word is not None else 0.0)
+
+
+def beat_out(tl, beat):
+    """When the beat's rest is over: the next beat's first words, less the breath before them."""
+    later = [k for k, s in enumerate(CHAPTER.sentences) if s.beat > beat]
+    return tl.sentences[later[0]][0] - stage.BREATH if later else None
+
+
+def test_time_rests_and_seams(tl):
+    n = round(tl.seconds * FPS)
+    assert n % frames.ALIGN == 0 and abs(n - tl.seconds * FPS) < 1e-6
+    assert tl.sentences[0][0] >= 0.05 and tl.seconds - tl.sentences[-1][1] >= max(0.05, stage.HOLD)
+    for k in range(1, len(tl.sentences)):
+        gap = tl.sentences[k][0] - tl.sentences[k - 1][1]
+        new_beat = CHAPTER.sentences[k].beat != CHAPTER.sentences[k - 1].beat
+        assert gap == pytest.approx(stage.REST + stage.EXIT + stage.BREATH if new_beat else stage.GAP)
+        assert gap >= (1.0 if new_beat else 0.25)  # the verifier's breath and rest
+
+
+def test_a_named_member_is_on_stage_and_lit_when_its_change_lands(tl):
+    for k, s in enumerate(CHAPTER.sentences):
+        for c in s.changes:
+            t = word_time(tl, k, c)
+            seen = {a.id: op for a, _, op in stage.scene(tl, t)}
+            for who in stage._named(c):
+                if "--" in who or who not in seen and actor(tl, who).kind == "link":
+                    continue
+                assert seen.get(who) == pytest.approx(1.0), (k, c, who, seen)
+
+
+def test_others_go_quiet(tl):
+    t = word_time(tl, 4, CHAPTER.sentences[4].changes[0]) + 0.1  # typing: the code is the subject
+    seen = {a.id: op for a, _, op in stage.scene(tl, t)}
+    assert seen["find"] == pytest.approx(1.0)
+    assert seen["table"] == pytest.approx(stage.QUIET)
+    assert "hasher" not in seen  # its beat is over
+
+
+def test_nothing_outlives_the_beat_that_last_names_it(tl):
+    for a in tl.tracks:
+        if a.kind == "link":
+            continue
+        last = max(s.beat for s in CHAPTER.sentences for c in s.changes if a.id in stage._named(c))
+        docked_in = {m.dock.split(".")[0] for m in a.moves if m.dock}
+        last = max([last] + [s.beat for s in CHAPTER.sentences for c in s.changes for h in docked_in
+                             if h in stage._named(c)])
+        end = beat_out(tl, last)
+        if end is not None:
+            assert stage.presence(a, end) == 0.0, a.id
+            assert stage.presence(a, end - stage.EXIT - 0.01) > 0.99, a.id  # and it stayed till then
+
+
+def test_no_two_members_overlap_at_any_sampled_frame(tl):
+    for i in range(0, round(tl.seconds * FPS), 3):
+        t = i / FPS
+        rest = [(a, b) for a, b, _ in stage.scene(tl, t)
+                if not stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
+        for j, (a, p) in enumerate(rest):
+            for b, q in rest[j + 1:]:
+                assert not stage._overlaps(p, q), (i, a.id, b.id)
+
+
+def test_each_change_lands_on_its_word(tl):
+    for k, s in enumerate(CHAPTER.sentences):
+        for c in s.changes:
+            f = round(word_time(tl, k, c) * FPS)
+            a = actor(tl, c.who) if c.verb != "link" else actor(tl, f"{c.who}--{c.what}")
+            if c.verb == "move":
+                m = next(m for m in a.moves if m.dock == c.what)
+                assert abs(round(m.t1 * FPS) - f) <= 1
+                x, y, w, h = stage.place(a, m.t1)
+                assert (x + w / 2, y + h / 2, w) == pytest.approx(m.b)
+            elif c.verb == "pose" and a.poses[0][0] < 0 and a.poses[0][2] == c.what and \
+                    abs(a.enter + stage.ENTER - word_time(tl, k, c)) < 1e-9:
+                pass  # a first pose is how the member arrives: fully there on its word
+            elif c.verb == "pose":
+                assert any(abs(round(p[0] * FPS) - f) <= 1 for p in a.poses if p[2] == c.what)
+                if c.value:
+                    assert any(abs(round(v[0] * FPS) - f) <= 1 for v in a.values if v[1] == c.value)
+            elif c.verb == "mark":
+                assert abs(round(a.marks[-1][0] * FPS) - f) <= 1
+            elif c.verb == "link":
+                assert abs(round(a.enter * FPS) - f) <= 1
+            elif c.verb == "type":
+                assert abs(min(a.typed[0]) - f) <= 1
+
+
+def test_one_key_per_typed_character_on_its_frame(tl):
+    code = actor(tl, "find")
+    shown = sum(1 for line in PLAN.code["find"].lines for ch in line.strip() if ch != " ")
+    assert len(tl.keys) == shown
+    frames_of = sorted({f for line, fs in zip(code.lines, code.typed)
+                        for ch, f in zip(line, fs) if ch != " "})
+    assert [round(k * FPS) for k in tl.keys] == frames_of
+    assert all(abs(k * FPS - round(k * FPS)) < 1e-9 for k in tl.keys)
+    start, end = tl.sentences[4]
+    assert start <= tl.keys[0] and tl.keys[-1] <= end  # typed inside its sentence
+    gaps = np.diff(tl.keys)
+    assert gaps.min() >= 1 / FPS - 1e-9 and gaps.std() > 0  # one a frame at most, and not a metronome
+
+
+def test_the_same_inputs_give_the_same_frames(tl, monkeypatch):
+    monkeypatch.setattr(cast, "svg", lambda d, shifts, look: "".join(
+        f'<g id="{p}" opacity="{s.opacity:.3f}" transform="rotate({s.turn:.2f})">{d.parts[p]}</g>'
+        for p, s in sorted(shifts.items())) or "".join(d.parts.values()))
+    again = stage.stage(CHAPTER, PLAN, DRAWINGS, SPOKEN, LOOK)
+    assert again == tl
+    for i in range(0, round(tl.seconds * FPS), 7):
+        a, b = stage.frame(tl, DRAWINGS, i), stage.frame(again, DRAWINGS, i)
+        assert a == b and a.startswith("<svg") and 'width="1920" height="1080"' in a
+
+
+def test_overlapping_places_are_an_error_not_a_picture(monkeypatch):
+    monkeypatch.setattr(stage, "_fit", lambda w, h, cx, cy, cw, ch: (860, 440, 200, 200))  # a solver that stacks
+    with pytest.raises(ValueError, match="overlap"):
+        stage.stage(CHAPTER, PLAN, DRAWINGS, SPOKEN, LOOK)
