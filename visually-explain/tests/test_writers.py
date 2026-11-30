@@ -1,0 +1,127 @@
+"""The writers, against a fake claude process that speaks the stream-json protocol: no network."""
+import json
+import queue
+import threading
+import time
+
+import pytest
+
+from film import story, writers
+from test_story import HASH, HASH_PLAN
+
+
+class Fake:
+    """A started claude process: each user message written gets the next scripted answer, streamed
+    in small pieces that cut across lines, after `delay` seconds."""
+
+    def __init__(self, answers, delay=0.0):
+        self.answers, self.delay, self.prompts, self.out = list(answers), delay, [], queue.Queue()
+        self.stdin, self.stdout, self.alive = self, iter(self.out.get, None), True
+
+    def write(self, data):
+        self.prompts.append(json.loads(data)["message"]["content"])
+        threading.Thread(target=self._speak, args=(self.answers.pop(0),), daemon=True).start()
+
+    def _speak(self, text):
+        time.sleep(self.delay)
+        for i in range(0, len(text), 7):
+            if not self.alive:
+                return
+            delta = {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": text[i:i + 7]}}}
+            self.out.put((json.dumps(delta) + "\n").encode())
+        self.out.put((json.dumps({"type": "result", "usage": {"output_tokens": len(text) // 4}}) + "\n").encode())
+
+    def flush(self):
+        pass
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def kill(self):
+        self.alive = False
+        self.out.put(None)
+
+    def wait(self):
+        return 0
+
+
+@pytest.fixture
+def procs(monkeypatch):
+    """Scripts for the processes in the order they are taken: (answers, delay) each."""
+    scripts, started = [], []
+
+    def start(model):
+        answers, delay = scripts.pop(0) if scripts else ([], 0.0)
+        started.append(Fake(answers, delay))
+        return started[-1]
+
+    monkeypatch.setattr(writers, "start", start)
+    monkeypatch.setattr(writers, "AHEAD", 0)  # every process is the one taken, in script order
+    monkeypatch.setattr(writers, "_pool", {})
+    return scripts, started
+
+
+def test_ask_streams_complete_lines_and_returns_the_text(procs):
+    scripts, started = procs
+    scripts.append((["T One\nR Two\nX 3"], 0.0))
+    lines = []
+    assert writers.ask("hello", on_line=lines.append) == "T One\nR Two\nX 3"
+    assert lines == ["T One", "R Two", "X 3"] and started[0].prompts == ["hello"]
+
+
+def test_the_pool_keeps_processes_started_ahead(monkeypatch):
+    made = []
+    monkeypatch.setattr(writers, "start", lambda model: made.append(Fake([])) or made[-1])
+    monkeypatch.setattr(writers, "_pool", {})
+    writers.warm("sonnet")
+    assert len(made) == writers.AHEAD
+    made[0].kill()  # one died while waiting: it is never handed out
+    p = writers.warm("sonnet", take=True)
+    assert p is made[1] and p.poll() is None and len(writers._pool["sonnet"]) == writers.AHEAD
+
+
+def test_a_refused_answer_gets_one_repair_turn_from_the_same_writer(procs):
+    scripts, started = procs
+    bad = HASH.replace("> table.filled", "> table.glowing")
+    scripts.append(([bad, HASH], 0.0))
+    log = []
+    ch, text = writers.write("p", lambda t: story.parse_chapter(t, story.parse_plan(HASH_PLAN, 1), 1), 5, "ch1", log.append)
+    assert text == HASH and len(ch.sentences) == 16
+    assert len(started) == 1 and "at line 27: table has no pose 'glowing'; its poses are empty, clash, filled" in started[0].prompts[1]
+    assert "refused" in log[0] and log[0]["attempt"] == 1
+    assert log[1]["won"] and log[1]["repair"] and log[1]["tokens"] == len(HASH) // 4
+
+
+def test_a_second_refusal_is_raised(procs):
+    scripts, _ = procs
+    scripts.append((["nonsense", "nonsense"], 0.0))
+    with pytest.raises(story.Refusal, match="every line is a tag"):
+        writers.write("p", lambda t: story.parse_plan(t, 1), 5, "plan", lambda e: None)
+
+
+def test_a_slow_call_gets_a_second_attempt_and_the_first_to_finish_well_wins(procs):
+    scripts, started = procs
+    scripts += [(["T slow\n"], 2.0), (["T fast\nR rule\n"], 0.0)]
+    log, lines = [], []
+    out, text = writers.write("p", lambda t: t.upper(), 0.2, "plan", log.append, on_line=lines.append)
+    assert (out, text) == ("T FAST\nR RULE\n", "T fast\nR rule\n")
+    assert log[-1]["attempt"] == 2 and log[-1]["won"] and log[-1]["started"] >= 0.2
+    assert lines == ["T fast", "R rule", ""]  # the slow attempt had written nothing; the winner's lines follow
+    assert not started[0].alive  # the loser was stopped, not left writing
+
+
+def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
+    scripts, started = procs
+    scripts += [([HASH_PLAN], 0.0), ([HASH], 0.0)]
+    cast = []
+    plan, text = writers.plan("How does a hash table handle collisions?", 1, "def f(): pass",
+                              log=lambda e: None, on_line=lambda l: cast.append(l) if l.startswith("C ") else None)
+    assert text == HASH_PLAN and len(cast) == 4 and plan.heads[0].terms[0] == "hash function"
+    prompt = started[0].prompts[0]
+    assert "How does a hash table handle collisions?" in prompt and "def f(): pass" in prompt and "{" not in prompt
+    ch, _ = writers.chapter(plan, 1, log=lambda e: None)
+    prompt = started[1].prompts[0]
+    assert story.plan_text(plan) in prompt and "mod five" in prompt and "{" not in prompt
+    assert "  table: poses empty, clash, filled; places others can go: slot0, slot1" in prompt
+    assert "nearly empty screen" in prompt and "sums the mechanism up" in prompt and "Other writers" not in prompt
+    assert len(ch.sentences) == 16

@@ -5,6 +5,8 @@ a change names the word it lands on, and the voice says later when that word is.
 """
 from __future__ import annotations
 
+import re
+import string
 from dataclasses import dataclass
 
 
@@ -78,11 +80,302 @@ class Refusal(ValueError):
         self.line, self.reason = line, reason
 
 
+SIZES = ("small", "medium", "wide")
+CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no longer one place to look
+MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
+MOST_CHANGES = 2  # in a sentence: one place to look, two at most
+MOST_VALUE = 14  # characters a member can show and still be read at a glance
+WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
+                    # film misses the verifier's 95% of the length asked, over 185 it overruns by a third
+RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
+NAME = r"[a-z][a-z0-9_]*"
+WHO = rf"{NAME}(?::[\w-]+)?"  # "tag", or "tag:guy" for a second instance
+PUNCT = string.punctuation + "“”‘’—–…"
+
+
+def split_words(text: str) -> tuple[str, ...]:
+    """The words a change can land on: split at spaces, punctuation stripped from each end, empty
+    pieces dropped. "twenty-two" and "hash("cat")" stay one word each; the voice aligns to these."""
+    return tuple(w for w in (p.strip(PUNCT) for p in text.split()) if w)
+
+
+def _same(word: str, name: str) -> bool:
+    """@name lands on word: case and a possessive aside."""
+    w, n = word.lower(), name.lower().strip(PUNCT)
+    return w == n or w in (n + "'s", n + "’s")
+
+
+def _uses(text: str, term: str) -> bool:
+    """A term is used when its words appear in order as whole words; a plural counts."""
+    words = term.lower().split()
+    return re.search(r"(?<![\w-])" + r"\s+".join(map(re.escape, words)) + r"(?:s|es)?(?![\w-])",
+                     text.lower()) is not None
+
+
+def _list(field: str) -> tuple[str, ...]:
+    return tuple(x.strip() for x in field.split(",") if x.strip())
+
+
 def parse_plan(text: str, chapters: int) -> Plan:
     """The plan for a film of this many chapters, or a Refusal."""
-    raise NotImplementedError
+    one, cast, code, heads, owner = {}, {}, {}, [], {}
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        k, line = i + 1, lines[i].rstrip()
+        i += 1
+        if not line.strip():
+            continue
+        tag, body = line[0], line[2:].strip()
+        if line[1:2] != " " or tag not in "TRXLCKH" or not body:
+            raise Refusal(k, "every line is a tag (T R X L C K H), a space and its content")
+        if tag in "TRXL":
+            if tag in one:
+                raise Refusal(k, f"a second {tag} line; the plan has one")
+            if tag == "X" and not re.search(r"\d", body):
+                raise Refusal(k, "the example has no values; work its numbers out on the X line")
+            one[tag] = body
+        elif tag == "C":
+            f = [x.strip() for x in body.split("|")]
+            if len(f) != 5:
+                raise Refusal(k, "a cast line is: id | what it stands for | parts | poses | size")
+            cid, parts, poses = f[0], _list(f[2]), _list(f[3])
+            if not re.fullmatch(NAME, cid):
+                raise Refusal(k, f"cast id {cid!r} must be lower_snake")
+            if cid in cast or cid in code:
+                raise Refusal(k, f"{cid!r} is declared twice")
+            if not parts or not poses:
+                raise Refusal(k, f"{cid} needs at least one part and one pose")
+            for name in parts + poses:
+                if not re.fullmatch(NAME, name) or name in RESERVED:
+                    raise Refusal(k, f"{name!r}: parts and poses are lower_snake and not {sorted(RESERVED)}")
+            if set(parts) & set(poses):
+                raise Refusal(k, f"{sorted(set(parts) & set(poses))} is both a part and a pose of {cid}")
+            if f[4] not in SIZES:
+                raise Refusal(k, f"size {f[4]!r} is not one of {', '.join(SIZES)}")
+            cast[cid] = Member(cid, f[1], parts, poses, f[4])
+        elif tag == "K":
+            m = re.fullmatch(rf"({NAME}) (\S+)", body)
+            if not m:
+                raise Refusal(k, "a code line is: K id language, then the code, each line indented by one space")
+            if m[1] in cast or m[1] in code:
+                raise Refusal(k, f"{m[1]!r} is declared twice")
+            body_lines = []
+            while i < len(lines) and (lines[i].startswith(" ") or not lines[i].strip()  # a blank line inside code
+                                      and i + 1 < len(lines) and lines[i + 1].startswith(" ")):
+                body_lines.append(lines[i][1:].rstrip())
+                i += 1
+            while body_lines and not body_lines[-1].strip():
+                body_lines.pop()
+            if not body_lines:
+                raise Refusal(k, f"code block {m[1]} has no lines; indent each by one space")
+            code[m[1]] = Code(m[1], m[2], tuple(body_lines))
+        else:
+            m = re.fullmatch(r"(\d+) (.*)", body)
+            f = [x.strip() for x in m[2].split("|")] if m else []
+            if len(f) != 4 or not f[2].startswith("opens:") or not f[3].startswith("closes:"):
+                raise Refusal(k, "a chapter line is: H n point | terms | opens: … | closes: …")
+            if int(m[1]) != len(heads) + 1:
+                raise Refusal(k, f"chapter {m[1]} is out of order; expected {len(heads) + 1}")
+            terms = _list(f[1])
+            for t in terms:
+                if t.lower() in owner:
+                    raise Refusal(k, f"term {t!r} already belongs to chapter {owner[t.lower()]}; a term has one chapter")
+                owner[t.lower()] = len(heads) + 1
+            heads.append(Head(len(heads) + 1, f[0], terms, f[2][6:].strip(), f[3][7:].strip()))
+    for tag, what in zip("TRXL", ("title", "rule", "example", "look")):
+        if tag not in one:
+            raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}")
+    if not CAST_SIZE[0] <= len(cast) + len(code) <= CAST_SIZE[1]:
+        raise Refusal(len(lines), f"{len(cast) + len(code)} cast members and code blocks; "
+                                  f"a film has {CAST_SIZE[0]} to {CAST_SIZE[1]}")
+    if len(heads) != chapters:
+        raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
+    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads))
+
+
+def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
+    word = None
+    m = re.search(r"\s@(\S+?)(?:#(\d+))?$", body)
+    if m:
+        body = body[:m.start()].rstrip()
+        hits = [j for j, w in enumerate(words) if _same(w, m[1])]
+        nth = int(m[2] or 1)
+        if len(hits) < nth:
+            fail(f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
+                 f"word{'s' if len(hits) != 1 else ''} {m[1]!r}; name one of its words")
+        word = hits[nth - 1]
+    if body == "hold":
+        return Change("hold", word=word)
+
+    def member(who):
+        base = who.split(":")[0]
+        if base not in plan.cast and base not in plan.code:
+            fail(f"{base!r} is not in the plan; the cast is {', '.join([*plan.cast, *plan.code])}")
+        return base
+
+    if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
+        member(m[1])
+        if m[2] != "home":
+            host, _, part = m[2].partition(".")
+            base = member(host)
+            if host == m[1]:
+                fail(f"{m[1]} cannot move into itself")
+            parts = plan.cast[base].parts if base in plan.cast else ()
+            if part and part not in parts:
+                fail(f"{base} has no part {part!r}; its parts are {', '.join(parts) or 'none'}")
+        return Change("move", m[1], m[2], word=word)
+    if m := re.fullmatch(rf"({WHO}) -- ({WHO})", body):
+        member(m[1]), member(m[2])
+        return Change("link", m[1], m[2], word=word)
+    m = re.fullmatch(rf"({WHO})\.({NAME})(?: (\d+(?:-\d+)?))?(?: \((.*)\))?", body)
+    if not m:
+        fail("a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
+             "code.type 1-3, code.mark 2 or hold, then optionally @word")
+    base, verb = member(m[1]), m[2]
+    if verb == "exit":
+        return Change("exit", m[1], word=word)
+    if verb in ("type", "mark"):
+        if base not in plan.code:
+            fail(f"{base} is not a code block; only K blocks {verb}")
+        a, _, b = (m[3] or "").partition("-")
+        n = len(plan.code[base].lines)
+        if not a or (verb == "mark" and b) or not 1 <= int(a) <= int(b or a) <= n:
+            fail(f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
+        return Change(verb, m[1], m[3], word=word)
+    if base in plan.code:
+        fail(f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
+    member_ = plan.cast[base]
+    if verb not in member_.poses:
+        kind = f"{verb!r} is a part of {base}, not a pose" if verb in member_.parts else f"{base} has no pose {verb!r}"
+        fail(f"{kind}; its poses are {', '.join(member_.poses)}")
+    value = m[4] or ""
+    if m[3] or len(value) > MOST_VALUE:
+        fail(f"the value ({value or m[3]}) must be in brackets and at most {MOST_VALUE} characters")
+    return Change("pose", m[1], verb, value, word)
 
 
 def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
-    """Chapter n checked against its plan, or a Refusal."""
-    raise NotImplementedError
+    """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair."""
+    head = plan.heads[n - 1]
+    mine = {t.lower(): t for t in head.terms}
+    later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
+    beats, sentences, marked, refusals = [], [], {}, []
+    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen]
+    skip = False  # that sentence was refused, so its changes are not read
+    lines = text.splitlines()
+
+    def close():
+        if pending:
+            k, said, words, intro, changes, seen = pending
+            if not seen:
+                refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
+            sentences.append(Sentence(said, words, intro, tuple(changes), len(beats) - 1))
+
+    for k, raw in enumerate(lines, 1):
+        line = raw.rstrip()
+        if not line.strip() or skip and line.startswith(">"):
+            continue
+        tag, body = line[0], line[2:].strip()
+
+        def fail(why):
+            raise Refusal(k, why)
+
+        try:
+            if line[1:2] != " " or tag not in "BS>" or not body:
+                fail("every line is B, S or > then a space and its content")
+            if tag == "B":
+                close()
+                pending, skip = None, False
+                if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
+                    fail("the beat before this one has no sentences")
+                beats.append(body)
+            elif tag == "S":
+                close()
+                pending, skip = None, True
+                if not beats:
+                    fail("a sentence comes after its B line")
+                intro = []
+                for t in re.findall(r"\*([^*]+)\*", body):
+                    low = t.lower()
+                    term = mine.get(low) or mine.get(low.removesuffix("es")) or mine.get(low.removesuffix("s"))
+                    if term is None:
+                        other = next((h.n for h in plan.heads for x in h.terms if x.lower() == low), None)
+                        fail((f"*{t}* belongs to chapter {other}" if other else f"*{t}* is not a term of the plan") +
+                             f"; chapter {n} introduces only {', '.join(head.terms) or 'nothing'}: unmark it")
+                    if term.lower() in marked:
+                        fail(f"*{t}* was already introduced on line {marked[term.lower()]}")
+                    marked[term.lower()] = k
+                    intro.append(term)
+                said = re.sub(r"\*([^*]+)\*", r"\1", body)
+                if "*" in said:
+                    fail("a term mark is *term*, with a star on each side")
+                words = split_words(said)
+                if len(words) > MOST_WORDS:
+                    fail(f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
+                for t in [*mine, *later]:
+                    if _uses(said, t) and t not in marked:
+                        fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
+                             f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
+                pending, skip = [k, said, words, tuple(intro), [], 0], False
+            else:
+                if not pending:
+                    fail("a '>' line comes after its sentence")
+                pending[5] += 1
+                if len(pending[4]) == MOST_CHANGES:
+                    fail(f"a third change in one sentence; at most {MOST_CHANGES}: give it a sentence of its own")
+                c = _change(body, plan, pending[2], fail)
+                if c.verb == "hold" and pending[4] or pending[4] and pending[4][0].verb == "hold":
+                    fail("hold means nothing changes; it stands alone")
+                if c.verb == "hold" and pending[3]:
+                    fail(f"the sentence that introduces {pending[3][0]!r} shows nothing; the picture shows a term as it is said")
+                pending[4].append(c)
+        except Refusal as r:
+            refusals.append(r)
+    close()
+    end = len(lines)
+    if not sentences:
+        raise Refusal(end, "the chapter has no sentences")
+    if sentences[-1].beat != len(beats) - 1:
+        refusals.append(Refusal(end, "the last beat has no sentences"))
+    for t in mine:
+        if t not in marked:
+            refusals.append(Refusal(end, f"chapter {n} introduces {mine[t]!r} but no sentence marks it as *{mine[t]}*"))
+    count = sum(len(s.words) for s in sentences)
+    if not WORDS[0] <= count <= WORDS[1]:
+        refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, 150 to 165 words: "
+                                     f"{'add' if count < WORDS[0] else 'cut'} a sentence or two"))
+    chapter = Chapter(n, tuple(beats), tuple(sentences))
+    if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
+        try:
+            check_cast(plan, [named(chapter)])
+        except Refusal as r:
+            refusals.append(Refusal(end, r.reason))
+    if refusals:
+        refusals.sort(key=lambda r: r.line)
+        raise Refusal(refusals[0].line, "".join([refusals[0].reason, *(f"\nline {r.line}: {r.reason}" for r in refusals[1:])]))
+    return chapter
+
+
+def named(chapter: Chapter) -> set[str]:
+    """The cast members and code blocks a chapter's changes name."""
+    return {w.split(":")[0].split(".")[0] for s in chapter.sentences for c in s.changes
+            for w in (c.who, c.what if c.verb in ("move", "link") else "") if w and w != "home"}
+
+
+def check_cast(plan: Plan, used: list[set[str]]) -> None:
+    """Every declared member is used by some chapter (`named` of each), or a Refusal."""
+    idle = [m for m in [*plan.cast, *plan.code] if not any(m in u for u in used)]
+    if idle:
+        raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan")
+
+
+def plan_text(plan: Plan) -> str:
+    """The plan written back in its own format: what a chapter writer reads."""
+    out = [f"T {plan.title}", f"R {plan.rule}", f"X {plan.example}", f"L {plan.look}"]
+    out += [f"C {m.id} | {m.stands_for} | {', '.join(m.parts)} | {', '.join(m.poses)} | {m.size}"
+            for m in plan.cast.values()]
+    for c in plan.code.values():
+        out += [f"K {c.id} {c.language}", *(" " + x for x in c.lines)]
+    out += [f"H {h.n} {h.point} | {', '.join(h.terms)} | opens: {h.opens} | closes: {h.closes}" for h in plan.heads]
+    return "\n".join(out) + "\n"

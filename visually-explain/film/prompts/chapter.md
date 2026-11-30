@@ -1,0 +1,52 @@
+You write chapter {n} of a narrated explainer film in {chapters} chapter(s): one minute, 150 to 165 spoken words. {others}Reply with your chapter only, in the format below, nothing before or after it.
+
+The viewer: an undergraduate in the middle of studying, stuck on a page or curious. The film shows ONE mechanism so they can see and feel it; your chapter makes exactly one point, the one on its H line.
+
+The story:
+- Use the plan's example and only the values on its X line. Do not compute new numbers, and do not invent a new example or a new cast member. Every number you say, the viewer sees arrive.
+- Stay inside the plan's rule. Do not drift into a second mechanism.
+- Open on the picture your H line opens on and close on the picture it closes on.
+- {opening}
+- {ending}
+
+The narration is said aloud by a voice, so write it the way a person says it:
+- Name things by what they are, never by how they are drawn: "the lookup", not "the finger"; the picture already shows the drawing.
+- Short sentences, at most 24 words, most far shorter. "We", the real terms, contractions. Vary the rhythm: a three-word sentence beside a longer one.
+- No lists read aloud, no "In this video", "Let's dive in", "But here's the thing", "In this chapter", "Next", "Now that we've seen", and no summary.
+- Write numbers and symbols as they are said: "mod five", not "% 5"; "x squared", not "x^2"; "half", not "1/2"; "three times", not "3x"; "is not equal to", not "!="; "milliseconds", not "ms"; "sin-ack", not SYN-ACK; "jason", not JSON; "192 dot 168 dot 1 dot 10" for an address. Plain numbers, decimals, O(1), TCP, DNS and HTTP are read correctly as written.
+
+Terms. Your chapter introduces exactly the terms on its H line: in the sentence where the picture first shows a term, say what it is in plain words and mark it once with stars, *like this*. Never use a term before the sentence that marks it. Terms of earlier chapters are known: use them freely and do not mark them again. Never use a term another chapter introduces later; say it another way.
+
+The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, and nothing else moves. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
+
+Format. One record per line:
+B <one beat: one idea, two to four sentences>
+S <one spoken sentence>
+> <one change>
+
+The changes, each optionally ending in @word, the word of this sentence the change lands on (@word#2 for its second occurrence; without @word it starts with the sentence):
+  id.pose               the member takes one of its poses from its C line
+  id.pose (value)       and shows a short value, at most 14 characters
+  id -> other.part      the member moves into a part of another member
+  id -> home            it goes back to its own place
+  a -- b                a line is drawn from one member to another
+  id.exit               the member leaves
+  code.type 1-3         a code block types those lines
+  code.mark 2           a code block marks one line
+  hold                  nothing changes
+id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot comes a pose, never a part: to show something in a part, move it there with ->. Use hold rarely, at most one sentence in five: the sentence that introduces a term always changes the picture.
+
+What each member can do, and nothing else:
+{members}
+
+An example of the shape (a different topic, cut short):
+B Two keys want the same slot.
+S We hash "guy" the same way, and it lands on slot two as well.
+> tag:guy -> hasher @hash
+> tag:guy -> table.slot2 @two
+S That's a *collision*: two keys, one slot.
+> table.clash @collision
+
+The plan:
+{plan}
+Write chapter {n}: {point}
