@@ -84,13 +84,16 @@ S That's a *collision*: two keys, one slot.
 |---|---|
 | `id.pose` | the member takes a pose from its `C` line |
 | `id.pose (value)` | and shows a short value, at most 14 characters |
+| `id.part` | that part of the member is pointed at: it is lit and the rest of the member goes a little quiet, until the sentence ends |
 | `id -> other.part` | the member moves to that part of another member (`-> home` to go back) |
 | `a -- b` | a line is drawn from one member to another |
 | `id.exit` | the member leaves now |
 | `id.type 1-3`, `id.mark 2` | a code block types those lines, or marks one |
 | `hold` | nothing changes |
 
-`id:name` is a second instance of a member (`tag:bee`, `tag:guy`). A member appears the first time
+A name after the dot is a pose if the member's `C` line lists it as one and a part if it lists it as
+a part; a plan may not use one name for both. `id:name` is a second instance of a member (`tag:bee`,
+`tag:guy`). A member appears the first time
 a line names it and nobody writes its position, size, colour, duration or easing.
 
 ## What the parser refuses
