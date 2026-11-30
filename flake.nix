@@ -59,6 +59,8 @@
             name = "papershop-observability";
             paths = with pkgs; [ clickhouse-static postgresql_17 prometheus prometheus.cli grafana-loki opentelemetry-collector-contrib ];
           };
+          # The rewritten studio's rasteriser: SVG frames to raw video (visually-explain/film/pictures/raster.c).
+          film-raster = pkgs.callPackage ./visually-explain/film/pictures/raster.nix { };
           default = worklog;
         });
 

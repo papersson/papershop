@@ -113,6 +113,8 @@ member no chapter uses.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
   held for a breath.
 - **Sound.** Typing makes one list of key events; the picture and the sound are both made from it.
+- **Seams.** A chapter's length is a multiple of 32 frames and it begins and ends in a twentieth of a
+  second of quiet, so chapters join without their sound being encoded again (`frames.ALIGN`).
 
 Every number behind these lives in one table in `pictures/stage.py` with its reason beside it.
 
