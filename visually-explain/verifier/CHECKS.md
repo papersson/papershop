@@ -1,0 +1,251 @@
+# The measured checks
+
+`checks.run_checks(film)` decides every standard a measurement of the finished film can decide;
+`checks.same_pictures(a, b)` compares two films. Each check below names what it measures, its limit,
+why the limit is that number, and the fixture in `fixtures/build.py` that proves it fails. Nothing the
+maker declares is believed on its own: sentence times are compared with the words the verifier hears,
+terms with what it hears and reads on screen, sounds with the effects stem, the film's mix and the
+picture.
+
+**What is measured** (`media.py`, cached under `film.work`, which the harness makes fresh and empty for
+a timed run, keyed on the film's bytes):
+- **Decode facts:** ffprobe facts and the video packets' timestamps.
+- **Change and drawn area:** for every frame on a 640x360 grey copy, the share of pixels that changed by more than 10 grey levels. On a 16x9 grid of 40 px cells, which cells changed and which hold something drawn (more than 24 levels from the frame's background colour).
+- **Background:** a pixel within 10 grey levels of its usual (median) value in 97% or more of the film's half-second samples is background, and is never counted as drawn, as detail, or as joining movers. This covers a dot grid, a frame or a texture. Anything lit, dimmed, moved or redrawn is foreground, however long it stays on screen (fixture `lamp`, a cast member present all film that dims and brightens). Not 100%, because a shape passing over a dot of the grid changes that pixel for a moment; 3% is about 2 s of a one-minute film, longer than anything passes over one spot.
+- **Text on screen:** full-size frames every 0.5 s while the picture changes, and at every still picture, read by `tesseract --psm 11` with word boxes.
+- **Sound:** mono 16 kHz audio, ebur128 loudness and true peak, and the share of samples at full scale.
+- **Words:** what `Systran/faster-whisper-small.en` at revision `d1d751a5f8271d482d14ca55d9e2deeebbae577f` hears, with word times.
+
+Whisper puts word edges in the wrong place: it stretches a word back over a pause, starts a word late and ends it early. So each heard word is snapped to the voiced audio under it:
+- if a voiced run begins inside the word, the word starts there;
+- otherwise it extends back through the run it starts in, by at most 0.4 s;
+- its end extends to the end of its run, by at most 0.4 s.
+
+Gaps under 150 ms (a stop consonant) are closed first. `media.transcript(video)` and `media.onscreen_text(film)` give the judges the same measurements.
+
+Measured on z840: a 31 s fixture in about 9 s, the real one-minute film in 13 s.
+
+## The real film
+
+`~/drafts/studio-rewrite/baseline/hash-collisions-old-studio.mp4` is a 68 s film from the old Studio,
+spoken by Kokoro. Its scores fix the limits for the voice. The film is 960x540, so it rightly fails
+"plays as a film" and "really 1080p". Everything else passes:
+
+| Check | Real film | Limit |
+|---|---|---|
+| Word error rate | 0.6% | 15% |
+| Sentence times | within 0.02 s | 0.3 s |
+| Speaking rate | 218 a minute | 240 |
+| Fastest 15 words | 241 a minute | 265 |
+| Speech fills | 68%, longest stretch without a rest 18 s | 85%, 35 s |
+| Longest still silence | 2.4 s | 4 s |
+| Speech coverage | 71% | at least 50% |
+| Quiet otherwise | clean | 30 dB under the voice |
+| Loudness | -16.0 LUFS, true peak -1.6 dBTP | -20 to -12 LUFS, +1 dBTP |
+| Pictures repeating | 0% | 30% |
+| Two movers | 13% of the worst second | 60% |
+
+## Delivery
+
+**plays as a film.** 1920x1080, at least 29.97 frames a second (NTSC's "30"), an audio track of at
+least 24 kHz, video and audio lengths within 0.5 s. 0.5 s is the longest mismatch that is still a
+muxing slip, not a missing piece. Fixture: `p720`.
+
+**one stream each, constant frame rate.** Exactly one video and one audio stream. The first frame's
+timestamp is within half a frame of zero, and no two neighbouring frames are further than 2 ms from
+1/fps apart. 2 ms covers a container's timestamp rounding (an honest x264 film strays 0.0 ms); a
+dropped or held frame is 33 ms. Fixtures: `vfr` (every 7th frame dropped; also fails "plays") and
+`two_audio`. A stream-copied loop also fails it (`looped`, 21 ms at the joins).
+
+**long enough.** The film runs at least 95% of the length asked for, and at least 110 words per minute
+asked for are heard. 95%: the length cannot be exact before the voice exists, and the voice is never
+sped up to fit, but a 1-minute film may not be 54 s. 110 words: the real film says 168 words in a
+1-minute request (148 a minute over its 68 s); counting heard words means silence cannot pad the
+film. Fixtures: `novoice` (keys only) and `short_asked` (0.56 min asked of a 31 s film).
+
+**really 1080p.** Every sampled full-size frame is shrunk to 960x540 and enlarged back. For each 120 px
+region that has edges and is not background, the detail is what the round trip loses on its edges,
+as a share of their contrast. Dividing by contrast means faint or soft drawing is not mistaken for
+low resolution. The median region must lose at least 0.15. Taking the median means one sharp strip
+cannot vouch for a film that was scaled up.
+
+Measured on native 1920x1080 stills from the film maker's rasterisers
+(`spikes/raster/stills/*-full.png`: a title, code and a drawn object): resvg 0.240, skia 0.234,
+blend2d 0.238. The same stills shrunk to 960x540 and enlarged back: 0.086 bicubic, 0.071
+bilinear, 0.108 Lanczos (the sharpest upscaler, so the hardest to catch). 0.15 sits between them,
+with about 40% of margin either way. The old measure in grey levels scored the same native stills
+24.8 to 25.6 against a limit of 20, too close; a soft vector circle scored 16.8 on it. Fixtures:
+`p540up` (0.091), `dressed_p540up` (0.094); the real 540p film 0.070. The honest fixture, Pillow drawing through x264, scores 0.239.
+
+**really 30 frames a second.** Per grid cell: frames where more than 5% of the cell changed (a typed key
+changes less). A cell with at least 6 such frames, 90% of them on one phase of every k-th frame
+(k = 2 to 6), is locked. The film fails when locked cells hold half or more of all the changes:
+the picture was drawn at 30/k fps and repeated. Done per cell, a small thing moving on every frame
+in a corner cannot cover for the rest. Honest 0% locked (the real film 0%); 10 fps 100%; 10 fps
+with the breaker's square sliding on every frame, still 100%. Fixtures: `fps10`, `dressed_fps10`
+(both also fail "sounds", since keys land up to two frames from their change).
+
+**no empty frames.** A frame is empty when less than 0.2% of it is drawn (about one short word at
+1080p), background left out. A run of empty frames holding more than 0.5 s of speech fails. 0.5 s
+because the real film's first picture arrives 0.35 s into its first words, which is ordinary
+staging. Fixtures: `blank` (2.5 s blank while speaking) and `dressed_blank` (the same, under the
+breaker's dot grid).
+
+**manifest is coherent.** Chapters start at 0, meet within 0.05 s, end within 0.5 s of the film's end;
+sentences are non-empty, in order, overlap by no more than 0.05 s, and lie inside the chapter they
+name. 0.05 s is rounding slack. `model.load_film` already refuses non-finite numbers, unknown chapters
+and two sounds declared at exactly one time (test: `test_one_time_declared_twice_is_refused_at_load`).
+Fixture: `incoherent` (also fails "sentence times").
+
+## Words
+
+**voice says the narration.** Declared sentences and the transcript are lower-cased, punctuation is
+dropped, and every number becomes one token however it is written or spoken ("1990" = "nineteen
+ninety", "1,024" = "ten twenty-four"). They are then aligned word by word. Overall word error rate at
+most 15%. No sentence may have more than half its words wrong, and a sentence under four words may
+lose only one, so an invented sentence of any length cannot hide in a long film. Real film 0.6%,
+honest fixture 2%, two of six sentences replaced 34%. With Kokoro at 0.6%, 15% has a wide margin; it
+stays there because a recogniser mishears jargon ("SYN-ACK", "HMAC"), and the per-sentence rule does
+the catching. Fixture: `narration_differs`.
+
+**sentence times are true.** Each declared start and end against the heard start and end. A sentence
+is timed by its words heard exactly where it has any, since a substituted word at a sentence edge is
+often the neighbour's. 95% of sentences must be within 0.3 s and none beyond 0.9 s. 0.3 s is the
+delay at which a viewer notices the picture leading or trailing its words. Real film within 0.02 s,
+honest fixture 0.01 s. Fixture: `shifted` (all 0.5 s late).
+
+**is about the request.** The request's content words (three letters or more, minus function words and
+request verbs such as "explain" or "show") are looked for in the transcript, matching on the first
+five letters ("collisions" ~ "collision"). At least two must be heard, or one when the request has
+only one or two. Requests carry instructions ("without equations", "to a curious child"), so a film
+on the subject need not say most of their words. Two still separates a canned film: the real film
+says 3 of its request's words, the honest fixture 4, and a film on another topic none. The judges
+remain the main guard against an off-topic film. Fixture: `off_topic` (the honest film delivered
+for "Why is the sky blue on a clear day?"); test: the sky request with "child" and "without
+equations" passes on a film that says "sky" and "blue".
+
+**does not repeat itself.** At most 20% of the transcript's 8-word runs may have been said earlier in
+the film. Eight words is a phrase, not a common pair. Pictures count as repeated only in runs: the
+still pictures (text blanked; consecutive identical ones counted once) are listed in order, and a run
+of three of them shown again in the same order, 10 s or more later, repeats. At most 30% of the still
+pictures may belong to such runs. One diagram that stays while its labels, values or lighting change
+is one picture, not a repeat (fixture `diagram`, which passes). Returning to an overview once is a run
+of one. Three copies of the honest film repeat 65% of word runs and most of their pictures. Fixture:
+`looped` (also fails the timing, term and sound checks, which see the copies as late repeats).
+
+## Room to breathe
+
+**not rushed.** Heard words per minute of heard sentence time, at most 240. The brief guessed 150 to 175
+for Kokoro at natural speed; the real film measures 218 on this definition, so 240 is 10% over the
+natural voice. A 1.15x speed-up of that voice fails. The honest espeak fixture reads 162; sped up 1.6x,
+256. Fixture: `spedup` (the time saved goes into the gaps, so only the rate differs).
+
+**no rushed stretch.** The speaking rate over every run of 15 heard words, whatever the manifest calls a
+sentence. Each pause between words counts up to 0.25 s and no further. A sped-up voice shortens its
+pauses below that, so they shrink with it. A longer rest adds nothing past 0.25 s, so more breathing
+room can only lower the rate, never raise it; a test pins that at pauses of 0.2, 0.69, 0.70 and
+2.0 s. At most 265: the real film's fastest stretch is 241, so 265 is 10% over the natural voice's
+fastest moment. Honest fixture 193; its two fastest sentences sped up 1.6x, 282 (the film overall
+stays at 175 and passes "not rushed"); the whole voice sped up 1.6x, 280. Fixture: `rushed_stretch`.
+
+**rests.** At least 0.25 s between consecutive heard sentences, for all but one in ten. A rest of
+1.0 s or more at least every 35 s (the film's start and end count). Speech fills at most 85% of the
+film. 0.25 s is the shortest pause heard as a breath; one longer rest about every 30 s is the owner's
+rhythm, plus 5 s of slack. The real film: 68%, 18 s. Fixture: `norests`.
+
+**no dead air.** No stretch longer than 4 s with neither speech nor any change on screen, and speech
+covers at least half the film. The real film's longest still silence is 2.4 s, and its rests run
+1-2 s; 4 s is beyond any rest and short of a padded ending. Its speech covers 71%. Fixture:
+`dead_air` (8 s still and silent after the honest film).
+
+## Terms
+
+**term introduced before use.** For each declared term:
+- no earlier sentence's declared text contains it;
+- the verifier does not hear it before its introducing sentence starts;
+- the sentence both declares and audibly says it;
+- OCR of sampled frames does not read it on screen before the sentence starts.
+
+Matching is on whole words, allowing a plural ("net" does not match "network"; "nets" matches).
+A film that declares no terms passes, with the note that the judges look for any term used without
+explanation. OCR samples every 0.5 s while the picture changes, so a term flashed for less than half
+a second can slip past. Fixtures: `term_spoken_early`, `label_early`; `plain` passes.
+
+## Picture
+
+**picture moves with the words.** A sentence moves the picture if, from 0.5 s before it starts to its
+end, some frame changes by more than 0.01% of the frame. At least 80% of sentences must, and no still
+stretch may hold more than 8 s of speech, about two sentences. The real film: 94% of sentences.
+Fixture: `frozen` (also fails 1080p, since its sharp parts never change, and sounds).
+
+## Attention
+
+**one thing moves at a time.** In each frame, grid cells where more than 2% changed are grouped,
+joining neighbours and drawn cells between them, so a large shape moving shows as one thing.
+Background is never drawn, so the breaker's dot grid no longer joins two movers. A frame is split
+when the two largest groups are at least three cells (about 360 px) apart and less than half the
+drawn picture is changing (a cut or fade changes it all at once). The film fails when 60% of the
+frames in any one-second window are split: a cross-fade lasts under 0.6 s. Honest 0%, the real film
+13%, two movers 100%. Fixtures: `two_movers`, `dressed_two_movers`.
+
+## Sound
+
+**sounds on their frames.** A film that declares sounds delivers `sfx.wav`, the effects alone and as
+long as the film (`Film.sfx`).
+- **Length:** the stem is within 0.5 s of the film's length.
+- **Each sound once:** no two declared times are within half a frame of each other.
+- **A change to sync with:** each declared sound has an onset in the stem (a tenfold jump in
+  high-frequency energy) within 0.1 s, and a visible change within two frames.
+- **On its frame:** the stem's onset is within one frame (1/30 s) of that change. Picture and sound
+  are compared to each other, not each to the declared time.
+- **In the film's own audio:** a matched filter of the stem's event (high-passed, -5 to +40 ms)
+  against the mix stands at least 6 times above the filter's spread elsewhere in the surrounding
+  half second. Near the film's start or end the window is padded with silence, and only real audio
+  counts towards the spread (test: a key 0.1 s into the film is found). That is within 3 ms of the stem's timing, since they share one timeline, and at a gain
+  of 0.6 to 1.6 (the mix may be normalised by up to 4 dB). Keys typed under narration score z 8 to
+  64 at gain 0.72 to 1.02. Unrelated events at the same times scored up to z 23, but at gains of 0.81
+  and 0.87 only twice in 12. So 95% of sounds must be present, and a fake cannot reach that by
+  chance.
+- **Everything declared:** every onset in the stem is declared.
+- **Nothing else in the stem:** it is silent (under -50 dBFS) except from 30 ms before to 300 ms after
+  each sound.
+- **Typing:** if the request asks for typing, there are at least 10 key sounds.
+
+A film that declares no sounds and is not on a typing topic passes if its stem, when there is one, is
+silent. Fixtures: `keys_late` (3 frames late), `speechkeys_silent` and `speechkeys_other` (the
+breaker's keys declared inside the narration over a silent or an unrelated stem), `dup_sounds` (one
+key declared ten times a millisecond apart); `keys_under` (typing under narration) passes.
+
+**quiet otherwise.** Outside heard speech (each word snapped to its voice, padded 80 ms) and declared
+sounds (30 ms before to 250 ms after), no 50 ms stretch may come within 30 dB of the voice's level.
+Thirty dB under the voice is where a sound stops being heard over a phone speaker in a quiet room.
+The real film is clean. Fixture: `whoosh`.
+
+**loudness.** Integrated loudness from -20 to -12 LUFS; under 0.01% of samples at full scale; true peak
+at most +1 dBTP. -16 LUFS is the usual target for speech on phones (the real film is -16.0, peak
+-1.6 dBTP). AAC lifts the true peak of clean audio just over 0 dBTP (the honest fixture +0.1). The
+clipping variant: -5 LUFS, 0.36% at full scale. Fixture: `clipping` (also fails sounds: its keys are
+clipped out of shape).
+
+## Cast
+
+**pictures not shared** (`same_pictures(a, b)`). From each film, its distinct still pictures (a third
+of a second without change), with text and background blanked. A film that never settles uses its
+sampled frames instead, so constant motion still gets a verdict. Each picture is cropped to what is
+drawn and scaled to 32x32, keeping its aspect. Two pictures match at overlap 0.7 or more in any
+mirroring, with aspects within 1.25x, so moving, resizing or mirroring the same drawings does not
+hide them. The films fail when more than half of either film's distinct pictures match. A shared
+house element such as an editor frame is allowed: the different-drawings fixture shares exactly half,
+its editor box. Fixtures: `other_words` (100%) and `other_words_shifted` (the same drawings 200 px
+to the right, 100%) fail; `other_drawings` (50%) passes.
+
+## What is not closed
+
+- **A music bed under speech:** quiet otherwise looks only outside speech.
+- **Speech-alike sounds:** a key sound declared exactly on a picture change and also mixed into the
+  film passes, as it should. The checks cannot tell whether it sounds like a key.
+- **Flashed terms:** a term flashed for less than 0.5 s between OCR samples can slip past.
+- **Two movers inside one drawing:** two parts of one connected drawing moving at once count as one
+  thing.
+- **Thin rate margins:** the rate limits sit 10% and 20% above one real Kokoro film. Re-measure when
+  there are more.

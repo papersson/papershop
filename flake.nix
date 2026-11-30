@@ -78,6 +78,9 @@
 
           # `nix develop .#studio`: the studio plugin's shell, defined once in studio/shell.nix.
           studio = import ./studio/shell.nix { inherit pkgs; };
+
+          # `nix develop .#visually-explain`: the rewritten studio's shell, defined in visually-explain/shell.nix.
+          visually-explain = import ./visually-explain/shell.nix { inherit pkgs; };
         });
     };
 }

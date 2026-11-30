@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# The verifier's entry: `visually-explain/verifier/run time topics/sky-blue.toml` and the rest (README.md).
+# Its own tools (ffmpeg, tesseract, espeak-ng, uv) come from the flake's visually-explain shell, but the film
+# maker must run exactly as the caller would run it. So only PATH is swapped, the caller's PATH is handed
+# down for the maker, and the venv's Python runs directly so uv adds no variables of its own. -B: no
+# bytecode is written, so none the harness writes can be mistaken for a plant (the tripwire watches it).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+tools_path="$(nix --extra-experimental-features 'nix-command flakes' develop "$root#visually-explain" \
+  -c bash -c 'printf "TOOLS_PATH=%s\n" "$PATH"' | sed -n 's/^TOOLS_PATH=//p' | tail -1)"
+[ -n "$tools_path" ] || { echo "run: could not enter the visually-explain Nix shell (nix develop $root#visually-explain)" >&2; exit 2; }
+PATH="$tools_path" uv sync --quiet --frozen --project "$here"
+exec env VISUALLY_EXPLAIN_CALLER_PATH="$PATH" PATH="$tools_path" "$here/.venv/bin/python" -B -E -s "$here/cli.py" "$@"

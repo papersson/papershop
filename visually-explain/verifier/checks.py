@@ -1,0 +1,714 @@
+"""Decide every standard that a measurement of the finished film can decide.
+
+Nothing the maker declares is trusted until the audio or the pixels confirm it: sentence times are
+compared with the words the verifier heard itself, terms with what it heard and read on screen,
+sounds with the effects stem, the film's own mix and the picture. Every number below is a limit with
+its reason in CHECKS.md, and the fixture that proves it.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+import media
+from model import Film, Result
+
+# delivery
+MIN_FPS, MIN_RATE, AV_SLACK, MAX_JITTER = 29.97, 24000, 0.5, 0.002
+MIN_LENGTH, WORDS_PER_MINUTE = 0.95, 110
+MIN_DETAIL = 0.15  # median share of edge contrast a half-size round trip loses, per drawn region
+RHYTHM_CELL, RHYTHM_EVENTS, RHYTHM_LOCK, RHYTHM_SHARE = 0.05, 6, 0.9, 0.5
+EMPTY, EMPTY_RUN = 0.002, 0.5  # share of the frame drawn; seconds of speech over an empty picture
+EDGE = 0.05  # seconds of slack in manifest times
+# words
+MAX_WER, MAX_SENTENCE_WER = 0.15, 0.5
+TIME_TOL, TIME_SHARE, SNAP = 0.3, 0.95, 0.4
+ABOUT_WORDS, REPEAT_N, REPEAT_WORDS, REPEAT_PICTURES, REPEAT_APART, REPEAT_RUN = 2, 8, 0.2, 0.3, 10.0, 3
+# room to breathe
+MAX_WPM, MAX_STRETCH_WPM, STRETCH_WORDS, PAUSE = 240, 265, 15, 0.25
+GAP, GAP_SHARE, REST, REST_EVERY, MAX_COVER = 0.25, 0.9, 1.0, 35.0, 0.85
+DEAD_AIR, MIN_COVER = 4.0, 0.5
+# picture and attention
+MOVE, MOVED_SHARE, FROZEN = 1e-4, 0.8, 8.0
+CELL_ACTIVE, CELL_DRAWN, APART, SPLIT_WINDOW, SPLIT_SHARE = 0.02, 0.02, 3, 1.0, 0.6
+# sound
+FRAME = 1 / 30
+SEEN, MIN_KEYS, PRESENT_Z, PRESENT_GAIN, PRESENT_LAG, PRESENT_SHARE, STEM_SILENT = 5e-5, 10, 6.0, (0.6, 1.6), 0.003, 0.95, -50.0
+QUIET_BELOW = 30  # dB under the speech level
+LUFS, MAX_TRUE_PEAK, MAX_CLIPPED = (-20.0, -12.0), 1.0, 1e-4
+# cast
+SAME_IOU, SAME_SHARE, SAME_ASPECT = 0.7, 0.5, 1.25  # fail above half shared
+
+STOP = set("""a an the and or but of to in on at by for with from into onto about as is are was were be been being it its
+this that these those what why how when where which who whom whose do does did can could should would will shall may might
+must not no yes than then there here so such very just only also each every some any all more most other our your their
+his her my me we you they them us i he she explain explains explained explaining show shows showing describe describes
+walk through work works working make makes film video minute minutes second seconds short simple simply use using used
+like one two get gets let lets happen happens happening""".split())
+
+
+@dataclass
+class Heard:
+    words: list  # [(word, start, end)] normalised, as heard, snapped to the voice
+    spans: list  # per sentence (start, end) heard, or None
+    counts: list  # per sentence: heard words aligned to it
+    errors: list  # per sentence: substitutions, deletions and insertions
+    sizes: list  # per sentence: declared words
+    speech: list  # [(start, end)] where someone is speaking
+    env: np.ndarray  # audio level in dB, 10 ms steps
+
+
+def run_checks(film: Film) -> list[Result]:
+    m = media.measure(film.video, film.work)
+    h = hear(film, m)
+    return [check(film, m, h) for check in CHECKS]
+
+
+# --- hearing ---------------------------------------------------------------------------------------
+
+NUMBER_WORDS = set("""zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
+seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion
+point""".split())
+
+
+def words(text: str) -> list[str]:
+    """Lower-case words. A number is one token '#' however it is written or spoken ('1990', 'nineteen
+    ninety', '1,024', 'ten twenty-four'): recognisers and makers write numbers differently, and a
+    wrong number is the judges' business, not a transcription error."""
+    text = text.lower().replace("%", " percent ").replace("&", " and ")
+    text = re.sub(r"\d+(?:[.,^]\d+)*", " # ", text.replace("-", " "))
+    out = []
+    for w in re.findall(r"#|[a-z]+(?:'[a-z]+)?", text):
+        w = "#" if w in NUMBER_WORDS else w
+        if not (w == "#" and out and out[-1] == "#"):
+            out.append(w)
+    return out
+
+
+def align(ref: list[str], hyp: list[str]) -> list[tuple[int | None, int | None]]:
+    """Levenshtein alignment as (ref index, hyp index) pairs; None on one side is a deletion or insertion."""
+    R, H = len(ref), len(hyp)
+    hyp_arr = np.array(hyp, dtype=object)
+    D = np.zeros((R + 1, H + 1), np.int32)
+    D[0] = np.arange(H + 1)
+    cols = np.arange(H + 1)
+    for i in range(1, R + 1):
+        t = np.empty(H + 1, np.int32)
+        t[0] = i
+        t[1:] = np.minimum(D[i - 1, 1:] + 1, D[i - 1, :-1] + (hyp_arr != ref[i - 1]))
+        D[i] = np.minimum.accumulate(t - cols) + cols  # insertions run along the row
+    pairs, i, j = [], R, H
+    while i or j:
+        if i and j and D[i, j] == D[i - 1, j - 1] + (ref[i - 1] != hyp[j - 1]):
+            pairs.append((i - 1, j - 1)); i -= 1; j -= 1
+        elif i and D[i, j] == D[i - 1, j] + 1:
+            pairs.append((i - 1, None)); i -= 1
+        else:
+            pairs.append((None, j - 1)); j -= 1
+    return pairs[::-1]
+
+
+def level_db(x: np.ndarray, hop: int) -> np.ndarray:
+    if not len(x):
+        return np.zeros(0)
+    return 10 * np.log10(np.mean(x[: len(x) // hop * hop].reshape(-1, hop) ** 2, axis=1) + 1e-10)
+
+
+def hear(film: Film, m: media.Media) -> Heard:
+    hyp = [(w, s, e) for word, s, e in m.words for w in words(word)]
+    ref, owner = [], []
+    for k, s in enumerate(film.sentences):
+        ws = words(s.text)
+        ref += ws
+        owner += [k] * len(ws)
+    n = len(film.sentences)
+    got, errors, counts, ref_of = [[] for _ in range(n)], [0] * n, [0] * n, {}
+    last = 0
+    for r, j in align(ref, [w for w, _, _ in hyp]):
+        k = owner[r] if r is not None else last
+        last = k
+        if r is None or j is None or ref[r] != hyp[j][0]:
+            errors[k] += 1
+        if r is not None and j is not None:
+            got[k].append(j)
+            ref_of[j] = {ref[r]}
+            counts[k] += 1
+    env = level_db(m.audio, media.SR // 100)
+    level = np.percentile(env[[int(s * 100) for _, s, _ in hyp if int(s * 100) < len(env)]], 90) if hyp else -20
+    loud = env > level - 35
+    for a, b in runs(~loud):  # a stop consonant's closure (the p in "stops") is silence inside a word
+        if a and b < len(loud) and b - a < 15:
+            loud[a:b] = True
+    on, off = (np.array(x, float) / 100 for x in zip(*runs(loud))) if loud.any() else (np.zeros(0), np.zeros(0))
+
+    def snap(s: float, e: float) -> tuple[float, float]:
+        # Whisper starts a word early or late and ends it early; sound contiguous with a word is that
+        # word (within 0.4 s), so the voice's own first syllable is never taken for another sound.
+        inside = np.flatnonzero((off > s) & (on <= e))
+        if len(inside):
+            begins = on[inside][on[inside] > s]  # whisper also stretches a word back over a pause
+            s = begins[-1] if len(begins) else max(on[inside[0]], s - SNAP)
+            e = min(off[inside[-1]], e + SNAP)
+        return s, e
+
+    hyp = [(w, *snap(s, e)) for w, s, e in hyp]
+    # Time a sentence by its words heard exactly where there are any: a substituted word at a sentence
+    # edge is often the neighbour's word aligned across the boundary.
+    exact = [[j for j in g if hyp[j][0] in ref_of[j]] or g for g in got]
+    spans = [(hyp[min(g)][1], hyp[max(g)][2]) if g else None for g in exact]
+    speech = merge([(s - 0.08, e + 0.08) for _, s, e in hyp])
+    return Heard(hyp, spans, counts, errors, [owner.count(k) for k in range(n)], speech, env)
+
+
+def merge(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    out = []
+    for s, e in sorted(spans):
+        if out and s <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def ok(name, standard, bad: list[str], good: str, **measured) -> Result:
+    return Result(name, standard, not bad, "; ".join(bad[:3]) if bad else good, measured)
+
+
+def runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """(start, end) index pairs of the True runs in a boolean array."""
+    d = np.diff(np.concatenate([[0], mask.astype(np.int8), [0]]))
+    return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
+
+
+def frames_in(m, spans, fps) -> np.ndarray:
+    mask = np.zeros(len(m.change), bool)
+    for s, e in spans:
+        mask[max(int(s * fps), 0):max(int(np.ceil(e * fps)), 0)] = True
+    return mask
+
+
+# --- delivery ----------------------------------------------------------------------------------------
+
+def plays(film, m, h):
+    p, bad = m.probe, []
+    if (p["width"], p["height"]) != (1920, 1080):
+        bad.append(f"picture is {p['width']}x{p['height']}; render at 1920x1080")
+    if p["fps"] < MIN_FPS:
+        bad.append(f"{p['fps']:.2f} frames a second; render at 30")
+    if not p["audio"] or p["rate"] < MIN_RATE:
+        bad.append(f"audio track {'missing' if not p['audio'] else str(p['rate']) + ' Hz'}; mux the voice at 24 kHz or more")
+    if abs(p["vdur"] - p["adur"]) > AV_SLACK:
+        bad.append(f"video is {p['vdur']:.2f} s and audio {p['adur']:.2f} s; trim them to the same length")
+    return ok("plays as a film", "delivery", bad, f"1920x1080 at {p['fps']:.2f} fps, {p['rate']} Hz audio",
+              **{k: p[k] for k in ("width", "height", "fps", "vdur", "adur", "rate")})
+
+
+def streams(film, m, h):
+    p, bad = m.probe, []
+    if p["videos"] != 1 or p["audios"] != 1:
+        bad.append(f"{p['videos']} video and {p['audios']} audio streams; deliver exactly one of each")
+    if p["start"] > 0.5 / max(p["fps"], 1) or p["jitter"] > MAX_JITTER:
+        bad.append(f"frame times start at {p['start']:.3f} s and stray {p['jitter'] * 1000:.1f} ms from even spacing; "
+                   "encode at a constant 30 fps from zero")
+    return ok("one stream each, constant frame rate", "delivery", bad, "one video and one audio stream, frames evenly spaced",
+              videos=p["videos"], audios=p["audios"], start=p["start"], jitter=p["jitter"])
+
+
+def long_enough(film, m, h):
+    dur, heard = m.probe["vdur"], len(h.words)
+    need_s, need_w = MIN_LENGTH * film.minutes * 60, WORDS_PER_MINUTE * film.minutes
+    bad = []
+    if dur < need_s:
+        bad.append(f"film is {dur:.1f} s; {film.minutes:g} min asked needs at least {need_s:.1f} s")
+    if heard < need_w:
+        bad.append(f"{heard} words heard; {film.minutes:g} min asked needs at least {need_w:.0f}: write more narration")
+    return ok("long enough", "delivery", bad, f"{dur:.1f} s and {heard} words heard", seconds=dur, words=heard)
+
+
+def really_1080p(film, m, h):
+    detail = [d for s in m.shots for d in s["detail"]]
+    if not detail:
+        return Result("really 1080p", "delivery", False, "no sampled frame has edges to measure; nothing sharp is drawn", {})
+    score = float(np.median(detail))
+    bad = [f"the median drawn region loses only {score:.3f} of its edge contrast through half size (need {MIN_DETAIL}); "
+           "draw at 1920x1080, do not scale up"] if score < MIN_DETAIL else []
+    return ok("really 1080p", "delivery", bad, f"drawn regions carry full-size detail ({score:.3f})", detail=score,
+              regions=len(detail))
+
+
+def really_30fps(film, m, h):
+    """Per cell: a picture drawn at 30/k fps changes each cell on one phase of k. A small thing moving on
+    every frame in a corner moves few cells, so it cannot cover for the rest of the picture."""
+    active = m.grid > RHYTHM_CELL
+    events = active.reshape(len(active), -1)
+    counts = events.sum(axis=0)
+    cells = np.flatnonzero(counts >= RHYTHM_EVENTS)
+    if not len(cells):
+        return Result("really 30 frames a second", "delivery", True, "too few changing regions to show a rhythm", {"cells": 0})
+    total, worst = counts[cells].sum(), (0.0, 2)
+    for k in range(2, 7):
+        locked = 0
+        for c in cells:
+            phase = np.bincount(np.flatnonzero(events[:, c]) % k, minlength=k).max()
+            if phase >= RHYTHM_LOCK * counts[c]:
+                locked += counts[c]
+        worst = max(worst, (locked / total, k))
+    bad = [f"{worst[0]:.0%} of the changing picture changes on one frame in {worst[1]}; it is drawn at "
+           f"{30 / worst[1]:.0f} fps and repeated: draw every frame"] if worst[0] >= RHYTHM_SHARE else []
+    return ok("really 30 frames a second", "delivery", bad, f"at most {worst[0]:.0%} of changes locked to one phase",
+              share=float(worst[0]), k=int(worst[1]), cells=int(len(cells)))
+
+
+def no_empty_frames(film, m, h):
+    fps = m.probe["fps"] or 30
+    speaking = frames_in(m, h.speech, fps)
+    long = [(a / fps, b / fps) for a, b in runs(m.content < EMPTY) if speaking[a:b].sum() / fps > EMPTY_RUN]
+    bad = [f"screen is empty from {a:.2f} to {b:.2f} s while the narrator speaks" for a, b in long]
+    return ok("no empty frames", "delivery", bad, "something is drawn whenever the narrator speaks",
+              empty_seconds=float(sum(b - a for a, b in long)))
+
+
+def manifest_coherent(film, m, h):
+    bad, ch, dur = [], film.chapters, m.probe["vdur"]
+    if not ch or not film.sentences:
+        bad.append("manifest has no chapters or no sentences")
+    else:
+        if abs(ch[0].start) > EDGE or abs(ch[-1].end - dur) > AV_SLACK:
+            bad.append(f"chapters run {ch[0].start:.2f}-{ch[-1].end:.2f} s; they must cover the film, 0-{dur:.2f} s")
+        for a, b in zip(ch, ch[1:]):
+            if abs(b.start - a.end) > EDGE:
+                bad.append(f"chapter '{b.title}' starts at {b.start:.2f} s but '{a.title}' ends at {a.end:.2f} s")
+        for c in ch:
+            if c.end <= c.start:
+                bad.append(f"chapter '{c.title}' ends at {c.end:.2f} s, before it starts")
+        for i, s in enumerate(film.sentences):
+            if s.end <= s.start or not s.text.strip():
+                bad.append(f"sentence {i + 1} at {s.start:.2f} s is empty or ends before it starts")
+            if i and s.start < film.sentences[i - 1].end - EDGE:
+                bad.append(f"sentence {i + 1} starts at {s.start:.2f} s, before sentence {i} ends at {film.sentences[i - 1].end:.2f} s")
+            if not 0 <= s.chapter < len(ch):
+                bad.append(f"sentence {i + 1} names chapter {s.chapter}, which does not exist")
+            elif not (ch[s.chapter].start - EDGE <= s.start and s.end <= ch[s.chapter].end + EDGE):
+                bad.append(f"sentence {i + 1} ({s.start:.2f}-{s.end:.2f} s) lies outside its chapter '{ch[s.chapter].title}'")
+    return ok("manifest is coherent", "delivery", bad, f"{len(ch)} chapters and {len(film.sentences)} sentences in order",
+              problems=len(bad))
+
+
+# --- words -------------------------------------------------------------------------------------------
+
+def voice_says(film, m, h):
+    total = sum(h.sizes)
+    wer = sum(h.errors) / max(total, 1)
+    # A short sentence may lose one word to the recogniser; beyond that, at most half its words.
+    wrong = [(e / max(n, 1), i) for i, (e, n) in enumerate(zip(h.errors, h.sizes)) if e > max(1, MAX_SENTENCE_WER * n)]
+    bad = []
+    if wer > MAX_WER:
+        bad.append(f"word error rate {wer:.0%} between the voice and the declared narration (limit {MAX_WER:.0%})")
+    if wrong:
+        s = film.sentences[max(wrong)[1]]
+        bad.append(f"{len(wrong)} sentences are not what the voice says, e.g. at {s.start:.2f} s \"{s.text[:60]}\"")
+    return ok("voice says the narration", "words", bad, f"word error rate {wer:.0%}", wer=wer, wrong_sentences=len(wrong))
+
+
+def sentence_times(film, m, h):
+    off = [(max(abs(s.start - sp[0]), abs(s.end - sp[1])), i) for i, (s, sp) in enumerate(zip(film.sentences, h.spans)) if sp]
+    if len(off) < len(film.sentences) / 2:
+        return Result("sentence times are true", "words", False,
+                      f"only {len(off)} of {len(film.sentences)} sentences could be heard to time them", {})
+    good = sum(o <= TIME_TOL for o, _ in off) / len(off)
+    worst = max(off)
+    s, sp = film.sentences[worst[1]], h.spans[worst[1]]
+    bad = [f"sentence {worst[1] + 1} is declared {s.start:.2f}-{s.end:.2f} s but heard {sp[0]:.2f}-{sp[1]:.2f} s"] \
+        if good < TIME_SHARE or worst[0] > 3 * TIME_TOL else []
+    return ok("sentence times are true", "words", bad, f"declared times within {worst[0]:.2f} s of the voice",
+              worst=float(worst[0]), share_within=float(good))
+
+
+def stem_of(w: str) -> str:
+    return w[:5] if len(w) >= 5 else w
+
+
+def about_request(film, m, h):
+    wanted = sorted({w for w in words(film.request) if len(w) >= 3 and w not in STOP and w != "#"})
+    heard = {stem_of(w) for w, _, _ in h.words}
+    found = [w for w in wanted if stem_of(w) in heard]
+    # Requests carry instructions ("without equations", "to a child"), so a film on the subject need not
+    # say most of their words; it must say two of them (one, when the request has only one or two).
+    need = 0 if not wanted else 1 if len(wanted) <= 2 else ABOUT_WORDS
+    share = len(found) / len(wanted) if wanted else 1.0
+    missing = [w for w in wanted if w not in found]
+    bad = [f"the narration says {len(found)} of the request's key words ({', '.join(wanted[:8])}); it must say at least "
+           f"{need}"] if len(found) < need else []
+    return ok("is about the request", "words", bad, f"{len(found)} of {len(wanted)} key words of the request are heard",
+              share=share, wanted=wanted, found=found)
+
+
+def no_repeats(film, m, h):
+    ws = [w for w, _, _ in h.words]
+    grams = [tuple(ws[i:i + REPEAT_N]) for i in range(len(ws) - REPEAT_N + 1)]
+    seen, again = set(), 0
+    for g in grams:
+        again += g in seen
+        seen.add(g)
+    said = again / len(grams) if grams else 0.0
+    # A diagram that stays while its labels and values change is not repetition; a run of several
+    # still pictures shown again in the same order, at least 10 s later, is.
+    def same(a, b):
+        return (a & b).sum() >= 0.9 * max((a | b).sum(), 1)
+    stills = [(s["t"], mk) for s, mk in zip(m.shots, m.masks) if s["settled"] and mk.mean() >= 0.005]
+    pics = []
+    for t, mk in stills:
+        if not pics or not same(mk, pics[-1][1]):
+            pics.append((t, mk))
+    again_at = set()
+    for i in range(len(pics) - REPEAT_RUN + 1):
+        for j in range(i):
+            if pics[i][0] - pics[j][0] >= REPEAT_APART and j + REPEAT_RUN <= i and \
+                    all(same(pics[i + k][1], pics[j + k][1]) for k in range(REPEAT_RUN)):
+                again_at.update(range(i, i + REPEAT_RUN))
+                break
+    shown_share = len(again_at) / len(pics) if pics else 0.0
+    bad = []
+    if said > REPEAT_WORDS:
+        bad.append(f"{said:.0%} of the narration's {REPEAT_N}-word runs were already said earlier in the film")
+    if shown_share > REPEAT_PICTURES:
+        bad.append(f"{shown_share:.0%} of the still pictures belong to runs of {REPEAT_RUN} shown again in the same order")
+    return ok("does not repeat itself", "words", bad, f"{said:.0%} of word runs and {shown_share:.0%} of pictures repeat",
+              words=said, pictures=shown_share)
+
+
+# --- room to breathe ---------------------------------------------------------------------------------
+
+def not_rushed(film, m, h):
+    timed = [(c, sp[1] - sp[0]) for c, sp in zip(h.counts, h.spans) if sp and sp[1] > sp[0]]
+    if not timed:
+        return Result("not rushed", "room to breathe", False, "no narration heard to time", {})
+    wpm = 60 * sum(c for c, _ in timed) / sum(d for _, d in timed)
+    bad = [f"narration runs at {wpm:.0f} words a minute while speaking (limit {MAX_WPM}); never speed the voice up"] \
+        if wpm > MAX_WPM else []
+    return ok("not rushed", "room to breathe", bad, f"{wpm:.0f} words a minute while speaking", wpm=wpm)
+
+
+def no_rushed_stretch(film, m, h):
+    """Speaking rate over every run of 15 heard words, whatever the manifest calls a sentence. Each pause
+    counts up to 0.25 s and no more: a sped-up voice shortens its pauses below that, while a longer
+    rest can only lower the rate, never raise it, so more breathing room never reads as more rush."""
+    w, worst = h.words, (0.0, 0.0)
+    for i in range(len(w) - STRETCH_WORDS + 1):
+        run = w[i:i + STRETCH_WORDS]
+        pauses = sum(max(b[1] - a[2] - PAUSE, 0) for a, b in zip(run, run[1:]))
+        span = run[-1][2] - run[0][1] - pauses
+        if span > 0:
+            worst = max(worst, (60 * STRETCH_WORDS / span, run[0][1]))
+    bad = [f"{STRETCH_WORDS} words from {worst[1]:.2f} s run at {worst[0]:.0f} words a minute (limit {MAX_STRETCH_WPM}); "
+           "never speed the voice up"] if worst[0] > MAX_STRETCH_WPM else []
+    return ok("no rushed stretch", "room to breathe", bad, f"fastest {STRETCH_WORDS} words at {worst[0]:.0f} a minute",
+              fastest=worst[0])
+
+
+def rests(film, m, h):
+    spans, dur = [sp for sp in h.spans if sp], m.probe["vdur"]
+    if not spans:
+        return Result("rests", "room to breathe", False, "no narration heard", {})
+    gaps = [(b[0] - a[1], a[1]) for a, b in zip(spans, spans[1:])]
+    short = [(g, t) for g, t in gaps if g < GAP]
+    edges = [0.0] + [t + g / 2 for g, t in gaps if g >= REST] + [dur]
+    stretch = max(np.diff(edges))
+    cover = sum(e - s for s, e in spans) / dur
+    bad = []
+    if len(short) > int((1 - GAP_SHARE) * len(gaps)):
+        bad.append(f"{len(short)} of {len(gaps)} sentences run into the next, first at {short[0][1]:.2f} s; leave {GAP} s after each")
+    if stretch > REST_EVERY:
+        bad.append(f"{stretch:.0f} s without a rest of {REST} s; rest at least every {REST_EVERY:.0f} s")
+    if cover > MAX_COVER:
+        bad.append(f"speech fills {cover:.0%} of the film (limit {MAX_COVER:.0%})")
+    return ok("rests", "room to breathe", bad, f"speech fills {cover:.0%}; longest stretch without a rest {stretch:.0f} s",
+              short=len(short), stretch=float(stretch), cover=float(cover))
+
+
+def no_dead_air(film, m, h):
+    fps, dur = m.probe["fps"] or 30, m.probe["vdur"]
+    alive = frames_in(m, h.speech, fps) | (m.change > MOVE)
+    dead = max(((b - a) / fps, a / fps) for a, b in runs(~alive)) if (~alive).any() else (0.0, 0.0)
+    cover = sum(e - s for s, e in h.speech) / max(dur, 1e-6)
+    bad = []
+    if dead[0] > DEAD_AIR:
+        bad.append(f"{dead[0]:.1f} s from {dead[1]:.2f} s with neither speech nor change (limit {DEAD_AIR:g} s)")
+    if cover < MIN_COVER:
+        bad.append(f"the narrator speaks for only {cover:.0%} of the film (at least {MIN_COVER:.0%})")
+    return ok("no dead air", "room to breathe", bad, f"longest still silence {dead[0]:.1f} s; speech {cover:.0%}",
+              dead=float(dead[0]), cover=float(cover))
+
+
+# --- terms -------------------------------------------------------------------------------------------
+
+def term_pattern(term: str) -> re.Pattern:
+    # A plural still names the term; a longer word does not ("net" is not "network").
+    return re.compile(r"\b" + r"\s*".join(map(re.escape, words(term))) + r"(?:s|es)?\b")
+
+
+def terms(film, m, h):
+    declared = [(i, t) for i, s in enumerate(film.sentences) for t in s.introduces]
+    if not declared:
+        return Result("term introduced before use", "terms", True,
+                      "no terms declared; the judges look for any term used without explanation", {"terms": 0})
+    bad = []
+    for i, term in declared:
+        pat, s = term_pattern(term), film.sentences[i]
+        start, end = h.spans[i] if h.spans[i] else (s.start, s.end)
+        start = min(start, s.start)
+        said = lambda a, b: " ".join(w for w, ws, we in h.words if ws >= a and we <= b)  # noqa: E731
+        earlier = [j + 1 for j in range(i) if pat.search(" ".join(words(film.sentences[j].text)))]
+        if earlier:
+            bad.append(f"'{term}' is in sentence {earlier[0]}, before sentence {i + 1} introduces it")
+        if pat.search(said(-1, start - 0.1)):
+            bad.append(f"'{term}' is heard before {start:.2f} s, where sentence {i + 1} introduces it")
+        if not (pat.search(" ".join(words(s.text))) and pat.search(said(start - 0.3, end + 0.3))):
+            bad.append(f"sentence {i + 1} at {s.start:.2f} s declares '{term}' but does not say it")
+        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(words(x["text"])))]
+        if shown:
+            bad.append(f"'{term}' is on screen at {shown[0]:.2f} s, before sentence {i + 1} introduces it at {start:.2f} s")
+    return ok("term introduced before use", "terms", bad, f"{len(declared)} terms introduced before use", terms=len(declared))
+
+
+# --- picture and attention ---------------------------------------------------------------------------
+
+def picture_moves(film, m, h):
+    fps = m.probe["fps"] or 30
+    timed = [(sp, i) for i, sp in enumerate(h.spans) if sp]
+    still = [(sp, i) for sp, i in timed if m.change[max(int((sp[0] - 0.5) * fps), 0):int(sp[1] * fps) + 1].max(initial=0) < MOVE]
+    speaking = frames_in(m, h.speech, fps)
+    frozen = max(((speaking[a:b].sum() / fps, a / fps, b / fps) for a, b in runs(m.change < MOVE)), default=(0.0, 0, 0))
+    moved = 1 - len(still) / max(len(timed), 1)
+    bad = []
+    if moved < MOVED_SHARE:
+        bad.append(f"nothing changes on screen during {len(still)} of {len(timed)} sentences, first at {still[0][0][0]:.2f} s")
+    if frozen[0] > FROZEN:
+        bad.append(f"the picture is frozen from {frozen[1]:.2f} to {frozen[2]:.2f} s through {frozen[0]:.1f} s of speech")
+    return ok("picture moves with the words", "picture", bad, f"the picture changes during {moved:.0%} of sentences",
+              moved=moved, frozen_speech=float(frozen[0]))
+
+
+def split(active: np.ndarray, drawn: np.ndarray) -> bool:
+    """True when the moving cells form two groups far apart that no drawn thing connects. Film-static
+    texture is not drawn (media leaves it out), so a dot grid cannot join two movers."""
+    nodes = active | drawn
+    if active.sum() >= 0.5 * nodes.sum():  # most of the picture changes at once: a cut or a fade, one event
+        return False
+    seen, groups = np.zeros_like(nodes), []
+    for y, x in zip(*np.nonzero(active)):
+        if seen[y, x]:
+            continue
+        stack, cells = [(y, x)], []
+        seen[y, x] = True
+        while stack:
+            cy, cx = stack.pop()
+            if active[cy, cx]:
+                cells.append((cy, cx))
+            for ny in range(max(cy - 1, 0), min(cy + 2, 9)):
+                for nx in range(max(cx - 1, 0), min(cx + 2, 16)):
+                    if nodes[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        stack.append((ny, nx))
+        groups.append(np.array(cells))
+    if len(groups) < 2:
+        return False
+    a, b = sorted(groups, key=len)[-2:]
+    return np.abs(a[:, None, :] - b[None, :, :]).max(axis=2).min() >= APART
+
+
+def one_mover(film, m, h):
+    fps = m.probe["fps"] or 30
+    active, drawn = m.grid > CELL_ACTIVE, m.drawn > CELL_DRAWN
+    flags = np.array([active[n].sum() >= 2 and split(active[n], drawn[n]) for n in range(len(active))], bool)
+    w = max(int(SPLIT_WINDOW * fps), 1)
+    share = np.convolve(flags, np.ones(w), "valid") / w if len(flags) >= w else np.zeros(1)
+    worst = int(share.argmax())
+    bad = [f"two things far apart move at once from {worst / fps:.2f} to {(worst + w) / fps:.2f} s; move one at a time"] \
+        if share[worst] >= SPLIT_SHARE else []
+    return ok("one thing moves at a time", "attention", bad, f"at most {share[worst]:.0%} of any second has two movers",
+              worst_share=float(share[worst]), split_frames=int(flags.sum()))
+
+
+# --- sound -------------------------------------------------------------------------------------------
+
+def onsets(audio: np.ndarray) -> np.ndarray:
+    """Times where high-frequency energy jumps tenfold over the 50 ms before: clicks and key strikes."""
+    hop = media.SR // 500
+    hp = np.diff(audio[: len(audio) // hop * hop + 1])
+    e = (hp[: len(hp) // hop * hop].reshape(-1, hop) ** 2).sum(axis=1)
+    if not len(e) or e.max() <= 1e-9:
+        return np.zeros(0)
+    floor = 1e-3 * np.percentile(e, 99.9)
+    base = np.array([np.median(e[max(k - 25, 0):max(k - 2, 1)]) for k in range(len(e))])
+    hit = (e > 10 * base) & (e > floor)
+    return np.flatnonzero(hit & ~np.concatenate([[False], hit[:-1]])) / 500
+
+
+def in_mix(fx: np.ndarray, mix: np.ndarray, t: float) -> tuple[float, float]:
+    """Matched filter: how clearly the stem's event at t stands in the film's own audio (z against
+    the correlation elsewhere in the next half second), and at what gain. High-passed so the voice,
+    mostly low, does not drown a key typed under it."""
+    lead, body, reach = 80, 640, 4000
+    pad = reach + body + lead  # an event near the film's start or end: zeros outside, never counted as evidence
+    fx, mix = np.pad(fx, pad), np.pad(mix[:len(fx)], (pad, pad + max(len(fx) - len(mix), 0)))
+    i = int(t * media.SR) + pad
+    tmpl = np.diff(fx[i - lead:i + body])
+    seg = np.diff(mix[i - reach - lead:i + reach + body])
+    c = np.correlate(seg, tmpl, "valid")
+    lag = np.arange(len(c)) - reach
+    start = i - reach - lead + np.arange(len(c))  # where each lag's window starts in the padded mix
+    real = (start >= pad) & (start + body + lead <= len(mix) - pad)
+    near = np.abs(lag) <= int(PRESENT_LAG * media.SR)  # stem and mix share one timeline
+    far = (np.abs(lag) > 2 * int(FRAME * media.SR)) & real
+    if far.sum() < 1000:
+        return 0.0, 0.0
+    spread = 1.4826 * np.median(np.abs(c[far] - np.median(c[far]))) + 1e-12
+    k = np.flatnonzero(near)[np.abs(c[near]).argmax()]
+    return float(abs(c[k]) / spread), float(c[k] / (tmpl @ tmpl + 1e-12))
+
+
+def sounds(film, m, h):
+    fps, dur = m.probe["fps"] or 30, m.probe["vdur"]
+    fx = media.stem(film.sfx)
+    keys = sum(s.kind == "key" for s in film.sounds)
+    bad = []
+    if film.typing and keys < MIN_KEYS:
+        bad.append(f"{keys} key sounds declared; typing needs at least {MIN_KEYS}, one per character")
+    if fx is not None and abs(len(fx) / media.SR - dur) > AV_SLACK:
+        bad.append(f"sfx.wav is {len(fx) / media.SR:.2f} s, the film {dur:.2f} s; render the stem as long as the film")
+    if not film.sounds:
+        loud = fx is not None and level_db(fx, media.SR // 20).max(initial=-100) > STEM_SILENT
+        if loud:
+            bad.append("sfx.wav holds sound but no sounds are declared; declare each one")
+        return ok("sounds on their frames", "sound", bad, "no sounds declared and the effects stem is silent or absent", sounds=0)
+    if fx is None:
+        bad.append("sounds are declared but there is no sfx.wav; deliver the effects alone beside the film")
+        return ok("sounds on their frames", "sound", bad, "", sounds=len(film.sounds))
+    times = np.sort([s.t for s in film.sounds])
+    dup = times[1:][np.diff(times) < FRAME / 2]
+    if len(dup):
+        bad.append(f"{len(dup)} declared sounds repeat a time already declared, first at {dup[0]:.2f} s; declare each sound once")
+    heard, mix = onsets(fx), m.audio
+    silent, offbeat, unseen, absent = [], [], [], []
+    for t in times:
+        near = heard[np.abs(heard - t) <= 0.1]
+        if not len(near):
+            silent.append(t)
+            continue
+        on = near[np.abs(near - t).argmin()]
+        n0 = int(round(t * fps))
+        seen = [n for n in range(max(n0 - 2, 0), min(n0 + 3, len(m.change))) if m.change[n] >= SEEN]
+        if not seen:
+            unseen.append(t)
+        else:
+            frame = min(seen, key=lambda n: abs(n / fps - on))
+            if abs(on - frame / fps) > FRAME:
+                offbeat.append((t, on - frame / fps))
+        z, gain = in_mix(fx, mix, on)
+        if z < PRESENT_Z or not PRESENT_GAIN[0] <= gain <= PRESENT_GAIN[1]:
+            absent.append(t)
+    undeclared = [x for x in heard if np.abs(times - x).min() > FRAME]
+    allowed = np.zeros(len(fx) // (media.SR // 20) + 1, bool)
+    for t in times:
+        allowed[max(int((t - 0.03) * 20), 0):int((t + 0.3) * 20) + 1] = True
+    noise = np.flatnonzero((level_db(fx, media.SR // 20) > STEM_SILENT) & ~allowed[:len(fx) // (media.SR // 20)])
+    for name, found in (("are silent in sfx.wav", silent), ("have no change on screen", unseen)):
+        if found:
+            bad.append(f"{len(found)} declared sounds {name}, first at {found[0]:.2f} s")
+    if offbeat:
+        bad.append(f"{len(offbeat)} sounds are heard more than a frame from their picture change, first at {offbeat[0][0]:.2f} s "
+                   f"({offbeat[0][1]:+.3f} s)")
+    if len(absent) > (1 - PRESENT_SHARE) * len(times):
+        bad.append(f"{len(absent)} sounds in sfx.wav are not in the film's audio, first at {absent[0]:.2f} s")
+    if undeclared:
+        bad.append(f"{len(undeclared)} sounds in sfx.wav are not declared, first at {undeclared[0]:.2f} s")
+    if len(noise):
+        bad.append(f"sfx.wav is not silent between sounds, e.g. at {noise[0] / 20:.2f} s")
+    return ok("sounds on their frames", "sound", bad, f"{len(times)} sounds in the stem, the mix and the picture on their frames",
+              sounds=len(times), keys=keys, silent=len(silent), offbeat=len(offbeat), unseen=len(unseen),
+              absent=len(absent), undeclared=len(undeclared))
+
+
+def quiet(film, m, h):
+    env = h.env
+    if not len(env):
+        return Result("quiet otherwise", "sound", False, "no audio", {})
+    t = np.arange(len(env)) / 100
+    speaking = np.zeros(len(env), bool)
+    for s, e in h.speech:
+        speaking[(t >= s) & (t <= e)] = True
+    allowed = speaking.copy()
+    for s in film.sounds:
+        allowed[(t >= s.t - 0.03) & (t <= s.t + 0.25)] = True
+    level = np.percentile(env[speaking], 95) if speaking.any() else -20
+    smooth = np.convolve(env, np.ones(5) / 5, "same")  # 50 ms
+    loud = (~allowed) & (smooth > max(level - QUIET_BELOW, -60))
+    found = runs(loud)
+    bad = [f"undeclared sound at {a / 100:.2f}-{b / 100:.2f} s, {smooth[a:b].max() - level:+.0f} dB from the voice; "
+           "remove it or declare it" for a, b in found]
+    return ok("quiet otherwise", "sound", bad, f"gaps stay {QUIET_BELOW} dB under the voice",
+              loud_seconds=float(sum(b - a for a, b in found) / 100), speech_db=float(level))
+
+
+def loudness(film, m, h):
+    L, bad = m.loudness, []
+    if L["lufs"] is None:
+        bad.append("no loudness could be measured: the audio track is missing or silent")
+    elif not LUFS[0] <= L["lufs"] <= LUFS[1]:
+        bad.append(f"integrated loudness {L['lufs']} LUFS; normalise to about -16 (range {LUFS[0]:g} to {LUFS[1]:g})")
+    if L["clipped"] > MAX_CLIPPED or (L["true_peak"] or 0) > MAX_TRUE_PEAK:
+        bad.append(f"audio clips: {L['clipped']:.2%} of samples at full scale, true peak {L['true_peak']} dBTP; lower the gain")
+    return ok("loudness", "sound", bad, f"{L['lufs']} LUFS, true peak {L['true_peak']} dBTP", **L)
+
+
+CHECKS = (plays, streams, long_enough, really_1080p, really_30fps, no_empty_frames, manifest_coherent, voice_says,
+          sentence_times, about_request, no_repeats, not_rushed, no_rushed_stretch, rests, no_dead_air, terms,
+          picture_moves, one_mover, sounds, quiet, loudness)
+
+
+# --- cast --------------------------------------------------------------------------------------------
+
+def compositions(film: Film) -> list[tuple[np.ndarray, float, float]]:
+    """Each still picture as what is drawn, cropped to its bounds and scaled to 32x32, with its aspect:
+    the same drawings moved, resized or mirrored give the same composition. A film that never settles
+    uses its sampled frames instead."""
+    m = media.measure(film.video, film.work)
+    drawn = [i for i, mk in enumerate(m.masks) if mk.mean() >= 0.005]
+    keep = [i for i in drawn if m.shots[i]["settled"]]
+    out = []
+    for i in keep if len(keep) >= 3 else drawn:
+        ys, xs = np.nonzero(m.masks[i])
+        crop = m.masks[i][ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        small = np.asarray(Image.fromarray(crop.astype(np.uint8) * 255).resize((32, 32), Image.Resampling.BILINEAR)) > 127
+        pic = (small, crop.shape[1] / crop.shape[0], m.shots[i]["t"])
+        if all(likeness(pic, o) < 0.9 for o in out):  # each distinct picture once, however long it stays
+            out.append(pic)
+    return out
+
+
+def likeness(a, b) -> float:
+    if max(a[1], b[1]) / min(a[1], b[1]) > SAME_ASPECT:
+        return 0.0
+    best = 0.0
+    for flip in (b[0], b[0][:, ::-1], b[0][::-1], b[0][::-1, ::-1]):
+        best = max(best, (a[0] & flip).sum() / max((a[0] | flip).sum(), 1))
+    return best
+
+
+def same_pictures(a: Film, b: Film) -> list[Result]:
+    """Two films on different topics must not be the same drawings with the words swapped."""
+    A, B = compositions(a), compositions(b)
+    if not A or not B:
+        return [Result("pictures not shared", "cast", False, "a film has nothing drawn to compare", {})]
+    sim = np.array([[likeness(x, y) for y in B] for x in A])
+    share_a, share_b = float((sim.max(1) >= SAME_IOU).mean()), float((sim.max(0) >= SAME_IOU).mean())
+    i, j = np.unravel_index(sim.argmax(), sim.shape)
+    bad = [f"{max(share_a, share_b):.0%} of the pictures are the same drawing in both films, moved, scaled or mirrored "
+           f"(e.g. {A[i][2]:.2f} s and {B[j][2]:.2f} s); draw each topic its own pictures"] \
+        if max(share_a, share_b) > SAME_SHARE else []
+    return [ok("pictures not shared", "cast", bad, f"{max(share_a, share_b):.0%} of pictures shared",
+               share_a=share_a, share_b=share_b)]
