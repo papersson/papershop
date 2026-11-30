@@ -1,0 +1,23 @@
+[project]
+name = "visually-explain"
+version = "0.0.0"
+description = "A narrated explainer film from one sentence"
+requires-python = "==3.12.*"
+dependencies = [
+  "numpy==2.3.5",
+  # The voice: Kokoro through onnxruntime, with misaki turning text into the sounds to speak.
+  "onnxruntime==1.23.2",
+  "misaki[en]==0.9.4",
+  "en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl",
+  "huggingface-hub==2.5.0",
+  "pytest==9.0.1",
+]
+
+[tool.uv]
+package = false
+# misaki needs only spaCy's small tagger; this extra would pull in torch and its GPU packages.
+override-dependencies = ["spacy-curated-transformers; sys_platform == 'never'"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
