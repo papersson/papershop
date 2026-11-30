@@ -1,0 +1,158 @@
+"""The cast: the notation compiled, what code enforces on a drawing, the look, and the drawer's brief.
+Drawings are the spike's (opus, variant d: ~/drafts/studio-rewrite/spikes/cast/out/)."""
+import re
+
+import pytest
+
+from film import cast, story
+
+KEY_CARD = """part shadow pivot 100 180
+ ellipse 100 180 50 7 f=muted
+end
+part card pivot 100 168
+ path M72 32 L128 32 L150 58 L150 158 Q150 168 140 168 L60 168 Q50 168 50 158 L50 58 Z f=accent
+ rect 64 80 72 76 r8 f=paper
+ line 56 66 144 66 s=accent2
+ part hole pivot 100 50
+  circle 100 50 9 f=paper
+  circle 100 44 15 s=accent2 thick
+ end
+ part marks pivot 100 118
+  curve 74 98 84 92 94 102 106 92 116 102 126 96 thick
+  curve 74 120 86 112 98 124 110 112 126 120 thick
+  curve 74 142 84 136 94 146 104 136 112 142 thick
+ end
+end
+pose rest
+pose falling | card x=4 y=-12 r=-12 | shadow s=0.6 o=0.7
+pose landed | card s=0.95 | shadow s=1.3"""
+CARD = story.Member("key_card", "one key to be stored", ("card", "hole", "marks", "shadow"), ("rest", "falling", "landed"), "medium")
+
+CLIENT = """part base pivot 100 145
+ poly 40 124 160 124 186 166 14 166
+ poly 14 166 186 166 182 172 18 172 f=muted
+ rep 12 9 0 rect 50 129 7 4 r1 thin
+ rect 80 154 40 10 r2 thin
+end
+part light pivot 168 158
+ circle 168 158 2.5 f=muted
+end
+part screen pivot 100 124
+ rect 40 36 120 88 r5
+ rect 48 46 104 70 r1 f=muted
+ rep 6 0 7 line 94 66 140 66 thin dash
+end
+part arcs pivot 156 44 hidden
+ arc 156 44 10 -80 -10
+ arc 156 44 20 -80 -10
+ arc 156 44 30 -80 -10
+ circle 156 44 2 f=ink
+end
+pose idle | light f=muted
+pose sending | arcs o=1 s=accent | screen y=-6
+pose connected | screen f=accent2 | light f=accent"""
+LAPTOP = story.Member("client", "the client computer", ("screen", "base", "arcs", "light"), ("idle", "sending", "connected"), "medium")
+
+
+def plan(look="warm, mechanical", title="How a hash table handles collisions", cast_=(CARD, LAPTOP)):
+    return story.Plan(title, "Two keys share a slot.", "bee and guy", look, {m.id: m for m in cast_}, {}, ())
+
+
+def test_spike_drawings_compile_to_parts_pivots_and_poses():
+    d = cast.parse_drawing(KEY_CARD, CARD)
+    assert set(CARD.parts) <= set(d.parts) and set(d.poses) == set(CARD.poses)
+    assert d.nesting["hole"] == "card" and d.nesting["card"] == "" and d.pivots["hole"] == (100, 50)
+    assert d.poses["falling"]["card"].turn == -12 and d.poses["falling"]["shadow"].opacity == 0.7
+    assert '<g data-part="hole"/>' in d.parts["card"]  # a nested part sits in its holder, in drawing order
+    assert cast.parse_drawing(KEY_CARD, CARD) == d  # the same text compiles to the same drawing
+
+
+def test_fragments_hold_tokens_only_and_no_widths_or_text():
+    text = CLIENT + "\ntext 10 10 hello\nstyle .a{}\n"
+    text = text.replace("circle 168 158 2.5 f=muted", "circle 168 158 2.5 f=#ff0000 s=red glow=1")
+    d = cast.parse_drawing(text, LAPTOP)
+    every = "".join(d.parts.values())
+    assert set(re.findall(r'(?:fill|stroke)="([^"]*)"', every)) <= set(cast.TOKENS) | {"none"}
+    assert "stroke-width" not in every and "text" not in every and "style" not in every
+    assert 'fill="muted" stroke="ink"' in d.parts["light"]  # a foreign colour repaired to a token
+
+
+def test_rep_and_ring_repeat_a_command():
+    d = cast.parse_drawing(CLIENT, LAPTOP)
+    assert d.parts["base"].count("<rect") == 13
+    ring = "part gear pivot 100 100\n circle 100 100 40 f=accent\n ring 12 100 100 rect 96 52 8 10\nend\npose a\npose b | gear r=15 f=accent2\n"
+    g = cast.parse_drawing(ring, story.Member("g", "a gear", ("gear",), ("a", "b"), "small"))
+    assert g.parts["gear"].count("<rect") == 12 and g.parts["gear"].count("matrix(") == 11
+
+
+def test_a_hidden_part_stays_hidden_in_poses_that_do_not_show_it():
+    d = cast.parse_drawing(CLIENT, LAPTOP)
+    assert d.poses["idle"]["arcs"].opacity == 0 and d.poses["connected"]["arcs"].opacity == 0
+    assert d.poses["sending"]["arcs"].opacity == 1 and d.poses["sending"]["arcs"].fill == "accent"
+
+
+def test_a_missing_part_or_pose_or_an_unreadable_line_is_refused():
+    with pytest.raises(story.Refusal, match="parts hole missing"):
+        cast.parse_drawing(KEY_CARD.replace("part hole", "part ring"), CARD)
+    with pytest.raises(story.Refusal, match="poses landed missing"):
+        cast.parse_drawing(KEY_CARD.replace("pose landed", "pose done"), CARD)
+    with pytest.raises(story.Refusal) as e:
+        cast.parse_drawing(KEY_CARD.replace(" rect 64 80 72 76 r8 f=paper", " rect 64 80 f=paper"), CARD)
+    assert e.value.line == 6
+    cast.parse_drawing(KEY_CARD.replace("pose rest", "Here is the card.\npose rest"), CARD)  # prose is dropped
+
+
+def test_every_pose_is_clamped_inside_the_canvas():
+    d = cast.parse_drawing(KEY_CARD.replace("card x=4 y=-12", "card x=90 y=-80"), CARD)
+    x, y, w, h = d.box
+    assert x >= 0 and y >= 0 and x + w <= 200 and y + h <= 200
+    s = d.poses["falling"]["card"]
+    assert s.x < 90 and s.y > -80  # nudged back, still moved and still turned
+    wide = story.Member("row", "a row", ("bar",), ("a", "b"), "wide")
+    r = cast.parse_drawing("part bar pivot 160 80\n rect 20 60 280 40\nend\npose a\npose b | bar s=1.4\n", wide)
+    assert r.box[0] >= 0 and r.box[0] + r.box[2] <= 320 + 1
+
+
+def test_backgrounds_go_behind_what_they_sit_with():
+    late = "part card pivot 100 100\n rect 50 40 100 120 f=accent\n part glow pivot 100 100\n  circle 100 100 70 f=muted\n end\nend\npose a\npose b | glow o=0 | card r=10\n"
+    d = cast.parse_drawing(late, story.Member("c", "a card", ("card", "glow"), ("a", "b"), "medium"))
+    assert d.parts["card"].startswith('<g data-part="glow"/>')
+
+
+def test_a_pose_that_changes_too_little_is_flagged_with_the_drawing_kept():
+    with pytest.raises(story.Refusal, match="landed changes") as e:
+        cast.parse_drawing(KEY_CARD.replace("pose landed | card s=0.95 | shadow s=1.3", "pose landed | card x=4 y=-12 r=-12 | shadow s=0.6 o=0.7"), CARD)
+    assert e.value.drawing.member == "key_card"
+    with pytest.raises(story.Refusal, match="sending changes"):  # thin arcs appearing: the spike's commonest miss
+        cast.parse_drawing(CLIENT.replace("arcs o=1 s=accent | screen y=-6", "arcs o=1"), LAPTOP)
+
+
+def test_svg_shifts_each_part_about_its_pivot_in_the_films_colours():
+    d, lk = cast.parse_drawing(KEY_CARD, CARD), cast.look(plan())
+    out = cast.svg(d, d.poses["falling"], lk)
+    assert "translate(104 156) rotate(-12) scale(1.0000) translate(-100 -168)" in out
+    assert 'opacity="0.700"' in out and lk.colours["accent"] in out
+    assert not re.search(r'="(ink|paper|accent2?|muted)"', out)
+    widths = {float(w) / lk.stroke for w in re.findall(r'stroke-width="([^"]*)"', out)}
+    assert widths <= {1.0, 0.55, 1.6} and lk.wobble == 0  # one width set by the film, thin and thick from it
+    assert cast.svg(d, d.poses["falling"], lk) == out
+    lit = cast.svg(d, {"card": cast.Shift(fill="accent2")}, lk)
+    assert lit.count(lk.colours["accent2"]) > out.count(lk.colours["accent2"])
+
+
+def test_the_look_is_the_same_for_the_same_plan_and_follows_its_words():
+    assert cast.look(plan()) == cast.look(plan())
+    blue, toy = cast.look(plan("fine technical blueprint")), cast.look(plan("chunky toy-like, flat colour"))
+    assert blue.fill == "line" and blue.stroke < 3 and blue.corner < 1 and blue.wobble == 0
+    assert toy.fill == "flat" and toy.stroke > 5 and toy.corner > 1 and toy.shadow > 0
+    assert blue.colours["accent"] != toy.colours["accent"]
+    other = cast.look(plan(title="How DNS finds an address"))
+    assert other.colours != cast.look(plan()).colours  # the same words, another film: its own accents
+    assert all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in other.colours.values())
+
+
+def test_the_brief_names_the_canvas_the_parts_and_the_other_members():
+    wide = story.Member("table", "the hash table, five slots", ("slot0", "slot1"), ("empty", "clash"), "wide")
+    b = cast.brief(wide, plan(cast_=(CARD, wide)))
+    assert "Canvas 320x160" in b and "Parts: slot0, slot1." in b and "Poses: empty; clash." in b
+    assert "key_card (one key to be stored)" in b and "Look: warm, mechanical" in b
