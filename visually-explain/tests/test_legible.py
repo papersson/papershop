@@ -246,8 +246,7 @@ def test_no_member_and_no_words_are_too_small_to_read(name):
     assert faults == set(), sorted(faults)[:12]
 
 
-@pytest.mark.parametrize("name", [pytest.param(f, marks=pytest.mark.xfail(strict=True, reason="the next commit"))
-                                  if f == "tcp2" else f for f in FILMS])
+@pytest.mark.parametrize("name", FILMS)
 def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
     plan, ch, drawings, tl = film(name)
     faults = []
@@ -399,10 +398,7 @@ def test_every_typed_character_can_be_seen_on_its_panel(direction):
     assert faint == set(), faint
 
 
-LATER = pytest.mark.xfail(strict=True, reason="a resting member's words against its host's: the next commit")
-
-
-@pytest.mark.parametrize("name", [pytest.param(f, marks=LATER) if f in ("chain", "tcp2") else f for f in FILMS])
+@pytest.mark.parametrize("name", FILMS)
 def test_no_two_pieces_of_type_overlap(name):
     plan, ch, drawings, tl = film(name)
     faults = set()

@@ -250,12 +250,13 @@ def _seats(d: cast.Drawing, part: str, guests, k: float) -> list[tuple]:
     return out
 
 
-def _said(d: cast.Drawing, part: str, text: str, k: float) -> tuple:
+def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -> tuple:
     """Where a part's words sit, in the host's drawing units: a pill touching the part on the side away
-    from the member's middle, so the words of neighbouring parts alternate rather than collide."""
+    from the member's middle, so the words of neighbouring parts alternate rather than collide; on the
+    other side when other words are already there (`flip`)."""
     x, y, w, h = _extent(d, part)
     pw, ph = len(text) * MONO * VALUE_FONT / k + VALUE_FONT / k, 1.5 * VALUE_FONT / k
-    below = y + h / 2 > d.box[1] + d.box[3] / 2
+    below = (y + h / 2 > d.box[1] + d.box[3] / 2) != flip
     return (x + w / 2 - pw / 2, y + h + 8 / k if below else y - 8 / k - ph, pw, ph)
 
 
@@ -605,6 +606,10 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 if vs and vs[-1][1] > t0:
                     vs[-1] = (vs[-1][0], t0, vs[-1][2])
                 vs.append((t0, out, _thin(c.value)))
+        last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
+        if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
+            t0 = max(onset[id(c)][1] for c in s.changes if c.verb == "move") + LAND
+            reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), set(actors), settle=True)
         if now:  # this sentence's changes are lit, with whatever rests in them; the rest go quiet
             lit = now | {a for a, p in pos.items() if p[3].split(".")[0] in now}
             focus = min(onset[id(c)][0] for c in s.changes)
@@ -917,10 +922,10 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     body = [_link(a, t, boxes[a.ends[0]], boxes[a.ends[1]], look.colours) for a in timeline.tracks
             if a.kind == "link" and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join
     top = []  # values: over everything, so what comes to rest in a member never covers its words
-    cx, cy, z = camera(timeline, t)
+    cx, cy, z, taken = *camera(timeline, t), []  # taken: where parts' words already are, so others step round them
     for a, box, op in seen:
         body.append(_code(a, t, i, box, op, look.colours) if a.kind == "code" else
-                    _member(a, t, box, op, drawings[a.member], look, boxes, top, z))
+                    _member(a, t, box, op, drawings[a.member], look, boxes, top, z, taken))
     view = (f'<g transform="translate({WIDTH / 2} {HEIGHT / 2}) scale({z:.4f}) translate({-cx:.2f} {-cy:.2f})">', "</g>") \
         if abs(z - 1) > 1e-4 else ("", "")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
@@ -928,7 +933,7 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
             + view[0] + "".join(body + top) + view[1] + "</svg>")
 
 
-def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, top=None, zoom=1.0) -> str:
+def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, top=None, zoom=1.0, taken=None) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
     parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
     k = box[2] / d.box[2]
@@ -942,7 +947,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
     point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - max(POINTED, look.quiet)) * point[1]) if point else op
-    words = _label_words(a, t, d) if d.label else None
+    words, taken = _label_words(a, t, d) if d.label else None, [] if taken is None else taken
     cut = ""
     if look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
         ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
@@ -961,7 +966,9 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
                    f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
                    f'stroke="{col["accent"]}" stroke-width="{RING}"/></g>')
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
-        x, y, w, h = _said(d, part, text, k)
+        px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
+        x, y, w, h = _said(d, part, text, k, any(_overlaps(px(_said(d, part, text, k)), q) for q in taken))
+        taken.append(px((x, y, w, h)))
         (out if top is None else top).append(_pill(box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k, text, op * u, col))
     numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]  # bucket_3, not line_to_s3
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three

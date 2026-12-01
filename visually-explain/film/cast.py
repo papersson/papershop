@@ -565,7 +565,8 @@ def _words(label, name: str, value: str, u: float, look: Look, on: str | None = 
     else:
         a, b, u = (cx, 0, 0), None, 0.0
     lone = (cx, y + h / 2 + 0.36 * alone, alone)
-    nx, ny, nf = (p + (q - p) * u for p, q in zip(lone, a))
+    nx, ny, nf = (p + (q - p) * min(1.0, 2 * u) for p, q in zip(lone, a))  # the name makes room, then the value shows
+    u = max(0.0, 2 * u - 1)
     t = lambda x_, y_, f_, text, col, op=1.0: (
         f'<text x="{_f(x_)}" y="{_f(y_)}" font-family="{LABEL_FONT}" font-weight="500" font-size="{_f(f_)}" '
         f'text-anchor="middle" fill="{look.colours[col]}" stroke="none"' + (f' opacity="{op:.3f}"' if op < 1 else "")
