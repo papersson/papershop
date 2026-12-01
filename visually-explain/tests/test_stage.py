@@ -91,7 +91,7 @@ def test_time_rests_and_seams(tl):
         gap = tl.sentences[k][0] - tl.sentences[k - 1][1]
         new_beat = CHAPTER.sentences[k].beat != CHAPTER.sentences[k - 1].beat
         assert gap == pytest.approx(stage.REST + stage.EXIT + stage.BREATH if new_beat else stage.GAP)
-        assert gap >= (1.0 if new_beat else 0.25)  # the verifier's breath and rest
+        assert gap >= (1.0 if new_beat else 0.25)  # a rest is felt, a pause is heard
 
 
 def test_a_named_member_is_on_stage_and_lit_when_its_change_lands(tl):

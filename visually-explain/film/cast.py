@@ -407,7 +407,8 @@ def _mix(a: str, b: str, u: float) -> str:
 # Directions: a whole look decided together, palette, line and the drawer's manner, so the parts agree.
 # A token is a role: ink the line and the type, paper the ground, accent the one colour that means
 # "this one", accent2 the body a mass is filled with, muted what is secondary.
-DIRECTION = "words"  # the look a film has unless its look line starts with another's name: the owner's pick
+DIRECTION = "paper"  # the look a film has unless its look line starts with another's name: the coordinator's
+                     # pick, the default while the owner chooses
 DIRECTIONS = {
     "words": {},  # steered by the plan's look words (the look of the first chapters)
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.

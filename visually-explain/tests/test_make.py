@@ -34,13 +34,12 @@ class Film:
         self.chapters, self.notes, self.renders = chapters, [], []
         self.slow_chapter, self.voice_time = slow_chapter, 0.02
         mp = monkeypatch
-        mp.setattr(folder, "CACHE", tmp_path / "cache")
         mp.setattr(writers, "warm", lambda *a, **k: None)
         mp.setattr(words, "start", lambda: None)
         mp.setattr(writers, "plan", self.plan)
         mp.setattr(writers, "chapter", self.chapter)
         mp.setattr(writers, "ask", self.ask)
-        mp.setattr(folder, "drawing", lambda text, m: f"drawing of {m.id}")
+        mp.setattr(folder.Folder, "drawing", lambda self, text, m: f"drawing of {m.id}")
         mp.setattr(cast, "look", lambda plan: cast.Look({}, 3.0, 0))
         mp.setattr(words, "speak", self.speak)
         mp.setattr(stage, "stage", self.stage)
@@ -81,7 +80,7 @@ class Film:
         time.sleep(0.05)
         return f"drawing text of {who}"
 
-    def speak(self, text, ws):
+    def speak(self, text, ws, keep):
         self.note(f"speak {text}")
         time.sleep(self.voice_time)
         return words.Spoken(np.zeros(2400, np.float32), (0.0,) * len(ws), (0.1,) * len(ws))
@@ -181,6 +180,18 @@ def test_redo_writes_one_chapter_again_and_reuses_the_others(monkeypatch, tmp_pa
     assert {n: (film / n).stat().st_mtime_ns for n in kept} == kept
     m = json.loads((film / "film.json").read_text())
     assert "slot" in m["sentences"][0]["text"] and "chain" in m["sentences"][15]["text"]
+
+
+def test_a_new_film_starts_from_its_request(monkeypatch, tmp_path, capsys):
+    """The same request again, in another folder: nothing is taken from the first film."""
+    f = Film(monkeypatch, tmp_path)
+    run(make.make("hash collisions", 1, tmp_path / "one"), capsys)
+    spoken, drawn = sum(e.startswith("speak ") for _, e in f.events), sum(e.startswith("draw ") for _, e in f.events)
+    run(make.make("hash collisions", 1, tmp_path / "two"), capsys)
+    assert len(f.renders) == 2
+    assert sum(e.startswith("speak ") for _, e in f.events) == 2 * spoken
+    assert sum(e.startswith("draw ") for _, e in f.events) == 2 * drawn
+    assert (tmp_path / "one" / ".cache").is_dir() and not [p for p in tmp_path.iterdir() if p.name not in ("one", "two")]
 
 
 def test_a_late_drawing_gets_a_second_attempt_on_another_model(monkeypatch, tmp_path, capsys):

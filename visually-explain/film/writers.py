@@ -221,8 +221,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
             [f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}" for m in plan.cast.values()] +
             [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()]),
         "{n}": str(n), "{chapters}": str(last), "{point}": plan.heads[n - 1].point,
-        "{asked}": f"Name what was asked in your first beat, in the viewer's own words: say "
-                   f"{'at least two' if len(asked) > 2 else 'one'} of {', '.join(asked)}, as they wrote them."
+        "{asked}": f"In your first beat, say {'at least two' if len(asked) > 2 else 'one'} of these words "
+                   f"from it, as they are written there: {', '.join(asked)}."
                    if n == 1 and asked else "",
         "{request}": request or plan.title,  # after the placeholders above, so a brace in the request is left alone
         "{plan}": story.plan_text(plan),  # last, so nothing in it is taken for a placeholder

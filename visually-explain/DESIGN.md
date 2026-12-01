@@ -29,11 +29,15 @@ ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
 times.jsonl       when each step started and ended, for finding the slowest part
+.cache/           spoken sentences, compiled drawings and rendered chapters, for a redo
 ```
 
 From these text files onward every step is a pure function: the same text gives the same frames,
-bit for bit. Spoken sentences, compiled drawings and rendered chapters are stored in a cache under a
-key made from their content, written under a temporary name and renamed when complete.
+bit for bit. Spoken sentences, compiled drawings and rendered chapters are stored in the film's own
+`.cache/` under a key made from their content, written under a temporary name and renamed when
+complete, so a redo makes only what changed. Nothing is kept anywhere else: a new film starts from its
+request, and only the voice pool, a declared warm helper, outlives a film, holding its loaded model
+and no audio.
 
 ## The plan (`plan.txt`)
 

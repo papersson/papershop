@@ -135,7 +135,8 @@ def test_the_chapter_writer_hears_the_request_and_the_parser_holds_it_to_it(proc
     log = []
     ch, text = writers.chapter(plan, 1, log=log.append, request=asked)
     prompt, repair = started[0].prompts
-    assert f'The viewer asked: "{asked}"' in prompt and "say at least two of collisions, handle, hash, table" in prompt
+    assert f'The film answers this request: "{asked}"' in prompt
+    assert "say at least two of these words from it, as they are written there: collisions, handle, hash, table" in prompt
     assert "{" not in prompt
     assert "says 1 of the words" in repair and text == HASH and log[0]["refused"]
 
@@ -158,14 +159,13 @@ def bounded(call, seconds=3.0):
 def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_path, monkeypatch):
     import asyncio
 
-    from film import folder, make
+    from film import make
     scripts, _ = procs
     warm_plan = HASH_PLAN + "Z a line the parser refuses\n"  # streamed, then repaired with another look
     cool_plan = HASH_PLAN.replace("L warm, mechanical", "L cool, paper")
     scripts.append(([warm_plan, cool_plan], 0.0))
-    monkeypatch.setattr(folder, "CACHE", tmp_path / "cache")
 
-    async def drawing(m, plan):
+    async def drawing(f, m, plan):
         return f"{m.id} in {plan.look}", None
     monkeypatch.setattr(make, "drawing", drawing)
 

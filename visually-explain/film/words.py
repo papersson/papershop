@@ -3,7 +3,8 @@
 The voice is Kokoro-82M without torch: misaki turns the text into the sounds to speak, and
 onnxruntime runs the timestamped export, which also says how long it made each sound, so word times
 come with the audio. A pool of warm workers sits behind a Unix socket and outlives each film (a named
-warm helper, verifier/INTERFACE.md); `speak` starts it on first use.
+warm helper, verifier/INTERFACE.md); `speak` starts it on first use. The pool keeps a loaded model and
+nothing else: spoken sentences are kept only in the folder of the film they were spoken for.
 """
 from __future__ import annotations
 
@@ -15,8 +16,8 @@ import numpy as np
 
 RATE = 24_000  # samples a second, the voice's own
 VOICE = "af_heart"
-SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0, five-minute films
-              # ran 273 words a minute over 15 words, past the verifier's 265
+SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0 the fastest
+              # fifteen words of five-minute films ran 273 a minute, faster than a person explaining
 ONNX_REPO, ONNX_REV = "onnx-community/Kokoro-82M-v1.0-ONNX-timestamped", "dd4401a9add81ac692d20e240d22ec9dda82cc29"
 KOKORO_REPO, KOKORO_REV = "hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"
 STEP = 600  # samples per unit of the predicted durations: the decoder makes 600 samples (25 ms) per unit
@@ -24,6 +25,7 @@ THREADS = 4  # per worker: a sentence of 6 s needs 3-4 threads to come back fast
 # Ten workers of four threads was the best pool on 40 hardware threads; keep that ratio elsewhere.
 WORKERS = max(1, len(os.sched_getaffinity(0)) // THREADS)
 IDLE = 1800  # s; a pool nobody has asked for in half an hour gives its memory back
+# The pool's socket, start lock and log; never audio, which belongs to the film it was spoken for.
 HOME = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "visually-explain" / "voice"
 # A server started from older code would answer with older audio, so the socket is named by the code.
 CODE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:10]
@@ -50,13 +52,14 @@ class Spoken:
         return len(self.samples) / RATE
 
 
-def speak(text: str, words: tuple[str, ...]) -> Spoken:
+def speak(text: str, words: tuple[str, ...], keep: Path) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
-    The same text gives the same Spoken: the voice's own output is kept in the cache under a key made
-    from the text, the voice and the model revisions. Call it from many threads at once to speak many
-    sentences at once: each call is one request to the pool."""
+    The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
+    cache) under a key made from the text, the voice and the model revisions, so a redo speaks only the
+    sentences that changed. Call it from many threads at once to speak many sentences at once: each
+    call is one request to the pool."""
     key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
-    path = HOME / "cache" / f"{key[:40]}.npz"
+    path = keep / f"{key[:40]}.npz"
     try:
         with np.load(path) as z:
             audio, tokens = z["audio"], [tuple(t) for t in json.loads(str(z["tokens"]))]

@@ -87,7 +87,7 @@ class Film:
         while True:
             *_, text, done = await self.sentences.get()
             try:
-                done.set_result(await asyncio.to_thread(words.speak, text, story.split_words(text)))
+                done.set_result(await asyncio.to_thread(words.speak, text, story.split_words(text), self.f.cache / "voice"))
             except Exception as e:
                 done.set_exception(e)
 
@@ -96,7 +96,8 @@ class Film:
         unchanged lines keep their drawing; one started from a losing attempt's lines is never taken). With
         text, the drawing is compiled from it instead."""
         if (member, plan.look) not in self.drawings:
-            work = drawing(member, plan) if text is None else asyncio.to_thread(lambda: (text, folder.drawing(text, member)))
+            work = (drawing(self.f, member, plan) if text is None
+                    else asyncio.to_thread(lambda: (text, self.f.drawing(text, member))))
             self.drawings[member, plan.look] = asyncio.ensure_future(self.step(f"draw {member.id}", work))
 
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:
@@ -107,10 +108,10 @@ class Film:
         return got
 
 
-async def drawing(m: story.Member, plan: story.Plan) -> tuple[str, cast.Drawing]:
+async def drawing(f: Folder, m: story.Member, plan: story.Plan) -> tuple[str, cast.Drawing]:
     prompt = f"{DRAWING}\n\n{cast.brief(m, plan)}"
     attempt = lambda model: asyncio.ensure_future(asyncio.to_thread(
-        lambda: (text := writers.ask(prompt, model), folder.drawing(text, m))))
+        lambda: (text := writers.ask(prompt, model), f.drawing(text, m))))
     tries = [attempt(DRAWER)]
     done, _ = await asyncio.wait(tries, timeout=LATE)
     if not done or tries[0].exception():
@@ -170,7 +171,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
-    entry = folder.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
+    entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or not (film.f / f"ch{n}.mp4").exists():
         await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
                                                          film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
@@ -181,7 +182,7 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     """Stage, then the picture and the sound at once, into a cache entry."""
     tl = await film.step(f"ch{n} stage", asyncio.to_thread(stage.stage, ch, film.plan, drawings, spoken, film.look),
                          [f"ch{n} speak", f"ch{n} cast"])
-    work = folder.begin_chapter(k)
+    work = film.f.begin_chapter(k)
 
     async def picture():
         async with film.cores:
@@ -194,7 +195,7 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
 
     await asyncio.gather(film.step(f"ch{n} frames", picture(), [f"ch{n} stage"]),
                          film.step(f"ch{n} audio", asyncio.to_thread(audio), [f"ch{n} stage"]))
-    return folder.commit_chapter(work, k, {
+    return film.f.commit_chapter(work, k, {
         "frames": frames.frame_count(tl), "keys": list(tl.keys),
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                       for s, (a, b) in zip(ch.sentences, tl.sentences)]})

@@ -3,7 +3,7 @@ You write chapter {n} of a narrated explainer film in {chapters} chapter(s): one
 The viewer: an undergraduate in the middle of studying, stuck on a page or curious. The film shows ONE mechanism so they can see and feel it; your chapter makes exactly one point, the one on its H line.
 
 The story:
-- The viewer asked: "{request}". The narration names what they asked, in their own words, early. {asked}
+- The film answers this request: "{request}". Early on, the narration names its subject in the request's own words, as a plain statement about the mechanism. It never speaks to the viewer as the one who asked, and never mentions a question, a request or an answer: for "How does a hash table handle collisions?", say "A hash table files two colliding keys in one slot, as a chain", not "You asked how…" or "The question is…". {asked}
 - Use the plan's example and only the values on its X line. Do not compute new numbers, and do not invent a new example or a new cast member. Every number you say, the viewer sees arrive.
 - Stay inside the plan's rule. Do not drift into a second mechanism.
 - Open on the picture your H line opens on and close on the picture it closes on.

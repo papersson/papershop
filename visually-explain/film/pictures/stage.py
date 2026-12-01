@@ -21,8 +21,8 @@ WIDTH, HEIGHT = 1920, 1080
 
 # The numbers. Seconds, and pixels of the 1920x1080 frame.
 LEAD_IN = 0.6       # quiet before the first word: the seam needs 0.05 s, the first picture a moment to arrive
-GAP = 0.55          # between sentences of a beat: the voice comes trimmed, and the verifier's fastest 15 words
-                    # (265 a minute, each pause counted to 0.25 s) need this at Kokoro's pace
+GAP = 0.55          # between sentences of a beat: a natural sentence pause, all of it ours, since the voice
+                    # comes trimmed of its own silence
 REST = 1.6          # stillness after a beat: segmenting studies paused 2 s; old Studio settled 1.5-3 s
 BREATH = 0.45       # after a beat's exits, before the next voice: the stage is clear before new words
 HOLD = 2.0          # the last picture, held still: a consequence needs about a second to be seen

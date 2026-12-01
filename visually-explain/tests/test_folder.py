@@ -1,4 +1,4 @@
-"""The film's folder: the cache keyed by content, complete files only, and a manifest true of the film."""
+"""The film's folder: its own cache keyed by content, complete files only, and a manifest true of the film."""
 from __future__ import annotations
 
 import json
@@ -14,9 +14,9 @@ from film.pictures import frames
 MEMBER = story.Member("tag", "a key", ("card",), ("plain", "lit"), "small")
 
 
-@pytest.fixture(autouse=True)
-def cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(folder, "CACHE", tmp_path / "cache")
+@pytest.fixture
+def film(tmp_path):
+    return folder.Folder(tmp_path / "film")
 
 
 def test_a_key_follows_every_text_and_the_code():
@@ -25,16 +25,19 @@ def test_a_key_follows_every_text_and_the_code():
     assert len(folder.code()) == 16
 
 
-def test_a_drawing_is_compiled_once(monkeypatch):
+def test_a_drawing_is_compiled_once_per_film(monkeypatch, film, tmp_path):
     calls = []
     monkeypatch.setattr(cast, "parse_drawing", lambda text, m: calls.append(text) or ("compiled", text))
-    assert folder.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
-    assert folder.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
-    assert folder.drawing("circle 1 2 4", MEMBER) == ("compiled", "circle 1 2 4")
+    assert film.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
+    assert film.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
+    assert film.drawing("circle 1 2 4", MEMBER) == ("compiled", "circle 1 2 4")
     assert calls == ["circle 1 2 3", "circle 1 2 4"]
+    assert all(p.is_relative_to(film.root / ".cache") for p in tmp_path.rglob("*.pickle"))
+    folder.Folder(tmp_path / "next").drawing("circle 1 2 3", MEMBER)
+    assert calls[-1] == "circle 1 2 3"  # the next film starts with nothing
 
 
-def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch):
+def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch, film):
     def parse(text, m):
         r = story.Refusal(0, "lit changes 0.2% of the canvas")
         if text == "weak":
@@ -42,19 +45,21 @@ def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch):
         raise r
 
     monkeypatch.setattr(cast, "parse_drawing", parse)
-    assert folder.drawing("weak", MEMBER) == "usable"
+    assert film.drawing("weak", MEMBER) == "usable"
     with pytest.raises(story.Refusal):
-        folder.drawing("broken", MEMBER)
+        film.drawing("broken", MEMBER)
 
 
-def test_a_chapter_enters_the_cache_whole_or_not_at_all():
-    work = folder.begin_chapter("k1")
+def test_a_chapter_enters_the_cache_whole_or_not_at_all(film, tmp_path):
+    work = film.begin_chapter("k1")
     (work / "pic.mp4").write_bytes(b"pic")
-    assert folder.cached_chapter("k1") is None  # half made: not there
-    entry = folder.commit_chapter(work, "k1", {"frames": 32})
-    assert folder.cached_chapter("k1") == entry and json.loads((entry / "meta.json").read_text()) == {"frames": 32}
-    again = folder.begin_chapter("k1")  # another film made the same chapter meanwhile
-    assert folder.commit_chapter(again, "k1", {"frames": 32}) == entry and not again.exists()
+    assert film.cached_chapter("k1") is None  # half made: not there
+    entry = film.commit_chapter(work, "k1", {"frames": 32})
+    assert film.cached_chapter("k1") == entry and json.loads((entry / "meta.json").read_text()) == {"frames": 32}
+    assert entry.is_relative_to(film.root / ".cache")
+    again = film.begin_chapter("k1")  # a second run on this folder made the same chapter meanwhile
+    assert film.commit_chapter(again, "k1", {"frames": 32}) == entry and not again.exists()
+    assert folder.Folder(tmp_path / "next").cached_chapter("k1") is None  # the next film starts with nothing
 
 
 def test_files_are_written_whole_under_a_temporary_name(tmp_path):
@@ -64,24 +69,24 @@ def test_files_are_written_whole_under_a_temporary_name(tmp_path):
     assert sorted(os.listdir(tmp_path / "cast")) == ["tag.txt"]
 
 
-def entry(k: str, n_frames: int, keys, sentences) -> object:
-    work = folder.begin_chapter(k)
+def entry(f: folder.Folder, k: str, n_frames: int, keys, sentences) -> object:
+    work = f.begin_chapter(k)
     (work / "pic.mp4").write_bytes(k.encode())
     (work / "sound.m4a").write_bytes(b"")
     fx = np.zeros(n_frames * frames.SAMPLES_PER_FRAME, np.float32)
     for t in keys:
         fx[round(t * frames.SR)] = 0.1
     np.save(work / "fx.npy", fx)
-    return folder.commit_chapter(work, k, {"frames": n_frames, "keys": keys, "sentences": [
+    return f.commit_chapter(work, k, {"frames": n_frames, "keys": keys, "sentences": [
         {"text": text, "start": a, "end": b, "introduces": terms} for text, a, b, terms in sentences]})
 
 
 def test_the_manifest_places_each_chapter_after_the_last(monkeypatch, tmp_path):
     joined = []
     monkeypatch.setattr(frames, "join", lambda pics, audio, out: joined.append([p.read_bytes() for p in pics]) or out.write_bytes(b"film"))
-    a = entry("a", 64, [1.5], [("A slot holds a key.", 0.6, 2.0, ["slot"])])
-    b = entry("b", 50, [0.25, 0.5], [("Two keys share it.", 0.6, 1.9, [])])
     f = folder.Folder(tmp_path / "film")
+    a = entry(f, "a", 64, [1.5], [("A slot holds a key.", 0.6, 2.0, ["slot"])])
+    b = entry(f, "b", 50, [0.25, 0.5], [("Two keys share it.", 0.6, 1.9, [])])
     path = folder.deliver(f, [a, b], ["One", "Two"])
     m = json.loads((tmp_path / "film" / "film.json").read_text())
     start_b = 64 / 30
@@ -100,6 +105,7 @@ def test_the_manifest_places_each_chapter_after_the_last(monkeypatch, tmp_path):
 
 def test_a_film_without_sounds_has_no_effects_track(monkeypatch, tmp_path):
     monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"film"))
-    folder.deliver(folder.Folder(tmp_path), [entry("c", 32, [], [("Quiet.", 0.6, 1.0, [])])], ["One"])
+    f = folder.Folder(tmp_path)
+    folder.deliver(f, [entry(f, "c", 32, [], [("Quiet.", 0.6, 1.0, [])])], ["One"])
     assert not (tmp_path / "sfx.wav").exists()
     assert json.loads((tmp_path / "film.json").read_text())["sounds"] == []

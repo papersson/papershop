@@ -1,8 +1,10 @@
-"""The film's folder (DESIGN.md, "The film's folder"), the cache behind it, the manifest and the join.
+"""The film's folder (DESIGN.md, "The film's folder"), the cache inside it, the manifest and the join.
 
 Everything here is written under a temporary name and renamed, so a file that exists is complete.
 The cache holds what is costly and follows from text alone: compiled drawings and rendered chapters,
-keyed by the text they were made from and the code that made them.
+keyed by the text they were made from and the code that made them. It lives in the film's own
+`.cache/`, so a redo reuses what did not change and a new film starts with nothing
+(verifier/INTERFACE.md, "Warm helpers").
 """
 from __future__ import annotations
 
@@ -22,7 +24,6 @@ import numpy as np
 from . import cast, story, words
 from .pictures import frames
 
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "visually-explain"
 HELPERS = ["voice pool (film.words) kept warm between films, idle for at most 30 minutes"]
 _CODE = Path(__file__).parent
 
@@ -52,6 +53,7 @@ class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.cache = self.root / ".cache"
         self.t0 = time.monotonic()
 
     def __truediv__(self, name: str) -> Path:
@@ -66,45 +68,41 @@ class Folder:
             f.write(json.dumps({"step": step, "start": round(start - self.t0, 3), "end": round(end - self.t0, 3),
                                 "after": after}) + "\n")
 
+    def drawing(self, text: str, member: story.Member) -> cast.Drawing:
+        """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
+        is accepted here: the drawing works, and nobody waits for a better one."""
+        path = self.cache / "drawings" / f"{key(text, repr(member))}.pickle"
+        try:
+            return pickle.loads(path.read_bytes())
+        except (OSError, pickle.UnpicklingError, EOFError):
+            pass
+        try:
+            d = cast.parse_drawing(text, member)
+        except story.Refusal as r:
+            if not hasattr(r, "drawing"):
+                raise
+            d = r.drawing
+        put(path, pickle.dumps(d))
+        return d
 
-def drawing(text: str, member: story.Member) -> cast.Drawing:
-    """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
-    is accepted here: the drawing works, and nobody waits for a better one."""
-    path = CACHE / "drawings" / f"{key(text, repr(member))}.pickle"
-    try:
-        return pickle.loads(path.read_bytes())
-    except (OSError, pickle.UnpicklingError, EOFError):
-        pass
-    try:
-        d = cast.parse_drawing(text, member)
-    except story.Refusal as r:
-        if not hasattr(r, "drawing"):
-            raise
-        d = r.drawing
-    put(path, pickle.dumps(d))
-    return d
+    def cached_chapter(self, k: str) -> Path | None:
+        entry = self.cache / "chapters" / k
+        return entry if (entry / "meta.json").exists() else None
 
+    def begin_chapter(self, k: str) -> Path:
+        """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
+        it the cache entry in one rename."""
+        (self.cache / "chapters").mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / "chapters"))
 
-def cached_chapter(k: str) -> Path | None:
-    entry = CACHE / "chapters" / k
-    return entry if (entry / "meta.json").exists() else None
-
-
-def begin_chapter(k: str) -> Path:
-    """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
-    it the cache entry in one rename."""
-    (CACHE / "chapters").mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=CACHE / "chapters"))
-
-
-def commit_chapter(work: Path, k: str, meta: dict) -> Path:
-    put(work / "meta.json", json.dumps(meta))
-    final = CACHE / "chapters" / k
-    try:
-        os.rename(work, final)
-    except OSError:  # another film made the same chapter first; it is the same
-        shutil.rmtree(work)
-    return final
+    def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
+        put(work / "meta.json", json.dumps(meta))
+        final = self.cache / "chapters" / k
+        try:
+            os.rename(work, final)
+        except OSError:  # a second run on this folder made the same chapter first; it is the same
+            shutil.rmtree(work)
+        return final
 
 
 def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:

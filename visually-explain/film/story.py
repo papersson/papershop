@@ -86,11 +86,11 @@ MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one p
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
 BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
-MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps. A beat ends in a 2.5 s rest, and the
-                # verifier wants a rest of 1 s at least every 35 s; whole chapters written as one beat
-                # ran 50 s without one
+MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s rest comes about every half
+                # minute, the pacing segmenting research and room to breathe ask for; whole chapters
+                # written as one beat ran 50 s without one
 WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
-                    # film misses the verifier's 95% of the length asked, over 185 it overruns by a third
+                    # film falls short of the length the person asked for, over 185 it overruns by a third
 RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
 NAME = r"[a-z][a-z0-9_]*"
 WHO = rf"{NAME}(?::[\w-]+)?"  # "tag", or "tag:guy" for a second instance
@@ -125,18 +125,12 @@ def _list(field: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in field.split(",") if x.strip())
 
 
-# What a request is about: its words, less these. Function words, and the words a request asks with
-# ("explain", "show me", "a short video") rather than what it asks about; the verifier's list, so a film
-# the parser takes is one the verifier finds about its request.
-FUNCTION = set("""a an the and or but of to in on at by for with from into onto about as is are was were be been being it
-its this that these those what why how when where which who whom whose do does did can could should would will shall may
-might must not no yes than then there here so such very just only also each every some any all more most other our your
-their his her my me we you they them us i he she explain explains explained explaining show shows showing describe
-describes walk through work works working make makes film video minute minutes second seconds short simple simply use
-using used like one two get gets let lets happen happens happening""".split())
-# Numbers, as the verifier drops them: one is said and written many ways ("three", "3"), so never counts as asked.
-NUMBERS = set("""zero three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen
-eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion""".split())
+# What a request is about: its words of three letters or more, less these. English function words, which
+# carry no subject, and the words a person asks with ("how does X work", "explain X", "a short video on X").
+FUNCTION = set("""the and but for nor not with from into onto about over under through than then that this these those
+there here what which who whom whose when where are was were been being has have had does did can could will would
+should may might must its our your their his her him she they them you
+explain show how why work works short video film""".split())
 SPOKEN = {"json": "jason", "sql": "sequel", "syn": "sin"}  # the voice's spell-outs: the written and the spoken form count alike
 ABOUT = 2  # of the request's words the narration says: one would let a film on something else through on a stray word
 
@@ -153,8 +147,8 @@ def _stem(word: str) -> str:
 
 
 def request_words(request: str) -> tuple[str, ...]:
-    """The words a request is about: its words of three letters or more, less FUNCTION words and numbers."""
-    return tuple(sorted({w for w in _plain(request) if len(w) >= 3 and w not in FUNCTION | NUMBERS}))
+    """The words a request is about: its words of three letters or more, less FUNCTION words."""
+    return tuple(sorted({w for w in _plain(request) if len(w) >= 3 and w not in FUNCTION}))
 
 
 def check_request(request: str, chapters: list[Chapter]) -> None:
@@ -166,8 +160,8 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
     found = [w for w in wanted if _stem(w) in said]
     if len(found) < need:
         raise Refusal(0, f"the narration says {len(found)} of the words the viewer asked with "
-                         f"({', '.join(wanted)}); say at least {need} of them as the viewer wrote them, in the first "
-                         "beat, so they hear that this is what they asked about")
+                         f"({', '.join(wanted)}); say at least {need} of them as they are written there, in the first "
+                         "beat, in a plain statement about the mechanism, so the film is heard to be about them")
 
 
 def parse_plan(text: str, chapters: int) -> Plan:

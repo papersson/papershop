@@ -64,20 +64,24 @@ def fake_voice(monkeypatch, tmp_path, delay=0.0):
     return calls
 
 
-def test_the_same_text_gives_the_same_spoken_from_the_cache(monkeypatch, tmp_path):
-    calls = fake_voice(monkeypatch, tmp_path)
-    a = words.speak("one two three", ("one", "two", "three"))
-    b = words.speak("one two three", ("one", "two", "three"))
+def test_the_same_text_gives_the_same_spoken_from_the_films_cache(monkeypatch, tmp_path):
+    calls = fake_voice(monkeypatch, tmp_path / "pool")
+    film, other = tmp_path / "film" / ".cache" / "voice", tmp_path / "other" / ".cache" / "voice"
+    a = words.speak("one two three", ("one", "two", "three"), film)
+    b = words.speak("one two three", ("one", "two", "three"), film)
     assert calls == ["one two three"]
     assert np.array_equal(a.samples, b.samples) and a.starts == b.starts and a.ends == b.ends
-    assert len(list((tmp_path / "cache").iterdir())) == 1  # the finished file, no temporary left behind
+    assert len(list(film.iterdir())) == 1  # the finished file, no temporary left behind
+    words.speak("one two three", ("one", "two", "three"), other)
+    assert calls == ["one two three"] * 2  # another film starts with nothing
+    assert not list((tmp_path / "pool").rglob("*.npz"))  # and the pool keeps no audio
 
 
 def test_many_sentences_are_spoken_at_once(monkeypatch, tmp_path):
     calls = fake_voice(monkeypatch, tmp_path, delay=0.2)
     texts = [f"sentence number {i} here" for i in range(8)]
     out, t = [None] * 8, time.monotonic()
-    threads = [threading.Thread(target=lambda i=i: out.__setitem__(i, words.speak(texts[i], tuple(texts[i].split()))))
+    threads = [threading.Thread(target=lambda i=i: out.__setitem__(i, words.speak(texts[i], tuple(texts[i].split()), tmp_path / "keep")))
                for i in range(8)]
     [th.start() for th in threads]
     [th.join() for th in threads]
@@ -100,8 +104,8 @@ def test_an_interrupted_reply_is_refused_and_not_cached(monkeypatch, tmp_path):
 
     threading.Thread(target=answer, daemon=True).start()
     with pytest.raises(RuntimeError):
-        words.speak("one two", ("one", "two"))
-    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").iterdir())
+        words.speak("one two", ("one", "two"), tmp_path / "keep")
+    assert not (tmp_path / "keep").exists() or not list((tmp_path / "keep").iterdir())
 
 
 def test_a_pool_going_idle_finishes_the_sentence_in_hand(monkeypatch, tmp_path):
@@ -146,8 +150,8 @@ SENTENCES = ["Two keys that hash to one slot share it as a chain.",
 
 @pytest.mark.slow
 @pytest.mark.parametrize("text", [SENTENCES[0], "First, wait for the packet.", "Send the packet to the next router."])
-def test_a_real_sentence_is_trimmed_and_timed(text):
-    s = words.speak(text, tuple(text.split()))
+def test_a_real_sentence_is_trimmed_and_timed(text, tmp_path):
+    s = words.speak(text, tuple(text.split()), tmp_path)
     assert len(s.starts) == len(s.ends) == len(text.split())
     assert np.abs(s.samples[:24]).max() > words.QUIET * 0.5 and np.abs(s.samples[-24:]).max() > 0  # sound at both edges
     assert s.starts[0] == 0.0 and s.ends[-1] <= s.seconds
@@ -156,11 +160,11 @@ def test_a_real_sentence_is_trimmed_and_timed(text):
 
 
 @pytest.mark.slow
-def test_word_starts_after_a_pause_land_within_a_frame_of_the_sound():
+def test_word_starts_after_a_pause_land_within_a_frame_of_the_sound(tmp_path):
     """Where a word follows silence, the sound's rise is the truth to compare with."""
     errors = []
     for text in SENTENCES[1:]:
-        s = words.speak(text, tuple(text.split()))
+        s = words.speak(text, tuple(text.split()), tmp_path)
         level = 20 * np.log10(np.sqrt(np.convolve(s.samples.astype(float) ** 2, np.ones(240) / 240, "same")) + 1e-9)
         loud = level > level.max() - 35
         for w, start in zip(text.split()[:-1], s.starts[1:]):
@@ -181,10 +185,10 @@ def test_the_pool_answers_bit_for_bit_the_same_from_any_worker():
 
 
 @pytest.mark.slow
-def test_a_short_sentence_with_a_long_digest_is_spoken():
+def test_a_short_sentence_with_a_long_digest_is_spoken(tmp_path):
     """Five words, past the model's 510 sounds: spoken in pieces, the times running on across them."""
     text = "The SHA-512 digest is " + "a3f19b8e4d72c560" * 8 + "."
-    s = words.speak(text, tuple(text.split()))
+    s = words.speak(text, tuple(text.split()), tmp_path)
     assert s.seconds > 10 and all(a <= b for a, b in zip(s.starts, s.starts[1:]))
     assert s.ends[-1] == pytest.approx(s.seconds, abs=0.5)
 

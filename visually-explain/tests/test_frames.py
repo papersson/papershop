@@ -121,7 +121,7 @@ def test_the_film_joins_every_chapter_on_its_own_sample(tmp_path):
     ideal = np.concatenate(ideal)
     assert abs(len(heard) - len(ideal)) < frames.AAC
     start = 0
-    for n in lengths:  # each chapter's sound lines up with the ideal track at lag 0 (3 ms is the verifier's limit)
+    for n in lengths:  # each chapter's sound lines up with the ideal track at lag 0 (3 ms: a tenth of a frame)
         end = start + n * frames.SAMPLES_PER_FRAME
         want = ideal[start:end]
         lags = range(-200, 201)

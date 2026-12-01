@@ -7,18 +7,19 @@ from . import words
 from .pictures.stage import Timeline
 
 RATE = words.RATE
-LOUDNESS = -16.0  # LUFS integrated: the usual target for speech on phones (verifier accepts -20 to -12)
-CEILING = 10 ** (-1.5 / 20)  # true peak: AAC lifts clean audio by up to about 1 dB, the verifier allows +1 dBTP
+LOUDNESS = -16.0  # LUFS integrated: the usual target for spoken audio heard on phones
+CEILING = 10 ** (-1.5 / 20)  # true peak: room for the codec, since AAC lifts clean audio's peaks by up to about 1 dB
 # Kokoro's peaks stand 15 to 22 dB over its loudness (24 sentences measured), so gain alone reaches -16
 # only with peaks up to +5.5 dBTP, or stays near -22 LUFS under the ceiling. The rare peaks above this
 # (0.01 to 0.13% of samples at -16) are held down by a gain that dips for 20 ms around each; the
 # keys come after it with room left for them.
 VOICE_PEAK = 10 ** (-2.5 / 20)
 HOLD = int(0.01 * RATE)  # the dip reaches 10 ms each side of a peak: smooth enough not to be heard as a click
-# A key's loudest sample in the finished mix. The old plugin kept effects at -24 dBFS under speech, but
-# a key there is lost under sibilants: typing through twelve whole sentences, the verifier's matched
-# filter found 93% at -24 and 97-98% at -20 (95% needed; ~/drafts/studio-rewrite/build/words/keylab.py).
-# Still 14 dB under the voice's loudness, and masked by it.
+# A key's loudest sample in the finished mix: where a key stays audible under speech without being
+# louder than a real key beside a speaker. The old plugin kept effects at -24 dBFS, but a key there is
+# lost under sibilants: typing through twelve whole sentences, a matched filter found 93% of the keys at
+# -24 and 97-98% at -20 (~/drafts/studio-rewrite/build/words/keylab.py). Still 14 dB under the voice's
+# loudness, and masked by it.
 KEY_PEAK = 10 ** (-20 / 20)
 KEY_SEEDS = (11, 23, 37, 53)  # four keys of one keyboard, so a run of typing is not one sample on a loop
 

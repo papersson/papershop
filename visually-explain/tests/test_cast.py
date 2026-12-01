@@ -140,7 +140,8 @@ def test_svg_shifts_each_part_about_its_pivot_in_the_films_colours():
     assert lit.count(lk.colours["accent2"]) > out.count(lk.colours["accent2"])
 
 
-def test_the_look_is_the_same_for_the_same_plan_and_follows_its_words():
+def test_the_look_is_the_same_for_the_same_plan_and_follows_its_words(monkeypatch):
+    monkeypatch.setattr(cast, "DIRECTION", "words")  # the words direction, whatever the default is
     assert cast.look(plan()) == cast.look(plan())
     blue, toy = cast.look(plan("fine technical blueprint")), cast.look(plan("chunky toy-like, flat colour"))
     assert blue.fill == "line" and blue.stroke < 3 and blue.corner < 1 and blue.wobble == 0
@@ -151,7 +152,8 @@ def test_the_look_is_the_same_for_the_same_plan_and_follows_its_words():
     assert all(re.fullmatch(r"#[0-9A-F]{6}", c) for c in other.colours.values())
 
 
-def test_the_brief_names_the_canvas_the_parts_and_the_other_members():
+def test_the_brief_names_the_canvas_the_parts_and_the_other_members(monkeypatch):
+    monkeypatch.setattr(cast, "DIRECTION", "words")  # without a direction's manner, the look words are passed on
     wide = story.Member("table", "the hash table, five slots", ("slot0", "slot1"), ("empty", "clash"), "wide")
     b = cast.brief(wide, plan(cast_=(CARD, wide)))
     assert "Canvas 320x160" in b and "Parts: slot0, slot1." in b and "Poses: empty; clash." in b

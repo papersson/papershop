@@ -359,18 +359,18 @@ def opening(text, said):
 
 
 @pytest.mark.parametrize("request_, words", [
-    (TCP_ASKED, ("handshake", "need", "tcp", "way")),  # "three" is a number, "why" and "does" ask
+    (TCP_ASKED, ("handshake", "need", "tcp", "three", "way")),  # "why" and "does" only ask
     ("Explain to me how a JSON parser works, in a short video", ("json", "parser")),
     ("How do 3 Raft nodes elect a leader?", ("elect", "leader", "nodes", "raft")),
 ])
-def test_a_request_is_about_its_words_less_function_words_and_numbers(request_, words):
+def test_a_request_is_about_its_words_less_function_words_and_asking_words(request_, words):
     assert story.request_words(request_) == words
 
 
 def test_a_one_minute_film_that_never_names_the_request_is_refused_with_its_words():
     plan = parse_plan(TCP_PLAN, 1)
     parse_chapter(UNNAMED, plan, 1)  # without a request there is nothing to name
-    with pytest.raises(Refusal, match=r"says 0 of the words .*\(handshake, need, tcp, way\); say at least 2") as e:
+    with pytest.raises(Refusal, match=r"says 0 of the words .*\(handshake, need, tcp, three, way\); say at least 2") as e:
         parse_chapter(UNNAMED, plan, 1, TCP_ASKED)
     assert e.value.line == 1  # the repair turn is pointed at the opening, where the naming belongs
 
