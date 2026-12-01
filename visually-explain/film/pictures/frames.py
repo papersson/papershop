@@ -12,6 +12,9 @@ import multiprocessing as mp
 import os
 import shutil
 import subprocess
+import tempfile
+from multiprocessing.connection import wait
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -50,35 +53,33 @@ def render(timeline: Timeline, drawings: dict[str, cast.Drawing], out: Path, fra
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
-    work = _fresh(out.with_name(f".{out.name}.parts"))
-    segments = [(lo, min(lo + SEGMENT, n), work / f"{lo:07d}.ts") for lo in range(0, n, SEGMENT)]
-    # fork: the workers inherit the timeline, the drawings and the frame function without pickling them.
-    with mp.get_context("fork").Pool(min(WORKERS, len(segments)), _adopt, (timeline, drawings, frame)) as pool:
-        pool.map(_segment, segments, chunksize=1)
-    # MPEG-TS segments that carry their own timestamps join by concatenating their bytes.
-    _ffmpeg("-f", "mpegts", "-i", "concat:" + "|".join(str(s[2]) for s in segments), "-map", "0:v", "-c", "copy",
-            "-movflags", "+faststart", "-f", "mp4", work / "chapter.mp4")
-    os.replace(work / "chapter.mp4", out)
-    shutil.rmtree(work)
+    with _work(out) as work:
+        segments = [(lo, min(lo + SEGMENT, n), work / f"{lo:07d}.ts") for lo in range(0, n, SEGMENT)]
+        _run(segments, (timeline, drawings, frame))
+        # MPEG-TS segments that carry their own timestamps join by concatenating their bytes. Named relative
+        # to the work folder, since the concat: URL splits on "|" and the folder's own path may hold one.
+        _ffmpeg("-f", "mpegts", "-i", "concat:" + "|".join(s[2].name for s in segments), "-map", "0:v", "-c", "copy",
+                "-movflags", "+faststart", "-f", "mp4", "chapter.mp4", cwd=work)
+        os.replace(work / "chapter.mp4", out)
 
 
 def still(timeline: Timeline, drawings: dict[str, cast.Drawing], seconds: float, out: Path,
           frame=stage.frame) -> None:
     """One frame as a PNG, for anyone who needs to look."""
     i = min(max(round(seconds * FPS), 0), frame_count(timeline) - 1)
-    tmp = out.with_name(f".{out.name}.part")
-    _draw([frame(timeline, drawings, i)], ["--rgba"],
-          [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1", "-c:v", "png", "-f", "image2", "-update", "1", tmp])
-    os.replace(tmp, out)
+    with _work(out) as work:
+        _draw([frame(timeline, drawings, i)], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1",
+                                                           "-c:v", "png", "-f", "image2", "-update", "1", work / "still"])
+        os.replace(work / "still", out)
 
 
 def encode_audio(samples: np.ndarray, out: Path) -> None:
     """A chapter's audio (float32, mono, 24 kHz, as long as the chapter) to AAC in an .m4a."""
-    tmp = out.with_name(f".{out.name}.part")
     pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
-    subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
-                    "-f", "mp4", str(tmp)], input=pcm, check=True)
-    os.replace(tmp, out)
+    with _work(out) as work:
+        subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
+                        "-f", "mp4", str(work / "audio")], input=pcm, check=True)
+        os.replace(work / "audio", out)
 
 
 def join(chapters: list[Path], audio: list[Path], out: Path) -> None:
@@ -90,7 +91,6 @@ def join(chapters: list[Path], audio: list[Path], out: Path) -> None:
     whole number of ALIGN frames; then every chapter's sound starts on the sample its picture does."""
     if len(chapters) != len(audio) or not chapters:
         raise ValueError(f"join needs one audio file per chapter: {len(chapters)} chapters, {len(audio)} audio")
-    work = _fresh(out.with_name(f".{out.name}.parts"))
     packets = []
     for k, (video, sound) in enumerate(zip(chapters, audio)):
         frames, last = _frames_in(video), k == len(chapters) - 1
@@ -102,27 +102,52 @@ def join(chapters: list[Path], audio: list[Path], out: Path) -> None:
         if len(have) < need:
             raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {frames / FPS:.2f} s of picture")
         packets += have[:need]
-    (work / "audio.aac").write_bytes(b"".join(packets))
-    (work / "list.txt").write_text("".join(f"file '{Path(c).resolve()}'\n" for c in chapters))
-    _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
-            "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
-    os.replace(work / "film.mp4", out)
-    shutil.rmtree(work)
+    with _work(out) as work:
+        (work / "audio.aac").write_bytes(b"".join(packets))
+        # The concat list quotes each path; a quote inside one closes, escapes and reopens it.
+        (work / "list.txt").write_text("".join("file '" + str(Path(c).resolve()).replace("'", "'\\''") + "'\n"
+                                               for c in chapters))
+        _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
+                "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+        os.replace(work / "film.mp4", out)
 
 
-_job = None  # (timeline, drawings, frame), set in each worker
+def _run(segments: list, job: tuple) -> None:
+    """Each segment in a process of its own, WORKERS at a time, forked so it inherits the timeline, the
+    drawings and the frame function without pickling them. Not a Pool or an executor: a Pool waits
+    forever for a worker the kernel killed, and an executor's forked workers run the parent's exit hooks,
+    which hang on a lock another render's thread held at the fork. A process's exit code cannot go missing."""
+    fork, todo, running = mp.get_context("fork"), list(segments), {}
+    try:
+        while todo or running:
+            while todo and len(running) < WORKERS:
+                seg, (read, write) = todo.pop(0), mp.Pipe(duplex=False)
+                p = fork.Process(target=_segment, args=(seg, job, write))
+                p.start()
+                write.close()
+                running[p.sentinel] = (p, read, seg)
+            for done in wait(list(running)):
+                p, read, seg = running.pop(done)
+                p.join()
+                if p.exitcode:
+                    why = read.recv() if read.poll() else f"its process ended with {p.exitcode}"
+                    raise RuntimeError(f"frames {seg[0]}-{seg[1] - 1}: {why}")
+    finally:
+        for p, _, _ in running.values():
+            p.kill()
+            p.join()
 
 
-def _adopt(*job) -> None:
-    global _job
-    _job = job
-
-
-def _segment(seg: tuple[int, int, Path]) -> None:
+def _segment(seg: tuple[int, int, Path], job: tuple, report) -> None:
     lo, hi, path = seg
-    timeline, drawings, frame = _job
-    _draw((frame(timeline, drawings, i) for i in range(lo, hi)), [],
-          [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-output_ts_offset", str(lo / FPS), "-f", "mpegts", path])
+    timeline, drawings, frame = job
+    try:
+        _draw((frame(timeline, drawings, i) for i in range(lo, hi)), [],
+              [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-output_ts_offset", str(lo / FPS), "-f", "mpegts", path])
+    except BaseException as e:
+        report.send(f"{type(e).__name__}: {e}")
+        os._exit(1)
+    os._exit(0)  # skips the exit hooks inherited from the parent; see _run
 
 
 def _draw(svgs, flags: list[str], encode: list) -> None:
@@ -135,22 +160,32 @@ def _draw(svgs, flags: list[str], encode: list) -> None:
         for svg in svgs:
             b = svg.encode()
             raster.stdin.write(len(b).to_bytes(4, "little") + b)
-        raster.stdin.close()
     except BrokenPipeError:
         pass  # one of them failed; its own message is read below
-    errors = [p.stderr.read().decode().strip() for p in (raster, ffmpeg)]
-    if raster.wait() or ffmpeg.wait():
+    finally:  # however the frames ended, both children finish and are waited for, or they stay as zombies
+        try:
+            raster.stdin.close()
+        except BrokenPipeError:
+            pass
+        errors = [p.stderr.read().decode().strip() for p in (raster, ffmpeg)]
+        codes = [raster.wait(), ffmpeg.wait()]
+    if codes != [0, 0]:
         raise RuntimeError("frames: " + " | ".join(e for e in errors if e))
 
 
-def _ffmpeg(*args) -> None:
-    subprocess.run([*FFMPEG, *map(str, args)], check=True)
+def _ffmpeg(*args, cwd=None) -> None:
+    subprocess.run([*FFMPEG, *map(str, args)], check=True, cwd=cwd)
 
 
-def _fresh(folder: Path) -> Path:
-    shutil.rmtree(folder, ignore_errors=True)
-    folder.mkdir(parents=True)
-    return folder
+@contextmanager
+def _work(out: Path):
+    """A work folder beside `out`, this call's alone so two calls for one file cannot mix, and removed
+    however the call ends. Beside it, so the finished file reaches `out` by a rename."""
+    work = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _frames_in(video: Path) -> int:

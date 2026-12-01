@@ -138,3 +138,104 @@ def test_a_chapter_that_would_shift_the_sound_is_refused(tmp_path):
     with pytest.raises(ValueError, match="multiple of 32 frames"):
         frames.join([tmp_path / "ch0.mp4", tmp_path / "ch1.mp4"], [tmp_path / "ch0.m4a", tmp_path / "ch1.m4a"],
                     tmp_path / "film.mp4")
+
+
+def test_a_folder_with_an_apostrophe_and_a_bar_renders_and_joins(tmp_path):
+    folder = tmp_path / "Patrik's | films"
+    folder.mkdir()
+    n = frames.ALIGN * 3  # two segments, so the segments' join reads more than one path
+    frames.render(timeline(n), {}, folder / "ch.mp4", frame=scene)
+    frames.encode_audio(np.zeros(n * frames.SAMPLES_PER_FRAME, np.float32), folder / "ch.m4a")
+    frames.join([folder / "ch.mp4"], [folder / "ch.m4a"], folder / "film.mp4")
+    assert int(probe(folder / "film.mp4")["streams"][0]["nb_frames"]) == n
+
+
+def broken(tl, drawings, i):
+    return scene(tl, drawings, i) if i < 70 else "<svg"  # the second segment fails
+
+
+def test_a_failed_render_leaves_nothing_behind(tmp_path):
+    with pytest.raises(RuntimeError, match="not valid SVG"):
+        frames.render(timeline(150), {}, tmp_path / "ch.mp4", frame=broken)
+    with pytest.raises(RuntimeError, match="not valid SVG"):
+        frames.still(timeline(150), {}, 3.0, tmp_path / "still.png", frame=broken)
+    frames.render(timeline(40), {}, tmp_path / "ok.mp4", frame=scene)
+    frames.encode_audio(np.zeros(40, np.float32), tmp_path / "ok.m4a")
+    with pytest.raises(ValueError, match="holds"):  # too little sound for the picture
+        frames.join([tmp_path / "ok.mp4"], [tmp_path / "ok.m4a"], tmp_path / "film.mp4")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ok.m4a", "ok.mp4"]
+
+
+def _render_in_child(target, args, seconds):
+    """Run target in a forked process; its exit code, or None if it was still running after `seconds`."""
+    import multiprocessing as mp
+    p = mp.get_context("fork").Process(target=target, args=args)
+    p.start()
+    p.join(seconds)
+    if p.is_alive():
+        p.kill()
+        p.join()
+        return None
+    return p.exitcode
+
+
+def killer(tl, drawings, i):
+    import os
+    import signal
+    if i == 70:
+        os.kill(os.getpid(), signal.SIGKILL)  # as the kernel's OOM killer would
+    return scene(tl, drawings, i)
+
+
+def test_a_killed_worker_fails_the_render_instead_of_hanging(tmp_path):
+    out = tmp_path / "ch.mp4"
+    code = _render_in_child(frames.render, (timeline(150), {}, out, killer), 60)
+    assert code is not None, "the render was still waiting a minute after its worker died"
+    assert code != 0 and not out.exists()
+
+
+def test_two_renders_to_one_file_publish_one_whole_render(tmp_path):
+    import threading
+    a, b = timeline(150), timeline(151)
+    frames.render(a, {}, tmp_path / "a.mp4", frame=scene)
+    frames.render(b, {}, tmp_path / "b.mp4", frame=scene)
+    whole = {(tmp_path / x).read_bytes() for x in ("a.mp4", "b.mp4")}
+    out, errors = tmp_path / "out" / "ch.mp4", []
+    out.parent.mkdir()
+
+    def go(tl):
+        try:
+            frames.render(tl, {}, out, frame=scene)
+        except Exception as e:  # noqa: BLE001 - the test reports it below
+            errors.append(e)
+    threads = [threading.Thread(target=go, args=(tl,)) for tl in (a, b)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    assert out.read_bytes() in whole
+    assert [p.name for p in out.parent.iterdir()] == ["ch.mp4"]
+
+
+def _children() -> list[str]:
+    import os
+    pid = os.getpid()
+    found = []
+    for tid in os.listdir(f"/proc/{pid}/task"):
+        with open(f"/proc/{pid}/task/{tid}/children") as f:
+            found += f.read().split()
+    return found
+
+
+def test_a_raster_failure_reaps_both_children(tmp_path):
+    with pytest.raises(RuntimeError, match="not valid SVG"):
+        frames.still(timeline(30), {}, 0.0, tmp_path / "still.png", frame=lambda tl, d, i: "<svg")
+    assert _children() == []
+
+    def svgs():  # a stage that fails on its second frame, with both children running
+        yield scene(timeline(30), {}, 0)
+        raise KeyError("a frame its stage cannot draw")
+    with pytest.raises(KeyError):
+        frames._draw(svgs(), [], [*frames.RAW, "-pix_fmt", "yuv420p", "-i", "-", "-f", "null", "-"])
+    assert _children() == []
