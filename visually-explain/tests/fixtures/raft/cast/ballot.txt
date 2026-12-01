@@ -1,0 +1,15 @@
+part name_tag pivot 100 100
+ poly 25 40 155 40 175 60 175 160 25 160 f=accent2
+ poly 155 40 155 60 175 60 f=paper
+ rect 36 50 128 52 r4 f=paper
+ label 42 55 116 42
+ line 36 108 164 108 s=muted
+ rect 40 116 38 38 r3 f=paper
+ line 90 135 164 135 s=muted thin
+ line 90 148 140 148 s=muted thin
+end
+part tick pivot 59 135 hidden
+ pline 45 134 56 148 76 118 thick
+end
+pose in_hand
+pose cast | tick o=1 s=accent

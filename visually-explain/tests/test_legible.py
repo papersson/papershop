@@ -49,11 +49,11 @@ def _drawing(text, member):
 
 
 @cache
-def film(name):
+def film(name, n=1):
     root = FIXTURES / name
     text = (root / "plan.txt").read_text()
     plan = story.parse_plan(text, sum(l.startswith("H ") for l in text.splitlines()))
-    ch = story.parse_chapter((root / "ch1.txt").read_text(), plan, 1)
+    ch = story.parse_chapter((root / f"ch{n}.txt").read_text(), plan, n)
     drawings = {m: _drawing((root / f"cast/{m}.txt").read_text(), plan.cast[m]) for m in plan.cast}
     tl = stage.stage(ch, plan, drawings, [speak(s) for s in ch.sentences], cast.look(plan))
     return plan, ch, drawings, tl
@@ -414,3 +414,36 @@ def test_no_two_pieces_of_type_overlap(name):
                 if overlap(p[1:5], q[1:5]) > 0.1 * min(p[3] * p[4], q[3] * q[4]):
                     faults.add((p[0], q[0]))
     assert faults == set(), sorted(faults)[:12]
+
+
+# A pose decides what is shown (the Raft film) ---------------------------------------------------------------
+
+def _raft_sentence(k):
+    """The film's sentence k (from 1, across chapters) as (chapter, index in it)."""
+    for n in range(1, 6):
+        count = len(film("raft", n)[1].sentences)
+        if k <= count:
+            return n, k - 1
+        k -= count
+
+
+def _crowned(n, t):
+    plan, ch, drawings, tl = film("raft", n)
+    return {a.id for a, _, op in stage.scene(tl, t) if a.id in ("s1", "s2", "s3")
+            and stage.shifts(a, t, drawings[a.member]).get("crown", cast.Shift()).opacity > 0.5}
+
+
+@pytest.mark.parametrize("k, crowned", [(1, {"s1"}), (9, {"s1"}), (18, {"s1"}), (89, {"s2"})])
+def test_the_crowns_on_screen_are_the_ones_the_poses_show(k, crowned):
+    n, j = _raft_sentence(k)
+    tl = film("raft", n)[3]
+    for t in (tl.sentences[j][0] + 0.05, tl.sentences[j][1] - 0.15):
+        assert _crowned(n, t) == crowned & {a.id for a, _, _ in stage.scene(tl, t)}, (k, round(t, 2))
+
+
+def test_a_new_term_replaces_the_old_on_the_badge():
+    n, j = _raft_sentence(48)
+    plan, ch, drawings, tl = film("raft", n)
+    t = tl.sentences[j][1] - 0.15
+    s2 = next(a for a in tl.tracks if a.id == "s2")
+    assert stage._label_words(s2, t, drawings["s2"])[:2] in (("5", ""), ("", "5"))

@@ -1,0 +1,49 @@
+B Every follower keeps a clock.
+S Every follower carries an *election timer*, a clock that counts down to the moment it gives up on the leader.
+> s2.timer_dial (ticking) @election
+> s3.timer_dial (ticking)
+S A follower can't see its leader.
+> s1.crown
+S All it hears is the heartbeat.
+> heartbeat.line_to_s2 @heartbeat
+> heartbeat.line_to_s3 @heartbeat
+S Silence is the only warning a follower gets.
+> heartbeat.stopped @Silence
+S Each heartbeat resets the timer.
+> heartbeat.beating @resets
+> s2.timer_dial (reset)
+S The length is random, somewhere from 150 to 300 milliseconds.
+> s3.timer_dial (150 to 300)
+S It's picked fresh each time.
+> hold
+
+B Different draws.
+S At this heartbeat, S2 drew 180 milliseconds.
+> s2.timer_dial (180 ms) @180
+S S3 drew 250.
+> s3.timer_dial (250 ms) @250
+S Different servers draw different lengths, so they rarely match.
+> hold
+S A longer draw means a longer wait before it gives up.
+> s3.timer_dial @longer
+S The timers will run out at different moments.
+> s2.timer_dial @different
+
+B The leader falls silent.
+S Then S1 crashes, right after its last heartbeat.
+> s1.crashed @crashes
+> heartbeat.stopped @last
+S No more heartbeats come, so nothing resets the timers.
+> s2.counting_down @resets
+> s3.counting_down @resets
+S Both clocks start counting down, side by side.
+> s2.timer_dial (180 ms) @counting
+> s3.timer_dial (250 ms) @counting
+S The silence lasts, and the dials keep falling.
+> s3.timer_dial (200 ms)
+S One timer is simply shorter than the other.
+> s2.timer_dial (100 ms)
+S At 180 milliseconds, S2's timer hits zero first.
+> s2.timer_dial (0 ms) @zero
+S S3 still has seventy milliseconds left.
+> s3.timer_dial (70 ms) @seventy

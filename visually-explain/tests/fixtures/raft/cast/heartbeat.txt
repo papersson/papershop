@@ -1,0 +1,16 @@
+part pulse pivot 60 100
+ path M60 138 C14 110 12 66 40 62 C52 60 60 70 60 78 C60 70 68 60 80 62 C108 66 106 110 60 138 Z f=accent2
+ pline 24 100 42 100 50 82 60 120 68 90 74 100 96 100
+end
+part line_to_s2 pivot 172 44
+ line 98 84 160 50 s=muted dash
+ poly 172 44 156 44 162 56 f=ink
+ circle 128 68 6 f=accent2
+end
+part line_to_s3 pivot 172 156
+ line 98 116 160 150 s=muted dash
+ poly 172 156 162 144 156 156 f=ink
+ circle 128 132 6 f=accent2
+end
+pose beating | pulse s=1.12 f=accent | line_to_s2 x=4 y=-2 | line_to_s3 x=4 y=2
+pose stopped | pulse s=0.8 f=paper | line_to_s2 o=0.15 | line_to_s3 o=0.15

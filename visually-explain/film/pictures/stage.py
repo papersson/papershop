@@ -873,16 +873,24 @@ def shifts(a: Actor, t: float, d: cast.Drawing) -> dict[str, cast.Shift]:
     out = {p: cast.Shift(mix(s.x, e.x), mix(s.y, e.y), mix(s.turn, e.turn), mix(s.scale, e.scale),
                          mix(s.opacity, e.opacity), e.fill if u >= 0.5 else s.fill)
            for p in sorted(set(pa) | set(pb)) for s, e in [(pa.get(p, cast.Shift()), pb.get(p, cast.Shift()))]}
-    for p, s in _pieces(a, d).items():
-        out[p] = dataclasses.replace(out.get(p, cast.Shift()), opacity=ease((t - s) / FADE))
+    for p, s in _pieces(a, d).items():  # until it is named, and then until the member next changes pose
+        after = next((start for start, _, _ in a.poses if start > s), math.inf)
+        if t < after:
+            out[p] = dataclasses.replace(out.get(p, cast.Shift()), opacity=ease((t - s) / FADE))
     return out
 
 
+PIECE = re.compile(r"^(.*)_(\d+|one|two|three|four|five|six|seven|eight|nine|ten)$")
+
+
 def _pieces(a: Actor, d: cast.Drawing) -> dict[str, float]:
-    """The parts that come one at a time, and when each is first named."""
+    """The pieces that come one at a time, and when each is first named: numbered parts with numbered
+    siblings (bead_one, bead_two) that some pose hides. Any other part shows as its pose says."""
+    stems = [m[1] for p in d.nesting if (m := PIECE.match(p))]
     out = {}
     for s, _, p, _ in a.points:
-        if p not in out and any(q.get(p, cast.Shift()).opacity == 0 for q in d.poses.values()):
+        m = PIECE.match(p)
+        if p not in out and m and stems.count(m[1]) > 1 and any(q.get(p, cast.Shift()).opacity == 0 for q in d.poses.values()):
             out[p] = s
     return out
 
@@ -955,7 +963,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
         x, y, w, h = _said(d, part, text, k)
         (out if top is None else top).append(_pill(box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k, text, op * u, col))
-    numbered = [p for p in d.nesting if re.search(r"\d+$", p)]
+    numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]  # bucket_3, not line_to_s3
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and point[0] == p

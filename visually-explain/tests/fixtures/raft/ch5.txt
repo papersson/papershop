@@ -1,0 +1,42 @@
+B Two votes meet the line.
+S Raft elects a leader once one candidate holds votes from a *majority*.
+> s2.candidate
+> s2.ballot_box (2 votes) @majority
+S S2 has two votes, its own and one from S3.
+> s3.voting
+> s2.ballot_box (2 votes) @two
+S There are three servers, so half of them is one and a half.
+> s2.ballot_box (3 servers)
+S Round that up, and a majority is two.
+> s2.ballot_box (majority 2) @two
+S Two votes meet two, exactly enough.
+> s2.ballot_box (2 of 3)
+B S2 takes the crown.
+S S2 doesn't need S1.
+> s1.crashed
+S Two is not less than two, so S2 wins term 5.
+> s2.term_badge (5) @term
+S It becomes the leader and takes the crown.
+> s2.leading
+B The heartbeat settles it.
+S Then it sends heartbeats at once.
+> heartbeat.beating
+> heartbeat.line_to_s3
+S One reaches S3, and S3's timer resets.
+> s3.following_new_leader
+> s3.timer_dial @timer
+S S3's timer was seventy milliseconds from running out.
+> s3.timer_dial (70 ms left)
+S A reset timer can't run out, so S3 starts no election.
+> s3.timer_dial (reset)
+S S3 stays a follower, now of S2.
+> s3.term_badge (5)
+B The old leader stays behind.
+S S1 stays silent in term 4.
+> s1.term_badge (4)
+S Its old crown is gone.
+> s1.crown
+S The election is over.
+> s2.crown
+S S2 now leads the three servers in term 5, on two votes of three.
+> s2.ballot_box (2 of 3)

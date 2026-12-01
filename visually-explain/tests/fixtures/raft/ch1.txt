@@ -1,0 +1,46 @@
+B Raft keeps one leader.
+S One server wears the crown, and it's the *leader*.
+> s1.leading @leader
+S *Raft* is the way a group of servers can elect one, so that all of them agree.
+> s1.crown @Raft
+S Only one leader, never two.
+> s1.term_badge
+S Everything the cluster does passes through it.
+> hold
+B The others follow.
+S Beside it sit two more servers, S2 and S3.
+> s2.following
+> s3.following
+S They're *followers*, and they simply follow the leader.
+> s2 -- s1 @follow
+> s3 -- s1
+S A follower never gives orders.
+> hold
+S It waits, listens, and does what the leader says.
+> s2.crown
+S So the cluster has three servers, and one leader.
+> s1.leading
+B The leader stays heard.
+S The leader keeps sending a *heartbeat*.
+> heartbeat.beating
+S It's a tiny message that says, "I'm still alive."
+> heartbeat.pulse
+S It goes out to S2 and S3, over and over.
+> heartbeat.line_to_s2 @S2
+> heartbeat.line_to_s3 @S3
+S As long as it keeps arriving, the followers stay calm.
+> s3.following
+S Silence would mean trouble, but not yet.
+> heartbeat.beating
+B Every reign has a number.
+S The servers also count a *term*.
+> s1.term_badge (4)
+S A term is one stretch of time under one leader.
+> s2.term_badge (4)
+> s3.term_badge (4)
+S Right now it's term four.
+> s1.term_badge (4) @four
+S S1 leads, and S2 and S3 follow.
+> s1.crown
+S Nothing is wrong yet.
+> heartbeat.beating

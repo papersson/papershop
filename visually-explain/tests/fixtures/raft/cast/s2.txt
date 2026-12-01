@@ -1,0 +1,34 @@
+part server pivot 100 110
+ rect 45 40 110 135 r6 f=accent2
+ line 45 92 155 92 s=muted
+ line 45 162 155 162 s=muted
+ rect 52 175 18 6 r2 f=accent2
+ rect 130 175 18 6 r2 f=accent2
+ circle 142 168 3 f=ink
+ rep 3 0 4 line 56 166 96 166 s=muted thin
+ part timer_dial pivot 75 66
+  circle 75 66 18 f=paper
+  ring 12 75 66 line 75 50 75 54 thin
+  line 75 66 75 52 thick
+  circle 75 66 3 f=ink
+ end
+ part ballot_box pivot 128 74 hidden
+  rect 110 60 36 28 r2 f=paper
+  poly 110 60 116 52 140 52 146 60 f=accent2
+  rect 118 55 20 3 f=ink
+  line 128 64 128 84 s=muted
+ end
+ part term_badge pivot 100 127
+  rect 54 96 92 62 r4 f=paper
+  label 59 100 82 54
+ end
+end
+part crown pivot 100 28 hidden
+ poly 70 38 70 16 85 27 100 12 115 27 130 16 130 38 f=accent2
+ circle 100 12 3 f=ink
+ line 70 33 130 33 s=muted
+end
+pose following
+pose counting_down | timer_dial r=150 s=1.15
+pose candidate | timer_dial r=300 | ballot_box o=1 | term_badge s=1.05
+pose leading | timer_dial r=0 | ballot_box o=1 | crown o=1 f=accent

@@ -1,0 +1,48 @@
+B Silence, and one timer reaches zero.
+S Raft elects a leader when the heartbeats stop.
+> s1.crashed
+> heartbeat.stopped
+S S1 has crashed, and its heartbeat is gone.
+> s1.term_badge (4)
+S S2's timer reaches zero first, at 180 milliseconds.
+> s2.counting_down
+> s2.timer_dial (0 ms) @zero
+S S2 has waited exactly as long as it was set to.
+> s2.timer_dial
+S S3 still has 70 milliseconds left.
+> s3.counting_down
+> s3.timer_dial (70 ms) @70
+S That head start belongs to S2.
+> s2.timer_dial
+B S2 steps forward.
+S No heartbeat arrived in time, so S2 assumes the leader is gone.
+> s2.term_badge (4)
+S No one tells it to go; its own timer decides.
+> s2.timer_dial
+S It becomes a *candidate*, a follower that asks to lead.
+> s2.candidate
+S It raises its term from four to five.
+> s2.term_badge (5) @five
+S The higher number marks a fresh election.
+> s2.term_badge
+S S3 still holds term four.
+> s3.term_badge (4)
+B S2 backs its own bid.
+S A term is one round of leadership, and S2 wants this one.
+> s2.crown
+S First, it casts a ballot for itself.
+> ballot.in_hand (S2)
+> ballot -> s2.ballot_box
+S The slip carries S2's own name.
+> ballot.name_tag
+S A candidate always starts with its own support.
+> ballot.cast
+S That makes one ballot counted.
+> s2.ballot_box (1 vote)
+> ballot.tick
+S There are three servers, and S2 holds just one slip.
+> s2.ballot_box
+S S3 keeps counting down, with 70 milliseconds left.
+> s3.timer_dial (70 ms)
+S S1 stays crashed, stuck at term four.
+> s1.crashed

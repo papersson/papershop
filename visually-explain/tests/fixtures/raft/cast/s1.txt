@@ -1,0 +1,32 @@
+part s1 pivot 100 178
+ rect 54 178 18 7 r2 f=ink
+ rect 128 178 18 7 r2 f=ink
+ rect 46 50 108 128 r8 f=accent2
+ rect 52 56 96 116 r5
+ rep 4 0 6 line 60 122 96 122 s=muted
+ circle 140 124 3 f=ink
+ part crown pivot 100 48
+  poly 74 46 72 20 87 34 100 14 113 34 128 20 126 46 f=accent2
+  line 74 40 126 40 s=muted
+  circle 100 14 3 f=ink
+  circle 72 20 3 f=ink
+  circle 128 20 3 f=ink
+ end
+ part term_badge pivot 100 86
+  rect 58 62 84 48 r4 f=paper
+  label 62 66 76 40
+ end
+ part timer_dial pivot 76 152
+  circle 76 152 16 f=paper
+  ring 12 76 152 line 76 138 76 141 thin
+  line 76 152 76 140
+  circle 76 152 2 f=ink
+ end
+ part ballot_box pivot 124 154
+  rect 106 140 36 30 r2 f=paper
+  rect 114 136 20 6 r1 f=ink
+  line 106 146 142 146 s=muted
+ end
+end
+pose leading
+pose crashed | s1 r=-8 | crown x=-6 y=14 r=-35 o=0 | timer_dial r=120 | term_badge s=muted

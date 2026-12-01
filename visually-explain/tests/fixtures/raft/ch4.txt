@@ -1,0 +1,37 @@
+B S2 needs company.
+S S2 is a candidate in term 5, and so far it has counted only itself.
+> s2.ballot_box (1 vote)
+S That's one out of three.
+> s2.term_badge (5)
+S One isn't enough to win alone.
+> s2.candidate
+S So S2 asks S3 for its *vote*, a yes that counts toward winning.
+> s2 -- s3 @asks
+> ballot:S3.in_hand (S3) @vote
+B One vote per term.
+S Here's the rule. A server grants one vote in each term, never two.
+> ballot:S3.name_tag (S3) @one
+S S3 is still counting down, with seventy milliseconds left.
+> s3.timer_dial (70 ms)
+S Its term is still 4, so it hasn't voted in term 5.
+> s3.term_badge (4)
+S That means the request is welcome.
+> s3.counting_down
+S If S3 had already voted in term 5, it would have to refuse.
+> s3.ballot_box
+S A second request in the same term gets nothing.
+> s2 -- s3
+B S3 says yes.
+S S3 grants its vote.
+> s3.voting @grants
+S It moves up to term 5, and its slip drops into the candidate's box.
+> s3.term_badge (5) @term
+> ballot:S3 -> s2.ballot_box @drops
+S The slip carries S3's name, so the count is plain to see.
+> ballot:S3.cast
+S S2 now counts two votes.
+> s2.ballot_box (2 votes) @two
+S S3 has spent its vote for term 5.
+> s3.ballot_box
+S The old leader, S1, stays silent at term 4.
+> s1.term_badge (4)
