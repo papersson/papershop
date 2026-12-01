@@ -443,3 +443,26 @@ def test_a_new_term_replaces_the_old_on_the_badge():
     t = tl.sentences[j][1] - 0.15
     s2 = next(a for a in tl.tracks if a.id == "s2")
     assert stage._label_words(s2, t, drawings["s2"])[:2] in (("5", ""), ("", "5"))
+
+
+# A term is shown no earlier than said ------------------------------------------------------------------------
+
+def _terms_too_early(name, n=1):
+    plan, ch, drawings, tl = film(name, n)
+    when = {t.lower(): math.inf for h in plan.heads if h.n > n for t in h.terms}
+    for k, s in enumerate(ch.sentences):
+        for t in s.introduces:
+            when.setdefault(t.lower(), tl.sentences[k][0])
+    faults = set()
+    for i in frames_of(tl, 6):
+        for x in read(stage.frame(tl, drawings, i))[0]:
+            for w in re.findall(r"[\w'-]+", x[0].lower()):
+                for term in (w, w[:-1] if w.endswith("s") else w):
+                    if i / FPS < when.get(term, -1) - 0.05:
+                        faults.add((x[0], term))
+    return sorted(faults)
+
+
+@pytest.mark.parametrize("name, n", [(f, 1) for f in FILMS] + [("raft", n) for n in range(1, 6)])
+def test_no_term_is_written_before_the_sentence_that_introduces_it(name, n):
+    assert _terms_too_early(name, n) == []
