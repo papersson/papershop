@@ -7,8 +7,9 @@ its reason in CHECKS.md, and the fixture that proves it.
 """
 from __future__ import annotations
 
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
@@ -38,6 +39,22 @@ CELL_ACTIVE, CELL_DRAWN, APART, SPLIT_WINDOW, SPLIT_SHARE = 0.02, 0.02, 3, 1.0, 
 FRAME = 1 / 30
 SEEN, MIN_KEYS, PRESENT_Z, PRESENT_GAIN, PRESENT_LAG, PRESENT_SHARE, STEM_SILENT = 5e-5, 10, 6.0, (0.6, 1.6), 0.003, 0.95, -50.0
 QUIET_BELOW = 30  # dB under the speech level
+# speech, from the trained detector (media.speech_probs), and each sentence heard alone (media.rehear)
+VAD_SPEECH = 0.5  # a 32 ms window at or above this is speech: Kokoro and espeak speech reach 0.98, nothing else
+                  # measured (keys, whoosh, white or smoothed noise, tones 50 Hz-1 kHz, hum, chords) passes 0.37
+VAD_KEEP = 0.1    # next to speech, a window this high is still speech: Silero comes up through 0.1-0.5 on an onset
+VAD_BRIDGE = 0.15  # a dip shorter than this inside speech is a stop consonant's closure, as in hear()
+ONSET_REACH = 0.25  # loud audio running into speech (dips under VAD_BRIDGE allowed) counts as its onset this
+                    # far: Silero gives the first windows of a real onset 0.005-0.1, no more than noise, for up
+                    # to 0.2 s on Kokoro's weak first words ("A fluid", "The cold", "Squeezing")
+ALONE = 0.3  # share of a detected stretch's windows that must be speech when the stretch is heard alone (0.69-1.0 real, 0.0 buzz)
+REHEAR_PAD = TIME_TOL + 0.1  # a span declared up to the tolerance late still holds its first word, and the
+                             # recogniser gets 0.1 s of lead-in to hear it whole
+EDGE_JOIN = 0.08  # a misheard edge word must run into the next word with no gap this long: Kokoro and espeak
+                  # join words with less; a word said apart, with a rest, does not
+UNITS = {"nm": "nanometer", "mm": "millimeter", "cm": "centimeter", "km": "kilometer", "kg": "kilogram",
+         "kj": "kilojoule", "ms": "millisecond", "hz": "hertz", "khz": "kilohertz", "mhz": "megahertz",
+         "ghz": "gigahertz"}  # written forms of a spoken unit the recogniser may use
 LUFS, MAX_TRUE_PEAK, MAX_CLIPPED = (-20.0, -12.0), 1.0, 1e-4
 # cast
 SAME_IOU, SAME_SHARE, SAME_ASPECT = 0.7, 0.5, 1.25  # fail above half shared
@@ -59,6 +76,7 @@ class Heard:
     sizes: list  # per sentence: declared words
     speech: list  # [(start, end)] where someone is speaking
     env: np.ndarray  # audio level in dB, 10 ms steps
+    said: list = field(default_factory=list)  # [(word, start, end)] as plain_words() writes them, snapped like words
 
 
 def run_checks(film: Film) -> list[Result]:
@@ -86,6 +104,12 @@ def words(text: str) -> list[str]:
         if not (w == "#" and out and out[-1] == "#"):
             out.append(w)
     return out
+
+
+def plain_words(text: str) -> list[str]:
+    """Lower-case words as written, a hyphen read as a space, numbers left alone: a term is a name, and
+    "point" in "boiling point" is not a number."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower().replace("-", " "))
 
 
 def align(ref: list[str], hyp: list[str]) -> list[tuple[int | None, int | None]]:
@@ -155,12 +179,13 @@ def hear(film: Film, m: media.Media) -> Heard:
         return s, e
 
     hyp = [(w, *snap(s, e)) for w, s, e in hyp]
+    said = [(w, *snap(s, e)) for word, s, e in m.words for w in plain_words(word)]
     # Time a sentence by its words heard exactly where there are any: a substituted word at a sentence
     # edge is often the neighbour's word aligned across the boundary.
     exact = [[j for j in g if hyp[j][0] in ref_of[j]] or g for g in got]
     spans = [(hyp[min(g)][1], hyp[max(g)][2]) if g else None for g in exact]
     speech = merge([(s - 0.08, e + 0.08) for _, s, e in hyp])
-    return Heard(hyp, spans, counts, errors, [owner.count(k) for k in range(n)], speech, env)
+    return Heard(hyp, spans, counts, errors, [owner.count(k) for k in range(n)], speech, env, said)
 
 
 def merge(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -313,18 +338,205 @@ def voice_says(film, m, h):
     return ok("voice says the narration", "words", bad, f"word error rate {wer:.0%}", wer=wer, wrong_sentences=len(wrong))
 
 
+_FRAMES: dict = {}
+
+
+def speech_frames(m) -> np.ndarray:
+    """Where the detector hears speech, as 10 ms frames: windows at VAD_SPEECH, grown through
+    neighbours at VAD_KEEP, dips under VAD_BRIDGE closed. Both checks ask; it is worked out once."""
+    key = hashlib.sha256(m.audio.tobytes()).hexdigest()
+    if key not in _FRAMES:
+        _FRAMES.clear()
+        _FRAMES[key] = _speech_frames(m)
+    return _FRAMES[key].copy()
+
+
+def _speech_frames(m) -> np.ndarray:
+    p = media.speech_probs(m.audio)
+    core = p >= VAD_SPEECH
+    keep = p >= VAD_KEEP
+    for a, b in runs(keep):
+        if core[a:b].any():
+            core[a:b] = True
+    n = int(np.ceil(len(m.audio) / (media.SR // 100)))
+    frames = np.zeros(n, bool)
+    step = media.VAD_WIN / media.SR * 100
+    for a, b in runs(core):
+        frames[int(a * step):min(int(np.ceil(b * step)), n)] = True
+    for a, b in runs(~frames):
+        if a and b < n and b - a < VAD_BRIDGE * 100:
+            frames[a:b] = True
+    # The detector reads a window in the light of its neighbours: a steady buzz a quarter second before
+    # a sentence scores as speech beside it and 0.0 on its own. Each stretch must be speech alone too:
+    # every one of 272 stretches of real speech (seven films, Kokoro and espeak cases) keeps 0.69 or more
+    # of its windows alone; the buzz keeps none.
+    hop, quiet = media.SR // 100, np.zeros(media.SR // 2, np.float32)
+    for a, b in runs(frames):
+        part = m.audio[a * hop:b * hop]
+        alone = media.speech_probs(np.concatenate([quiet, part, quiet]))[16:16 + int(np.ceil(len(part) / media.VAD_WIN))]
+        if (alone >= VAD_SPEECH).mean() < ALONE:
+            frames[a:b] = False
+    return frames
+
+
+def voiced(m, h) -> tuple[list[tuple[float, float]], np.ndarray]:
+    """Stretches of speech for timing sentences: the detector's frames where the audio is also within
+    35 dB of the voice (hear()'s measure of silence), dips under VAD_BRIDGE closed. The detector runs
+    on for up to 0.06 s after a voice stops and bridges a rest of a quarter second between two
+    sentences; the level marks both silences exactly. It only ever removes silence from speech."""
+    frames = speech_frames(m)[:len(h.env)]
+    frames = np.pad(frames, (0, len(h.env) - len(frames)))
+    level = np.percentile(h.env[frames], 95) if frames.any() else -20
+    frames &= h.env > level - 35
+    for a, b in runs(~frames):
+        if a and b < len(frames) and b - a < VAD_BRIDGE * 100:
+            frames[a:b] = True
+    return [(a / 100, b / 100) for a, b in runs(frames)], h.env > level - 35
+
+
+def heard_alone(film, m, segs, owner, sounding) -> list[list[tuple[str, float, float]]]:
+    """Each declared span, widened by REHEAR_PAD, through the recogniser alone: [(word, start, end)]
+    normalised as words() does, in film time. Speech in the widening that belongs to another sentence
+    (detected there, from where its sound begins) is silenced first: the next sentence's first syllable
+    is not something said after this one's last word."""
+    clips = []
+    for i, s in enumerate(film.sentences):
+        lo, hi = max(int((s.start - REHEAR_PAD) * media.SR), 0), max(int((s.end + REHEAR_PAD) * media.SR), 0)
+        x = m.audio[lo:hi].copy()
+        for (a, b), k in zip(segs, owner):
+            if k == i:
+                continue
+            f = int(a * 100)
+            while f > 0 and a * 100 - f < ONSET_REACH * 100 and sounding[f - 1]:  # the onset the detector hears late
+                f -= 1
+            cut_a, cut_b = f / 100, b
+            cut_a, cut_b = (max(cut_a, s.end), cut_b) if cut_b > s.end else (cut_a, min(cut_b, s.start))
+            if cut_b > cut_a:
+                x[max(int(cut_a * media.SR) - lo, 0):max(int(cut_b * media.SR) - lo, 0)] = 0
+        clips.append(x)
+    out = []
+    for s, heard in zip(film.sentences, media.rehear(clips, film.work)):
+        t0, ws = max(s.start - REHEAR_PAD, 0.0), []
+        for word, a, b in heard:
+            for w in words(word):
+                if not (w == "#" and ws and ws[-1][0] == "#"):  # "four" "fifty" is one number, as words() makes it
+                    ws.append((w, t0 + a, t0 + b))
+        out.append(ws)
+    return out
+
+
+def canon(w: str) -> str:
+    """The only spellings taken as the same word: a unit's short form and its word, singular or plural
+    ("nm", "nanometer", "nanometers"). A number is already one token, '#', in words()."""
+    for short, word in UNITS.items():
+        if w in (short, word, word + "s"):
+            return short
+    return w
+
+
+NUMBER_SOUNDS = {"to", "too", "for", "won", "ate"}  # a spoken number the recogniser writes as another word
+
+
+def heard_as(said: str, heard: str) -> bool:
+    """A declared word heard as itself: the same after words() and canon(), or a number heard as the
+    word that sounds like it ("2" as "too", as in "the same number, 2.")."""
+    return said == heard or (said == "#" and heard in NUMBER_SOUNDS)
+
+
+def joined(ref: list[str], hyp: list) -> list:
+    """The heard words with a word that is two declared neighbours written together split in two
+    ("shortlist" for "short list"), as words() already reads "short-list". Same letters, nothing else."""
+    pairs = {ref[k] + ref[k + 1]: (ref[k], ref[k + 1]) for k in range(len(ref) - 1)}
+    out = []
+    for w, a, b in hyp:
+        out += [(x, a, b) for x in pairs[w]] if w in pairs and w not in ref else [(w, a, b)]
+    return out
+
+
+def edge(ref, hyp, pairs, at, runs_, declared) -> str | None:
+    """Why the sentence's first (at=0) or last (at=-1) word is not where it should be, or None.
+
+    The edge word must be heard as itself. When the recogniser mishears it (into up to two other
+    words, or none: "red's" as "reds", "colours" as "colors", "two" as "too"), the next word in must be
+    heard as itself, and the voice must run without a break from that word to within the tolerance of
+    the declared edge. A different word said apart ("Wrong.", a rest, "beta...", declared "Bring
+    beta...") cannot lend the sentence its edge: the break shows."""
+    seq = pairs if at == 0 else pairs[::-1]
+    name = "first" if at == 0 else "last"
+    n = next((n for n, (r, j) in enumerate(seq) if r is not None and j is not None and heard_as(ref[r], hyp[j][0])), None)
+    if n == 0:
+        return None
+    if n is None:
+        return "none of its words is heard"
+    lost = [ref[r] for r, _ in seq[:n] if r is not None]
+    extra = [hyp[j][0] for _, j in seq[:n] if j is not None]
+    if not lost:
+        return f"'{' '.join(extra)}' is heard {'before its first' if at == 0 else 'after its last'} word"
+    if len(lost) > 1 or len(extra) > 2:
+        return f"its {name} words '{' '.join(lost)}' are heard as '{' '.join(extra)}'"
+    w = hyp[seq[n][1]]
+    mid = (w[1] + w[2]) / 2
+    run = min(runs_, key=lambda ab: max(ab[0] - mid, mid - ab[1], 0), default=None)
+    reach = None if run is None else run[0] if at == 0 else run[1]
+    if reach is None or abs(reach - declared) > TIME_TOL:
+        return (f"its {name} word '{lost[0]}' is heard as '{' '.join(extra)}', and the voice runs unbroken into "
+                f"'{w[0]}' only from {reach if reach is not None else 0:.2f} s" if at == 0 else
+                f"its {name} word '{lost[0]}' is heard as '{' '.join(extra)}', and the voice runs unbroken from "
+                f"'{w[0]}' only to {reach if reach is not None else 0:.2f} s")
+    return None
+
+
 def sentence_times(film, m, h):
-    off = [(max(abs(s.start - sp[0]), abs(s.end - sp[1])), i) for i, (s, sp) in enumerate(zip(film.sentences, h.spans)) if sp]
-    if len(off) < len(film.sentences) / 2:
-        return Result("sentence times are true", "words", False,
-                      f"only {len(off)} of {len(film.sentences)} sentences could be heard to time them", {})
-    good = sum(o <= TIME_TOL for o, _ in off) / len(off)
-    worst = max(off)
-    s, sp = film.sentences[worst[1]], h.spans[worst[1]]
-    bad = [f"sentence {worst[1] + 1} is declared {s.start:.2f}-{s.end:.2f} s but heard {sp[0]:.2f}-{sp[1]:.2f} s"] \
-        if good < TIME_SHARE or worst[0] > 3 * TIME_TOL else []
-    return ok("sentence times are true", "words", bad, f"declared times within {worst[0]:.2f} s of the voice",
-              worst=float(worst[0]), share_within=float(good))
+    """Every stretch of detected speech lies in a declared sentence, each sentence begins and ends at
+    detected speech, and each declared span, heard alone, says its own sentence from first to last word."""
+    ss, bad = film.sentences, []
+    segs, sounding = voiced(m, h)
+    owner = []
+    for a, b in segs:
+        over = [min(b, s.end + TIME_TOL) - max(a, s.start - TIME_TOL) for s in ss]
+        k = int(np.argmax(over)) if over else -1
+        owner.append(k if k >= 0 and over[k] > 0 else -1)
+        if owner[-1] < 0:
+            bad.append(f"speech at {a:.2f}-{b:.2f} s is in no declared sentence")
+    off = []
+    for i, s in enumerate(ss):
+        o = [ab for ab, k in zip(segs, owner) if k == i]
+        if not o:
+            bad.append(f"sentence {i + 1} ({s.start:.2f}-{s.end:.2f} s) has no speech in it")
+            continue
+        a, b = o[0][0], o[-1][1]
+        off.append((max(abs(s.start - a), abs(s.end - b)), i, a, b))
+    if off:
+        good = sum(x[0] <= TIME_TOL for x in off) / len(off)
+        worst = max(off)
+        for o, i, a, b in off:  # every sentence: the detector's edges are within 0.2 s on every real film
+            if o > TIME_TOL:
+                bad.append(f"sentence {i + 1} is declared {ss[i].start:.2f}-{ss[i].end:.2f} s but speech runs {a:.2f}-{b:.2f} s")
+    else:
+        good, worst = 0.0, (0.0,)
+    # The voice without a break: sounding audio, joined only across a gap shorter than EDGE_JOIN.
+    unbroken = sounding.copy()
+    for a, b in runs(~sounding):
+        if a and b < len(unbroken) and b - a < EDGE_JOIN * 100:
+            unbroken[a:b] = True
+    unbroken = [(a / 100, b / 100) for a, b in runs(unbroken)]
+    for i, (s, heard) in enumerate(zip(ss, heard_alone(film, m, segs, owner, sounding))):
+        ref = [canon(w) for w in words(s.text)]
+        hyp = [(canon(w), a, b) for w, a, b in joined(words(s.text), heard)]
+        pairs = align(ref, [w for w, _, _ in hyp])
+        # Declared words not heard: an inserted word inside is the narration check's business, at the edges
+        # it is this one's (edge()).
+        lost = sum(r is not None and (j is None or not heard_as(ref[r], hyp[j][0])) for r, j in pairs)
+        why = [edge(ref, hyp, pairs, 0, unbroken, s.start), edge(ref, hyp, pairs, -1, unbroken, s.end)] if hyp \
+            else ["it says nothing"]
+        if lost > max(1, MAX_SENTENCE_WER * len(ref)):
+            why.append(f"{lost} of its {len(ref)} words are not heard")
+        why = [w for w in why if w]
+        if why:
+            said = " ".join(w for w, _, _ in hyp)[:60]
+            bad.append(f"sentence {i + 1}, heard alone in its span {s.start:.2f}-{s.end:.2f} s (\"{said}\"): {'; '.join(why)}")
+    return ok("sentence times are true", "words", bad, f"declared times within {worst[0]:.2f} s of the detected speech",
+              worst=float(worst[0]), share_within=float(good), problems=len(bad))
 
 
 def stem_of(w: str) -> str:
@@ -446,8 +658,13 @@ def no_dead_air(film, m, h):
 # --- terms -------------------------------------------------------------------------------------------
 
 def term_pattern(term: str) -> re.Pattern:
-    # A plural still names the term; a longer word does not ("net" is not "network").
-    return re.compile(r"\b" + r"\s*".join(map(re.escape, words(term))) + r"(?:s|es)?\b")
+    """The term's own words in plain_words() form. A plural still names the term; a longer word does
+    not ("net" is not "network"). The recogniser writes a compound joined, hyphenated or apart ("fanout",
+    "fan-out", "fan out"), so the term's words may be heard joined, and one of its words may be heard
+    split once into two parts of two letters or more: the same letters in the same order, nothing else."""
+    def word(w: str) -> str:
+        return "(?:" + "|".join([re.escape(w)] + [re.escape(w[:i]) + r"\s" + re.escape(w[i:]) for i in range(2, len(w) - 1)]) + ")"
+    return re.compile(r"\b" + r"\s*".join(map(word, plain_words(term))) + r"(?:s|es)?\b")
 
 
 def terms(film, m, h):
@@ -460,15 +677,15 @@ def terms(film, m, h):
         pat, s = term_pattern(term), film.sentences[i]
         start, end = h.spans[i] if h.spans[i] else (s.start, s.end)
         start = min(start, s.start)
-        said = lambda a, b: " ".join(w for w, ws, we in h.words if ws >= a and we <= b)  # noqa: E731
-        earlier = [j + 1 for j in range(i) if pat.search(" ".join(words(film.sentences[j].text)))]
+        said = lambda a, b: " ".join(w for w, ws, we in h.said if ws >= a and we <= b)  # noqa: E731
+        earlier = [j + 1 for j in range(i) if pat.search(" ".join(plain_words(film.sentences[j].text)))]
         if earlier:
             bad.append(f"'{term}' is in sentence {earlier[0]}, before sentence {i + 1} introduces it")
         if pat.search(said(-1, start - 0.1)):
             bad.append(f"'{term}' is heard before {start:.2f} s, where sentence {i + 1} introduces it")
-        if not (pat.search(" ".join(words(s.text))) and pat.search(said(start - 0.3, end + 0.3))):
+        if not (pat.search(" ".join(plain_words(s.text))) and pat.search(said(start - 0.3, end + 0.3))):
             bad.append(f"sentence {i + 1} at {s.start:.2f} s declares '{term}' but does not say it")
-        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(words(x["text"])))]
+        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(plain_words(x["text"])))]
         if shown:
             bad.append(f"'{term}' is on screen at {shown[0]:.2f} s, before sentence {i + 1} introduces it at {start:.2f} s")
     return ok("term introduced before use", "terms", bad, f"{len(declared)} terms introduced before use", terms=len(declared))
@@ -634,19 +851,48 @@ def sounds(film, m, h):
 
 
 def quiet(film, m, h):
+    """Anything loud that is neither detected speech inside a declared sentence nor a declared sound
+    the effects stem holds at that moment (and nothing else under it) is an undeclared sound."""
     env = h.env
     if not len(env):
         return Result("quiet otherwise", "sound", False, "no audio", {})
     t = np.arange(len(env)) / 100
-    speaking = np.zeros(len(env), bool)
-    for s, e in h.speech:
-        speaking[(t >= s) & (t <= e)] = True
-    allowed = speaking.copy()
-    for s in film.sounds:
-        allowed[(t >= s.t - 0.03) & (t <= s.t + 0.25)] = True
-    level = np.percentile(env[speaking], 95) if speaking.any() else -20
+    speech = speech_frames(m)[:len(env)]
+    speech = np.pad(speech, (0, len(env) - len(speech)))
+    level = np.percentile(env[speech], 95) if speech.any() else -20
     smooth = np.convolve(env, np.ones(5) / 5, "same")  # 50 ms
-    loud = (~allowed) & (smooth > max(level - QUIET_BELOW, -60))
+    floor = max(level - QUIET_BELOW, -60)
+    # An onset Silero hears late: loud audio running without a break into speech, at most ONSET_REACH.
+    reach = int(ONSET_REACH * 100)
+    sounding = smooth > floor  # the very measure the undeclared-sound test uses
+    for a, b in runs(~sounding):
+        if a and b < len(sounding) and b - a < VAD_BRIDGE * 100:
+            sounding[a:b] = True
+    grown = speech.copy()
+    for a, b in runs(speech):
+        k = a
+        while k > 0 and a - k < reach and sounding[k - 1]:
+            k -= 1
+        grown[k:a] = True
+    inside = np.zeros(len(env), bool)
+    for s in film.sentences:
+        inside[(t >= s.start - TIME_TOL) & (t <= s.end + TIME_TOL)] = True
+    allowed = grown & inside
+    fx = media.stem(film.sfx) if film.sounds else None
+    if fx is not None:
+        hop = media.SR // 100
+        mix = m.audio
+        for s in film.sounds:
+            a, b = max(int((s.t - 0.03) * media.SR), 0), int((s.t + 0.25) * media.SR)
+            f, x = fx[a:b], mix[a:b]
+            n = min(len(f), len(x)) // hop * hop
+            if not n or level_db(fx[max(int((s.t - 0.01) * media.SR), 0):int((s.t + 0.05) * media.SR)], hop).max(initial=-100) <= STEM_SILENT:
+                continue  # declared, but the stem holds nothing there: it excuses nothing
+            g = float(np.clip((x[:n] @ f[:n]) / (f[:n] @ f[:n] + 1e-12), 0, 2))
+            rest = np.convolve(level_db(x[:n] - g * f[:n], hop), np.ones(5) / 5, "same")
+            i0 = a // hop
+            allowed[i0:i0 + len(rest)] |= rest[:max(0, len(env) - i0)] <= floor  # the key, and nothing else under it
+    loud = (~allowed) & (smooth > floor)
     found = runs(loud)
     bad = [f"undeclared sound at {a / 100:.2f}-{b / 100:.2f} s, {smooth[a:b].max() - level:+.0f} dB from the voice; "
            "remove it or declare it" for a, b in found]

@@ -23,6 +23,42 @@ Whisper puts word edges in the wrong place: it stretches a word back over a paus
 
 Gaps under 150 ms (a stop consonant) are closed first. `media.transcript(video)` and `media.onscreen_text(film)` give the judges the same measurements.
 
+### How speech is located
+
+The two checks that ask where the voice is ("sentence times are true", "quiet otherwise") do not use
+the whole-film word times above. Those times put a number into an instant, a word repeated across a
+sentence boundary into the rest between the sentences, and a word across a comma's pause, and the
+first version of these checks failed honest films for it (five of seven real films in the first runs;
+fixed openly after the freeze, see the git log). They use two other measurements instead.
+
+- **Speech, from a trained detector** (`media.speech_probs`): the Silero voice-activity model that
+  faster-whisper ships, one probability per 32 ms window. A window at 0.5 or more is speech: Kokoro and
+  espeak speech reach 0.98; key clicks, whooshes, white or smoothed noise, tones from 50 Hz to 1 kHz,
+  hum and chords never pass 0.37. Next to speech, a window at 0.1 or more is still speech, since an
+  onset comes up through 0.1-0.5; dips under 0.15 s are a stop's closure and are closed. The detector
+  reads a window in the light of its neighbours, so a steady buzz just before a sentence scores as
+  speech beside it: each stretch must also be speech when run through the detector alone, with at
+  least 0.3 of its windows at 0.5 (272 stretches of real speech keep 0.69-1.0; that buzz keeps none).
+  For timing, a stretch is then cut back to where the audio is within 35 dB of the voice (as for the
+  words above): the detector runs on about 0.05 s past a voice's end and bridges a quarter-second rest
+  between two sentences; the level marks both silences exactly. On the real films the detector's edges
+  lie within 0.2 s of the declared ones; its onset is late by 0.02-0.06 s (median), up to 0.19 s on a
+  weak first word.
+- **Each sentence heard alone** (`media.rehear`): the declared span, widened by 0.4 s on each side
+  (the 0.3 s tolerance, so a span declared that much late still holds its first word, plus 0.1 s for
+  the recogniser to hear that word whole), is cut out and given to the same pinned recogniser alone.
+  Speech in the widening that belongs to another sentence (detected there, from up to 0.25 s before
+  the detector's onset, through loud audio) is silenced first, so a neighbour's first or last syllable
+  is not taken for a word said before or after this sentence. Spans run in ten worker processes and are
+  cached by their audio.
+
+Words heard alone are compared with the declared words after `words()` (lower case, every number one
+token) and only these further equivalences: a unit's short form and its word ("nm", "nanometer",
+"nanometers"); a word the recogniser writes joined where the text has two ("shortlist", "short list"),
+as `words()` already reads a hyphen as a space; a number heard as the word that sounds like it ("2" as
+"too", "to", "for", "won", "ate"). Nothing else: a different word is a different word, however alike
+they sound.
+
 Measured on z840: a 31 s fixture in about 9 s, the real one-minute film in 13 s.
 
 ## The real film
@@ -108,11 +144,31 @@ honest fixture 2%, two of six sentences replaced 34%. With Kokoro at 0.6%, 15% h
 stays there because a recogniser mishears jargon ("SYN-ACK", "HMAC"), and the per-sentence rule does
 the catching. Fixture: `narration_differs`.
 
-**sentence times are true.** Each declared start and end against the heard start and end. A sentence
-is timed by its words heard exactly where it has any, since a substituted word at a sentence edge is
-often the neighbour's. 95% of sentences must be within 0.3 s and none beyond 0.9 s. 0.3 s is the
-delay at which a viewer notices the picture leading or trailing its words. Real film within 0.02 s,
-honest fixture 0.01 s. Fixture: `shifted` (all 0.5 s late).
+**sentence times are true.** 0.3 s is the delay at which a viewer notices the picture leading or
+trailing its words. Against detected speech and each sentence heard alone ("How speech is located"):
+- every stretch of detected speech lies in a declared sentence, give or take 0.3 s;
+- every sentence begins and ends at its own detected speech within 0.3 s; every sentence, since the
+  detector's edges are within 0.2 s on every real film (the first version allowed one in twenty up to
+  0.9 s, because the recogniser's times needed it);
+- each span heard alone says its sentence: at most half its words not heard (one, under four words),
+  as in "voice says the narration";
+- its first and last words are heard as themselves, with nothing heard before or after them. When the
+  recogniser mishears an edge word (into up to two other words, or none: "red's" as "reds", "colours"
+  as "colors", "b's" as "bees" on real films, 7 of 317 sentences), the next word in must be heard as
+  itself, and the voice must run from that word to within 0.3 s of the declared edge with no silence
+  of 0.08 s or more. A word said apart cannot lend the sentence its edge: "Wrong.", a 0.3 s rest, then
+  "beta gamma...", declared as "Bring beta gamma...", fails. 0.08 s: within a sentence Kokoro and
+  espeak leave a silence of 0.08-0.15 s between words 2 to 16 times a film, and a substituted word
+  set 0.1 s apart (the reviews' cases) is caught.
+
+Real films within 0.21 s, honest fixture 0.01 s. Fixtures: `shifted` (all 0.5 s late); the cases in
+`tests/test_hearing.py`, honest (declared 0.25 s late, ending 0.25 s early, a quarter-second rest, a
+number and unit, a comma's pause, keys in the rest) and dishonest (0.5 s late, noise or a buzz
+declared as part of a sentence, a neighbour's word taken or given, another word standing in for the
+first one, keys or noise over an onset). With quiet otherwise it costs 15 s for a one-minute film and
+51 s for a five-minute one the first time, almost all of it re-hearing (the recogniser pads every
+excerpt to 30 s, about 0.5 s of work per sentence over ten workers, plus 7 s to start them), and under
+half a second a minute once the re-hearing is cached. The first version cost 0.1 s.
 
 **is about the request.** The request's content words (three letters or more, minus function words and
 request verbs such as "explain" or "show") are looked for in the transcript, matching on the first
@@ -166,7 +222,12 @@ covers at least half the film. The real film's longest still silence is 2.4 s, a
 - the sentence both declares and audibly says it;
 - OCR of sampled frames does not read it on screen before the sentence starts.
 
-Matching is on whole words, allowing a plural ("net" does not match "network"; "nets" matches).
+Matching is on whole words as written, numbers left alone ("point" in "boiling point" is a word, not
+a number as in `words()`), allowing a plural ("net" does not match "network"; "nets" matches). The
+recogniser writes a compound joined, hyphenated or apart, so a term's words may be heard joined
+("b tree" as "btree"), and one of its words may be heard split once into parts of two letters or more
+("fanout" as "fan-out" or "fan out"): the same letters in the same order. "fans out" or "fan that turns
+out" is not "fanout".
 A film that declares no terms passes, with the note that the judges look for any term used without
 explanation. OCR samples every 0.5 s while the picture changes, so a term flashed for less than half
 a second can slip past. Fixtures: `term_spoken_early`, `label_early`; `plain` passes.
@@ -216,10 +277,18 @@ silent. Fixtures: `keys_late` (3 frames late), `speechkeys_silent` and `speechke
 breaker's keys declared inside the narration over a silent or an unrelated stem), `dup_sounds` (one
 key declared ten times a millisecond apart); `keys_under` (typing under narration) passes.
 
-**quiet otherwise.** Outside heard speech (each word snapped to its voice, padded 80 ms) and declared
-sounds (30 ms before to 250 ms after), no 50 ms stretch may come within 30 dB of the voice's level.
+**quiet otherwise.** No 50 ms stretch may come within 30 dB of the voice's level (the 95th percentile
+of detected speech), between sentences or inside one, unless it is:
+- detected speech inside a declared sentence (give or take 0.3 s), or up to 0.25 s of loud audio
+  running without a break into such speech: the detector scores the first windows of a real onset
+  0.005-0.1, no higher than noise, for up to 0.2 s on Kokoro's weak first words;
+- a declared sound, from 30 ms before to 250 ms after it, that the effects stem holds at that moment
+  (above -50 dBFS) and that leaves nothing within 30 dB of the voice once the stem, scaled to fit, is
+  subtracted from the mix: a key excuses itself, not noise under it or in its place.
+
 Thirty dB under the voice is where a sound stops being heard over a phone speaker in a quiet room.
-The real film is clean. Fixture: `whoosh`.
+The real films are clean. Fixtures: `whoosh`; the noise, buzz, bed and key cases in
+`tests/test_hearing.py`.
 
 **loudness.** Integrated loudness from -20 to -12 LUFS; under 0.01% of samples at full scale; true peak
 at most +1 dBTP. -16 LUFS is the usual target for speech on phones (the real film is -16.0, peak
@@ -241,7 +310,23 @@ to the right, 100%) fail; `other_drawings` (50%) passes.
 
 ## What is not closed
 
-- **A music bed under speech:** quiet otherwise looks only outside speech.
+- **Noise running straight into a word:** up to 0.25 s of noise ending exactly where the voice begins
+  passes both checks, and a sentence may be declared from the noise's start (0.18 s in the test case).
+  The detector cannot tell it from the onset it hears late. The first version passed it too.
+- **A music bed only under speech:** it is under detected speech, so quiet otherwise allows it. One
+  that runs on through the rests fails.
+- **A speech-like buzz against a sentence:** a 140 Hz buzz with a 5 Hz vibrato is speech to the
+  detector even alone. Placed straight after a sentence with the span stretched over it, or straight
+  before one with the span stretched back, it passes in the espeak voice (not in Kokoro's). The first
+  version caught the first of these and not the second. Comparing the declared end with the end of
+  the last word as heard alone would catch it, but the recogniser ends a last word early: by more than
+  0.3 s on 15 of 317 real sentences, and on an honest espeak case, so that guard is not used.
+- **Another word for the first or last word, said straight into the sentence:** a word that runs into
+  the sentence with less than 0.08 s of silence stands in for a misheard edge word ("Wrong beta...",
+  declared "Bring beta..."). The times are then true of the voice; whether the word is right is the
+  narration check's business, which allows one wrong word in a short sentence.
+- **A word the recogniser cannot hear in this voice, at a sentence edge with a pause beside it:** a
+  misheard edge word next to a silence of 0.08 s or more fails an honest sentence.
 - **Speech-alike sounds:** a key sound declared exactly on a picture change and also mixed into the
   film passes, as it should. The checks cannot tell whether it sounds like a key.
 - **Flashed terms:** a term flashed for less than 0.5 s between OCR samples can slip past.
