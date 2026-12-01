@@ -30,6 +30,7 @@ ENTER = 0.45        # an entrance, done as its change begins: old Studio's onset
 EXIT = 0.45         # an exit: as calm as an entrance
 RISE = 14           # an entrance rises this far into place: arrival without a whoosh
 MOVE = 0.9          # a journey: old Studio's travels took 0.7-1.2 s
+SETTLE = 0.15       # after an arrival, the stage is framed again only if what is left would grow this much
 MOVE_MIN = 0.5      # a journey squeezed by an early word still reads as carried, not thrown
 LEAD = 0.35         # a move may set off this long before its sentence, inside the gap (< GAP)
 ARC = 0.12          # a move bows upward by this fraction of its length: carried, not slid
@@ -44,7 +45,7 @@ TYPE_JITTER = 0.35  # each interval varies by up to this fraction, drawn from th
 TYPE_PAUSE = 2.2    # after punctuation and at a line's end a typist stops this many times longer
 TYPE_SPACE = 0.6    # a space is quicker than a character, and silent: it changes no pixel
 TYPE_SLACK = 0.15   # typing finishes this long before its sentence ends
-SAFE = (0.84, 0.78)  # share of the frame's width and height an arrangement fills: large on a phone, clear of edges
+SAFE = (0.88, 0.84)  # share of the frame's width and height an arrangement fills: large on a phone, clear of edges
 GUTTER = 0.22       # between members, in units of a small member's size
 REL = {"small": 1.0, "medium": 1.4, "wide": 3.6}  # longest side (a wide member's width), relative: size is importance
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
@@ -52,7 +53,7 @@ DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's
 STACK = 1.06        # a second arrival rests this many of its heights above the first: a pile, not a smear
 LINE = 2.0          # the film's one line width on screen, in pixels per unit of the look's stroke
 VALUE_FONT = 46     # a value in Geist Mono; a phone shows 1080p at about a third
-NUMBER_FONT = 34    # a numbered part's digit, quiet beside it
+NUMBER_FONT = 40    # a numbered part's digit, under the member: read on a phone, quieter than a value
 CODE_FONT, CODE_FONT_MIN = 38, 32  # code read on a phone: never under 32 px at 1080p
 CODE_LINE = 1.55    # line height in ems: code read while it is spoken needs air
 CODE_PAD = 44
@@ -61,6 +62,7 @@ CODE_SHARE = 0.48   # a code panel is at least this share of the width: half the
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
 RING = 6            # the line around a pointed part, in pixels; it sits this far again outside the part
+CUT = 14            # px of ground around a flat member resting in another: the gap of a paper cut-out
 LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each member's box it stops
 
 
@@ -218,6 +220,8 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
     bottom; the rest a row above it in order of arrival. The arrangement is then scaled and centred
     to fill the safe area, so one member alone is large and in the middle. A member that enters only
     to go into another waits above its destination instead of holding a cell, when there is room."""
+    if any(t.split(".")[0] not in group or t.split(".")[0] in waits for t in waits.values()):
+        return None  # a member waits above a host that is on stage, or not at all
     code = [a for a in group if a in plan.code]
     size = lambda a: plan.cast[a.split(":")[0]].size
     wide = [a for a in group if a not in code and size(a) == "wide"]
@@ -240,16 +244,20 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
             places[a], y = (cx, y, cw, h), y + h
         W = cx - x0 - 60  # px between the code and the drawings
     rw = sum(nat[a][0] for a in row) + GUTTER * max(0, len(row) - 1)
-    rh = max((nat[a][1] + nat[a][2] for a in row), default=0) + (VALUE_ROOM if row else 0)
+    under = VALUE_ROOM if any(not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
+    rh = max((nat[a][1] + nat[a][2] for a in row), default=0) + (under if row else 0)
     bh = sum(nat[a][1] + nat[a][2] for a in wide) + GUTTER * max(0, len(wide) - 1)
     aw, ah = max([rw] + [nat[a][0] for a in wide]), rh + bh + (GUTTER if row and wide else 0)
+    # A waiter hangs over its host's top, in the room kept there for the pile it is about to join: only
+    # what reaches higher than that room takes height from the arrangement.
+    over = max([nat[a][1] + GUTTER / 2 - nat[t.split(".")[0]][2] for a, t in waits.items()] + [0])
     if nat and aw > 0:
-        s = min(W / aw, H / ah)
-        left, top = x0 + (W - aw * s) / 2, y0 + (H - ah * s) / 2
+        s = min(W / aw, H / (ah + over))
+        left, top = x0 + (W - aw * s) / 2, y0 + (H - (ah + over) * s) / 2 + over * s
         x = left + (aw - rw) * s / 2
         for a in row:
             w, h, room = (v * s for v in nat[a])
-            places[a] = (x, top + (rh * s - VALUE_ROOM * s - h - room) / 2 + room, w, h)
+            places[a] = (x, top + (rh * s - under * s - h - room) / 2 + room, w, h)
             x += w + GUTTER * s
         y = top + ah * s - bh * s
         for a in wide:
@@ -264,7 +272,7 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
             k = hw / d.box[2]
             w, h, _ = (v * s for v in nat[a])
             px = hx + (d.pivots[part][0] - d.box[0]) * k
-            places[a] = (px - w / 2, hy - stacks.get(host, 0.0) * k - GUTTER * s - VALUE_ROOM * s - h, w, h)
+            places[a] = (px - w / 2, hy - GUTTER * s / 2 - h, w, h)
             if places[a][1] < 0 or places[a][0] < 0 or places[a][0] + w > WIDTH:
                 return None
     for i, a in enumerate(group):
@@ -304,7 +312,8 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             if "." in c.what:  # a pile grows upward from the part: room is kept above the host
                 host, part = c.what.split(".", 1)
                 d = drawings[host.split(":")[0]]
-                n = sum(1 for _, e in changes if e.verb == "move" and e.what == c.what and e is not c) + 1
+                n = sum(1 for _, e in changes if e.verb == "move" and e.what == c.what and e is not c
+                        and e.who.split(":")[0] == c.who.split(":")[0]) + 1  # only like things pile
                 h = _docked_size(d, part, drawings[c.who.split(":")[0]]) * \
                     drawings[c.who.split(":")[0]].box[3] / drawings[c.who.split(":")[0]].box[2]
                 top = d.pivots[part][1] - h / 2 - (n - 1) * h * STACK
@@ -316,7 +325,11 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     actors = [a for a in order if "--" not in a]
     home_time = {a: (enter[a], onset[id(next(c for _, c in changes if c.verb == "move" and c.who == a))][0]
                      if a in first_move else leave[a]) for a in actors}
-    first_beat = {a: min(beats[a]) for a in actors}
+    first_said = {}
+    for k, c in changes:
+        for a in _named(c):
+            first_said.setdefault(a, k)
+    first_beat = {a: chapter.sentences[first_said[a]].beat for a in actors}  # its own, not its host's
     waits = {a: w for a, (k, w) in first_move.items() if "." in w and a not in plan.code
              and plan.cast[a.split(":")[0]].size != "wide" and chapter.sentences[k].beat == first_beat[a]
              and not any(c.who == a and c.what == "home" for _, c in changes)}
@@ -327,12 +340,13 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[]) for a in actors}
     lights, links, keys = {a: [] for a in actors}, {}, []
 
-    def reframe(b, start):
-        here = [a for a in actors if enter[a] < beat_out[b] and leave[a] > start and not (a in pos and pos[a][3])]
+    def reframe(b, start, until, t0, t1, settle=False):
+        here = [a for a in actors if enter[a] < until and leave[a] > start and not (a in pos and pos[a][3])]
         w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
         while (places := _layout(here, plan, drawings, stacks, w, home_time)) is None:
             w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
-        t0, t1 = start - BREATH - EXIT, start - 0.1
+        if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE for a, p in places.items() if a in homes):
+            return
         for a, p in places.items():
             new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
             if a in pos and homes[a] != p:
@@ -349,9 +363,25 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             homes[a] = p
             first_home.setdefault(a, p)
 
+    # A beat is framed for who is on stage so far, and framed again when a sentence brings someone new:
+    # what is there first is large while it is alone, and makes room as the others arrive.
+    docks = {k for k, s in enumerate(chapter.sentences) for c in s.changes if c.verb == "move" and "." in c.what}
+    news = [k for k, s in enumerate(chapter.sentences) if k == 0 or s.beat != chapter.sentences[k - 1].beat
+            or any(first_said.get(a) == k for c in s.changes for a in _named(c) if a in tr) or k - 1 in docks]
     for k, s in enumerate(chapter.sentences):
-        if k == 0 or s.beat != chapter.sentences[k - 1].beat:
-            reframe(s.beat, spans[k][0])
+        if k in news:
+            later = [j for j in news if j > k and chapter.sentences[j].beat == s.beat]
+            until = min([enter[a] for a in actors if first_said.get(a) == later[0]],
+                        default=spans[later[0]][0]) if later else beat_out[s.beat]
+            if k == 0 or s.beat != chapter.sentences[k - 1].beat:
+                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1)
+            elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before,
+                t0 = spans[k - 1][1] + 0.05                       # and settle as the newcomer arrives
+                arrive = min(enter[a] for a in actors if first_said.get(a) == k)
+                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER))
+            else:  # something went into another and left its place: what is left grows into the room, in the pause
+                t0 = spans[k - 1][1] + 0.05
+                reframe(s.beat, spans[k][0], until, t0, max(t0 + MOVE, spans[k][0] + 0.3), settle=True)
         now, out = set(), beat_out[s.beat]
         for c in s.changes:
             (t0, t1), me = onset[id(c)], tr.get(c.who)
@@ -421,8 +451,16 @@ def _move(c, t0, t1, pos, homes, drawings) -> Move:
     k = W / d.box[2]
     px, py = d.pivots[part] if part else (d.box[0] + d.box[2] / 2, d.box[1] + d.box[3] / 2)
     tw = min(hw, _docked_size(d, part, mover) * k)
-    under = sum(1 for a, p in pos.items() if a != c.who and p[3] == c.what)
-    ty = y + (py - d.box[1]) * k - under * tw * hh / hw * STACK
+    here = [(a, p) for a, p in pos.items() if a != c.who and p[3] == c.what]
+    like = [p for a, p in here if a.split(":")[0] == c.who.split(":")[0]]
+    ty = y + (py - d.box[1]) * k - len(like) * tw * hh / hw * STACK
+    other = [p for a, p in here if a.split(":")[0] != c.who.split(":")[0]]
+    if other:  # something else rests there: arrive beside it, touching, never over it (a finger on a tag),
+        # on the side its own parts reach toward: a fingertip drawn at the left comes in from the right
+        tips = [mover.pivots[p][0] for p in mover.nesting] or [mover.box[0] + mover.box[2] / 2]
+        side = 1 if sum(tips) / len(tips) < mover.box[0] + mover.box[2] / 2 else -1
+        q = max(other, key=lambda p: side * p[0] + p[2] / 2)
+        return Move(t0, t1, (cx, cy, w), (q[0] + side * (q[2] / 2 + tw * 0.45), q[1], tw), c.what)
     return Move(t0, t1, (cx, cy, w), (x + (px - d.box[0]) * k, ty, tw), c.what)
 
 
@@ -532,15 +570,16 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     boxes = {a.id: b for a, b, _ in seen}
     body = [_link(a, t, boxes[a.ends[0]], boxes[a.ends[1]], look.colours) for a in timeline.tracks
             if a.kind == "link" and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join
+    top = []  # values: over everything, so what comes to rest in a member never covers its words
     for a, box, op in seen:
         body.append(_code(a, t, i, box, op, look.colours) if a.kind == "code" else
-                    _member(a, t, box, op, drawings[a.member], look, boxes))
+                    _member(a, t, box, op, drawings[a.member], look, boxes, top))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
             f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            + "".join(body) + "</svg>")
+            + "".join(body + top) + "</svg>")
 
 
-def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes) -> str:
+def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes, top=None) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its
     numbered parts and its value."""
     k = box[2] / d.box[2]
@@ -550,7 +589,17 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes) -> st
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
     point = next(((p, _window(t, s, e), v) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - POINTED) * point[1]) if point else op
-    out = [f'<g opacity="{rest:.3f}" transform="{at}">{cast.svg(d, sh, look)}</g>']
+    words = None
+    if d.label:  # its name on it, in type: the instance's name, or else the first value it was given
+        name = a.id.partition(":")[2] or (a.values[0][2] if a.values else "")
+        now = max(((_window(t, s, e), text) for s, e, text in a.values if text != name and s - FADE < t < e + FADE),
+                  default=(0.0, ""))
+        words = (name, now[1], now[0]) if name else None
+    cut = ""
+    if look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
+        ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
+        cut = cast.svg(d, sh, ground).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
+    out = [f'<g opacity="{rest:.3f}" transform="{at}">{cut}{cast.svg(d, sh, look, words)}</g>']
     col = look.colours
     if point:
         part, u, value = point
@@ -563,16 +612,16 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes) -> st
                    f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
                    f'stroke="{col["accent"]}" stroke-width="{RING}"/></g>')
         if value:
-            out.append(_pill(box[0] + (x - d.box[0] + w / 2) * k, box[1] + (y - d.box[1]) * k - 2 * RING - 10,
+            (out if top is None else top).append(_pill(box[0] + (x - d.box[0] + w / 2) * k, box[1] + (y - d.box[1]) * k - 2 * RING - 10,
                              value, op * u, col, above=True))
     numbered = [p for p in d.nesting if re.search(r"\d+$", p)]
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and point[0] == p
-        out.append(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (y - d.box[1] + h) * k + NUMBER_FONT * 1.1:.1f}" '
+        out.append(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
                    f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
                    f'fill="{col["accent"] if lit else col["muted"]}" opacity="{op:.3f}">{re.search(r"\d+$", p)[0]}</text>')
-    for s, e, text in a.values:
+    for s, e, text in () if words else a.values:
         if s - FADE < t < e + FADE:
             host = boxes.get(docked(a, t).split(".")[0])
             if host:  # resting in another: beside it, outside the host's box, level with the member

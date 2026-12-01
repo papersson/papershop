@@ -29,6 +29,8 @@ class Look:
     corner: float = 1.0  # how round a rectangle's corners are, times what the drawer wrote
     wobble: float = 0.0  # how uneven the line is: 0 ruled, 1 by hand (from 0.6 a sketcher's second pass)
     shadow: float = 0.0  # a printed offset plate under each mass, in drawing units; 0 for none
+    tint: float = 0.22  # in the "line" hand, how much of its colour a mass keeps as fill
+    manner: str = ""  # how the drawer is told to draw in this look (MANNERS); "" for the plain rules
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class Drawing:
     pivots: dict[str, tuple[float, float]]  # part id -> the point it turns about, and where arrivals land
     nesting: dict[str, str]  # part id -> the part that holds it ("" for the root)
     poses: dict[str, dict[str, Shift]]  # pose -> part -> shift; a part absent is Shift()
+    label: tuple[str, float, float, float, float] | None = None  # part, x, y, w, h: where its name is set in type
 
 
 TOKENS = ("ink", "paper", "accent", "accent2", "muted")
@@ -218,6 +221,7 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     that changes too little carries the compiled drawing as `.drawing`, for when a second answer still does it."""
     W, H = CANVAS.get(member.size, CANVAS["medium"])
     items, pivots, nesting, hidden, raw, stack, dense = {"": []}, {"": (W / 2, H / 2)}, {}, set(), {}, [""], 0
+    label = None
     for n, line in enumerate(text.splitlines(), 1):
         head, _, args = (line := line.strip()).partition(" ")
         if not line or line.startswith(("```", "#", "<")) or line.endswith(":") or head in DROP:
@@ -246,6 +250,11 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
             stack.append(pid)
         elif head == "end":
             stack = stack[:-1] or [""]
+        elif head == "label":
+            v = [_num(w, n) for w in args.split() if NUM.fullmatch(w)]
+            if len(v) < 4 or min(v[2:4]) <= 0:
+                raise story.Refusal(n, f"label X Y W H: a clear area for the name, width and height above 0; got {line!r}")
+            label = (stack[-1], *v[:4])
         else:
             copies = [np.eye(3)]
             while m := re.match(r"(rep|ring)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)", line):
@@ -290,7 +299,7 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     lo, hi = (pts.min(0), pts.max(0)) if len(pts) else (np.array([W / 2, H / 2]),) * 2
     box = tuple(float(v) for v in (*(lo - PAD), *(np.maximum(hi - lo, 1) + 2 * PAD)))
     frags = {p: "".join(f'<g data-part="{i[1]}"/>' if i[0] == "part" else i[0] for i in its) for p, its in items.items()}
-    drawing = Drawing(member.id, box, frags, pivots, nesting, poses)
+    drawing = Drawing(member.id, box, frags, pivots, nesting, poses, label)
     weak = [f"{b} changes {np.mean(grids[a] != grids[b]):.1%} of the canvas from {a}"
             for a, b in zip(member.poses, member.poses[1:]) if np.mean(grids[a] != grids[b]) < WEAK]
     if weak:
@@ -382,12 +391,52 @@ def _mix(a: str, b: str, u: float) -> str:
     return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - u) + int(b[i:i + 2], 16) * u):02X}" for i in (1, 3, 5))
 
 
-def look(plan: story.Plan) -> Look:
-    """The film's palette and hand from its look words, with a seed from the title for what the words
-    leave open. Ground, ink and muted keep the old Studio's calm dark theme (#0F1318, #E6EBF0), tinted
-    toward the film's hue; the two accents and the hand are the film's own."""
+# Directions: a whole look decided together, palette, line and the drawer's manner, so the parts agree.
+# A token is a role: ink the line and the type, paper the ground, accent the one colour that means
+# "this one", accent2 the body a mass is filled with, muted what is secondary.
+DIRECTIONS = {
+    # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
+    # accent2 is its raised panel (--bg3), so a mass reads as a body without a second colour.
+    "night": dict(colours={"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#56606B", "accent": "#8FD3FF",
+                           "accent2": "#1A222C"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
+    # A textbook figure: warm paper, ink line, a pale wash for bodies, one vermilion.
+    "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#8E887C", "accent": "#D9482B",
+                           "accent2": "#E3DDD0"}, stroke=1.7, fill="solid", corner=1.1, manner="paper"),
+    # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron.
+    "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
+                         "accent2": "#5770A9"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
+}
+MANNERS = {
+    "": "Default is stroke ink, no fill. Fill the main masses with a token; keep it to two or three colours.",
+    "night": "Manner: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
+             "Fill only the one or two main masses, with f=accent2 (a barely raised panel, so the subject reads as a "
+             "body); everything else is unfilled line. Never fill with accent, muted or ink. Secondary lines (strings, "
+             "rails, hinges) take s=muted. accent is the film's one colour: never in the base drawing, only in a pose, "
+             "on the one detail that pose is about. Exact, rounded geometry; the silhouette and two telling features; "
+             "no texture, hatching or decoration.",
+    "paper": "Manner: a calm, exact ink drawing, like a figure in a good textbook. Every shape is outlined in ink. "
+             "Fill the main masses with f=accent2, a pale wash a shade off the paper; leave the rest unfilled. "
+             "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour: never in the "
+             "base drawing, only in a pose, on the one detail that pose is about. Exact geometry, few details, no "
+             "texture or hatching.",
+    "cut": "Manner: flat shapes cut from coloured paper, with no outlines at all, like a mid-century poster. Build the "
+           "subject from filled masses: main masses f=muted, a second tone for inner pieces and overlapping planes "
+           "f=accent2, holes and small details f=paper (knocked out) or f=ink. Never draw a mass as an outline and "
+           "never give a filled shape a stroke. Use a line only where the thing really is a thin line (a string, a "
+           "wire). accent is the film's one colour: never in the base drawing, only in a pose. Bold, simple "
+           "silhouettes; depth from overlapping planes; few pieces.",
+}
+
+
+def look(plan: story.Plan, direction: str | None = None) -> Look:
+    """The film's palette and hand. With a direction, that whole look. Without, from the plan's look
+    words, with a seed from the title for what the words leave open: ground, ink and muted keep the old
+    Studio's calm dark theme (#0F1318, #E6EBF0), tinted toward the film's hue; the two accents and the
+    hand are the film's own."""
     words = re.findall(r"[a-z]+", plan.look.lower())
     seed = int(hashlib.sha256(f"{plan.title}\n{plan.look}".encode()).hexdigest()[:8], 16)
+    if direction:
+        return Look(seed=seed, **DIRECTIONS[direction])
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
     first = lambda table, other: next((v for w in words for stems, v in table if w.startswith(stems)), other)
@@ -422,11 +471,13 @@ def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
             out.append(el(tag, at))
             continue
         f, s = _recolour(at.get("fill", "none"), at.get("stroke"), fill)
+        if fill and look.fill == "solid" and look.manner and at.get("fill") == "accent2":
+            f, s = "accent2", fill  # a body keeps its quiet panel; a pose's colour goes to its outline
         mass = f not in ("none", "paper")
         if look.fill == "flat" and mass and s is None:
             s = "none"
         elif look.fill == "line" and mass:
-            at["fill-opacity"], s = "0.22", s or f
+            at["fill-opacity"], s = _f(look.tint), s or f
         at["fill"], cls = col.get(f, "none"), at.pop("class", "")
         at.update({"stroke": col.get(s, "none")} if s else {})
         width = look.stroke * {"thin": 0.55, "thick": 1.6}.get(cls, 1.0) * (1 + look.wobble * rnd.uniform(-0.3, 0.3))
@@ -452,13 +503,51 @@ def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
     return _HANDED[key]
 
 
-def svg(drawing: Drawing, shifts: dict[str, Shift], look: Look) -> str:
-    """The member as an SVG group with each part shifted as given (a pose, or a point between two).
-    Coordinates are the drawing's own; the caller places `drawing.box`."""
+MONO = 0.6  # Geist Mono's advance, in ems
+FIT = 0.9  # of the label's width the type may take
+LABEL_FONT = "Geist Mono"
+
+
+def _words(label, name: str, value: str, u: float, look: Look, on: str | None = None) -> str:
+    """The name, and a value beside or under it, set as large as the label holds. The name eases between
+    where it sits alone and where it sits with the value, so a value coming or going never makes it jump."""
+    _, x, y, w, h = label
+    cx, n1, n2 = x + w / 2, max(len(name), 1), len(value)
+    alone = min(0.72 * h, FIT * w / (MONO * n1))
+    if value:
+        side = min(0.72 * h, FIT * w / (MONO * (n1 + 1 + n2)))
+        stack = min(0.5 * h, FIT * w / (MONO * n1))
+        if side >= stack:  # one line: name, a space, the value
+            x0 = cx - MONO * side * (n1 + 1 + n2) / 2
+            a = (x0 + MONO * side * n1 / 2, y + h / 2 + 0.36 * side, side)
+            b = (x0 + MONO * side * (n1 + 1 + n2 / 2), a[1], side)
+        else:  # two lines: the value under the name, smaller
+            small = min(0.34 * h, FIT * w / (MONO * n2), stack)
+            top = y + (h - stack - small * 1.15) / 2
+            a, b = (cx, top + 0.76 * stack, stack), (cx, top + stack + 0.95 * small, small)
+    else:
+        a, b, u = (cx, 0, 0), None, 0.0
+    lone = (cx, y + h / 2 + 0.36 * alone, alone)
+    nx, ny, nf = (p + (q - p) * u for p, q in zip(lone, a))
+    t = lambda x_, y_, f_, text, col, op=1.0: (
+        f'<text x="{_f(x_)}" y="{_f(y_)}" font-family="{LABEL_FONT}" font-weight="500" font-size="{_f(f_)}" '
+        f'text-anchor="middle" fill="{look.colours[col]}" stroke="none"' + (f' opacity="{op:.3f}"' if op < 1 else "")
+        + f'>{text.replace("&", "&amp;").replace("<", "&lt;")}</text>')
+    ink, hot = ("paper", "paper") if on in ("accent", "ink") and look.fill != "line" else ("ink", "accent")
+    return t(nx, ny, nf, name, ink) + (t(*b, value, hot, u) if b and u > 0 else "")  # on a recoloured mass: knocked out
+
+
+def svg(drawing: Drawing, shifts: dict[str, Shift], look: Look, words: tuple[str, str, float] | None = None) -> str:
+    """The member as an SVG group with each part shifted as given (a pose, or a point between two), and
+    `words` (name, value, how far the value is in) set in its label. Coordinates are the drawing's own;
+    the caller places `drawing.box`."""
     def part(pid: str, fill: str | None) -> str:
         s = shifts.get(pid, Shift()) if pid else Shift()
         fill, (px, py) = s.fill or fill, drawing.pivots[pid]
         body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill))
+        if words and drawing.label and drawing.label[0] == pid:
+            mass = re.search(r'fill="(?!none|paper)', drawing.parts[pid])  # a recolour fills it, not just its line
+            body += _words(drawing.label, *words, look, fill if mass else None)
         t = "" if (s.x, s.y, s.turn, s.scale) == (0, 0, 0, 1) else (
             f' transform="translate({_f(s.x + px)} {_f(s.y + py)}) rotate({_f(s.turn)}) scale({s.scale:.4f}) '
             f'translate({_f(-px)} {_f(-py)})"')
@@ -468,13 +557,16 @@ def svg(drawing: Drawing, shifts: dict[str, Shift], look: Look) -> str:
             f'stroke-linecap="round">{part("", None)}</g>')
 
 
-def brief(member: story.Member, plan: story.Plan) -> str:
-    """The message that goes with prompts/drawing.md for one member."""
+def brief(member: story.Member, plan: story.Plan, lk: Look | None = None) -> str:
+    """The message that goes with prompts/drawing.md for one member, in the film's manner."""
     W, H = CANVAS.get(member.size, CANVAS["medium"])
+    lk = lk or look(plan)
     size = {"small": "small: it is shown small beside the others, so draw it plain, with few bold details",
             "wide": "wide: it spans the stage, a long row"}.get(member.size, "medium")
     others = [f"{m.id} ({m.stands_for})" for m in plan.cast.values() if m.id != member.id]
-    return (f"Film: {plan.title}. Look: {plan.look}.\nWhat the film shows: {plan.rule} Example: {plan.example}\n"
+    seen = "" if lk.manner else f" Look: {plan.look}."  # a direction's manner speaks for itself
+    return (f"Film: {plan.title}.{seen}\nWhat the film shows: {plan.rule} Example: {plan.example}\n"
             f"Canvas {W}x{H}, size {size}. Keep everything inside 10..{W - 10} across and 10..{H - 10} down.\n"
             f"Brief: {member.id}: {member.stands_for}.\nParts: {', '.join(member.parts)}.\nPoses: {'; '.join(member.poses)}.\n"
-            + (f"The other members, which may come to rest in your parts: {'; '.join(others)}.\n" if others else ""))
+            + (f"The other members, which may come to rest in your parts: {'; '.join(others)}.\n" if others else "")
+            + MANNERS[lk.manner] + "\n")

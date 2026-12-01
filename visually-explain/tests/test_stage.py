@@ -179,7 +179,7 @@ def test_one_key_per_typed_character_on_its_frame(tl):
 
 
 def test_the_same_inputs_give_the_same_frames(tl, monkeypatch):
-    monkeypatch.setattr(cast, "svg", lambda d, shifts, look: "".join(
+    monkeypatch.setattr(cast, "svg", lambda d, shifts, look, words=None: "".join(
         f'<g id="{p}" opacity="{s.opacity:.3f}" transform="rotate({s.turn:.2f})">{d.parts[p]}</g>'
         for p, s in sorted(shifts.items())) or "".join(d.parts.values()))
     again = stage.stage(CHAPTER, PLAN, DRAWINGS, SPOKEN, LOOK)

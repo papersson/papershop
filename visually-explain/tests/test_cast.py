@@ -240,3 +240,22 @@ def test_repetition_is_counted_and_bounded():
         one("\n ".join(["ring 72 100 100 rect -2000 -2000 2000 2000 f=accent"] * 5))
     with pytest.raises(story.Refusal, match="parts"):  # nested ever deeper, past what a drawing can mean
         one("".join(f"part q{i} pivot 1 1\n" for i in range(2000)) + "circle 100 100 50")
+
+
+def test_a_label_marks_where_the_name_is_set_in_type():
+    d = cast.parse_drawing(KEY_CARD.replace(" rect 64 80 72 76 r8 f=paper", " rect 64 80 72 76 r8 f=paper\n label 66 82 68 40"), CARD)
+    assert d.label == ("card", 66, 82, 68, 40)
+    lk = cast.look(plan(), "night")
+    alone, both = cast.svg(d, {}, lk, ("cat", "", 0.0)), cast.svg(d, {}, lk, ("cat", "24", 1.0))
+    assert ">cat</text>" in alone and ">24</text>" not in alone and ">24</text>" in both
+    size = lambda s: float(re.search(r'font-size="([\d.]+)"[^>]*>cat<', s)[1])
+    assert size(alone) > size(both) and size(alone) * 3 * cast.MONO <= 68  # as large as fits, and no wider than the label
+    with pytest.raises(story.Refusal):
+        cast.parse_drawing(KEY_CARD.replace("end\npose rest", "label 1 2 0 4\nend\npose rest"), CARD)
+
+
+def test_a_direction_tells_the_drawer_its_manner():
+    for name in cast.DIRECTIONS:
+        b = cast.brief(CARD, plan(), cast.look(plan(), name))
+        assert cast.MANNERS[name] in b and "Look:" not in b
+    assert "Look: warm, mechanical" in cast.brief(CARD, plan())

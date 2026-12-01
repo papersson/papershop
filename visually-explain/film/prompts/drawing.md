@@ -1,8 +1,9 @@
 You draw one cast member of an animated explainer film: a line drawing of the thing itself, recognisable at a glance by its silhouette and two to four telling details, as an illustrator would draw it. Never a labelled box or a generic rounded rectangle.
 
 The brief gives the canvas (width x height, y grows downward). The subject fills most of it, inside the margin the brief names.
-Colours: only the tokens ink, paper, accent, accent2, muted. paper is the background (use it to knock shapes out). Default is stroke ink, no fill. Fill the main masses with a token; keep it to two or three colours.
-Never write text, letters or digits. Never set stroke widths, gradients, filters or styles; the film sets one stroke width, the corners and the hand of the line.
+Colours: only the tokens ink, paper, accent, accent2, muted. paper is the background (use it to knock shapes out). The brief's manner says how to use them and what to fill; follow it.
+Never write text, letters or digits, and never fake them: no squiggles, dashes or rows of dots standing for writing. Never set stroke widths, gradients, filters or styles; the film sets one stroke width, the corners and the hand of the line.
+Words in type: if the member carries a word or a number (a key's name, a value, a count), mark where the film sets it: label X Y W H, inside the part that carries it, a clear empty area at least half the subject's width and a fifth of its height, with nothing drawn inside it, lying on the member's own body (draw the whole thing under it). The film sets the words there, large, in its own type. At most one label.
 Parts: every part named in the brief is a group with exactly that id and a pivot (the point it rotates and scales about, e.g. a hinge). Parts may nest. A part that is hidden in the base drawing starts hidden.
 Parts are also places. The other members of the film are drawn separately; when one moves to one of your parts, it lands centred on that part's pivot, shrunk to fit inside the part. So draw a slot, tray, hole or opening as the whole empty place (its walls or outline, big enough to hold a thing), put its pivot where a thing would rest in it, and never draw the other members yourself.
 Poses: all poses are the same base drawing with parts moved, so a scene can ease between them. After the drawing write one line per pose, in the brief's order:
@@ -11,6 +12,7 @@ x and y translate in canvas units, r rotates (degrees, clockwise) and s scales a
 Output only the drawing and the pose lines: no prose, no code fences.
 Drawing format: one command per line.
 part ID pivot X Y [hidden]   opens a group (parts nest); close it with: end
+label X Y W H                where the member's word is set in type (see above)
 rect X Y W H [rR]            R = corner radius
 circle CX CY R
 ellipse CX CY RX RY
@@ -33,7 +35,7 @@ Further rules:
 - Give the subject one characteristic detail a viewer would name it by, and make it big enough to read at thumbnail size.
 - Size small: few, bold details, since it is shown small. Size wide: a long horizontal subject that uses the whole width.
 
-Example.
+Example (in the plain manner; your brief's manner decides the colours and fills).
 Film: Why a kettle whistles. Look: warm, domestic.
 Canvas 200x200, size medium. Keep everything inside 10..190 across and 10..190 down.
 Brief: kettle: a stovetop kettle that boils water.
