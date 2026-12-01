@@ -53,6 +53,12 @@
       "source": "./dare",
       "version": "0.3.0",
       "description": "Start with napkin math on the best possible result, shown as a log-scale number line; set an engineering target an order of magnitude past comfortable (100x faster, half the code, every bug as a property, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time, chase it, then have it audited by a script and an independent agent before reporting the verified number, the floor and estimated against actual time."
+    },
+    {
+      "name": "visually-explain",
+      "source": "./visually-explain",
+      "version": "0.1.0",
+      "description": "A narrated explainer film from one sentence, in about a minute: drawn cast members, one place to look, narration that sounds like a person, keys heard on the frame they are seen. Remake one chapter with a note."
     }
   ]
 }

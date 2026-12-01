@@ -50,6 +50,11 @@ walk_chrome="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); impor
 echo "browser (walk-me-through): ${walk_chrome:+$(first "$walk_chrome" --version | version) at }${walk_chrome:-absent}"
 walk_ffmpeg="${WALK_FFMPEG:-$(command -v ffmpeg || true)}"
 echo "ffmpeg (walk-me-through videos): ${walk_ffmpeg:+$(first "$walk_ffmpeg" -version | version) at }${walk_ffmpeg:-absent}"
+ve="$root/visually-explain"
+echo "lock visually-explain uv.lock: $(hash "$ve/uv.lock")"
+echo "pin voice weights (visually-explain): $(sed -n 's/^ONNX_REPO, ONNX_REV = .*, "\(.\{12\}\).*"$/\1/p' "$ve/film/words.py") $(sed -n 's/^KOKORO_REPO, KOKORO_REV = .*, "\(.\{12\}\).*"$/\1/p' "$ve/film/words.py")"
+echo "film-raster: $(readlink -f "$root/.cache/tools/film-raster" 2>/dev/null | cut -c45- || echo absent)"
+echo "ffmpeg (visually-explain): $(first "$root/.cache/tools/ffmpeg-bin/bin/ffmpeg" -version | version || true)"
 echo "pin kokoro weights: $(sed -n 's/^KOKORO_REVISION = "\(.\{12\}\).*/\1/p' "$kit/src/studio_kit/narration.py")"
 
 if [ "${1:-}" = --tools ]; then

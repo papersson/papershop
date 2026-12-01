@@ -6,20 +6,25 @@
 # system's libstdc++ (duckdb, for one). uv.toml keeps uv on its own managed Python everywhere.
 #
 #   script/test                    # every suite
-#   script/test worklog studio     # only these
+#   script/test worklog studio     # only these (visually-explain is one too)
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$root/.cache/tools/bin:$HOME/.local/bin:$PATH"
 cd "$root"
 
 suites=("$@")
-[ ${#suites[@]} -gt 0 ] || suites=(pins engines worklog present-your-work walk-me-through correctness dare studio)
+[ ${#suites[@]} -gt 0 ] || suites=(pins engines worklog present-your-work walk-me-through correctness dare studio visually-explain)
 studio_env=()
 if [[ " ${suites[*]} " == *" studio "* ]] && [ -z "${STUDIO_ENV:-}" ] && command -v nix >/dev/null; then
   while IFS= read -r var; do studio_env+=("$var"); done < <(
     nix --extra-experimental-features 'nix-command flakes' develop "$root#studio" -c bash -c \
       'for v in PATH STUDIO_ENV SSL_CERT_FILE NIX_SSL_CERT_FILE; do
          if [ -n "${!v:-}" ]; then printf "%s=%s\n" "$v" "${!v}"; fi; done')
+fi
+# visually-explain's tests need ffmpeg and film-raster: bootstrap's links, else the flake's shell PATH.
+ve_path="$root/.cache/tools/film-raster/bin:$root/.cache/tools/ffmpeg-bin/bin:$PATH"
+if [[ " ${suites[*]} " == *" visually-explain "* ]] && [ ! -e "$root/.cache/tools/film-raster" ] && command -v nix >/dev/null; then
+  ve_path="$(nix --extra-experimental-features 'nix-command flakes' develop "$root#visually-explain" -c bash -c 'printf "%s" "$PATH"')"
 fi
 failed=()
 run() {
@@ -46,6 +51,8 @@ for suite in "${suites[@]}"; do
     correctness) run correctness python3 correctness/skills/correctness/scripts/test_check_scratchbook.py ;;
     dare) run dare sh -c 'python3 -I dare/skills/dare/scripts/test_numberline.py && python3 -I dare/skills/dare/scripts/test_audit.py' ;;
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
+    # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).
+    visually-explain) run visually-explain env PATH="$ve_path" uv run --quiet --frozen --project visually-explain pytest -q visually-explain/tests ;;
     # The mod's tests import Claude Code's own `claude-code/testing` harness, which no package provides.
     *) echo "unknown suite: $suite" >&2; failed+=("$suite") ;;
   esac

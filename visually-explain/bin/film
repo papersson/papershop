@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The film maker's command: `film make --request TEXT --minutes N --out DIR [--source FILE]` and
+# `film redo --film DIR --chapter N [--note TEXT]` (verifier/INTERFACE.md). ffmpeg and film-raster are
+# the flake's, linked into .cache/tools by script/bootstrap; without those links they come from the
+# flake's shell, which costs seconds. claude comes from the caller's PATH, kept behind them.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$here/.." && pwd)"
+tools="$root/.cache/tools"
+export PATH="$tools/film-raster/bin:$tools/ffmpeg-bin/bin:$tools/bin:$PATH"
+if ! command -v film-raster >/dev/null || ! command -v ffmpeg >/dev/null; then
+  shell="$(nix --extra-experimental-features 'nix-command flakes' develop "$root#visually-explain" \
+    -c bash -c 'printf "TOOLS_PATH=%s\n" "$PATH"' 2>/dev/null | sed -n 's/^TOOLS_PATH=//p' | tail -1)"
+  [ -n "$shell" ] || { echo "film: no film-raster or ffmpeg, and no Nix to bring them: script/bootstrap" >&2; exit 2; }
+  PATH="$shell:$PATH"
+fi
+export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
+exec uv run --quiet --frozen --project "$here" python -m film.make "$@"

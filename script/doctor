@@ -34,6 +34,12 @@ else
 fi
 [ -x "$root/.cache/tools/observability/bin/clickhouse" ] && ok+=("observability servers") ||
   missing+=("observability servers: the wide-events film | script/bootstrap --observability (needs Nix)")
+ve="$root/visually-explain"
+[ -x "$ve/.venv/bin/python" ] && ok+=("visually-explain env") || missing+=("visually-explain env: visually-explain films | script/bootstrap")
+{ [ -x "$root/.cache/tools/film-raster/bin/film-raster" ] || have film-raster; } && ok+=("film-raster") || missing+=("film-raster: visually-explain frames | script/bootstrap (needs Nix)")
+onnx_rev="$(sed -n 's/^ONNX_REPO, ONNX_REV = .*, "\([0-9a-f]*\)"$/\1/p' "$ve/film/words.py")"
+[ -f "${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub/models--onnx-community--Kokoro-82M-v1.0-ONNX-timestamped/snapshots/$onnx_rev/onnx/model.onnx" ] &&
+  ok+=("visually-explain voice") || missing+=("visually-explain voice weights: visually-explain narration | script/bootstrap (needs huggingface.co)")
 have worklog && ok+=("worklog CLI") || missing+=("worklog CLI: the worklog skill | script/bootstrap")
 
 skills=0

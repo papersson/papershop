@@ -1,0 +1,224 @@
+"""The order of work, with every other part replaced by a fake that records when it ran: no model calls,
+no voice, no pixels. What is proved is when each step starts against the others."""
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+import types
+
+import numpy as np
+import pytest
+
+from film import cast, folder, make, sound, story, words, writers
+from film.pictures import frames, stage
+from test_story import HASH_PLAN
+
+ONE_PLAN = HASH_PLAN.split("H 1")[0] + "H 1 One key | | opens: a tag | closes: a slot\n"  # no terms to mark
+TWO_PLAN = ONE_PLAN + "H 2 Two keys | | opens: a slot | closes: a chain\n"
+
+
+def chapter_text(word: str) -> str:
+    """A chapter of 150 words that the parser takes: fifteen sentences of ten."""
+    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+    return "B One idea.\n" + "".join(f"S The tag and the {word} rest here for sentence number {i}.\n{used[i % 4]}\n"
+                                     for i in range(15))
+
+
+class Film:
+    """Fakes for every part, logging (seconds since start, event)."""
+
+    def __init__(self, monkeypatch, tmp_path, chapters=1, slow_chapter=None):
+        self.t0, self.events, self.lock = time.monotonic(), [], threading.Lock()
+        self.plan_text = TWO_PLAN if chapters == 2 else ONE_PLAN
+        self.chapters, self.notes, self.renders = chapters, [], []
+        self.slow_chapter, self.voice_time = slow_chapter, 0.02
+        mp = monkeypatch
+        mp.setattr(folder, "CACHE", tmp_path / "cache")
+        mp.setattr(writers, "warm", lambda *a, **k: None)
+        mp.setattr(words, "_connect", lambda: types.SimpleNamespace(close=lambda: None))
+        mp.setattr(writers, "plan", self.plan)
+        mp.setattr(writers, "chapter", self.chapter)
+        mp.setattr(writers, "ask", self.ask)
+        mp.setattr(folder, "drawing", lambda text, m: f"drawing of {m.id}")
+        mp.setattr(cast, "look", lambda plan: cast.Look({}, 3.0, 0))
+        mp.setattr(words, "speak", self.speak)
+        mp.setattr(stage, "stage", self.stage)
+        mp.setattr(frames, "render", self.render)
+        mp.setattr(frames, "encode_audio", lambda samples, out: out.write_bytes(b"aac"))
+        mp.setattr(frames, "join", self.join)
+        mp.setattr(sound, "track", lambda tl, spoken: (np.zeros(frames.frame_count(tl) * 800, np.float32),) * 2)
+
+    def note(self, what):
+        with self.lock:
+            self.events.append((time.monotonic() - self.t0, what))
+
+    def at(self, what) -> float:
+        return next(t for t, e in self.events if e == what)
+
+    def plan(self, request, minutes, source=None, log=print, on_line=None):
+        self.note("plan start")
+        for line in self.plan_text.splitlines():
+            time.sleep(0.02)
+            on_line(line)
+        self.note("plan end")
+        return story.parse_plan(self.plan_text, self.chapters), self.plan_text
+
+    def chapter(self, plan, n, log=print):
+        self.note(f"ch{n} start")
+        point = plan.heads[n - 1].point
+        self.notes.append(point)
+        time.sleep(0.3 if n == self.slow_chapter else 0.05)
+        text = chapter_text("slot" if "note" in point else "table" if n == 1 else "chain")
+        self.note(f"ch{n} end")
+        return story.parse_chapter(text, plan, n), text
+
+    def ask(self, prompt, model="sonnet", on_line=None):
+        who = prompt.rsplit("Brief: ", 1)[1].split(":")[0]
+        self.note(f"draw {who} start")
+        time.sleep(0.05)
+        return f"drawing text of {who}"
+
+    def speak(self, text, ws):
+        self.note(f"speak {text}")
+        time.sleep(self.voice_time)
+        return words.Spoken(np.zeros(2400, np.float32), (0.0,) * len(ws), (0.1,) * len(ws))
+
+    def stage(self, ch, plan, drawings, spoken, look):
+        self.note(f"stage {ch.n}")
+        spans = tuple((1.0 + 2 * k, 2.5 + 2 * k) for k in range(len(ch.sentences)))
+        return stage.Timeline(seconds=32 * 30 / 30, sentences=spans, keys=(0.5 + ch.n / 10,), look=look, tracks=())
+
+    def render(self, tl, drawings, out):
+        self.note("render")
+        self.renders.append(sorted(drawings))
+        out.write_bytes(b"pic")
+
+    def join(self, pics, audio, out):
+        out.write_bytes(b"".join(p.read_bytes() for p in pics))
+
+
+def run(coro, capsys):
+    asyncio.run(coro)
+    return capsys.readouterr()
+
+
+def test_a_drawing_starts_before_the_plan_ends(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
+    assert f.at("draw tag start") < f.at("plan end")
+    assert {e for _, e in f.events if e.startswith("draw")} == {f"draw {m} start" for m in ("tag", "hasher", "table", "chain")}
+
+
+def test_every_sentence_is_spoken_at_once_when_its_chapter_is_written(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
+    said = [t for t, e in f.events if e.startswith("speak")]
+    assert len(said) == 15 and min(said) >= f.at("ch1 end")
+    assert max(said) - min(said) < 0.02 * 5  # side by side, not one after another (15 x 0.02 s)
+
+
+def test_first_comes_before_film_and_before_the_last_chapter_is_written(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path, chapters=2, slow_chapter=2)
+    out = run(make.make("hash collisions", 2, tmp_path / "film"), capsys).out.splitlines()
+    assert [line.split()[0] for line in out] == ["first", "film"]
+    assert out[0] == f"first {tmp_path / 'film' / 'ch1.mp4'}"
+    assert f.at("ch1 start") < f.at("ch2 end") and f.at("ch2 start") < f.at("ch1 end")  # written side by side
+
+
+def test_the_manifest_and_the_effects_follow_each_chapter_in_place(monkeypatch, tmp_path, capsys):
+    Film(monkeypatch, tmp_path, chapters=2)
+    run(make.make("hash collisions", 2, tmp_path / "film"), capsys)
+    m = json.loads((tmp_path / "film" / "film.json").read_text())
+    assert [(c["start"], c["end"]) for c in m["chapters"]] == [(0.0, 32.0), (32.0, 64.0)]
+    assert m["sentences"][15]["start"] == 33.0 and m["sentences"][15]["chapter"] == 1
+    assert [s["t"] for s in m["sounds"]] == [0.6, 32.7]
+    import wave
+    with wave.open(str(tmp_path / "film" / "sfx.wav")) as w:
+        assert w.getnframes() == 64 * 30 * 800 and w.getframerate() == words.RATE
+    for name in ("plan.txt", "ch1.txt", "ch2.txt", "cast/tag.txt", "ch1.mp4", "ch2.mp4", "film.mp4"):
+        assert (tmp_path / "film" / name).exists(), name
+
+
+def test_times_name_every_step_and_the_last_line_names_the_wait(monkeypatch, tmp_path, capsys):
+    Film(monkeypatch, tmp_path)
+    err = run(make.make("hash collisions", 1, tmp_path / "film"), capsys).err.strip().splitlines()
+    steps = [json.loads(line) for line in (tmp_path / "film" / "times.jsonl").read_text().splitlines()]
+    names = {s["step"] for s in steps}
+    assert {"plan", "draw tag", "ch1 write", "ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film"} <= names
+    assert all(0 <= s["start"] <= s["end"] for s in steps)
+    assert err[-1].startswith("the film waited longest on ") and "film < ch1 file" in err[-1]
+
+
+def test_redo_writes_one_chapter_again_and_reuses_the_others(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path, chapters=2)
+    film = tmp_path / "film"
+    run(make.make("hash collisions", 2, film), capsys)
+    kept = {n: (film / n).stat().st_mtime_ns for n in ("ch2.mp4", "ch2.txt", "plan.txt", "cast/tag.txt")}
+    before = (film / "ch1.txt").read_text()
+    f.renders.clear()
+    out = run(make.redo(film, 1, "slower, please"), capsys).out.splitlines()
+    assert out == [f"film {film / 'film.mp4'}"]
+    assert len(f.renders) == 1  # chapter 2 came from the cache
+    assert "slower, please" in f.notes[-1]
+    assert (film / "ch1.txt").read_text() != before
+    assert {n: (film / n).stat().st_mtime_ns for n in kept} == kept
+    m = json.loads((film / "film.json").read_text())
+    assert "slot" in m["sentences"][0]["text"] and "chain" in m["sentences"][15]["text"]
+
+
+def test_a_late_drawing_gets_a_second_attempt_on_another_model(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    monkeypatch.setattr(make, "LATE", 0.05)
+    models = []
+
+    def ask(prompt, model="sonnet", on_line=None):
+        models.append(model)
+        time.sleep(0.5 if model == make.DRAWER else 0.01)
+        return "text by " + model
+
+    monkeypatch.setattr(writers, "ask", ask)
+    run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
+    assert models.count(make.STANDBY) == 4
+    assert (tmp_path / "film" / "cast" / "tag.txt").read_text() == "text by " + make.STANDBY
+
+
+def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    calls = []
+    good = f.chapter
+
+    def chapter(plan, n, log=print):
+        calls.append(n)
+        if len(calls) == 1:
+            raise story.Refusal(3, "too short")
+        return good(plan, n, log)
+
+    monkeypatch.setattr(writers, "chapter", chapter)
+    err = run(make.make("hash collisions", 1, tmp_path / "film"), capsys).err
+    assert calls == [1, 1] and "refused after repair" in err
+
+
+@pytest.mark.parametrize("which", ["cast", "chapter"])
+def test_a_film_that_cannot_be_made_fails_with_the_reason(monkeypatch, tmp_path, capsys, which):
+    Film(monkeypatch, tmp_path)
+    if which == "cast":
+        monkeypatch.setattr(writers, "ask", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("claude: usage limit")))
+        with pytest.raises(RuntimeError, match="no drawing of"):
+            asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
+    else:
+        monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no")))
+        with pytest.raises(story.Refusal):
+            asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
+    assert not (tmp_path / "film" / "film.mp4").exists()
+
+
+def test_an_earlier_chapter_is_spoken_before_a_later_one_waiting_with_it(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path, chapters=2, slow_chapter=1)  # chapter 2 is written first
+    f.voice_time = 0.05
+    monkeypatch.setattr(words, "WORKERS", 2)
+    run(make.make("hash collisions", 2, tmp_path / "film"), capsys)
+    order = [e for _, e in f.events if e.startswith("speak")]
+    i = next(k for k, e in enumerate(order) if "table" in e)
+    assert i < 15 and all("table" in e for e in order[i:i + 15])  # chapter 1 goes ahead of chapter 2's rest

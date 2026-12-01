@@ -1,0 +1,8 @@
+{
+  "name": "visually-explain",
+  "version": "0.1.0",
+  "description": "A narrated explainer film from one sentence, in about a minute: a plan, drawn cast members, chapters written and spoken at once, staged so there is one place to look, with keys heard on the frame they are seen. One command makes the film; another writes one chapter again.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}

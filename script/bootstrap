@@ -6,7 +6,8 @@
 # enter it, and this script only prepares the Python environments. Without Nix (Claude's cloud image),
 # it installs missing system tools with apt-get when it runs as root, which the cloud does.
 #
-#   script/bootstrap            # uv, ffmpeg, sox, sops and age, the studio kit (audio extra + dev), the worklog CLI
+#   script/bootstrap            # uv, ffmpeg, sox, sops and age, the studio kit (audio extra + dev), the worklog CLI,
+#                               # visually-explain (its environment, voice weights, raster driver, voice pool)
 #   script/bootstrap --kokoro   # also local narration: torch and Kokoro, several GB, weights from huggingface.co
 #   script/bootstrap --studio   # also studio's browser, live engine and sound kit (`studio doctor --fetch`)
 #   script/bootstrap --observability  # also the servers the wide-events film runs (ClickHouse, Postgres,
@@ -127,6 +128,21 @@ if [ "$observability" = 1 ]; then
   # A link in .cache/tools keeps the servers from being garbage-collected and lets the film find them.
   nix --extra-experimental-features 'nix-command flakes' build --out-link "$tools/observability" "$root#observability"
   say "observability servers in .cache/tools/observability"
+fi
+# visually-explain: its Python environment, the voice's weights at the revisions film/words.py pins, and
+# with Nix the raster driver and the flake's ffmpeg linked into .cache/tools, where bin/film finds them.
+# Then the voice pool is started in the background, so the first film does not wait 13 s for it.
+ve="$root/visually-explain"
+uv sync --quiet --frozen --project "$ve"
+voice='import sys; sys.path.insert(0, sys.argv[1]); from film import words; from huggingface_hub import hf_hub_download as get
+for repo, name, rev in ((words.KOKORO_REPO, "config.json", words.KOKORO_REV), (words.ONNX_REPO, "onnx/model.onnx", words.ONNX_REV),
+                        (words.ONNX_REPO, f"voices/{words.VOICE}.bin", words.ONNX_REV)): get(repo, name, revision=rev)'
+uv run --quiet --frozen --project "$ve" python -c "$voice" "$ve" || say "the voice's weights did not download (huggingface.co); visually-explain cannot speak" >&2
+if command -v nix >/dev/null; then
+  nix --extra-experimental-features 'nix-command flakes' build "$root#film-raster" --out-link "$tools/film-raster"
+  nix --extra-experimental-features 'nix-command flakes' build --inputs-from "$root" nixpkgs#ffmpeg.bin --out-link "$tools/ffmpeg"
+  (cd "$ve" && setsid uv run --quiet --frozen --project . python -c 'from film import words; words._connect().close()' \
+    </dev/null >/dev/null 2>&1 &)
 fi
 touch "$root/.cache/bootstrapped"   # bin/studio bootstraps a cloud session whose hook did not run
 say "done"
