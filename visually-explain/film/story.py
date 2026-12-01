@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import string
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -45,6 +45,7 @@ class Plan:
     cast: dict[str, Member]
     code: dict[str, Code]
     heads: tuple[Head, ...]
+    screens: dict = field(default_factory=dict)  # id -> screens.Screen; each is also in cast, of size "screen"
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,7 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
+SCREEN_VALUE = 40  # characters typed into a screen's field: a name or an address, read where it is typed
 BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
 MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s rest comes about every half
                 # minute, the pacing segmenting research and room to breathe ask for; whole chapters
@@ -166,7 +168,7 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
 
 def parse_plan(text: str, chapters: int) -> Plan:
     """The plan for a film of this many chapters, or a Refusal."""
-    one, cast, code, heads, owner = {}, {}, {}, [], {}
+    one, cast, code, heads, owner, screens = {}, {}, {}, [], {}, {}
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -175,8 +177,8 @@ def parse_plan(text: str, chapters: int) -> Plan:
         if not line.strip():
             continue
         tag, body = line[0], line[2:].strip()
-        if line[1:2] != " " or tag not in "TRXLCKH" or not body:
-            raise Refusal(k, "every line is a tag (T R X L C K H), a space and its content")
+        if line[1:2] != " " or tag not in "TRXLCKWH" or not body:
+            raise Refusal(k, "every line is a tag (T R X L C K W H), a space and its content")
         if tag in "TRXL":
             if tag in one:
                 raise Refusal(k, f"a second {tag} line; the plan has one")
@@ -218,6 +220,24 @@ def parse_plan(text: str, chapters: int) -> Plan:
             if not body_lines:
                 raise Refusal(k, f"code block {m[1]} has no lines; indent each by one space")
             code[m[1]] = Code(m[1], m[2], tuple(body_lines))
+        elif tag == "W":
+            from . import screens as screens_
+            f = [x.strip() for x in body.split("|")]
+            if len(f) != 3:
+                raise Refusal(k, "a screen line is: W id | what it stands for | windows, browser or excel, "
+                                 "then its lines, each indented by one space")
+            if not re.fullmatch(NAME, f[0]):
+                raise Refusal(k, f"screen id {f[0]!r} must be lower_snake")
+            if f[0] in cast or f[0] in code:
+                raise Refusal(k, f"{f[0]!r} is declared twice")
+            body_lines = []
+            while i < len(lines) and lines[i].startswith(" "):
+                if lines[i].strip():
+                    body_lines.append(lines[i].strip())
+                i += 1
+            screen = screens_.parse(f[0], f[2], body_lines, k)
+            screens[f[0]] = screen
+            cast[f[0]] = Member(f[0], f[1], screen.parts, ("shown",), "screen")
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m else []
@@ -245,7 +265,7 @@ def parse_plan(text: str, chapters: int) -> Plan:
                                           f"{a!r} too; keep one, or name one another way")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
-    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads))
+    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens)
 
 
 def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
@@ -305,9 +325,9 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
     if verb not in member_.poses and verb not in member_.parts:
         fail(f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
              f"its parts {', '.join(member_.parts)}")
-    value = m[4] or ""
-    if m[3] or len(value) > MOST_VALUE:
-        fail(f"the value ({value or m[3]}) must be in brackets and at most {MOST_VALUE} characters")
+    value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
+    if m[3] or len(value) > most:
+        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters")
     return Change("pose" if verb in member_.poses else "point", m[1], verb, value, word)
 
 
@@ -473,7 +493,9 @@ def plan_text(plan: Plan) -> str:
     """The plan written back in its own format: what a chapter writer reads."""
     out = [f"T {plan.title}", f"R {plan.rule}", f"X {plan.example}", f"L {plan.look}"]
     out += [f"C {m.id} | {m.stands_for} | {', '.join(m.parts)} | {', '.join(m.poses)} | {m.size}"
-            for m in plan.cast.values()]
+            for m in plan.cast.values() if m.id not in plan.screens]
+    for sc in plan.screens.values():
+        out += [f"W {sc.id} | {plan.cast[sc.id].stands_for} | {sc.app}", *(" " + x for x in sc.source)]
     for c in plan.code.values():
         out += [f"K {c.id} {c.language}", *(" " + x for x in c.lines)]
     out += [f"H {h.n} {h.point} | {', '.join(h.terms)} | opens: {h.opens} | closes: {h.closes}" for h in plan.heads]

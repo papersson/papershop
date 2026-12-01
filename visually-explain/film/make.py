@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, folder, sound, story, words, writers
+from . import cast, folder, screens, sound, story, words, writers
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -96,8 +96,12 @@ class Film:
         unchanged lines keep their drawing; one started from a losing attempt's lines is never taken). With
         text, the drawing is compiled from it instead."""
         if (member, plan.look) not in self.drawings:
-            work = (drawing(self.f, member, plan) if text is None
-                    else asyncio.to_thread(lambda: (text, self.f.drawing(text, member))))
+            if member.id in plan.screens:  # a screen is typeset from its own lines: nobody draws it
+                sc = plan.screens[member.id]
+                work = asyncio.to_thread(lambda: ("\n".join(sc.source) + "\n", screens.drawing(sc)))
+            else:
+                work = (drawing(self.f, member, plan) if text is None
+                        else asyncio.to_thread(lambda: (text, self.f.drawing(text, member))))
             self.drawings[member, plan.look] = asyncio.ensure_future(self.step(f"draw {member.id}", work))
 
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:

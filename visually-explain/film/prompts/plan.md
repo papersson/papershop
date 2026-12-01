@@ -10,10 +10,12 @@ The story:
 - The film opens on one concrete thing on a nearly empty screen, said in one plain sentence. Not "Here's…", "Here are…", "This is…", "Imagine…" or a question.
 - The film ends on the picture that sums the mechanism up, and stops there: no moral, no recap, no description of the screen.
 
-The cast: drawn characters and objects that stand for the parts of the mechanism, never generic boxes or labels. Two to six members, code blocks counted, shared by every chapter, and every one used.
+The cast: drawn characters and objects that stand for the parts of the mechanism, never generic boxes or labels. Two to six members, code blocks and screens counted, shared by every chapter, and every one used.
 - Parts: the pieces that move, light or are pointed at on their own (each card of a row, each line of a form), and the places another member can go (a slot a key drops into, a hand that holds a card). Name each one.
 - Poses: every state any chapter will show it in. The first pose is how it first appears.
 - Size: small, medium or wide (wide is a row or a table that spans the screen; at most one).
+
+Screens: when the subject is work done in real software (a form, a ticket, an ERP, a spreadsheet), the software itself is in the cast as a screen, a W record, never a drawing of it. Write each application's window as it really looks, with its real title, menus, tabs, buttons and field labels, in the order they appear, and its real names, never a paraphrase: the source's own words for every label. Keep each screen to the fields the film names and their neighbours. A screen's parts are its fields, rows, messages, properties, grids, buttons and select; a sentence points at one and types a value into it.
 
 Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another (not both "hash" and "hash function").
 
@@ -25,9 +27,30 @@ L <the film's look in two or three words: mood and material, like "warm, mechani
 C <id> | <what it stands for> | <part>, <part> | <pose>, <pose> | <small, medium or wide>
 K <id> <language>
  <code, each line indented by exactly one space>
+W <id> | <what it stands for> | <windows, browser or excel>
+ <the screen's lines, each indented by exactly one space; any of:>
+ title <the window's title bar>
+ url <the address, for a browser>
+ menu <item>, <item>
+ sidebar <item>, *<the open item>, <item>
+ buttons <label>, <label>              (each a part: "Pick up" is pick_up)
+ select <id> | <the value it shows>
+ banner <a bar across the top, like a warning>
+ heading <the page's heading>
+ line <the line under it>
+ note <a short notice in red>
+ tabs <the open tab>, <tab>, <tab>
+ column <title, or nothing>            (starts a column; the items after it go in it)
+ section <a heading inside a column>
+ field <id> | <label> | <flags: list, readonly, short, mandatory> | <the value it shows, or nothing>
+ row <id> | <label> | <flags> | <value> | <comment>        (a form laid out in a spreadsheet)
+ message <id> | <who wrote it> | <its text, lines split by " / ">
+ prop <id> | <label> | <value>          (a properties panel's row)
+ grid <id> | <title> | <column>, <column>
+ sheets <the open sheet>, <sheet>      (a workbook's sheet tabs)
 H <n> <the chapter's one point, one sentence> | <the terms it introduces, comma separated> | opens: <the picture it opens on> | closes: <the picture it closes on>
 
-Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark, hold or home. Write the C lines before the K and H lines. K is only for code the film shows being typed; copy the given source code exactly if there is one, trimmed to the lines that matter, at most 14 lines. Exactly {chapters} H line(s), numbered from 1. Each chapter's closing picture is the next chapter's opening picture. A closes: picture names by id every member it holds, with the values they show; the last chapter's holds the whole mechanism together.
+Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark, hold or home. Write the C lines before the K, W and H lines. K is only for code the film shows being typed; copy the given source code exactly if there is one, trimmed to the lines that matter, at most 14 lines. Exactly {chapters} H line(s), numbered from 1. Each chapter's closing picture is the next chapter's opening picture. A closes: picture names by id every member it holds, with the values they show; the last chapter's holds the whole mechanism together.
 
 An example of the shape (a different topic):
 T Why ice floats

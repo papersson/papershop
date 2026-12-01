@@ -66,6 +66,12 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   can go.
 - `K id language`, then the code, each line indented by one space. Optional. A code block is a stock
   cast member with the verbs `type` and `mark`.
+- `W id | what it stands for | app`, then the screen's lines, each indented by one space. Optional. A
+  screen is an application's window (`windows`, `browser` or `excel`), written in a small notation
+  (`title`, `menu`, `tabs`, `column`, `field`, `row`, `message`, `prop`, `grid`, `buttons`, …; the full
+  list is in `prompts/plan.md`) and typeset by code in that application's own colours, never drawn.
+  Its parts are its fields, rows, messages, properties, grids, buttons and select; it is a cast member
+  of size `screen` with the one pose `shown`.
 - `H n point | terms it introduces | opens: … | closes: …`, one per chapter. A term belongs to exactly
   one chapter.
 
@@ -91,6 +97,7 @@ S That's a *collision*: two keys, one slot.
 | `id.pose` | the member takes a pose from its `C` line |
 | `id.pose (value)` | and shows a short value, at most 14 characters |
 | `id.part` | that part of the member is pointed at: it is lit and the rest of the member goes a little quiet, until the sentence ends |
+| `screen.part (value)` | on a screen: the field is pointed at and the value typed into it, up to 40 characters; it stays there |
 | `id -> other.part` | the member moves to that part of another member (`-> home` to go back) |
 | `a -- b` | a line is drawn from one member to another |
 | `id.exit` | the member leaves now |
@@ -118,6 +125,8 @@ member no chapter uses.
   beat that mentions it last.
 - **Where things are.** Places are solved on a grid from the members on stage and their sizes; a
   member keeps its place while it is on stage. Overlap is checked by geometry and is an error.
+- **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
+  camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
 - **Motion.** A change eases; a move travels on an arc and arrives on its word.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
   held for a breath.
@@ -137,6 +146,7 @@ nothing else reaches into it.
 | `story` | the plan and chapter formats, their parser, and the refusals above | text → `Plan`, `Chapter` |
 | `writers` | model calls: started ahead, streamed, a second attempt for a slow one, one repair turn | prompt → text |
 | `cast` | the drawing notation, compiled to shapes; poses; what code enforces on a drawing | text → `Drawing` |
+| `screens` | the screen notation, laid out as a window in its application's colours; a `Drawing` with a box a part | text → `Screen`, `Drawing` |
 | `words` | the voice kept warm; sentences in, audio and word times out | sentence → samples, word times |
 | `pictures` | `stage`: who is where, when, as a timeline. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |

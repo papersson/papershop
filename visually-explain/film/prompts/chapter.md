@@ -29,6 +29,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   id.pose               the member takes one of its poses from its C line
   id.pose (value)       and shows a short value, at most 14 characters
   id.part               points at one part of the member until the sentence ends: which slot, which line, which number the sentence means (row.card_4 (16) @sixteen)
+  screen.part (value)   on a screen: points at a field and types the value into it, where it stays (form.isbn (978-0-13-110362-7) @ISBN)
   id -> other.part      the member moves into a part of another member
   id -> home            it goes back to its own place
   a -- b                a line is drawn from one member to another
