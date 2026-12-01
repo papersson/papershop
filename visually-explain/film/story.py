@@ -86,6 +86,7 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
+MOST_SCREENS = 2  # in a beat: a screen is read, and three side by side are too small to read
 SCREEN_VALUE = 40  # characters typed into a screen's field: a name or an address, read where it is typed
 BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
 MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s rest comes about every half
@@ -375,7 +376,14 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                                            "change something on screen"))
 
     def long_beat():
-        said = sum(len(s.words) for s in sentences if s.beat == len(beats) - 1)
+        here = [s for s in sentences if s.beat == len(beats) - 1]
+        shown = {w.split(":")[0].split(".")[0] for s in here for c in s.changes
+                 for w in (c.who, c.what if c.verb in ("move", "link") else "") if w} & set(plan.screens)
+        if beats and len(shown) > MOST_SCREENS:
+            refusals.append(Refusal(beat_lines[-1], f"this beat shows {len(shown)} screens ({', '.join(sorted(shown))}); "
+                                                    f"a beat shows at most {MOST_SCREENS}, so each can be read: "
+                                                    "split it, one screen's work to a beat"))
+        said = sum(len(s.words) for s in here)
         if beats and said > MOST_BEAT:
             refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT}: "
                                                     "split it with a new B line"))

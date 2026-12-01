@@ -131,3 +131,15 @@ def test_the_stage_keeps_what_was_typed_and_takes_the_camera_close_to_the_field(
     assert max(z for _, (_, _, z) in tl.camera) > stage.CLOSE  # a field is read close up
     end = stage.frame(tl, drawings, int((tl.sentences[1][1] + 0.5) * stage.FPS))
     assert "31234000567" in end
+
+
+def test_a_beat_shows_at_most_two_screens():
+    p = plan()
+    p = story.parse_plan(PLAN.replace("H 1 Typing", """W third | a third window | excel
+ title Book.xlsx
+ row cell | Cell | | 1
+H 1 Typing"""), 1)
+    ch = ("B a\nS We open the desk.\n> desk.patron\nS Then the catalogue.\n> catalogue.status\n"
+          "S Then the sheet.\n> third.cell\n")
+    with pytest.raises(story.Refusal, match="at most 2"):
+        story.parse_chapter(ch, p, 1)

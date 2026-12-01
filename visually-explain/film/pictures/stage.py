@@ -51,7 +51,7 @@ TYPE_SPACE = 0.6    # a space is quicker than a character, and silent: it change
 TYPE_SLACK = 0.15   # typing finishes this long before its sentence ends
 SAFE = (0.88, 0.84)  # share of the frame's width and height an arrangement fills: large on a phone, clear of edges
 GUTTER = 0.22       # between members, in units of a small member's size
-REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 3.4}  # longest side (a wide member's width), relative: size is
+REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side (a wide member's width), relative: size is
                     # importance; a screen is read, so it takes most of the row
 SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
 SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it

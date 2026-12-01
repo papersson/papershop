@@ -37,6 +37,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   code.type 1-3         a code block types those lines
   code.mark 2           a code block marks one line
   hold                  nothing changes
+A screen is read, so a beat shows at most two screens; give each screen's work its own beat where you can, and point at the field the sentence names. Never move a drawn member into a screen's field; a file may go into a screen's attachments.
 id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. A sentence without a change is the exception: use hold at most one sentence in five and never twice in a row, and the sentence that introduces a term always changes the picture. A pose the member already shows changes nothing; give it another pose or value, point at a part, or move it.
 
 What each member can do, and nothing else:
