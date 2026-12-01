@@ -1,0 +1,19 @@
+T What is a closure in JavaScript?
+R A closure is a function that keeps the variables from the place where it was written, so it can still read and change them after that place has finished running.
+X makeCounter() runs once and sets count to 0, then returns the inner function, which is stored as next. The call next() makes count 0 + 1 = 1 and returns 1. A second call next() makes count 1 + 1 = 2 and returns 2. makeCounter has already finished by then, yet count survives inside next.
+L warm, handmade paper
+C workshop | the call to makeCounter, a small workshop that builds the function and then shuts | door, workbench | open, closed | medium
+C inner_function | the returned function next, a little robot with a backpack | body, backpack | folded, returned, calling | medium
+C count_box | the variable count, a labeled jar | lid, number_tag | zero, one, two | small
+K counter_code javascript
+ function makeCounter() {
+  let count = 0;
+  return function () {
+  count = count + 1;
+  return count;
+  };
+ }
+ const next = makeCounter();
+ next();
+ next();
+H 1 A function written inside another function carries its surrounding variables with it, so count lives on after makeCounter is done. | closure, lexical scope | opens: counter_code alone on a nearly empty screen | closes: inner_function in the calling pose with count_box showing two in its backpack, and workshop closed

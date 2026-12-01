@@ -20,7 +20,8 @@ from film.pictures import stage
 from film.pictures.stage import FPS, HEIGHT, WIDTH
 
 FIXTURES = Path(__file__).parent / "fixtures"
-FILMS = ("hash", "mrna", "tcp", "fridge", "chain")  # chain: a key hung on another key in a bucket (a film made end to end)
+FILMS = ("hash", "mrna", "tcp", "fridge", "chain", "closure", "tcp2")  # chain: a key hung on another key in a bucket;
+# closure: a code panel beside drawings; tcp2: an envelope with two numbered fields resting in a server (judged runs)
 LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a third, so 11 px, the smallest
                  # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
 LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
@@ -83,7 +84,7 @@ def _affine(text):
 
 
 def read(svg):
-    """(texts, strokes): each text as (words, x, y, w, h) in frame px, its box from Geist Mono's advance;
+    """(texts, strokes): each text as (words, x, y, w, h, font size) in frame px, its box from Geist Mono's advance;
     each stroked shape's line width in frame px."""
     texts, strokes = [], []
 
@@ -100,8 +101,8 @@ def read(svg):
             x, y = (m @ [float(el.get("x", 0)), float(el.get("y", 0)), 1])[:2]
             w = len(content) * 0.6 * f
             x0 = x - w / 2 if el.get("text-anchor") == "middle" else x
-            if op > 0.05:
-                texts.append((content, x0, y - 0.75 * f, w, f))
+            if op > 0.05:  # its box: cap height and a little below, where two lines' type would touch
+                texts.append((content, x0, y - 0.72 * f, w, 0.8 * f, f))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
                 and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
@@ -162,11 +163,11 @@ def test_a_labelled_member_shows_its_name_inside_itself_large_enough_to_read(nam
             if not want or op <= 0.06:  # fading in or out: the reader drops type at 0.05
                 continue
             seen = view(tl, t, box)
-            hits = [x for x in texts if x[0] == stage._thin(want) and inside(x[1:], seen, 0.05 * seen[2] + stage.RISE)]
+            hits = [x for x in texts if x[0] == stage._thin(want) and inside(x[1:5], seen, 0.05 * seen[2] + stage.RISE)]
             if not hits:
                 faults.append((round(t, 2), a.id, "not written on it"))
-            elif max(x[4] for x in hits) < LEAST_TEXT - 0.5:
-                faults.append((round(t, 2), a.id, f"{max(x[4] for x in hits):.0f} px"))
+            elif max(x[5] for x in hits) < LEAST_TEXT - 0.5:
+                faults.append((round(t, 2), a.id, f"{max(x[5] for x in hits):.0f} px"))
     assert faults == [], faults[:12]
 
 
@@ -241,11 +242,12 @@ def test_no_member_and_no_words_are_too_small_to_read(name):
             if a.kind == "drawing" and not stage.docked(a, t) and stage.presence(a, t) > 0.99 and \
                     max(box[2], box[3]) * z < LEAST_MEMBER * HEIGHT - 0.5 and not any(m.t0 <= t < m.t1 for m in a.moves):
                 faults.add((a.id, "small"))
-        faults |= {(x[0], "words") for x in read(stage.frame(tl, drawings, i))[0] if x[4] < LEAST_TEXT - 0.5}
+        faults |= {(x[0], "words") for x in read(stage.frame(tl, drawings, i))[0] if x[5] < LEAST_TEXT - 0.5}
     assert faults == set(), sorted(faults)[:12]
 
 
-@pytest.mark.parametrize("name", FILMS)
+@pytest.mark.parametrize("name", [pytest.param(f, marks=pytest.mark.xfail(strict=True, reason="the next commit"))
+                                  if f == "tcp2" else f for f in FILMS])
 def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
     plan, ch, drawings, tl = film(name)
     faults = []
@@ -255,7 +257,7 @@ def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
             continue  # a close shot is framed by the camera's own rule (test_stage), on its part
         texts = read(stage.frame(tl, drawings, round(t * FPS)))[0]
         boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link"]
-        boxes += [x[1:] for x in texts]
+        boxes += [x[1:5] for x in texts]
         boxes = [(max(0, x), max(0, y), min(WIDTH, x + w) - max(0, x), min(HEIGHT, y + h) - max(0, y)) for x, y, w, h in boxes]
         if not boxes:
             continue
@@ -313,7 +315,7 @@ def test_pieces_arrive_one_at_a_time_each_with_its_word():
         texts = read(stage.frame(tl, drawings, round(t * FPS)))[0]
         for b in shown:
             pb = view(tl, t, part_box(d, b, box))
-            assert any(x[0] == named[b] and near(x[1:], pb, 24) for x in texts), (k, b)  # the pill touches, its type is inset
+            assert any(x[0] == named[b] and near(x[1:5], pb, 24) for x in texts), (k, b)  # the pill touches, its type is inset
 
 
 def test_a_summing_up_sentence_shows_the_whole_stage():
@@ -364,3 +366,51 @@ def test_the_screen_a_sentence_is_about_is_read_at_its_least_size():
                 if a.id in named and px < LEAST_SCREEN - 0.05:
                     faults.append((k + 1, a.id, f"{px:.1f} px"))
     assert faults == [], faults
+
+
+# Code and type --------------------------------------------------------------------------------------------
+
+LEAST_CODE = 3.0  # contrast of a typed character against its panel: code is set at 34 px or more, WCAG's large text
+
+
+def test_no_member_lies_on_the_code_panel():
+    plan, ch, drawings, tl = film("closure")
+    faults = set()
+    for i in frames_of(tl):
+        t = i / FPS
+        seen = stage.scene(tl, t)
+        for c, cb, _ in seen:
+            if c.kind == "code" and not any(m.t0 <= t < m.t1 for m in c.moves):  # gliding aside as one arrives: not at rest
+                faults |= {(a.id, round(t)) for a, b, _ in seen if a.kind == "drawing" and overlap(b, cb) > 0}
+    assert faults == set(), sorted(faults)[:12]
+
+
+@pytest.mark.parametrize("direction", [d for d in cast.DIRECTIONS if cast.DIRECTIONS[d]] + ["words"])
+def test_every_typed_character_can_be_seen_on_its_panel(direction):
+    plan, ch, drawings, tl = film("closure")
+    lk = cast.look(plan, direction)
+    tl = stage.stage(ch, plan, drawings, [speak(s) for s in ch.sentences], lk)
+    panel = cast._mix(lk.colours["paper"], lk.colours["ink"], 0.05)
+    code = next(a for a in tl.tracks if a.kind == "code")
+    svg = stage._code(code, tl.seconds, round(tl.seconds * FPS), code.home, 1.0, lk.colours)
+    spans = re.findall(r'<tspan fill="(#[0-9A-Fa-f]{6})">([^<]*)</tspan>', svg)
+    assert "".join(t for _, t in spans).count("0") >= 1  # the digits are there
+    faint = {(c, t) for c, t in spans if t.strip() and _contrast(c, panel) < LEAST_CODE}
+    assert faint == set(), faint
+
+
+LATER = pytest.mark.xfail(strict=True, reason="a resting member's words against its host's: the next commit")
+
+
+@pytest.mark.parametrize("name", [pytest.param(f, marks=LATER) if f in ("chain", "tcp2") else f for f in FILMS])
+def test_no_two_pieces_of_type_overlap(name):
+    plan, ch, drawings, tl = film(name)
+    faults = set()
+    for i in frames_of(tl, 6):
+        texts = list({tuple(round(v) if isinstance(v, float) else v for v in x) for x in read(stage.frame(tl, drawings, i))[0]
+                      if x[0].strip()})  # a word drawn twice in one place (lit over itself) is one word
+        for j, p in enumerate(texts):
+            for q in texts[j + 1:]:
+                if overlap(p[1:5], q[1:5]) > 0.1 * min(p[3] * p[4], q[3] * q[4]):
+                    faults.add((p[0], q[0]))
+    assert faults == set(), sorted(faults)[:12]

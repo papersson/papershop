@@ -1,0 +1,41 @@
+B Every connection starts with two numbers.
+S A laptop picks 100 to start counting its *TCP* connection, a reliable link between two machines.
+> client.closed
+> client.own_number (100) @100
+S TCP needs a *three-way handshake* to open it: three segments, no fewer.
+> server.listening
+S Each side counts from its own number, so each needs its own proof.
+> server.own_number (300)
+B The client speaks first.
+S The client sends a *SYN*, a segment announcing its starting number.
+> segment.syn
+> client.waiting
+S That number is its *sequence number*, 100.
+> segment.seq_field (100) @100
+S It crosses to the server, which has been listening.
+> segment -> server.heard_number
+B The server answers.
+S The server sends its own, 300, in a SYN too.
+> segment.syn_with_ack
+> segment.seq_field (300) @300
+S It adds an *ACK*, a note saying which number it expects next: 101.
+> segment.ack_field (101) @101
+S That 101 is 100 plus one, the next number it expects.
+> segment.ack_field @plus
+S So the client's 100 is now confirmed.
+> client.heard_number (300)
+> server.waiting
+B One more segment closes it.
+S Two segments would leave the server's 300 unconfirmed.
+> server.heard_number
+S The client says so with an ACK of 301, one past 300.
+> segment.ack
+> segment.ack_field (301) @301
+S That 301 is 300 plus one, the next number the client expects.
+> segment.ack_field @plus
+S Only that ACK proves the server's 300 arrived.
+> client.established
+> server.established
+S The client's 100 and the server's 300 were both confirmed in three segments.
+> client.heard_number (301)
+> server.heard_number (101)

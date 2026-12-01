@@ -1,0 +1,8 @@
+T Why does TCP need a three-way handshake?
+R Each side sends its own starting sequence number and must see it acknowledged, and three segments are the fewest that confirm both numbers.
+X The client picks sequence number 100 and sends a SYN with seq 100. The server picks 300 and replies with a SYN and an ACK: seq 300, ack 101, since 100 + 1 = 101 is the next number it expects from the client. The client answers with an ACK: ack 301, since 300 + 1 = 301. The client's 100 is confirmed by the second segment, and the server's 300 by the third. That makes three segments and two confirmed numbers.
+L cool, paper
+C client | the laptop that opens the connection | own_number, heard_number | closed, waiting, established | medium
+C server | the machine that answers | own_number, heard_number | listening, waiting, established | medium
+C segment | one envelope travelling between them | syn_flag, ack_flag, seq_field, ack_field | syn, syn_with_ack, ack | small
+H 1 Each side sends its own starting sequence number, and only an ACK of it proves the other side heard it, so three segments confirm both numbers. | TCP, three-way handshake, SYN, ACK, sequence number | opens: client alone on the left with own_number 100, closed | closes: client and server both established, client heard_number 301, server heard_number 101, with the last segment (ack, ack_field 301) between them

@@ -1,0 +1,28 @@
+part body pivot 120 184
+ part backpack pivot 72 122
+  rect 50 90 44 54 r8 f=accent2
+  path M50 108 Q72 92 94 108 L94 100 Q72 84 50 100 Z f=accent2
+  rect 66 110 12 9 r2
+  line 56 126 88 126 s=muted
+ end
+ rect 112 82 16 8 f=accent2
+ line 120 42 120 26 s=muted
+ circle 120 22 5 f=accent2
+ rect 92 42 56 40 r8 f=accent2
+ circle 108 60 5 f=ink
+ circle 132 60 5 f=ink
+ line 112 72 128 72
+ rect 104 146 12 30 f=accent2
+ rect 128 146 12 30 f=accent2
+ rect 100 174 22 10 r3 f=accent2
+ rect 124 174 22 10 r3 f=accent2
+ rect 90 88 60 60 r6 f=accent2
+ rect 104 100 32 24 r3
+ pline 90 98 108 94 s=muted
+ pline 90 138 108 142 s=muted
+ pline 150 100 168 118 164 136
+ circle 164 141 6 f=accent2
+end
+pose folded | body s=0.7
+pose returned
+pose calling | body r=6 | backpack f=accent

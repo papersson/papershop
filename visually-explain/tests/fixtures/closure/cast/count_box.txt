@@ -1,0 +1,22 @@
+part jar pivot 100 120
+ path M62 62 Q44 66 44 86 L44 168 Q44 182 58 182 L142 182 Q156 182 156 168 L156 86 Q156 66 138 62 Z f=accent2
+ curve 51 80 50 110 51 140 s=paper
+ rect 62 46 76 16 r3 f=accent2
+ line 62 54 138 54 s=muted
+end
+part lid pivot 56 46
+ rect 56 30 88 18 r4 f=accent2
+ rect 88 22 24 8 r3 f=accent2
+ line 60 40 140 40 s=muted
+end
+part number_tag pivot 100 66
+ line 76 62 76 89 s=muted
+ line 124 62 124 89 s=muted
+ rect 54 88 92 72 r6 f=paper
+ circle 76 93 3
+ circle 124 93 3
+ label 60 98 80 56
+end
+pose zero
+pose one | lid r=-18 y=-6 | number_tag r=7
+pose two | number_tag r=-5 s=1.06 f=accent

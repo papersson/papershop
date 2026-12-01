@@ -1,0 +1,23 @@
+rect 50 180 100 6 r3 f=accent2
+rect 58 14 84 166 r6 f=accent2
+line 58 30 142 30 s=muted
+rect 66 20 68 6 r2
+rect 68 36 64 42 r3 f=paper
+rect 68 82 64 42 r3 f=paper
+rep 5 0 7 line 72 132 128 132 s=muted
+circle 100 166 8
+circle 100 166 3 f=ink
+circle 126 166 3
+rect 62 180 14 6 r2 f=ink
+rect 124 180 14 6 r2 f=ink
+part own_number pivot 100 57 hidden
+ rect 72 40 56 34 r2 f=paper
+ path M134 50 L140 57 L134 64 Z f=ink
+end
+part heard_number pivot 100 103 hidden
+ rect 72 86 56 34 r2 f=paper
+ path M140 96 L134 103 L140 110 Z f=ink
+end
+pose listening
+pose waiting | own_number o=1 | heard_number o=1
+pose established | own_number o=1 f=accent | heard_number o=1

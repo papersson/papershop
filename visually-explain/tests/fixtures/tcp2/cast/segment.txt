@@ -1,0 +1,25 @@
+part segment pivot 100 100
+ part body pivot 100 102
+  rect 20 50 160 108 r4 f=accent2
+  pline 20 52 100 94 180 52
+  line 20 158 76 118 s=muted
+  line 180 158 124 118 s=muted
+ end
+ part syn_flag pivot 36 50 hidden
+  line 36 50 36 18
+  poly 36 18 66 27 36 36 f=accent2
+ end
+ part ack_flag pivot 164 50 hidden
+  line 164 50 164 18
+  poly 164 18 134 27 164 36 f=accent2
+ end
+ part seq_field pivot 64 124 hidden
+  rect 32 104 64 40 r3 f=paper
+ end
+ part ack_field pivot 136 124 hidden
+  rect 104 104 64 40 r3 f=paper
+ end
+end
+pose syn | syn_flag o=1 | seq_field o=1
+pose syn_with_ack | syn_flag o=1 | ack_flag o=1 | seq_field o=1 | ack_field o=1
+pose ack | ack_flag o=1 f=accent | ack_field o=1 s=accent

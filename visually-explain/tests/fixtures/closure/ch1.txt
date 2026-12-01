@@ -1,0 +1,56 @@
+B Two functions, one inside the other.
+S The code for a *closure* in JavaScript is short.
+> counter_code.type 1-7 @code
+S One function sits inside another.
+> counter_code.mark 4
+S Watch what happens to count.
+> counter_code.mark 2 @count
+S A closure is an inner function that keeps the variables from where it was written.
+> counter_code.mark 4 @inner
+
+B The first call builds the inner function.
+S Calling makeCounter opens a workshop.
+> counter_code.type 8-10
+> workshop.open
+S That first call runs only once.
+> counter_code.mark 8
+S Inside, count starts at zero.
+> count_box.zero
+> count_box -> workshop.workbench @zero
+S The workbench is the *lexical scope*: the variables visible where a function is written.
+> workshop.workbench
+S The workshop builds the inner function right there.
+> inner_function.folded
+> inner_function -> workshop.workbench @there
+S It waits there, folded up, not yet called.
+> inner_function.body
+
+B The workshop shuts and count goes along.
+S Then makeCounter returns that function, and we store it as next.
+> inner_function.returned
+> inner_function -> home
+S The workshop shuts.
+> workshop.closed
+S The inner function leaves the workshop with its jar.
+> count_box -> inner_function.backpack
+S But count rides along in the backpack.
+> inner_function.backpack @backpack
+S Nothing else keeps it alive.
+> count_box.zero
+
+B Each call to next changes the kept count.
+S We call next, and count becomes one.
+> inner_function.calling
+> count_box.one @one
+S Each call reads count, adds one, and returns it.
+> counter_code.mark 9
+S We call it again, and count becomes two.
+> counter_code.mark 10
+> count_box.two @two
+S makeCounter finished long ago.
+> workshop.door
+S Still, next reads and changes its own count.
+> count_box.number_tag (2)
+S The workshop stayed closed, and count lived on.
+> workshop.door
+> inner_function.backpack

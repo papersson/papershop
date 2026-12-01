@@ -1,0 +1,26 @@
+rect 132 30 16 40 f=accent2
+rect 26 70 148 110 f=accent2
+poly 14 76 100 22 186 76 f=accent2
+circle 100 54 10 f=paper
+line 100 44 100 64 s=muted
+line 90 54 110 54 s=muted
+line 12 180 188 180
+rect 58 96 84 84 f=paper
+part workbench pivot 100 136
+ rect 78 102 14 7 r1 f=accent2
+ line 85 109 85 128
+ rect 68 140 64 8 f=accent2
+ rect 120 130 14 10 f=accent2
+ line 127 126 127 130 s=muted
+ line 74 148 74 180
+ line 126 148 126 180
+ line 74 168 126 168 s=muted
+end
+part door pivot 100 96
+ rect 58 96 84 84 f=accent2
+ rep 6 0 12 line 58 108 142 108 s=muted
+ rect 90 168 20 5 r2
+end
+rect 52 86 96 10 r2 f=accent2
+pose open | door y=-30 o=0
+pose closed | door f=accent

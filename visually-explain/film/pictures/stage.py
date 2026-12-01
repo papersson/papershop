@@ -74,11 +74,13 @@ VALUE_FONT = 40     # a value in Geist Mono, as a pill: above TEXT_MIN, so a num
 TEXT_MIN = 34       # px of font size at 1080p, the least any words are shown at: a phone shows the frame at about a
                     # third, 11 px, the smallest type a phone's own interface sets (cap height about 24 px here)
 NUMBER_FONT = 40    # a numbered part's digit, under the member: read on a phone
-CODE_FONT, CODE_FONT_MIN = 38, 32  # code read on a phone: never under 32 px at 1080p
 CODE_LINE = 1.55    # line height in ems: code read while it is spoken needs air
-CODE_PAD = 44
+CODE_PAD = 1.2      # the panel's margin, in ems: the panel keeps its shape at any size, so it can glide and grow
 CODE_GUTTER = 3.0   # the line numbers' column, in ems
-CODE_SHARE = 0.48   # a code panel is at least this share of the width: half the frame is the code's
+CODE_SHARE = 0.5    # of the width, at most, a code panel takes beside drawings: the other half is theirs; alone it
+                    # fills the frame. Its type is never under TEXT_MIN
+CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG large text, which code at 34 px is);
+                    # a look whose second accent is a pale body colour sets its numbers in ink
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
 RING = 6            # the line around a pointed part, in pixels; it sits this far again outside the part
@@ -259,12 +261,18 @@ def _said(d: cast.Drawing, part: str, text: str, k: float) -> tuple:
 
 def _least(d: cast.Drawing, seated: dict, said: dict) -> float:
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
-    size, and its parts' words all sit apart: scaling the host is the first way to make room."""
+    size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
+    `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
     k = 0.2
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
-        boxes = [(g[0], b) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:] for g in guests], k))]
-        boxes += [(None, _said(d, part, text, k)) for part, text in said.items()]
+        boxes = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:3] for g in guests], k))]
+        words = [(None, _said(d, part, text, k)) for part, text in said.items()]
+        for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in boxes:  # a guest's own words, where it rests
+            kg = bw * k / gd.box[2]
+            words += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
+                      for x, y, w, h in (_said(gd, p, text, kg) for p, text in gsaid.items())]
+        boxes = [b[:2] for b in boxes] + words
         if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
                    for i, (g, p) in enumerate(boxes) for h, q in boxes[i + 1:]):
             break
@@ -272,12 +280,11 @@ def _least(d: cast.Drawing, seated: dict, said: dict) -> float:
     return k * d.box[2]
 
 
-def _code_size(code: story.Code) -> tuple[float, float]:
-    """A code panel: half the frame or more, the font shrinking (not under CODE_FONT_MIN) before it
-    outgrows the safe width, and only as tall as its lines."""
-    cols = max((len(l) for l in code.lines), default=1) + CODE_GUTTER
-    fs = max(CODE_FONT_MIN, min(CODE_FONT, (WIDTH * SAFE[0] - 2 * CODE_PAD) / (cols * MONO)))
-    return max(cols * MONO * fs + 2 * CODE_PAD, WIDTH * CODE_SHARE), len(code.lines) * CODE_LINE * fs + 2 * CODE_PAD
+def _code_size(code: story.Code, w: float, h: float) -> tuple[float, float]:
+    """A code panel as large as the room w x h lets its type be, and never set under TEXT_MIN."""
+    ew, eh = (max((len(l) for l in code.lines), default=1) + CODE_GUTTER) * MONO + 2 * CODE_PAD, len(code.lines) * CODE_LINE + 2 * CODE_PAD
+    fs = max(TEXT_MIN, min(w / ew, h / eh))
+    return ew * fs, eh * fs
 
 
 def _arrange(row, wide, nat, under, mode):
@@ -324,7 +331,8 @@ def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), c
     W, H = WIDTH * SAFE[0], HEIGHT * SAFE[1]
     x0, y0 = (WIDTH - W) / 2, (HEIGHT - H) / 2
     if code:  # one code block takes the side; a second goes under it
-        sizes = [_code_size(plan.code[a]) for a in code]
+        share = 1.0 if len(code) == len(group) else CODE_SHARE
+        sizes = [_code_size(plan.code[a], W * share, H / len(code)) for a in code]
         cw, y = max(w for w, _ in sizes), (HEIGHT - sum(h for _, h in sizes)) / 2
         cx = x0 + W - cw if len(code) < len(group) else (WIDTH - cw) / 2
         for a, (_, h) in zip(code, sizes):
@@ -417,7 +425,17 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         at[c.who] = "" if c.what == "home" else dock
     valued = {c.who for _, c in changes if c.verb == "pose" and c.value}  # who shows a value under it
     drawn = [a for a in order if "--" not in a and a.split(":")[0] not in plan.code]
-    need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes)) for a in drawn}  # never under an icon
+    def said(a, until=math.inf):
+        """The words sentences put on a member's parts by `until`, the longest each part is given."""
+        d, out = drawings[a.split(":")[0]], {}
+        for _, c in changes:
+            if c.verb == "point" and c.who == a and c.value and not _in_label(d, c.what) and onset[id(c)][0] < until:
+                out[c.what] = max(out.get(c.what, ""), _thin(c.value), key=len)
+        return out
+
+    # Never under an icon, its label's words at TEXT_MIN, and its parts' words apart wherever it goes
+    need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes),
+                   _least(drawings[a.split(":")[0]], {}, said(a)) if said(a) else 0.0) for a in drawn}
     guest = lambda a: (max(DOCK_MIN, need[a]), drawings[a.split(":")[0]].box[3] / drawings[a.split(":")[0]].box[2])
 
     def needs(until, focus):
@@ -432,14 +450,11 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             if (d := drawings[a.split(":")[0]]).screen is not None:
                 out[a] = SCREEN_TYPE / screens.FONT * d.box[2]
         for a in drawn:
-            d, said = drawings[a.split(":")[0]], {}
-            for _, c in changes:
-                if c.verb == "point" and c.who == a and c.value and not _in_label(d, c.what) and onset[id(c)][0] < until:
-                    said[c.what] = max(said.get(c.what, ""), _thin(c.value), key=len)
-            seated = {dock.partition(".")[2]: [(g, *guest(g)) for g in gs if came[g, dock] < until]
+            d, words = drawings[a.split(":")[0]], said(a, until)
+            seated = {dock.partition(".")[2]: [(g, *guest(g), drawings[g.split(":")[0]], said(g, until)) for g in gs if came[g, dock] < until]
                       for dock, gs in seats.items() if dock.split(".")[0] == a}
-            if any(seated.values()) or said:
-                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, said))
+            if any(seated.values()) or words:
+                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, words))
         return out
 
     def rest(who, dock, hp):
@@ -605,7 +620,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             lines = plan.code[member].lines
             typed = tuple(f if f else (0,) * len(lines[r])  # lines nobody types are there from the start
                           for r, f in enumerate(me["typed"] or [()] * len(lines)))
-            out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], light=tuple(lights[a]),
+            out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], tuple(me["moves"]), light=tuple(lights[a]),
                              typed=typed, marks=tuple(me["marks"]), lines=lines))
         else:
             first = plan.cast[member].poses[0]
@@ -912,7 +927,8 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     if d.screen is not None:
         return _screen(a, t, box, op, d, look, k)
     px = max(look.stroke * LINE, LINE_MIN / cast.THIN / (1 - 0.3 * look.wobble))  # scale the drawing, not its line; a thin line too stays visible
-    look = dataclasses.replace(look, stroke=math.ceil(px / k / 0.05) * 0.05)
+    small = min([1.0] + [q.scale for pose in d.poses.values() for q in pose.values()])  # a pose that shrinks a part thins its line
+    look = dataclasses.replace(look, stroke=math.ceil(px / k / small / 0.05) * 0.05)
     sh = shifts(a, t, d)
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f}) ' \
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
@@ -1070,13 +1086,16 @@ TOKEN = re.compile(r"(#.*|//.*)|(\"[^\"]*\"?|'[^']*'?)|(\b\d+\b)|([A-Za-z_]\w*)|
 
 def _code(a: Actor, t: float, i: int, box, op: float, col) -> str:
     """A quiet editor panel: line numbers, the typed part of each line, and a marked line's band.
-    Keywords in the accent, strings and numbers in the second accent, comments muted."""
-    fs = (box[3] - 2 * CODE_PAD) / (len(a.lines) * CODE_LINE)
-    lh, (x, y) = fs * CODE_LINE, box[:2]
+    Keywords in the accent, strings and numbers in the second accent, comments muted: each in ink when
+    its colour would not be seen on the panel."""
+    fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
+    lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
+    panel = cast._mix(col["paper"], col["ink"], 0.05)
+    seen = {k: v if cast._contrast(v, panel) >= CODE_SEEN else col["ink"] for k, v in col.items()}
     out = [f'<g opacity="{op:.3f}"><rect x="{x:.1f}" y="{y:.1f}" width="{box[2]:.1f}" height="{box[3]:.1f}" rx="18" '
            f'fill="{col["ink"]}" fill-opacity="0.05" stroke="{col["muted"]}" stroke-opacity="0.6" stroke-width="{LINE_MIN}"/>']
     for s, r in [m for m in a.marks if m[0] <= t][-1:]:  # the latest mark; a new one replaces it
-        out.append(f'<rect x="{x + 10:.1f}" y="{y + CODE_PAD + r * lh:.1f}" width="{box[2] - 20:.1f}" height="{lh:.1f}" '
+        out.append(f'<rect x="{x + 10:.1f}" y="{y + pad + r * lh:.1f}" width="{box[2] - 20:.1f}" height="{lh:.1f}" '
                    f'rx="8" fill="{col["accent"]}" opacity="{MARK * ease((t - s) / FADE):.3f}"/>')
     for r, frames_of in enumerate(a.typed):
         n = bisect.bisect_right(frames_of, i)
@@ -1084,11 +1103,11 @@ def _code(a: Actor, t: float, i: int, box, op: float, col) -> str:
             continue
         spans = []
         for m in TOKEN.finditer(a.lines[r][:n]):
-            c = (col["muted"] if m[1] else col["accent2"] if m[2] or m[3] else
-                 col["accent"] if m[4] in KEYWORDS else col["ink"])
+            c = (seen["muted"] if m[1] else seen["accent2"] if m[2] or m[3] else
+                 seen["accent"] if m[4] in KEYWORDS else col["ink"])
             spans.append(f'<tspan fill="{c}">{escape(m[0])}</tspan>')
-        base = y + CODE_PAD + r * lh + lh * 0.7
-        out.append(f'<text x="{x + CODE_PAD:.1f}" y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" '
-                   f'fill="{col["muted"]}">{r + 1}</text><text x="{x + CODE_PAD + CODE_GUTTER * MONO * fs:.1f}" '
+        base = y + pad + r * lh + lh * 0.7
+        out.append(f'<text x="{x + pad:.1f}" y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" '
+                   f'fill="{seen["muted"]}">{r + 1}</text><text x="{x + pad + CODE_GUTTER * MONO * fs:.1f}" '
                    f'y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" xml:space="preserve">{"".join(spans)}</text>')
     return "".join(out) + "</g>"
