@@ -118,3 +118,126 @@ narration check's business.
 Nearly all of it is re-hearing: the recogniser pads every excerpt to 30 s (about 0.5 s a sentence over
 ten workers, plus 7 s to start them). Measuring a one-minute film costs about 13 s before the checks, so
 the verifier takes about twice as long on a fresh film. The term change costs nothing measurable.
+
+# Second disclosed fix: written forms (2026-12-01)
+
+This fix changes how "voice says the narration" and "sentence times are true" read what the
+recogniser wrote, in `checks.py` (`WRITTEN`, `spoken()`, `spelled()`), lets "voice says the narration"
+fill a hole in the whole-film transcript (`voice_says()`, with `owned()` taken out of
+`sentence_times()` unchanged), documents both in `CHECKS.md`, and adds `tests/test_written.py`. Nothing else in the verifier changes. Evidence and scripts:
+`~/drafts/studio-rewrite/build/written-forms/`.
+
+## What failed
+
+**mrna-vaccine-1m-da6101** failed both checks. The narration spells codons as spaced letters ("U U U
+adds phenylalanine.", "It slides again, to G U U.", "The first codon, A U G, ..."), and the recogniser
+writes them joined: "UUU", "GUU", "a UG". Each spelled codon counted as three wrong words.
+
+**backprop-5m-d427ee** failed "voice says the narration" on "Two squared is four." and the sentence
+before it. That is not a written form: the whole-film transcript has nothing between 102.98 s and
+110.46 s, where the voice says "Squaring keeps the miss positive and punishes big ones. Two squared
+is four.", and then writes "Squaring At four is the loss". Heard alone, both sentences come back
+word for word ("Two squared is four."), and "sentence times are true" passes. The recogniser's
+whole-film pass dropped a stretch of speech.
+
+## What replaced it
+
+- **Written forms** read back as the words said, applied to what was heard: `°C` after a number
+  ("degrees celsius"), `°` ("degrees"), `$` before a number ("<number> dollars"), read back in the
+  declared text as well as in what was heard. `%` and `&` were already read by `words()` on both
+  sides. Only forms seen on real speech through the pinned recogniser are listed:
+  `°C` and `°` in fridge-5m-1112ba's transcript, `$` in Kokoro ("$5.") and espeak ("$10 .50").
+  Superscript two and three, `°F`, `+`, `=`, `×`, `÷`, `<`, `>`, `/`, `€` and `£` never came back in
+  74 sentences in each voice: the recogniser wrote "squared", "cubed", "plus", "equals", "1 over 2",
+  "50 euros", "212 degrees Fahrenheit" in words.
+- **Letters said one by one:** a stretch of single letters in the text compares equal to the same
+  letters heard joined in capitals (any stretch of two or more of them: "a UG" for "A U G"), and single
+  letters heard one after another compare equal to a declared word of exactly those letters written in
+  capitals ("G .U .U." for "GUU"). The same letters in the same order, nothing else.
+- **A hole in the whole-film pass:** where a stretch of detected speech lies in a declared sentence
+  and the whole-film transcript has no word over any of it, that sentence's words are taken from its
+  re-hearing alone (which "sentence times are true" already makes), in place of whatever the
+  whole-film pass wrote inside its span. Everywhere else the whole-film transcript is used as before;
+  the better of the two is never taken. Only backprop-5m-d427ee has a hole (two), of the 14 real films.
+
+## Cases
+
+`tests/test_written.py`, 59 tests (two of them the open hole below, as expected failures). Before is the verifier at c05a99d.
+
+| Case | | before | after |
+|---|---|---|---|
+| espeak: "U D P", "D N S", "H T T P", "A T P" heard joined (both checks) | honest | **fail** | pass |
+| espeak: "The letters are GUU." said "G, U, U" (both checks) | honest | **fail** | pass |
+| espeak: "U D P" said "T C P"; "H T T P" said "F T P"; "GUU" said "G, U, A" | dishonest | fail | fail |
+| heard "4°C.", "10°C.", "4°." for degrees (fridge-5m-1112ba) | honest | **fail** | pass |
+| heard "$5." for "five dollars" (Kokoro) | honest | **fail** | pass |
+| heard "UUU", "GUU", "a UG" (mrna film), "TCP", "G .U .U." for "GUU" | honest | **fail** | pass |
+| heard "50 %", "R &D", "G .U .U." for "G U U" | honest | pass | pass |
+| "°F" for Celsius; "4%" for "4 degrees"; "$5" for "five euros"; "50°" for "fifty percent" | dishonest | fail | fail |
+| "two cubed" for "two squared"; "GUA", "UGU" for "G U U"; "G U A", "G U U U" for "GUU"; "UDP", "TC" for "T C P" | dishonest | fail | fail |
+| espeak: "Each one costs $20." declared, "twenty dollars" said, heard "$20." (both checks) | honest | pass | pass |
+| declared "$5", heard "$5." or "five dollars"; declared "Fifty %" or "R&D", heard in words | honest | pass / **fail** | pass |
+| espeak: "The box sits at 4 °C." declared, "four degrees Celsius" said | honest | **fail** (narration) | pass |
+| espeak: "-10 °C" declared, "to C" said (heard "to sea"); heard "to degrees C." or "to C" (word errors) | dishonest | fail | fail |
+| declared "4 °C" or "4°", heard in words or as "4°C." | honest | **fail** | pass |
+| espeak: "C A T" declared, "cat" said whole; "cat" declared, "C, A, T" said (both checks) | dishonest | fail | fail |
+| espeak: "CAT means cat." declared, "C, A, T means C, A, T." said; "C A T means C A T." declared, "C. A. T. means cat." said (both checks) | dishonest | fail | fail |
+| "$5" declared, "five euros" heard; "C A T" and "cat" either way round | dishonest | fail | fail |
+| espeak, three sentences, the whole-film words over the middle one removed: said as declared | honest | **fail** | pass |
+| the same hole: other words said there; the middle sentence over silence (no hole); the middle sentence reversed (speech to the detector, other words heard alone) | dishonest | fail | fail |
+
+The word cases count the sentence's word errors (0 for honest, more for dishonest), since one wrong
+word in a short sentence is within the per-sentence limit by design. "50 percent" declared and "15
+percent" said compare equal before and after: every number is one token in `words()`, and a wrong
+number is the judges' business.
+
+## Review
+
+A GPT breaker reviewed the first version of this fix with real audio through the pinned recogniser and
+found two faults. A word said whole counted as its letters said one by one: "The letters are C A T."
+declared, espeak (en-us, 80 words a minute) saying "The letters are cat.", failed before and passed
+after, because the first version built "cat" from the declared letters and split the heard word. And
+an honest written form in the declared text failed: "It costs $5." declared, Kokoro saying "It costs
+five dollars." and heard "It costs $5.", passed before and failed after (33% word errors, "dollars"
+after the last word), because only the heard side read "$" as "dollars". Closed: letters and a joined
+word compare equal only where the joined form is in capitals, as the recogniser writes it heard or as
+the manifest declares it (the mirror case, "cat" declared and "C, A, T" said, passed the first
+version's narration check and now fails both); and the declared text has its written forms read back as the heard text does.
+Reading "°" back on the declared side as well changes one real verdict, from pass to fail; see below.
+
+A second round on the next version found one more, reproduced: permission to spell leaked from a
+capitalised word to a lower-case one. Declared "CAT means cat.", espeak (en-us, 80) saying "C, A, T
+means C, A, T." and never the word "cat": failed both checks before this fix (200% word errors), passed
+both after, because the declared words in capitals were kept as a set, so "CAT" let the letters heard
+for the lower-case "cat" join as well. Closed the conservative way on the declared side: a word written
+in capitals stands for letters only if the same text (the film for the narration check, the sentence
+for times) never writes it in lower case. The precise way, case for each declared occurrence, would
+need the alignment to know which occurrence it is matching, a larger change. The heard side already
+kept case for each word, so its mirror (declared "C A T means C A T.", espeak saying "C. A. T. means
+cat.", heard so) failed already and still does. Both are tests that fail both checks.
+
+The third and last round found one more, reproduced, and it is left open: declared "N A S A supports
+N A T O.", espeak (en-us, 80 and 150) saying "NASA supports NATO." as words, which the recogniser
+writes in capitals; it failed both checks before this fix (8 of 9 words) and passes both after. It is
+the residual already written down, that capitals are the only evidence of spelling, at its worst.
+Closing it would need a list of forms that may be spelled or a rule on how long a spelled letter lasts,
+and either would fail honest films in voices nobody has measured; what passes is the same letters
+naming the same thing, said as a word. It is a strict expected failure in `tests/test_written.py`,
+and stated in CHECKS.md. No fourth round was run.
+
+## Real films and fixtures
+
+Every check, before and after, on 53 films: the verifier's fixtures and variants and 14 real films
+(fridge-1m-10295a and its redo, fridge-1m-1120bb, fridge-5m-1112ba, fridge-5m-98ba82, sky-blue-1m-339537,
+the words-builder film, the old Studio's real film, shared-secret-5m, btree-1m-6ea697, git-commit-1m-ea2aec,
+tcp-handshake-1m-72f363, mrna-vaccine-1m-da6101, backprop-5m-d427ee). Three films change verdict:
+mrna-vaccine-1m-da6101 now passes "voice says the narration" (word error rate 9% to 0%) and "sentence times are true"; backprop-5m-d427ee now passes
+"voice says the narration" (two sentences wrong to none, word error rate 3%); and **one real film
+goes from pass to fail**: fridge-5m-98ba82 now fails "sentence times are true" on sentence 67 (258.56-
+260.63 s), declared "It cools all the way down to -10 °C." The voice did not say that: Kokoro's
+phonemiser has no sound for "°" and drops this "-10", so the voice says roughly "It cools all the way
+down to ... C", which the recogniser writes "...down to degrees C." Read back, the declared sentence
+ends "minus ten degrees celsius"; heard alone, it ends "degree c". This is the check now seeing a real
+fault it missed (the number and "Celsius" were never said), not an honest film failed. Its other
+checks do not change. No other verdict changed and no fixture expectation broke. Verifier suite: 225 passed, 1 skipped, 6 expected failures (the four open holes and this one, in two speeds), against
+168 before.

@@ -7,6 +7,7 @@ its reason in CHECKS.md, and the fixture that proves it.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import re
 from dataclasses import dataclass, field
@@ -106,6 +107,79 @@ def words(text: str) -> list[str]:
     return out
 
 
+# Written forms the pinned recogniser uses for spoken words, each seen on real speech (CHECKS.md,
+# "Written forms"), turned back into the words before words() reads them, in what was heard and in
+# what was declared alike: a declared "4 °C" is "four degrees Celsius", and a voice that says less
+# fails. words() already reads "%" as "percent" and "&" as "and", on both sides.
+WRITTEN = ((re.compile(r"°\s*c\b", re.I), " degrees celsius "),  # "4°C." for "4 degrees Celsius" (a real film)
+           (re.compile("°"), " degrees "),  # "4°." for "4 degrees" (the same film)
+           (re.compile(r"\$\s*(\d[\d,.]*)"), r" \1 dollars "))  # "$5." for "five dollars" (Kokoro, espeak)
+
+
+def spoken(text: str) -> str:
+    """The text with its written forms read back as the words said."""
+    for pattern, said in WRITTEN:
+        text = pattern.sub(said, text)
+    return text
+
+
+def said_words(text: str) -> list[str]:
+    """Declared text as words() reads it, written forms read back."""
+    return words(spoken(text))
+
+
+def heard_words(word: str) -> list[str]:
+    """One word the recogniser wrote, as words() reads it, written forms read back. A word it wrote in
+    capitals ("UUU", "GUU", "UG") stays in capitals: spelled() takes only those for letters said one
+    by one, never a word said whole ("cat")."""
+    ws = words(spoken(word))
+    return [w.upper() for w in ws] if re.fullmatch(r"[A-Z]{2,}", re.sub(r"[^A-Za-z]", "", word)) else ws
+
+
+def capitals(text: str) -> set[str]:
+    """The declared words written in capitals ("GUU", "TCP"), in words() form, and never otherwise:
+    "CAT means cat." holds the word "cat" said whole, so no "CAT" in it may stand for letters."""
+    ws = re.findall(r"[A-Za-z]+", text)
+    return {w.lower() for w in ws if len(w) > 1 and w.isupper()} - {w.lower() for w in ws if not w.isupper()}
+
+
+def spelled(ref: list[str], hyp: list, caps: set[str]) -> list:
+    """The heard words, in lower case, with letters said one by one matched to the same letters written
+    joined in capitals, either way round: "GUU" heard where the text has "G U U" becomes "g" "u" "u",
+    and "g" "u" "u" heard where the text has "GUU" (one of `caps`) becomes "guu". The same letters in
+    the same order, nothing else: "cat" heard, or declared, is a word, not three letters."""
+    vocab, runs_ = set(ref), {}
+    k = 0
+    while k < len(ref):  # every stretch of two or more single letters in the text, by its letters joined
+        j = k
+        while j < len(ref) and len(ref[j]) == 1 and ref[j].isalpha():
+            j += 1
+        for a in range(k, j):
+            for b in range(a + 2, j + 1):
+                runs_.setdefault("".join(ref[a:b]), ref[a:b])
+        k = max(j, k + 1)
+    out, i = [], 0
+    while i < len(hyp):
+        w, a, b = hyp[i]
+        if w.isupper() and w.lower() in runs_ and w.lower() not in vocab:
+            out += [(x, a, b) for x in runs_[w.lower()]]
+            i += 1
+            continue
+        j = i
+        while j < len(hyp) and len(hyp[j][0]) == 1 and hyp[j][0].isalpha():
+            j += 1
+        # a word the text has both joined and spelled out is left as heard: either reading is a guess
+        n = next((n for n in range(j, i + 1, -1)
+                  if (x := "".join(h[0] for h in hyp[i:n]).lower()) in caps and x in vocab and x not in runs_), None)
+        if n:
+            out.append(("".join(h[0] for h in hyp[i:n]).lower(), a, hyp[n - 1][2]))
+            i = n
+        else:
+            out.append((w.lower(), a, b))
+            i += 1
+    return out
+
+
 def plain_words(text: str) -> list[str]:
     """Lower-case words as written, a hyphen read as a space, numbers left alone: a term is a name, and
     "point" in "boiling point" is not a number."""
@@ -142,12 +216,13 @@ def level_db(x: np.ndarray, hop: int) -> np.ndarray:
 
 
 def hear(film: Film, m: media.Media) -> Heard:
-    hyp = [(w, s, e) for word, s, e in m.words for w in words(word)]
     ref, owner = [], []
     for k, s in enumerate(film.sentences):
-        ws = words(s.text)
+        ws = said_words(s.text)
         ref += ws
         owner += [k] * len(ws)
+    caps = capitals(" ".join(s.text for s in film.sentences))
+    hyp = spelled(ref, [(w, s, e) for word, s, e in m.words for w in heard_words(word)], caps)
     n = len(film.sentences)
     got, errors, counts, ref_of = [[] for _ in range(n)], [0] * n, [0] * n, {}
     last = 0
@@ -325,6 +400,16 @@ def manifest_coherent(film, m, h):
 # --- words -------------------------------------------------------------------------------------------
 
 def voice_says(film, m, h):
+    # A hole in the recogniser's whole-film pass: detected speech inside a declared sentence with no word
+    # written over it (backprop-5m-d427ee: 7.5 s of speech, two sentences, dropped). Only there, the
+    # sentence's words are the ones it is heard saying alone; everywhere else the whole-film transcript.
+    segs, sounding, owner = owned(film, m, h)
+    holes = sorted({k for (a, b), k in zip(segs, owner) if k >= 0 and not any(s < b and e > a for _, s, e in m.words)})
+    if holes:
+        alone = heard_alone(film, m, segs, owner, sounding)
+        spans = [(film.sentences[k].start, film.sentences[k].end) for k in holes]
+        kept = [w for w in m.words if not any(a <= (w[1] + w[2]) / 2 <= b for a, b in spans)]
+        h = hear(film, dataclasses.replace(m, words=sorted(kept + [w for k in holes for w in alone[k]], key=lambda w: w[1])))
     total = sum(h.sizes)
     wer = sum(h.errors) / max(total, 1)
     # A short sentence may lose one word to the recogniser; beyond that, at most half its words.
@@ -335,7 +420,8 @@ def voice_says(film, m, h):
     if wrong:
         s = film.sentences[max(wrong)[1]]
         bad.append(f"{len(wrong)} sentences are not what the voice says, e.g. at {s.start:.2f} s \"{s.text[:60]}\"")
-    return ok("voice says the narration", "words", bad, f"word error rate {wer:.0%}", wer=wer, wrong_sentences=len(wrong))
+    return ok("voice says the narration", "words", bad, f"word error rate {wer:.0%}", wer=wer, wrong_sentences=len(wrong),
+              holes=len(holes))
 
 
 _FRAMES: dict = {}
@@ -418,7 +504,7 @@ def heard_alone(film, m, segs, owner, sounding) -> list[list[tuple[str, float, f
     for s, heard in zip(film.sentences, media.rehear(clips, film.work)):
         t0, ws = max(s.start - REHEAR_PAD, 0.0), []
         for word, a, b in heard:
-            for w in words(word):
+            for w in heard_words(word):
                 if not (w == "#" and ws and ws[-1][0] == "#"):  # "four" "fifty" is one number, as words() makes it
                     ws.append((w, t0 + a, t0 + b))
         out.append(ws)
@@ -486,18 +572,24 @@ def edge(ref, hyp, pairs, at, runs_, declared) -> str | None:
     return None
 
 
-def sentence_times(film, m, h):
-    """Every stretch of detected speech lies in a declared sentence, each sentence begins and ends at
-    detected speech, and each declared span, heard alone, says its own sentence from first to last word."""
-    ss, bad = film.sentences, []
+def owned(film, m, h):
+    """The stretches of detected speech, the sounding audio, and the sentence each stretch lies in (the
+    most overlap, give or take TIME_TOL), or -1."""
     segs, sounding = voiced(m, h)
     owner = []
     for a, b in segs:
-        over = [min(b, s.end + TIME_TOL) - max(a, s.start - TIME_TOL) for s in ss]
+        over = [min(b, s.end + TIME_TOL) - max(a, s.start - TIME_TOL) for s in film.sentences]
         k = int(np.argmax(over)) if over else -1
         owner.append(k if k >= 0 and over[k] > 0 else -1)
-        if owner[-1] < 0:
-            bad.append(f"speech at {a:.2f}-{b:.2f} s is in no declared sentence")
+    return segs, sounding, owner
+
+
+def sentence_times(film, m, h):
+    """Every stretch of detected speech lies in a declared sentence, each sentence begins and ends at
+    detected speech, and each declared span, heard alone, says its own sentence from first to last word."""
+    ss = film.sentences
+    segs, sounding, owner = owned(film, m, h)
+    bad = [f"speech at {a:.2f}-{b:.2f} s is in no declared sentence" for (a, b), k in zip(segs, owner) if k < 0]
     off = []
     for i, s in enumerate(ss):
         o = [ab for ab, k in zip(segs, owner) if k == i]
@@ -521,8 +613,9 @@ def sentence_times(film, m, h):
             unbroken[a:b] = True
     unbroken = [(a / 100, b / 100) for a, b in runs(unbroken)]
     for i, (s, heard) in enumerate(zip(ss, heard_alone(film, m, segs, owner, sounding))):
-        ref = [canon(w) for w in words(s.text)]
-        hyp = [(canon(w), a, b) for w, a, b in joined(words(s.text), heard)]
+        declared = said_words(s.text)
+        ref = [canon(w) for w in declared]
+        hyp = [(canon(w), a, b) for w, a, b in spelled(declared, joined(declared, heard), capitals(s.text))]
         pairs = align(ref, [w for w, _, _ in hyp])
         # Declared words not heard: an inserted word inside is the narration check's business, at the edges
         # it is this one's (edge()).

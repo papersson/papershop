@@ -56,8 +56,54 @@ Words heard alone are compared with the declared words after `words()` (lower ca
 token) and only these further equivalences: a unit's short form and its word ("nm", "nanometer",
 "nanometers"); a word the recogniser writes joined where the text has two ("shortlist", "short list"),
 as `words()` already reads a hyphen as a space; a number heard as the word that sounds like it ("2" as
-"too", "to", "for", "won", "ate"). Nothing else: a different word is a different word, however alike
-they sound.
+"too", "to", "for", "won", "ate"); and the two below ("Written forms"), which apply to both checks.
+Nothing else: a different word is a different word, however alike they sound.
+
+### Written forms
+
+The recogniser writes some spoken words in a written form. Before `words()` reads what was heard,
+these are read back as the words said (`checks.WRITTEN`), each one seen on real speech through the
+pinned recogniser:
+
+| Written | Read as | Seen |
+|---|---|---|
+| `°C` after a number | "degrees celsius" | "4°C.", "10°C." in a real film (fridge-5m-1112ba, Kokoro, whole-film transcript) |
+| `°` | "degrees" | "4°." in the same film |
+| `$` before a number | "<number> dollars" | "$5." for "It costs five dollars." (Kokoro); "$10 .50" for "ten dollars and fifty cents" (Kokoro, espeak) |
+| `%` | "percent" | "50 %", "15 %", "75 %" (Kokoro, espeak); already in `words()` |
+| `&` | "and" | "R &D", "Q &A" (Kokoro, espeak); already in `words()` |
+
+Not listed, because the recogniser did not produce them on speech in either voice (evidence:
+`~/drafts/studio-rewrite/build/written-forms/heard*.json`, 74 sentences in each voice): `²` and `³` ("two squared",
+"x squared", "ten centimeters cubed" are written in words), `°F` ("212 degrees Fahrenheit"), `+`, `=`,
+`×`, `÷`, `<`, `>`, `/` ("1 over 2"), `€`, `£` ("50 euros", "40 pounds"). "Ten dollars and fifty cents"
+still loses "and" and "cents": the cents come as a separate token, ".50".
+
+The declared text is read back the same way, in both checks: a declared "$5" is "<number> dollars",
+"4 °C" is "<number> degrees celsius", "4°" is "<number> degrees" ("%" and "&" were already read on both
+sides by `words()`). A voice that says less fails: Kokoro's phonemiser has no sound for "°", and
+fridge-5m-98ba82's "-10 °C" is spoken "to ... C", heard "degrees C.", which is not "degrees celsius".
+
+**Letters said one by one** (`checks.spelled`). A stretch of single letters in the declared text
+compares equal to the same letters heard joined, in the same order, when the recogniser wrote them in
+capitals: declared "U U U", heard "UUU"; declared "A U G", heard "a UG" (any stretch of two or more of
+its letters). The other way round, single letters heard one after another compare equal to a declared
+word that is exactly those letters written in capitals, and nowhere in the text in lower case ("CAT means cat." holds the word said whole, so neither is letters): declared "GUU", heard "G .U .U.". Nothing else:
+"GUA" or "UGU" for "G U U" is still a different word, and so is a word in lower case on either side:
+declared "C A T", heard "cat" (the word said whole), or declared "cat", heard "C, A, T". Case is kept for each word the recogniser writes, so a heard "CAT" lets only itself stand for letters;
+the declared side is judged per text (the film for the narration check, the sentence for times). Capitals are
+the only evidence of spelling: the recogniser writes letters said one by one in capitals and a word said
+whole in lower case on every case measured, but nothing else tells them apart, so letters it wrote in
+lower case ("ug" for espeak's "A U G") are not taken as spelled, and a word declared in capitals and
+said whole ("TCP" said as one word) would pass. The same hole the other way round: a pronounceable
+acronym declared as spaced letters and said as a word passes, because the recogniser writes it in
+capitals either way: declared "N A S A supports N A T O.", espeak saying "NASA supports NATO." as two
+words (`test_acronym_said_as_a_word_fails`, a strict expected failure). Closing it would need a list of
+forms that may be spelled or a rule on how long a spelled letter lasts, and either would fail honest
+films in voices nobody has measured; what passes is the same letters naming the same thing.
+A word the text has both joined and spelled out is left as heard. Seen: "UUU", "GUU", "a UG" in a real
+film (mrna-vaccine-1m-da6101, Kokoro); "TCP", "UDP", "DNS", "HTTP", "a TP" for the letters spoken
+apart (Kokoro, espeak); "G .U .U." and "G, U, U" for letters said one by one.
 
 Measured on z840: a 31 s fixture in about 9 s, the real one-minute film in 13 s.
 
@@ -143,6 +189,16 @@ lose only one, so an invented sentence of any length cannot hide in a long film.
 honest fixture 2%, two of six sentences replaced 34%. With Kokoro at 0.6%, 15% has a wide margin; it
 stays there because a recogniser mishears jargon ("SYN-ACK", "HMAC"), and the per-sentence rule does
 the catching. Fixture: `narration_differs`.
+
+A hole in the whole-film transcript is filled, and nothing else: where a stretch of detected speech
+("How speech is located") lies in a declared sentence and the recogniser's whole-film pass wrote no
+word over any of it, that sentence's words are the ones it is heard saying alone (as for "sentence
+times are true"), in place of whatever the whole-film pass wrote inside its span. backprop-5m-d427ee's
+whole-film pass wrote nothing for 7.5 s of speech, two sentences that heard alone are word for word;
+no other real film has a hole. A sentence declared over silence has no detected speech and so no hole,
+and speech in a hole that is heard alone as other words still fails (`tests/test_written.py`). A word
+the whole-film pass stretches over the edge of a hole keeps it from counting: such a hole is left as
+it is, as before.
 
 **sentence times are true.** 0.3 s is the delay at which a viewer notices the picture leading or
 trailing its words. Against detected speech and each sentence heard alone ("How speech is located"):
