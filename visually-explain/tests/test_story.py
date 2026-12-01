@@ -344,3 +344,55 @@ def test_refuses_occurrence_zero(at):
 ])
 def test_refuses_arguments_a_verb_does_not_take(plan, change):
     refused(swap(HASH, "> table.filled", change), parse_plan(plan, 1), "takes")
+
+
+
+# --- the narration names what was asked ----------------------------------------------------------
+
+TCP_ASKED = "Why does TCP need a three-way handshake?"
+UNNAMED = swap(TCP, "S Maybe that reply got lost on the way.", "S Maybe that reply got lost.")  # as the real film:
+OPENING = "S A laptop wants to talk to a server."  # the mechanism well told, and never TCP or handshake
+
+
+def opening(text, said):
+    return swap(text, OPENING, f"S {said}")
+
+
+@pytest.mark.parametrize("request_, words", [
+    (TCP_ASKED, ("handshake", "need", "tcp", "way")),  # "three" is a number, "why" and "does" ask
+    ("Explain to me how a JSON parser works, in a short video", ("json", "parser")),
+    ("How do 3 Raft nodes elect a leader?", ("elect", "leader", "nodes", "raft")),
+])
+def test_a_request_is_about_its_words_less_function_words_and_numbers(request_, words):
+    assert story.request_words(request_) == words
+
+
+def test_a_one_minute_film_that_never_names_the_request_is_refused_with_its_words():
+    plan = parse_plan(TCP_PLAN, 1)
+    parse_chapter(UNNAMED, plan, 1)  # without a request there is nothing to name
+    with pytest.raises(Refusal, match=r"says 0 of the words .*\(handshake, need, tcp, way\); say at least 2") as e:
+        parse_chapter(UNNAMED, plan, 1, TCP_ASKED)
+    assert e.value.line == 1  # the repair turn is pointed at the opening, where the naming belongs
+
+
+def test_two_request_words_are_enough_a_plural_and_a_possessive_counting():
+    plan = parse_plan(TCP_PLAN, 1)
+    named = opening(UNNAMED, "A laptop wants to talk to a server, and TCP's handshakes start it.")
+    assert parse_chapter(named, plan, 1, TCP_ASKED).sentences[0].text.endswith("handshakes start it.")
+    with pytest.raises(Refusal, match="says 1 of the words"):
+        parse_chapter(opening(UNNAMED, "A laptop wants to talk to a server over TCP."), plan, 1, TCP_ASKED)
+
+
+def test_a_spoken_form_counts_as_the_written_one():
+    plan = parse_plan(TCP_PLAN, 1)
+    parse_chapter(opening(UNNAMED, "A laptop wants to send a server some jason."), plan, 1, "How is JSON sent?")
+    with pytest.raises(Refusal, match=r"says 0 of the words .*\(json, sent\); say at least 1"):  # two words: one is enough
+        parse_chapter(UNNAMED, plan, 1, "How is JSON sent?")
+
+
+def test_a_longer_film_is_checked_over_all_its_chapters_at_once():
+    plan = parse_plan(TCP_PLAN, 1)
+    first = parse_chapter(opening(UNNAMED, "A laptop wants to talk to a server over TCP."), plan, 1)
+    story.check_request(TCP_ASKED, [first, parse_chapter(TCP, plan, 1)])  # tcp, then "way" in "on the way"
+    with pytest.raises(Refusal, match="says 1 of the words"):
+        story.check_request(TCP_ASKED, [first, parse_chapter(UNNAMED, plan, 1)])

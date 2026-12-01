@@ -5,6 +5,7 @@ The viewer: an undergraduate in the middle of studying, stuck on a page or curio
 The story:
 - Pick the one mechanism and state it as one rule. Stay inside it: no second mechanism, no tour of alternatives.
 - Pick one small, true example with real values and carry it through the whole film. Work every value out yourself on the X line, step by step, and check each one: the chapter writers may use only the values you write there. Few numbers, and only ones the film says and shows.
+- Name what was asked in the asker's own words. The title says them, and the thing they asked about is a term of the first chapter: asked "How does a B-tree stay balanced?", the title says B-tree and balanced, and "B-tree" is a term, never only a paraphrase like "the sorted tree".
 - Make it specific to this question. Choose the example, the cast and the first picture for this topic; do not reuse a stock shape.
 - The film opens on one concrete thing on a nearly empty screen, said in one plain sentence. Not "Here's…", "Here are…", "This is…", "Imagine…" or a question.
 - The film ends on the picture that sums the mechanism up, and stops there: no moral, no recap, no description of the screen.

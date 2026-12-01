@@ -125,6 +125,51 @@ def _list(field: str) -> tuple[str, ...]:
     return tuple(x.strip() for x in field.split(",") if x.strip())
 
 
+# What a request is about: its words, less these. Function words, and the words a request asks with
+# ("explain", "show me", "a short video") rather than what it asks about; the verifier's list, so a film
+# the parser takes is one the verifier finds about its request.
+FUNCTION = set("""a an the and or but of to in on at by for with from into onto about as is are was were be been being it
+its this that these those what why how when where which who whom whose do does did can could should would will shall may
+might must not no yes than then there here so such very just only also each every some any all more most other our your
+their his her my me we you they them us i he she explain explains explained explaining show shows showing describe
+describes walk through work works working make makes film video minute minutes second seconds short simple simply use
+using used like one two get gets let lets happen happens happening""".split())
+# Numbers, as the verifier drops them: one is said and written many ways ("three", "3"), so never counts as asked.
+NUMBERS = set("""zero three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen
+eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion""".split())
+SPOKEN = {"json": "jason", "sql": "sequel", "syn": "sin"}  # the voice's spell-outs: the written and the spoken form count alike
+ABOUT = 2  # of the request's words the narration says: one would let a film on something else through on a stray word
+
+
+def _plain(text: str) -> list[str]:
+    """Lower-case words, a hyphen read as a space, numbers and possessives dropped."""
+    text = re.sub(r"\d+(?:[.,^]\d+)*|['’]s\b", " ", text.lower().replace("-", " "))
+    return re.findall(r"[a-z]+", text)
+
+
+def _stem(word: str) -> str:
+    """Five letters are enough to match "handshake" with "handshakes"; a shorter word must match whole."""
+    return SPOKEN.get(word, word)[:5]
+
+
+def request_words(request: str) -> tuple[str, ...]:
+    """The words a request is about: its words of three letters or more, less FUNCTION words and numbers."""
+    return tuple(sorted({w for w in _plain(request) if len(w) >= 3 and w not in FUNCTION | NUMBERS}))
+
+
+def check_request(request: str, chapters: list[Chapter]) -> None:
+    """The film's narration, all chapters together, says at least ABOUT of the request's words (one, when the
+    request has only one or two), or a Refusal naming them: whoever asks about a thing should hear it named."""
+    wanted = request_words(request)
+    need = 0 if not wanted else 1 if len(wanted) <= 2 else ABOUT
+    said = {_stem(w) for ch in chapters for s in ch.sentences for w in _plain(s.text)}
+    found = [w for w in wanted if _stem(w) in said]
+    if len(found) < need:
+        raise Refusal(0, f"the narration says {len(found)} of the words the viewer asked with "
+                         f"({', '.join(wanted)}); say at least {need} of them as the viewer wrote them, in the first "
+                         "beat, so they hear that this is what they asked about")
+
+
 def parse_plan(text: str, chapters: int) -> Plan:
     """The plan for a film of this many chapters, or a Refusal."""
     one, cast, code, heads, owner = {}, {}, {}, [], {}
@@ -293,8 +338,9 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set, fail) -> None:
             shown.setdefault(who, (plan.cast[who.split(":")[0]].poses[0], ""))
 
 
-def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
-    """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair."""
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
+    """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
+    request, a one-chapter film must name it (check_request); a longer film is checked once all are in."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -406,6 +452,10 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
             check_cast(plan, [named(chapter)])
         except Refusal as r:
             refusals.append(Refusal(end, r.reason))
+        try:
+            check_request(request, [chapter])
+        except Refusal as r:
+            refusals.append(Refusal(1, r.reason))
     if refusals:
         refusals.sort(key=lambda r: r.line)
         raise Refusal(refusals[0].line, "".join([refusals[0].reason, *(f"\nline {r.line}: {r.reason}" for r in refusals[1:])]))

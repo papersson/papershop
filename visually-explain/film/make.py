@@ -227,7 +227,8 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None)
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
-    write = lambda n: lambda: once_more(lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n)), f"ch{n}")
+    write = lambda n: lambda: once_more(
+        lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n), request=request), f"ch{n}")
     tasks = [asyncio.ensure_future(chapter(film, n, write(n))) for n in range(1, len(film.plan.heads) + 1)]
     await tasks[0]
     say(f"first {film.f / 'ch1.mp4'}")
@@ -237,6 +238,10 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None)
             story.check_cast(film.plan, [story.named(ch) for ch, _ in done])
         except story.Refusal as r:  # an idle member costs a drawing nobody sees, not the film
             log({"what": "cast", "refused": r.reason})
+        try:
+            story.check_request(request, [ch for ch, _ in done])
+        except story.Refusal as r:  # the chapter writers were told; a whole film is not written again for this
+            log({"what": "request", "refused": r.reason})
     await finish(film, [e for _, e in done])
 
 

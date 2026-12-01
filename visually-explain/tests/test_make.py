@@ -64,7 +64,7 @@ class Film:
         self.note("plan end")
         return story.parse_plan(self.plan_text, self.chapters), self.plan_text
 
-    def chapter(self, plan, n, log=print, on_line=None):
+    def chapter(self, plan, n, log=print, on_line=None, request=""):
         self.note(f"ch{n} start")
         point = plan.heads[n - 1].point
         self.notes.append(point)
@@ -123,7 +123,7 @@ def test_a_repaired_chapter_speaks_only_the_sentences_that_changed(monkeypatch, 
     f = Film(monkeypatch, tmp_path)
     good = f.chapter
 
-    def chapter(plan, n, log=print, on_line=None):  # the first answer's lines, then the repaired answer's
+    def chapter(plan, n, log=print, on_line=None, request=""):  # the first answer's lines, then the repaired answer's
         for line in chapter_text("table").replace("number 3.", "number three.").splitlines():
             on_line(line)
         return good(plan, n, log, on_line)
@@ -204,7 +204,7 @@ def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
     calls = []
     good = f.chapter
 
-    def chapter(plan, n, log=print, on_line=None):
+    def chapter(plan, n, log=print, on_line=None, request=""):
         calls.append(n)
         if len(calls) == 1:
             raise story.Refusal(3, "too short")

@@ -127,6 +127,19 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert len(ch.sentences) == 16
 
 
+def test_the_chapter_writer_hears_the_request_and_the_parser_holds_it_to_it(procs):
+    scripts, started = procs
+    unnamed = HASH.replace("table", "row").replace("hash", "sum")  # the same film saying one of the request's words
+    scripts += [([unnamed, HASH], 0.0)]
+    plan, asked = story.parse_plan(HASH_PLAN, 1), "How does a hash table handle collisions?"
+    log = []
+    ch, text = writers.chapter(plan, 1, log=log.append, request=asked)
+    prompt, repair = started[0].prompts
+    assert f'The viewer asked: "{asked}"' in prompt and "say at least two of collisions, handle, hash, table" in prompt
+    assert "{" not in prompt
+    assert "says 1 of the words" in repair and text == HASH and log[0]["refused"]
+
+
 def bounded(call, seconds=3.0):
     """call() run in a thread; what it returned or raised, or 'stuck' if it is still waiting."""
     got = ["stuck"]

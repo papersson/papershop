@@ -204,9 +204,10 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
     return write(prompt, lambda t: story.parse_plan(t, minutes), _expect(450 + 70 * minutes), "plan", log, on_line)
 
 
-def chapter(plan: story.Plan, n: int, log=print, on_line=None):
-    """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan()."""
-    last, many = len(plan.heads), len(plan.heads) > 1
+def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""):
+    """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
+    request is what the viewer asked, in their words; the narration names it (story.check_request)."""
+    last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
     fill = {
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
         "{opening}": "Your first sentence shows one concrete thing on a nearly empty screen and says one plain "
@@ -220,10 +221,14 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None):
             [f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}" for m in plan.cast.values()] +
             [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()]),
         "{n}": str(n), "{chapters}": str(last), "{point}": plan.heads[n - 1].point,
+        "{asked}": f"Name what was asked in your first beat, in the viewer's own words: say "
+                   f"{'at least two' if len(asked) > 2 else 'one'} of {', '.join(asked)}, as they wrote them."
+                   if n == 1 and asked else "",
+        "{request}": request or plan.title,  # after the placeholders above, so a brace in the request is left alone
         "{plan}": story.plan_text(plan),  # last, so nothing in it is taken for a placeholder
     }
     prompt = (PROMPTS / "chapter.md").read_text()
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    return write(prompt, lambda t: story.parse_chapter(t, plan, n), _expect(900), f"ch{n}", log, on_line)
+    return write(prompt, lambda t: story.parse_chapter(t, plan, n, request), _expect(900), f"ch{n}", log, on_line)
