@@ -259,3 +259,11 @@ def test_a_direction_tells_the_drawer_its_manner():
         b = cast.brief(CARD, plan(), cast.look(plan(), name))
         assert cast.MANNERS[name] in b and "Look:" not in b
     assert "Look: warm, mechanical" in cast.brief(CARD, plan())
+
+
+def test_a_label_is_read_like_every_other_number():
+    for bad in ("label 66 82 68", "label 66 82 68 nan", "label 66 82 68 1e9", "label 180 82 68 40", "label 66 82 -5 40"):
+        with pytest.raises(story.Refusal):
+            cast.parse_drawing(KEY_CARD.replace("end\npose rest", f"{bad}\nend\npose rest"), CARD)
+    with pytest.raises(story.Refusal):  # one place for the name
+        cast.parse_drawing(KEY_CARD.replace("end\npose rest", "label 66 82 68 40\nlabel 66 82 68 40\nend\npose rest"), CARD)

@@ -251,10 +251,15 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         elif head == "end":
             stack = stack[:-1] or [""]
         elif head == "label":
-            v = [_num(w, n) for w in args.split() if NUM.fullmatch(w)]
-            if len(v) < 4 or min(v[2:4]) <= 0:
-                raise story.Refusal(n, f"label X Y W H: a clear area for the name, width and height above 0; got {line!r}")
-            label = (stack[-1], *v[:4])
+            w = args.split()
+            if len(w) != 4:
+                raise story.Refusal(n, f"label X Y W H: four numbers, a clear area for the name; got {line!r}")
+            x, y, lw, lh = (_num(v, n) for v in w)  # the one way a drawing's number is read
+            if label:
+                raise story.Refusal(n, "a second label: a member's name is set in one place")
+            if lw <= 0 or lh <= 0 or x < 0 or y < 0 or x + lw > W or y + lh > H:
+                raise story.Refusal(n, f"{line!r}: the label must have a width and height and lie inside the canvas {W}x{H}")
+            label = (stack[-1], x, y, lw, lh)
         else:
             copies = [np.eye(3)]
             while m := re.match(r"(rep|ring)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)", line):
