@@ -10,11 +10,11 @@ The story:
 - The film ends on the picture that sums the mechanism up, and stops there: no moral, no recap, no description of the screen.
 
 The cast: drawn characters and objects that stand for the parts of the mechanism, never generic boxes or labels. Two to six members, code blocks counted, shared by every chapter, and every one used.
-- Parts: the pieces that move or light on their own, and the places another member can go (a slot a key drops into, a hand that holds a card). Name each one.
+- Parts: the pieces that move, light or are pointed at on their own (each card of a row, each line of a form), and the places another member can go (a slot a key drops into, a hand that holds a card). Name each one.
 - Poses: every state any chapter will show it in. The first pose is how it first appears.
 - Size: small, medium or wide (wide is a row or a table that spans the screen; at most one).
 
-Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. Avoid a term that contains another term (not both "hash" and "hash function").
+Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another (not both "hash" and "hash function").
 
 Format. One record per line, a tag letter, a space, the content, in this order:
 T <title>

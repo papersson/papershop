@@ -173,13 +173,16 @@ def test_refuses_an_undeclared_member():
     refused(swap(HASH, "> table.filled", "> drawer.open"), parse_plan(HASH_PLAN, 1), "'drawer' is not in the plan")
 
 
-def test_refuses_an_undeclared_pose():
-    e = refused(swap(HASH, "> table.filled", "> table.glowing"), parse_plan(HASH_PLAN, 1), "table has no pose 'glowing'")
+def test_refuses_a_name_that_is_neither_pose_nor_part():
+    e = refused(swap(HASH, "> table.filled", "> table.glowing"), parse_plan(HASH_PLAN, 1),
+                "table has no pose or part 'glowing'; its poses are empty, clash, filled, its parts slot0, slot1")
     assert e.line == HASH.splitlines().index("> table.filled") + 1
 
 
-def test_refuses_a_part_used_as_a_pose():
-    refused(swap(HASH, "> table.filled", "> table.slot2"), parse_plan(HASH_PLAN, 1), "a part of table, not a pose")
+def test_a_part_after_the_dot_points_at_it():
+    ch = parse_chapter(swap(HASH, "> table.filled", "> table.slot2 (bee, guy) @key"), parse_plan(HASH_PLAN, 1), 1)
+    s = next(s for s in ch.sentences if s.text.startswith("Each entry keeps"))
+    assert s.changes[0] == story.Change("point", "table", "slot2", "bee, guy", word=4)  # Each entry keeps its *key*
 
 
 def test_refuses_an_undeclared_part():
@@ -258,7 +261,7 @@ def test_refuses_a_term_introduced_on_a_still_picture():
 def test_every_refused_line_is_named_at_once():
     bad = swap(swap(HASH, "> table.filled", "> table.glowing"), "> table.clash @collision", "> table.clash @clash")
     e = refused(bad, parse_plan(HASH_PLAN, 1), "line 21: @clash")
-    assert "line 27: table has no pose 'glowing'" in str(e)
+    assert "line 27: table has no pose or part 'glowing'" in str(e)
 
 
 def test_refuses_hold_beside_a_change():
@@ -274,6 +277,7 @@ def test_refuses_hold_beside_a_change():
     ("L warm, mechanical\n", "", "no L line"),
     ("collision, chain, chaining", "collision, chain, chaining, Collision", "already belongs"),
     ("T How", "Title How", "every line is a tag"),
+    ("collision, chain, chaining", "collision, chain, chaining, hash", "'hash' is inside term 'hash function'"),
     ("| rest, slide | small", "| rest, exit | small", "not \\["),
 ])
 def test_refuses_a_malformed_plan(old, new, match):

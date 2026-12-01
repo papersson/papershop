@@ -87,7 +87,7 @@ def test_a_refused_answer_gets_one_repair_turn_from_the_same_writer(procs):
     log = []
     ch, text = writers.write("p", lambda t: story.parse_chapter(t, story.parse_plan(HASH_PLAN, 1), 1), 5, "ch1", log.append)
     assert text == HASH and len(ch.sentences) == 16
-    assert len(started) == 1 and "at line 27: table has no pose 'glowing'; its poses are empty, clash, filled" in started[0].prompts[1]
+    assert len(started) == 1 and "at line 27: table has no pose or part 'glowing'" in started[0].prompts[1]
     assert "refused" in log[0] and log[0]["attempt"] == 1
     assert log[1]["won"] and log[1]["repair"] and log[1]["tokens"] == len(HASH) // 4
 

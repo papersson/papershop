@@ -27,6 +27,7 @@ S <one spoken sentence>
 The changes, each optionally ending in @word, the word of this sentence the change lands on (@word#2 for its second occurrence; without @word it starts with the sentence):
   id.pose               the member takes one of its poses from its C line
   id.pose (value)       and shows a short value, at most 14 characters
+  id.part               points at one part of the member until the sentence ends: which slot, which line, which number the sentence means (row.card_4 (16) @sixteen)
   id -> other.part      the member moves into a part of another member
   id -> home            it goes back to its own place
   a -- b                a line is drawn from one member to another
@@ -34,7 +35,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   code.type 1-3         a code block types those lines
   code.mark 2           a code block marks one line
   hold                  nothing changes
-id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot comes a pose, never a part: to show something in a part, move it there with ->. Use hold rarely, at most one sentence in five: the sentence that introduces a term always changes the picture.
+id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. Use hold rarely, at most one sentence in five: the sentence that introduces a term always changes the picture.
 
 What each member can do, and nothing else:
 {members}

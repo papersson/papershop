@@ -49,9 +49,9 @@ class Plan:
 
 @dataclass(frozen=True)
 class Change:
-    verb: str  # "pose", "move", "link", "exit", "type", "mark" or "hold"
+    verb: str  # "pose", "point", "move", "link", "exit", "type", "mark" or "hold"
     who: str = ""  # "tag", or "tag:guy" for a named second instance; empty for hold
-    what: str = ""  # pose name | "table.slot2" or "home" | the other member | "1-3" | "2"
+    what: str = ""  # pose name | part name | "table.slot2" or "home" | the other member | "1-3" | "2"
     value: str = ""  # a short text the member shows with its pose
     word: int | None = None  # index into Sentence.words it lands on; None starts with the sentence
 
@@ -189,6 +189,12 @@ def parse_plan(text: str, chapters: int) -> Plan:
     if not CAST_SIZE[0] <= len(cast) + len(code) <= CAST_SIZE[1]:
         raise Refusal(len(lines), f"{len(cast) + len(code)} cast members and code blocks; "
                                   f"a film has {CAST_SIZE[0]} to {CAST_SIZE[1]}")
+    terms = [t for h in heads for t in h.terms]
+    for a in terms:
+        for b in terms:
+            if a != b and _uses(b, a):
+                raise Refusal(len(lines), f"term {a!r} is inside term {b!r}: a chapter saying {b!r} would use "
+                                          f"{a!r} too; keep one, or name one another way")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
     return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads))
@@ -246,13 +252,13 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
     if base in plan.code:
         fail(f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
     member_ = plan.cast[base]
-    if verb not in member_.poses:
-        kind = f"{verb!r} is a part of {base}, not a pose" if verb in member_.parts else f"{base} has no pose {verb!r}"
-        fail(f"{kind}; its poses are {', '.join(member_.poses)}")
+    if verb not in member_.poses and verb not in member_.parts:
+        fail(f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
+             f"its parts {', '.join(member_.parts)}")
     value = m[4] or ""
     if m[3] or len(value) > MOST_VALUE:
         fail(f"the value ({value or m[3]}) must be in brackets and at most {MOST_VALUE} characters")
-    return Change("pose", m[1], verb, value, word)
+    return Change("pose" if verb in member_.poses else "point", m[1], verb, value, word)
 
 
 def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
