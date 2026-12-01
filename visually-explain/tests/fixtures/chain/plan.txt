@@ -1,0 +1,8 @@
+T How does a hash table handle collisions?
+R A hash table lets keys that land in the same bucket share it by chaining them into a short list, so no key overwrites another.
+X The hash table has 5 buckets, numbered 0 to 4. The hash function is the key divided by 5, keeping the remainder. Key 12: 12 = 2×5 + 2, so the remainder is 2 and it goes to bucket 2. Key 22: 22 = 4×5 + 2, so the remainder is 2 and it also goes to bucket 2, which is a collision with 12. Key 8: 8 = 1×5 + 3, so the remainder is 3 and it goes to bucket 3. The result is bucket 2 holding the chain 12 then 22, bucket 3 holding 8, and buckets 0, 1 and 4 empty.
+L warm, paper
+C key_card | a key written on a paper card | number, tail_hook | in_hand, stamped, resting, chained | small
+C hash_machine | the hash function, a brass stamping press that turns a key into a bucket number | key_chute, number_plate | idle, stamping | medium
+C bucket_row | the hash table, a row of five numbered drawers | bucket_0, bucket_1, bucket_2, bucket_3, bucket_4 | empty, one_filled, chained | wide
+H 1 Keys that land in the same bucket do not overwrite each other: they hang one after another in a chain inside it. | hash table, hash function, bucket, collision, chaining | opens: bucket_row empty with five closed drawers and key_card 12 in_hand beside it | closes: bucket_row chained with key_card 12 and key_card 22 chained in bucket_2, key_card 8 resting in bucket_3, and bucket_0, bucket_1 and bucket_4 empty, with hash_machine idle

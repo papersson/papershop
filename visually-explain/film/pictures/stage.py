@@ -393,16 +393,21 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             first_move.setdefault(c.who, (k, c.what))
     # Who rests where, in order of arrival, and the least size each member is shown at. A member going to a
     # part of something that itself rests in another touches it instead (a finger on a card in a slot).
-    seats, touch, at, came = {}, set(), {}, {}
+    # One going to a part of its own kind that rests somewhere joins it there, after it: a chain.
+    seats, touch, at, came, chain = {}, set(), {}, {}, {}
     for _, c in changes:
         if c.verb != "move":
             continue
-        if c.what != "home" and at.get(c.what.split(".")[0]):
+        target = c.what.split(".")[0]
+        if c.what != "home" and at.get(target) and target.split(":")[0] == c.who.split(":")[0]:
+            chain[id(c)] = at[target]
+        dock = chain.get(id(c), c.what)
+        if c.what != "home" and at.get(target) and id(c) not in chain:
             touch.add((c.who, c.what))
-        elif c.what != "home" and c.who not in seats.setdefault(c.what, []):
-            seats[c.what].append(c.who)
-            came[c.who, c.what] = onset[id(c)][0]
-        at[c.who] = "" if c.what == "home" else c.what
+        elif c.what != "home" and c.who not in seats.setdefault(dock, []):
+            seats[dock].append(c.who)
+            came[c.who, dock] = onset[id(c)][0]
+        at[c.who] = "" if c.what == "home" else dock
     valued = {c.who for _, c in changes if c.verb == "pose" and c.value}  # who shows a value under it
     drawn = [a for a in order if "--" not in a and a.split(":")[0] not in plan.code]
     need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes)) for a in drawn}  # never under an icon
@@ -544,12 +549,13 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                     me["fills"].append((t0, c.what, c.value))
                 me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset else _thin(c.value)))
             elif c.verb == "move":
-                host, (hx, hy, hw, hh) = c.what.split(".")[0], homes[c.who]
+                dock = chain.get(id(c), c.what)
+                host, (hx, hy, hw, hh) = dock.split(".")[0], homes[c.who]
                 hp = pos[host][:3] if host in pos else (hx + hw / 2, hy + hh / 2, hw) if host == "home" else \
                     (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2])
-                b = hp if c.what == "home" else rest(c.who, c.what, hp)
-                me["moves"].append(Move(t0, t1, pos[c.who][:3], b, "" if c.what == "home" else c.what))
-                pos[c.who] = (*b, "" if c.what == "home" else c.what)
+                b = hp if c.what == "home" else rest(c.who, dock, hp)
+                me["moves"].append(Move(t0, t1, pos[c.who][:3], b, "" if c.what == "home" else dock))
+                pos[c.who] = (*b, "" if c.what == "home" else dock)
             elif c.verb == "link":
                 links[f"{c.who}--{c.what}"] = (t0, min(leave[c.who], leave[c.what]), (c.who, c.what))
                 lights[f"{c.who}--{c.what}"] = []

@@ -1,0 +1,38 @@
+rect 14 22 292 122 r4 f=accent2
+rect 10 14 300 10 r3 f=accent2
+rect 22 144 12 6 f=ink
+rect 286 144 12 6 f=ink
+line 20 124 300 124 s=muted
+part bucket_0 pivot 46 74
+ rect 20 30 52 90 r3 f=paper
+ rect 24 34 44 82 r2 s=muted
+ rect 30 42 32 14 r2 s=muted
+ path M34 96 Q46 106 58 96 Z f=ink
+end
+part bucket_1 pivot 103 74
+ rect 77 30 52 90 r3 f=paper
+ rect 81 34 44 82 r2 s=muted
+ rect 87 42 32 14 r2 s=muted
+ path M91 96 Q103 106 115 96 Z f=ink
+end
+part bucket_2 pivot 160 74
+ rect 134 30 52 90 r3 f=paper
+ rect 138 34 44 82 r2 s=muted
+ rect 144 42 32 14 r2 s=muted
+ path M148 96 Q160 106 172 96 Z f=ink
+end
+part bucket_3 pivot 217 74
+ rect 191 30 52 90 r3 f=paper
+ rect 195 34 44 82 r2 s=muted
+ rect 201 42 32 14 r2 s=muted
+ path M205 96 Q217 106 229 96 Z f=ink
+end
+part bucket_4 pivot 274 74
+ rect 248 30 52 90 r3 f=paper
+ rect 252 34 44 82 r2 s=muted
+ rect 258 42 32 14 r2 s=muted
+ path M262 96 Q274 106 286 96 Z f=ink
+end
+pose empty
+pose one_filled | bucket_2 s=1.08 y=4
+pose chained | bucket_2 s=1.1 y=4 f=accent | bucket_3 s=1.08 y=4

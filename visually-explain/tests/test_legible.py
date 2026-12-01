@@ -20,7 +20,7 @@ from film.pictures import stage
 from film.pictures.stage import FPS, HEIGHT, WIDTH
 
 FIXTURES = Path(__file__).parent / "fixtures"
-FILMS = ("hash", "mrna", "tcp", "fridge")
+FILMS = ("hash", "mrna", "tcp", "fridge", "chain")  # chain: a key hung on another key in a bucket (a film made end to end)
 LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a third, so 11 px, the smallest
                  # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
 LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
@@ -171,19 +171,32 @@ def test_a_labelled_member_shows_its_name_inside_itself_large_enough_to_read(nam
 
 
 @pytest.mark.parametrize("name", FILMS)
-def test_members_resting_in_one_member_never_pile_up(name):
+def test_members_at_rest_never_pile_up(name):
+    """Any two members resting in others, in one host or in two, apart; one resting in the other aside."""
+    assert _resting_overlaps(name, pointers=False) == []
+
+
+@pytest.mark.xfail(strict=True, reason="a pointer comes from one side only, as drawn; turning it to the side with room is not built")
+def test_a_pointer_lies_across_no_other_member():
+    assert _resting_overlaps("hash", pointers=True) == []
+
+
+def _resting_overlaps(name, pointers):
+    """Pairs of members at rest that overlap; a pointer (resting on something itself at rest) only when asked."""
     plan, ch, drawings, tl = film(name)
-    faults = []
+    byid, faults = {a.id: a for a in tl.tracks}, []
     for i in frames_of(tl):
         t = i / FPS
-        rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)
-                and not drawings[stage.docked(a, t).split(".")[0].split(":")[0]].label]
+        rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
+        points = {a.id for a, _ in rest if stage.docked(byid[stage.docked(a, t).split(".")[0]], t)}
+        rest = [(a, b) for a, b in rest if (a.id in points) == pointers or a.id not in points]
         for j, (a, p) in enumerate(rest):
             for b, q in rest[j + 1:]:
-                if stage.docked(a, t).split(".")[0] == stage.docked(b, t).split(".")[0] and \
+                if b.id != stage.docked(a, t).split(".")[0] and a.id != stage.docked(b, t).split(".")[0] and \
                         overlap(p, q) > 0.03 * min(p[2] * p[3], q[2] * q[3]):  # a sliver: 3 % of the smaller
-                    faults.append((round(t, 2), a.id, b.id))
-    assert faults == [], faults[:12]
+                    if not pointers or a.id in points or b.id in points:
+                        faults.append((round(t, 2), a.id, b.id))
+    return faults[:12]
 
 
 @pytest.mark.parametrize("name", FILMS)

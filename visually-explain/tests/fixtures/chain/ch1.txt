@@ -1,0 +1,51 @@
+B Five drawers wait for keys.
+S A *hash table* is a row of five drawers, and key 12 waits beside it.
+> bucket_row.empty @table
+> key_card.in_hand @12
+S Each drawer is a *bucket*, numbered zero to four.
+> bucket_row.bucket_4 @four
+S The *hash function* is the rule that picks the bucket: divide the key by five, keep the remainder.
+> hash_machine.idle @hash
+
+B Key 12 finds its bucket.
+S Twelve is two times five, plus two.
+> key_card -> hash_machine.key_chute @Twelve
+S The press stamps that remainder onto the card.
+> hash_machine.stamping
+> key_card.stamped (2)
+S The remainder is two, so it drops into bucket two.
+> key_card -> bucket_row.bucket_2 @two#2
+> bucket_row.one_filled
+
+B Key 22 arrives.
+S Now 22 arrives.
+> key_card:k22.in_hand @22
+S Four times five, plus two: remainder two again.
+> key_card:k22 -> hash_machine.key_chute @Four
+> key_card:k22.stamped (2) @two
+S The rule can't send it anywhere else, and bucket two already holds 12.
+> bucket_row.bucket_2 @two
+S That's a *collision*: two keys, one bucket.
+> bucket_row.bucket_2 @collision
+S Nothing gets overwritten.
+> hold
+S With *chaining*, the new key hangs after the old one inside the bucket.
+> key_card:k22 -> key_card.tail_hook @hangs
+> bucket_row.chained @chaining
+S Both keys stay, one after the other.
+> key_card.chained
+> key_card:k22.chained
+
+B Key 8 goes alone.
+S Key 8 is one times five, plus three.
+> key_card:k8.in_hand @8
+> key_card:k8 -> hash_machine.key_chute @one
+S Its remainder is three, so it sits alone in bucket three.
+> key_card:k8 -> bucket_row.bucket_3 @three#2
+> key_card:k8.resting
+S Buckets zero, one and four stay empty.
+> hash_machine.idle
+> bucket_row.bucket_0 @zero
+S Bucket two now holds 12 then 22, and bucket three holds 8.
+> bucket_row.bucket_2 @two
+> bucket_row.bucket_3 @three

@@ -1,0 +1,18 @@
+rect 28 54 132 100 r4 f=paper s=muted
+rect 24 50 132 100 r4 f=accent2
+poly 136 50 156 70 136 70 f=paper
+line 136 50 156 70
+line 24 66 136 66 s=muted
+circle 38 104 6 f=paper
+part number pivot 98 105
+ rect 46 72 104 66 r6 s=muted
+ label 50 76 96 58
+end
+part tail_hook pivot 156 104 hidden
+ path M156 104 L170 104 Q184 104 184 117 Q184 130 172 130 Q164 130 164 122
+ circle 156 104 4 f=accent2
+end
+pose in_hand
+pose stamped | number s=1.12
+pose resting | number s=1
+pose chained | tail_hook o=1 s=accent

@@ -1,0 +1,29 @@
+part flywheel pivot 100 18
+ line 30 18 170 18 thick
+ circle 24 18 7 f=ink
+ circle 176 18 7 f=ink
+ rect 90 11 20 14 r3 f=accent2
+end
+rect 14 174 172 12 r2 f=accent2
+rect 24 40 16 134 f=accent2
+rect 160 40 16 134 f=accent2
+rect 18 26 164 14 r3 f=accent2
+rect 96 40 8 24 f=paper
+rep 4 0 5 line 96 43 104 46 s=muted thin
+part ram pivot 100 70
+ rect 70 62 60 16 r2 f=accent2
+ rect 84 78 32 6 f=ink
+ line 40 70 70 70 s=muted
+ line 130 70 160 70 s=muted
+end
+part key_chute pivot 100 96
+ line 40 106 58 106 s=muted
+ line 142 106 160 106 s=muted
+ path M54 86 L58 106 L142 106 L146 86 f=accent2
+end
+part number_plate pivot 100 142
+ rect 40 110 120 64 r3 f=accent2
+ label 42 113 116 58
+end
+pose idle
+pose stamping | ram y=10 | flywheel r=30 | number_plate f=accent s=1.04
