@@ -55,6 +55,7 @@ REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side 
                     # importance; a screen is read, so it takes most of the row
 SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
 SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it
+SCREEN_RING = 2.5   # px before the camera's zoom: about 6 px seen close, as a drawing's ring
 TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
@@ -864,9 +865,10 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float) ->
     out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, point[0] if point else None, rest)}</g>']
     if point:
         x, y, w, h = _extent(d, point[0])
-        out.append(f'<rect x="{box[0] + x * k - RING:.1f}" y="{box[1] + y * k - RING:.1f}" width="{w * k + 2 * RING:.1f}" '
-                   f'height="{h * k + 2 * RING:.1f}" rx="{1.5 * RING}" fill="none" stroke="{look.colours["accent"]}" '
-                   f'stroke-width="{RING}" opacity="{op * point[1]:.3f}"/>')
+        r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
+        out.append(f'<rect x="{box[0] + x * k - r:.1f}" y="{box[1] + y * k - r:.1f}" width="{w * k + 2 * r:.1f}" '
+                   f'height="{h * k + 2 * r:.1f}" rx="{r}" fill="none" stroke="{look.colours["accent"]}" '
+                   f'stroke-width="{r}" opacity="{op * point[1]:.3f}"/>')
     return "".join(out)
 
 
