@@ -398,6 +398,25 @@ def test_a_longer_film_is_checked_over_all_its_chapters_at_once():
         story.check_request(TCP_ASKED, [first, parse_chapter(UNNAMED, plan, 1)])
 
 
+@pytest.mark.parametrize("said, refused", [
+    ("The order number is 5561234567.", True),
+    ("It reads 556123-4567 on the form.", True),
+    ("Call 08 123 45 67 for help.", True),
+    ("It costs 1250 kronor in 2026.", False),
+    ("Slot 2 holds 14 keys.", False),
+])
+def test_a_long_number_is_never_read_aloud(said, refused):
+    from film.story import parse_chapter
+    plan = parse_plan(HASH_PLAN, 1)
+    text = f"B a\nS One key arrives.\n> hold\nS {said}\n> hold\n"  # a sentence first: refusals are then gathered
+    try:
+        parse_chapter(text, plan, 1)
+    except story.Refusal as r:
+        assert ("long number" in str(r)) == refused
+    else:
+        assert not refused
+
+
 # --- what the voice cannot say (story.UNSAID, measured from the voice's phonemes) -----------------------
 
 SAME = "S Same key, same number, every time."

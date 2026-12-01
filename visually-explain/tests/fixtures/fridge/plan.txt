@@ -1,0 +1,10 @@
+T How does a refrigerator move heat out of a cold box?
+R The refrigerant boils inside the box where it is colder than the box, so it takes heat in, and the compressor squeezes it so it condenses outside where it is hotter than the kitchen, so it gives that heat out.
+X Box at 4 °C, kitchen at 22 °C. Refrigerant R-134a at about 1 bar boils at -26 °C; 4 - (-26) = 30 °C colder than the box, so heat flows from the box into it. The compressor squeezes it to about 8 bar, where it condenses at about 31 °C; 31 - 22 = 9 °C hotter than the kitchen, so heat flows from it into the kitchen. The cycle then repeats.
+L cool, brushed steel
+C box | the cold box holding a milk carton at 4 °C | milk_carton, inner_wall | closed, warming | medium
+C refrigerant | a droplet of refrigerant fluid carrying heat around the loop | liquid_body, heat_load | liquid, vapor | small
+C evaporator | the coil inside the box where the refrigerant boils | coil_tube, cold_face | dripping, boiling | small
+C compressor | the pump that squeezes the vapor | piston, intake, outlet | idle, squeezing | medium
+C condenser | the coil outside the box where the vapor turns back to liquid | coil_tube, warm_face | hot, releasing | small
+H 1 The refrigerant boils at -26 °C in the evaporator and pulls heat out of the 4 °C box, then the compressor squeezes it to where it condenses at 31 °C in the condenser and pushes that heat into the 22 °C kitchen. | refrigerant, evaporator, compressor, condenser | opens: one milk carton in a closed box at 4 °C on a nearly empty screen | closes: the refrigerant droplet circling the loop, taking heat in at the evaporator and giving it out at the condenser

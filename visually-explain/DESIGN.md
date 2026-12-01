@@ -66,6 +66,12 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   can go.
 - `K id language`, then the code, each line indented by one space. Optional. A code block is a stock
   cast member with the verbs `type` and `mark`.
+- `W id | what it stands for | app`, then the screen's lines, each indented by one space. Optional. A
+  screen is an application's window (`windows`, `browser` or `excel`), written in a small notation
+  (`title`, `menu`, `tabs`, `column`, `field`, `row`, `message`, `prop`, `grid`, `buttons`, …; the full
+  list is in `prompts/plan.md`) and typeset by code in that application's own colours, never drawn.
+  Its parts are its fields, rows, messages, properties, grids, buttons and select; it is a cast member
+  of size `screen` with the one pose `shown`.
 - `H n point | terms it introduces | opens: … | closes: …`, one per chapter. A term belongs to exactly
   one chapter.
 
@@ -91,6 +97,7 @@ S That's a *collision*: two keys, one slot.
 | `id.pose` | the member takes a pose from its `C` line |
 | `id.pose (value)` | and shows a short value, at most 14 characters |
 | `id.part` | that part of the member is pointed at: it is lit and the rest of the member goes a little quiet, until the sentence ends |
+| `screen.part (value)` | on a screen: the field is pointed at and the value typed into it, up to 40 characters; it stays there |
 | `id -> other.part` | the member moves to that part of another member (`-> home` to go back) |
 | `a -- b` | a line is drawn from one member to another |
 | `id.exit` | the member leaves now |
@@ -115,9 +122,29 @@ member no chapter uses.
 - **One place to look.** The members a sentence changes are lit; every other member on stage goes
   quiet.
 - **Nothing outstays its words.** A member appears at its first mention and leaves at the end of the
-  beat that mentions it last.
-- **Where things are.** Places are solved on a grid from the members on stage and their sizes; a
-  member keeps its place while it is on stage. Overlap is checked by geometry and is an error.
+  beat that mentions it last. Words written on a member (its name, a value in its label, the words a
+  sentence put on one of its parts) are part of the member, not callouts: they stay while it does,
+  until a later value replaces them. A value shown as a pill under a member with no label lasts its beat.
+- **Words on their things.** A member with a label has its words in it, never beside it: an instance's
+  name (`card:dog` says dog) with its latest value, or a member's latest value. No words are set under
+  34 px of font at 1080p (`TEXT_MIN`: a phone shows the frame at a third, 11 px); where they would be,
+  the stage grows the member, then its host, before anything else. A part's words sit against the
+  part, on the side away from the member's middle.
+- **Pieces arrive one at a time.** A part some pose hides that a sentence names (`chain.bead_two
+  (valine)`) shows from that sentence on, whatever the pose says, and never before.
+- **Things rest apart.** Members resting in one part sit side by side along its longer side in the order
+  they came, never on top of each other; a host grows until they fit. A member going to a part of
+  something that itself rests in another points: its tip on the part's edge, its body outside it.
+- **Where things are.** Places are solved from the members on stage and their sizes: a row in order
+  of arrival, with the wide members under it or beside it, or the row as a column, whichever meets every
+  member's least size, fills the frame (`FILL`: 70 % on the longer side, half on the other) and draws the
+  most. A member keeps its place while it is on stage. Overlap is checked by geometry and is an error.
+- **Close shots.** The camera comes close only for a sentence about one part or one arrival; a sentence
+  of poses alone, about two members, or the last of its chapter shows the whole stage.
+- **Quiet stays readable.** A quiet member's ink keeps 4.5:1 against the paper (`cast.QUIET_INK`) and
+  no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
+- **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
+  camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
 - **Motion.** A change eases; a move travels on an arc and arrives on its word.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
   held for a breath.
@@ -137,6 +164,7 @@ nothing else reaches into it.
 | `story` | the plan and chapter formats, their parser, and the refusals above | text → `Plan`, `Chapter` |
 | `writers` | model calls: started ahead, streamed, a second attempt for a slow one, one repair turn | prompt → text |
 | `cast` | the drawing notation, compiled to shapes; poses; what code enforces on a drawing | text → `Drawing` |
+| `screens` | the screen notation, laid out as a window in its application's colours; a `Drawing` with a box a part | text → `Screen`, `Drawing` |
 | `words` | the voice kept warm; sentences in, audio and word times out | sentence → samples, word times |
 | `pictures` | `stage`: who is where, when, as a timeline. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |

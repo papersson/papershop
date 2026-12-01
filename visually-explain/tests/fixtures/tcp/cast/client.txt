@@ -1,0 +1,29 @@
+part client pivot 100 100
+ rect 14 22 136 96 r6 f=accent2
+ rect 22 30 120 78 r2 f=paper
+ poly 72 118 92 118 98 140 66 140 f=accent2
+ rect 48 140 68 8 r3 f=accent2
+ path M22 156 L146 156 L152 178 L16 178 Z f=accent2
+ rep 7 17 0 rect 26 161 12 5 r1 s=muted thin
+ rep 7 17 0 rect 24 169 12 5 r1 s=muted thin
+ rect 156 36 32 140 r4 f=accent2
+ line 160 100 184 100 s=muted
+ line 160 108 184 108 s=muted
+ circle 172 158 6
+ line 172 152 172 158 thin
+ part send_slot pivot 172 72
+  rect 159 58 26 28 r2 f=paper
+  line 159 90 185 90 s=muted
+ end
+ part own_number pivot 53 69
+  rect 28 48 50 42 r3 f=accent2
+  line 28 56 78 56 s=muted
+ end
+ part their_number pivot 111 69 hidden
+  rect 86 48 50 42 r3 f=paper
+  line 86 56 136 56 s=muted
+ end
+end
+pose idle
+pose waiting | own_number y=-6 | their_number o=1
+pose confirmed | their_number o=1 f=accent

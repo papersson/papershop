@@ -1,0 +1,47 @@
+B Instructions arrive in the cell.
+S A strand of vaccine *mRNA*, a set of written instructions, sits coiled in the cell.
+> strand.coiled
+S It teaches the cell to make a protein.
+> strand.stretched
+S A *ribosome*, the cell's reader, settles in.
+> ribosome.waiting
+S It grips the strand right at the start.
+> ribosome -> strand.cap
+
+B The first codon adds the first piece.
+S The letters come in groups of three, and each group is a *codon*.
+> strand.codon_one (AUG)
+S The first codon, A U G, sits in the ribosome.
+> ribosome -> strand.codon_one
+> ribosome.reading
+S It adds one *amino acid*, a single building block of protein: methionine.
+> chain.growing
+> chain.bead_one (methionine) @methionine
+S Each codon names exactly one amino acid.
+> hold
+
+B The ribosome slides on.
+S It slides one codon along.
+> ribosome -> strand.codon_two
+> strand.codon_two (UUU)
+S U U U adds phenylalanine.
+> chain.bead_two (phenylalanine) @phenylalanine
+S It slides again, to G U U.
+> ribosome -> strand.codon_three
+> strand.codon_three (GUU)
+S G U U adds valine.
+> chain.bead_three (valine) @valine
+S One more slide brings it to the last codon.
+> ribosome -> strand.codon_four
+> strand.codon_four (UUU)
+S U U U again adds phenylalanine.
+> chain.bead_four (phenylalanine) @phenylalanine
+S Nothing is skipped, and nothing is reordered.
+> hold
+
+B The chain matches the strand.
+S Twelve letters, four codons, four amino acids, in exactly the order the mRNA spells.
+> strand.read
+> ribosome.finished
+S The chain now holds the first four pieces of the spike protein.
+> chain.complete

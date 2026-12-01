@@ -1,0 +1,48 @@
+B Inside a closed box, a milk carton sits cold.
+S A milk carton sits in a closed box at 4 degrees.
+> box.closed (4 °C)
+> box.milk_carton @carton
+S A refrigerator moves heat out of that cold box and into a kitchen at 22 degrees.
+> box.warming (kitchen 22 °C) @heat
+
+B Inside the box, the refrigerant boils.
+S Inside the box, a coil called the *evaporator* lets liquid drip in.
+> evaporator.dripping
+> evaporator -> box.inner_wall
+S That liquid is the *refrigerant*, a fluid that carries heat around a loop.
+> refrigerant.liquid
+> refrigerant -> evaporator.coil_tube
+S At about 1 bar, it boils at minus 26 degrees.
+> evaporator.boiling (-26 °C) @boils
+S That's 30 degrees colder than the box, so heat flows into it.
+> refrigerant.vapor
+> refrigerant.heat_load (30 °C colder) @30
+
+B The compressor squeezes the vapor.
+S The vapor, now carrying that heat, enters the *compressor*, a pump that squeezes it.
+> refrigerant -> compressor.intake
+> compressor.squeezing
+S Squeezed to about 8 bar, it condenses at 31 degrees instead.
+> compressor.squeezing (8 bar) @8
+> refrigerant -> compressor.outlet
+
+B The condenser gives the heat away.
+S Outside, the *condenser* coil takes the hot vapor.
+> condenser.hot
+> refrigerant -> condenser.coil_tube
+S That's 9 degrees hotter than the kitchen, so heat flows out into it.
+> condenser.releasing (31 °C) @9
+S The liquid drops back toward the box.
+> refrigerant.liquid
+> refrigerant -> home
+
+B The loop repeats and carries the heat out.
+S Round and round, the droplet takes heat in at one coil and gives it out at the other.
+> refrigerant -> evaporator.coil_tube @in
+> refrigerant -> condenser.coil_tube @out
+S The compressor keeps squeezing.
+> compressor.piston
+> evaporator.cold_face
+S Heat from the 4 degrees box now sits in the 22 degrees kitchen.
+> box.closed (4 °C)
+> condenser.warm_face

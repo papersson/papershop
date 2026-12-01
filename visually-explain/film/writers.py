@@ -218,7 +218,11 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
                     "to the example, not what is on screen, and is no moral, lesson or recap." if n == last else
                     "End on your closing picture; the next chapter goes on from there.",
         "{members}": "\n".join(
-            [f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}" for m in plan.cast.values()] +
+            [f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}" for m in plan.cast.values()
+             if m.id not in plan.screens] +
+            [f"  {m.id}: a screen ({plan.screens[m.id].app}); its parts, each one pointed at with {m.id}.part, and typed into "
+             f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
+             for m in plan.cast.values() if m.id in plan.screens] +
             [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()]),
         "{n}": str(n), "{chapters}": str(last), "{point}": plan.heads[n - 1].point,
         "{asked}": f"In your first beat, say {'at least two' if len(asked) > 2 else 'one'} of these words "

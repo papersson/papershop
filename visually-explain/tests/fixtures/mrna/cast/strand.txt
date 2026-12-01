@@ -1,0 +1,37 @@
+part strand_tail pivot 278 70
+ curve 255 70 266 63 278 77 290 63 302 70 s=muted
+ rep 4 11 0 circle 262 82 3 s=muted
+end
+part codon_one pivot 80 70
+ poly 60 74 72 74 72 96 66 105 60 96 f=accent2
+ rect 74 72 12 32 r6 f=accent2
+ poly 88 74 100 74 100 104 94 98 88 104 f=accent2
+ rect 55 62 50 16 r3 f=accent2
+end
+part codon_two pivot 130 70
+ rect 110 72 12 32 r6 f=accent2
+ rect 124 72 12 32 r6 f=accent2
+ rect 138 72 12 32 r6 f=accent2
+ rect 105 62 50 16 r3 f=accent2
+end
+part codon_three pivot 180 70
+ poly 160 74 172 74 172 104 166 98 160 104 f=accent2
+ rect 174 72 12 32 r6 f=accent2
+ rect 188 72 12 32 r6 f=accent2
+ rect 155 62 50 16 r3 f=accent2
+end
+part codon_four pivot 230 70
+ rect 210 72 12 32 r6 f=accent2
+ rect 224 72 12 32 r6 f=accent2
+ rect 238 72 12 32 r6 f=accent2
+ rect 205 62 50 16 r3 f=accent2
+end
+part cap pivot 50 70
+ line 46 70 55 70
+ circle 32 70 16 f=accent2
+ circle 32 70 7 s=muted
+ line 32 54 32 63 s=muted
+end
+pose coiled | cap y=-14 r=-20 | codon_one y=-12 r=18 | codon_two y=10 r=-18 | codon_three y=-12 r=18 | codon_four y=10 r=-18
+pose stretched
+pose read | codon_one f=accent y=-8 | codon_two y=-4 | codon_three y=-4 | codon_four y=-4

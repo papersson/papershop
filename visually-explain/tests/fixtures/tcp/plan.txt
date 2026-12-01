@@ -1,0 +1,8 @@
+T Why does TCP need a three-way handshake?
+R Each side must have its own starting sequence number acknowledged by the other, and three messages are the fewest that do it, because the server's SYN and its ACK travel together in one.
+X The client picks sequence number 1000 and the server picks 5000. Message 1: client sends SYN with seq 1000. Message 2: server sends SYN and ACK together with seq 5000 and ack 1001, since the SYN uses up one number (1000 + 1 = 1001). Message 3: client sends ACK with ack 5001 (5000 + 1 = 5001). Both numbers are now confirmed: 2 SYNs plus 2 ACKs is 4 jobs, and the server's SYN and ACK share one message, so 3 messages carry them.
+L warm, paper-and-ink
+C client | the machine that opens the connection | own_number, their_number, send_slot | idle, waiting, confirmed | medium
+C server | the machine that answers | own_number, their_number, receive_slot | listening, waiting, confirmed | medium
+C segment | one message travelling between them | flag_tag, seq_stamp, ack_stamp | syn, syn_ack, ack | small
+H 1 Each side announces its own sequence number and waits for the other to acknowledge it, and the server folds its announcement and its acknowledgment into one message, so three messages settle both. | TCP, three-way handshake, sequence number, SYN, ACK | opens: one client with the number 1000 in its own_number, facing an empty space | closes: client and server both confirmed, with 1000 and 5000 each written on both sides

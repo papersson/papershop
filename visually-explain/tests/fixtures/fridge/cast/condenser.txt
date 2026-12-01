@@ -1,0 +1,16 @@
+part condenser pivot 100 110
+ rect 22 44 128 124 r4 f=accent2
+ rep 9 13 0 line 36 44 36 168 s=muted thin
+ rect 18 168 136 8 r2 f=muted
+ part coil_tube pivot 90 105
+  path M34 22 L34 55 L134 55 A12.5 12.5 0 0 1 134 80 L40 80 A12.5 12.5 0 0 0 40 105 L134 105 A12.5 12.5 0 0 1 134 130 L40 130 A12.5 12.5 0 0 0 40 155 L146 155 L146 184 thick
+  circle 34 22 5 f=paper
+  circle 146 184 5 f=paper
+ end
+ part warm_face pivot 172 115 hidden
+  curve 160 160 170 140 160 120 170 100 160 80 thick
+  curve 176 150 186 130 176 110 186 90 176 70 thick
+ end
+end
+pose hot | warm_face o=1 x=-4
+pose releasing | warm_face o=1 x=2 y=-6 s=accent

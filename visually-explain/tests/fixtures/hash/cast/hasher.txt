@@ -1,0 +1,37 @@
+part hasher pivot 100 110
+ part legs pivot 100 170
+  line 48 150 44 188 s=muted
+  line 152 150 156 188 s=muted
+ end
+ part input_slot pivot 100 36
+  poly 56 16 144 16 116 52 84 52 f=accent2
+  line 66 24 134 24 s=muted
+  rect 82 50 36 10 r2 f=paper
+ end
+ part body pivot 100 105
+  rect 38 58 124 94 r8 f=accent2
+  circle 88 104 34 f=paper
+  line 38 140 162 140 s=muted
+  rect 84 148 32 8 r2 f=paper
+ end
+ part gear pivot 88 104
+  ring 10 88 104 rect 85 78 6 9 r1 f=accent2
+  circle 88 104 20 f=accent2
+  circle 88 104 7 f=paper
+  ring 4 88 104 line 88 97 88 87 s=muted
+ end
+ part lamp pivot 142 76
+  circle 142 76 7 f=paper
+ end
+ part crank pivot 162 104
+  circle 162 104 5 f=ink
+  line 162 104 182 86
+  circle 182 86 5 f=accent2
+ end
+ part output_slot pivot 100 174
+  path M66 160 L134 160 L128 186 L72 186 Z f=accent2
+  line 72 166 128 166 s=muted
+ end
+end
+pose idle
+pose running | gear r=90 | crank r=150 | lamp f=ink | input_slot y=3 | output_slot y=-2

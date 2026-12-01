@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from .. import cast, story, words
+from .. import cast, screens, story, words
 
 FPS = 30
 WIDTH, HEIGHT = 1920, 1080
@@ -31,7 +31,6 @@ EXIT = 0.45         # an exit: as calm as an entrance
 RISE = 14           # an entrance rises this far into place: arrival without a whoosh
 MOVE = 0.9          # a journey: old Studio's travels took 0.7-1.2 s
 CAMERA = 1.1        # a camera move: slower than a member's journey, so the eye is carried, not pulled
-WAIT = 1.3          # a member waiting above the part it goes into is at most this many times its resting size
 LAND = 0.3          # the camera sets off this long after the change it frames has landed: one motion at a time
 CLOSE = 1.8         # the closest the camera comes: a part held large, the stage around it still sensed
 NEAR = 1.3          # a close shot brings its subject at least this much closer, or it is motion for nothing
@@ -50,16 +49,26 @@ TYPE_PAUSE = 2.2    # after punctuation and at a line's end a typist stops this 
 TYPE_SPACE = 0.6    # a space is quicker than a character, and silent: it changes no pixel
 TYPE_SLACK = 0.15   # typing finishes this long before its sentence ends
 SAFE = (0.88, 0.84)  # share of the frame's width and height an arrangement fills: large on a phone, clear of edges
+FILL = (0.7, 0.5)   # a group reaches this share of the frame on its longer side, and with a wide member (which
+                    # can go under or beside the rest) this on the other: margins are room to breathe, not paper
+                    # round a small drawing
 GUTTER = 0.22       # between members, in units of a small member's size
-REL = {"small": 1.0, "medium": 1.4, "wide": 3.6}  # longest side (a wide member's width), relative: size is importance
+REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side (a wide member's width), relative: size is
+                    # importance; a screen is read, so it takes most of the row
+SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
+SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it
+SCREEN_RING = 2.5   # px before the camera's zoom: about 6 px seen close, as a drawing's ring
+TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
 DOCK_MIN = 180      # px, and never less: a phone shows it at about 60 px, an app icon's size, so a drop in a pipe is seen
-STACK = 1.06        # a second arrival rests this many of its heights above the first: a pile, not a smear
+SEAT_GAP = 0.1      # between members resting in one part, side by side in order of arrival: a share of their size
 LINE = 2.0          # the film's one line width on screen, in pixels per unit of the look's stroke
-VALUE_FONT = 46     # a value in Geist Mono; a phone shows 1080p at about a third
-VALUE_MIN = 34      # px at 1080p: the least a value is ever shown at, the smallest type a phone reads at a third
-NUMBER_FONT = 40    # a numbered part's digit, under the member: read on a phone, quieter than a value
+LINE_MIN = 3.0      # px, and never less, a thin line too: a phone shows a third of it, one pixel, the least that survives
+VALUE_FONT = 40     # a value in Geist Mono, as a pill: above TEXT_MIN, so a number said is the first thing read
+TEXT_MIN = 34       # px of font size at 1080p, the least any words are shown at: a phone shows the frame at about a
+                    # third, 11 px, the smallest type a phone's own interface sets (cap height about 24 px here)
+NUMBER_FONT = 40    # a numbered part's digit, under the member: read on a phone
 CODE_FONT, CODE_FONT_MIN = 38, 32  # code read on a phone: never under 32 px at 1080p
 CODE_LINE = 1.55    # line height in ems: code read while it is spoken needs air
 CODE_PAD = 44
@@ -109,6 +118,7 @@ class Actor:
     marks: tuple[tuple[float, int], ...] = ()  # code: (starts, line index)
     ends: tuple[str, str] = ()  # link: from, to
     lines: tuple[str, ...] = ()  # code: its text
+    fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
 
 
 def _thin(value: str) -> str:
@@ -214,10 +224,46 @@ def _mul(m, n):
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
 
 
-def _docked_size(d: cast.Drawing, part: str, mover: cast.Drawing) -> float:
-    """A mover's width resting in a part, in the host's drawing units."""
+def _seats(d: cast.Drawing, part: str, guests, k: float) -> list[tuple]:
+    """Boxes, in the host's drawing units, of the members resting in one part, in order of arrival: side by
+    side along the part's longer side, centred on its pivot, each as large as its share of the part allows
+    and never under its own least size. `guests` are (least width in px, height / width); k is px a unit."""
     _, _, pw, ph = _extent(d, part) if part else (0, 0, d.box[2] / 2, d.box[3] / 2)
-    return DOCK_FILL * min(pw, ph * mover.box[2] / mover.box[3])
+    px, py = d.pivots[part] if part else (d.box[0] + d.box[2] / 2, d.box[1] + d.box[3] / 2)
+    n, col = len(guests), ph > pw
+    sizes = [(w := max(DOCK_FILL * (min(pw, ph / n / r) if col else min(pw / n, ph / r)), least / k), w * r)
+             for least, r in guests]
+    along = [h if col else w for w, h in sizes]
+    gap = SEAT_GAP * sum(along) / n
+    at, out = (py if col else px) - (sum(along) + gap * (n - 1)) / 2, []
+    for (w, h), a in zip(sizes, along):
+        out.append((px - w / 2, at, w, h) if col else (at, py - h / 2, w, h))
+        at += a + gap
+    return out
+
+
+def _said(d: cast.Drawing, part: str, text: str, k: float) -> tuple:
+    """Where a part's words sit, in the host's drawing units: a pill touching the part on the side away
+    from the member's middle, so the words of neighbouring parts alternate rather than collide."""
+    x, y, w, h = _extent(d, part)
+    pw, ph = len(text) * MONO * VALUE_FONT / k + VALUE_FONT / k, 1.5 * VALUE_FONT / k
+    below = y + h / 2 > d.box[1] + d.box[3] / 2
+    return (x + w / 2 - pw / 2, y + h + 8 / k if below else y - 8 / k - ph, pw, ph)
+
+
+def _least(d: cast.Drawing, seated: dict, said: dict) -> float:
+    """The least width in px a host is shown at so that what rests in its parts, each at its own least
+    size, and its parts' words all sit apart: scaling the host is the first way to make room."""
+    k = 0.2
+    while k < 50:  # one member resting in two parts is there at two times: it never meets itself
+        # guests apart from guests, words from words; words are drawn over whatever rests in a part
+        boxes = [(g[0], b) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:] for g in guests], k))]
+        boxes += [(None, _said(d, part, text, k)) for part, text in said.items()]
+        if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
+                   for i, (g, p) in enumerate(boxes) for h, q in boxes[i + 1:]):
+            break
+        k *= 1.04
+    return k * d.box[2]
 
 
 def _code_size(code: story.Code) -> tuple[float, float]:
@@ -228,11 +274,34 @@ def _code_size(code: story.Code) -> tuple[float, float]:
     return max(cols * MONO * fs + 2 * CODE_PAD, WIDTH * CODE_SHARE), len(code.lines) * CODE_LINE * fs + 2 * CODE_PAD
 
 
-def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]:
-    """Places for actors that share the stage. Code takes the right half; wide members a band at the
-    bottom; the rest a row above it in order of arrival. The arrangement is then scaled and centred
-    to fill the safe area, so one member alone is large and in the middle. A member that enters only
-    to go into another waits above its destination instead of holding a cell, when there is room."""
+def _arrange(row, wide, nat, under, mode):
+    """Cells in relative units, and the arrangement's width and height: the row in order of arrival, as
+    a line above the band of wide members ("under"), a line beside it ("beside"), or a column beside it
+    ("column"). A row member keeps `under` below it for its value."""
+    n, col, side = len(row), mode == "column", mode != "under"
+    ws, hs = [nat[a][0] for a in row], [nat[a][1] + under for a in row]
+    rw, rh = (max(ws, default=0), sum(hs) + GUTTER * max(0, n - 1)) if col else \
+        (sum(ws) + GUTTER * max(0, n - 1), max(hs, default=0))
+    bw, bh = max((nat[a][0] for a in wide), default=0), sum(nat[a][1] for a in wide) + GUTTER * max(0, len(wide) - 1)
+    gap = GUTTER if row and wide else 0
+    aw, ah = (rw + gap + bw, max(rh, bh)) if side else (max(rw, bw), rh + gap + bh)
+    cells, at, (rx, ry) = {}, 0.0, ((0, (ah - rh) / 2) if side else ((aw - rw) / 2, 0))
+    for a, w, h in zip(row, ws, hs):
+        cells[a] = (rx + (rw - w) / 2, ry + at, *nat[a]) if col else (rx + at, ry + (rh - h) / 2, *nat[a])
+        at += (h if col else w) + GUTTER
+    y = (ah - bh) / 2 if side else rh + gap
+    for a in wide:
+        cells[a] = (rw + gap if side else (aw - nat[a][0]) / 2, y, *nat[a])
+        y += nat[a][1] + GUTTER
+    return cells, aw, ah
+
+
+def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset()) -> dict[str, tuple]:
+    """Places for actors that share the stage. Code takes the right half; wide members a band under or
+    beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
+    scaled and centred to fill the safe area, so one member alone is large and in the middle; a member
+    that needs more room (`need`, px wide: its words, or what rests in it) is grown inside it. A member
+    that enters only to go into another waits above its destination instead of holding a cell, when there is room."""
     if any(t.split(".")[0] not in group or t.split(".")[0] in waits for t in waits.values()):
         return None  # a member waits above a host that is on stage, or not at all
     code = [a for a in group if a in plan.code]
@@ -240,18 +309,10 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
     wide = [a for a in group if a not in code and size(a) == "wide"]
     row = [a for a in group if a not in code and a not in wide and a not in waits]
     nat = {}
-    for a in group:
-        if a in code:
-            continue
+    for a in wide + row:
         _, _, bw, bh = drawings[a.split(":")[0]].box
         k = REL[size(a)] / (bw if size(a) == "wide" else max(bw, bh))
-        nat[a] = (bw * k, bh * k, stacks.get(a, 0.0) * k)  # width, height, room kept above for a pile
-    for a, target in waits.items():  # a waiter is about the size it will rest at, so its host stays large
-        host, part = target.split(".", 1)
-        hd, md = drawings[host.split(":")[0]], drawings[a.split(":")[0]]
-        hk = nat[host][0] / hd.box[2]
-        f = min(1.0, WAIT * _docked_size(hd, part, md) * hk / nat[a][0])
-        nat[a] = (nat[a][0] * f, nat[a][1] * f, nat[a][2] * f)
+        nat[a] = (bw * k, bh * k)
     places = {}
     W, H = WIDTH * SAFE[0], HEIGHT * SAFE[1]
     x0, y0 = (WIDTH - W) / 2, (HEIGHT - H) / 2
@@ -262,37 +323,35 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
         for a, (_, h) in zip(code, sizes):
             places[a], y = (cx, y, cw, h), y + h
         W = cx - x0 - 60  # px between the code and the drawings
-    rw = sum(nat[a][0] for a in row) + GUTTER * max(0, len(row) - 1)
-    under = VALUE_ROOM if any(not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
-    rh = max((nat[a][1] + nat[a][2] for a in row), default=0) + (under if row else 0)
-    bh = sum(nat[a][1] + nat[a][2] for a in wide) + GUTTER * max(0, len(wide) - 1)
-    aw, ah = max([rw] + [nat[a][0] for a in wide]), rh + bh + (GUTTER if row and wide else 0)
-    # A waiter hangs over its host's top, in the room kept there for the pile it is about to join: only
-    # what reaches higher than that room takes height from the arrangement.
-    over = max([nat[a][1] + GUTTER / 2 - nat[t.split(".")[0]][2] for a, t in waits.items()] + [0])
-    if nat and aw > 0:
-        s = min(W / aw, H / (ah + over))
-        left, top = x0 + (W - aw * s) / 2, y0 + (H - (ah + over) * s) / 2 + over * s
-        x = left + (aw - rw) * s / 2
-        for a in row:
-            w, h, room = (v * s for v in nat[a])
-            places[a] = (x, top + (rh * s - under * s - h - room) / 2 + room, w, h)
-            x += w + GUTTER * s
-        y = top + ah * s - bh * s
-        for a in wide:
-            w, h, room = (v * s for v in nat[a])
-            places[a] = (left + (aw * s - w) / 2, y + room, w, h)
-            y += h + room + GUTTER * s
-        for a, target in waits.items():  # above the part it will go into, clear of its host's pile
+    need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in need.items()}  # never more than the frame holds
+    under = VALUE_ROOM if any(a in valued and not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
+    best = None
+    for mode in ("under", "beside", "column") if row and wide else ("under", "column"):  # wide windows stack
+        g = dict(nat)
+        for _ in range(40):  # grow whoever is short of its need until it is met, or the arrangement can give no more
+            cells, aw, ah = _arrange(row, wide, g, under, mode)
+            s = min(W / aw, H / ah) if aw > 0 else 1.0
+            short = {a: need[a] / (g[a][0] * s) for a in g if need.get(a, 0) > g[a][0] * s + 0.01}
+            if not short:
+                break
+            g = {a: tuple(v * short.get(a, 1.0) * 1.002 for v in g[a]) if a in short else g[a] for a in g}
+        fills = sorted((aw * s / WIDTH, ah * s / HEIGHT), reverse=True) >= [FILL[0], FILL[1]] or len(cells) < 2
+        score = (not short, fills, sum(w * h for _, _, w, h in cells.values()) * s * s)  # needs met, the frame filled, the most drawn
+        if best is None or score > best[0]:
+            best = (score, cells, aw, ah, s)
+    if best and best[2] > 0:
+        _, cells, aw, ah, s = best
+        left, top = x0 + (W - aw * s) / 2, y0 + (H - ah * s) / 2
+        for a, (x, y, w, h) in cells.items():
+            places[a] = (left + x * s, top + y * s, w * s, h * s)
+        for a, target in waits.items():  # above the part it will go into, at the size it will rest at
             host, part = target.split(".", 1)
-            if host not in places or host in waits:
+            if host not in places:
                 return None
-            d, (hx, hy, hw, hh) = drawings[host.split(":")[0]], places[host]
-            k = hw / d.box[2]
-            w, h, _ = (v * s for v in nat[a])
-            f = max(1.0, DOCK_MIN / w)  # it waits at no less than the size it will rest at
-            w, h = w * f, h * f
-            px = hx + (d.pivots[part][0] - d.box[0]) * k
+            d, md, (hx, hy, hw, hh) = drawings[host.split(":")[0]], drawings[a.split(":")[0]], places[host]
+            w = max(DOCK_MIN, need.get(a, 0))
+            h = w * md.box[3] / md.box[2]
+            px = hx + (d.pivots[part][0] - d.box[0]) * hw / d.box[2]
             places[a] = (px - w / 2, hy - GUTTER * s / 2 - h, w, h)
             if places[a][1] < 0 or places[a][0] < 0 or places[a][0] + w > WIDTH:
                 return None
@@ -321,7 +380,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     changes = [(k, c) for k, s in enumerate(chapter.sentences) for c in s.changes]
 
     # When each change begins and lands, and when each actor arrives, leaves, and stops being at home.
-    onset, enter, first_move, stacks = {}, {}, {}, {}
+    onset, enter, first_move = {}, {}, {}
     for k, c in changes:
         t = spans[k][0] + (spoken[k].starts[c.word] if c.word is not None else 0.0)
         t0 = min(max(t - MOVE, spans[k][0] - LEAD), t - MOVE_MIN) if c.verb == "move" else t
@@ -330,15 +389,49 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             enter[a] = min(enter.get(a, math.inf), t0 - ENTER)  # there before anything lands in it
         if c.verb == "move":
             first_move.setdefault(c.who, (k, c.what))
-            if "." in c.what:  # a pile grows upward from the part: room is kept above the host
-                host, part = c.what.split(".", 1)
-                d = drawings[host.split(":")[0]]
-                n = len({e.who for _, e in changes if e.verb == "move" and e.what == c.what  # only like things pile,
-                         and e.who.split(":")[0] == c.who.split(":")[0]})  # and one thing coming back is no pile
-                h = _docked_size(d, part, drawings[c.who.split(":")[0]]) * \
-                    drawings[c.who.split(":")[0]].box[3] / drawings[c.who.split(":")[0]].box[2]
-                top = d.pivots[part][1] - h / 2 - (n - 1) * h * STACK
-                stacks[host] = max(stacks.get(host, 0.0), d.box[1] - top)
+    # Who rests where, in order of arrival, and the least size each member is shown at. A member going to a
+    # part of something that itself rests in another touches it instead (a finger on a card in a slot).
+    seats, touch, at, came = {}, set(), {}, {}
+    for _, c in changes:
+        if c.verb != "move":
+            continue
+        if c.what != "home" and at.get(c.what.split(".")[0]):
+            touch.add((c.who, c.what))
+        elif c.what != "home" and c.who not in seats.setdefault(c.what, []):
+            seats[c.what].append(c.who)
+            came[c.who, c.what] = onset[id(c)][0]
+        at[c.who] = "" if c.what == "home" else c.what
+    valued = {c.who for _, c in changes if c.verb == "pose" and c.value}  # who shows a value under it
+    drawn = [a for a in order if "--" not in a and a.split(":")[0] not in plan.code]
+    need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes)) for a in drawn}  # never under an icon
+    guest = lambda a: (max(DOCK_MIN, need[a]), drawings[a.split(":")[0]].box[3] / drawings[a.split(":")[0]].box[2])
+
+    def needs(until):
+        """Each member's least width while a layout lasts: its own words, and, for a host, what has come to
+        rest in it by then and its parts' words, all apart. Growing the host is the first way to make room."""
+        out = dict(need)
+        for a in drawn:
+            d, said = drawings[a.split(":")[0]], {}
+            for _, c in changes:
+                if c.verb == "point" and c.who == a and c.value and not _in_label(d, c.what) and onset[id(c)][0] < until:
+                    said[c.what] = max(said.get(c.what, ""), _thin(c.value), key=len)
+            seated = {dock.partition(".")[2]: [(g, *guest(g)) for g in gs if came[g, dock] < until]
+                      for dock, gs in seats.items() if dock.split(".")[0] == a}
+            if any(seated.values()) or said:
+                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, said))
+        return out
+
+    def rest(who, dock, hp):
+        """Where a member rests in a part of a host whose centre and width are hp: its seat there, or touching it."""
+        host, _, part = dock.partition(".")
+        d, md = drawings[host.split(":")[0]], drawings[who.split(":")[0]]
+        k = hp[2] / d.box[2]
+        x0, y0 = hp[0] - hp[2] / 2, hp[1] - d.box[3] * k / 2
+        if (who, dock) in touch:
+            return _touch(d, part, md, plan.cast[who.split(":")[0]].parts[0], x0, y0, k, guest(who)[0])
+        bx, by, bw, bh = _seats(d, part, [guest(g) for g in seats[dock]], k)[seats[dock].index(who)]
+        return _framed(x0 + (bx + bw / 2 - d.box[0]) * k, y0 + (by + bh / 2 - d.box[1]) * k, bw * k, bh / bw)
+
     leave = {a: min(max(beat_out[b] for b in beats[a]), seconds + EXIT) for a in order}
     for k, c in changes:
         if c.verb == "exit":
@@ -364,17 +457,16 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # Places are solved for each beat from who is on stage in it, and kept through the beat. In the
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
     homes, first_home, pos = {}, {}, {}
-    tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[]) for a in actors}
+    tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[], fills=[]) for a in actors}
     lights, links, keys = {a: [] for a in actors}, {}, []
 
     comes_home = {(c.who, s.beat) for s in chapter.sentences for c in s.changes if c.verb == "move" and c.what == "home"}
 
     def carry(a, old, new, t0, t1):
         """What rests in a member goes along when it moves, and what rests in that."""
-        k = new[2] / old[2]
         for o, q in list(pos.items()):
             if q[3].split(".")[0] == a:
-                nq = (new[0] + (q[0] - old[0]) * k, new[1] + (q[1] - old[1]) * k, q[2] * k)
+                nq = rest(o, q[3], new)
                 tr[o]["moves"].append(Move(t0, t1, q[:3], nq, q[3]))
                 pos[o] = (*nq, q[3])
                 carry(o, q[:3], nq, t0, t1)
@@ -384,7 +476,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
                 and (not (a in pos and pos[a][3]) or (a, b) in comes_home)]
         w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
-        while (places := _layout(here, plan, drawings, stacks, w, home_time)) is None:
+        while (places := _layout(here, plan, drawings, needs(beat_out[b]), w, home_time, valued)) is None:
             w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
@@ -433,10 +525,17 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 else:  # it was there already, in its plan's first pose: the change happens on its word
                     me["poses"].append((t0, last or plan.cast[c.who.split(":")[0]].poses[0], c.what))
             elif c.verb == "point":
-                me["points"].append((t0, spans[k][1] + FADE, c.what, _thin(c.value)))
+                typeset = drawings[c.who.split(":")[0]].screen is not None
+                if typeset and c.value:  # typed into the field, and it stays there
+                    me["fills"].append((t0, c.what, c.value))
+                me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset else _thin(c.value)))
             elif c.verb == "move":
-                me["moves"].append(_move(c, t0, t1, pos, homes, drawings))
-                pos[c.who] = (*me["moves"][-1].b, c.what if c.what != "home" else "")
+                host, (hx, hy, hw, hh) = c.what.split(".")[0], homes[c.who]
+                hp = pos[host][:3] if host in pos else (hx + hw / 2, hy + hh / 2, hw) if host == "home" else \
+                    (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2])
+                b = hp if c.what == "home" else rest(c.who, c.what, hp)
+                me["moves"].append(Move(t0, t1, pos[c.who][:3], b, "" if c.what == "home" else c.what))
+                pos[c.who] = (*b, "" if c.what == "home" else c.what)
             elif c.verb == "link":
                 links[f"{c.who}--{c.what}"] = (t0, min(leave[c.who], leave[c.what]), (c.who, c.what))
                 lights[f"{c.who}--{c.what}"] = []
@@ -472,7 +571,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             first = plan.cast[member].poses[0]
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me["moves"]),
                              tuple(me["poses"]) or ((-1.0, first, first),), tuple(me["values"]),
-                             tuple(me["points"]), tuple(lights[a])))
+                             tuple(me["points"]), tuple(lights[a]), fills=tuple(me["fills"])))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
@@ -485,32 +584,17 @@ def _union(p, q):
     return (x0, y0, max(p[0] + p[2], q[0] + q[2]) - x0, max(p[1] + p[3], q[1] + q[3]) - y0)
 
 
-def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes) -> tuple:
-    """A member's box with the values it shows at t: what a view must hold to hold the member."""
-    pill = lambda text: (len(text) * MONO * VALUE_FONT + VALUE_FONT, VALUE_FONT * 1.5)
-    for s, e, part, text in a.points:
-        if text and s - FADE < t < e + FADE:
-            x, y, w, _ = _extent(d, part)
-            k = box[2] / d.box[2]
-            pw, ph = pill(text)
-            box = _union(box, (box[0] + (x - d.box[0] + w / 2) * k - pw / 2, box[1] + (y - d.box[1]) * k - 2 * RING - 10 - ph, pw, ph))
-    for s, e, text in a.values:
-        if s - FADE < t < e + FADE and not d.label:
-            pw, ph = pill(text)
-            hid = docked(a, t).split(".")[0]
-            box = _union(box, _beside(a.id, box, hid, text, boxes) if hid in boxes else
-                         (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, ph))
+def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
+    """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
+    k = box[2] / d.box[2]
+    for part, text, _ in _part_words(a, t, d):
+        x, y, w, h = _said(d, part, text, k)
+        box = _union(box, (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
+    for s, e, text in () if d.label else a.values:
+        if s - FADE < t < e + FADE:
+            pw = len(text) * MONO * VALUE_FONT + VALUE_FONT
+            box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, VALUE_FONT * 1.5))
     return box
-
-
-def _beside(me: str, box, host: str, text: str, boxes) -> tuple:
-    """Where a resting member's value goes: beside its host, outside it, level with the member; under the
-    host when that would leave the frame or cover another member."""
-    pw, ph, hb = len(text) * MONO * VALUE_FONT + VALUE_FONT, VALUE_FONT * 1.5, boxes[host]
-    r = (hb[0] + hb[2] + 16, box[1] + box[3] / 2 - ph / 2, pw, ph)
-    if r[0] + pw <= WIDTH and not any(_overlaps(r, b) for i, b in boxes.items() if i not in (me, host)):
-        return r
-    return (hb[0] + hb[2] / 2 - pw / 2, hb[1] + hb[3] + 14, pw, ph)
 
 
 def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
@@ -532,7 +616,12 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         boxes = {i: ob for i, (_, ob) in seen.items()}
         hb = boxes.get(host) or place(a, t)
         box, k = hb, hb[2] / d.box[2]
-        if host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
+        close = CLOSE
+        if d.screen is not None and part in d.pivots:  # a screen is read: the field and those around it, close
+            x, y, w, h = _extent(d, part)
+            cxm, cym = SCREEN_CONTEXT
+            box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
+        elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
             i = sib.index(part) if part in sib else 0
             ext = [_extent(d, p) for p in sib[max(0, i - 1):i + 2]] or [_extent(d, part)]
@@ -543,10 +632,10 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             dock = docked(o, t)
             if dock.split(".")[0] == host and (host not in wide or dock == f"{host}.{part}"):
                 box, _ = _union(box, _reach(o, t, ob, drawings[o.member], boxes)), inside.add(i)
-        if host not in wide:
+        if host not in wide and d.screen is None:
             box = _union(box, _reach(a, t, hb, d, boxes))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-        z = min(CLOSE, WIDTH * SAFE[0] / box[2], HEIGHT * SAFE[1] / box[3])  # framed as the stage frames its arrangement
+        z = min(close, WIDTH * SAFE[0] / box[2], HEIGHT * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         while z >= NEAR:
             vx, vy = WIDTH / (2 * z), HEIGHT / (2 * z)
             cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
@@ -557,14 +646,18 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         return None
 
     def hit(k):
-        hs = []
-        for c in chapter.sentences[k].changes:
-            t = onset[id(c)][1]
-            if c.verb == "point" or (c.verb == "move" and "." in c.what):
-                hs.append((t, c.who if c.verb == "point" else c.what.split(".")[0], c.what.split(".")[-1], c.verb))
-            elif c.verb == "pose" and c.who in byid and (dock := docked(byid[c.who], t)):
-                hs.append((t, *dock.split(".", 1), "point"))  # a change to what rests in a part is about that part
-        return hs[-1] if hs else None
+        """A sentence about one part or one arrival: a point or a move into a part, on one host, and nothing
+        else but that host's or the arriving member's poses. Poses alone, two subjects, or the chapter's
+        last sentence are not: they show the whole stage, with everything that has arrived on it."""
+        cs = chapter.sentences[k].changes
+        hs = [(onset[id(c)][1], c.who if c.verb == "point" else c.what.split(".")[0], c.what.split(".")[-1], c.verb)
+              for c in cs if c.verb == "point" or (c.verb == "move" and "." in c.what)]
+        if not hs or k == len(chapter.sentences) - 1:
+            return None
+        movers = {c.who for c in cs if c.verb == "move"}
+        ok = all((c.who if c.verb == "point" else c.what.split(".")[0]) == hs[-1][1] if c.verb in ("point", "move")
+                 else c.verb == "pose" and (c.who == hs[-1][1] or c.who in movers) for c in cs)
+        return hs[-1] if ok else None
 
     ss, first = chapter.sentences, {}
     for k, s in enumerate(ss):
@@ -585,11 +678,8 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
                 break
             if k in hits and hits[k][1] == host:
                 shot.append((hits[k][0] + LAND, aim(*hits[k][:3])))  # after it lands, not with it
-                continue
-            t = spans[k][0]
-            if k != k0 and not all(a == host or docked(byid[a], t).startswith(host + ".") if a in byid else False
-                                   for c in ss[k].changes for a in _named(c)):
-                end = spans[k - 1][1] + 0.05  # someone else is the subject now: the whole stage again
+            elif k != k0 and (ss[k].changes or k == len(ss) - 1):
+                end = spans[k - 1][1] + 0.05  # anything else is about the whole stage again
                 break
         shot = [(t, a) for t, a in shot if a]
         if not shot:
@@ -616,31 +706,18 @@ def camera(timeline: Timeline, t: float) -> tuple[float, float, float]:
     return tuple(p + (q - p) * u for p, q in zip(frm, to))
 
 
-def _move(c, t0, t1, pos, homes, drawings) -> Move:
-    """A journey from where the actor is to its home, or into a part of another member: centred on
-    the part's pivot, sized to the part, piled above whoever already rests there."""
-    cx, cy, w, _ = pos[c.who]
-    hx, hy, hw, hh = homes[c.who]
-    if c.what == "home":
-        return Move(t0, t1, (cx, cy, w), (hx + hw / 2, hy + hh / 2, hw))
-    host, _, part = c.what.partition(".")
-    d, mover = drawings[host.split(":")[0]], drawings[c.who.split(":")[0]]
-    hc = pos.get(host, (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2]))
-    W = hc[2]  # where the host is now: it may itself rest in another
-    x, y, k = hc[0] - W / 2, hc[1] - W * homes[host][3] / homes[host][2] / 2, W / d.box[2]
-    px, py = d.pivots[part] if part else (d.box[0] + d.box[2] / 2, d.box[1] + d.box[3] / 2)
-    tw = max(min(hw, _docked_size(d, part, mover) * k), DOCK_MIN)
-    here = [(a, p) for a, p in pos.items() if a != c.who and p[3] == c.what]
-    like = [p for a, p in here if a.split(":")[0] == c.who.split(":")[0]]
-    ty = y + (py - d.box[1]) * k - len(like) * tw * hh / hw * STACK
-    other = [p for a, p in here if a.split(":")[0] != c.who.split(":")[0]]
-    if other:  # something else rests there: arrive beside it, touching, never over it (a finger on a tag),
-        # on the side its own parts reach toward: a fingertip drawn at the left comes in from the right
-        tips = [mover.pivots[p][0] for p in mover.nesting] or [mover.box[0] + mover.box[2] / 2]
-        side = 1 if sum(tips) / len(tips) < mover.box[0] + mover.box[2] / 2 else -1
-        q = max(other, key=lambda p: side * p[0] + p[2] / 2)
-        return Move(t0, t1, (cx, cy, w), _framed(q[0] + side * (q[2] / 2 + tw * 0.45), q[1], tw, hh / hw), c.what)
-    return Move(t0, t1, (cx, cy, w), _framed(x + (px - d.box[0]) * k, ty, tw, hh / hw), c.what)
+def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0: float, k: float, size: float) -> tuple:
+    """A pointer on a part: the far end of its tip (the part its plan names) on the part's near edge, its
+    body outside the part, at its least size. It points up, down, left or right, as it is drawn."""
+    px, py, pw, ph = _extent(d, part) if part else d.box
+    tx, ty, tw, th = _extent(md, tip) if tip in md.pivots else md.box
+    cx, cy = md.box[0] + md.box[2] / 2, md.box[1] + md.box[3] / 2
+    ends = [((tx + tw / 2, ty), (0, -1)), ((tx + tw / 2, ty + th), (0, 1)), ((tx, ty + th / 2), (-1, 0)), ((tx + tw, ty + th / 2), (1, 0))]
+    (ex, ey), (ux, uy) = max(ends, key=lambda e: math.hypot(e[0][0] - cx, e[0][1] - cy))
+    gx = x0 + (px + pw / 2 * (1 - ux) - d.box[0]) * k  # the part's edge facing the pointer, in px
+    gy = y0 + (py + ph / 2 * (1 - uy) - d.box[1]) * k
+    mk = size / md.box[2]
+    return _framed(gx - (ex - cx) * mk, gy - (ey - cy) * mk, size, md.box[3] / md.box[2])
 
 
 def _framed(x, y, w, aspect):
@@ -726,7 +803,9 @@ def docked(a: Actor, t: float) -> str:
 
 
 def shifts(a: Actor, t: float, d: cast.Drawing) -> dict[str, cast.Shift]:
-    """The parts' shifts at time t, eased between the pose before and the pose after."""
+    """The parts' shifts at time t, eased between the pose before and the pose after. A piece that comes one
+    at a time (a part some pose hides, that a sentence names) shows from its sentence on, whatever the pose
+    says, and never before: a chain grows by the bead the narrator names."""
     _, frm, to = a.poses[0]
     u = 1.0
     for start, f, g in a.poses:
@@ -735,9 +814,21 @@ def shifts(a: Actor, t: float, d: cast.Drawing) -> dict[str, cast.Shift]:
         frm, to, u = f, g, ease((t - start) / POSE)
     pa, pb = d.poses.get(frm, {}), d.poses.get(to, {})
     mix = lambda p, q: p + (q - p) * u
-    return {p: cast.Shift(mix(s.x, e.x), mix(s.y, e.y), mix(s.turn, e.turn), mix(s.scale, e.scale),
-                          mix(s.opacity, e.opacity), e.fill if u >= 0.5 else s.fill)
-            for p in sorted(set(pa) | set(pb)) for s, e in [(pa.get(p, cast.Shift()), pb.get(p, cast.Shift()))]}
+    out = {p: cast.Shift(mix(s.x, e.x), mix(s.y, e.y), mix(s.turn, e.turn), mix(s.scale, e.scale),
+                         mix(s.opacity, e.opacity), e.fill if u >= 0.5 else s.fill)
+           for p in sorted(set(pa) | set(pb)) for s, e in [(pa.get(p, cast.Shift()), pb.get(p, cast.Shift()))]}
+    for p, s in _pieces(a, d).items():
+        out[p] = dataclasses.replace(out.get(p, cast.Shift()), opacity=ease((t - s) / FADE))
+    return out
+
+
+def _pieces(a: Actor, d: cast.Drawing) -> dict[str, float]:
+    """The parts that come one at a time, and when each is first named."""
+    out = {}
+    for s, _, p, _ in a.points:
+        if p not in out and any(q.get(p, cast.Shift()).opacity == 0 for q in d.poses.values()):
+            out[p] = s
+    return out
 
 
 def scene(timeline: Timeline, t: float):
@@ -773,67 +864,119 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
             + view[0] + "".join(body + top) + view[1] + "</svg>")
 
 
-def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes, top=None, zoom=1.0) -> str:
-    """A drawing placed in its box at the film's one line width, with what it points at, its
-    numbered parts and its value. A name or value set on the member that would show smaller than
-    VALUE_MIN goes on pills instead, like a member that has no label."""
+def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, top=None, zoom=1.0) -> str:
+    """A drawing placed in its box at the film's one line width, with what it points at, its numbered
+    parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
     k = box[2] / d.box[2]
-    look = dataclasses.replace(look, stroke=round(look.stroke * LINE / k / 0.05) * 0.05)  # scale the drawing, not its line
+    if d.screen is not None:
+        return _screen(a, t, box, op, d, look, k)
+    px = max(look.stroke * LINE, LINE_MIN / cast.THIN / (1 - 0.3 * look.wobble))  # scale the drawing, not its line; a thin line too stays visible
+    look = dataclasses.replace(look, stroke=math.ceil(px / k / 0.05) * 0.05)
     sh = shifts(a, t, d)
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f}) ' \
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
-    point = next(((p, _window(t, s, e), v) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
+    point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - max(POINTED, look.quiet)) * point[1]) if point else op
-    words, pills = None, a.values
-    if d.label:  # its name on it, in type: the instance's name, or else the first value it was given
-        name = a.id.partition(":")[2] or (a.values[0][2] if a.values else "")
-        now = max(((_window(t, s, e), text) for s, e, text in a.values if text != name and s - FADE < t < e + FADE),
-                  default=(0.0, ""))
-        words = (name, now[1], now[0]) if name else None
-        grown, part = 1.0, d.label[0]
-        while part:  # a pose that shrinks the label's part shrinks its type with it
-            grown, part = grown * sh.get(part, cast.Shift()).scale, d.nesting.get(part, "")
-        if words and _label_font(d.label, name, now[1] if now[0] > 0 else "") * k * zoom * grown < VALUE_MIN:
-            inst = a.id.partition(":")[2]
-            pills, words = a.values or ((a.enter, a.leave, inst),), None
+    words = _label_words(a, t, d) if d.label else None
     cut = ""
     if look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
         ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
         cut = cast.svg(d, sh, ground).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
-    out = [f'<g opacity="{rest:.3f}" transform="{at}">{cut}{cast.svg(d, sh, look, words)}</g>']
+    out = [f'<g opacity="{rest:.3f}" transform="{at}">{cut}{cast.svg(d, sh, look, words if words and words[0] else None)}</g>']
     col = look.colours
     if point:
-        part, u, value = point
+        part, u = point
         family = {part} | {p for p in d.nesting if _under(d, p, part)}
         alone = dataclasses.replace(d, parts={p: f if p in family else "".join(
             f'<g data-part="{c}"/>' for c in cast.PLACE.findall(f)) for p, f in d.parts.items()})  # its shapes only
         x, y, w, h = _extent(d, part)
-        out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look)}</g>'
+        lit_words = words if words and words[0] and d.label[0] in family else None  # the words it covers come with it
+        out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>'
                    f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
                    f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
                    f'stroke="{col["accent"]}" stroke-width="{RING}"/></g>')
-        if value:
-            (out if top is None else top).append(_pill(box[0] + (x - d.box[0] + w / 2) * k, box[1] + (y - d.box[1]) * k - 2 * RING - 10,
-                             value, op * u, col, above=True))
+    for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
+        x, y, w, h = _said(d, part, text, k)
+        (out if top is None else top).append(_pill(box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k, text, op * u, col))
     numbered = [p for p in d.nesting if re.search(r"\d+$", p)]
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and point[0] == p
         out.append(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
                    f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
-                   f'fill="{col["accent"] if lit else col["muted"]}" opacity="{op:.3f}">{re.search(r"\d+$", p)[0]}</text>')
-    for s, e, text in () if words else pills:
+                   f'fill="{col["accent"] if lit else col["ink"]}" opacity="{op:.3f}">{re.search(r"\d+$", p)[0]}</text>')
+    for s, e, text in () if d.label else a.values:  # it rides under the member wherever it goes
         if s - FADE < t < e + FADE:
-            last = next((m for m in reversed(a.moves) if t >= m.t0), None)
-            # resting in another: beside it, outside the host's box, level with the member; on the way
-            # there it rides under the member, or it would be a second thing moving far from the first
-            host = boxes.get(last.dock.split(".")[0]) if last and t >= last.t1 else None
-            if host:
-                r = _beside(a.id, box, last.dock.split(".")[0], text, boxes)
-                out.append(_pill(r[0], r[1] + r[3] / 2, text, op * _window(t, s, e), col, side=True))
-            else:
-                out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, op * _window(t, s, e), col))
+            out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, op * _window(t, s, e), col))
     return "".join(out)
+
+
+def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float) -> str:
+    """A screen in its box: the values typed into it so far, the part pointed at full strength with a
+    ring round it, the rest of the window a little quiet."""
+    values = {}
+    for s, part, text in a.fills:
+        if t >= s:
+            values[part] = (text, min(1.0, (t - s) / TYPE_FIELD))
+    point = next(((p, _window(t, s, e)) for s, e, p, _ in a.points if s - FADE < t < e + FADE), None)
+    rest = 1 - (1 - max(POINTED, look.quiet)) * point[1] if point else 1.0
+    at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
+    out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, point[0] if point else None, rest)}</g>']
+    if point:
+        x, y, w, h = _extent(d, point[0])
+        r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
+        out.append(f'<rect x="{box[0] + x * k - r:.1f}" y="{box[1] + y * k - r:.1f}" width="{w * k + 2 * r:.1f}" '
+                   f'height="{h * k + 2 * r:.1f}" rx="{r}" fill="none" stroke="{look.colours["accent"]}" '
+                   f'stroke-width="{r}" opacity="{op * point[1]:.3f}"/>')
+    return "".join(out)
+
+
+# Words: what is written on a member ---------------------------------------------------------------
+
+def _in_label(d: cast.Drawing, part: str) -> bool:
+    return bool(d.label) and (part == d.label[0] or _under(d, d.label[0], part))
+
+
+def _strip(name: str, value: str) -> str:
+    """A value less the name it repeats: "ant 3" on the card called ant says 3."""
+    if value == name or value in name.split():
+        return ""
+    return value[len(name) + 1:] if value.startswith(name + " ") else value
+
+
+def _label_words(a: Actor, t: float, d: cast.Drawing) -> tuple[str, str, float]:
+    """What a labelled member's label says at t: (name, value, how far the value is in). An instance's
+    name stays on it, with its latest value beside; a member without one shows its latest value. Words
+    on a member stay as long as it does, until a later value replaces them."""
+    s, v = 0.0, ""
+    for s1, v1 in sorted([(s, v) for s, _, v in a.values] + [(s, v) for s, _, p, v in a.points if v and _in_label(d, p)]):
+        if s1 <= t and not set(v1.split()) <= set(v.split()):  # words it already shows are not news
+            s, v = s1, v1
+    name = a.id.partition(":")[2]
+    return (name, _strip(name, v), ease((t - s) / FADE)) if name else (v, "", 0.0)
+
+
+def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, float]]:
+    """The words a sentence put on a part, (part, words, how far in): there from that sentence on, while
+    the member is, until a later value on the same part replaces them."""
+    out = {}
+    for s, _, p, v in a.points:
+        if v and s - FADE < t and not _in_label(d, p):
+            out[p] = (p, v, ease((t - s) / FADE))
+    return list(out.values())
+
+
+def _legible(d: cast.Drawing, a: str, changes) -> float:
+    """The least width in px at which a labelled member's words are set at TEXT_MIN: 0 for one with none."""
+    said = [_thin(c.value) for _, c in changes if c.who == a and c.value and
+            (c.verb == "pose" or c.verb == "point" and _in_label(d, c.what))]
+    name = a.partition(":")[2]
+    if not d.label or not (name or said):
+        return 0.0
+    grown = min((math.prod(q.get(p, cast.Shift()).scale for p in [d.label[0]] + [p for p in d.nesting if _under(d, d.label[0], p)])
+                 for q in d.poses.values()), default=1.0)  # a pose that shrinks the label shrinks its type
+    shown = [(name, _strip(name, v)) for v in ["", *said]] if name else [(v, "") for v in said]
+    return TEXT_MIN / grown / min(_label_font(d.label, *w) for w in shown) * d.box[2]
 
 
 def _label_font(label, name: str, value: str) -> float:
@@ -890,7 +1033,7 @@ def _code(a: Actor, t: float, i: int, box, op: float, col) -> str:
     fs = (box[3] - 2 * CODE_PAD) / (len(a.lines) * CODE_LINE)
     lh, (x, y) = fs * CODE_LINE, box[:2]
     out = [f'<g opacity="{op:.3f}"><rect x="{x:.1f}" y="{y:.1f}" width="{box[2]:.1f}" height="{box[3]:.1f}" rx="18" '
-           f'fill="{col["ink"]}" fill-opacity="0.05" stroke="{col["muted"]}" stroke-opacity="0.6" stroke-width="2"/>']
+           f'fill="{col["ink"]}" fill-opacity="0.05" stroke="{col["muted"]}" stroke-opacity="0.6" stroke-width="{LINE_MIN}"/>']
     for s, r in [m for m in a.marks if m[0] <= t][-1:]:  # the latest mark; a new one replaces it
         out.append(f'<rect x="{x + 10:.1f}" y="{y + CODE_PAD + r * lh:.1f}" width="{box[2] - 20:.1f}" height="{lh:.1f}" '
                    f'rx="8" fill="{col["accent"]}" opacity="{MARK * ease((t - s) / FADE):.3f}"/>')

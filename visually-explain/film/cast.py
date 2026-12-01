@@ -12,7 +12,7 @@ import hashlib
 import math
 import random
 import re
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 
 import numpy as np
 
@@ -54,9 +54,12 @@ class Drawing:
     nesting: dict[str, str]  # part id -> the part that holds it ("" for the root)
     poses: dict[str, dict[str, Shift]]  # pose -> part -> shift; a part absent is Shift()
     label: tuple[str, float, float, float, float] | None = None  # part, x, y, w, h: where its name is set in type
+    screen: object = None  # a screens.Screen when code typesets this member instead of a drawer drawing it
 
 
 TOKENS = ("ink", "paper", "accent", "accent2", "muted")
+THIN = 0.8  # a thin line's share of the film's line: still a distinct weight, and never under the stage's least line
+QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read
 CANVAS = {"small": (200, 200), "medium": (200, 200), "wide": (320, 160)}  # wide: a row of slots, 2:1
 EDGE = 4  # a pose's geometry keeps this far inside its canvas
 PAD = 9  # a look's reach past the geometry: half its thickest line (6 x 1.6 x 1.3 / 2), jitter at 3 x 0.8; a shadow's 4 is inside it
@@ -379,7 +382,7 @@ HUES = [(("warm", "sun", "amber", "honey", "cosy", "cozy", "autumn", "gold"), 70
 FILL = [(("flat", "block", "chunky", "toy", "cut", "poster", "bold", "graphic"), "flat"),
         (("line", "blueprint", "technical", "fine", "precise", "wire", "sketch", "chalk", "pencil", "ink"), "line"),
         (("warm", "soft", "friendly", "round", "solid", "hand", "organic", "drawn", "watercolo"), "solid")]
-THIN, THICK = ("fine", "thin", "precise", "delicate", "technical", "blueprint", "detail"), ("bold", "chunky", "heavy", "toy", "thick", "poster")
+THIN_WORDS, THICK = ("fine", "thin", "precise", "delicate", "technical", "blueprint", "detail"), ("bold", "chunky", "heavy", "toy", "thick", "poster")
 SHARP, ROUND = ("geometric", "precise", "technical", "mechanical", "sharp", "blueprint", "industrial"), ("soft", "round", "toy", "friendly", "bubbl", "playful")
 HAND, RULED = ("hand", "sketch", "chalk", "crayon", "organic", "loose", "scribbl", "pencil", "warm"), ("precise", "technical", "clean", "geometric", "mechanical", "blueprint")
 PRINT = ("print", "retro", "poster", "toy", "chunky", "riso", "layer", "bold", "paper", "craft")
@@ -453,7 +456,7 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
     seed = int(hashlib.sha256(f"{plan.title}\n{plan.look}".encode()).hexdigest()[:8], 16)
     direction = direction or (words[0] if words and words[0] in DIRECTIONS else DIRECTION)
     if DIRECTIONS[direction]:
-        return Look(seed=seed, **DIRECTIONS[direction])
+        return _readable(Look(seed=seed, **DIRECTIONS[direction]))
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
     first = lambda table, other: next((v for w in words for stems, v in table if w.startswith(stems)), other)
@@ -461,11 +464,28 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
     hue2 = hue + rnd.choice((-150, -110, 110, 150, 180))  # far enough round the wheel to mean something else
     colours = {"paper": _oklch(0.19, 0.018, hue), "ink": _oklch(0.94, 0.012, hue), "muted": _oklch(0.52, 0.035, hue),
                "accent": _oklch(rnd.uniform(0.76, 0.84), 0.15, hue), "accent2": _oklch(rnd.uniform(0.70, 0.78), 0.13, hue2)}
-    return Look(colours=colours, stroke=2.2 if has(THIN) else 6.0 if has(THICK) else round(rnd.uniform(3.2, 4.6), 1),
+    return _readable(Look(colours=colours, stroke=2.2 if has(THIN_WORDS) else 6.0 if has(THICK) else round(rnd.uniform(3.2, 4.6), 1),
                 seed=seed, fill=first(FILL, rnd.choice(("solid", "flat", "line"))),
                 corner=0.3 if has(SHARP) else 2.2 if has(ROUND) else round(rnd.uniform(0.7, 1.4), 2),
                 wobble=0.0 if has(RULED) else 1.0 if has(HAND) else round(rnd.uniform(0, 0.35), 2),
-                shadow=4.0 if has(PRINT) else (3.0 if rnd.random() < 0.25 else 0.0))
+                shadow=4.0 if has(PRINT) else (3.0 if rnd.random() < 0.25 else 0.0)))
+
+
+def _contrast(a: str, b: str) -> float:
+    """WCAG contrast ratio of two hex colours."""
+    def lum(h):
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for w, v in zip((0.2126, 0.7152, 0.0722), c))
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _readable(lk: Look) -> Look:
+    """The look with its quiet raised, if it must be, until a quiet member's ink keeps QUIET_INK on the paper."""
+    q, (paper, ink) = lk.quiet, (lk.colours["paper"], lk.colours["ink"])
+    while q < 1 and _contrast(_mix(paper, ink, q), paper) < QUIET_INK:
+        q = round(q + 0.01, 2)
+    return replace(lk, quiet=q)
 
 
 # Drawing it ---------------------------------------------------------------------------------------
@@ -497,7 +517,7 @@ def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
             at["fill-opacity"], s = _f(look.tint), s or f
         at["fill"], cls = col.get(f, "none"), at.pop("class", "")
         at.update({"stroke": col.get(s, "none")} if s else {})
-        width = look.stroke * {"thin": 0.55, "thick": 1.6}.get(cls, 1.0) * (1 + look.wobble * rnd.uniform(-0.3, 0.3))
+        width = look.stroke * {"thin": THIN, "thick": 1.6}.get(cls, 1.0) * (1 + look.wobble * rnd.uniform(-0.3, 0.3))
         at.update({"stroke-width": _f(width)} if cls or look.wobble else {})
         if tag == "rect":
             w, h = float(at["width"]), float(at["height"])
