@@ -191,3 +191,19 @@ def test_a_close_shot_on_a_field_shows_no_paper_past_the_windows_edge():
             assert x - 0.5 <= cx - vx and cx + vx <= x + w + 0.5
         if z > 1.0 and 2 * vy < h:
             assert y - 0.5 <= cy - vy and cy + vy <= y + h + 0.5
+
+
+def test_a_value_going_from_one_window_to_another_shows_both_fields_close():
+    C = story.Change
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    tl, drawings = _staged(sent("The desk opens a new loan.", C("point", "desk", "patron", word=1)),
+                           sent("The catalogue shows the item.", C("point", "catalogue", "status", word=1)),
+                           sent("The barcode goes from the catalogue into the desk.",
+                                C("point", "catalogue", "status", word=1), C("point", "desk", "barcode", word=6)),
+                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+    assert len(tl.pairs) == 1
+    t0, t1, a, b = tl.pairs[0]
+    assert tl.sentences[2][0] <= t0 < t1 and a[2] > 1.5 and b[2] > 1.5  # each field close, not the whole window
+    svg = stage.frame(tl, drawings, int((t1 - 0.2) * stage.FPS))
+    assert svg.count("<svg") == 3  # the frame and its two halves
+    assert stage.frame(tl, drawings, int((tl.sentences[0][1] - 0.1) * stage.FPS)).count("<svg") == 1

@@ -97,6 +97,8 @@ class Timeline:
     look: cast.Look
     tracks: tuple  # Actor per member on stage, code block or link
     camera: tuple = ()  # (from, (centre x, centre y, zoom)): where the camera heads at each time; none is the whole stage
+    pairs: tuple = ()  # (from, until, aim, aim): a value going from a field of one window to a field of another,
+                       # both read close, one above the other (`_pairs`)
 
 
 @dataclass(frozen=True)
@@ -647,7 +649,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
     return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
-                    _camera(chapter, spans, onset, out, drawings, wide))
+                    _camera(chapter, spans, onset, out, drawings, wide), _pairs(chapter, spans, onset, out, drawings))
 
 
 def _union(p, q):
@@ -730,7 +732,11 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         movers = {c.who for c in cs if c.verb == "move"}
         ok = all((c.who if c.verb == "point" else c.what.split(".")[0]) == hs[-1][1] if c.verb in ("point", "move")
                  else c.verb == "pose" and (c.who == hs[-1][1] or c.who in movers) for c in cs)
-        return hs[-1] if ok else None
+        if not ok:
+            return None
+        d = drawings.get(hs[-1][1].split(":")[0])
+        # a screen's fields are read in place: the shot sets off with the first of them, not the last
+        return (hs[0][0], *hs[-1][1:]) if d is not None and d.screen is not None else hs[-1]
 
     ss, first = chapter.sentences, {}
     for k, s in enumerate(ss):
@@ -766,6 +772,43 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
 def _within(c: float, half: float, lo: float, size: float) -> float:
     """A view's centre on one axis, slid so the view stays inside [lo, lo + size]; centred when it is wider."""
     return lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
+
+
+def _pairs(chapter, spans, onset, tracks, drawings) -> tuple:
+    """A sentence that points only at fields of two windows (a value read in one and typed into the
+    other) shows both fields close, each in half the frame, the higher window above: two whole windows
+    side by side or stacked are too small to read. From its first point until the sentence ends."""
+    byid, out = {a.id: a for a in tracks}, []
+    for k, s in enumerate(chapter.sentences):
+        cs = s.changes
+        hosts = {c.who: c.what for c in cs if c.verb == "point"}  # the last field pointed at in each window
+        if not cs or len(hosts) != 2 or any(c.verb != "point" for c in cs) \
+                or any(byid.get(h) is None or drawings[byid[h].member].screen is None for h in hosts):
+            continue
+        t0 = min(onset[id(c)][1] for c in cs)
+        aims = []
+        for h, part in hosts.items():
+            a, d = byid[h], drawings[byid[h].member]
+            hb = place(a, t0)
+            q = hb[2] / d.box[2]
+            x, y, w, h_ = _extent(d, part)
+            cxm, cym = SCREEN_CONTEXT
+            box = (hb[0] + (x - cxm) * q, hb[1] + (y - cym) * q, (w + 2 * cxm) * q, (h_ + 2 * cym) * q)
+            z = min(SCREEN_CLOSE, WIDTH * SAFE[0] / box[2], HEIGHT / 2 * SAFE[1] / box[3])
+            cx = _within(box[0] + box[2] / 2, WIDTH / (2 * z), hb[0], hb[2])
+            cy = _within(box[1] + box[3] / 2, HEIGHT / (4 * z), hb[1], hb[3])
+            aims.append((hb[1], (cx, cy, z)))
+        aims.sort(key=lambda e: e[0])
+        out.append((t0, spans[k][1] + FADE, aims[0][1], aims[1][1]))
+    return tuple(out)
+
+
+def _split(timeline: Timeline, t: float) -> tuple[float, tuple, tuple] | None:
+    """How far a pair shot is in at t (0..1, eased over CAMERA each way), and its two aims."""
+    for t0, t1, a, b in timeline.pairs:
+        if t0 <= t < t1 + CAMERA:
+            return min(ease((t - t0) / CAMERA), 1 - ease((t - t1) / CAMERA)), a, b
+    return None
 
 
 def camera(timeline: Timeline, t: float) -> tuple[float, float, float]:
@@ -946,9 +989,21 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
                     _member(a, t, box, op, drawings[a.member], look, boxes, top, z, taken))
     view = (f'<g transform="translate({WIDTH / 2} {HEIGHT / 2}) scale({z:.4f}) translate({-cx:.2f} {-cy:.2f})">', "</g>") \
         if abs(z - 1) > 1e-4 else ("", "")
+    paper, stage_ = look.colours["paper"], "".join(body + top)
+    split = ""
+    if (pair := _split(timeline, t)) and pair[0] > 1e-3:  # two halves, each its own view of the same stage
+        halves = []
+        for j, (px, py, pz) in enumerate(pair[1:]):
+            vw, vh = WIDTH / pz, HEIGHT / 2 / pz
+            halves.append(f'<svg x="0" y="{j * HEIGHT / 2:.0f}" width="{WIDTH}" height="{HEIGHT / 2:.0f}" '
+                          f'viewBox="{px - vw / 2:.2f} {py - vh / 2:.2f} {vw:.2f} {vh:.2f}">'
+                          f'<rect x="{px - vw / 2:.2f}" y="{py - vh / 2:.2f}" width="{vw:.2f}" height="{vh:.2f}" '
+                          f'fill="{paper}"/>{stage_}</svg>')
+        split = (f'<g opacity="{pair[0]:.3f}">' + "".join(halves) + f'<rect x="0" y="{HEIGHT / 2 - LINE_MIN:.1f}" '
+                 f'width="{WIDTH}" height="{2 * LINE_MIN:.1f}" fill="{look.colours["ink"]}"/></g>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
-            f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            + view[0] + "".join(body + top) + view[1] + "</svg>")
+            f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{paper}"/>'
+            + view[0] + stage_ + view[1] + split + "</svg>")
 
 
 def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, top=None, zoom=1.0, taken=None) -> str:
