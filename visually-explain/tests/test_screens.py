@@ -203,10 +203,11 @@ def test_a_value_going_from_one_window_to_another_shows_both_fields_close():
                            sent("The barcode goes from the catalogue into the desk.",
                                 C("point", "catalogue", "status", word=1), C("point", "desk", "barcode", word=6)),
                            sent("Then the loan is made.", C("pose", "desk", "shown")))
-    assert len(tl.pairs) == 1
-    t0, t1, a, b = tl.pairs[0]
-    assert tl.sentences[2][0] <= t0 < t1 and a[2] > 1.5 and b[2] > 1.5  # each field close, not the whole window
-    svg = stage.frame(tl, drawings, int((t1 - 0.2) * stage.FPS))
+    pairs = [(t, aim) for t, aim in tl.camera if len(aim) == 2]
+    assert len(pairs) == 1
+    t0, (a, b) = pairs[0]
+    assert tl.sentences[2][0] <= t0 and a[2] > 1.5 and b[2] > 1.5  # each field close, not the whole window
+    svg = stage.frame(tl, drawings, int((tl.sentences[2][1] - 0.2) * stage.FPS))
     assert svg.count("<svg") == 3  # the frame and its two halves
     assert stage.frame(tl, drawings, int((tl.sentences[0][1] - 0.1) * stage.FPS)).count("<svg") == 1
 
@@ -223,3 +224,255 @@ def test_a_plain_column_of_fields_is_as_wide_as_it_needs_and_a_real_window_keeps
         x, y, w, h = stage._extent(d, part)
         assert 0 <= x and x + w <= d.box[2]
     assert "2207" in screens.svg(plain, {}) and "Item barcode" in screens.svg(plain, {})
+
+
+# The camera on screens: every field a sentence points at is read, and nothing is lit or shown where it cannot be seen.
+# The scenes are the breakers' (~/drafts/studio-rewrite/build/break-polish), on the library-loan plan above.
+
+def _speak(s):
+    t, a, b = 0.0, [], []
+    for w in s.words:
+        a.append(t)
+        t += 0.3
+        b.append(t)
+    return words.Spoken(np.zeros(int(t * words.RATE), np.float32), tuple(a), tuple(b))
+
+
+def _film(text, plan_text=PLAN):
+    """A chapter as a writer writes it (B, S and > lines; the chapter-level counts are not checked), staged at
+    0.3 s a word: (chapter, timeline, drawings)."""
+    p = story.parse_plan(plan_text, 1)
+    beats, ss = [], []
+
+    def fail(why):
+        raise story.Refusal(0, why)
+    for line in text.strip().splitlines():
+        tag, body = line[0], line[2:]
+        if tag == "B":
+            beats.append(body)
+        elif tag == "S":
+            ss.append((body, story.split_words(body), [], len(beats) - 1))
+        else:
+            ss[-1][2].append(story._change(body, p, ss[-1][1], fail))
+    ch = story.Chapter(1, tuple(beats), tuple(story.Sentence(t, w, (), tuple(c), b) for t, w, c, b in ss))
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    return ch, stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p)), drawings
+
+
+def _seen(svg, accent):
+    """What a frame shows, in frame pixels: rings (box, opacity, view) and words (x, y, px, opacity, view, text);
+    a view is the part of the frame something is drawn in, the whole frame or one half of a split."""
+    import re
+    import xml.etree.ElementTree as ET
+    rings, texts = [], []
+
+    def walk(el, m, op, view):
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "svg" and view:  # a half: its own view of the stage
+            x, y, w, h = (float(el.get(k)) for k in ("x", "y", "width", "height"))
+            vx, vy, vw, _ = map(float, el.get("viewBox").split())
+            m, view = (w / vw, x - vx * w / vw, y - vy * w / vw), (x, y, w, h)
+        for f, args in re.findall(r"(translate|scale)\(([^)]*)\)", el.get("transform", "")):
+            v = [float(a) for a in args.split()]
+            m = (m[0] * v[0], m[1], m[2]) if f == "scale" else (m[0], m[1] + m[0] * v[0], m[2] + m[0] * v[1])
+        op *= float(el.get("opacity", 1))
+        at = lambda a, b: (m[1] + m[0] * float(el.get(a, 0)), m[2] + m[0] * float(el.get(b, 0)))
+        if tag == "rect" and el.get("stroke") == accent and el.get("rx") == str(stage.SCREEN_RING):
+            sw = m[0] * stage.SCREEN_RING / 2
+            x, y = at("x", "y")
+            rings.append(((x - sw, y - sw, m[0] * float(el.get("width")) + 2 * sw, m[0] * float(el.get("height")) + 2 * sw), op, view))
+        if tag == "text":
+            texts.append((*at("x", "y"), m[0] * float(el.get("font-size")), op, view, "".join(el.itertext())))
+        for c in el:
+            walk(c, m, op, view or (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT)))
+    walk(ET.fromstring(svg), (1.0, 0.0, 0.0), 1.0, None)
+    return rings, texts
+
+
+def _inside(b, v, tol=1.0):
+    return v[0] - tol <= b[0] and b[0] + b[2] <= v[0] + v[2] + tol and v[1] - tol <= b[1] and b[1] + b[3] <= v[1] + v[3] + tol
+
+
+def _read(tl, drawings, t):
+    """The rings lit at t that are wholly in their view, each with the type size of the words inside it."""
+    rings, texts = _seen(stage.frame(tl, drawings, round(t * stage.FPS)), tl.look.colours["accent"])
+    return [(b, min((px for x, y, px, op, v, _ in texts if v == view and _inside((x, y - 1, 1, 1), b)), default=0.0))
+            for b, op, view in rings if op > 0.5 and _inside(b, view)]
+
+
+TWO_WINDOWS = """B one
+S The desk opens a new loan here.
+> desk.patron @loan
+S The catalogue shows the item status.
+> catalogue.status @status
+S The barcode goes from the catalogue into the desk.
+> catalogue.status @barcode
+> desk.barcode (31234000567) @desk
+S Then the loan is made today.
+> desk.shown
+"""
+SCENES = {
+    "base": TWO_WINDOWS,
+    # the catalogue arrives in the sentence that copies from it, while the desk makes room
+    "arrive": """B one
+S The desk opens a new loan here.
+> desk.patron @loan
+S We copy the status from the catalogue into the barcode.
+> desk.barcode (31234000567) @copy
+> catalogue.status @catalogue
+S Then the loan is made today.
+> desk.shown
+""",
+    # two sentences in a row from one window to the other
+    "twice": TWO_WINDOWS.replace("S Then", """S And the note goes into the due date.
+> catalogue.note @note
+> desk.due (2026-12-15) @due
+S Then"""),
+    # two fields of one window, far apart
+    "far": """B The desk opens a loan.
+S The desk shows the loan screen now.
+> desk.patron @desk
+S Both the patron here and the holds list matter.
+> desk.patron @patron
+> desk.holds @holds
+S Then the loan is made today.
+> desk.due @loan
+B rest
+S The catalogue shows the item now.
+> catalogue.status @item
+""",
+    # fields at the window's edges, one after another, and the other window in the same beat
+    "edges": """B The desk.
+S The branch is chosen up here first of all.
+> desk.branch @chosen
+S The holds list sits on the right side.
+> desk.holds @list
+S The catalogue has its status over here.
+> catalogue.status @status
+S And the due date is read only here.
+> desk.due @read
+S That is all for now here.
+> desk.shown
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCENES))
+def test_no_ring_is_lit_where_the_picture_does_not_show_it(name):
+    _, tl, drawings = _film(SCENES[name])
+    for i in range(0, round(tl.seconds * stage.FPS), 2):
+        rings, _ = _seen(stage.frame(tl, drawings, i), tl.look.colours["accent"])
+        cut = [(round(i / stage.FPS, 2), b, v) for b, op, v in rings if op > 0.05 and not _inside(b, v)]
+        assert not cut, cut[:2]
+
+
+@pytest.mark.parametrize("name", sorted(SCENES))
+def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
+    ch, tl, drawings = _film(SCENES[name])
+    for k, s in enumerate(ch.sentences[:-1]):
+        (s0, s1), points = tl.sentences[k], [c for c in s.changes if c.verb == "point"]
+        for c in points if len(points) == len(s.changes) else ():
+            onset = s0 + c.word * 0.3
+            a = next(a for a in tl.tracks if a.id == c.who)
+            x, y, w, h = stage._extent(drawings[a.member], c.what)
+            # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable
+            ts = [onset + stage.FADE + j / stage.FPS for j in range(0, round((s1 - onset) * stage.FPS), 3)]
+            assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.what)
+
+
+def test_two_fields_of_one_window_near_each_other_are_both_in_view():
+    _, tl, drawings = _film("""B one
+S Both the patron and the barcode are needed here.
+> desk.patron @patron
+> desk.barcode @barcode
+S Then the loan is made today.
+> desk.shown
+""")
+    seen = _read(tl, drawings, tl.sentences[0][1] - 0.1)
+    assert len(seen) == 2 and all(px >= stage.SCREEN_TYPE for _, px in seen)
+
+
+def _halves(tl, drawings, t):
+    return stage.frame(tl, drawings, round(t * stage.FPS)).count("<svg") - 1
+
+
+def test_a_split_begins_when_both_windows_rest_and_ends_with_its_sentence():
+    for name in ("base", "arrive"):
+        ch, tl, drawings = _film(SCENES[name])
+        k = next(k for k, s in enumerate(ch.sentences) if len({c.who for c in s.changes}) == 2)
+        s0, s1 = tl.sentences[k]
+        split = [i / stage.FPS for i in range(round(tl.seconds * stage.FPS)) if _halves(tl, drawings, i / stage.FPS)]
+        assert split and s0 - stage.GAP <= split[0] and split[-1] <= s1 + 0.1, name  # with its sentence, no longer
+        for a in tl.tracks:  # every window at rest, wholly arrived, while it is shown in a half
+            assert stage.place(a, split[0]) == stage.place(a, split[-1]) and stage.presence(a, split[0]) == 1.0, name
+
+
+def test_a_split_never_shows_one_window_twice_or_at_two_scales():
+    _, tl, drawings = _film(SCENES["base"])
+    for i in range(0, round(tl.seconds * stage.FPS)):
+        svg = stage.frame(tl, drawings, i)
+        assert svg.count(">Library / Loans<") <= 1 and svg.count(">Catalogue<") <= 1, i / stage.FPS
+
+
+def test_two_split_sentences_in_a_row_stay_split():
+    ch, tl, drawings = _film(SCENES["twice"])
+    s0, s1 = tl.sentences[2][1] - 0.2, tl.sentences[3][1] - 0.2  # from the end of the first through the second
+    for j in range(round((s1 - s0) * stage.FPS)):
+        svg = stage.frame(tl, drawings, round(s0 * stage.FPS) + j)
+        assert svg.count("<svg") == 3 and svg.count(">Library / Loans<") == 1, s0 + j / stage.FPS  # only the halves
+
+
+@pytest.mark.parametrize("variant", ["tall message", "two small windows", "last sentence"])
+def test_a_split_is_taken_only_where_a_close_shot_would_be(variant):
+    plan_text, text = PLAN, TWO_WINDOWS
+    if variant == "tall message":  # a half would be under the close shot's floors
+        long = " / ".join(f"Line {i} of the cataloguer's long note about this copy and its condition" for i in range(1, 15))
+        plan_text, text = PLAN.replace("Second edition / Shelf 005.13", long), text.replace("catalogue.status @barcode", "catalogue.note @barcode")
+    if variant == "two small windows":  # both fitted windows are readable on the whole stage
+        plan_text = PLAN.split("W desk")[0] + """W desk | the loan form | windows
+ title Loan
+ field patron | Patron | | 2207
+ field barcode | Barcode
+W catalogue | the item form | windows
+ title Item
+ field status | Code | | 31234000567
+ field note | State | | In
+H 1 Typing the barcode lends the book. | barcode | opens: the loan screen | closes: the catalogue showing it out
+"""
+    if variant == "last sentence":
+        text = text.split("S Then")[0]
+    ch, tl, drawings = _film(text, plan_text)
+    for k, s in enumerate(ch.sentences):
+        for t in (tl.sentences[k][1] - 0.15,):
+            if _halves(tl, drawings, t):
+                assert variant != "last sentence"
+                seen, svg = _read(tl, drawings, t), stage.frame(tl, drawings, round(t * stage.FPS))
+                assert len(seen) == 2 and all(px >= stage.SCREEN_TYPE for _, px in seen), variant
+                assert svg.count(">Loan<") <= 1 and svg.count(">Item<") <= 1, variant  # no window seen twice
+                import re
+                for w, vw in re.findall(r'<svg x="0" y="[\d.]+" width="(\d+)" height="[\d.]+" viewBox="[-\d.]+ [-\d.]+ ([\d.]+)', svg):
+                    assert float(w) / float(vw) >= stage.NEAR, variant  # each half at least as close as a close shot
+
+
+def test_the_window_being_read_never_has_smaller_type_than_one_that_is_not():
+    form = """W form | the patron's card form | windows
+ title Patron card
+ heading Patron
+ field name | Name
+ field card | Card number
+"""
+    ch, tl, drawings = _film("""B one
+S The desk opens a new loan for the patron.
+> desk.patron @patron
+S The patron's card says her name.
+> form.name @name
+S We type the barcode in at the desk.
+> desk.barcode (31234000567) @barcode
+S Then the loan is made today.
+> desk.shown
+""", PLAN.replace("H 1 Typing", form + "H 1 Typing"))
+    for k, s in enumerate(ch.sentences[:-1]):
+        t = tl.sentences[k][1] - 0.1
+        about = s.changes[0].who
+        size = {a.id: screens.FONT * b[2] / drawings[a.member].box[2] for a, b, op in stage.scene(tl, t) if op > 0.05 and drawings[a.member].screen}
+        assert all(size[about] >= v - 0.01 for v in size.values()), (s.text, size)
