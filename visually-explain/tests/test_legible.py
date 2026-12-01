@@ -466,3 +466,24 @@ def _terms_too_early(name, n=1):
 @pytest.mark.parametrize("name, n", [(f, 1) for f in FILMS] + [("raft", n) for n in range(1, 6)])
 def test_no_term_is_written_before_the_sentence_that_introduces_it(name, n):
     assert _terms_too_early(name, n) == []
+
+
+@pytest.mark.parametrize("name", [pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=(
+    "growing a resting subject to a member's size overfills hosts that hold several (the chain film); the camera "
+    "or a host-aware rule is the next step"))) if f in ("mrna", "fridge", "chain", "closure") else f for f in FILMS])
+def test_a_resting_member_a_sentence_is_about_is_large(name):
+    """Named by a pose or a point while it rests in another: as large as a member at its own place, as drawn
+    in its smallest pose, on the frame as the camera shows it."""
+    plan, ch, drawings, tl = film(name)
+    faults = []
+    for k, (s, e) in enumerate(tl.sentences):
+        t = e - 0.15
+        about = {c.who for c in ch.sentences[k].changes if c.verb in ("pose", "point")}
+        z = stage.camera(tl, t)[2]
+        for a, box, _ in stage.scene(tl, t):
+            d = drawings.get(a.member)
+            if a.id in about and stage.docked(a, t) and a.kind == "drawing" and d.screen is None:
+                small = min([1.0] + [q.scale for p in d.poses.values() for part, q in p.items() if not d.nesting.get(part)])
+                if max(box[2], box[3]) * small * z < stage.MEMBER_MIN - 1:
+                    faults.append((k + 1, a.id, round(max(box[2], box[3]) * small * z)))
+    assert faults == [], faults
