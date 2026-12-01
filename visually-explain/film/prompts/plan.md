@@ -15,7 +15,7 @@ The cast: drawn characters and objects that stand for the parts of the mechanism
 - Poses: every state any chapter will show it in. The first pose is how it first appears.
 - Size: small, medium or wide (wide is a row or a table that spans the screen; at most one).
 
-Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another (not both "hash" and "hash function").
+Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another (not both "hash" and "hash function"). A name of the subject's own on the X line or in a closes: picture is a term of some chapter, or is left out: a chapter writer says no name that is not a term.
 
 Format. One record per line, a tag letter, a space, the content, in this order:
 T <title>
@@ -32,7 +32,7 @@ Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark
 An example of the shape (a different topic):
 T Why ice floats
 R Hydrogen bonds hold frozen water molecules apart, so ice takes more room than the water it came from.
-X one litre of water at 4 °C weighs 1000 g; frozen, the same 1000 g takes 1.09 litres, so ice is 1000 / 1090 = 0.92 times as dense
+X one litre of water at 4 degrees Celsius weighs 1000 g; frozen, the same 1000 g takes 1.09 litres, so ice is 1000 / 1090 = 0.92 times as dense
 L cold, glassy
 C cube | an ice cube | crystal_face, waterline | floating, melting | small
 C molecule | one water molecule | oxygen, left_hydrogen, right_hydrogen | loose, locked | medium

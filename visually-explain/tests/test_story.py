@@ -396,3 +396,44 @@ def test_a_longer_film_is_checked_over_all_its_chapters_at_once():
     story.check_request(TCP_ASKED, [first, parse_chapter(TCP, plan, 1)])  # tcp, then "way" in "on the way"
     with pytest.raises(Refusal, match="says 1 of the words"):
         story.check_request(TCP_ASKED, [first, parse_chapter(UNNAMED, plan, 1)])
+
+
+# --- what the voice cannot say (story.UNSAID, measured from the voice's phonemes) -----------------------
+
+SAME = "S Same key, same number, every time."
+
+
+@pytest.mark.parametrize("said, form, write", [
+    ("It cools all the way down to -10 °C.", '"°C"', '"degrees Celsius"'),  # a real five-minute film
+    ("It is 37 ℃ inside.", '"°C"', '"degrees Celsius"'),
+    ("It drops to -10 overnight.", '"-10"', '"minus ten"'),
+    ("We compute x-1 here.", '"-10"', '"minus ten"'),
+    ("Lines 1-3 are typed.", '"1-3"', '"one to three"'),
+    ("We wait 5–10 minutes.", '"1-3"', '"one to three"'),
+    ("It takes ~5 seconds.", '"~"', '"about"'),
+    ("The key -> slot two.", '"->"', "the words"),
+    ("The key → slot two.", '"→"', "the words"),
+    ("It is 5 µm wide.", '"µ"', '"micrometres'),
+    ("We square it, x^2 here.", '"^"', '"x squared"'),
+    ("We take 1/2 of it.", '"1/2"', '"half"'),
+    ("We check a != b first.", '"!="', '"is not equal to"'),
+    ('We compute hash("cat") % 8 now.', '"% 8"', '"mod eight"'),
+    ("We take 3x the space.", '"3x"', '"three times"'),
+    ("It goes to 192.168.1.10 next.", '"192.168.1.10"', '"192 dot 168'),
+    ("It takes 10 ms to answer.", '"ms"', "the unit's name"),
+    ("The ratio is 3:1 here.", '"3:1"', '"three to one"'),
+])
+def test_refuses_a_form_the_voice_drops_or_says_wrongly(said, form, write):
+    r = refused(swap(HASH, SAME, f"S {said}"), parse_plan(HASH_PLAN, 1), "the voice cannot say")
+    assert form in r.reason and write in r.reason
+
+
+@pytest.mark.parametrize("said", [
+    "It cools to minus ten degrees Celsius.", "The angle is 90° here.", "It drops to −10 overnight.",
+    "The error is ±2 grams.", "It is 3 × 4 cells.", "We take 12 ÷ 4 here.", "The value is ≈ 3, ≤ 4 and ≥ 2.",
+    "It is 50% full.", "It costs $4.99 today.", "Lookup is O(1) here.", "We set x = 3 first.",
+    "We do 7 mod 5 here.", "It holds 1,000,000 keys in 3.12 seconds.", "COVID-19 and SHA-256 and UTF-8.",
+    "A 3-way handshake.", "It runs at 3 GHz.",
+])
+def test_forms_the_voice_says_right_are_taken(said):
+    parse_chapter(swap(HASH, SAME, f"S {said}"), parse_plan(HASH_PLAN, 1), 1)

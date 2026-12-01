@@ -95,6 +95,23 @@ RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or
 NAME = r"[a-z][a-z0-9_]*"
 WHO = rf"{NAME}(?::[\w-]+)?"  # "tag", or "tag:guy" for a second instance
 PUNCT = string.punctuation + "“”‘’—–…"
+# Forms the voice drops or says wrongly, read from the phonemes its own G2P makes (misaki, as words.Voice
+# runs it; ~/drafts/studio-rewrite/build/writer-faults/phonemes.py): (form, what it says, write instead).
+# Said right, so allowed: 20°, ±, ×, ÷, ≈, ≤, ≥, −10 (a real minus), 50%, $4.99, O(1), x = 3, 3.12, 1,000,000.
+UNSAID = {
+    r"°\s?[CF]\b|[℃℉]": ('"°C"', '"degrees C", or nothing for ℃', '"degrees Celsius"'),
+    r"(?<![\w.])-\d|\b[a-z]\s?-\s?\d": ('"-10"', 'nothing for "to -10", "x one" for "x-1"', '"minus ten"'),
+    r"\d\s?[-–]\s?\d": ('"1-3"', '"one-three"', '"one to three" or "five minus three"'),
+    r"~": ('"~"', '"tilde"', '"about"'), r"<|>|→": ('"<", ">", "->" or "→"', 'nothing, or "right arrow"', 'the words'),
+    r"[µμ]": ('"µ"', '"micro-em" or "mewm"', '"micrometres", "microseconds"'),
+    r"\^": ('"^"', 'nothing: "x^2" is "x two"', '"x squared", "two to the tenth"'),
+    r"\d\s?/\s?\d": ('"1/2"', '"one two", or "slash"', '"half", "six divided by three"'),
+    r"!=": ('"!="', '"equals"', '"is not equal to"'), r"(?<!\d)%": ('"% 8"', '"percent eight"', '"mod eight"'),
+    r"\b\d+\s?x\b": ('"3x"', '"three ex"', '"three times"'),
+    r"\d+(?:\.\d+){2,}": ('"192.168.1.10"', 'the digits without "dot"', '"192 dot 168 dot 1 dot 10"'),
+    r"\d\s?(?:[mn]s|[mck]m|nm|[mk]g|m[lL])\b": ('"ms", "km"', 'the letters', 'the unit\'s name'),
+    r"\d:\d": ('"3:1"', '"three, one"', '"three to one"'),
+}
 
 
 def unmarked(body: str) -> str:
@@ -403,6 +420,9 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                 words = split_words(said)
                 if len(words) > MOST_WORDS:
                     fail(f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
+                if bad := [f"the voice cannot say {f} (it says {s}): write {w}" for p, (f, s, w) in UNSAID.items()
+                           if re.search(p, said)]:
+                    fail("; ".join(bad))
                 for t in [*mine, *later]:
                     if _uses(said, t) and t not in marked:
                         fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
