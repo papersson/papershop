@@ -1,0 +1,43 @@
+B Two cards, one bucket, and nothing lost.
+S One card, owl, carries the value 7.
+> card.in_hand (owl 7) @owl
+S A *hash table* files cards like it, and we'll see how it can handle two cards for one spot.
+> table.empty @table
+S It has five *buckets*, numbered 0 to 4.
+> table.bucket_0 @buckets
+
+B The hash function picks the bucket.
+S The *hash function* turns a *key*, the word owl, into a bucket number.
+> hasher.idle
+> card.key_word (owl) @key
+S It adds the letters' places in the alphabet: 15, 23, 12, which makes 50.
+> card -> hasher.input_slot
+> hasher.running (50)
+S Fifty mod five is 0, so owl goes to bucket 0.
+> card -> table.bucket_0 @bucket
+> table.filled
+
+B Ant arrives, and bucket 0 is taken.
+S Dog adds up to 26, mod five is 1, so dog files in bucket 1.
+> card:dog -> table.bucket_1 @bucket
+S Ant adds up to 35, and mod five is 0 again.
+> card:ant.in_hand (ant 3)
+> hasher.running (35)
+S That's a *collision*: two keys, one bucket.
+> table.bucket_0 @collision
+S Ant doesn't replace owl. It waits behind it, as a *chain*.
+> card:ant -> table.bucket_0 @behind
+> table.chained @chain
+
+B The lookup walks the chain.
+S To find ant, the hash gives 0 again.
+> hasher.idle (0)
+> finger.resting
+S The lookup checks owl first. No match.
+> finger -> card.key_word @owl
+> finger.walking
+S Then ant. It matches, and returns 3.
+> finger -> card:ant.value_tag @ant
+> card:ant.matched (3)
+S Two comparisons, and owl never moved.
+> hold

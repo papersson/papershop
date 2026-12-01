@@ -1,0 +1,44 @@
+B Both sides need a starting number.
+S A *TCP* client starts with its own number, 1000, and the server will need it.
+> client.idle (1000) @client
+S That's its *sequence number*, the count its bytes start from.
+> client.own_number
+S Neither side can trust a count until it hears it back.
+> server.listening
+S Settling both takes a *three-way handshake*.
+> client.waiting
+
+B The client speaks first.
+S First, the client sends a *SYN*, a message announcing its number.
+> segment.syn (seq 1000) @SYN
+> segment -> server.receive_slot
+S The server picks its own, 5000.
+> server.own_number (5000)
+S It has heard 1000, but the client doesn't know that yet.
+> client.waiting (1000)
+S Now it owes the client an answer.
+> server.waiting
+
+B The server answers in one message.
+S That answer is an *ACK*, which names the next number it expects.
+> segment.ack (ack 1001) @ACK
+S So the server says 1001, because the SYN used up one number.
+> segment -> client.their_number @1001
+S Its own SYN rides in the same message.
+> segment.syn_ack (seq 5000) @SYN
+S Sending them apart would cost a fourth message.
+> segment.syn_ack (ack 1001)
+S Two jobs, one trip.
+> segment.ack_stamp (1001)
+
+B The client closes the loop.
+S The client has 5000 to answer now.
+> client.their_number (5000)
+S It sends an ACK of 5001.
+> segment.ack (ack 5001)
+> segment -> server.their_number
+S Now the server hears its own 5000 come back.
+> server.own_number (5000)
+S Three messages left 1000 and 5000 confirmed on both sides.
+> client.confirmed (1000)
+> server.confirmed (5000)

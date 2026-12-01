@@ -1,0 +1,8 @@
+T How does an mRNA vaccine teach a cell to make a protein?
+R A ribosome reads the mRNA three letters at a time, and each three-letter codon tells it which amino acid to add next to a growing protein chain.
+X The mRNA's first 12 letters are AUG UUU GUU UUU, which is 12 / 3 = 4 codons. AUG gives methionine, UUU gives phenylalanine, GUU gives valine, and UUU gives phenylalanine again. The chain is 4 amino acids long: methionine, phenylalanine, valine, phenylalanine. These are the first four of the spike protein's amino acids.
+L warm, hand-inked
+C strand | the mRNA from the vaccine, carrying the instructions | cap, codon_one, codon_two, codon_three, codon_four | coiled, stretched, read | wide
+C ribosome | the cell's reader that builds protein from the mRNA | small_half, large_half, reading_slot | waiting, reading, finished | medium
+C chain | the growing protein, a string of amino acids | bead_one, bead_two, bead_three, bead_four | empty, growing, complete | medium
+H 1 The ribosome slides along the mRNA one codon at a time, and each codon (AUG, UUU, GUU, UUU) adds one amino acid, so a protein chain grows in the order the mRNA spells out. | mRNA, ribosome, codon, amino acid | opens: strand alone and coiled on a nearly empty screen | closes: strand stretched with codon_one AUG, codon_two UUU, codon_three GUU and codon_four UUU, ribosome finished at the last codon, chain complete with four beads: methionine, phenylalanine, valine, phenylalanine

@@ -1,0 +1,20 @@
+part cuff pivot 108 22
+ rect 68 10 88 24 r4 f=accent2
+ line 74 28 150 28 s=muted
+end
+part hand pivot 108 70
+ path M64 34 L152 34 Q162 70 156 102 Q152 120 132 120 L98 120 L98 96 L64 96 Z f=accent2
+ path M154 50 Q178 60 172 86 Q166 102 152 98 f=accent2
+ rect 98 104 20 28 r10 f=accent2
+ rect 118 104 20 26 r10 f=accent2
+ rect 138 100 18 22 r9 f=accent2
+ curve 108 52 122 46 138 52 s=muted
+end
+part fingertip pivot 82 100
+ path M66 90 L66 168 Q66 182 82 182 Q98 182 98 168 L98 90 Z f=accent2
+ rect 73 154 18 22 r8
+ line 71 124 93 124 s=muted
+ line 71 130 93 130 s=muted
+end
+pose resting
+pose walking | fingertip r=-14 x=-2 y=-2

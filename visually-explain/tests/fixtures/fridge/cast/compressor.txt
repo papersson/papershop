@@ -1,0 +1,37 @@
+part compressor pivot 100 110
+ rect 34 168 30 10 r2 f=accent2
+ rect 136 168 30 10 r2 f=accent2
+ path M52 114 L148 114 Q160 114 160 128 L160 158 Q160 170 148 170 L52 170 Q40 170 40 158 L40 128 Q40 114 52 114 Z f=accent2
+ circle 100 142 22
+ ring 6 100 142 line 100 142 100 124 s=muted
+ circle 100 142 5 f=accent2
+ rep 4 0 14 rect 60 52 10 5 f=accent2
+ rep 4 0 14 rect 130 52 10 5 f=accent2
+ rect 70 44 8 72 f=accent2
+ rect 122 44 8 72 f=accent2
+ rect 79 45 42 69 f=paper s=paper
+ rect 62 24 76 20 r3 f=accent2
+ line 84 44 84 38 s=muted
+ line 116 44 116 38 s=muted
+ line 80 38 88 38 s=muted
+ line 112 38 120 38 s=muted
+ part intake pivot 30 35
+  rect 20 26 42 18 f=accent2
+  ellipse 20 35 5 11 f=accent2
+  ellipse 20 35 2 6 f=paper
+ end
+ part outlet pivot 170 35
+  rect 138 26 42 18 f=accent2
+  ellipse 180 35 5 11 f=accent2
+  ellipse 180 35 2 6 f=paper
+ end
+ part piston pivot 100 84
+  poly 97 90 103 90 103 128 97 128 f=accent2
+  circle 100 128 6 f=accent2
+  rect 80 70 40 28 r2 f=accent2
+  rep 2 0 6 line 80 75 120 75 s=muted
+  circle 100 90 4 f=paper
+ end
+end
+pose idle
+pose squeezing | piston y=-20 | outlet f=accent

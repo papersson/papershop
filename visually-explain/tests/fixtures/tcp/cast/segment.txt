@@ -1,0 +1,24 @@
+part segment pivot 100 110
+ rep 3 0 15 line 12 100 26 100 s=muted
+ part body pivot 100 110
+  rect 30 60 140 100 r4 f=accent2
+  pline 30 60 100 110 170 60 s=muted
+ end
+ part flag_tag pivot 42 60
+  line 42 60 42 20
+  poly 42 20 80 29 42 38 f=accent2
+ end
+ part seq_stamp pivot 146 85
+  rect 128 66 34 40 r2 f=paper
+  rect 133 71 24 30 f=accent2
+ end
+ label 42 118 80 30
+ part ack_stamp pivot 146 137 hidden
+  circle 146 137 19 f=paper
+  circle 146 137 13
+  pline 139 137 144 143 154 130
+ end
+end
+pose syn
+pose syn_ack | ack_stamp o=1 | flag_tag r=-12
+pose ack | ack_stamp o=1 f=accent s=ink s=1.15 | seq_stamp o=0.25 | flag_tag r=8

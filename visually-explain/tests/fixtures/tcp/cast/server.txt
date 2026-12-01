@@ -1,0 +1,30 @@
+part server pivot 100 100
+ ellipse 100 184 58 4 f=muted s=muted
+ rect 58 176 14 8 r2 f=ink
+ rect 128 176 14 8 r2 f=ink
+ rect 50 14 100 164 r6 f=accent2
+ line 56 76 144 76 s=muted
+ line 56 122 144 122 s=muted
+ part own_number pivot 100 46
+  rect 58 22 84 48 r3 f=paper
+  label 62 27 76 38
+ end
+ part receive_slot pivot 100 99
+  rect 60 82 80 34 r3 f=paper
+  line 66 88 134 88 s=muted
+  rect 92 112 16 4 r1 f=ink
+ end
+ part their_number pivot 100 140 hidden
+  rect 62 128 76 26 r3 f=paper
+  circle 72 141 4 f=accent2
+  line 82 141 130 141 s=muted
+ end
+ rep 4 0 5 line 60 158 112 158 s=muted
+ circle 132 166 7 f=paper
+ line 132 160 132 165
+ arc 132 166 4 -50 230
+ circle 132 26 0.1 s=muted
+end
+pose listening
+pose waiting | their_number o=1 | receive_slot s=1.05
+pose confirmed | their_number o=1 | own_number f=accent s=1.06

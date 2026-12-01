@@ -1,0 +1,31 @@
+part chain pivot 100 120
+ curve 22 148 42 135 82 105 122 135 162 105 s=muted dash
+ circle 18 150 4
+ part bead_one pivot 42 135 hidden
+  line 22 148 28 143 s=muted
+  line 42 152 42 165 s=muted
+  circle 42 171 6 f=accent2
+  circle 42 135 17 f=accent2
+ end
+ part bead_two pivot 82 105 hidden
+  line 56 125 68 115 s=muted
+  line 82 88 82 72 s=muted
+  poly 82 48 92 54 92 66 82 72 72 66 72 54 f=accent2
+  circle 82 105 17 f=accent2
+ end
+ part bead_three pivot 122 135 hidden
+  line 96 115 108 125 s=muted
+  line 122 152 122 162 s=muted
+  pline 111 177 122 162 133 177
+  circle 122 135 17 f=accent2
+ end
+ part bead_four pivot 162 105 hidden
+  line 136 125 148 115 s=muted
+  line 162 88 162 72 s=muted
+  poly 162 48 172 54 172 66 162 72 152 66 152 54 f=accent2
+  circle 162 105 17 f=accent2
+ end
+end
+pose empty
+pose growing | bead_one o=1 | bead_two o=1
+pose complete | bead_one o=1 | bead_two o=1 | bead_three o=1 | bead_four o=1 f=accent

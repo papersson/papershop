@@ -1,0 +1,29 @@
+part evaporator pivot 100 100
+ part cold_face pivot 100 100
+  rect 40 30 120 140 r4 f=accent2
+  rep 9 12 0 line 52 34 52 166 s=muted thin
+  line 40 160 160 160 s=muted
+ end
+ part coil_tube pivot 100 95
+  path M14 50 L150 50 A15 15 0 0 1 150 80 L50 80 A15 15 0 0 0 50 110 L150 110 A15 15 0 0 1 150 140 L14 140
+  rect 10 44 8 12 r2 f=accent2
+  rect 10 134 8 12 r2 f=accent2
+ end
+ part drips pivot 100 176 hidden
+  blob 60 171 63 177 60 181 57 177
+  blob 100 172 104 179 100 184 96 179
+  blob 140 171 143 177 140 181 137 177
+ end
+ part bubbles pivot 100 95 hidden
+  circle 70 50 5 f=paper
+  circle 112 50 4 f=paper
+  circle 88 80 5 f=paper
+  circle 128 80 4 f=paper
+  circle 72 110 4 f=paper
+  circle 116 110 5 f=paper
+  circle 60 140 4 f=paper
+  circle 100 140 5 f=paper
+ end
+end
+pose dripping | drips o=1 | cold_face y=-2
+pose boiling | bubbles o=1 | coil_tube s=accent | drips o=0

@@ -1,0 +1,12 @@
+part liquid_body pivot 100 110
+ path M100 28 C118 60 150 90 150 125 A50 50 0 0 1 50 125 C50 90 82 60 100 28 Z f=accent2
+ curve 68 108 64 128 72 148 s=paper
+ circle 70 96 4 f=paper s=paper
+end
+part heat_load pivot 100 128 hidden
+ curve 82 150 76 138 84 126 78 112
+ curve 100 156 94 142 102 128 96 114
+ curve 118 150 112 138 120 126 114 112
+end
+pose liquid
+pose vapor | liquid_body s=1.15 o=0.6 | heat_load o=1 s=accent

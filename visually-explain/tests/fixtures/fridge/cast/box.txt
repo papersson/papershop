@@ -1,0 +1,23 @@
+rect 30 176 16 10 r2 f=accent2
+rect 154 176 16 10 r2 f=accent2
+rect 20 20 160 158 r6 f=accent2
+line 20 66 180 66 s=muted
+label 36 28 128 32
+rect 174 80 6 18 r2 s=muted
+rect 174 140 6 18 r2 s=muted
+part inner_wall pivot 100 122
+ rect 34 74 132 94 r3 f=paper
+ line 34 84 166 84 s=muted
+ line 44 168 54 158 s=muted
+ line 156 168 146 158 s=muted
+ line 54 158 146 158 s=muted
+end
+part milk_carton pivot 100 132
+ poly 80 108 100 92 120 108 f=accent2
+ rect 95 86 10 8 f=accent2
+ rect 80 108 40 50 f=accent2
+ line 100 92 100 108 s=muted
+ line 80 120 120 120 s=muted
+end
+pose closed
+pose warming | milk_carton f=accent

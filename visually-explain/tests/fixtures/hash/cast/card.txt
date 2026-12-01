@@ -1,0 +1,17 @@
+part card pivot 100 100
+ rect 20 50 160 100 r6 f=accent2
+ line 20 58 180 58 s=muted
+ circle 34 54 0.1 s=muted
+ part key_word pivot 80 84
+  rect 30 64 104 42 r4 f=paper
+  label 36 68 92 34
+ end
+ part value_tag pivot 150 130
+  pline 172 66 174 114 s=muted
+  poly 128 118 164 118 176 130 164 142 128 142 f=paper
+  circle 166 130 3
+ end
+end
+pose in_hand
+pose filed | card r=-6 y=6 | value_tag r=-12
+pose matched | key_word f=accent | value_tag x=4 y=6 r=10
