@@ -158,6 +158,15 @@ def test_at_word_ignores_case_and_punctuation_and_counts_occurrences():
     assert ch.sentences[7].changes[0].word == 7
     s = swap(HASH, "S Now guy arrives.\n> tag:guy.rest @guy", "S Now guy arrives, and guy waits.\n> tag:guy.rest @guy#2")
     assert parse_chapter(s, plan, 1).sentences[6].changes[0].word == 4
+    # #2 of a word said once lands on it; of a word said twice, #3 is refused
+    assert parse_chapter(swap(HASH, "@guy\n", "@guy#2\n"), plan, 1).sentences[6].changes[0].word == 1
+    refused(swap(s, "@guy#2", "@guy#3"), plan, "the sentence has 2 words 'guy'")
+
+
+def test_a_refused_change_does_not_make_its_sentence_a_hold():
+    # the sentence before is a hold; its follower's one change is refused, and only that is reported
+    r = refused(swap(HASH, "> tag:guy.rest @guy", "> tag:guy.rest @nobody"), parse_plan(HASH_PLAN, 1), "nobody")
+    assert "hold" not in r.reason
 
 
 def test_code_types_and_marks():
@@ -196,7 +205,6 @@ def test_refuses_an_undeclared_code_block():
 
 def test_refuses_an_at_word_the_sentence_lacks():
     refused(swap(HASH, "> table.clash @collision", "> table.clash @clash"), parse_plan(HASH_PLAN, 1), "no word")
-    refused(swap(HASH, "> tag:guy.rest @guy", "> tag:guy.rest @guy#2"), parse_plan(HASH_PLAN, 1), "only once|has 1")
 
 
 def test_refuses_a_third_change():
@@ -295,10 +303,34 @@ def test_refuses_two_holds_in_a_row():
             "second hold in a row")
 
 
-def test_refuses_a_pose_the_member_already_shows_while_lit():
-    refused(swap(HASH, "> table.filled", "> chain.single"), parse_plan(HASH_PLAN, 1), "chain already shows single")
+def test_a_pose_the_member_already_shows_while_lit_is_dropped():
+    plan = parse_plan(HASH_PLAN, 1)
+    said = lambda ch: next(s for s in ch.sentences if s.text.startswith("Each entry"))
+    # alone in its sentence it leaves a hold, and the limit on holds still counts it
+    assert said(parse_chapter(swap(HASH, "> table.filled", "> chain.single"), plan, 1)).changes == (story.Change("hold"),)
+    refused(swap(HASH, "> tag:guy.rest @Guy\nS Searching", "> chain.scan\nS Searching"), plan, "second hold in a row")
+    # beside a change that moves something, it is dropped and the sentence keeps its other change
+    ch = parse_chapter(swap(HASH, "> table.filled", "> chain.single\n> table.filled"), plan, 1)
+    assert said(ch).changes == (story.Change("pose", "table", "filled"),)
     # the same pose after another member was lit moves the light, so it stands (tag:guy.rest @Guy in HASH)
     parse_chapter(HASH, parse_plan(HASH_PLAN, 1), 1)
+
+
+def test_a_term_on_a_pose_already_shown_is_refused():
+    text = swap(swap(HASH, "> table.filled", "> chain.linked"), "> chain.linked @links\n> tag:guy -> chain.guy_link @Guy",
+                "> chain.linked")
+    refused(text, parse_plan(HASH_PLAN, 1), "introduces 'chaining' changes nothing")
+
+
+def test_a_shortened_id_is_read_as_the_one_member_it_begins_or_ends():
+    plan = parse_plan(HASH_PLAN.replace("C tag ", "C key_tag ").replace("C hasher ", "C hash_function "), 1)
+    ch = parse_chapter(HASH.replace("tag", "key_tag").replace("> key_tag.slide", "> tag.slide")
+                       .replace("hasher", "hash"), plan, 1)
+    assert ch.sentences[0].changes[0].who == "key_tag"
+    assert {"key_tag", "key_tag:guy", "hash_function"} <= {c.who for s in ch.sentences for c in s.changes}
+    # an id two members could be is refused
+    two = parse_plan(HASH_PLAN.replace("C tag ", "C key_tag ").replace("C hasher ", "C key_hasher "), 1)
+    refused(HASH.replace("tag", "key_tag").replace("> key_tag.slide", "> key.slide"), two, "'key' is not in the plan")
 
 
 def test_refuses_a_beat_too_long_to_rest_after():
@@ -436,7 +468,7 @@ SAME = "S Same key, same number, every time."
     ("We square it, x^2 here.", '"^"', '"x squared"'),
     ("We take 1/2 of it.", '"1/2"', '"half"'),
     ("We check a != b first.", '"!="', '"is not equal to"'),
-    ('We compute hash("cat") % 8 now.', '"% 8"', '"mod eight"'),
+    ('We compute hash("cat") % 8 now.', '"% 8"', '"the remainder after dividing by eight"'),
     ("We take 3x the space.", '"3x"', '"three times"'),
     ("It goes to 192.168.1.10 next.", '"192.168.1.10"', '"192 dot 168'),
     ("It takes 10 ms to answer.", '"ms"', "the unit's name"),

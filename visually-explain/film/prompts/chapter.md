@@ -15,13 +15,13 @@ The narration is said aloud by a voice, so write it the way a person says it:
 - Short sentences, at most 24 words, most far shorter. "We", the real terms, contractions. Vary the rhythm: a three-word sentence beside a longer one.
 - No lists read aloud, no "In this video", "Let's dive in", "But here's the thing", "In this chapter", "Next", "Now that we've seen", and no summary.
 - Never read a long number aloud (an ID, an account, a phone number: seven digits or more); name what it is and let the picture show the digits.
-- Write numbers and symbols as they are said: "mod five", not "% 5"; "x squared", not "x^2"; "half", not "1/2"; "three times", not "3x"; "is not equal to", not "!="; "milliseconds", not "ms"; "sin-ack", not SYN-ACK; "jason", not JSON; "192 dot 168 dot 1 dot 10" for an address. Plain numbers, decimals, O(1), TCP, DNS and HTTP are read correctly as written.
+- Write numbers and symbols as they are said: "the remainder after dividing by five", not "% 5" or "mod 5"; "x squared", not "x^2"; "half", not "1/2"; "three times", not "3x"; "is not equal to", not "!="; "milliseconds", not "ms"; "sin-ack", not SYN-ACK; "jason", not JSON; "192 dot 168 dot 1 dot 10" for an address. Plain numbers, decimals, O(1), TCP, DNS and HTTP are read correctly as written.
 - Never spell an acronym or code as spaced letters: write it joined, "GUU", "TCP", and the voice reads it letter by letter.
 - The voice drops or misreads these too: "minus ten degrees Celsius", not "-10 °C"; "about five", not "~5"; "one to three", not "1-3"; "three to one", not "3:1"; "micrometres", not "µm"; words, never an arrow.
 
 Terms. Your chapter introduces exactly the terms on its H line: in the sentence where the picture first shows a term, say what it is in plain words and mark it once with stars, *like this*. Never use a term before the sentence that marks it. Terms of earlier chapters are known: use them freely and do not mark them again. Never use a term another chapter introduces later; say it another way. Beyond these terms and the values the picture shows, name nothing a student would look up, even if the plan's X line or closing picture does: say it in plain words.
 
-The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, and nothing else moves. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
+The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, never three, and nothing else moves. A value, a piece added or a field typed into is one of those two: when a sentence needs more, give the rest a sentence of its own. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
 
 Format. One record per line:
 B <one beat: one idea, at most 70 spoken words; a chapter has three to five beats>

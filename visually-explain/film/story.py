@@ -110,7 +110,8 @@ UNSAID = {
     r"[µμ]": ('"µ"', '"micro-em" or "mewm"', '"micrometres", "microseconds"'),
     r"\^": ('"^"', 'nothing: "x^2" is "x two"', '"x squared", "two to the tenth"'),
     r"\d\s?/\s?\d": ('"1/2"', '"one two", or "slash"', '"half", "six divided by three"'),
-    r"!=": ('"!="', '"equals"', '"is not equal to"'), r"(?<!\d)%": ('"% 8"', '"percent eight"', '"mod eight"'),
+    r"!=": ('"!="', '"equals"', '"is not equal to"'),
+    r"(?<!\d)%": ('"% 8"', '"percent eight"', '"the remainder after dividing by eight"'),
     r"\b\d+\s?x\b": ('"3x"', '"three ex"', '"three times"'),
     r"\d+(?:\.\d+){2,}": ('"192.168.1.10"', 'the digits without "dot"', '"192 dot 168 dot 1 dot 10"'),
     r"\d\s?(?:[mn]s|[mck]m|nm|[mk]g|m[lL])\b": ('"ms", "km"', 'the letters', 'the unit\'s name'),
@@ -303,6 +304,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         body = body[:m.start()].rstrip()
         hits = [j for j, w in enumerate(words) if _same(w, m[1])]
         nth = int(m[2] or 1)
+        nth = 1 if nth > 1 and len(hits) == 1 else nth  # #2 of a word said once can only mean that once
         if not 1 <= nth <= len(hits):
             fail(f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
                  f"word{'s' if len(hits) != 1 else ''} {m[1]!r}; name one of its words")
@@ -311,34 +313,39 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         return Change("hold", word=word)
 
     def member(who):
-        base = who.split(":")[0]
-        if base not in plan.cast and base not in plan.code:
-            fail(f"{base!r} is not in the plan; the cast is {', '.join([*plan.cast, *plan.code])}")
-        return base
+        """who as declared. A writer shortens key_tag to tag: an unknown id is read as the one member whose id
+        it begins or ends (between underscores), and refused when none or several are."""
+        base, sep, name = who.partition(":")
+        ids = [*plan.cast, *plan.code]
+        hit = [base] if base in ids else [i for i in ids if base in (i.split("_")[0], i.split("_")[-1])]
+        if len(hit) != 1:
+            fail(f"{base!r} is not in the plan; the cast is {', '.join(ids)}")
+        return hit[0] + sep + name
 
     if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
-        member(m[1])
-        if m[2] != "home":
-            host, _, part = m[2].partition(".")
-            base = member(host)
-            if host == m[1]:
-                fail(f"{m[1]} cannot move into itself")
+        who, what = member(m[1]), m[2]
+        if what != "home":
+            host, dot, part = what.partition(".")
+            host = member(host)
+            base, what = host.split(":")[0], host + dot + part
+            if host == who:
+                fail(f"{who} cannot move into itself")
             parts = plan.cast[base].parts if base in plan.cast else ()
             if part and part not in parts:
                 fail(f"{base} has no part {part!r}; its parts are {', '.join(parts) or 'none'}")
-        return Change("move", m[1], m[2], word=word)
+        return Change("move", who, what, word=word)
     if m := re.fullmatch(rf"({WHO}) -- ({WHO})", body):
-        member(m[1]), member(m[2])
-        return Change("link", m[1], m[2], word=word)
+        return Change("link", member(m[1]), member(m[2]), word=word)
     m = re.fullmatch(rf"({WHO})\.({NAME})(?: (\d+(?:-\d+)?))?(?: \((.*)\))?", body)
     if not m:
         fail("a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
              "code.type 1-3, code.mark 2 or hold, then optionally @word")
-    base, verb = member(m[1]), m[2]
+    who, verb = member(m[1]), m[2]
+    base = who.split(":")[0]
     if verb in ("exit", "type", "mark") and m[4] is not None or verb == "exit" and m[3]:
         fail(f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
     if verb == "exit":
-        return Change("exit", m[1], word=word)
+        return Change("exit", who, word=word)
     if verb in ("type", "mark"):
         if base not in plan.code:
             fail(f"{base} is not a code block; only K blocks {verb}")
@@ -346,7 +353,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         n = len(plan.code[base].lines)
         if not a or (verb == "mark" and b) or not 1 <= int(a) <= int(b or a) <= n:
             fail(f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
-        return Change(verb, m[1], m[3], word=word)
+        return Change(verb, who, m[3], word=word)
     if base in plan.code:
         fail(f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
     member_ = plan.cast[base]
@@ -356,28 +363,29 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
     value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
     if m[3] or len(value) > most:
         fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters")
-    return Change("pose" if verb in member_.poses else "point", m[1], verb, value, word)
+    return Change("pose" if verb in member_.poses else "point", who, verb, value, word)
 
 
 def _who(c: Change) -> tuple[str, ...]:
     return tuple(w for w in (c.who, c.what.split(".")[0] if c.verb in ("move", "link") else "") if w and w != "home")
 
 
-def _still(c: Change, plan: Plan, shown: dict, lit: set, fail) -> None:
-    """Refuse a pose the member already shows while the last sentence already lit it: nothing on screen
-    would move under this sentence. (After another member was lit, the same pose still moves the light.)
-    A member comes on in its plan's first pose unless a pose brings it on."""
+def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
+    """True for a pose the member already shows while the last sentence already lit it: nothing on screen
+    would move, so the change is dropped (and a sentence left with none is a hold). After another member
+    was lit, the same pose still moves the light. A member comes on in its plan's first pose unless a pose
+    brings it on."""
     if c.verb == "exit":
         shown.pop(c.who, None)
-        return
+        return False
     if c.verb == "pose":
         if shown.get(c.who) == (c.what, c.value) and c.who in lit:
-            fail(f"{c.who} already shows {c.what}{f' ({c.value})' if c.value else ''}, so nothing changes on screen; "
-                 "give it another pose or value, point at one of its parts, or move it")
+            return True
         shown[c.who] = (c.what, c.value)
     for who in _who(c):
         if who.split(":")[0] in plan.cast:
             shown.setdefault(who, (plan.cast[who.split(":")[0]].poses[0], ""))
+    return False
 
 
 def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
@@ -388,15 +396,20 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
     beats, sentences, marked, refusals, beat_lines = [], [], {}, [], []
     shown = {}  # instance -> (pose, value) it shows now, once it is on screen in this chapter
-    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen]
+    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen, of them dropped]
     skip = False  # that sentence was refused, so its changes are not read
     lines = text.splitlines()
 
     def close():
         if pending:
-            k, said, words, intro, changes, seen = pending
+            k, said, words, intro, changes, seen, dropped = pending
             if not seen:
                 refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
+            elif not changes and dropped == seen:  # every change was one the picture already showed
+                changes.append(Change("hold"))
+                if intro:
+                    refusals.append(Refusal(k, f"the sentence that introduces {intro[0]!r} changes nothing on screen: "
+                                               "its member already shows that; give it another pose or value, or point at a part"))
             sentences.append(Sentence(said, words, intro, tuple(changes), len(beats) - 1))
             if len(sentences) > 1 and all(s.changes and s.changes[0].verb == "hold" for s in sentences[-2:]):
                 refusals.append(Refusal(k, "a second hold in a row leaves the picture still under two sentences; "
@@ -471,7 +484,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                     if _uses(said, t) and t not in marked:
                         fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
                              f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
-                pending, skip = [k, said, words, tuple(intro), [], 0], False
+                pending, skip = [k, said, words, tuple(intro), [], 0, 0], False
             else:
                 if not pending:
                     fail("a '>' line comes after its sentence")
@@ -479,7 +492,9 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                 if len(pending[4]) == MOST_CHANGES:
                     fail(f"a third change in one sentence; at most {MOST_CHANGES}: give it a sentence of its own")
                 c = _change(body, plan, pending[2], fail)
-                _still(c, plan, shown, {w for x in (sentences[-1].changes if sentences else ()) for w in _who(x)}, fail)
+                if _still(c, plan, shown, {w for x in (sentences[-1].changes if sentences else ()) for w in _who(x)}):
+                    pending[6] += 1
+                    continue
                 if c.verb == "hold" and pending[4] or pending[4] and pending[4][0].verb == "hold":
                     fail("hold means nothing changes; it stands alone")
                 if c.verb == "hold" and pending[3]:

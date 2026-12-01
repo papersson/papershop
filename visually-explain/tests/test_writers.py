@@ -121,7 +121,7 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert "How does a hash table handle collisions?" in prompt and "def f(): pass" in prompt and "{" not in prompt
     ch, _ = writers.chapter(plan, 1, log=lambda e: None)
     prompt = started[1].prompts[0]
-    assert story.plan_text(plan) in prompt and "mod five" in prompt and "{" not in prompt
+    assert story.plan_text(plan) in prompt and "the remainder after dividing by five" in prompt and "{" not in prompt
     assert "  table: poses empty, clash, filled; places others can go: slot0, slot1" in prompt
     assert "nearly empty screen" in prompt and "sums the mechanism up" in prompt and "Other writers" not in prompt
     assert len(ch.sentences) == 16
