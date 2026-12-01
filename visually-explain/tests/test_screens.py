@@ -534,3 +534,19 @@ def test_a_window_at_the_cap_is_written_in_whole_numbers_and_has_no_step_in_heig
         heights.append((d.box[2], d.box[3]))
     assert heights[-1][0] == screens.W and heights[0][0] < screens.W
     assert all(abs(h1 - h0) < 12 for (_, h0), (_, h1) in zip(heights, heights[1:])), heights
+
+
+def _with_windows(n_screens, n_drawn):
+    extra = "".join(f"W shelf{i} | a shelf list | windows\n title Shelf {i}\n column\n field row | Row\n" for i in range(n_screens - 2))
+    drawn = "".join(f"C cart{i} | a book cart | cart | idle | small\n" for i in range(n_drawn))
+    return PLAN.replace("H 1 ", extra + drawn + "H 1 ")
+
+
+def test_screens_are_counted_apart_from_the_drawn_cast():
+    p = story.parse_plan(_with_windows(4, 2), 1)
+    assert len(p.screens) == 4 and len(p.cast) == 6
+    story.parse_plan(_with_windows(6, 2), 1)  # eight members, two of them drawn
+    with pytest.raises(story.Refusal, match="screens not counted"):
+        story.parse_plan(_with_windows(2, 7), 1)
+    with pytest.raises(story.Refusal, match="at most 6"):
+        story.parse_plan(_with_windows(7, 0), 1)
