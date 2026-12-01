@@ -109,7 +109,7 @@ def test_others_go_quiet(tl):
     t = word_time(tl, 5, CHAPTER.sentences[5].changes[0]) + 0.1  # typing: the code is the subject
     seen = {a.id: op for a, _, op in stage.scene(tl, t)}
     assert seen["find"] == pytest.approx(1.0)
-    assert seen["table"] == pytest.approx(stage.QUIET)
+    assert seen["table"] == pytest.approx(LOOK.quiet)
     assert "hasher" not in seen  # its beat is over
 
 

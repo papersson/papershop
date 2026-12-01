@@ -38,7 +38,6 @@ POSE = 0.5          # a pose change, starting on its word
 FADE = 0.35         # a value, a point, a mark or a line number comes and goes over this
 LINK = 0.6          # a line grows from one member to the other, starting on its word
 FOCUS = 0.35        # light and quiet change over this, ending as the sentence's first change begins
-QUIET = 0.38        # opacity of a member the sentence is not about: still there, clearly not the subject
 POINTED = 0.42      # the rest of a member while one of its parts is pointed at: "a little quiet"
 TYPE_PACE = 0.12    # most seconds per character: a person typing code, about 8 characters a second
 TYPE_JITTER = 0.35  # each interval varies by up to this fraction, drawn from the look's seed
@@ -415,7 +414,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             lit = now | {a for a, p in pos.items() if p[3].split(".")[0] in now}
             focus = min(onset[id(c)][0] for c in s.changes)
             for a, ev in lights.items():
-                level = 1.0 if a in lit else QUIET
+                level = 1.0 if a in lit else look.quiet
                 if (ev[-1][1] if ev else 1.0) != level:
                     ev.append((focus, level))
 
@@ -588,7 +587,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes, top=N
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f}) ' \
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
     point = next(((p, _window(t, s, e), v) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
-    rest = op * (1 - (1 - POINTED) * point[1]) if point else op
+    rest = op * (1 - (1 - max(POINTED, look.quiet)) * point[1]) if point else op
     words = None
     if d.label:  # its name on it, in type: the instance's name, or else the first value it was given
         name = a.id.partition(":")[2] or (a.values[0][2] if a.values else "")

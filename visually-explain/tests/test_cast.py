@@ -255,10 +255,10 @@ def test_a_label_marks_where_the_name_is_set_in_type():
 
 
 def test_a_direction_tells_the_drawer_its_manner():
-    for name in cast.DIRECTIONS:
+    for name in ("night", "paper", "cut"):
         b = cast.brief(CARD, plan(), cast.look(plan(), name))
         assert cast.MANNERS[name] in b and "Look:" not in b
-    assert "Look: warm, mechanical" in cast.brief(CARD, plan())
+    assert "Look: warm, mechanical" in cast.brief(CARD, plan(), cast.look(plan(), "words"))
 
 
 def test_a_label_is_read_like_every_other_number():
@@ -267,3 +267,17 @@ def test_a_label_is_read_like_every_other_number():
             cast.parse_drawing(KEY_CARD.replace("end\npose rest", f"{bad}\nend\npose rest"), CARD)
     with pytest.raises(story.Refusal):  # one place for the name
         cast.parse_drawing(KEY_CARD.replace("end\npose rest", "label 66 82 68 40\nlabel 66 82 68 40\nend\npose rest"), CARD)
+
+
+def test_the_accent_stays_only_in_the_last_pose_that_brings_it():
+    two = KEY_CARD.replace("pose falling | card x=4 y=-12 r=-12", "pose falling | card x=4 y=-12 r=-12 f=accent").replace(
+        "pose landed | card s=0.95", "pose landed | card s=0.95 f=accent")
+    d = cast.parse_drawing(two, CARD)
+    assert d.poses["falling"]["card"].fill is None and d.poses["falling"]["card"].turn == -12  # moves, uncoloured
+    assert d.poses["landed"]["card"].fill == "accent"
+
+
+def test_a_film_takes_the_default_direction_unless_its_look_line_names_one():
+    assert cast.look(plan()) == cast.look(plan(), cast.DIRECTION)
+    assert cast.look(plan("paper, calm")).manner == "paper" and cast.look(plan("cut")).fill == "flat"
+    assert cast.look(plan("warm, paper-and-string")).manner == cast.look(plan("warm, paper-and-string"), cast.DIRECTION).manner

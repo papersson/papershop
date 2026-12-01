@@ -31,6 +31,7 @@ class Look:
     shadow: float = 0.0  # a printed offset plate under each mass, in drawing units; 0 for none
     tint: float = 0.22  # in the "line" hand, how much of its colour a mass keeps as fill
     manner: str = ""  # how the drawer is told to draw in this look (MANNERS); "" for the plain rules
+    quiet: float = 0.38  # opacity of a member the sentence is not about; thin dark line on light paper needs more
 
 
 @dataclass(frozen=True)
@@ -287,6 +288,13 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     for pid in [p for p in items if p and BEHIND.search(p)]:  # backgrounds, highlights, glows: behind
         holder = items[nesting[pid]]
         holder.insert(0, holder.pop(holder.index(("part", pid))))
+    # The accent marks where the story lands: a part lit in it by several poses keeps it only in the last;
+    # the earlier ones keep their movement and lose the colour (drawers lit every stamp and every check
+    # in the look pass, so nothing stood out when the match came).
+    for part in {q for c in raw.values() for q, v in c.items() if v.get("fill") == "accent"}:
+        hot = [p for p in member.poses if raw.get(p, {}).get(part, {}).get("fill") == "accent"]
+        for name in hot[:-1]:
+            del raw[name][part]["fill"]
     poses, grids = {}, {}
     for name in member.poses:
         given = {p: c for p, c in raw[name].items() if p in items}
@@ -399,14 +407,16 @@ def _mix(a: str, b: str, u: float) -> str:
 # Directions: a whole look decided together, palette, line and the drawer's manner, so the parts agree.
 # A token is a role: ink the line and the type, paper the ground, accent the one colour that means
 # "this one", accent2 the body a mass is filled with, muted what is secondary.
+DIRECTION = "words"  # the look a film has unless its look line starts with another's name: the owner's pick
 DIRECTIONS = {
+    "words": {},  # steered by the plan's look words (the look of the first chapters)
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
     # accent2 is its raised panel (--bg3), so a mass reads as a body without a second colour.
     "night": dict(colours={"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#56606B", "accent": "#8FD3FF",
                            "accent2": "#1A222C"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
     # A textbook figure: warm paper, ink line, a pale wash for bodies, one vermilion.
-    "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#8E887C", "accent": "#D9482B",
-                           "accent2": "#E3DDD0"}, stroke=1.7, fill="solid", corner=1.1, manner="paper"),
+    "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#77715F", "accent": "#D9482B",
+                           "accent2": "#E3DDD0"}, stroke=1.9, fill="solid", corner=1.1, manner="paper", quiet=0.55),
     # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron.
     "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
                          "accent2": "#5770A9"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
@@ -416,31 +426,32 @@ MANNERS = {
     "night": "Manner: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
              "Fill only the one or two main masses, with f=accent2 (a barely raised panel, so the subject reads as a "
              "body); everything else is unfilled line. Never fill with accent, muted or ink. Secondary lines (strings, "
-             "rails, hinges) take s=muted. accent is the film's one colour: never in the base drawing, only in a pose, "
-             "on the one detail that pose is about. Exact, rounded geometry; the silhouette and two telling features; "
+             "rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. "
+             "Exact, rounded geometry; the silhouette and two telling features; "
              "no texture, hatching or decoration.",
     "paper": "Manner: a calm, exact ink drawing, like a figure in a good textbook. Every shape is outlined in ink. "
              "Fill the main masses with f=accent2, a pale wash a shade off the paper; leave the rest unfilled. "
-             "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour: never in the "
-             "base drawing, only in a pose, on the one detail that pose is about. Exact geometry, few details, no "
+             "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. "
+             "Exact geometry, few details, no "
              "texture or hatching.",
     "cut": "Manner: flat shapes cut from coloured paper, with no outlines at all, like a mid-century poster. Build the "
            "subject from filled masses: main masses f=muted, a second tone for inner pieces and overlapping planes "
            "f=accent2, holes and small details f=paper (knocked out) or f=ink. Never draw a mass as an outline and "
            "never give a filled shape a stroke. Use a line only where the thing really is a thin line (a string, a "
-           "wire). accent is the film's one colour: never in the base drawing, only in a pose. Bold, simple "
+           "wire). accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. Bold, simple "
            "silhouettes; depth from overlapping planes; few pieces.",
 }
 
 
 def look(plan: story.Plan, direction: str | None = None) -> Look:
-    """The film's palette and hand. With a direction, that whole look. Without, from the plan's look
-    words, with a seed from the title for what the words leave open: ground, ink and muted keep the old
-    Studio's calm dark theme (#0F1318, #E6EBF0), tinted toward the film's hue; the two accents and the
-    hand are the film's own."""
+    """The film's palette and hand: the direction given, else the one the plan's look line starts with,
+    else DIRECTION. "words" steers it by the look words, with a seed from the title for what they leave
+    open: ground, ink and muted keep the old Studio's calm dark theme (#0F1318, #E6EBF0), tinted toward
+    the film's hue; the two accents and the hand are the film's own."""
     words = re.findall(r"[a-z]+", plan.look.lower())
     seed = int(hashlib.sha256(f"{plan.title}\n{plan.look}".encode()).hexdigest()[:8], 16)
-    if direction:
+    direction = direction or (words[0] if words and words[0] in DIRECTIONS else DIRECTION)
+    if DIRECTIONS[direction]:
         return Look(seed=seed, **DIRECTIONS[direction])
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
