@@ -6,7 +6,6 @@ import asyncio
 import json
 import threading
 import time
-import types
 
 import numpy as np
 import pytest
@@ -20,10 +19,10 @@ TWO_PLAN = ONE_PLAN + "H 2 Two keys | | opens: a slot | closes: a chain\n"
 
 
 def chapter_text(word: str) -> str:
-    """A chapter of 150 words that the parser takes: fifteen sentences of ten."""
+    """A chapter of 150 words that the parser takes: fifteen sentences of ten, in beats of five."""
     used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
-    return "B One idea.\n" + "".join(f"S The tag and the {word} rest here for sentence number {i}.\n{used[i % 4]}\n"
-                                     for i in range(15))
+    return "".join(("B One idea.\n" if i % 5 == 0 else "") +
+                   f"S The tag and the {word} rest here for sentence number {i}.\n{used[i % 4]}\n" for i in range(15))
 
 
 class Film:
@@ -37,7 +36,7 @@ class Film:
         mp = monkeypatch
         mp.setattr(folder, "CACHE", tmp_path / "cache")
         mp.setattr(writers, "warm", lambda *a, **k: None)
-        mp.setattr(words, "_connect", lambda: types.SimpleNamespace(close=lambda: None))
+        mp.setattr(words, "start", lambda: None)
         mp.setattr(writers, "plan", self.plan)
         mp.setattr(writers, "chapter", self.chapter)
         mp.setattr(writers, "ask", self.ask)
@@ -65,12 +64,14 @@ class Film:
         self.note("plan end")
         return story.parse_plan(self.plan_text, self.chapters), self.plan_text
 
-    def chapter(self, plan, n, log=print):
+    def chapter(self, plan, n, log=print, on_line=None):
         self.note(f"ch{n} start")
         point = plan.heads[n - 1].point
         self.notes.append(point)
-        time.sleep(0.3 if n == self.slow_chapter else 0.05)
         text = chapter_text("slot" if "note" in point else "table" if n == 1 else "chain")
+        for line in text.splitlines():  # written over 0.3 s or 0.05 s, a line at a time
+            time.sleep((0.3 if n == self.slow_chapter else 0.05) / 30)
+            on_line(line)
         self.note(f"ch{n} end")
         return story.parse_chapter(text, plan, n), text
 
@@ -111,12 +112,26 @@ def test_a_drawing_starts_before_the_plan_ends(monkeypatch, tmp_path, capsys):
     assert {e for _, e in f.events if e.startswith("draw")} == {f"draw {m} start" for m in ("tag", "hasher", "table", "chain")}
 
 
-def test_every_sentence_is_spoken_at_once_when_its_chapter_is_written(monkeypatch, tmp_path, capsys):
-    f = Film(monkeypatch, tmp_path)
+def test_a_sentence_is_spoken_while_its_chapter_is_still_being_written(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path, slow_chapter=1)
     run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
     said = [t for t, e in f.events if e.startswith("speak")]
-    assert len(said) == 15 and min(said) >= f.at("ch1 end")
-    assert max(said) - min(said) < 0.02 * 5  # side by side, not one after another (15 x 0.02 s)
+    assert len(said) == 15 and min(said) < f.at("ch1 end") - 0.2
+
+
+def test_a_repaired_chapter_speaks_only_the_sentences_that_changed(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    good = f.chapter
+
+    def chapter(plan, n, log=print, on_line=None):  # the first answer's lines, then the repaired answer's
+        for line in chapter_text("table").replace("number 3.", "number three.").splitlines():
+            on_line(line)
+        return good(plan, n, log, on_line)
+
+    monkeypatch.setattr(writers, "chapter", chapter)
+    run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
+    said = [e for _, e in f.events if e.startswith("speak")]
+    assert len(said) == 16 and len(set(said)) == 16
 
 
 def test_first_comes_before_film_and_before_the_last_chapter_is_written(monkeypatch, tmp_path, capsys):
@@ -189,11 +204,11 @@ def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
     calls = []
     good = f.chapter
 
-    def chapter(plan, n, log=print):
+    def chapter(plan, n, log=print, on_line=None):
         calls.append(n)
         if len(calls) == 1:
             raise story.Refusal(3, "too short")
-        return good(plan, n, log)
+        return good(plan, n, log, on_line)
 
     monkeypatch.setattr(writers, "chapter", chapter)
     err = run(make.make("hash collisions", 1, tmp_path / "film"), capsys).err

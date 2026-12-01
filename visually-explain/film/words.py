@@ -15,6 +15,8 @@ import numpy as np
 
 RATE = 24_000  # samples a second, the voice's own
 VOICE = "af_heart"
+SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0, five-minute films
+              # ran 273 words a minute over 15 words, past the verifier's 265
 ONNX_REPO, ONNX_REV = "onnx-community/Kokoro-82M-v1.0-ONNX-timestamped", "dd4401a9add81ac692d20e240d22ec9dda82cc29"
 KOKORO_REPO, KOKORO_REV = "hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"
 STEP = 600  # samples per unit of the predicted durations: the decoder makes 600 samples (25 ms) per unit
@@ -53,7 +55,7 @@ def speak(text: str, words: tuple[str, ...]) -> Spoken:
     The same text gives the same Spoken: the voice's own output is kept in the cache under a key made
     from the text, the voice and the model revisions. Call it from many threads at once to speak many
     sentences at once: each call is one request to the pool."""
-    key = hashlib.sha256(json.dumps([text, VOICE, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
     path = HOME / "cache" / f"{key[:40]}.npz"
     try:
         with np.load(path) as z:
@@ -155,7 +157,7 @@ class Voice:
         chars = [c for c in chars if c[0] in self.vocab]
         ids = [0, *(self.vocab[p] for p, _ in chars), 0]
         audio, dur = self.sess.run(None, {"input_ids": np.array([ids], np.int64), "style": self.styles[n - 1],
-                                          "speed": np.array([1.0], np.float32)})
+                                          "speed": np.array([SPEED], np.float32)})
         edge = np.concatenate([[0], np.cumsum(np.round(dur[0]).astype(int))]) * STEP / RATE
         out = []
         for k, t in enumerate(tokens):
@@ -206,6 +208,12 @@ def serve():
         time.sleep(10)
     SOCKET.unlink(missing_ok=True)
     pool.terminate()
+
+
+def start() -> None:
+    """Have the pool running, starting it if need be, and return once it answers. A film calls this first
+    thing, in a thread, so its first sentence does not wait the 13 s a cold pool takes."""
+    _connect().close()
 
 
 def _ask(text: str) -> tuple[np.ndarray, list]:

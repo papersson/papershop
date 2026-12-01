@@ -74,7 +74,7 @@ S That's a *collision*: two keys, one slot.
 > table.clash @collision
 ```
 
-- `B` a beat: one idea, two to four sentences.
+- `B` a beat: one idea, at most 70 spoken words; a chapter has three to five beats, so it has rests.
 - `S` one spoken sentence. `*term*` marks the sentence that introduces a term.
 - `>` one change on screen, at most two per sentence. `@word` names the word of this sentence the
   change lands on (`@word#2` for its second occurrence); without it the change starts with the

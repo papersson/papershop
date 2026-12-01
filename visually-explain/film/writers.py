@@ -28,6 +28,8 @@ LEAN = ["--system-prompt", "Reply with the requested text only.", "--tools", "",
 AHEAD = 3  # processes kept started per model: a plan, then its chapters, while more start (~200 MB each)
 FIRST_TEXT, RATE = 8.0, 130  # sonnet thinks before it writes even told not to: first text 7-13 s, then 130 tokens/s
 SLACK = 1.6  # a call this many times its expected length is stuck, not slow: start a second attempt
+TRIES = 3  # deadlines a write may take in all: the second attempt starts after one, and may need a repair turn
+SILENT = 60.0  # s without a line from a process is stuck: its first text comes in 7-13 s, then many a second
 PROMPTS = Path(__file__).parent / "prompts"
 EMPTY = tempfile.mkdtemp(prefix="writers-")  # nothing in the writer's directory to read
 
@@ -41,6 +43,7 @@ def start(model: str) -> subprocess.Popen:
 
 
 _pool: dict[str, list] = {}
+_owned: list = []  # every process started, the pool's and the ones taken, so the exit hook ends them all
 _lock = threading.Lock()
 
 
@@ -51,13 +54,15 @@ def warm(model: str = MODEL, take: bool = False):
         ready[:] = [p for p in ready if p.poll() is None]
         proc = ready.pop(0) if take and ready else start(model) if take else None
         ready.extend(start(model) for _ in range(AHEAD - len(ready)))
+        _owned[:] = [p for p in _owned if p.poll() is None] + [p for p in [proc, *ready] if p and p not in _owned]
     return proc
 
 
 @atexit.register
 def _close():
-    for p in (p for ready in _pool.values() for p in ready):
+    for p in _owned:
         p.kill()
+        p.wait()
 
 
 class Writer:
@@ -72,7 +77,7 @@ class Writer:
         t0, first, first_line, parts, line = time.monotonic(), None, None, [], ""
         self.proc.stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
         self.proc.stdin.flush()
-        while raw := self.lines.get():
+        while raw := self._next():
             if not raw.strip():
                 continue
             m = json.loads(raw)
@@ -92,8 +97,15 @@ class Writer:
                                         "tokens": m.get("usage", {}).get("output_tokens")}
         raise RuntimeError(f"claude exited before answering (code {self.proc.wait()})")
 
+    def _next(self) -> bytes:
+        try:
+            return self.lines.get(timeout=SILENT)
+        except queue.Empty:
+            raise RuntimeError(f"claude wrote nothing for {SILENT:.0f} s") from None
+
     def close(self):
         self.proc.kill()  # a used process has nothing more to say; its exit flush takes 0.7 s
+        self.proc.wait()  # reaped, not left a zombie
 
 
 def ask(prompt: str, model: str = MODEL, on_line=None) -> str:
@@ -108,14 +120,21 @@ def ask(prompt: str, model: str = MODEL, on_line=None) -> str:
 def write(prompt: str, check, deadline: float, what: str, log, on_line=None, model: str = MODEL):
     """check(text) -> result, or a story.Refusal. Returns (result, text). A second attempt starts if
     the first has not finished well by the deadline, and the first to finish well is taken. on_line
-    sees the first attempt's lines as they come; if the text taken differs, its lines follow after."""
-    done, started, writers, live = queue.Queue(), time.time(), [], []
+    sees the first attempt's lines as they come; if the text taken differs, its lines follow after,
+    so a caller acting on a line can tell the lines taken from the ones streamed."""
+    done, started, writers, live, over, lock = queue.Queue(), time.time(), [], [], threading.Event(), threading.Lock()
+    end = time.monotonic() + TRIES * deadline
 
     def attempt(n):
-        w, t = Writer(model), time.time()
-        writers.append(w)
+        w, t = None, time.time()
         try:
-            text, timing = w.say(prompt, on_line if n == 1 else None)
+            w = Writer(model)
+            with lock:
+                if over.is_set():  # the other attempt won while this one was starting
+                    return
+                writers.append(w)
+            heard = on_line and (lambda line: over.is_set() or on_line(line))  # nothing after the winner
+            text, timing = w.say(prompt, heard if n == 1 else None)
             if n == 1:
                 live.append(text)
             entry = {"what": what, "attempt": n, "started": round(t - started, 2), **timing}
@@ -137,31 +156,39 @@ def write(prompt: str, check, deadline: float, what: str, log, on_line=None, mod
         except Exception as e:  # a refused repair or a dead process: the other attempt may still do well
             done.put((n, e, None, {"what": what, "attempt": n, "failed": str(e)}))
         finally:
-            w.close()
+            if w:
+                w.close()
+
+    def stop():
+        with lock:
+            over.set()
+            for w in writers:  # the slower attempt is still writing, and paying for it
+                w.close()
 
     threading.Thread(target=attempt, args=(1,), daemon=True).start()
-    running, failure = 1, None
+    running = 1
     try:
         first = done.get(timeout=deadline)
     except queue.Empty:
         threading.Thread(target=attempt, args=(2,), daemon=True).start()
-        running, first = 2, done.get()
+        running, first = 2, None
     while True:
-        n, out, text, entry = first
-        running -= 1
+        try:
+            n, out, text, entry = first or done.get(timeout=max(0.0, end - time.monotonic()))
+        except queue.Empty:
+            stop()
+            raise TimeoutError(f"{what}: no answer the parser takes in {TRIES * deadline:.0f} s") from None
+        running, first = running - 1, None
         if text is not None:
+            stop()
             log({**entry, "won": True})
-            for w in writers:  # the slower attempt is still writing, and paying for it
-                w.close()
             if on_line and text not in live[:1]:
                 for line in text.split("\n"):
                     on_line(line)
             return out, text
         log(entry)
-        failure = out
         if not running:
-            raise failure
-        first = done.get()
+            raise out
 
 
 def _expect(tokens: int) -> float:
@@ -177,8 +204,8 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
     return write(prompt, lambda t: story.parse_plan(t, minutes), _expect(450 + 70 * minutes), "plan", log, on_line)
 
 
-def chapter(plan: story.Plan, n: int, log=print):
-    """Chapter n of the plan, and its text."""
+def chapter(plan: story.Plan, n: int, log=print, on_line=None):
+    """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan()."""
     last, many = len(plan.heads), len(plan.heads) > 1
     fill = {
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
@@ -199,4 +226,4 @@ def chapter(plan: story.Plan, n: int, log=print):
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    return write(prompt, lambda t: story.parse_chapter(t, plan, n), _expect(900), f"ch{n}", log)
+    return write(prompt, lambda t: story.parse_chapter(t, plan, n), _expect(900), f"ch{n}", log, on_line)

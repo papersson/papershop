@@ -125,3 +125,113 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert "  table: poses empty, clash, filled; places others can go: slot0, slot1" in prompt
     assert "nearly empty screen" in prompt and "sums the mechanism up" in prompt and "Other writers" not in prompt
     assert len(ch.sentences) == 16
+
+
+def bounded(call, seconds=3.0):
+    """call() run in a thread; what it returned or raised, or 'stuck' if it is still waiting."""
+    got = ["stuck"]
+
+    def run():
+        try:
+            got[0] = call()
+        except BaseException as e:
+            got[0] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds)
+    return got[0]
+
+
+def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_path, monkeypatch):
+    import asyncio
+
+    from film import folder, make
+    scripts, _ = procs
+    warm_plan = HASH_PLAN + "Z a line the parser refuses\n"  # streamed, then repaired with another look
+    cool_plan = HASH_PLAN.replace("L warm, mechanical", "L cool, paper")
+    scripts.append(([warm_plan, cool_plan], 0.0))
+    monkeypatch.setattr(folder, "CACHE", tmp_path / "cache")
+
+    async def drawing(m, plan):
+        return f"{m.id} in {plan.look}", None
+    monkeypatch.setattr(make, "drawing", drawing)
+
+    async def run():
+        film, loop = make.Film(tmp_path / "film"), asyncio.get_running_loop()
+        reading = make.Reading(film)
+        film.plan, _ = await asyncio.to_thread(writers.plan, "hash tables", 1, log=lambda e: None,
+                                               on_line=lambda line: loop.call_soon_threadsafe(reading.line, line))
+        for m in film.plan.cast.values():
+            film.draw(m, film.plan)
+        return await film.cast_of(list(film.plan.cast))
+
+    got = asyncio.run(run())
+    assert {text for text, _ in got.values()} == {f"{i} in cool, paper" for i in got}
+
+
+def test_shutdown_ends_and_reaps_a_process_a_writer_holds(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(writers, "start", lambda model: subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE,
+                                                                         stdout=subprocess.PIPE))
+    monkeypatch.setattr(writers, "AHEAD", 1)
+    monkeypatch.setattr(writers, "_owned", [], raising=False)
+    monkeypatch.setattr(writers, "_pool", {})
+    held = writers.Writer("sonnet").proc
+    writers._close()
+    assert held.returncode is not None and all(p.returncode is not None for p in writers._pool["sonnet"])
+
+
+def test_closing_a_writer_reaps_its_process(monkeypatch):
+    import subprocess
+    monkeypatch.setattr(writers, "start", lambda model: subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE,
+                                                                         stdout=subprocess.PIPE))
+    monkeypatch.setattr(writers, "AHEAD", 0)
+    monkeypatch.setattr(writers, "_pool", {})
+    w = writers.Writer("sonnet")
+    w.close()
+    w.close()  # twice is harmless
+    assert w.proc.returncode is not None
+
+
+def test_a_write_whose_attempts_both_stall_ends_in_a_timeout(procs):
+    scripts, started = procs
+    scripts += [(["T late\n"], 30.0), (["T late\n"], 30.0)]
+    t0 = time.monotonic()
+    got = bounded(lambda: writers.write("p", lambda t: t, 0.1, "plan", lambda e: None))
+    assert isinstance(got, TimeoutError) and "plan" in str(got) and time.monotonic() - t0 < 1.0
+    assert not any(p.alive for p in started)
+
+
+def test_a_silent_process_fails_the_call(procs, monkeypatch):
+    scripts, _ = procs
+    scripts.append((["T late\n"], 30.0))
+    monkeypatch.setattr(writers, "SILENT", 0.1)
+    got = bounded(lambda: writers.ask("p"))
+    assert isinstance(got, RuntimeError) and "nothing for" in str(got)
+
+
+def test_no_second_attempt_starts_after_the_winner_returned(procs, monkeypatch, request):
+    scripts, started = procs
+    release, starting = threading.Event(), []
+    request.addfinalizer(release.set)  # the blocked start holds the pool's lock
+
+    def start(model):
+        if started:  # the second attempt's process is slow to start
+            starting.append(1)
+            release.wait()
+        started.append(Fake(["T second\n"]) if started else Fake(["T first\n"], 0.15))
+        return started[-1]
+    monkeypatch.setattr(writers, "start", start)
+    assert writers.write("p", lambda t: t, 0.1, "plan", lambda e: None) == ("T first\n", "T first\n")
+    assert starting
+    release.set()
+    time.sleep(0.2)
+    assert len(started) == 2 and started[1].prompts == [] and not started[1].alive
+
+
+def test_a_process_that_cannot_start_fails_the_write(procs, monkeypatch):
+    def start(model):
+        raise OSError("no claude")
+    monkeypatch.setattr(writers, "start", start)
+    got = bounded(lambda: writers.write("p", lambda t: t, 0.1, "plan", lambda e: None))
+    assert isinstance(got, OSError) and "no claude" in str(got)

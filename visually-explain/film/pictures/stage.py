@@ -623,8 +623,11 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes, top=N
                    f'fill="{col["accent"] if lit else col["muted"]}" opacity="{op:.3f}">{re.search(r"\d+$", p)[0]}</text>')
     for s, e, text in () if words else a.values:
         if s - FADE < t < e + FADE:
-            host = boxes.get(docked(a, t).split(".")[0])
-            if host:  # resting in another: beside it, outside the host's box, level with the member
+            last = next((m for m in reversed(a.moves) if t >= m.t0), None)
+            # resting in another: beside it, outside the host's box, level with the member; on the way
+            # there it rides under the member, or it would be a second thing moving far from the first
+            host = boxes.get(last.dock.split(".")[0]) if last and t >= last.t1 else None
+            if host:
                 out.append(_pill(host[0] + host[2] + 16, box[1] + box[3] / 2, text, op * _window(t, s, e), col, side=True))
             else:
                 out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, op * _window(t, s, e), col))

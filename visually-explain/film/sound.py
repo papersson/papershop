@@ -89,11 +89,14 @@ def lufs(x: np.ndarray) -> float:
     10 LU under the ungated mean. The K filter is applied by its magnitude in the frequency domain:
     block power does not depend on phase."""
     f = np.fft.rfftfreq(len(x), 1 / RATE)
-    y = np.fft.irfft(np.fft.rfft(x) * np.sqrt(_shelf(f) * _highpass(f)), len(x))
+    grid = np.linspace(0, RATE / 2, 4097)  # the filters' response is smooth: worked out on 4097 points, not every bin
+    y = np.fft.irfft(np.fft.rfft(x) * np.sqrt(np.interp(f, grid, _shelf(grid) * _highpass(grid))), len(x))
     block, hop = int(0.4 * RATE), int(0.1 * RATE)
     if len(y) < block:
         y = np.pad(y, (0, block - len(y)))
-    p = np.array([np.mean(y[i:i + block] ** 2) for i in range(0, len(y) - block + 1, hop)])
+    c = np.concatenate([[0.0], np.cumsum(y * y)])  # every block's power from one running sum
+    at = np.arange(0, len(y) - block + 1, hop)
+    p = (c[at + block] - c[at]) / block
     loud = lambda q: -0.691 + 10 * np.log10(np.mean(q) + 1e-20)
     p = p[-0.691 + 10 * np.log10(p + 1e-20) > -70]
     if not len(p):
@@ -120,8 +123,21 @@ def _highpass(f):  # nothing under 38 Hz counts
     return _biquad_power(f, (1, -2, 1), (1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0))
 
 
+PEAK_BLOCK, PEAK_PAD = 1024, 128  # oversampled a block at a time, with room each side for the ringing
+
+
 def true_peak(x: np.ndarray) -> float:
-    """The largest sample after 4x oversampling, as BS.1770 measures true peak."""
+    """The largest sample after 4x oversampling, as BS.1770 measures true peak. Between samples a peak
+    stands at most about 3 dB over its neighbours, so only blocks holding a sample within 4 dB of the
+    loudest are oversampled: a few dozen short transforms instead of one over the whole track."""
     if not len(x):
         return 0.0
-    return float(np.abs(np.fft.irfft(np.fft.rfft(x), 4 * len(x)) * 4).max())
+    loud = np.abs(x).max()
+    best = loud
+    for b in np.unique(np.flatnonzero(np.abs(x) > loud * 10 ** (-4 / 20)) // PEAK_BLOCK):
+        a = max(0, b * PEAK_BLOCK - PEAK_PAD)
+        seg = x[a:b * PEAK_BLOCK + PEAK_BLOCK + PEAK_PAD]
+        up = np.fft.irfft(np.fft.rfft(seg), 4 * len(seg)) * 4
+        core = up[4 * (b * PEAK_BLOCK - a):4 * (b * PEAK_BLOCK - a + PEAK_BLOCK)]
+        best = max(best, float(np.abs(core).max()))
+    return float(best)

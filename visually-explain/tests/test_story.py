@@ -200,7 +200,7 @@ def test_refuses_an_at_word_the_sentence_lacks():
 
 
 def test_refuses_a_third_change():
-    refused(swap(HASH, "> table.filled", "> table.filled\n> chain.single\n> tag.rest"), parse_plan(HASH_PLAN, 1),
+    refused(swap(HASH, "> table.filled", "> table.filled\n> chain.linked\n> tag.rest"), parse_plan(HASH_PLAN, 1),
             "third change")
 
 
@@ -288,3 +288,59 @@ def test_refuses_a_malformed_plan(old, new, match):
 def test_refuses_a_plan_with_the_wrong_number_of_chapters():
     with pytest.raises(Refusal, match="1 H lines; this film has 5"):
         parse_plan(HASH_PLAN, 5)
+
+
+def test_refuses_two_holds_in_a_row():
+    refused(swap(HASH, "nothing gets lost.\n> chain.linked", "nothing gets lost.\n> hold"), parse_plan(HASH_PLAN, 1),
+            "second hold in a row")
+
+
+def test_refuses_a_pose_the_member_already_shows_while_lit():
+    refused(swap(HASH, "> table.filled", "> chain.single"), parse_plan(HASH_PLAN, 1), "chain already shows single")
+    # the same pose after another member was lit moves the light, so it stands (tag:guy.rest @Guy in HASH)
+    parse_chapter(HASH, parse_plan(HASH_PLAN, 1), 1)
+
+
+def test_refuses_a_beat_too_long_to_rest_after():
+    first, *rest = HASH.splitlines()
+    one_beat = "\n".join([first] + [line for line in rest if not line.startswith("B ")])
+    refused(one_beat, parse_plan(HASH_PLAN, 1), "split it with a new B line")
+
+
+@pytest.mark.parametrize("beats", [2, 6])
+def test_refuses_a_chapter_without_three_to_five_beats(beats):
+    lines = HASH.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("B ")]  # five
+    if beats == 2:
+        kept = [line for i, line in enumerate(lines) if not line.startswith("B ") or i in starts[:2]]
+    else:
+        kept = lines[:starts[1] + 3] + ["B Same key, same number."] + lines[starts[1] + 3:]
+    e = refused("\n".join(kept) + "\n", parse_plan(HASH_PLAN, 1), f"{beats} beats; a chapter has 3 to 5")
+    assert e.line == 1
+
+
+@pytest.mark.parametrize("sentence, term", [("A laptop sends SYN-ACK to a server.", "'syn'"),
+                                            ("A laptop starts its sequence-number count.", "'sequence number'")])
+def test_a_hyphen_does_not_hide_a_term(sentence, term):
+    refused(swap(TCP, "S A laptop wants to talk to a server.", f"S {sentence}"), parse_plan(TCP_PLAN, 1),
+            f"{term} is used before it is introduced")
+
+
+def test_refuses_a_hyphenated_term_before_its_mark():
+    refused(swap(HASH, "S Now guy arrives.", "S Now guy arrives, collision-bound."), parse_plan(HASH_PLAN, 1),
+            "'collision' is used before it is introduced")
+
+
+@pytest.mark.parametrize("at", ["@file#0", "@absent#0"])
+def test_refuses_occurrence_zero(at):
+    refused(swap(HASH, "> tag.slide @file", f"> tag.slide {at}"), parse_plan(HASH_PLAN, 1), "name one of its words")
+
+
+@pytest.mark.parametrize("plan, change", [
+    (HASH_PLAN, "> table.exit 999"),
+    (HASH_PLAN, "> table.exit (this value is much longer than fourteen characters)"),
+    (CODE_PLAN, "> find.type 1-3 (this value is much longer than fourteen characters)"),
+    (CODE_PLAN, "> find.mark 2 (two)"),
+])
+def test_refuses_arguments_a_verb_does_not_take(plan, change):
+    refused(swap(HASH, "> table.filled", change), parse_plan(plan, 1), "takes")

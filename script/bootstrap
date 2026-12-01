@@ -141,7 +141,7 @@ uv run --quiet --frozen --project "$ve" python -c "$voice" "$ve" || say "the voi
 if command -v nix >/dev/null; then
   nix --extra-experimental-features 'nix-command flakes' build "$root#film-raster" --out-link "$tools/film-raster"
   nix --extra-experimental-features 'nix-command flakes' build --inputs-from "$root" nixpkgs#ffmpeg.bin --out-link "$tools/ffmpeg"
-  (cd "$ve" && setsid uv run --quiet --frozen --project . python -c 'from film import words; words._connect().close()' \
+  (cd "$ve" && setsid uv run --quiet --frozen --project . python -c 'from film import words; words.start()' \
     </dev/null >/dev/null 2>&1 &)
 fi
 touch "$root/.cache/bootstrapped"   # bin/studio bootstraps a cloud session whose hook did not run
