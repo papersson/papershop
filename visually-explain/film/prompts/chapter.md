@@ -14,6 +14,7 @@ The narration is said aloud by a voice, so write it the way a person says it:
 - Name things by what they are, never by how they are drawn: "the lookup", not "the finger"; the picture already shows the drawing.
 - Short sentences, at most 24 words, most far shorter. "We", the real terms, contractions. Vary the rhythm: a three-word sentence beside a longer one.
 - No lists read aloud, no "In this video", "Let's dive in", "But here's the thing", "In this chapter", "Next", "Now that we've seen", and no summary.
+- Never read a long number aloud (an ID, an account, a phone number: seven digits or more); name what it is and let the picture show the digits.
 - Write numbers and symbols as they are said: "mod five", not "% 5"; "x squared", not "x^2"; "half", not "1/2"; "three times", not "3x"; "is not equal to", not "!="; "milliseconds", not "ms"; "sin-ack", not SYN-ACK; "jason", not JSON; "192 dot 168 dot 1 dot 10" for an address. Plain numbers, decimals, O(1), TCP, DNS and HTTP are read correctly as written.
 
 Terms. Your chapter introduces exactly the terms on its H line: in the sentence where the picture first shows a term, say what it is in plain words and mark it once with stars, *like this*. Never use a term before the sentence that marks it. Terms of earlier chapters are known: use them freely and do not mark them again. Never use a term another chapter introduces later; say it another way.

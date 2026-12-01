@@ -86,6 +86,7 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
+LONG_NUMBER = 7  # digits in one number (separators aside) that a voice takes seconds to read: the picture shows it
 MOST_SCREENS = 2  # in a beat: a screen is read, and three side by side are too small to read
 SCREEN_VALUE = 40  # characters typed into a screen's field: a name or an address, read where it is typed
 BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
@@ -429,6 +430,10 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                 if "*" in said:
                     fail("a term mark is *term*, with a star on each side")
                 words = split_words(said)
+                for num in re.findall(r"\d[\d\s.,:/-]*\d", said):
+                    if sum(ch.isdigit() for ch in num) >= LONG_NUMBER:
+                        fail(f"{num.strip()!r} is a long number, and reading it aloud takes seconds: name what it is "
+                             "(the order number, the account) and let the picture show the digits")
                 if len(words) > MOST_WORDS:
                     fail(f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
                 for t in [*mine, *later]:
