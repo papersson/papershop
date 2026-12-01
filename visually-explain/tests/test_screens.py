@@ -143,3 +143,9 @@ H 1 Typing"""), 1)
           "S Then the sheet.\n> third.cell\n")
     with pytest.raises(story.Refusal, match="at most 2"):
         story.parse_chapter(ch, p, 1)
+
+
+def test_a_message_is_not_written_twice_when_a_sentence_types_what_it_already_says():
+    s = plan().screens["catalogue"]
+    assert screens.svg(s, {"note": ("Shelf 005.13", 1.0)}).count("Shelf 005.13") == 1
+    assert "Reshelved today" in screens.svg(s, {"note": ("Reshelved today", 1.0)})

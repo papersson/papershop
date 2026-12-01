@@ -469,8 +469,11 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | None = None,
     if s.select:
         defaults[s.select[0]] = s.select[1]
     words = []
+    said = {i.id: " ".join(i.extra) for _, items in s.columns for i in items if i.kind == "message"}
     for part, (x, y, w, size, colour) in lay.slots.items():
         text, u = values.get(part, (defaults.get(part, ""), 1.0))
+        if part in said and text and text in said[part]:
+            continue  # a message already saying it: pointing at it is enough, the words are not written twice
         shown = fit(text, w, size)[:math.ceil(len(fit(text, w, size)) * u)] if text else ""
         if shown:
             family = "Geist Mono" if re.fullmatch(r"[\d\s.,:/+-]+", text) else "Geist"
