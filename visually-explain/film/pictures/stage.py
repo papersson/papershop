@@ -491,6 +491,13 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
              and plan.cast[a.split(":")[0]].size != "wide" and chapter.sentences[k].beat == first_beat[a]
              and not any(c.who == a and c.what == "home" for _, c in changes)}
 
+    # A term's word is written no earlier than the sentence that introduces it: a value holding one waits.
+    said_at = {t.lower(): math.inf for h in plan.heads if h.n > chapter.n for t in h.terms}
+    for k, sen in enumerate(chapter.sentences):
+        for term in sen.introduces:
+            said_at.setdefault(term.lower(), spans[k][0])
+    wait = lambda text, t: max([t] + [said_at.get(w, said_at.get(w[:-1], -1)) for w in re.findall(r"[\w'-]+", text.lower())])
+
     # Places are solved for each beat from who is on stage in it, and kept through the beat. In the
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
     homes, first_home, pos = {}, {}, {}
@@ -582,8 +589,11 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             elif c.verb == "point":
                 typeset = drawings[c.who.split(":")[0]].screen is not None
                 if typeset and c.value:  # typed into the field, and it stays there
-                    me["fills"].append((t0, c.what, c.value))
-                me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset else _thin(c.value)))
+                    me["fills"].append((wait(c.value, t0), c.what, c.value))
+                early = c.value and not typeset and wait(c.value, t0) > t0
+                me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset or early else _thin(c.value)))
+                if early:  # the words alone, later: a point that never lights
+                    me["points"].append((wait(c.value, t0), -math.inf, c.what, _thin(c.value)))
             elif c.verb == "move":
                 dock = chain.get(id(c), c.what)
                 host, (hx, hy, hw, hh) = dock.split(".")[0], homes[c.who]
@@ -605,7 +615,8 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 vs = me["values"]
                 if vs and vs[-1][1] > t0:
                     vs[-1] = (vs[-1][0], t0, vs[-1][2])
-                vs.append((t0, out, _thin(c.value)))
+                if wait(c.value, t0) < out:
+                    vs.append((wait(c.value, t0), out, _thin(c.value)))
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
         if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
             t0 = max(onset[id(c)][1] for c in s.changes if c.verb == "move") + LAND

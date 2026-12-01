@@ -443,3 +443,47 @@ def test_a_new_term_replaces_the_old_on_the_badge():
     t = tl.sentences[j][1] - 0.15
     s2 = next(a for a in tl.tracks if a.id == "s2")
     assert stage._label_words(s2, t, drawings["s2"])[:2] in (("5", ""), ("", "5"))
+
+
+# A term is shown no earlier than said ------------------------------------------------------------------------
+
+def _terms_too_early(name, n=1):
+    plan, ch, drawings, tl = film(name, n)
+    when = {t.lower(): math.inf for h in plan.heads if h.n > n for t in h.terms}
+    for k, s in enumerate(ch.sentences):
+        for t in s.introduces:
+            when.setdefault(t.lower(), tl.sentences[k][0])
+    faults = set()
+    for i in frames_of(tl, 6):
+        for x in read(stage.frame(tl, drawings, i))[0]:
+            for w in re.findall(r"[\w'-]+", x[0].lower()):
+                for term in (w, w[:-1] if w.endswith("s") else w):
+                    if i / FPS < when.get(term, -1) - 0.05:
+                        faults.add((x[0], term))
+    return sorted(faults)
+
+
+@pytest.mark.parametrize("name, n", [(f, 1) for f in FILMS] + [("raft", n) for n in range(1, 6)])
+def test_no_term_is_written_before_the_sentence_that_introduces_it(name, n):
+    assert _terms_too_early(name, n) == []
+
+
+@pytest.mark.parametrize("name", [pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=(
+    "growing a resting subject to a member's size overfills hosts that hold several (the chain film); the camera "
+    "or a host-aware rule is the next step"))) if f in ("mrna", "fridge", "chain", "closure") else f for f in FILMS])
+def test_a_resting_member_a_sentence_is_about_is_large(name):
+    """Named by a pose or a point while it rests in another: as large as a member at its own place, as drawn
+    in its smallest pose, on the frame as the camera shows it."""
+    plan, ch, drawings, tl = film(name)
+    faults = []
+    for k, (s, e) in enumerate(tl.sentences):
+        t = e - 0.15
+        about = {c.who for c in ch.sentences[k].changes if c.verb in ("pose", "point")}
+        z = stage.camera(tl, t)[2]
+        for a, box, _ in stage.scene(tl, t):
+            d = drawings.get(a.member)
+            if a.id in about and stage.docked(a, t) and a.kind == "drawing" and d.screen is None:
+                small = min([1.0] + [q.scale for p in d.poses.values() for part, q in p.items() if not d.nesting.get(part)])
+                if max(box[2], box[3]) * small * z < stage.MEMBER_MIN - 1:
+                    faults.append((k + 1, a.id, round(max(box[2], box[3]) * small * z)))
+    assert faults == [], faults
