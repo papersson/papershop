@@ -18,6 +18,7 @@ from . import story
 
 APPS = ("windows", "browser", "excel")
 W = 1600            # a screen's width in its own units; its height follows from what it holds
+VALUE_ROOM = 400    # a fitted window's room for a value: the 40 characters a sentence may type, at FONT, cut past that
 FONT = 21           # body type, in screen units: a screen alone is shown at about its own size
 SMALL = 17
 HEAD = 30
@@ -181,6 +182,7 @@ def fit(text: str, width: float, size: float) -> str:
 class Layout:
     """Where everything is, in screen units: each part's box, and the elements that draw it."""
     height: float
+    width: float = W
     boxes: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     base: list = field(default_factory=list)  # (part or "", svg) back to front; "" draws with the window
     slots: dict[str, tuple] = field(default_factory=dict)  # part -> (x, y, width, size, colour): where a value is set
@@ -195,9 +197,29 @@ def _want(items) -> float:
     return w
 
 
+def width(s: Screen) -> float:
+    """A window that is one plain column of fields (no sidebar, grid, sheet row or sheet tabs) is as
+    wide as its labels and a value need, so it can be shown larger; every other window keeps W, as an
+    application's real window does."""
+    if len(s.columns) != 1 or s.sidebar or s.sheets or s.app != "windows" \
+            or any(i.kind not in ("field", "section", "message", "prop") for i in s.columns[0][1]):
+        return W
+    items = s.columns[0][1]
+    label = max([len(i.label) * ADV * FONT + 24 for i in items if i.kind == "field"] + [120])
+    value = max([VALUE_ROOM] + [len(i.value or "") * ADV * FONT + 24 for i in items])
+    body = max(label / 0.46, label + value)  # the label column takes at most 46 % (layout)
+    chrome = max(len(s.title) * ADV * FONT + 160, len(s.heading or "") * ADV * HEAD, 10 * 32 + 40)
+    return float(min(W, math.ceil(max(body, chrome) + 2 * PAD)))
+
+
+def fitted(s: Screen) -> bool:
+    return width(s) < W
+
+
 def layout(s: Screen) -> Layout:
     p = PALETTES[s.app]
-    out = Layout(0)
+    W = width(s)
+    out = Layout(0, W)
     add = lambda svg, part="": out.base.append((part, svg))
     y = 0.0
     # The chrome: what says which application this is.
@@ -311,7 +333,7 @@ def layout(s: Screen) -> Layout:
             tx += tw + 6
         add(tabs)
         bottom += 40
-    out.height = max(bottom + PAD, 560)
+    out.height = bottom + PAD if fitted(s) else max(bottom + PAD, 560)  # a fitted window ends where its fields do
     # The window's body and frame go first, under everything; a sidebar runs its whole height.
     under = _rect(0, body_top, W, out.height - body_top, p["body"])
     if s.sidebar:
@@ -455,8 +477,8 @@ def drawing(s: Screen):
     parts = {"": "".join(f'<g data-part="{p}"/>' for p in lay.boxes)}
     for p, (x, y, w, h) in lay.boxes.items():
         parts[p] = f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" fill="none" stroke="none"/>'
-    return cast.Drawing(s.id, (0.0, 0.0, float(W), lay.height), parts,
-                        {"": (W / 2, lay.height / 2), **{p: (x + w / 2, y + h / 2) for p, (x, y, w, h) in lay.boxes.items()}},
+    return cast.Drawing(s.id, (0.0, 0.0, float(lay.width), lay.height), parts,
+                        {"": (lay.width / 2, lay.height / 2), **{p: (x + w / 2, y + h / 2) for p, (x, y, w, h) in lay.boxes.items()}},
                         {p: "" for p in lay.boxes}, {"shown": {}}, None, s)
 
 

@@ -1,6 +1,8 @@
 """screens: the W record, its notation, its layout as a drawing, and what the stage does with it."""
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -207,3 +209,17 @@ def test_a_value_going_from_one_window_to_another_shows_both_fields_close():
     svg = stage.frame(tl, drawings, int((t1 - 0.2) * stage.FPS))
     assert svg.count("<svg") == 3  # the frame and its two halves
     assert stage.frame(tl, drawings, int((tl.sentences[0][1] - 0.1) * stage.FPS)).count("<svg") == 1
+
+
+def test_a_plain_column_of_fields_is_as_wide_as_it_needs_and_a_real_window_keeps_its_width():
+    s = plan().screens["desk"]  # a grid beside its fields: kept at the application's width
+    assert screens.width(s) == screens.W and screens.drawing(s).box[2] == screens.W
+    plain = dataclasses.replace(s, columns=(("", tuple(i for _, items in s.columns for i in items if i.kind == "field")),),
+                                select=None)
+    d = screens.drawing(plain)
+    assert screens.width(plain) < screens.W * 0.7 and d.box[2] == screens.width(plain)
+    assert d.box[3] < 560  # no empty band under the last field
+    for part in ("patron", "barcode", "due"):  # every field still inside the narrower window
+        x, y, w, h = stage._extent(d, part)
+        assert 0 <= x and x + w <= d.box[2]
+    assert "2207" in screens.svg(plain, {}) and "Item barcode" in screens.svg(plain, {})
