@@ -291,3 +291,44 @@ def test_a_summing_up_sentence_shows_the_whole_stage():
         for a, box, op in stage.scene(tl, t):
             if a.id in ("strand", "ribosome", "chain"):
                 assert inside(view(tl, t, box), (0, 0, WIDTH, HEIGHT)), (round(t, 2), a.id)
+
+
+# Screens: a window's own type is read where it stands -------------------------------------------------
+
+LEAST_SCREEN = 18  # px of a screen's body type in a wide shot: a laptop shows the film near its own size, where 18 px
+                   # is comfortable reading; a phone reads a field in the camera's close shot (stage.SCREEN_CLOSE)
+
+
+@cache
+def loan():
+    import test_screens
+    from film import screens
+    p = test_screens.plan()
+    C = story.Change
+    sent = lambda text, beat, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), beat)
+    ch = story.Chapter(1, ("a", "b"), (  # built directly: the parser asks for a minute of words
+        sent("The desk opens a new loan for the patron.", 0, C("point", "desk", "patron", word=4)),
+        sent("We type the barcode in.", 0, C("point", "desk", "barcode", "31234000567", word=3)),
+        sent("The catalogue has the same book.", 0, C("point", "catalogue", "note", word=1)),
+        sent("It now shows the book out.", 1, C("point", "catalogue", "status", "On loan", word=5)),
+        sent("Both screens agree.", 1, C("pose", "desk", "shown", word=0), C("pose", "catalogue", "shown", word=1)),
+    ))
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    return p, ch, drawings, stage.stage(ch, p, drawings, [speak(s) for s in ch.sentences], cast.look(p))
+
+
+def test_the_screen_a_sentence_is_about_is_read_at_its_least_size():
+    from film import screens
+    p, ch, drawings, tl = loan()
+    faults = []
+    for k, (s, e) in enumerate(tl.sentences):
+        for t in (s + 0.6 * (e - s), e - 0.1):
+            named = {w for c in ch.sentences[k].changes for w in stage._named(c)}
+            if len(named & set(drawings)) > 1:
+                continue  # about both: they share the frame, each as large as the pair allows (17 px here)
+            z = stage.camera(tl, t)[2]
+            for a, box, op in stage.scene(tl, t):
+                px = screens.FONT * box[2] / drawings[a.member].box[2] * z
+                if a.id in named and px < LEAST_SCREEN - 0.05:
+                    faults.append((k + 1, a.id, f"{px:.1f} px"))
+    assert faults == [], faults

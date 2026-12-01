@@ -57,7 +57,9 @@ REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side 
                     # importance; a screen is read, so it takes most of the row
 SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
 SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it
-SCREEN_RING = 2.5   # px before the camera's zoom: about 6 px seen close, as a drawing's ring
+SCREEN_RING = 3.0   # px before the camera's zoom: the least line (LINE_MIN), about 7 px seen close
+SCREEN_TYPE = 18    # px of a screen's body type, at the least, while a sentence is about it: a laptop shows the film
+                    # near its own size, where 18 px reads comfortably; a phone reads a field in the close shot
 TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
@@ -406,10 +408,14 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes)) for a in drawn}  # never under an icon
     guest = lambda a: (max(DOCK_MIN, need[a]), drawings[a.split(":")[0]].box[3] / drawings[a.split(":")[0]].box[2])
 
-    def needs(until):
+    def needs(until, focus):
         """Each member's least width while a layout lasts: its own words, and, for a host, what has come to
-        rest in it by then and its parts' words, all apart. Growing the host is the first way to make room."""
+        rest in it by then and its parts' words, all apart. Growing the host is the first way to make room.
+        A screen is read at SCREEN_TYPE while the sentences are about it; the other screen waits small."""
         out = dict(need)
+        for a in focus & set(drawn):
+            if (d := drawings[a.split(":")[0]]).screen is not None:
+                out[a] = SCREEN_TYPE / screens.FONT * d.box[2]
         for a in drawn:
             d, said = drawings[a.split(":")[0]], {}
             for _, c in changes:
@@ -471,12 +477,12 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 pos[o] = (*nq, q[3])
                 carry(o, q[:3], nq, t0, t1)
 
-    def reframe(b, start, until, t0, t1, settle=False):
+    def reframe(b, start, until, t0, t1, focus, settle=False):
         # Who shares this beat's stage: not one already arriving for the next beat in this one's rest.
         here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
                 and (not (a in pos and pos[a][3]) or (a, b) in comes_home)]
         w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
-        while (places := _layout(here, plan, drawings, needs(beat_out[b]), w, home_time, valued)) is None:
+        while (places := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued)) is None:
             w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
@@ -497,23 +503,31 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # A beat is framed for who is on stage so far, and framed again when a sentence brings someone new:
     # what is there first is large while it is alone, and makes room as the others arrive.
     docks = {k for k, s in enumerate(chapter.sentences) for c in s.changes if c.verb == "move" and "." in c.what}
+    shown = [{a for c in s.changes for a in _named(c) if a in drawn and drawings[a.split(":")[0]].screen is not None}
+             for s in chapter.sentences]  # the screens each sentence is about: the one read takes the room
     news = [k for k, s in enumerate(chapter.sentences) if k == 0 or s.beat != chapter.sentences[k - 1].beat
-            or any(first_said.get(a) == k for c in s.changes for a in _named(c) if a in tr) or k - 1 in docks]
+            or any(first_said.get(a) == k for c in s.changes for a in _named(c) if a in tr) or k - 1 in docks
+            or shown[k] and shown[k] != shown[k - 1]]
     for k, s in enumerate(chapter.sentences):
         if k in news:
             later = [j for j in news if j > k and chapter.sentences[j].beat == s.beat]
             until = min([enter[a] for a in actors if first_said.get(a) == later[0]],
                         default=spans[later[0]][0]) if later else beat_out[s.beat]
+            end = later[0] if later else max(j for j, o in enumerate(chapter.sentences) if o.beat == s.beat) + 1
+            focus = set().union(*shown[k:end])
             if k == 0 or s.beat != chapter.sentences[k - 1].beat:
-                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1)
+                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1, focus)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
                 t0 = min(spans[k - 1][1] + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
-                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER))
+                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus)
+            elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
+                t0 = spans[k - 1][1] + 0.05
+                reframe(s.beat, spans[k][0], until, t0, max(t0 + MOVE_MIN, spans[k][0]), focus)
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
                 t0 = max(onset[id(c)][1] for c in chapter.sentences[k - 1].changes if c.verb == "move") + LAND
-                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, settle=True)
+                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, settle=True)
         now, out = set(), beat_out[s.beat]
         for c in s.changes:
             (t0, t1), me = onset[id(c)], tr.get(c.who)
