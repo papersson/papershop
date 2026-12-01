@@ -63,6 +63,9 @@ SCREEN_TYPE = 18    # px of a screen's body type, at the least, while a sentence
 TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
+MEMBER_MIN = 260    # px on its longer side, a member at its own place: about a quarter of the frame's height, so a phone
+                    # shows it at 87 px, larger than an app icon. When the frame cannot hold everyone at this and
+                    # their words' sizes, whoever the sentences do not name steps out: fewer things, not smaller
 DOCK_MIN = 180      # px, and never less: a phone shows it at about 60 px, an app icon's size, so a drop in a pipe is seen
 SEAT_GAP = 0.1      # between members resting in one part, side by side in order of arrival: a share of their size
 LINE = 2.0          # the film's one line width on screen, in pixels per unit of the look's stroke
@@ -121,6 +124,7 @@ class Actor:
     ends: tuple[str, str] = ()  # link: from, to
     lines: tuple[str, ...] = ()  # code: its text
     fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
+    away: tuple[tuple[float, float], ...] = ()  # (from, until): stepped out while the stage is too crowded for it
 
 
 def _thin(value: str) -> str:
@@ -298,12 +302,13 @@ def _arrange(row, wide, nat, under, mode):
     return cells, aw, ah
 
 
-def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset()) -> dict[str, tuple]:
+def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), crowded=None) -> dict[str, tuple]:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
     scaled and centred to fill the safe area, so one member alone is large and in the middle; a member
     that needs more room (`need`, px wide: its words, or what rests in it) is grown inside it. A member
-    that enters only to go into another waits above its destination instead of holding a cell, when there is room."""
+    that enters only to go into another waits above its destination instead of holding a cell, when there is room.
+    Whoever is still short of its need is added to `crowded`."""
     if any(t.split(".")[0] not in group or t.split(".")[0] in waits for t in waits.values()):
         return None  # a member waits above a host that is on stage, or not at all
     code = [a for a in group if a in plan.code]
@@ -336,13 +341,15 @@ def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset()) -
             short = {a: need[a] / (g[a][0] * s) for a in g if need.get(a, 0) > g[a][0] * s + 0.01}
             if not short:
                 break
-            g = {a: tuple(v * short.get(a, 1.0) * 1.002 for v in g[a]) if a in short else g[a] for a in g}
+            g = {a: tuple(v * short.get(a, 1.0) * 1.01 for v in g[a]) if a in short else g[a] for a in g}
         fills = sorted((aw * s / WIDTH, ah * s / HEIGHT), reverse=True) >= [FILL[0], FILL[1]] or len(cells) < 2
         score = (not short, fills, sum(w * h for _, _, w, h in cells.values()) * s * s)  # needs met, the frame filled, the most drawn
         if best is None or score > best[0]:
             best = (score, cells, aw, ah, s)
     if best and best[2] > 0:
         _, cells, aw, ah, s = best
+        if crowded is not None and not best[0][0]:
+            crowded.append(True)
         left, top = x0 + (W - aw * s) / 2, y0 + (H - ah * s) / 2
         for a, (x, y, w, h) in cells.items():
             places[a] = (left + x * s, top + y * s, w * s, h * s)
@@ -418,6 +425,9 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         rest in it by then and its parts' words, all apart. Growing the host is the first way to make room.
         A screen is read at SCREEN_TYPE while the sentences are about it; the other screen waits small."""
         out = dict(need)
+        for a in drawn:
+            _, _, bw, bh = drawings[a.split(":")[0]].box
+            out[a] = max(out[a], MEMBER_MIN * bw / max(bw, bh))
         for a in focus & set(drawn):
             if (d := drawings[a.split(":")[0]]).screen is not None:
                 out[a] = SCREEN_TYPE / screens.FONT * d.box[2]
@@ -469,7 +479,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
     homes, first_home, pos = {}, {}, {}
     tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[], fills=[]) for a in actors}
-    lights, links, keys = {a: [] for a in actors}, {}, []
+    lights, links, keys, away = {a: [] for a in actors}, {}, [], {a: [] for a in actors}
 
     comes_home = {(c.who, s.beat) for s in chapter.sentences for c in s.changes if c.verb == "move" and c.what == "home"}
 
@@ -482,13 +492,22 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 pos[o] = (*nq, q[3])
                 carry(o, q[:3], nq, t0, t1)
 
-    def reframe(b, start, until, t0, t1, focus, settle=False):
+    def reframe(b, start, until, t0, t1, focus, named, settle=False):
         # Who shares this beat's stage: not one already arriving for the next beat in this one's rest.
         here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
                 and (not (a in pos and pos[a][3]) or (a, b) in comes_home)]
         w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
-        while (places := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued)) is None:
-            w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
+        for _ in range(2):
+            crowded = []
+            while (places := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded)) is None:
+                w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
+            out = [a for a in here if crowded and a not in named and a not in plan.code and a not in w
+                   and not any(q[3].split(".")[0] == a for q in pos.values()) and not (a in pos and pos[a][3])]
+            if not out:
+                break
+            for a in out:  # the frame cannot hold everyone readable: who these sentences do not name steps out
+                away[a].append((t0, until + MOVE_MIN))  # back after the next layout has made it room
+            here = [a for a in here if a not in out]
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
             return  # neither larger nor nearer the middle: moving would be motion for nothing
@@ -520,19 +539,20 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                         default=spans[later[0]][0]) if later else beat_out[s.beat]
             end = later[0] if later else max(j for j, o in enumerate(chapter.sentences) if o.beat == s.beat) + 1
             focus = set().union(*shown[k:end])
+            named = {a for o in chapter.sentences[k:end] for c in o.changes for a in _named(c)}
             if k == 0 or s.beat != chapter.sentences[k - 1].beat:
-                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1, focus)
+                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1, focus, named)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
                 t0 = min(spans[k - 1][1] + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
-                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus)
+                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named)
             elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
                 t0 = spans[k - 1][1] + 0.05
-                reframe(s.beat, spans[k][0], until, t0, max(t0 + MOVE_MIN, spans[k][0]), focus)
+                reframe(s.beat, spans[k][0], until, t0, max(t0 + MOVE_MIN, spans[k][0]), focus, named)
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
                 t0 = max(onset[id(c)][1] for c in chapter.sentences[k - 1].changes if c.verb == "move") + LAND
-                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, settle=True)
+                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, named, settle=True)
         now, out = set(), beat_out[s.beat]
         for c in s.changes:
             (t0, t1), me = onset[id(c)], tr.get(c.who)
@@ -591,7 +611,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             first = plan.cast[member].poses[0]
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me["moves"]),
                              tuple(me["poses"]) or ((-1.0, first, first),), tuple(me["values"]),
-                             tuple(me["points"]), tuple(lights[a]), fills=tuple(me["fills"])))
+                             tuple(me["points"]), tuple(lights[a]), fills=tuple(me["fills"]), away=tuple(away[a])))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
@@ -782,7 +802,8 @@ def _type(code: story.Code, lines: str, t0: float, t1: float, typed, rnd: random
 # The moment: an actor's state at a time -----------------------------------------------------------
 
 def presence(a: Actor, t: float) -> float:
-    return ease((t - a.enter) / ENTER) * ease((a.leave - t) / EXIT)
+    return ease((t - a.enter) / ENTER) * ease((a.leave - t) / EXIT) * \
+        math.prod(1 - ease((t - t0) / EXIT) * ease((t1 - t) / ENTER) for t0, t1 in a.away)
 
 
 def light(a: Actor, t: float) -> float:

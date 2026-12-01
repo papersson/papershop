@@ -226,6 +226,25 @@ def test_a_pointer_touches_its_target_and_keeps_off_its_words(name):
 
 # The picture fills the frame ----------------------------------------------------------------------------
 
+LEAST_MEMBER = 0.24  # of the frame's height, a member at its own place on its longer side: 260 px, about a quarter of
+                     # the frame, so a phone shows it at 87 px, larger than an app icon; less is a thing not seen
+
+
+@pytest.mark.parametrize("name", FILMS)
+def test_no_member_and_no_words_are_too_small_to_read(name):
+    plan, ch, drawings, tl = film(name)
+    faults = set()
+    for i in frames_of(tl, 6):
+        t = i / FPS
+        z = stage.camera(tl, t)[2]
+        for a, box, _ in stage.scene(tl, t):
+            if a.kind == "drawing" and not stage.docked(a, t) and stage.presence(a, t) > 0.99 and \
+                    max(box[2], box[3]) * z < LEAST_MEMBER * HEIGHT - 0.5 and not any(m.t0 <= t < m.t1 for m in a.moves):
+                faults.add((a.id, "small"))
+        faults |= {(x[0], "words") for x in read(stage.frame(tl, drawings, i))[0] if x[4] < LEAST_TEXT - 0.5}
+    assert faults == set(), sorted(faults)[:12]
+
+
 @pytest.mark.parametrize("name", FILMS)
 def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
     plan, ch, drawings, tl = film(name)
