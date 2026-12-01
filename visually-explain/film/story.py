@@ -85,6 +85,7 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
+BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
 MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps. A beat ends in a 2.5 s rest, and the
                 # verifier wants a rest of 1 s at least every 35 s; whole chapters written as one beat
                 # ran 50 s without one
@@ -114,10 +115,10 @@ def _same(word: str, name: str) -> bool:
 
 
 def _uses(text: str, term: str) -> bool:
-    """A term is used when its words appear in order as whole words; a plural counts."""
-    words = term.lower().split()
-    return re.search(r"(?<![\w-])" + r"\s+".join(map(re.escape, words)) + r"(?:s|es)?(?![\w-])",
-                     text.lower()) is not None
+    """A term is used when its words appear in order as whole words, a hyphen as good as a space ("SYN-ACK"
+    says SYN and ACK); a plural counts."""
+    words = re.split(r"[\s-]+", term.lower())
+    return re.search(r"(?<!\w)" + r"[\s-]+".join(map(re.escape, words)) + r"(?:s|es)?(?!\w)", text.lower()) is not None
 
 
 def _list(field: str) -> tuple[str, ...]:
@@ -215,7 +216,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         body = body[:m.start()].rstrip()
         hits = [j for j, w in enumerate(words) if _same(w, m[1])]
         nth = int(m[2] or 1)
-        if len(hits) < nth:
+        if not 1 <= nth <= len(hits):
             fail(f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
                  f"word{'s' if len(hits) != 1 else ''} {m[1]!r}; name one of its words")
         word = hits[nth - 1]
@@ -247,6 +248,8 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         fail("a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
              "code.type 1-3, code.mark 2 or hold, then optionally @word")
     base, verb = member(m[1]), m[2]
+    if verb in ("exit", "type", "mark") and m[4] is not None or verb == "exit" and m[3]:
+        fail(f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
     if verb == "exit":
         return Change("exit", m[1], word=word)
     if verb in ("type", "mark"):
@@ -314,8 +317,8 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
     def long_beat():
         said = sum(len(s.words) for s in sentences if s.beat == len(beats) - 1)
         if beats and said > MOST_BEAT:
-            refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT} "
-                                                    "(two to four sentences): split it with a new B line"))
+            refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT}: "
+                                                    "split it with a new B line"))
 
     for k, raw in enumerate(lines, 1):
         line = raw.rstrip()
@@ -385,6 +388,9 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
     end = len(lines)
     if not sentences:
         raise Refusal(end, "the chapter has no sentences")
+    if not BEATS[0] <= len(beats) <= BEATS[1]:
+        refusals.append(Refusal(1, f"{len(beats)} beats; a chapter has {BEATS[0]} to {BEATS[1]}, each one idea "
+                                   "ending in a rest: start each with its own B line"))
     if sentences[-1].beat != len(beats) - 1:
         refusals.append(Refusal(end, "the last beat has no sentences"))
     for t in mine:

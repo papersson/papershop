@@ -92,14 +92,15 @@ class Film:
                 done.set_exception(e)
 
     def draw(self, member: story.Member, plan: story.Plan, text: str | None = None) -> None:
-        """Start member's drawing, unless one of exactly this member is under way (a repaired plan's
-        unchanged cast line keeps its drawing). With text, the drawing is compiled from it instead."""
-        if member not in self.drawings:
+        """Start member's drawing, unless one of exactly this cast line and look is under way (a repaired plan's
+        unchanged lines keep their drawing; one started from a losing attempt's lines is never taken). With
+        text, the drawing is compiled from it instead."""
+        if (member, plan.look) not in self.drawings:
             work = drawing(member, plan) if text is None else asyncio.to_thread(lambda: (text, folder.drawing(text, member)))
-            self.drawings[member] = asyncio.ensure_future(self.step(f"draw {member.id}", work))
+            self.drawings[member, plan.look] = asyncio.ensure_future(self.step(f"draw {member.id}", work))
 
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:
-        got = dict(zip(ids, await asyncio.gather(*(self.drawings[self.plan.cast[i]] for i in ids))))
+        got = dict(zip(ids, await asyncio.gather(*(self.drawings[self.plan.cast[i], self.plan.look] for i in ids))))
         for i, (text, _) in got.items():
             if not (self.f / f"cast/{i}.txt").exists() or (self.f / f"cast/{i}.txt").read_text() != text:
                 self.f.write(f"cast/{i}.txt", text)

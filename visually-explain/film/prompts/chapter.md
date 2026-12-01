@@ -20,7 +20,7 @@ Terms. Your chapter introduces exactly the terms on its H line: in the sentence 
 The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, and nothing else moves. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
 
 Format. One record per line:
-B <one beat: one idea, two to four sentences, at most 70 words; a chapter has three to five beats>
+B <one beat: one idea, at most 70 spoken words; a chapter has three to five beats>
 S <one spoken sentence>
 > <one change>
 
