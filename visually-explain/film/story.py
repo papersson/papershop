@@ -85,12 +85,20 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
+MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps. A beat ends in a 2.5 s rest, and the
+                # verifier wants a rest of 1 s at least every 35 s; whole chapters written as one beat
+                # ran 50 s without one
 WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
                     # film misses the verifier's 95% of the length asked, over 185 it overruns by a third
 RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
 NAME = r"[a-z][a-z0-9_]*"
 WHO = rf"{NAME}(?::[\w-]+)?"  # "tag", or "tag:guy" for a second instance
 PUNCT = string.punctuation + "“”‘’—–…"
+
+
+def unmarked(body: str) -> str:
+    """An S line's sentence as it is spoken: its term marks taken off."""
+    return re.sub(r"\*([^*]+)\*", r"\1", body)
 
 
 def split_words(text: str) -> tuple[str, ...]:
@@ -261,12 +269,34 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
     return Change("pose" if verb in member_.poses else "point", m[1], verb, value, word)
 
 
+def _who(c: Change) -> tuple[str, ...]:
+    return tuple(w for w in (c.who, c.what.split(".")[0] if c.verb in ("move", "link") else "") if w and w != "home")
+
+
+def _still(c: Change, plan: Plan, shown: dict, lit: set, fail) -> None:
+    """Refuse a pose the member already shows while the last sentence already lit it: nothing on screen
+    would move under this sentence. (After another member was lit, the same pose still moves the light.)
+    A member comes on in its plan's first pose unless a pose brings it on."""
+    if c.verb == "exit":
+        shown.pop(c.who, None)
+        return
+    if c.verb == "pose":
+        if shown.get(c.who) == (c.what, c.value) and c.who in lit:
+            fail(f"{c.who} already shows {c.what}{f' ({c.value})' if c.value else ''}, so nothing changes on screen; "
+                 "give it another pose or value, point at one of its parts, or move it")
+        shown[c.who] = (c.what, c.value)
+    for who in _who(c):
+        if who.split(":")[0] in plan.cast:
+            shown.setdefault(who, (plan.cast[who.split(":")[0]].poses[0], ""))
+
+
 def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
-    beats, sentences, marked, refusals = [], [], {}, []
+    beats, sentences, marked, refusals, beat_lines = [], [], {}, [], []
+    shown = {}  # instance -> (pose, value) it shows now, once it is on screen in this chapter
     pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen]
     skip = False  # that sentence was refused, so its changes are not read
     lines = text.splitlines()
@@ -277,6 +307,15 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
             if not seen:
                 refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
             sentences.append(Sentence(said, words, intro, tuple(changes), len(beats) - 1))
+            if len(sentences) > 1 and all(s.changes and s.changes[0].verb == "hold" for s in sentences[-2:]):
+                refusals.append(Refusal(k, "a second hold in a row leaves the picture still under two sentences; "
+                                           "change something on screen"))
+
+    def long_beat():
+        said = sum(len(s.words) for s in sentences if s.beat == len(beats) - 1)
+        if beats and said > MOST_BEAT:
+            refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT} "
+                                                    "(two to four sentences): split it with a new B line"))
 
     for k, raw in enumerate(lines, 1):
         line = raw.rstrip()
@@ -292,10 +331,12 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
                 fail("every line is B, S or > then a space and its content")
             if tag == "B":
                 close()
+                long_beat()
                 pending, skip = None, False
                 if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
                     fail("the beat before this one has no sentences")
                 beats.append(body)
+                beat_lines.append(k)
             elif tag == "S":
                 close()
                 pending, skip = None, True
@@ -313,7 +354,7 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
                         fail(f"*{t}* was already introduced on line {marked[term.lower()]}")
                     marked[term.lower()] = k
                     intro.append(term)
-                said = re.sub(r"\*([^*]+)\*", r"\1", body)
+                said = unmarked(body)
                 if "*" in said:
                     fail("a term mark is *term*, with a star on each side")
                 words = split_words(said)
@@ -331,6 +372,7 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
                 if len(pending[4]) == MOST_CHANGES:
                     fail(f"a third change in one sentence; at most {MOST_CHANGES}: give it a sentence of its own")
                 c = _change(body, plan, pending[2], fail)
+                _still(c, plan, shown, {w for x in (sentences[-1].changes if sentences else ()) for w in _who(x)}, fail)
                 if c.verb == "hold" and pending[4] or pending[4] and pending[4][0].verb == "hold":
                     fail("hold means nothing changes; it stands alone")
                 if c.verb == "hold" and pending[3]:
@@ -339,6 +381,7 @@ def parse_chapter(text: str, plan: Plan, n: int) -> Chapter:
         except Refusal as r:
             refusals.append(r)
     close()
+    long_beat()
     end = len(lines)
     if not sentences:
         raise Refusal(end, "the chapter has no sentences")

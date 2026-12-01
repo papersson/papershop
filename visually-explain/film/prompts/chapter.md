@@ -20,7 +20,7 @@ Terms. Your chapter introduces exactly the terms on its H line: in the sentence 
 The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, and nothing else moves. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
 
 Format. One record per line:
-B <one beat: one idea, two to four sentences>
+B <one beat: one idea, two to four sentences, at most 70 words; a chapter has three to five beats>
 S <one spoken sentence>
 > <one change>
 
@@ -35,7 +35,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   code.type 1-3         a code block types those lines
   code.mark 2           a code block marks one line
   hold                  nothing changes
-id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. Use hold rarely, at most one sentence in five: the sentence that introduces a term always changes the picture.
+id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. A sentence without a change is the exception: use hold at most one sentence in five and never twice in a row, and the sentence that introduces a term always changes the picture. A pose the member already shows changes nothing; give it another pose or value, point at a part, or move it.
 
 What each member can do, and nothing else:
 {members}

@@ -48,7 +48,7 @@ class Film:
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
-        self.sentences = asyncio.PriorityQueue()
+        self.sentences, self.said = asyncio.PriorityQueue(), {}
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
 
     async def step(self, name: str, work, after=()):
@@ -70,17 +70,24 @@ class Film:
         return (f"the film waited longest on {worst}: {took(worst):.1f} s of {self.steps[last][1] - self.f.t0:.1f} s "
                 f"(path: {' < '.join(path)})")
 
-    async def speak(self, n: int, sentences) -> list[words.Spoken]:
-        futures = [asyncio.get_running_loop().create_future() for _ in sentences]
-        for k, (s, done) in enumerate(zip(sentences, futures)):
-            self.sentences.put_nowait((n, k, id(done), s, done))
-        return await asyncio.gather(*futures)
+    def say(self, n: int, text: str) -> asyncio.Future:
+        """The sentence spoken, once however often it is asked for: a repaired chapter's lines come again,
+        and only the sentences that changed are new."""
+        if text not in self.said:
+            self.said[text] = asyncio.get_running_loop().create_future()
+            self.sentences.put_nowait((n, len(self.said), text, self.said[text]))
+        return self.said[text]
+
+    def line(self, n: int, line: str) -> None:
+        """A line of chapter n as it is written: a sentence goes to the voice at once."""
+        if line.startswith("S "):
+            self.say(n, story.unmarked(line[2:].strip()))
 
     async def _voice(self):
         while True:
-            *_, s, done = await self.sentences.get()
+            *_, text, done = await self.sentences.get()
             try:
-                done.set_result(await asyncio.to_thread(words.speak, s.text, s.words))
+                done.set_result(await asyncio.to_thread(words.speak, text, story.split_words(text)))
             except Exception as e:
                 done.set_exception(e)
 
@@ -158,7 +165,8 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
     ids = sorted(story.named(ch) & set(film.plan.cast))
-    spoken, got = await asyncio.gather(film.step(f"ch{n} speak", film.speak(n, ch.sentences), [f"ch{n} write"]),
+    said = asyncio.gather(*(film.say(n, s.text) for s in ch.sentences))
+    spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
     entry = folder.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
@@ -203,7 +211,7 @@ def warm() -> None:
     the drawings, and the voice pool (13 s cold)."""
     writers.warm()
     writers.warm(DRAWER)
-    threading.Thread(target=lambda: words._connect().close(), daemon=True).start()
+    threading.Thread(target=words.start, daemon=True).start()
 
 
 async def make(request: str, minutes: int, out: Path, source: str | None = None) -> None:
@@ -211,13 +219,14 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None)
     film, loop = Film(out), asyncio.get_running_loop()
     reading = Reading(film)
     on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
+    heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line), "plan"))
     film.f.write("plan.txt", text)
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
-    write = lambda n: lambda: once_more(lambda: writers.chapter(film.plan, n, log=log), f"ch{n}")
+    write = lambda n: lambda: once_more(lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n)), f"ch{n}")
     tasks = [asyncio.ensure_future(chapter(film, n, write(n))) for n in range(1, len(film.plan.heads) + 1)]
     await tasks[0]
     say(f"first {film.f / 'ch1.mp4'}")
@@ -251,8 +260,11 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         t = (film.f / f"ch{k}.txt").read_text()
         return lambda: (story.parse_chapter(t, plan, k), t)
 
+    loop = asyncio.get_running_loop()
+    heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
     done = await asyncio.gather(*(
-        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log), f"ch{n}")) if k == n else kept(k),
+        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard), f"ch{n}"))
+                if k == n else kept(k),
                 fresh=k == n) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
 

@@ -177,8 +177,8 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
     return write(prompt, lambda t: story.parse_plan(t, minutes), _expect(450 + 70 * minutes), "plan", log, on_line)
 
 
-def chapter(plan: story.Plan, n: int, log=print):
-    """Chapter n of the plan, and its text."""
+def chapter(plan: story.Plan, n: int, log=print, on_line=None):
+    """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan()."""
     last, many = len(plan.heads), len(plan.heads) > 1
     fill = {
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
@@ -199,4 +199,4 @@ def chapter(plan: story.Plan, n: int, log=print):
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    return write(prompt, lambda t: story.parse_chapter(t, plan, n), _expect(900), f"ch{n}", log)
+    return write(prompt, lambda t: story.parse_chapter(t, plan, n), _expect(900), f"ch{n}", log, on_line)

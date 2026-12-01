@@ -200,7 +200,7 @@ def test_refuses_an_at_word_the_sentence_lacks():
 
 
 def test_refuses_a_third_change():
-    refused(swap(HASH, "> table.filled", "> table.filled\n> chain.single\n> tag.rest"), parse_plan(HASH_PLAN, 1),
+    refused(swap(HASH, "> table.filled", "> table.filled\n> chain.linked\n> tag.rest"), parse_plan(HASH_PLAN, 1),
             "third change")
 
 
@@ -288,3 +288,20 @@ def test_refuses_a_malformed_plan(old, new, match):
 def test_refuses_a_plan_with_the_wrong_number_of_chapters():
     with pytest.raises(Refusal, match="1 H lines; this film has 5"):
         parse_plan(HASH_PLAN, 5)
+
+
+def test_refuses_two_holds_in_a_row():
+    refused(swap(HASH, "nothing gets lost.\n> chain.linked", "nothing gets lost.\n> hold"), parse_plan(HASH_PLAN, 1),
+            "second hold in a row")
+
+
+def test_refuses_a_pose_the_member_already_shows_while_lit():
+    refused(swap(HASH, "> table.filled", "> chain.single"), parse_plan(HASH_PLAN, 1), "chain already shows single")
+    # the same pose after another member was lit moves the light, so it stands (tag:guy.rest @Guy in HASH)
+    parse_chapter(HASH, parse_plan(HASH_PLAN, 1), 1)
+
+
+def test_refuses_a_beat_too_long_to_rest_after():
+    first, *rest = HASH.splitlines()
+    one_beat = "\n".join([first] + [line for line in rest if not line.startswith("B ")])
+    refused(one_beat, parse_plan(HASH_PLAN, 1), "split it with a new B line")
