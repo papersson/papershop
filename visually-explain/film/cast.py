@@ -54,6 +54,7 @@ class Drawing:
     nesting: dict[str, str]  # part id -> the part that holds it ("" for the root)
     poses: dict[str, dict[str, Shift]]  # pose -> part -> shift; a part absent is Shift()
     label: tuple[str, float, float, float, float] | None = None  # part, x, y, w, h: where its name is set in type
+    screen: object = None  # a screens.Screen when code typesets this member instead of a drawer drawing it
 
 
 TOKENS = ("ink", "paper", "accent", "accent2", "muted")

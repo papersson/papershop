@@ -14,6 +14,7 @@ The narration is said aloud by a voice, so write it the way a person says it:
 - Name things by what they are, never by how they are drawn: "the lookup", not "the finger"; the picture already shows the drawing.
 - Short sentences, at most 24 words, most far shorter. "We", the real terms, contractions. Vary the rhythm: a three-word sentence beside a longer one.
 - No lists read aloud, no "In this video", "Let's dive in", "But here's the thing", "In this chapter", "Next", "Now that we've seen", and no summary.
+- Never read a long number aloud (an ID, an account, a phone number: seven digits or more); name what it is and let the picture show the digits.
 - Write numbers and symbols as they are said: "mod five", not "% 5"; "x squared", not "x^2"; "half", not "1/2"; "three times", not "3x"; "is not equal to", not "!="; "milliseconds", not "ms"; "sin-ack", not SYN-ACK; "jason", not JSON; "192 dot 168 dot 1 dot 10" for an address. Plain numbers, decimals, O(1), TCP, DNS and HTTP are read correctly as written.
 
 Terms. Your chapter introduces exactly the terms on its H line: in the sentence where the picture first shows a term, say what it is in plain words and mark it once with stars, *like this*. Never use a term before the sentence that marks it. Terms of earlier chapters are known: use them freely and do not mark them again. Never use a term another chapter introduces later; say it another way.
@@ -29,6 +30,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   id.pose               the member takes one of its poses from its C line
   id.pose (value)       and shows a short value, at most 14 characters
   id.part               points at one part of the member until the sentence ends: which slot, which line, which number the sentence means (row.card_4 (16) @sixteen)
+  screen.part (value)   on a screen: points at a field and types the value into it, where it stays (form.isbn (978-0-13-110362-7) @ISBN)
   id -> other.part      the member moves into a part of another member
   id -> home            it goes back to its own place
   a -- b                a line is drawn from one member to another
@@ -36,6 +38,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   code.type 1-3         a code block types those lines
   code.mark 2           a code block marks one line
   hold                  nothing changes
+A screen is read, so a beat shows at most two screens; give each screen's work its own beat where you can, and point at the field the sentence names. Never move a drawn member into a screen's field; a file may go into a screen's attachments.
 id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. A sentence without a change is the exception: use hold at most one sentence in five and never twice in a row, and the sentence that introduces a term always changes the picture. A pose the member already shows changes nothing; give it another pose or value, point at a part, or move it.
 
 What each member can do, and nothing else:

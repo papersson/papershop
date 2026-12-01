@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from .. import cast, story, words
+from .. import cast, screens, story, words
 
 FPS = 30
 WIDTH, HEIGHT = 1920, 1080
@@ -52,7 +52,12 @@ SAFE = (0.88, 0.84)  # share of the frame's width and height an arrangement fill
 FILL = (0.75, 0.5)  # a group reaches this share of the frame on its longer side and this on the other: what is
                     # about is large, and margins are room to breathe, not paper round a small drawing
 GUTTER = 0.22       # between members, in units of a small member's size
-REL = {"small": 1.0, "medium": 1.4, "wide": 3.6}  # longest side (a wide member's width), relative: size is importance
+REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side (a wide member's width), relative: size is
+                    # importance; a screen is read, so it takes most of the row
+SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
+SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it
+SCREEN_RING = 2.5   # px before the camera's zoom: about 6 px seen close, as a drawing's ring
+TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
 DOCK_MIN = 180      # px, and never less: a phone shows it at about 60 px, an app icon's size, so a drop in a pipe is seen
@@ -112,6 +117,7 @@ class Actor:
     marks: tuple[tuple[float, int], ...] = ()  # code: (starts, line index)
     ends: tuple[str, str] = ()  # link: from, to
     lines: tuple[str, ...] = ()  # code: its text
+    fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
 
 
 def _thin(value: str) -> str:
@@ -444,7 +450,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # Places are solved for each beat from who is on stage in it, and kept through the beat. In the
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
     homes, first_home, pos = {}, {}, {}
-    tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[]) for a in actors}
+    tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[], fills=[]) for a in actors}
     lights, links, keys = {a: [] for a in actors}, {}, []
 
     comes_home = {(c.who, s.beat) for s in chapter.sentences for c in s.changes if c.verb == "move" and c.what == "home"}
@@ -512,7 +518,10 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 else:  # it was there already, in its plan's first pose: the change happens on its word
                     me["poses"].append((t0, last or plan.cast[c.who.split(":")[0]].poses[0], c.what))
             elif c.verb == "point":
-                me["points"].append((t0, spans[k][1] + FADE, c.what, _thin(c.value)))
+                typeset = drawings[c.who.split(":")[0]].screen is not None
+                if typeset and c.value:  # typed into the field, and it stays there
+                    me["fills"].append((t0, c.what, c.value))
+                me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset else _thin(c.value)))
             elif c.verb == "move":
                 host, (hx, hy, hw, hh) = c.what.split(".")[0], homes[c.who]
                 hp = pos[host][:3] if host in pos else (hx + hw / 2, hy + hh / 2, hw) if host == "home" else \
@@ -555,7 +564,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             first = plan.cast[member].poses[0]
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me["moves"]),
                              tuple(me["poses"]) or ((-1.0, first, first),), tuple(me["values"]),
-                             tuple(me["points"]), tuple(lights[a])))
+                             tuple(me["points"]), tuple(lights[a]), fills=tuple(me["fills"])))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
@@ -600,7 +609,12 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         boxes = {i: ob for i, (_, ob) in seen.items()}
         hb = boxes.get(host) or place(a, t)
         box, k = hb, hb[2] / d.box[2]
-        if host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
+        close = CLOSE
+        if d.screen is not None and part in d.pivots:  # a screen is read: the field and those around it, close
+            x, y, w, h = _extent(d, part)
+            cxm, cym = SCREEN_CONTEXT
+            box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
+        elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
             i = sib.index(part) if part in sib else 0
             ext = [_extent(d, p) for p in sib[max(0, i - 1):i + 2]] or [_extent(d, part)]
@@ -611,10 +625,10 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             dock = docked(o, t)
             if dock.split(".")[0] == host and (host not in wide or dock == f"{host}.{part}"):
                 box, _ = _union(box, _reach(o, t, ob, drawings[o.member], boxes)), inside.add(i)
-        if host not in wide:
+        if host not in wide and d.screen is None:
             box = _union(box, _reach(a, t, hb, d, boxes))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-        z = min(CLOSE, WIDTH * SAFE[0] / box[2], HEIGHT * SAFE[1] / box[3])  # framed as the stage frames its arrangement
+        z = min(close, WIDTH * SAFE[0] / box[2], HEIGHT * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         while z >= NEAR:
             vx, vy = WIDTH / (2 * z), HEIGHT / (2 * z)
             cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
@@ -847,6 +861,8 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
     parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
     k = box[2] / d.box[2]
+    if d.screen is not None:
+        return _screen(a, t, box, op, d, look, k)
     px = max(look.stroke * LINE, LINE_MIN / cast.THIN / (1 - 0.3 * look.wobble))  # scale the drawing, not its line; a thin line too stays visible
     look = dataclasses.replace(look, stroke=math.ceil(px / k / 0.05) * 0.05)
     sh = shifts(a, t, d)
@@ -885,6 +901,26 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     for s, e, text in () if d.label else a.values:  # it rides under the member wherever it goes
         if s - FADE < t < e + FADE:
             out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, op * _window(t, s, e), col))
+    return "".join(out)
+
+
+def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float) -> str:
+    """A screen in its box: the values typed into it so far, the part pointed at full strength with a
+    ring round it, the rest of the window a little quiet."""
+    values = {}
+    for s, part, text in a.fills:
+        if t >= s:
+            values[part] = (text, min(1.0, (t - s) / TYPE_FIELD))
+    point = next(((p, _window(t, s, e)) for s, e, p, _ in a.points if s - FADE < t < e + FADE), None)
+    rest = 1 - (1 - max(POINTED, look.quiet)) * point[1] if point else 1.0
+    at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
+    out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, point[0] if point else None, rest)}</g>']
+    if point:
+        x, y, w, h = _extent(d, point[0])
+        r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
+        out.append(f'<rect x="{box[0] + x * k - r:.1f}" y="{box[1] + y * k - r:.1f}" width="{w * k + 2 * r:.1f}" '
+                   f'height="{h * k + 2 * r:.1f}" rx="{r}" fill="none" stroke="{look.colours["accent"]}" '
+                   f'stroke-width="{r}" opacity="{op * point[1]:.3f}"/>')
     return "".join(out)
 
 
