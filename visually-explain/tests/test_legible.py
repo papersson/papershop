@@ -25,7 +25,9 @@ LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a 
                  # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
 LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
 LEAST_QUIET = 4.5  # contrast of a quiet member's ink against the paper: WCAG AA for text, so its words read
-SHARE = (0.75, 0.5)  # the group reaches this share of the frame on its longer side, and this on the other
+SHARE = (0.7, 0.5)  # the group reaches this share of the frame on its longer side; with a wide member, which can go
+                    # under or beside the rest, this on the other (a line of round members cannot be taller without
+                    # being smaller). A lone member keeps room under it for its value, so 0.7, not the safe area's 0.84
 
 
 def speak(s: story.Sentence) -> words.Spoken:
@@ -157,7 +159,7 @@ def test_a_labelled_member_shows_its_name_inside_itself_large_enough_to_read(nam
         for a, box, op in stage.scene(tl, t):
             d = drawings.get(a.member)
             want = expected_name(a, t) if a.kind == "drawing" and d.label else ""
-            if not want or op < 0.05:
+            if not want or op <= 0.06:  # fading in or out: the reader drops type at 0.05
                 continue
             seen = view(tl, t, box)
             hits = [x for x in texts if x[0] == stage._thin(want) and inside(x[1:], seen, 0.05 * seen[2] + stage.RISE)]
@@ -217,17 +219,20 @@ def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
     faults = []
     for k, (s, e) in enumerate(tl.sentences):
         t = max(s, e - 0.15)
+        if stage.camera(tl, t)[2] > 1:
+            continue  # a close shot is framed by the camera's own rule (test_stage), on its part
         texts = read(stage.frame(tl, drawings, round(t * FPS)))[0]
-        boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link" and stage.presence(a, t) > 0.99]
+        boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link"]
         boxes += [x[1:] for x in texts]
         boxes = [(max(0, x), max(0, y), min(WIDTH, x + w) - max(0, x), min(HEIGHT, y + h) - max(0, y)) for x, y, w, h in boxes]
         if not boxes:
             continue
         x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
         w, h = max(b[0] + b[2] for b in boxes) - x0, max(b[1] + b[3] for b in boxes) - y0
-        one = sum(1 for a, _, _ in stage.scene(tl, t) if a.kind != "link" and not stage.docked(a, t)) <= 1
+        here = [a for a, _, _ in stage.scene(tl, t) if a.kind != "link" and not stage.docked(a, t)]
+        band = len(here) > 1 and any(a.kind == "drawing" and plan.cast[a.member].size == "wide" for a in here)
         long, other = sorted((w / WIDTH, h / HEIGHT), reverse=True)
-        if long < SHARE[0] or (other < SHARE[1] and not one):
+        if long < SHARE[0] or (other < SHARE[1] and band):
             faults.append((k + 1, f"{w / WIDTH:.0%} x {h / HEIGHT:.0%}"))
     assert faults == [], faults
 

@@ -29,7 +29,7 @@ S <one spoken sentence>
 The changes, each optionally ending in @word, the word of this sentence the change lands on (@word#2 for its second occurrence; without @word it starts with the sentence):
   id.pose               the member takes one of its poses from its C line
   id.pose (value)       and shows a short value, at most 14 characters
-  id.part               points at one part of the member until the sentence ends: which slot, which line, which number the sentence means (row.card_4 (16) @sixteen)
+  id.part               points at one part of the member until the sentence ends: which slot, which line, which number the sentence means (row.card_4 (16) @sixteen); its value stays written on the part
   screen.part (value)   on a screen: points at a field and types the value into it, where it stays (form.isbn (978-0-13-110362-7) @ISBN)
   id -> other.part      the member moves into a part of another member
   id -> home            it goes back to its own place
@@ -39,7 +39,7 @@ The changes, each optionally ending in @word, the word of this sentence the chan
   code.mark 2           a code block marks one line
   hold                  nothing changes
 A screen is read, so a beat shows at most two screens; give each screen's work its own beat where you can, and point at the field the sentence names. Never move a drawn member into a screen's field; a file may go into a screen's attachments.
-id:name is a second instance of a member (tag:bee, tag:guy), for two of the same kind on screen at once. After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. A sentence without a change is the exception: use hold at most one sentence in five and never twice in a row, and the sentence that introduces a term always changes the picture. A pose the member already shows changes nothing; give it another pose or value, point at a part, or move it.
+id:name is a second instance of a member (tag:bee, tag:guy, card:22), for two of the same kind on screen at once. The name is written on it, so make it the word or number the viewer should read there, never a label like k2. A member without a name shows its latest value: give it one the first time it appears (card.in_hand (12)). After the dot, a pose changes the whole member and a part points at that part; to carry one member into another's part, use ->. To add a piece (a bead to a chain, a block to a stack), name its part with its value, one piece per sentence: chain.bead_two (valine) @valine. The piece appears on that sentence and stays; never use a pose to show pieces. A sentence without a change is the exception: use hold at most one sentence in five and never twice in a row, and the sentence that introduces a term always changes the picture. A pose the member already shows changes nothing; give it another pose or value, point at a part, or move it.
 
 What each member can do, and nothing else:
 {members}

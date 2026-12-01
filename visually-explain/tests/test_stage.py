@@ -212,16 +212,18 @@ def test_a_point_lights_its_member_until_its_sentence_ends(tl):
     assert {a.id: op for a, _, op in stage.scene(tl, s + 0.01)}["table"] == pytest.approx(1.0)
 
 
-def test_a_second_arrival_piles_up_away_from_the_host(tl):
+def test_a_second_arrival_sits_beside_the_first_in_its_part_in_order(tl):
     bee, guy = actor(tl, "tag:bee"), actor(tl, "tag:guy")
     first, second = [m for m in bee.moves if m.dock == "table.slot2"][0], guy.moves[-1]
-    assert second.b[1] < first.b[1]  # above, never down through the host
+    t = second.t1 + 0.01
+    assert not stage._overlaps(stage.place(bee, t), stage.place(guy, t))
+    assert second.b[1] > first.b[1]  # slot two is tall: they line up down it, the first on top
 
 
 def test_one_member_alone_is_large_and_centred():
     places = stage._layout(["hasher"], PLAN, DRAWINGS, {}, {}, {"hasher": (0, 1)})
     x, y, w, h = places["hasher"]
-    assert h == pytest.approx(stage.HEIGHT * stage.SAFE[1] / (1 + stage.VALUE_ROOM / stage.REL["medium"]), rel=0.02)
+    assert h == pytest.approx(stage.HEIGHT * stage.SAFE[1], rel=0.02)  # no value: no room kept under it
     assert x + w / 2 == pytest.approx(stage.WIDTH / 2)
 
 
@@ -304,6 +306,8 @@ LONE = story.Chapter(1, ("one",), (
 
 def test_a_close_shot_frames_its_whole_member_centred_and_cuts_nothing(monkeypatch):
     monkeypatch.setattr(stage, "CLOSE", 3.0)  # at the film's own limit this stage is too packed for any shot
+    under = stage._arrange  # the tag above the shelf, not beside it, so there is room round it to come close
+    monkeypatch.setattr(stage, "_arrange", lambda row, wide, nat, room, mode: under(row, wide, nat, room, "under"))
     tl = stage.stage(LONE, CROWD_PLAN, CROWD_DRAWINGS, [speak(s) for s in LONE.sentences], LOOK)
     shots = [(when, aim) for when, aim in tl.camera if aim[2] > 1]
     assert shots, "the lone tag gets its close shot"
@@ -348,10 +352,10 @@ def test_a_value_and_its_unit_share_one_thin_space():
     assert stage._thin("2 keys") == "2 keys" and stage._thin("1000") == "1000"
 
 
-def test_a_value_too_small_on_its_label_goes_on_a_pill():
+def test_a_labelled_member_shows_its_value_in_its_label_never_on_a_pill():
     d = dataclasses.replace(DRAWINGS["tag"], label=("card", 10, 10, 80, 30))
     a = stage.Actor("tag", "tag", "drawing", (0, 0, 100, 150), 0.0, 9.0, values=((0.0, 9.0, "1000"),),
                     poses=((-1.0, "a", "a"),))
-    big = stage._member(a, 1.0, (0, 0, 600, 900), 1.0, d, LOOK, {})
-    small = stage._member(a, 1.0, (0, 0, 60, 90), 1.0, d, LOOK, {})
-    assert f'font-size="{stage.VALUE_FONT}"' not in big and f'font-size="{stage.VALUE_FONT}"' in small
+    for size in (600, 60):
+        svg = stage._member(a, 1.0, (0, 0, size, size * 1.5), 1.0, d, LOOK, {})
+        assert ">1000</text>" in svg and f'font-size="{stage.VALUE_FONT}"' not in svg

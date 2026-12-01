@@ -49,8 +49,9 @@ TYPE_PAUSE = 2.2    # after punctuation and at a line's end a typist stops this 
 TYPE_SPACE = 0.6    # a space is quicker than a character, and silent: it changes no pixel
 TYPE_SLACK = 0.15   # typing finishes this long before its sentence ends
 SAFE = (0.88, 0.84)  # share of the frame's width and height an arrangement fills: large on a phone, clear of edges
-FILL = (0.75, 0.5)  # a group reaches this share of the frame on its longer side and this on the other: what is
-                    # about is large, and margins are room to breathe, not paper round a small drawing
+FILL = (0.7, 0.5)   # a group reaches this share of the frame on its longer side, and with a wide member (which
+                    # can go under or beside the rest) this on the other: margins are room to breathe, not paper
+                    # round a small drawing
 GUTTER = 0.22       # between members, in units of a small member's size
 REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side (a wide member's width), relative: size is
                     # importance; a screen is read, so it takes most of the row
@@ -255,9 +256,11 @@ def _least(d: cast.Drawing, seated: dict, said: dict) -> float:
     size, and its parts' words all sit apart: scaling the host is the first way to make room."""
     k = 0.2
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
-        boxes = [(g, b) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:] for g in guests], k))]
+        # guests apart from guests, words from words; words are drawn over whatever rests in a part
+        boxes = [(g[0], b) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:] for g in guests], k))]
         boxes += [(None, _said(d, part, text, k)) for part, text in said.items()]
-        if not any(_overlaps(p, q) and (g is None or h is None or g[0] != h[0]) for i, (g, p) in enumerate(boxes) for h, q in boxes[i + 1:]):
+        if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
+                   for i, (g, p) in enumerate(boxes) for h, q in boxes[i + 1:]):
             break
         k *= 1.04
     return k * d.box[2]
@@ -271,26 +274,29 @@ def _code_size(code: story.Code) -> tuple[float, float]:
     return max(cols * MONO * fs + 2 * CODE_PAD, WIDTH * CODE_SHARE), len(code.lines) * CODE_LINE * fs + 2 * CODE_PAD
 
 
-def _arrange(row, wide, nat, under, beside):
-    """Cells in relative units: the row in order of arrival, and the wide members in a band under it, or
-    beside it. Returns the cells and the arrangement's width and height."""
-    rw = sum(nat[a][0] for a in row) + GUTTER * max(0, len(row) - 1)
-    rh = max((nat[a][1] for a in row), default=0) + (under if row else 0)
+def _arrange(row, wide, nat, under, mode):
+    """Cells in relative units, and the arrangement's width and height: the row in order of arrival, as
+    a line above the band of wide members ("under"), a line beside it ("beside"), or a column beside it
+    ("column"). A row member keeps `under` below it for its value."""
+    n, col, side = len(row), mode == "column", mode != "under"
+    ws, hs = [nat[a][0] for a in row], [nat[a][1] + under for a in row]
+    rw, rh = (max(ws, default=0), sum(hs) + GUTTER * max(0, n - 1)) if col else \
+        (sum(ws) + GUTTER * max(0, n - 1), max(hs, default=0))
     bw, bh = max((nat[a][0] for a in wide), default=0), sum(nat[a][1] for a in wide) + GUTTER * max(0, len(wide) - 1)
     gap = GUTTER if row and wide else 0
-    aw, ah = (rw + gap + bw, max(rh, bh)) if beside else (max(rw, bw), rh + gap + bh)
-    cells, x = {}, (0 if beside else (aw - rw) / 2)
-    for a in row:
-        cells[a] = (x, (ah - rh) / 2 * beside + (rh - under - nat[a][1]) / 2, *nat[a])
-        x += nat[a][0] + GUTTER
-    y = (ah - bh) / 2 if beside else rh + gap
+    aw, ah = (rw + gap + bw, max(rh, bh)) if side else (max(rw, bw), rh + gap + bh)
+    cells, at, (rx, ry) = {}, 0.0, ((0, (ah - rh) / 2) if side else ((aw - rw) / 2, 0))
+    for a, w, h in zip(row, ws, hs):
+        cells[a] = (rx + (rw - w) / 2, ry + at, *nat[a]) if col else (rx + at, ry + (rh - h) / 2, *nat[a])
+        at += (h if col else w) + GUTTER
+    y = (ah - bh) / 2 if side else rh + gap
     for a in wide:
-        cells[a] = (rw + gap if beside else (aw - nat[a][0]) / 2, y, *nat[a])
+        cells[a] = (rw + gap if side else (aw - nat[a][0]) / 2, y, *nat[a])
         y += nat[a][1] + GUTTER
     return cells, aw, ah
 
 
-def _layout(group, plan, drawings, need, waits, home_time) -> dict[str, tuple]:
+def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset()) -> dict[str, tuple]:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
     scaled and centred to fill the safe area, so one member alone is large and in the middle; a member
@@ -318,12 +324,12 @@ def _layout(group, plan, drawings, need, waits, home_time) -> dict[str, tuple]:
             places[a], y = (cx, y, cw, h), y + h
         W = cx - x0 - 60  # px between the code and the drawings
     need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in need.items()}  # never more than the frame holds
-    under = VALUE_ROOM if any(not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
+    under = VALUE_ROOM if any(a in valued and not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
     best = None
-    for beside in (False, True) if row and wide else (False,):
+    for mode in ("under", "beside", "column") if row and wide else ("under", "column"):  # wide windows stack
         g = dict(nat)
         for _ in range(40):  # grow whoever is short of its need until it is met, or the arrangement can give no more
-            cells, aw, ah = _arrange(row, wide, g, under, beside)
+            cells, aw, ah = _arrange(row, wide, g, under, mode)
             s = min(W / aw, H / ah) if aw > 0 else 1.0
             short = {a: need[a] / (g[a][0] * s) for a in g if need.get(a, 0) > g[a][0] * s + 0.01}
             if not short:
@@ -395,8 +401,9 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             seats[c.what].append(c.who)
             came[c.who, c.what] = onset[id(c)][0]
         at[c.who] = "" if c.what == "home" else c.what
+    valued = {c.who for _, c in changes if c.verb == "pose" and c.value}  # who shows a value under it
     drawn = [a for a in order if "--" not in a and a.split(":")[0] not in plan.code]
-    need = {a: _legible(drawings[a.split(":")[0]], a, changes) for a in drawn}
+    need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes)) for a in drawn}  # never under an icon
     guest = lambda a: (max(DOCK_MIN, need[a]), drawings[a.split(":")[0]].box[3] / drawings[a.split(":")[0]].box[2])
 
     def needs(until):
@@ -421,7 +428,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         k = hp[2] / d.box[2]
         x0, y0 = hp[0] - hp[2] / 2, hp[1] - d.box[3] * k / 2
         if (who, dock) in touch:
-            return _touch(d, part, md, plan.cast[who.split(":")[0]].parts[0], x0, y0, k)
+            return _touch(d, part, md, plan.cast[who.split(":")[0]].parts[0], x0, y0, k, guest(who)[0])
         bx, by, bw, bh = _seats(d, part, [guest(g) for g in seats[dock]], k)[seats[dock].index(who)]
         return _framed(x0 + (bx + bw / 2 - d.box[0]) * k, y0 + (by + bh / 2 - d.box[1]) * k, bw * k, bh / bw)
 
@@ -469,7 +476,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
                 and (not (a in pos and pos[a][3]) or (a, b) in comes_home)]
         w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
-        while (places := _layout(here, plan, drawings, needs(beat_out[b]), w, home_time)) is None:
+        while (places := _layout(here, plan, drawings, needs(beat_out[b]), w, home_time, valued)) is None:
             w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
@@ -699,9 +706,9 @@ def camera(timeline: Timeline, t: float) -> tuple[float, float, float]:
     return tuple(p + (q - p) * u for p, q in zip(frm, to))
 
 
-def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0: float, k: float) -> tuple:
+def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0: float, k: float, size: float) -> tuple:
     """A pointer on a part: the far end of its tip (the part its plan names) on the part's near edge, its
-    body outside the part, at an icon's size. It points up, down, left or right, as it is drawn."""
+    body outside the part, at its least size. It points up, down, left or right, as it is drawn."""
     px, py, pw, ph = _extent(d, part) if part else d.box
     tx, ty, tw, th = _extent(md, tip) if tip in md.pivots else md.box
     cx, cy = md.box[0] + md.box[2] / 2, md.box[1] + md.box[3] / 2
@@ -709,8 +716,8 @@ def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0
     (ex, ey), (ux, uy) = max(ends, key=lambda e: math.hypot(e[0][0] - cx, e[0][1] - cy))
     gx = x0 + (px + pw / 2 * (1 - ux) - d.box[0]) * k  # the part's edge facing the pointer, in px
     gy = y0 + (py + ph / 2 * (1 - uy) - d.box[1]) * k
-    mk = DOCK_MIN / md.box[2]
-    return _framed(gx - (ex - cx) * mk, gy - (ey - cy) * mk, DOCK_MIN, md.box[3] / md.box[2])
+    mk = size / md.box[2]
+    return _framed(gx - (ex - cx) * mk, gy - (ey - cy) * mk, size, md.box[3] / md.box[2])
 
 
 def _framed(x, y, w, aspect):
