@@ -83,6 +83,7 @@ class Refusal(ValueError):
 
 SIZES = ("small", "medium", "wide")
 CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no longer one place to look
+MOST_WINDOWS = 6  # screens, counted apart: a beat shows at most MOST_SCREENS, so they never crowd one place to look
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
@@ -283,9 +284,12 @@ def parse_plan(text: str, chapters: int) -> Plan:
     for tag, what in zip("TRXL", ("title", "rule", "example", "look")):
         if tag not in one:
             raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}")
-    if not CAST_SIZE[0] <= len(cast) + len(code) <= CAST_SIZE[1]:
+    drawn = len(cast) - len(screens) + len(code)
+    if not (CAST_SIZE[0] <= len(cast) + len(code) and drawn <= CAST_SIZE[1]):
         raise Refusal(len(lines), f"{len(cast) + len(code)} cast members and code blocks; "
-                                  f"a film has {CAST_SIZE[0]} to {CAST_SIZE[1]}")
+                                  f"a film has {CAST_SIZE[0]} to {CAST_SIZE[1]}, screens not counted")
+    if len(screens) > MOST_WINDOWS:
+        raise Refusal(len(lines), f"{len(screens)} screens; a film has at most {MOST_WINDOWS}")
     terms = [t for h in heads for t in h.terms]
     for a in terms:
         for b in terms:

@@ -223,3 +223,19 @@ def test_a_plain_column_of_fields_is_as_wide_as_it_needs_and_a_real_window_keeps
         x, y, w, h = stage._extent(d, part)
         assert 0 <= x and x + w <= d.box[2]
     assert "2207" in screens.svg(plain, {}) and "Item barcode" in screens.svg(plain, {})
+
+
+def _with_windows(n_screens, n_drawn):
+    extra = "".join(f"W shelf{i} | a shelf list | windows\n title Shelf {i}\n column\n field row | Row\n" for i in range(n_screens - 2))
+    drawn = "".join(f"C cart{i} | a book cart | cart | idle | small\n" for i in range(n_drawn))
+    return PLAN.replace("H 1 ", extra + drawn + "H 1 ")
+
+
+def test_screens_are_counted_apart_from_the_drawn_cast():
+    p = story.parse_plan(_with_windows(4, 2), 1)
+    assert len(p.screens) == 4 and len(p.cast) == 6
+    story.parse_plan(_with_windows(6, 2), 1)  # eight members, two of them drawn
+    with pytest.raises(story.Refusal, match="screens not counted"):
+        story.parse_plan(_with_windows(2, 7), 1)
+    with pytest.raises(story.Refusal, match="at most 6"):
+        story.parse_plan(_with_windows(7, 0), 1)
