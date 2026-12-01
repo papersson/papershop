@@ -30,6 +30,11 @@ ENTER = 0.45        # an entrance, done as its change begins: old Studio's onset
 EXIT = 0.45         # an exit: as calm as an entrance
 RISE = 14           # an entrance rises this far into place: arrival without a whoosh
 MOVE = 0.9          # a journey: old Studio's travels took 0.7-1.2 s
+CAMERA = 1.1        # a camera move: slower than a member's journey, so the eye is carried, not pulled
+WAIT = 1.3          # a member waiting above the part it goes into is at most this many times its resting size
+LAND = 0.3          # the camera sets off this long after the change it frames has landed: one motion at a time
+CLOSE = 1.8         # the closest the camera comes: a part held large, the stage around it still sensed
+ROOM = 1.6          # a part and what rests in it fill 1/ROOM of the closer view
 SETTLE = 0.15       # after an arrival, the stage is framed again only if what is left would grow this much
 MOVE_MIN = 0.5      # a journey squeezed by an early word still reads as carried, not thrown
 LEAD = 0.35         # a move may set off this long before its sentence, inside the gap (< GAP)
@@ -73,6 +78,7 @@ class Timeline:
     keys: tuple[float, ...]  # when each typed character appears and is heard
     look: cast.Look
     tracks: tuple  # Actor per member on stage, code block or link
+    camera: tuple = ()  # (from, (centre x, centre y, zoom)): where the camera heads at each time; none is the whole stage
 
 
 @dataclass(frozen=True)
@@ -232,6 +238,12 @@ def _layout(group, plan, drawings, stacks, waits, home_time) -> dict[str, tuple]
         _, _, bw, bh = drawings[a.split(":")[0]].box
         k = REL[size(a)] / (bw if size(a) == "wide" else max(bw, bh))
         nat[a] = (bw * k, bh * k, stacks.get(a, 0.0) * k)  # width, height, room kept above for a pile
+    for a, target in waits.items():  # a waiter is about the size it will rest at, so its host stays large
+        host, part = target.split(".", 1)
+        hd, md = drawings[host.split(":")[0]], drawings[a.split(":")[0]]
+        hk = nat[host][0] / hd.box[2]
+        f = min(1.0, WAIT * _docked_size(hd, part, md) * hk / nat[a][0])
+        nat[a] = (nat[a][0] * f, nat[a][1] * f, nat[a][2] * f)
     places = {}
     W, H = WIDTH * SAFE[0], HEIGHT * SAFE[1]
     x0, y0 = (WIDTH - W) / 2, (HEIGHT - H) / 2
@@ -434,7 +446,88 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                              tuple(me["points"]), tuple(lights[a])))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
-    return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out))
+    return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out), _camera(chapter, spans, onset, out, drawings))
+
+
+def _camera(chapter, spans, onset, tracks, drawings) -> tuple:
+    """At most one close shot a beat, so a phone reads what rests in a part: it starts where the beat
+    points at a part (or else first puts something in one), pans to that member's other parts as later
+    sentences use them, and goes back to the whole stage before anyone new arrives or the beat rests.
+    The last beat stays close: its picture is the one the film ends on."""
+    byid, keys, home = {a.id: a for a in tracks}, [], (WIDTH / 2, HEIGHT / 2, 1.0)
+    look = Timeline(0, (), (), None, tracks)
+
+    def aim(t, host, part):
+        a, d = byid.get(host), drawings.get(host.split(":")[0])
+        if a is None or d is None or part not in d.pivots:
+            return None
+        x, y, w, _ = place(a, t + CAMERA)
+        k = w / d.box[2]
+        px, py, pw, ph = _extent(d, part)
+        box = [x + (px - d.box[0]) * k, y + (py - d.box[1]) * k, pw * k, ph * k]
+        for o, ob, _ in scene(look, t + CAMERA):  # and what rests there, or points at it from beside
+            if docked(o, t + CAMERA) == f"{host}.{part}":
+                x0, y0 = min(box[0], ob[0]), min(box[1], ob[1])
+                box = [x0, y0, max(box[0] + box[2], ob[0] + ob[2]) - x0, max(box[1] + box[3], ob[1] + ob[3]) - y0]
+        z = min(CLOSE, WIDTH / (box[2] * ROOM), HEIGHT / (box[3] * ROOM))
+        if z < 1 + SETTLE:  # already large: moving the camera would be motion for nothing
+            return None
+        return (min(max(box[0] + box[2] / 2, WIDTH / (2 * z)), WIDTH - WIDTH / (2 * z)),  # the view stays on the stage
+                min(max(box[1] + box[3] / 2, HEIGHT / (2 * z)), HEIGHT - HEIGHT / (2 * z)), z)
+
+    def hit(k):
+        hs = [(onset[id(c)][1], c.who if c.verb == "point" else c.what.split(".")[0], c.what.split(".")[-1], c.verb)
+              for c in chapter.sentences[k].changes if c.verb == "point" or (c.verb == "move" and "." in c.what)]
+        return hs[-1] if hs else None
+
+    ss, first = chapter.sentences, {}
+    for k, s in enumerate(ss):
+        for c in s.changes:
+            for a in _named(c):
+                first.setdefault(a, k)
+    for b in range(len(chapter.beats)):
+        ks = [k for k, s in enumerate(ss) if s.beat == b]
+        hits = {k: h for k in ks if (h := hit(k))}
+        if not hits:
+            continue
+        k0 = next((k for k, h in hits.items() if h[3] == "point"), min(hits))
+        host, shot, end = hits[k0][1], [], None
+        for k in ks[ks.index(k0):]:
+            new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
+            if new:  # a newcomer needs the whole stage to arrive on
+                end = spans[k - 1][1] + 0.05
+                break
+            if k in hits and hits[k][1] == host:
+                shot.append((hits[k][0] + LAND, aim(*hits[k][:3])))  # after it lands, not with it
+                continue
+            t = spans[k][0]
+            if k != k0 and not all(a == host or docked(byid[a], t).startswith(host + ".") if a in byid else False
+                                   for c in ss[k].changes for a in _named(c)):
+                end = spans[k - 1][1] + 0.05  # someone else is the subject now: the whole stage again
+                break
+        shot = [(t, a) for t, a in shot if a]
+        if not shot:
+            continue
+        keys += shot
+        if end is not None or b + 1 < len(chapter.beats):
+            keys.append((end if end is not None else spans[ks[-1]][1] + REST * 0.6, home))
+    return tuple(sorted(keys, key=lambda e: e[0]))
+
+
+def camera(timeline: Timeline, t: float) -> tuple[float, float, float]:
+    """The camera at time t: centre and zoom, eased from where it was toward each new aim over CAMERA."""
+    at, frm, to, start = (WIDTH / 2, HEIGHT / 2, 1.0), None, None, 0.0
+    for when, aim in timeline.camera:
+        if when > t:
+            break
+        if to is not None:  # a new aim before the last was reached starts from where the camera is
+            u = ease((when - start) / CAMERA)
+            at = tuple(p + (q - p) * u for p, q in zip(frm, to))
+        frm, to, start = at, aim, when
+    if to is None:
+        return at
+    u = ease((t - start) / CAMERA)
+    return tuple(p + (q - p) * u for p, q in zip(frm, to))
 
 
 def _move(c, t0, t1, pos, homes, drawings) -> Move:
@@ -573,9 +666,12 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     for a, box, op in seen:
         body.append(_code(a, t, i, box, op, look.colours) if a.kind == "code" else
                     _member(a, t, box, op, drawings[a.member], look, boxes, top))
+    cx, cy, z = camera(timeline, t)
+    view = (f'<g transform="translate({WIDTH / 2} {HEIGHT / 2}) scale({z:.4f}) translate({-cx:.2f} {-cy:.2f})">', "</g>") \
+        if abs(z - 1) > 1e-4 else ("", "")
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
             f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            + "".join(body + top) + "</svg>")
+            + view[0] + "".join(body + top) + view[1] + "</svg>")
 
 
 def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes, top=None) -> str:
