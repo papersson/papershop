@@ -27,7 +27,7 @@ K <id> <language>
  <code, each line indented by exactly one space>
 H <n> <the chapter's one point, one sentence> | <the terms it introduces, comma separated> | opens: <the picture it opens on> | closes: <the picture it closes on>
 
-Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark, hold or home. Write the C lines before the K and H lines. K is only for code the film shows being typed; copy the given source code exactly if there is one, trimmed to the lines that matter, at most 14 lines. Exactly {chapters} H line(s), numbered from 1. Each chapter's closing picture is the next chapter's opening picture.
+Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark, hold or home. Write the C lines before the K and H lines. K is only for code the film shows being typed; copy the given source code exactly if there is one, trimmed to the lines that matter, at most 14 lines. Exactly {chapters} H line(s), numbered from 1. Each chapter's closing picture is the next chapter's opening picture. A closes: picture names by id every member it holds, with the values they show; the last chapter's holds the whole mechanism together.
 
 An example of the shape (a different topic):
 T Why ice floats

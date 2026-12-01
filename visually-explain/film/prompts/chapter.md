@@ -6,7 +6,7 @@ The story:
 - The film answers this request: "{request}". Early on, the narration names its subject in the request's own words, as a plain statement about the mechanism. It never speaks to the viewer as the one who asked, and never mentions a question, a request or an answer: for "How does a hash table handle collisions?", say "A hash table files two colliding keys in one slot, as a chain", not "You asked how…" or "The question is…". {asked}
 - Use the plan's example and only the values on its X line. Do not compute new numbers, and do not invent a new example or a new cast member. Every number you say, the viewer sees arrive.
 - Stay inside the plan's rule. Do not drift into a second mechanism.
-- Open on the picture your H line opens on and close on the picture it closes on.
+- Open on the picture your H line opens on and close on the picture it closes on. A member is on screen only in the beats whose changes name it, so the last beat shows the whole mechanism together: its changes name every member the closing picture holds and every member its last sentence mentions, with the values they end on.
 - {opening}
 - {ending}
 
