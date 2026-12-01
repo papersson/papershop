@@ -86,7 +86,8 @@ def finish(audio: np.ndarray, tokens: list) -> tuple[np.ndarray, list]:
             k -= 1
         e = min(e - LAG, k * HOP / RATE)
         clamp = lambda x: min(max(x - a / RATE, 0.0), (b - a) / RATE)
-        out.append((t, clamp(s), max(clamp(e), clamp(s))))
+        # The cut is where the first word's sound begins; its predicted start runs up to 60 ms past it.
+        out.append((t, clamp(s) if out else 0.0, max(clamp(e), clamp(s))))
     return audio[a:b].copy(), out
 
 
@@ -152,19 +153,23 @@ class Voice:
             chars.pop()
         while chars and chars[0][0] == " ":
             chars.pop(0)
-        n = len(chars)  # the style is chosen by the length of the phoneme string, as KPipeline does
-        assert 0 < n <= 510, f"one sentence per call, at most 510 sounds: {text!r}"
-        chars = [c for c in chars if c[0] in self.vocab]
-        ids = [0, *(self.vocab[p] for p, _ in chars), 0]
-        audio, dur = self.sess.run(None, {"input_ids": np.array([ids], np.int64), "style": self.styles[n - 1],
-                                          "speed": np.array([SPEED], np.float32)})
-        edge = np.concatenate([[0], np.cumsum(np.round(dur[0]).astype(int))]) * STEP / RATE
+        assert chars, f"nothing to say: {text!r}"
+        parts, kept, starts, ends = [], [], [], []
+        while chars:  # the model takes 510 sounds at most; a long run of spelled-out letters goes in pieces
+            cut = len(chars) if len(chars) <= 510 else max((j for j in range(1, 510) if chars[j][0] == " "), default=510)
+            piece = [c for c in chars[:cut] if c[0] in self.vocab]
+            ids = [0, *(self.vocab[p] for p, _ in piece), 0]  # the style follows the unfiltered length, as KPipeline's
+            audio, dur = self.sess.run(None, {"input_ids": np.array([ids], np.int64), "style": self.styles[cut - 1],
+                                              "speed": np.array([SPEED], np.float32)})
+            edge = np.cumsum(np.round(dur[0]).astype(int)) * STEP / RATE + sum(map(len, parts)) / RATE
+            kept, starts, ends = kept + piece, [*starts, *edge[:len(piece)]], [*ends, *edge[1:len(piece) + 1]]
+            parts, chars = parts + [audio[0].astype(np.float32)], chars[cut:]
         out = []
         for k, t in enumerate(tokens):
-            at = [j + 1 for j, (p, i) in enumerate(chars) if i == k and p not in ';:,.!?—…"()“”']
+            at = [j for j, (p, i) in enumerate(kept) if i == k and p not in ';:,.!?—…"()“”']
             if at:
-                out.append((t.text, float(edge[at[0]]), float(edge[at[-1] + 1])))
-        return audio[0].astype(np.float32), out
+                out.append((t.text, float(starts[at[0]]), float(ends[at[-1]])))
+        return np.concatenate(parts), out
 
 
 # --- the pool: a server on a Unix socket, and the client side of it ---------------------------------
@@ -174,11 +179,16 @@ _voice = None
 
 def _warm():
     global _voice
-    _voice = Voice()
-    _voice("A warm voice answers the first sentence of a film as fast as the last.")
+    try:
+        _voice = Voice()
+        _voice("A warm voice answers the first sentence of a film as fast as the last.")
+    except Exception as e:  # raised, the pool would start the worker again forever and never answer
+        _voice = e
 
 
 def _say(text):
+    if isinstance(_voice, Exception):
+        return b"", f"the voice could not start: {_voice!r}"
     try:
         audio, tokens = _voice(text)
         return audio.tobytes(), tokens
@@ -195,18 +205,23 @@ def serve():
 
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
+            seen[0] = time.monotonic()
             audio, tokens = pool.apply(_say, (json.loads(self.rfile.readline()),))
             head = json.dumps(tokens).encode()
             self.wfile.write(struct.pack("<II", len(head), len(audio)) + head + audio)
             seen[0] = time.monotonic()
+            if str(tokens).startswith("the voice could not start"):
+                SOCKET.unlink(missing_ok=True)  # the next film starts a fresh pool, which may well start
 
     SOCKET.unlink(missing_ok=True)
-    server = socketserver.ThreadingUnixStreamServer(str(SOCKET), Handler)
-    server.daemon_threads = True
+    server = socketserver.ThreadingUnixStreamServer(str(SOCKET), Handler)  # closing it waits for the requests in hand
     threading.Thread(target=server.serve_forever, daemon=True).start()
     while time.monotonic() - seen[0] < IDLE and SOCKET.exists():
         time.sleep(10)
     SOCKET.unlink(missing_ok=True)
+    time.sleep(1)  # a film that connected just before the socket went is still taken in
+    server.shutdown()
+    server.server_close()
     pool.terminate()
 
 
@@ -220,11 +235,16 @@ def _ask(text: str) -> tuple[np.ndarray, list]:
     with _connect() as s, s.makefile("rwb") as f:
         f.write(json.dumps(text).encode() + b"\n")
         f.flush()
-        n, m = struct.unpack("<II", f.read(8))
-        tokens = json.loads(f.read(n))
+
+        def read(n):  # a reply cut short must never be taken, and cached, as a shorter sentence
+            if len(b := f.read(n)) < n:
+                raise RuntimeError(f"the voice pool stopped mid-reply; see {HOME / 'pool.log'}")
+            return b
+        n, m = struct.unpack("<II", read(8))
+        tokens = json.loads(read(n))
         if isinstance(tokens, str):
             raise RuntimeError(tokens)
-        return np.frombuffer(f.read(m), np.float32).copy(), [tuple(t) for t in tokens]
+        return np.frombuffer(read(m), np.float32).copy(), [tuple(t) for t in tokens]
 
 
 def _connect() -> socket.socket:

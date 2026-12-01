@@ -256,3 +256,53 @@ def _transcribe(video: str) -> list:
     segments, _ = model.transcribe(np.frombuffer(raw, np.float32), language="en", beam_size=5, temperature=0.0,
                                    word_timestamps=True, condition_on_previous_text=False)
     return [(w.word.strip(), round(w.start, 3), round(w.end, 3)) for s in segments for w in (s.words or [])]
+
+
+# --- speech, from a trained detector, and each sentence heard alone --------------------------------
+
+VAD_WIN = 512  # samples: Silero's window, 32 ms at SR
+REHEAR_THREADS = 4  # per worker: ten workers of four threads re-hear a one-minute film's 18 sentences in about 10 s
+_POOL = None
+_MODEL = None
+
+
+def speech_probs(audio: np.ndarray) -> np.ndarray:
+    """Speech probability for every 32 ms window, from the Silero model faster-whisper ships
+    (faster_whisper/assets/silero_vad_v6.onnx). Key clicks, whooshes, noise, tones, hum and chords
+    score at most 0.37; Kokoro and espeak speech reach 0.98 (CHECKS.md)."""
+    if not len(audio):
+        return np.zeros(0)
+    from faster_whisper.vad import get_vad_model
+    x = np.pad(audio.astype(np.float32), (0, VAD_WIN - len(audio) % VAD_WIN))
+    return np.asarray(get_vad_model()(x), np.float64).reshape(-1)
+
+
+def _rehear_init():
+    global _MODEL
+    from faster_whisper import WhisperModel
+    _MODEL = WhisperModel(WHISPER[0], revision=WHISPER[1], device="cpu", compute_type="int8", cpu_threads=REHEAR_THREADS)
+
+
+def _rehear_one(x: np.ndarray) -> list:
+    segments, _ = _MODEL.transcribe(x, language="en", beam_size=5, temperature=0.0, condition_on_previous_text=False,
+                                    word_timestamps=True, vad_filter=False)
+    return [(w.word.strip(), round(w.start, 3), round(w.end, 3)) for s in segments for w in (s.words or [])]
+
+
+def rehear(clips: list[np.ndarray], work: Path | None) -> list[list]:
+    """What the pinned recogniser hears in each clip given alone, nothing from the rest of the film:
+    [(word, start, end)] with times from the clip's start. Cached under work, keyed on the clips."""
+    key = hashlib.sha256(b"rehear-2" + b"".join(hashlib.sha256(c.astype(np.float32).tobytes()).digest() for c in clips))
+    cache = Path(work) / f"rehear-{key.hexdigest()[:20]}.json" if work else None
+    if cache and cache.exists():
+        return [[tuple(w) for w in ws] for ws in json.loads(cache.read_text())]
+    global _POOL
+    if _POOL is None:
+        import multiprocessing  # spawn: the parent already runs onnxruntime and may hold a recogniser
+        _POOL = ProcessPoolExecutor(max(1, min(10, (os.cpu_count() or 4) // REHEAR_THREADS)), initializer=_rehear_init,
+                                    mp_context=multiprocessing.get_context("spawn"))
+    heard = list(_POOL.map(_rehear_one, [c.astype(np.float32) for c in clips]))
+    if cache:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(heard))
+    return heard
