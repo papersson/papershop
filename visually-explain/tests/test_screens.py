@@ -103,8 +103,10 @@ def test_the_window_shows_its_real_labels_and_what_was_typed():
 
 
 def test_a_text_too_long_for_its_field_is_cut_with_an_ellipsis():
-    assert screens.fit("a" * 200, 100, 20).endswith("…") and len(screens.fit("a" * 200, 100, 20)) == 10
+    cut = screens.fit("a" * 200, 100, 20)
+    assert cut.endswith("…") and screens.advance(cut, 20) <= 100 < screens.advance(cut[:-1] + "a…", 20)
     assert screens.fit("short", 400, 20) == "short"
+    assert screens.advance("W", 1000) == 991 and screens.advance("東", 10) == 10  # Geist's own advance; one it lacks, an em
 
 
 def test_the_stage_keeps_what_was_typed_and_takes_the_camera_close_to_the_field():
@@ -214,11 +216,11 @@ def test_a_value_going_from_one_window_to_another_shows_both_fields_close():
 
 def test_a_plain_column_of_fields_is_as_wide_as_it_needs_and_a_real_window_keeps_its_width():
     s = plan().screens["desk"]  # a grid beside its fields: kept at the application's width
-    assert screens.width(s) == screens.W and screens.drawing(s).box[2] == screens.W
+    assert screens.drawing(s).box[2] == screens.W
     plain = dataclasses.replace(s, columns=(("", tuple(i for _, items in s.columns for i in items if i.kind == "field")),),
                                 select=None)
     d = screens.drawing(plain)
-    assert screens.width(plain) < screens.W * 0.7 and d.box[2] == screens.width(plain)
+    assert d.box[2] < screens.W * 0.7
     assert d.box[3] < 560  # no empty band under the last field
     for part in ("patron", "barcode", "due"):  # every field still inside the narrower window
         x, y, w, h = stage._extent(d, part)
@@ -476,3 +478,59 @@ S Then the loan is made today.
         about = s.changes[0].who
         size = {a.id: screens.FONT * b[2] / drawings[a.member].box[2] for a, b, op in stage.scene(tl, t) if op > 0.05 and drawings[a.member].screen}
         assert all(size[about] >= v - 0.01 for v in size.values()), (s.text, size)
+
+
+# A window that is one plain column of fields is as wide as everything it draws needs (breaker 2's windows).
+
+NAME = "Margaret Hamilton-Featherstonehaugh, Esq"  # story.SCREEN_VALUE characters, as a person's name is typed
+WINDOWS = {
+    "one field": [" title Loans", " field a | Name"],
+    "a list field": [" title Loans", " field a | Kind | list"],
+    "chrome": [" title Library / Loans", " menu File, Edit, Patrons, Items, Reports, Window, Help", " select branch | Central Library",
+               " buttons Save, Save and close, Print receipt", " tabs Loan, Return, Renew, Reservations", " field a | Name"],
+    "words": [" title Loans", " heading New loan for a patron", " line A loan of up to four weeks, renewable twice if nobody waits",
+              " note The patron has two items overdue since last month", " column Who borrows the item and until when",
+              " section Borrower and the item that is being lent", " field a | Name"],
+    "property": [" title Loans", " prop a | Status | Checked out to patron 2207 until 15 December", " field b | Name"],
+    "capitals": [" title LIBRARY LOANS AND RETURNS AT THE CENTRAL DESK", " field a | NAME OF THE BORROWER"],
+    "not latin": [" title 図書館", " heading 東京都千代田区丸の内一丁目九番二号グラン", " field a | 氏名"],
+    "message": [" title Loans", " message a | Cataloguer | Second edition / Shelf 005.13", " field b | Name"],
+}
+
+
+def _window(lines):
+    return screens.parse("w", "windows", lines)
+
+
+@pytest.mark.parametrize("name", sorted(WINDOWS))
+def test_everything_a_fitted_window_draws_is_inside_it(name):
+    import re
+    s = _window(WINDOWS[name])
+    d = screens.drawing(s)
+    lay = screens.laid(s)
+    width = d.box[2]
+    typed = {p: (NAME, 1.0) for p in s.parts if p != "branch"}
+    svg = screens.svg(s, typed)
+    for x, size, anchor, text in re.findall(r'<text x="([\d.-]+)" y="[\d.-]+" font-family="[^"]+" font-size="(\d+)" '
+                                            r'font-weight="\d+" fill="[^"]+" text-anchor="(\w+)">([^<]*)</text>', svg):
+        from html import unescape
+        w = screens.advance(unescape(text), float(size))
+        end = float(x) + (w / 2 if anchor == "middle" else w)
+        assert end <= width - screens.PAD / 2, (name, text, end, width)
+    for x, w in re.findall(r'<rect x="([\d.-]+)" y="[\d.-]+" width="([\d.]+)"', svg):
+        assert float(x) + float(w) <= width + 0.05, (name, x, w, width)
+    for p, (x, y, w, size, _) in lay.slots.items():  # a typed value of SCREEN_VALUE characters fits its field whole
+        assert screens.advance(screens.fit(NAME, w, size), size) <= w and (p == "branch" or screens.fit(NAME, w, size) == NAME), (name, p)
+
+
+def test_a_window_at_the_cap_is_written_in_whole_numbers_and_has_no_step_in_height():
+    at_cap = _window([" title Loans", " field a | " + "A very long label " * 6])
+    svg = screens.svg(at_cap, {})
+    assert screens.drawing(at_cap).box[2] == screens.W  # the frame and the window's buttons as 045eb0d wrote them
+    assert '<rect x="0" y="0" width="1600" height' in svg and 'x1="1470" y1="22"' in svg
+    heights = []
+    for n in range(1, 60):  # labels growing a character at a time, past the cap
+        d = screens.drawing(_window([" title Loans", " field a | " + "x" * n, " field b | Due"]))
+        heights.append((d.box[2], d.box[3]))
+    assert heights[-1][0] == screens.W and heights[0][0] < screens.W
+    assert all(abs(h1 - h0) < 12 for (_, h0), (_, h1) in zip(heights, heights[1:])), heights

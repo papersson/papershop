@@ -9,22 +9,27 @@ in at each moment and `svg` sets them in place.
 """
 from __future__ import annotations
 
+import functools
 import math
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from xml.sax.saxutils import escape
 
 from . import story
 
 APPS = ("windows", "browser", "excel")
-W = 1600            # a screen's width in its own units; its height follows from what it holds
-VALUE_ROOM = 400    # a fitted window's room for a value: the 40 characters a sentence may type, at FONT, cut past that
+W = 1600            # a screen's width in its own units, at the most; its height follows from what it holds
+TALL = 560          # the least height of a window W wide; a narrower one, in proportion
 FONT = 21           # body type, in screen units: a screen alone is shown at about its own size
 SMALL = 17
 HEAD = 30
 ROW = 46            # a field's line
-ADV = 0.5           # Geist's average advance, in ems: enough to cut a long text before it overflows
 PAD = 34
+LABELS = 0.46       # of a column, at most, its field labels take
+PROP = 0.4          # of a column, a property's label takes; its value the rest
+WINDOW_BUTTONS = 130  # from the title bar's right end: minimise, maximise, close
+FONTS = Path(__file__).resolve().parent / "fonts"  # the fonts the frames are drawn with
 MOST_LINES = 40     # notation lines a screen may have: more is no longer one window to look at
 
 # Each application in its own colours, close to what a person sees on their own screen.
@@ -172,17 +177,51 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
 
 # Laying it out ------------------------------------------------------------------------------------
 
+@functools.cache
+def _advances() -> dict[int, float]:
+    """Each character's advance in Geist SemiBold, in ems, read from the font file the frames are drawn with
+    (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight."""
+    b = (FONTS / "Geist-SemiBold.otf").read_bytes()
+    u16 = lambda o: int.from_bytes(b[o:o + 2], "big")
+    at = {b[12 + 16 * i:16 + 16 * i]: int.from_bytes(b[20 + 16 * i:24 + 16 * i], "big") for i in range(u16(4))}
+    upm, n, c = u16(at[b"head"] + 18), u16(at[b"hhea"] + 34), at[b"cmap"]
+    s = c + next(int.from_bytes(b[c + 8 + 8 * i:c + 12 + 8 * i], "big") for i in range(u16(c + 2))
+                 if (u16(c + 4 + 8 * i), u16(c + 6 + 8 * i)) == (3, 1))
+    seg, out = u16(s + 6) // 2, {}
+    for i in range(seg):
+        end, start, delta, ro = (u16(s + 14 + 2 * seg * j + (2 if j else 0) + 2 * i) for j in range(4))
+        for ch in range(start, min(end, 0xFFFE) + 1):
+            g = u16(s + 16 + 6 * seg + 2 * i + ro + 2 * (ch - start)) if ro else ch
+            if g and (g := (g + delta) & 0xFFFF):
+                out[ch] = u16(at[b"hmtx"] + 4 * min(g, n - 1)) / upm
+    return out
+
+
+def _mono(text: str) -> bool:
+    return bool(re.fullmatch(r"[\d\s.,:/+-]+", text))  # a number is set in Geist Mono
+
+
+def advance(text: str, size: float) -> float:
+    """How wide a text is as a screen sets it: Geist Mono's 0.6 em for a number, else the font's own advances; a
+    character Geist does not have (Chinese, Greek) is counted a whole em, more than any it has."""
+    return len(text) * 0.6 * size if _mono(text) else sum(_advances().get(ord(ch), 1.0) for ch in text) * size
+
+
 def fit(text: str, width: float, size: float) -> str:
     """The text cut with an ellipsis where it would run past `width`."""
-    most = max(1, int(width / (ADV * size)))
-    return text if len(text) <= most else text[:max(1, most - 1)].rstrip() + "…"
+    if advance(text, size) <= width:
+        return text
+    while len(text) > 1 and advance(text.rstrip() + "…", size) > width:
+        text = text[:-1]
+    return text.rstrip() + "…"
 
 
 @dataclass
 class Layout:
     """Where everything is, in screen units: each part's box, and the elements that draw it."""
     height: float
-    width: float = W
+    width: int = W
+    need: float = 0.0  # the width everything it draws needs, measured as it is laid out
     boxes: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     base: list = field(default_factory=list)  # (part or "", svg) back to front; "" draws with the window
     slots: dict[str, tuple] = field(default_factory=dict)  # part -> (x, y, width, size, colour): where a value is set
@@ -197,64 +236,58 @@ def _want(items) -> float:
     return w
 
 
-def width(s: Screen) -> float:
-    """A window that is one plain column of fields (no sidebar, grid, sheet row or sheet tabs) is as
-    wide as its labels and a value need, so it can be shown larger; every other window keeps W, as an
-    application's real window does."""
-    if len(s.columns) != 1 or s.sidebar or s.sheets or s.app != "windows" \
-            or any(i.kind not in ("field", "section", "message", "prop") for i in s.columns[0][1]):
-        return W
-    items = s.columns[0][1]
-    label = max([len(i.label) * ADV * FONT + 24 for i in items if i.kind == "field"] + [120])
-    value = max([VALUE_ROOM] + [len(i.value or "") * ADV * FONT + 24 for i in items])
-    body = max(label / 0.46, label + value)  # the label column takes at most 46 % (layout)
-    chrome = max(len(s.title) * ADV * FONT + 160, len(s.heading or "") * ADV * HEAD, 10 * 32 + 40)
-    return float(min(W, math.ceil(max(body, chrome) + 2 * PAD)))
-
-
-def fitted(s: Screen) -> bool:
-    return width(s) < W
-
-
 def layout(s: Screen) -> Layout:
+    """A windows window that is one plain column (fields, sections, messages, properties: no sidebar, grid,
+    sheet row or sheet tabs) is as wide as everything it draws needs, so it can be shown larger: laid out at
+    W to measure that, then at that width. Every other window keeps W, as an application's real window does."""
+    out = _layout(s, W)
+    plain = len(s.columns) == 1 and not s.sidebar and not s.sheets and s.app == "windows" \
+        and all(i.kind in ("field", "section", "message", "prop") for i in s.columns[0][1])
+    return _layout(s, math.ceil(out.need)) if plain and out.need < W else out
+
+
+def _layout(s: Screen, width: int) -> Layout:
     p = PALETTES[s.app]
-    W = width(s)
-    out = Layout(0, W)
+    out = Layout(0, width)
     add = lambda svg, part="": out.base.append((part, svg))
+    need = lambda x: setattr(out, "need", max(out.need, x + PAD))  # something drawn ends at x
     y = 0.0
     # The chrome: what says which application this is.
     if s.app == "windows":
-        add(_rect(0, 0, W, 44, p["bar"]) + _text(18, 29, s.title, FONT, p["bar_text"], 500) + _window_buttons(W, 22, p["muted"]))
-        add(_rect(0, 44, W, 34, p["menu"]) + _row_of(s.menu, 18, 68, FONT - 2, p["text"], 30) + _hline(0, 78, W, p["rule"]))
-        icons = "".join(_rect(16 + i * 32, 88, 22, 22, p["icons"][i % len(p["icons"])], rx=3) for i in range(10))
-        add(_rect(0, 78, W, 42, p["tool"]) + icons + _hline(0, 120, W, p["rule"]))
+        add(_rect(0, 0, width, 44, p["bar"]) + _text(18, 29, s.title, FONT, p["bar_text"], 500) + _window_buttons(width, 22, p["muted"]))
+        need(18 + advance(s.title, FONT) + 24 + WINDOW_BUTTONS - PAD)  # the title, then the window's buttons
+        add(_rect(0, 44, width, 34, p["menu"]) + _row_of(s.menu, 18, 68, FONT - 2, p["text"], 30, need) + _hline(0, 78, width, p["rule"]))
+        icons = [_rect(16 + i * 32, 88, 22, 22, p["icons"][i % len(p["icons"])], rx=3) for i in range(10)]
+        add(_rect(0, 78, width, 42, p["tool"]) + "".join(icons) + _hline(0, 120, width, p["rule"]))
+        need(16 + 9 * 32 + 22)
         y = 120
         if s.select:
             sx = 380
+            need(sx + 320)
             add(_rect(sx, 85, 320, 30, p["input"], p["edge"], 1.4, 2), s.select[0])
             out.boxes[s.select[0]] = (sx, 85, 320, 30)
             out.slots[s.select[0]] = (sx + 12, 106, 280, FONT - 3, p["text"])
             add(_caret(sx + 306, 101, p["muted"]))
     elif s.app == "browser":
-        add(_rect(0, 0, W, 40, p["bar"]) + _rect(70, 6, 300, 34, p["menu"], rx=8) + _text(90, 29, fit(s.title, 260, SMALL), SMALL, p["bar_text"]))
-        add(_rect(0, 40, W, 46, p["menu"]) + _text(22, 70, "←", FONT - 2, p["muted"])
-            + _rect(110, 48, W - 140, 30, p["readonly"], rx=15) + _text(134, 69, fit(s.url, W - 200, SMALL), SMALL, p["text"])
-            + _hline(0, 86, W, p["rule"]))
+        add(_rect(0, 0, width, 40, p["bar"]) + _rect(70, 6, 300, 34, p["menu"], rx=8) + _text(90, 29, fit(s.title, 260, SMALL), SMALL, p["bar_text"]))
+        add(_rect(0, 40, width, 46, p["menu"]) + _text(22, 70, "←", FONT - 2, p["muted"])
+            + _rect(110, 48, width - 140, 30, p["readonly"], rx=15) + _text(134, 69, fit(s.url, width - 200, SMALL), SMALL, p["text"])
+            + _hline(0, 86, width, p["rule"]))
         y = 86
     else:  # excel
-        add(_rect(0, 0, W, 40, p["bar"]) + _rect(14, 9, 24, 24, p["side"], rx=3) + _text(26, 27, "X", SMALL, p["side_text"], 700, "middle")
-            + _text(W / 2, 27, fit(s.title, W - 400, SMALL), SMALL, p["bar_text"], anchor="middle"))
-        add(_rect(0, 40, W, 34, p["menu"]) + _row_of(s.menu or ("File", "Home", "Insert", "Draw", "Page Layout", "Formulas",
-                                                               "Data", "Review", "View", "Help"), 18, 63, SMALL, p["text"], 26))
+        add(_rect(0, 0, width, 40, p["bar"]) + _rect(14, 9, 24, 24, p["side"], rx=3) + _text(26, 27, "X", SMALL, p["side_text"], 700, "middle")
+            + _text(width / 2, 27, fit(s.title, width - 400, SMALL), SMALL, p["bar_text"], anchor="middle"))
+        add(_rect(0, 40, width, 34, p["menu"]) + _row_of(s.menu or ("File", "Home", "Insert", "Draw", "Page Layout", "Formulas",
+                                                               "Data", "Review", "View", "Help"), 18, 63, SMALL, p["text"], 26, need))
         y = 74
         if s.banner:
-            add(_rect(0, y, W, 40, p["banner"]) + _text(18, y + 26, fit(s.banner, W - 40, SMALL), SMALL, p["text"], 500))
+            add(_rect(0, y, width, 40, p["banner"]) + _text(18, y + 26, fit(s.banner, width - 40, SMALL), SMALL, p["text"], 500))
             y += 40
-        add(_rect(0, y, W, 32, p["tool"]) + _rect(10, y + 4, 90, 24, p["tool"], p["frame"], 1) + _text(116, y + 22, "fx", SMALL, p["muted"])
-            + _hline(0, y + 32, W, p["frame"]))
+        add(_rect(0, y, width, 32, p["tool"]) + _rect(10, y + 4, 90, 24, p["tool"], p["frame"], 1) + _text(116, y + 22, "fx", SMALL, p["muted"])
+            + _hline(0, y + 32, width, p["frame"]))
         y += 32
-        add(_rect(0, y, W, 24, p["grid_head"]) + "".join(_text(60 + i * 160, y + 18, chr(65 + i), SMALL - 3, p["muted"], anchor="middle")
-                                                         for i in range(10)) + _hline(0, y + 24, W, p["frame"]))
+        add(_rect(0, y, width, 24, p["grid_head"]) + "".join(_text(60 + i * 160, y + 18, chr(65 + i), SMALL - 3, p["muted"], anchor="middle")
+                                                         for i in range(10)) + _hline(0, y + 24, width, p["frame"]))
         y += 24
     left = 0.0
     if s.sidebar:  # a web application's navigation down the left side
@@ -266,28 +299,29 @@ def layout(s: Screen) -> Layout:
     if s.app == "browser" and s.buttons:
         bx = x0
         for b in s.buttons:
-            bw = len(b.lstrip("*")) * ADV * (FONT - 2) + 34
+            bw = advance(b.lstrip("*"), FONT - 2) + 34
             add(_rect(bx, y, bw, 38, p["input"], p["edge"], 1.4, 3) + _text(bx + bw / 2, y + 25, b.lstrip("*"), FONT - 2, p["text"],
                                                                           600 if b.startswith("*") else 400, "middle"), slug(b))
             out.boxes[slug(b)] = (bx, y, bw, 38)
             bx += bw - 1
         y += 56
     if s.heading:
-        add(_text(x0, y + HEAD, fit(s.heading, W - x0 - PAD, HEAD), HEAD, p["head"], 600))
+        add(_text(x0, y + HEAD, fit(s.heading, width - x0 - PAD, HEAD), HEAD, p["head"], 600))
         y += HEAD + 14
-    if s.line:
-        add(_text(x0, y + SMALL, fit(s.line, W - x0 - PAD, SMALL), SMALL, p["muted"]))
-        y += SMALL + 16
-    if s.note:
-        add(_text(x0, y + SMALL, fit(s.note, W - x0 - PAD, SMALL), SMALL, p.get("warn", p["accent"])))
-        y += SMALL + 16
+        need(x0 + advance(s.heading, HEAD))
+    for text, colour in ((s.line, p["muted"]), (s.note, p.get("warn", p["accent"]))):
+        if text:
+            add(_text(x0, y + SMALL, fit(text, width - x0 - PAD, SMALL), SMALL, colour))
+            y += SMALL + 16
+            need(x0 + advance(text, SMALL))
     if s.app != "browser" and s.buttons:
         bx = x0
         for b in s.buttons:
-            bw = len(b.lstrip("*")) * ADV * (FONT - 2) + 34
+            bw = advance(b.lstrip("*"), FONT - 2) + 34
             add(_rect(bx, y, bw, 34, p["tab"], p["edge"], 1.4, 3) + _text(bx + bw / 2, y + 23, b.lstrip("*"), FONT - 2, p["text"], anchor="middle"), slug(b))
             out.boxes[slug(b)] = (bx, y, bw, 34)
             bx += bw + 8
+            need(bx - 8)
         y += 50
     if s.tabs:
         on = next((i for i, t in enumerate(s.tabs) if t.startswith("*") and s.app == "browser"), 0)
@@ -295,7 +329,7 @@ def layout(s: Screen) -> Layout:
         tabs = ""
         for i, t in enumerate(s.tabs):
             name = t.lstrip("*") if s.app == "browser" else t
-            tw = len(name) * ADV * (FONT - 1) + 40
+            tw = advance(name, FONT - 1) + 40
             if s.app == "browser":
                 tabs += _text(tx, y + 26, name, FONT - 1, p["accent"] if i == on else p["muted"], 500 if i == on else 400)
                 if i == on:
@@ -305,10 +339,11 @@ def layout(s: Screen) -> Layout:
                 tabs += _rect(tx, y, tw, 38, p["body"] if i == on else p["tab"], p["edge"], 1.4, 3) + \
                     _text(tx + tw / 2, y + 26, name, FONT - 1, p["text"], 600 if i == on else 400, "middle")
                 tx += tw + 3
-        add(tabs + _hline(x0 - 10, y + 42, W - x0 - PAD + 20, p["rule"]))
+            need(tx)
+        add(tabs + _hline(x0 - 10, y + 42, width - x0 - PAD + 20, p["rule"]))
         y += 62
     # The columns: widths from what each holds, scaled to the room there is.
-    room = W - x0 - PAD
+    room = width - x0 - PAD
     wants = [_want(items) for _, items in s.columns]
     gap = 40
     k = (room - gap * (len(wants) - 1)) / sum(wants)
@@ -318,24 +353,27 @@ def layout(s: Screen) -> Layout:
         if title:
             add(_text(cx, cy + FONT, title, FONT, p["head"], 600))
             cy += FONT + 16
-        label_w = min(cw * 0.46, max([len(i.label) * ADV * FONT + 24 for i in items if i.kind == "field"] + [120]))
+            need(cx + advance(title, FONT))
+        labels = max([advance(i.label, FONT) + 24 for i in items if i.kind == "field"] + [120])
+        label_w = min(cw * LABELS, labels)
+        need(cx + labels / LABELS)
         for i in items:
-            cy = _item(out, p, s.app, i, cx, cy, cw, label_w)
+            cy = _item(out, p, s.app, i, cx, cy, cw, label_w, need)
         bottom = max(bottom, cy)
         cx += cw + gap
     if s.sheets:  # the workbook's sheet tabs along the bottom
         bottom += 20
-        tx, tabs = x0, _rect(0, bottom, W, 40, p["bar"])
+        tx, tabs = x0, _rect(0, bottom, width, 40, p["bar"])
         for i, t in enumerate(s.sheets):
-            tw = len(t) * ADV * SMALL + 34
+            tw = advance(t, SMALL) + 34
             tabs += (_rect(tx, bottom, tw, 36, p["tool"]) + _rect(tx, bottom + 33, tw, 3, p["accent"]) if i == 0 else "")
             tabs += _text(tx + tw / 2, bottom + 24, t, SMALL, p["accent"] if i == 0 else p["text"], 600 if i == 0 else 400, "middle")
             tx += tw + 6
         add(tabs)
         bottom += 40
-    out.height = bottom + PAD if fitted(s) else max(bottom + PAD, 560)  # a fitted window ends where its fields do
+    out.height = max(bottom + PAD, TALL * width / W)
     # The window's body and frame go first, under everything; a sidebar runs its whole height.
-    under = _rect(0, body_top, W, out.height - body_top, p["body"])
+    under = _rect(0, body_top, width, out.height - body_top, p["body"])
     if s.sidebar:
         under += _rect(0, body_top, left, out.height - body_top, p["side"])
         sy = body_top + 30
@@ -347,24 +385,30 @@ def layout(s: Screen) -> Layout:
                                                                     SMALL - 3, "#FFFFFF" if on else p["side_text"], anchor="middle")
             sy += 74
     out.base.insert(0, ("", under))
-    out.base.append(("", f'<rect x="0" y="0" width="{W}" height="{out.height:.1f}" rx="8" fill="none" stroke="{p["frame"]}" stroke-width="2.5"/>'))
+    out.base.append(("", f'<rect x="0" y="0" width="{width}" height="{out.height:.1f}" rx="8" fill="none" stroke="{p["frame"]}" stroke-width="2.5"/>'))
     return out
 
 
-def _item(out: Layout, p, app, i: Item, x, y, w, label_w) -> float:
+def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need) -> float:
+    """An item laid out from (x, y) in a column w wide, saying through `need` how far right what it draws reaches;
+    a value it is given has the room of SCREEN_VALUE characters as wide as capitals are on average."""
     add = lambda svg, part=i.id: out.base.append((part, svg))
+    room = story.SCREEN_VALUE * advance("ABCDEFGHIJKLMNOPQRSTUVWXYZ", FONT) / 26
     if i.kind == "section":
         add(_text(x, y + FONT + 6, i.label, FONT, p["head"], 600), "")
+        need(x + advance(i.label, FONT))
         return y + FONT + 22
     if i.kind == "field":
+        inset = 36 if "list" in i.flags else 18
         fw = 110 if "short" in i.flags else w - label_w
+        need(x + label_w + (110 if "short" in i.flags else max(room, advance(i.value, FONT)) + inset))
         fill = p["readonly"] if "readonly" in i.flags else p["pick"] if "mandatory" in i.flags else p["input"]
         svg = _text(x, y + 28, fit(i.label, label_w - 12, FONT), FONT, p["text"]) + _rect(x + label_w, y + 4, fw, 34, fill, p["edge"], 1.4, 2)
         if "list" in i.flags:
             svg += _caret(x + label_w + fw - 14, y + 20, p["muted"])
         add(svg)
         out.boxes[i.id] = (x, y, label_w + fw, 42)
-        out.slots[i.id] = (x + label_w + 10, y + 28, fw - (36 if "list" in i.flags else 18), FONT, p["text"])
+        out.slots[i.id] = (x + label_w + 10, y + 28, fw - inset, FONT, p["text"])
         return y + ROW
     if i.kind == "row":  # a form in a sheet: the label cell, the input cell, a comment
         lw, iw = w * 0.3, w * 0.28
@@ -378,7 +422,8 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w) -> float:
         out.slots[i.id] = (x + lw + 10, y + 27, iw - 20, FONT - 1, p["text"])
         return y + 41
     if i.kind == "prop":
-        lw = w * 0.4
+        lw = w * PROP
+        need(x + max((advance(i.label, FONT - 1) + 10) / PROP, max(room, advance(i.value, FONT - 1)) / (1 - PROP)))
         add(_text(x, y + 28, fit(i.label, lw - 10, FONT - 1), FONT - 1, p["muted"]) + _hline(x, y + 44, w, p["rule"]))
         out.boxes[i.id] = (x - 6, y + 2, w + 12, 42)
         out.slots[i.id] = (x + lw, y + 28, w - lw, FONT - 1, p["accent"] if "approv" in i.value.lower() else p["text"])
@@ -399,8 +444,8 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w) -> float:
         return gy + gh + 22
     # a message in a conversation: who wrote it, then its lines
     size = FONT - 1
-    per = max(10, int((w - 50) / (ADV * size)))
-    rows = [r for line in i.extra for r in (_wrap(line, per) or [""])]
+    rows = [r for line in i.extra for r in (_wrap(line, w - 50, size) or [""])]
+    need(x + max(advance(i.label, FONT), room) + 48)
     h = 56 + len(rows) * (size + 9) + 12
     svg = (_rect(x, y, w, h, p["readonly"] if app != "browser" else "#FAFEFD", p["edge"], 1.2, 4) + _rect(x, y, 5, h, p["accent"])
            + _text(x + 24, y + 36, i.label, FONT, p["accent"], 600))
@@ -411,10 +456,10 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w) -> float:
     return y + h + 18
 
 
-def _wrap(text: str, per: int) -> list[str]:
+def _wrap(text: str, width: float, size: float) -> list[str]:
     out, cur = [], ""
     for w_ in text.split():
-        if cur and len(cur) + 1 + len(w_) > per:
+        if cur and advance(f"{cur} {w_}", size) > width:
             out, cur = out + [cur], w_
         else:
             cur = f"{cur} {w_}".strip()
@@ -439,11 +484,12 @@ def _text(x, y, t, size, colour, weight=400, anchor="start", family="Geist") -> 
             f'fill="{colour}" text-anchor="{anchor}">{escape(t)}</text>')
 
 
-def _row_of(words, x, y, size, colour, gap) -> str:
+def _row_of(words, x, y, size, colour, gap, need) -> str:
     out = ""
     for w_ in words:
         out += _text(x, y, w_, size, colour)
-        x += len(w_) * ADV * size + gap
+        need(x + advance(w_, size))
+        x += advance(w_, size) + gap
     return out
 
 
@@ -453,7 +499,7 @@ def _caret(x, y, colour) -> str:
 
 
 def _window_buttons(w, y, colour) -> str:
-    x = w - 130
+    x = w - WINDOW_BUTTONS
     return (f'<g stroke="{colour}" stroke-width="1.8" fill="none"><line x1="{x}" y1="{y}" x2="{x + 14}" y2="{y}"/>'
             f'<rect x="{x + 42}" y="{y - 7}" width="14" height="14"/><path d="M{x + 84} {y - 7} l14 14 M{x + 98} {y - 7} l-14 14"/></g>')
 
@@ -499,7 +545,7 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
             continue  # a message already saying it: pointing at it is enough, the words are not written twice
         shown = fit(text, w, size)[:math.ceil(len(fit(text, w, size)) * u)] if text else ""
         if shown:
-            family = "Geist Mono" if re.fullmatch(r"[\d\s.,:/+-]+", text) else "Geist"
+            family = "Geist Mono" if _mono(text) else "Geist"
             words.append((part, _text(x, y, shown, size, colour, 500 if part in values else 400, family=family)))
     def layer(which) -> str:
         return "".join(g for part, g in lay.base if which(part)) + "".join(g for part, g in words if which(part))
