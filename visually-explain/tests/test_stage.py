@@ -13,19 +13,21 @@ LOOK = cast.Look(colours={"paper": "#17191f", "ink": "#ece6d6", "accent": "#f2a5
 
 
 def drawing(member, w, h, parts):
+    """As cast.parse_drawing makes them: the root holds each top-level part's place."""
     frag = {p: f'<rect x="{x}" y="{y}" width="{pw}" height="{ph}" fill="accent"/>' for p, (x, y, pw, ph) in parts.items()}
-    pivots = {p: (x + pw / 2, y + ph / 2) for p, (x, y, pw, ph) in parts.items()}
-    return cast.Drawing(member, (0, 0, w, h), frag, pivots, {}, {
+    frag[""] = "".join(f'<g data-part="{p}"/>' for p in parts)
+    pivots = {p: (x + pw / 2, y + ph / 2) for p, (x, y, pw, ph) in parts.items()} | {"": (w / 2, h / 2)}
+    return cast.Drawing(member, (0, 0, w, h), frag, pivots, {p: "" for p in parts}, {
         "a": {}, "b": {p: cast.Shift(turn=20, opacity=0.5) for p in parts}})
 
 
 DRAWINGS = {"tag": drawing("tag", 100, 150, {"card": (0, 0, 100, 150)}),
             "hasher": drawing("hasher", 200, 200, {"hopper": (60, 0, 80, 50), "body": (20, 50, 160, 150)}),
-            "table": drawing("table", 300, 100, {"slot2": (100, 10, 50, 80), "row": (0, 0, 300, 100)})}
+            "table": drawing("table", 300, 100, {"slot1": (40, 10, 50, 80), "slot2": (100, 10, 50, 80), "row": (0, 0, 300, 100)})}
 PLAN = story.Plan("t", "r", "x", "warm", {
     "tag": story.Member("tag", "a key", ("card",), ("a", "b"), "small"),
     "hasher": story.Member("hasher", "the hash", ("hopper", "body"), ("a", "b"), "medium"),
-    "table": story.Member("table", "the table", ("slot2", "row"), ("a", "b"), "wide")},
+    "table": story.Member("table", "the table", ("slot1", "slot2", "row"), ("a", "b"), "wide")},
     {"find": story.Code("find", "python", ("def find(table, key):", "    return table[hash(key) % 5]"))}, ())
 
 
@@ -41,6 +43,8 @@ CHAPTER = story.Chapter(1, ("one", "two", "three"), (
              C("pose", "hasher", "b", "2", word=7)),
     sentence("So bee goes into slot two of the table.", 1, C("move", "tag:bee", "table.slot2", word=5),
              C("pose", "table", "b", word=7)),
+    sentence("Then guy lands in slot two as well.", 1, C("move", "tag:guy", "table.slot2", word=4),
+             C("point", "table", "slot2", "2 keys", word=5)),
     sentence("In code the lookup is two short lines.", 2, C("type", "find", "1-2", word=3)),
     sentence("The second line does the hashing.", 2, C("mark", "find", "2", word=5),
              C("link", "find", "table", word=2)),
@@ -102,7 +106,7 @@ def test_a_named_member_is_on_stage_and_lit_when_its_change_lands(tl):
 
 
 def test_others_go_quiet(tl):
-    t = word_time(tl, 4, CHAPTER.sentences[4].changes[0]) + 0.1  # typing: the code is the subject
+    t = word_time(tl, 5, CHAPTER.sentences[5].changes[0]) + 0.1  # typing: the code is the subject
     seen = {a.id: op for a, _, op in stage.scene(tl, t)}
     assert seen["find"] == pytest.approx(1.0)
     assert seen["table"] == pytest.approx(stage.QUIET)
@@ -149,7 +153,9 @@ def test_each_change_lands_on_its_word(tl):
             elif c.verb == "pose":
                 assert any(abs(round(p[0] * FPS) - f) <= 1 for p in a.poses if p[2] == c.what)
                 if c.value:
-                    assert any(abs(round(v[0] * FPS) - f) <= 1 for v in a.values if v[1] == c.value)
+                    assert any(abs(round(v[0] * FPS) - f) <= 1 for v in a.values if v[2] == c.value)
+            elif c.verb == "point":
+                assert any(abs(round(p[0] * FPS) - f) <= 1 and p[2] == c.what for p in a.points)
             elif c.verb == "mark":
                 assert abs(round(a.marks[-1][0] * FPS) - f) <= 1
             elif c.verb == "link":
@@ -166,7 +172,7 @@ def test_one_key_per_typed_character_on_its_frame(tl):
                         for ch, f in zip(line, fs) if ch != " "})
     assert [round(k * FPS) for k in tl.keys] == frames_of
     assert all(abs(k * FPS - round(k * FPS)) < 1e-9 for k in tl.keys)
-    start, end = tl.sentences[4]
+    start, end = tl.sentences[5]
     assert start <= tl.keys[0] and tl.keys[-1] <= end  # typed inside its sentence
     gaps = np.diff(tl.keys)
     assert gaps.min() >= 1 / FPS - 1e-9 and gaps.std() > 0  # one a frame at most, and not a metronome
@@ -184,6 +190,34 @@ def test_the_same_inputs_give_the_same_frames(tl, monkeypatch):
 
 
 def test_overlapping_places_are_an_error_not_a_picture(monkeypatch):
-    monkeypatch.setattr(stage, "_fit", lambda w, h, cx, cy, cw, ch: (860, 440, 200, 200))  # a solver that stacks
+    monkeypatch.setattr(stage, "GUTTER", -0.5)  # a row whose cells overlap
     with pytest.raises(ValueError, match="overlap"):
-        stage.stage(CHAPTER, PLAN, DRAWINGS, SPOKEN, LOOK)
+        stage._layout(["tag:a", "tag:b"], PLAN, DRAWINGS, {}, {}, {"tag:a": (0, 9), "tag:b": (0, 9)})
+
+
+def test_a_value_leaves_with_its_beat(tl):
+    for a in tl.tracks:
+        for s, e, text in a.values:
+            beat = next(CHAPTER.sentences[k].beat for k in range(len(tl.sentences)) if tl.sentences[k][0] <= s
+                        and (k + 1 == len(tl.sentences) or s < tl.sentences[k + 1][0]))
+            assert e == beat_out(tl, beat) or (e == float("inf") and beat_out(tl, beat) is None), (a.id, text)
+
+
+def test_a_point_lights_its_member_until_its_sentence_ends(tl):
+    table = actor(tl, "table")
+    s, e, part, value = table.points[0]
+    assert (part, value) == ("slot2", "2 keys") and e == pytest.approx(tl.sentences[4][1] + stage.FADE)
+    assert {a.id: op for a, _, op in stage.scene(tl, s + 0.01)}["table"] == pytest.approx(1.0)
+
+
+def test_a_second_arrival_piles_up_away_from_the_host(tl):
+    bee, guy = actor(tl, "tag:bee"), actor(tl, "tag:guy")
+    first, second = [m for m in bee.moves if m.dock == "table.slot2"][0], guy.moves[-1]
+    assert second.b[1] < first.b[1]  # above, never down through the host
+
+
+def test_one_member_alone_is_large_and_centred():
+    places = stage._layout(["hasher"], PLAN, DRAWINGS, {}, {}, {"hasher": (0, 1)})
+    x, y, w, h = places["hasher"]
+    assert h == pytest.approx(stage.HEIGHT * stage.SAFE[1] / (1 + stage.VALUE_ROOM / stage.REL["medium"]), rel=0.02)
+    assert x + w / 2 == pytest.approx(stage.WIDTH / 2)
