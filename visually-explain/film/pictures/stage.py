@@ -709,6 +709,8 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         z = min(close, WIDTH * SAFE[0] / box[2], HEIGHT * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         while z >= NEAR:
             vx, vy = WIDTH / (2 * z), HEIGHT / (2 * z)
+            if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
+                cx, cy = _within(cx, vx, hb[0], hb[2]), _within(cy, vy, hb[1], hb[3])
             cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
                 and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
             if not any(cut(ob) for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"):
@@ -759,6 +761,11 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         last = spans[ks[-1]][1] + (REST * 0.6 if b + 1 < len(chapter.beats) else 0.05)  # the end is held on the whole
         keys.append((end if end is not None else last, home))
     return tuple(sorted(keys, key=lambda e: e[0]))
+
+
+def _within(c: float, half: float, lo: float, size: float) -> float:
+    """A view's centre on one axis, slid so the view stays inside [lo, lo + size]; centred when it is wider."""
+    return lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
 
 
 def camera(timeline: Timeline, t: float) -> tuple[float, float, float]:
@@ -1001,16 +1008,21 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float) ->
     for s, part, text in a.fills:
         if t >= s:
             values[part] = (text, min(1.0, (t - s) / TYPE_FIELD))
-    point = next(((p, _window(t, s, e)) for s, e, p, _ in a.points if s - FADE < t < e + FADE), None)
-    rest = 1 - (1 - max(POINTED, look.quiet)) * point[1] if point else 1.0
+    # every part a sentence points at is lit at once: "these two" shows both
+    points = {}
+    for s, e, p, _ in a.points:
+        if s - FADE < t < e + FADE:
+            points[p] = max(points.get(p, 0.0), _window(t, s, e))
+    level = max(points.values(), default=0.0)
+    rest = 1 - (1 - max(POINTED, look.quiet)) * level
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
-    out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, point[0] if point else None, rest)}</g>']
-    if point:
-        x, y, w, h = _extent(d, point[0])
+    out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, tuple(points), rest)}</g>']
+    for part, u in points.items():
+        x, y, w, h = _extent(d, part)
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         out.append(f'<rect x="{box[0] + x * k - r:.1f}" y="{box[1] + y * k - r:.1f}" width="{w * k + 2 * r:.1f}" '
                    f'height="{h * k + 2 * r:.1f}" rx="{r}" fill="none" stroke="{look.colours["accent"]}" '
-                   f'stroke-width="{r}" opacity="{op * point[1]:.3f}"/>')
+                   f'stroke-width="{r}" opacity="{op * u:.3f}"/>')
     return "".join(out)
 
 

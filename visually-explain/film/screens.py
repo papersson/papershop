@@ -460,9 +460,10 @@ def drawing(s: Screen):
                         {p: "" for p in lay.boxes}, {"shown": {}}, None, s)
 
 
-def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | None = None, rest: float = 1.0) -> str:
+def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, ...] | None = None, rest: float = 1.0) -> str:
     """The window at its own size. values: part -> (text, how much of it is typed, 0..1); lit: the part
-    pointed at, drawn at full strength while the rest of the window is at `rest`."""
+    or parts pointed at, drawn at full strength while the rest of the window is at `rest`."""
+    lit = (lit,) if isinstance(lit, str) else tuple(lit or ())
     lay = laid(s)
     p = PALETTES[s.app]
     defaults = {i.id: i.value for _, items in s.columns for i in items if i.id}
@@ -480,6 +481,6 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | None = None,
             words.append((part, _text(x, y, shown, size, colour, 500 if part in values else 400, family=family)))
     def layer(which) -> str:
         return "".join(g for part, g in lay.base if which(part)) + "".join(g for part, g in words if which(part))
-    if lit is None or rest >= 0.999:
+    if not lit or rest >= 0.999:
         return layer(lambda part: True)
-    return (f'<g opacity="{rest:.3f}">{layer(lambda part: part != lit)}</g>' + layer(lambda part: part == lit))
+    return (f'<g opacity="{rest:.3f}">{layer(lambda part: part not in lit)}</g>' + layer(lambda part: part in lit))

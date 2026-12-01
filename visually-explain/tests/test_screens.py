@@ -149,3 +149,45 @@ def test_a_message_is_not_written_twice_when_a_sentence_types_what_it_already_sa
     s = plan().screens["catalogue"]
     assert screens.svg(s, {"note": ("Shelf 005.13", 1.0)}).count("Shelf 005.13") == 1
     assert "Reshelved today" in screens.svg(s, {"note": ("Reshelved today", 1.0)})
+
+
+def _staged(*sentences):
+    p = plan()
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+
+    def speak(s):
+        t, a, b = 0.0, [], []
+        for w in s.words:
+            a.append(t)
+            t += 0.3
+            b.append(t)
+        return words.Spoken(np.zeros(int(t * words.RATE), np.float32), tuple(a), tuple(b))
+
+    ch = story.Chapter(1, ("a",), tuple(sentences))
+    return stage.stage(ch, p, drawings, [speak(s) for s in ch.sentences], cast.look(p)), drawings
+
+
+def test_two_fields_pointed_at_in_one_sentence_are_both_ringed():
+    C = story.Change
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    tl, drawings = _staged(sent("Both the patron and the barcode are needed here.",
+                                C("point", "desk", "patron", word=1), C("point", "desk", "barcode", word=4)),
+                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+    svg = stage.frame(tl, drawings, int((tl.sentences[0][1] - 0.1) * stage.FPS))
+    assert svg.count(f'stroke-width="{stage.SCREEN_RING}"') == 2
+
+
+def test_a_close_shot_on_a_field_shows_no_paper_past_the_windows_edge():
+    C = story.Change
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    tl, _ = _staged(sent("The patron is already filled in.", C("point", "desk", "patron", word=1)),
+                    sent("The holds list is on the right.", C("point", "desk", "holds", word=1)),
+                    sent("Then the loan is made.", C("pose", "desk", "shown")))
+    desk = next(a for a in tl.tracks if a.id == "desk")
+    x, y, w, h = desk.home
+    for _, (cx, cy, z) in tl.camera:
+        vx, vy = stage.WIDTH / (2 * z), stage.HEIGHT / (2 * z)
+        if z > 1.0 and 2 * vx < w:
+            assert x - 0.5 <= cx - vx and cx + vx <= x + w + 0.5
+        if z > 1.0 and 2 * vy < h:
+            assert y - 0.5 <= cy - vy and cy + vy <= y + h + 0.5
