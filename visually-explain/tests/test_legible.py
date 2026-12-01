@@ -89,6 +89,10 @@ def read(svg):
     texts, strokes = [], []
 
     def walk(el, m, sw, stroke, op):
+        if el.get("viewBox"):  # the frame, or one half of a split: its own view of the stage
+            x, y, w, h = (float(el.get(a, 0)) for a in ("x", "y", "width", "height"))
+            vx, vy, vw, vh = map(float, el.get("viewBox").split())
+            m = m @ np.array([[w / vw, 0, x - vx * w / vw], [0, h / vh, y - vy * h / vh], [0, 0, 1]])
         m = m @ _affine(el.get("transform"))
         sw = float(el.get("stroke-width", sw))
         stroke = el.get("stroke", stroke)
@@ -115,9 +119,12 @@ def read(svg):
 
 
 def view(tl, t, box):
-    """A stage box as the camera shows it on the frame."""
-    cx, cy, z = stage.camera(tl, t)
-    return (WIDTH / 2 + (box[0] - cx) * z, HEIGHT / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
+    """A stage box as the camera shows it on the frame; in a split, in the half that shows its middle."""
+    aim = stage.camera(tl, t)
+    vs, tall = (aim, HEIGHT / 2) if len(aim) == 2 else ((aim,), HEIGHT)
+    j = next((j for j, (_, cy, z) in enumerate(vs) if abs(box[1] + box[3] / 2 - cy) * z <= tall / 2), 0)
+    cx, cy, z = vs[j]
+    return (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
 
 
 def overlap(p, q):

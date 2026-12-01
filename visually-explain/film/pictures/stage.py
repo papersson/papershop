@@ -59,8 +59,10 @@ REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side 
 SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
 SCREEN_CONTEXT = (90, 120)  # screen units kept around a pointed part, across and down: the field with the ones beside it
 SCREEN_RING = 3.0   # px before the camera's zoom: the least line (LINE_MIN), about 7 px seen close
+READ = 0.5          # s a field a sentence points at is lit in view, at the least: long enough to find it
 SCREEN_TYPE = 18    # px of a screen's body type, at the least, while a sentence is about it: a laptop shows the film
                     # near its own size, where 18 px reads comfortably; a phone reads a field in the close shot
+SCREEN_SCALE = SCREEN_TYPE / screens.FONT  # px a screen's unit is shown at, at the least, while it is read
 TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
 DOCK_FILL = 0.85    # a member arriving in a part takes this share of the part's size
@@ -97,8 +99,7 @@ class Timeline:
     keys: tuple[float, ...]  # when each typed character appears and is heard
     look: cast.Look
     tracks: tuple  # Actor per member on stage, code block or link
-    camera: tuple = ()  # (from, (centre x, centre y, zoom), or two: a half each): where the camera heads at each
-                        # time; none is the whole stage
+    camera: tuple = ()  # (from, (centre x, centre y, zoom) or two, a half each): where it heads; none: the whole stage
 
 
 @dataclass(frozen=True)
@@ -452,7 +453,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             out[a] = max(out[a], MEMBER_MIN * bw / max(bw, bh))
         for a in focus & set(drawn):
             if (d := drawings[a.split(":")[0]]).screen is not None:
-                out[a] = SCREEN_TYPE / screens.FONT * d.box[2]
+                out[a] = SCREEN_SCALE * d.box[2]
         for a in drawn:
             d, words = drawings[a.split(":")[0]], said(a, until)
             seated = {dock.partition(".")[2]: [(g, *guest(g), drawings[g.split(":")[0]], said(g, until)) for g in gs if came[g, dock] < until]
@@ -476,6 +477,10 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     for k, c in changes:
         if c.verb == "exit":
             leave[c.who] = onset[id(c)][0] + EXIT
+    for a in order:  # a window comes in the pause before the sentence that first names it, as room is made for it
+        k = next(k for k, s in enumerate(chapter.sentences) for c in s.changes if a in _named(c))
+        if a in plan.screens and k and chapter.sentences[k - 1].beat == chapter.sentences[k].beat:
+            enter[a] = min(enter[a], spans[k - 1][1] + 0.05 + ENTER / 2)
     # Never an empty screen under speech: when a sentence starts on an empty stage, the first member it
     # names is already there as its first word is said; its change still lands on its own word.
     for k, sen in enumerate(chapter.sentences):
@@ -574,7 +579,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named)
             elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
                 t0 = spans[k - 1][1] + 0.05
-                reframe(s.beat, spans[k][0], until, t0, max(t0 + MOVE_MIN, spans[k][0]), focus, named)
+                reframe(s.beat, spans[k][0], until, t0, t0 + CAMERA, focus, named)  # with the camera, as one movement
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
                 t0 = max(onset[id(c)][1] for c in chapter.sentences[k - 1].changes if c.verb == "move") + LAND
@@ -672,17 +677,15 @@ def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
 
 
 def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
-    """Close shots, so a phone reads what a sentence is about. A shot starts where a beat points at a part,
-    puts something in one, or changes something resting in one, and follows the beat's sentences from
-    subject to subject; it goes back to the whole stage before anyone new arrives, for a sentence about
-    something else, and when the beat rests. A shot frames its whole host, centred, with margin (a wide
-    host: the part and its neighbours, cut only at its ends; a screen: its fields and those around them,
-    inside the window, the camera there as they light), and every other member is wholly in view or wholly
-    out; a shot that cannot keep that is not taken. A sentence that points at fields of two windows is two
-    such shots, a half of the frame each, the higher window above: cut to once both windows rest, and away
-    from as the sentence ends. The film ends on the whole stage: the last picture is the whole mechanism."""
+    """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
+    something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
+    beat's rest. A shot frames its host (a wide one: the part and its neighbours; a screen: its fields, inside
+    the window), every other member wholly in view or out, or is not taken. Fields of two windows are two such
+    shots, a half of the frame each. The film ends on the whole stage: the last picture is the mechanism."""
     byid, keys, home = {a.id: a for a in tracks}, [], (WIDTH / 2, HEIGHT / 2, 1.0)
     look = Timeline(0, (), (), None, tracks)
+    # a view's centre on one axis, slid to stay inside [lo, lo + size]; centred when it is wider
+    within = lambda c, half, lo, size: lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
 
     def aim(t, host, parts, tall=HEIGHT):
         a, d = byid.get(host), drawings.get(host.split(":")[0])
@@ -697,7 +700,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             x, y, w, h = functools.reduce(_union, (_extent(d, p) for p in parts))
             cxm, cym = SCREEN_CONTEXT
             box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
-            least = max(NEAR, SCREEN_TYPE / (screens.FONT * k))
+            least = max(NEAR, SCREEN_SCALE / k)
         elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
             i = sib.index(part) if part in sib else 0
@@ -716,7 +719,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         while z >= least:
             vx, vy = WIDTH / (2 * z), tall / (2 * z)
             if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
-                cx, cy = _within(cx, vx, hb[0], hb[2]), _within(cy, vy, hb[1], hb[3])
+                cx, cy = within(cx, vx, hb[0], hb[2]), within(cy, vy, hb[1], hb[3])
             cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
                 and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
             if not any(cut(ob) for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"):
@@ -727,10 +730,8 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
     screen = lambda h: getattr(drawings.get(h.split(":")[0]), "screen", None) is not None
 
     def hit(k):
-        """What a sentence about one part or one arrival is about, close: {host: ((when, part), ...)} for a
-        point or a move into a part on one host, and nothing else but that host's or the arriving member's
-        poses (a drawing: its last part; a screen: every field, in order), or for points at fields of two
-        windows and nothing else. Anything else, or the chapter's last sentence, shows the whole stage."""
+        """{host: ((when, part), ...)} for a sentence about one host's part (a drawing's last; a screen's every
+        field) or an arrival in one, with that host's poses, or about fields of two windows; else None."""
         cs = chapter.sentences[k].changes
         hs = [(onset[id(c)][1], c.who if c.verb == "point" else c.what.split(".")[0], c.what.split(".")[-1], c.verb)
               for c in cs if c.verb == "point" or (c.verb == "move" and "." in c.what)]
@@ -742,30 +743,34 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         movers = {c.who for c in cs if c.verb == "move"}
         ok = all((c.who if c.verb == "point" else c.what.split(".")[0]) == hs[-1][1] if c.verb in ("point", "move")
                  else c.verb == "pose" and (c.who == hs[-1][1] or c.who in movers) for c in cs)
-        return None if not ok else out if screen(hs[-1][1]) else {hs[-1][1]: (hs[-1][:1] + hs[-1][2:3],)}
+        on_screen = screen(hs[-1][1])  # an arrival in a window is seen on the whole stage
+        return None if not ok or on_screen and movers else out if on_screen else {hs[-1][1]: (hs[-1][:1] + hs[-1][2:3],)}
 
-    def shots(k, about, after):
-        """The keys of a sentence's close shot: a drawing's once its change has landed; a screen's once its window
-        rests, arriving as its first field lights, both fields in view if they fit, else one after the other;
-        a split's cut to once both windows rest, with its first field."""
-        ws = [byid[h] for h in about if h in byid]  # each wholly arrived and still before the camera goes to it
-        rest = max([after] + [a.enter + ENTER for a in ws] + [m.t1 for a in ws for m in a.moves if m.t0 < spans[k][1]])
-        if len(about) == 2:
-            t = max(rest, min(t for fs in about.values() for t, _ in fs))
-            halves = sorted((place(a, t)[1], aim(t, a.id, [p for _, p in about[a.id]], HEIGHT / 2)) for a in ws)
-            return [(t, tuple(v for _, v in halves))] if t + CAMERA < spans[k][1] and all(v for _, v in halves) else []
-        (host, fields), = about.items()
+    def shots(k, about, last):
+        """A drawing's shot sets off once its change has landed. A screen's moves in the pause before its sentence
+        with whatever glides there, to where that ends: both fields if they fit, else each in turn lit for READ,
+        else none. A split is cut to once both windows rest (from the whole stage, if something glides first)."""
+        (host, fields), *_ = about.items()
         if not screen(host):
             return [(fields[-1][0] + LAND, aim(fields[-1][0] + CAMERA, host, [fields[-1][1]]))]  # after it lands
-        lead = lambda t: max(t - CAMERA, spans[k][0] - GAP, rest)
-        both = aim(lead(fields[0][0]) + CAMERA, host, [p for _, p in fields])
-        return [(lead(fields[0][0]), both)] if both else [(lead(t), aim(lead(t) + CAMERA, host, [p])) for t, p in fields]
+        ps = max(spans[k][0] - GAP + 0.05, last[0] if last else 0.0)
+        glide = [m for a in tracks for m in a.moves if m.t1 > ps - 0.05 and m.t0 < spans[k][1]]
+        travel = 0.0 if len(about) == 2 else CAMERA
+        t = max([ps] + [m.t1 - travel for m in glide] + [byid[h].enter + ENTER - travel for h in about])
+        pre = [(ps, home)] if last and last[1] != home and any(m.t0 < t - 1e-6 for m in glide) else []
+        if len(about) == 2:
+            halves = sorted((place(byid[h], t)[1], aim(t, h, [p for _, p in fs], HEIGHT / 2)) for h, fs in about.items())
+            return pre + [(t, tuple(v for _, v in halves))] if t + CAMERA < spans[k][1] and all(v for _, v in halves) else []
+        if both := aim(t + CAMERA, host, [p for _, p in fields]):
+            return pre + [(t, both)]
+        (t1, p1), (t2, p2) = fields[0], fields[-1]
+        later = max(t2 - CAMERA, max(t1 + FADE, t + CAMERA) + READ)  # the second, once the first has been read
+        one, two = aim(t + CAMERA, host, [p1]), aim(later + CAMERA, host, [p2])
+        held = p1 != p2 and spans[k][1] - max(t2 + FADE, later + CAMERA) >= READ
+        return pre + [(t, one), (later, two)] if one and two and held else []
 
-    ss, first = chapter.sentences, {}
-    for k, s in enumerate(ss):
-        for c in s.changes:
-            for a in _named(c):
-                first.setdefault(a, k)
+    ss = chapter.sentences
+    first = {a: k for k in reversed(range(len(ss))) for c in ss[k].changes for a in _named(c)}
     for b in range(len(chapter.beats)):
         ks = [k for k, s in enumerate(ss) if s.beat == b]
         hits = {k: h for k in ks if (h := hit(k))}
@@ -774,15 +779,15 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
         out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(spans[k - 1][1] + 0.05, home)]
+            h, home_ = hits.get(k), [(max(spans[k - 1][1] + 0.05, out[-1][0] if out else 0.0), home)]
             sc = h is not None and all(map(screen, h))
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
             if on and new:  # a newcomer needs the whole stage to arrive on
                 out, on = out + home_, None
             ended = ended or stop  # and after that only a screen's fields are read close again in this beat
-            mine = [(t, a) for t, a in shots(k, h, out[-1][0] if out else 0.0) if a] if h and (sc or not ended) else []
-            if on and (stop or len(on) == 2) and not (mine and sc and all(map(screen, on))):
+            mine = [(t, a) for t, a in shots(k, h, out[-1] if out else None) if a] if h and (sc or not ended) else []
+            if on and (stop or len(on) == 2 or sc and not mine) and not (mine and sc and all(map(screen, on))):
                 out, on = out + home_, None  # anything else is about the whole stage again; a split ends with its sentence
             if mine:
                 out, on, host = out + mine, h, set(h)
@@ -792,21 +797,17 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
     return tuple(sorted(keys, key=lambda e: e[0]))
 
 
-def _within(c: float, half: float, lo: float, size: float) -> float:
-    """A view's centre on one axis, slid so the view stays inside [lo, lo + size]; centred when it is wider."""
-    return lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
-
-
 def camera(timeline: Timeline, t: float) -> tuple:
     """The camera at time t: centre and zoom, eased from where it was toward each new aim over CAMERA; or two
-    of them, a half of the frame each. Into and out of two halves it cuts: no type is seen at two sizes at once."""
+    of them, a half of the frame each. Into two halves it cuts, and out of them to the whole stage, moving on from
+    there: no type is seen at two sizes at once."""
     at, frm, to, start = (WIDTH / 2, HEIGHT / 2, 1.0), None, None, 0.0
     for when, aim in timeline.camera:
         if when > t:
             break
         if to is not None:  # a new aim before the last was reached starts from where the camera is
             at = _toward(frm, to, ease((when - start) / CAMERA))
-        frm, to, start = at if len(at) == len(aim) else aim, aim, when
+        frm, to, start = at if len(at) == len(aim) else aim if len(aim) == 2 else (WIDTH / 2, HEIGHT / 2, 1.0), aim, when
     return at if to is None else _toward(frm, to, ease((t - start) / CAMERA))
 
 
@@ -1063,8 +1064,7 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
         x, y, w, h = _extent(d, part)
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
-        v = sight or (0, 0, WIDTH, HEIGHT)
-        u *= ease(min(x - v[0], y - v[1], v[0] + v[2] - x - w, v[1] + v[3] - y - h) / (4 * r))
+        u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))
         out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
                    f'stroke="{look.colours["accent"]}" stroke-width="{r}" opacity="{op * u:.3f}"/>')
     return "".join(out)
