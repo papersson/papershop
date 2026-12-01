@@ -55,6 +55,8 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
 
 - `T` title. `R` the mechanism as one rule. `X` the one example with its values worked out.
 - `L` the film's look in two or three words; it steers the palette, the line and the drawers.
+  A first word that names a direction (`night`, `paper`, `cut`, `words`) takes that whole look;
+  otherwise the film has `cast.DIRECTION`.
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
   can go.

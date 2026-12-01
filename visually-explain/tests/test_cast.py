@@ -240,3 +240,44 @@ def test_repetition_is_counted_and_bounded():
         one("\n ".join(["ring 72 100 100 rect -2000 -2000 2000 2000 f=accent"] * 5))
     with pytest.raises(story.Refusal, match="parts"):  # nested ever deeper, past what a drawing can mean
         one("".join(f"part q{i} pivot 1 1\n" for i in range(2000)) + "circle 100 100 50")
+
+
+def test_a_label_marks_where_the_name_is_set_in_type():
+    d = cast.parse_drawing(KEY_CARD.replace(" rect 64 80 72 76 r8 f=paper", " rect 64 80 72 76 r8 f=paper\n label 66 82 68 40"), CARD)
+    assert d.label == ("card", 66, 82, 68, 40)
+    lk = cast.look(plan(), "night")
+    alone, both = cast.svg(d, {}, lk, ("cat", "", 0.0)), cast.svg(d, {}, lk, ("cat", "24", 1.0))
+    assert ">cat</text>" in alone and ">24</text>" not in alone and ">24</text>" in both
+    size = lambda s: float(re.search(r'font-size="([\d.]+)"[^>]*>cat<', s)[1])
+    assert size(alone) > size(both) and size(alone) * 3 * cast.MONO <= 68  # as large as fits, and no wider than the label
+    with pytest.raises(story.Refusal):
+        cast.parse_drawing(KEY_CARD.replace("end\npose rest", "label 1 2 0 4\nend\npose rest"), CARD)
+
+
+def test_a_direction_tells_the_drawer_its_manner():
+    for name in ("night", "paper", "cut"):
+        b = cast.brief(CARD, plan(), cast.look(plan(), name))
+        assert cast.MANNERS[name] in b and "Look:" not in b
+    assert "Look: warm, mechanical" in cast.brief(CARD, plan(), cast.look(plan(), "words"))
+
+
+def test_a_label_is_read_like_every_other_number():
+    for bad in ("label 66 82 68", "label 66 82 68 nan", "label 66 82 68 1e9", "label 180 82 68 40", "label 66 82 -5 40"):
+        with pytest.raises(story.Refusal):
+            cast.parse_drawing(KEY_CARD.replace("end\npose rest", f"{bad}\nend\npose rest"), CARD)
+    with pytest.raises(story.Refusal):  # one place for the name
+        cast.parse_drawing(KEY_CARD.replace("end\npose rest", "label 66 82 68 40\nlabel 66 82 68 40\nend\npose rest"), CARD)
+
+
+def test_the_accent_stays_only_in_the_last_pose_that_brings_it():
+    two = KEY_CARD.replace("pose falling | card x=4 y=-12 r=-12", "pose falling | card x=4 y=-12 r=-12 f=accent").replace(
+        "pose landed | card s=0.95", "pose landed | card s=0.95 f=accent")
+    d = cast.parse_drawing(two, CARD)
+    assert d.poses["falling"]["card"].fill is None and d.poses["falling"]["card"].turn == -12  # moves, uncoloured
+    assert d.poses["landed"]["card"].fill == "accent"
+
+
+def test_a_film_takes_the_default_direction_unless_its_look_line_names_one():
+    assert cast.look(plan()) == cast.look(plan(), cast.DIRECTION)
+    assert cast.look(plan("paper, calm")).manner == "paper" and cast.look(plan("cut")).fill == "flat"
+    assert cast.look(plan("warm, paper-and-string")).manner == cast.look(plan("warm, paper-and-string"), cast.DIRECTION).manner
