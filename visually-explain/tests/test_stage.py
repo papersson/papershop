@@ -1,6 +1,8 @@
 """stage: time, who is on stage, where, and the code's keys; geometry and arithmetic, no pixels."""
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -239,3 +241,117 @@ def test_the_screen_is_never_empty_while_the_narrator_speaks(tl):
     _never_empty(t2, late)
     bee = actor(t2, "tag:bee")
     assert bee.enter + stage.ENTER <= t2.sentences[0][0] + 1e-9  # in full view as the first word is said
+
+
+# Framing: what the camera may show ------------------------------------------------------------------
+
+SLOTS = drawing("shelf", 320, 160, {f"slot{i}": (10 + 60 * i, 40, 50, 100) for i in range(5)})
+CROWD_DRAWINGS = DRAWINGS | {"shelf": SLOTS}
+CROWD_PLAN = story.Plan("t", "r", "x", "warm", {
+    "tag": PLAN.cast["tag"], "hasher": PLAN.cast["hasher"],
+    "shelf": story.Member("shelf", "five slots", tuple(SLOTS.nesting), ("a", "b"), "wide")}, {}, ())
+CROWD = story.Chapter(1, ("one", "two"), (
+    sentence("A shelf has five slots.", 0, C("pose", "shelf", "a", word=1)),
+    sentence("A hasher sits above it.", 0, C("pose", "hasher", "a", word=1)),
+    sentence("And a key called bee waits.", 0, C("pose", "tag:bee", "a", "bee", word=4)),
+    sentence("The hasher takes bee in at its hopper.", 0, C("move", "tag:bee", "hasher.hopper", word=3)),
+    sentence("Inside, bee turns into a number.", 0, C("pose", "tag:bee", "b", "2", word=3)),
+    sentence("The hopper is where it went in.", 0, C("point", "hasher", "hopper", "in", word=1)),
+    sentence("Then bee lands in slot two.", 1, C("move", "tag:bee", "shelf.slot2", word=3)),
+    sentence("Slot two now holds a key.", 1, C("point", "shelf", "slot2", "1 key", word=1)),
+    sentence("And bee is marked as filed there.", 1, C("pose", "tag:bee", "a", word=1)),
+))
+
+
+def _framing_faults(tl, chapter, plan):
+    """Frames where the camera is at rest and a member is cut by the frame's edge, or a member the
+    sentence is about is not wholly in view. A wide host may be cut at its ends during a close shot."""
+    faults = []
+    for i in range(1, round(tl.seconds * FPS), 2):
+        t = i / FPS
+        cx, cy, z = stage.camera(tl, t)
+        if any(abs(p - q) > 1e-6 for p, q in zip((cx, cy, z), stage.camera(tl, t - 1 / FPS))):
+            continue  # a push in crosses whatever it leaves out; the rule is for the pictures it rests on
+        vx, vy = stage.WIDTH / (2 * z), stage.HEIGHT / (2 * z)
+        x0, y0, x1, y1 = cx - vx - 0.5, cy - vy - 0.5, cx + vx + 0.5, cy + vy + 0.5
+        k = next((k for k, (a, b) in enumerate(tl.sentences) if a <= t <= b), None)
+        about = {w for c in chapter.sentences[k].changes for w in stage._named(c)} if k is not None else set()
+        for a, (x, y, w, h), _ in stage.scene(tl, t):
+            inside = x >= x0 and y >= y0 and x + w <= x1 and y + h <= y1
+            outside = x + w <= x0 or x >= x1 or y + h <= y0 or y >= y1
+            ends = a.kind == "drawing" and plan.cast[a.member].size == "wide" and z > 1 and y >= y0 and y + h <= y1
+            if not inside and not ends and (a.id in about or not outside):
+                faults.append((round(t, 2), a.id, "about" if a.id in about else "cut", round(z, 2)))
+    return faults
+
+
+def test_a_view_never_cuts_a_member():
+    tl = stage.stage(CROWD, CROWD_PLAN, CROWD_DRAWINGS, [speak(s) for s in CROWD.sentences], LOOK)
+    assert _framing_faults(tl, CROWD, CROWD_PLAN) == []
+
+
+def test_the_first_chapter_is_framed_whole(tl):
+    assert _framing_faults(tl, CHAPTER, PLAN) == []
+
+
+# A tag above a wide shelf has room around it: close enough, the shelf is wholly out of view.
+LONE = story.Chapter(1, ("one",), (
+    sentence("A shelf has five slots.", 0, C("pose", "shelf", "a", word=1)),
+    sentence("A key called bee comes.", 0, C("pose", "tag:bee", "a", word=3)),
+    sentence("Its card holds the key.", 0, C("point", "tag:bee", "card", word=1)),
+    sentence("The shelf waits.", 0, C("pose", "shelf", "b", word=1)),))
+
+
+def test_a_close_shot_frames_its_whole_member_centred_and_cuts_nothing(monkeypatch):
+    monkeypatch.setattr(stage, "CLOSE", 3.0)  # at the film's own limit this stage is too packed for any shot
+    tl = stage.stage(LONE, CROWD_PLAN, CROWD_DRAWINGS, [speak(s) for s in LONE.sentences], LOOK)
+    shots = [(when, aim) for when, aim in tl.camera if aim[2] > 1]
+    assert shots, "the lone tag gets its close shot"
+    for when, (cx, cy, z) in shots:
+        x, y, w, h = stage.place(actor(tl, "tag:bee"), when + stage.CAMERA)
+        assert (cx, cy) == pytest.approx((x + w / 2, y + h / 2))  # centred on the member
+        assert w * z <= stage.WIDTH * stage.SAFE[0] + 1e-6 and h * z <= stage.HEIGHT * stage.SAFE[1] + 1e-6  # with margin
+    assert _framing_faults(tl, LONE, CROWD_PLAN) == []
+
+
+def test_no_close_shot_on_a_member_that_already_fills_the_frame():
+    one = story.Chapter(1, ("one",), (
+        sentence("A hasher stands alone.", 0, C("pose", "hasher", "a", word=1)),
+        sentence("Its hopper is at the top.", 0, C("point", "hasher", "hopper", word=1)),))
+    tl = stage.stage(one, PLAN, DRAWINGS, [speak(s) for s in one.sentences], LOOK)
+    assert all(aim[2] == 1 for _, aim in tl.camera)
+
+
+def test_the_film_ends_on_the_whole_stage():
+    tl = stage.stage(CROWD, CROWD_PLAN, CROWD_DRAWINGS, [speak(s) for s in CROWD.sentences], LOOK)
+    assert stage.camera(tl, tl.seconds - 1 / FPS) == pytest.approx((stage.WIDTH / 2, stage.HEIGHT / 2, 1.0))
+
+
+def test_a_resting_member_is_never_smaller_than_an_icon():
+    tl = stage.stage(CROWD, CROWD_PLAN, CROWD_DRAWINGS, [speak(s) for s in CROWD.sentences], LOOK)
+    bee = actor(tl, "tag:bee")
+    assert all(m.b[2] >= stage.DOCK_MIN - 1e-6 for m in bee.moves if m.dock)
+
+
+def test_a_member_back_in_the_same_part_keeps_no_pile_room():
+    again = story.Chapter(1, ("one",), (
+        sentence("Bee goes into the hopper.", 0, C("move", "tag:bee", "hasher.hopper", word=4)),
+        sentence("Bee comes back home.", 0, C("move", "tag:bee", "home", word=3)),
+        sentence("Bee goes into the hopper again.", 0, C("move", "tag:bee", "hasher.hopper", word=4)),))
+    once = story.Chapter(1, ("one",), again.sentences[:2])
+    size = lambda ch: actor(stage.stage(ch, PLAN, DRAWINGS, [speak(s) for s in ch.sentences], LOOK), "hasher").home[2]
+    assert size(again) == pytest.approx(size(once))
+
+
+def test_a_value_and_its_unit_share_one_thin_space():
+    assert stage._thin("4 °C") == "4 °C" and stage._thin("about 8 bar") == "about 8 bar"
+    assert stage._thin("2 keys") == "2 keys" and stage._thin("1000") == "1000"
+
+
+def test_a_value_too_small_on_its_label_goes_on_a_pill():
+    d = dataclasses.replace(DRAWINGS["tag"], label=("card", 10, 10, 80, 30))
+    a = stage.Actor("tag", "tag", "drawing", (0, 0, 100, 150), 0.0, 9.0, values=((0.0, 9.0, "1000"),),
+                    poses=((-1.0, "a", "a"),))
+    big = stage._member(a, 1.0, (0, 0, 600, 900), 1.0, d, LOOK, {})
+    small = stage._member(a, 1.0, (0, 0, 60, 90), 1.0, d, LOOK, {})
+    assert f'font-size="{stage.VALUE_FONT}"' not in big and f'font-size="{stage.VALUE_FONT}"' in small
