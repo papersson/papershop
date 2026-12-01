@@ -1,5 +1,13 @@
 """The words, spoken. The fast tests use a stand-in voice; those marked slow speak through the real pool
 (it starts on first use, about 15 s, and stays warm). Fast subset: pytest -m "not slow"."""
+import multiprocessing
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 
@@ -21,7 +29,7 @@ def test_finish_cuts_the_edges_and_trues_the_times():
     audio, tokens = words.finish(burst(1.0), [("a", 0.35, 0.8), ("b", 0.8, 1.6)])
     assert len(audio) == RATE  # the second of sound, nothing around it
     (_, s0, e0), (_, s1, e1) = tokens
-    assert s0 == pytest.approx(0.35 - words.LAG - 0.3)
+    assert s0 == 0.0  # the trimmed audio starts with the first word's sound, whatever the durations say
     assert s1 == pytest.approx(0.8 - words.LAG - 0.3)
     assert e1 == pytest.approx(1.0, abs=0.011)  # the pause's breath is not the word's: it ends with the sound
 
@@ -77,6 +85,58 @@ def test_many_sentences_are_spoken_at_once(monkeypatch, tmp_path):
     assert sorted(calls) == sorted(texts) and all(len(s.starts) == 4 for s in out)
 
 
+def test_an_interrupted_reply_is_refused_and_not_cached(monkeypatch, tmp_path):
+    monkeypatch.setattr(words, "HOME", tmp_path)
+    monkeypatch.setattr(words, "SOCKET", tmp_path / "pool.sock")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(words.SOCKET))
+    server.listen()
+
+    def answer():  # a second of audio promised, 100 samples sent, then the connection drops
+        conn, _ = server.accept()
+        conn.makefile("rb").readline()
+        conn.sendall(struct.pack("<II", 2, RATE * 4) + b"[]" + bytes(400))
+        conn.close()
+
+    threading.Thread(target=answer, daemon=True).start()
+    with pytest.raises(RuntimeError):
+        words.speak("one two", ("one", "two"))
+    assert not (tmp_path / "cache").exists() or not list((tmp_path / "cache").iterdir())
+
+
+def test_a_pool_going_idle_finishes_the_sentence_in_hand(monkeypatch, tmp_path):
+    """The idle check may fire while a film is being spoken; the sentence in hand is answered first."""
+    done = threading.Event()
+
+    class Pool:
+        def __init__(self, *_):
+            pass
+
+        def apply(self, f, args):
+            time.sleep(2.5)  # longer than IDLE: the check fires while this sentence is spoken
+            if done.is_set():
+                raise RuntimeError("the pool was stopped under a request")
+            return f(*args)
+
+        def terminate(self):
+            done.set()
+
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _: type("C", (), {"Pool": Pool}))
+    monkeypatch.setattr(words, "_voice", lambda text: (burst(0.1), [(text, 0.3, 0.4)]))
+    monkeypatch.setattr(words, "IDLE", 1)
+    monkeypatch.setattr(words, "time", type("T", (), {"monotonic": time.monotonic, "sleep": lambda s: time.sleep(s / 10)}))
+    monkeypatch.setattr(words, "HOME", tmp_path)
+    monkeypatch.setattr(words, "SOCKET", tmp_path / "pool.sock")
+    server = threading.Thread(target=words.serve, daemon=True)
+    server.start()
+    while not words.SOCKET.exists():
+        time.sleep(0.01)
+    audio, tokens = words._ask("hello")
+    assert len(audio) == len(burst(0.1)) and tokens == [("hello", 0.3, 0.4)]
+    server.join(10)
+    assert done.is_set() and not server.is_alive()
+
+
 # --- the real voice ---------------------------------------------------------------------------------------
 
 SENTENCES = ["Two keys that hash to one slot share it as a chain.",
@@ -85,12 +145,12 @@ SENTENCES = ["Two keys that hash to one slot share it as a chain.",
 
 
 @pytest.mark.slow
-def test_a_real_sentence_is_trimmed_and_timed():
-    text = SENTENCES[0]
+@pytest.mark.parametrize("text", [SENTENCES[0], "First, wait for the packet.", "Send the packet to the next router."])
+def test_a_real_sentence_is_trimmed_and_timed(text):
     s = words.speak(text, tuple(text.split()))
-    assert len(s.starts) == len(s.ends) == 12
+    assert len(s.starts) == len(s.ends) == len(text.split())
     assert np.abs(s.samples[:24]).max() > words.QUIET * 0.5 and np.abs(s.samples[-24:]).max() > 0  # sound at both edges
-    assert 0 <= s.starts[0] < 0.02 and s.ends[-1] <= s.seconds
+    assert s.starts[0] == 0.0 and s.ends[-1] <= s.seconds
     assert all(a <= b for a, b in zip(s.starts, s.starts[1:]))
     assert all(a <= b for a, b in zip(s.starts, s.ends))
 
@@ -118,3 +178,38 @@ def test_the_pool_answers_bit_for_bit_the_same_from_any_worker():
     [th.start() for th in threads]
     [th.join() for th in threads]
     assert all(np.array_equal(o[0], out[0][0]) and o[1] == out[0][1] for o in out)
+
+
+@pytest.mark.slow
+def test_a_short_sentence_with_a_long_digest_is_spoken():
+    """Five words, past the model's 510 sounds: spoken in pieces, the times running on across them."""
+    text = "The SHA-512 digest is " + "a3f19b8e4d72c560" * 8 + "."
+    s = words.speak(text, tuple(text.split()))
+    assert s.seconds > 10 and all(a <= b for a, b in zip(s.starts, s.starts[1:]))
+    assert s.ends[-1] == pytest.approx(s.seconds, abs=0.5)
+
+
+@pytest.mark.slow
+def test_a_pool_whose_voice_cannot_start_says_so(monkeypatch):
+    """No weights and no network: the request fails with the reason instead of waiting forever."""
+    tmp_path = words.Path(tempfile.mkdtemp())  # short: a socket's path has room for 107 bytes
+    monkeypatch.setattr(words, "HOME", tmp_path / "visually-explain" / "voice")
+    monkeypatch.setattr(words, "SOCKET", words.HOME / f"pool-{words.CODE}.sock")
+    env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path), "HF_HOME": str(tmp_path / "hf"), "HF_HUB_OFFLINE": "1"}
+    words.HOME.mkdir(parents=True)
+    pool = subprocess.Popen([sys.executable, "-m", "film.words"], cwd=words.Path(words.__file__).parents[1], env=env,
+                            preexec_fn=lambda: os.sched_setaffinity(0, {0}))  # one worker
+    out = []
+    asker = threading.Thread(target=lambda: out.append(pytest.raises(RuntimeError, words._ask, "Hello.")), daemon=True)
+    try:
+        while not words.SOCKET.exists():
+            assert pool.poll() is None
+            time.sleep(0.05)
+        asker.start()
+        asker.join(60)
+        assert out and "could not start" in str(out[0].value)
+        assert pool.wait(30) is not None  # and the pool goes, so the next film starts a fresh one
+    finally:
+        words.SOCKET.unlink(missing_ok=True)
+        pool.kill()
+        shutil.rmtree(tmp_path)
