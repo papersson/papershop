@@ -333,6 +333,12 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     for k, c in changes:
         if c.verb == "exit":
             leave[c.who] = onset[id(c)][0] + EXIT
+    # Never an empty screen under speech: when a sentence starts on an empty stage, the first member it
+    # names is already there as its first word is said; its change still lands on its own word.
+    for k, sen in enumerate(chapter.sentences):
+        t, named = spans[k][0], [a for c in sen.changes for a in _named(c)]
+        if named and not any(enter[a] + ENTER <= t < leave[a] for a in order):
+            enter[named[0]] = min(enter[named[0]], t - ENTER)
     actors = [a for a in order if "--" not in a]
     home_time = {a: (enter[a], onset[id(next(c for _, c in changes if c.verb == "move" and c.who == a))][0]
                      if a in first_move else leave[a]) for a in actors}

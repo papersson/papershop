@@ -221,3 +221,21 @@ def test_one_member_alone_is_large_and_centred():
     x, y, w, h = places["hasher"]
     assert h == pytest.approx(stage.HEIGHT * stage.SAFE[1] / (1 + stage.VALUE_ROOM / stage.REL["medium"]), rel=0.02)
     assert x + w / 2 == pytest.approx(stage.WIDTH / 2)
+
+
+def _never_empty(tl, chapter):
+    for (b, e) in tl.sentences:
+        for t in np.linspace(b, e, 12):
+            assert any(p > 0.99 for _, _, p in stage.scene(tl, t)) or any(
+                stage.presence(a, t) > 0.99 for a in tl.tracks if a.kind != "link"), f"screen empty at {t:.2f} s under speech"
+
+
+def test_the_screen_is_never_empty_while_the_narrator_speaks(tl):
+    _never_empty(tl, CHAPTER)
+    late = story.Chapter(1, ("one",), (  # the first change lands on the sentence's last word
+        sentence("Here, at last, is a key called bee.", 0, C("pose", "tag:bee", "a", "bee", word=7)),
+        sentence("It goes into slot two of the table.", 0, C("move", "tag:bee", "table.slot2", word=7)),))
+    t2 = stage.stage(late, PLAN, DRAWINGS, [speak(s) for s in late.sentences], LOOK)
+    _never_empty(t2, late)
+    bee = actor(t2, "tag:bee")
+    assert bee.enter + stage.ENTER <= t2.sentences[0][0] + 1e-9  # in full view as the first word is said
