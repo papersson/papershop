@@ -89,6 +89,7 @@ MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
 LONG_NUMBER = 7  # digits in one number (separators aside) that a voice takes seconds to read: the picture shows it
 MOST_SCREENS = 2  # in a beat: a screen is read, and three side by side are too small to read
+MOST_BESIDE = 4  # drawn members and code blocks a beat names beside a screen: with five, a screen read is under 18 px
 SCREEN_VALUE = 40  # characters typed into a screen's field: a name or an address, read where it is typed
 BEATS = (3, 5)  # in a chapter: each beat ends in a rest, so a minute with fewer than three has too few
 MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s rest comes about every half
@@ -285,9 +286,12 @@ def parse_plan(text: str, chapters: int) -> Plan:
         if tag not in one:
             raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}")
     drawn = len(cast) - len(screens) + len(code)
-    if not (CAST_SIZE[0] <= len(cast) + len(code) and drawn <= CAST_SIZE[1]):
-        raise Refusal(len(lines), f"{len(cast) + len(code)} cast members and code blocks; "
-                                  f"a film has {CAST_SIZE[0]} to {CAST_SIZE[1]}, screens not counted")
+    if len(cast) + len(code) < CAST_SIZE[0]:
+        raise Refusal(len(lines), f"{len(cast) + len(code)} cast members, code blocks and screens in all; "
+                                  f"a film has at least {CAST_SIZE[0]}")
+    if drawn > CAST_SIZE[1]:
+        raise Refusal(len(lines), f"{drawn} drawn cast members and code blocks (its {len(screens)} screens counted "
+                                  f"apart); a film has at most {CAST_SIZE[1]}")
     if len(screens) > MOST_WINDOWS:
         raise Refusal(len(lines), f"{len(screens)} screens; a film has at most {MOST_WINDOWS}")
     terms = [t for h in heads for t in h.terms]
@@ -421,8 +425,14 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
 
     def long_beat():
         here = [s for s in sentences if s.beat == len(beats) - 1]
-        shown = {w.split(":")[0].split(".")[0] for s in here for c in s.changes
-                 for w in (c.who, c.what if c.verb in ("move", "link") else "") if w} & set(plan.screens)
+        named = {w.split(".")[0] for s in here for c in s.changes for w in (c.who, c.what if c.verb in ("move", "link") else "") if w}
+        shown = {w.split(":")[0] for w in named} & set(plan.screens)
+        drawn = sorted(w for w in named if w.split(":")[0] not in plan.screens)
+        if beats and shown and len(drawn) > MOST_BESIDE:
+            refusals.append(Refusal(beat_lines[-1], f"this beat shows {', '.join(sorted(shown))} beside {len(drawn)} drawn "
+                                                    f"members and code blocks ({', '.join(drawn)}); beside a screen a beat "
+                                                    f"names at most {MOST_BESIDE}, so the screen can be read: give the "
+                                                    "others a beat of their own"))
         if beats and len(shown) > MOST_SCREENS:
             refusals.append(Refusal(beat_lines[-1], f"this beat shows {len(shown)} screens ({', '.join(sorted(shown))}); "
                                                     f"a beat shows at most {MOST_SCREENS}, so each can be read: "

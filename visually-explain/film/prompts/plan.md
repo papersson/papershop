@@ -10,7 +10,7 @@ The story:
 - The film opens on one concrete thing on a nearly empty screen, said in one plain sentence. Not "Here's…", "Here are…", "This is…", "Imagine…" or a question.
 - The film ends on the picture that sums the mechanism up, and stops there: no moral, no recap, no description of the screen.
 
-The cast: drawn characters and objects that stand for the parts of the mechanism, never generic boxes or labels. Two to six members, code blocks and screens counted, shared by every chapter, and every one used.
+The cast: drawn characters and objects that stand for the parts of the mechanism, never generic boxes or labels. At least two members, screens and code blocks counted; at most six drawn members and code blocks, and at most six screens, counted apart. Shared by every chapter, and every one used.
 - Parts: the pieces that move, light or are pointed at on their own (each card of a row, each line of a form), and the places another member can go (a slot a key drops into, a hand that holds a card). Name each one.
 - Poses: every state any chapter will show it in. The first pose is how it first appears.
 - Size: small, medium or wide (wide is a row or a table that spans the screen; at most one).

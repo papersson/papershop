@@ -433,7 +433,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     def said(a, until=math.inf):
         """The words sentences put on a member's parts by `until`, the longest each part is given."""
         d, out = drawings[a.split(":")[0]], {}
-        for _, c in changes:
+        for _, c in changes if d.screen is None else ():  # a screen's values are typed into its own fields
             if c.verb == "point" and c.who == a and c.value and not _in_label(d, c.what) and onset[id(c)][0] < until:
                 out[c.what] = max(out.get(c.what, ""), _thin(c.value), key=len)
         return out
@@ -1064,7 +1064,7 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
         x, y, w, h = _extent(d, part)
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
-        u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))
+        u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))  # gone over 4 lines' width
         out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
                    f'stroke="{look.colours["accent"]}" stroke-width="{r}" opacity="{op * u:.3f}"/>')
     return "".join(out)

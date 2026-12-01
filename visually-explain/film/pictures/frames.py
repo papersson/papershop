@@ -19,11 +19,11 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import cast
+from .. import cast, screens
 from . import stage
 from .stage import FPS, HEIGHT, WIDTH, Timeline
 
-FONTS = Path(__file__).resolve().parent.parent / "fonts"  # Geist and Geist Mono, 400 500 600 and 400 500
+FONTS = screens.FONTS  # Geist and Geist Mono, 400 500 600 and 400 500: what a screen's text is measured by
 # A segment's one raster thread is its bottleneck, so more, shorter segments than the spike's 20 x 90
 # frames: on z840's 40 threads, 30 at a time of 60 frames made a minute in 2.8-3.0 s against 3.2-3.3 s
 # (five minutes at once: 12.2-13.6 s either way, the machine is full). A keyframe every 2 s: +4 % bytes.

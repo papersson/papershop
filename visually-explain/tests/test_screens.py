@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -240,7 +241,7 @@ def _speak(s):
     return words.Spoken(np.zeros(int(t * words.RATE), np.float32), tuple(a), tuple(b))
 
 
-def _film(text, plan_text=PLAN):
+def _film(text, plan_text=PLAN, cast_dir=None):
     """A chapter as a writer writes it (B, S and > lines; the chapter-level counts are not checked), staged at
     0.3 s a word: (chapter, timeline, drawings)."""
     p = story.parse_plan(plan_text, 1)
@@ -258,6 +259,8 @@ def _film(text, plan_text=PLAN):
             ss[-1][2].append(story._change(body, p, ss[-1][1], fail))
     ch = story.Chapter(1, tuple(beats), tuple(story.Sentence(t, w, (), tuple(c), b) for t, w, c, b in ss))
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    drawings.update({m: cast.parse_drawing((cast_dir / f"{m}.txt").read_text(), p.cast[m]) for m in p.cast if m not in p.screens}
+                    if cast_dir else {})
     return ch, stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p)), drawings
 
 
@@ -456,28 +459,35 @@ H 1 Typing the barcode lends the book. | barcode | opens: the loan screen | clos
                     assert float(w) / float(vw) >= stage.NEAR, variant  # each half at least as close as a close shot
 
 
-def test_the_window_being_read_never_has_smaller_type_than_one_that_is_not():
-    form = """W form | the patron's card form | windows
- title Patron card
- heading Patron
- field name | Name
- field card | Card number
-"""
+@pytest.mark.parametrize("form", ["W form | the patron's card form | windows\n title Patron card\n heading Patron\n field name | Name\n field card | Card number\n",
+                                  "W form | the patron's card form | windows\n title Card\n field name | Name\n field card | No\n"])
+def test_the_window_being_read_never_has_smaller_type_than_one_that_is_not_also_with_values_typed_into_it(form):
     ch, tl, drawings = _film("""B one
 S The desk opens a new loan for the patron.
 > desk.patron @patron
 S The patron's card says her name.
-> form.name @name
+> form.name (Margaret Hamilton-Featherstonehaugh, Esq) @name
 S We type the barcode in at the desk.
 > desk.barcode (31234000567) @barcode
-S Then the loan is made today.
+S Both screens agree.
+> desk.shown
+> form.shown
+B two
+S The card number goes from the card into the desk.
+> form.card (2207) @card
+> desk.patron @desk
+S And the name is on the card.
+> form.name @name
+S Done.
 > desk.shown
 """, PLAN.replace("H 1 Typing", form + "H 1 Typing"))
-    for k, s in enumerate(ch.sentences[:-1]):
+    for k, s in enumerate(ch.sentences):  # values typed into the quiet window, and the chapter's last sentence too
+        about = {c.who for c in s.changes}
+        if len(about) != 1:
+            continue
         t = tl.sentences[k][1] - 0.1
-        about = s.changes[0].who
         size = {a.id: screens.FONT * b[2] / drawings[a.member].box[2] for a, b, op in stage.scene(tl, t) if op > 0.05 and drawings[a.member].screen}
-        assert all(size[about] >= v - 0.01 for v in size.values()), (s.text, size)
+        assert all(size[w] >= v - 0.01 for w in about for v in size.values()), (s.text, size)
 
 
 # A window that is one plain column of fields is as wide as everything it draws needs (breaker 2's windows).
@@ -546,7 +556,119 @@ def test_screens_are_counted_apart_from_the_drawn_cast():
     p = story.parse_plan(_with_windows(4, 2), 1)
     assert len(p.screens) == 4 and len(p.cast) == 6
     story.parse_plan(_with_windows(6, 2), 1)  # eight members, two of them drawn
-    with pytest.raises(story.Refusal, match="screens not counted"):
+    with pytest.raises(story.Refusal, match="7 drawn cast members and code blocks \\(its 2 screens counted apart\\)"):
         story.parse_plan(_with_windows(2, 7), 1)
     with pytest.raises(story.Refusal, match="at most 6"):
         story.parse_plan(_with_windows(7, 0), 1)
+
+
+# Claim 4, narrowed, measured by the rasteriser the frames are drawn with (resvg, its own shaping), not by
+# screens.advance: ordinary text of SCREEN_VALUE characters fits whole; anything wider is cut and stays inside.
+
+def _ink(svg_text, width=1920):
+    """The rightmost column the rasteriser inks for one <text> element drawn alone, at the screen's own size."""
+    import shutil
+    import subprocess
+    if not shutil.which("film-raster"):
+        pytest.skip("film-raster is not on PATH: run inside the flake's visually-explain shell")
+    from film.pictures import frames
+    doc = (f'<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">{svg_text}</svg>').encode()
+    out = subprocess.run(["film-raster", str(frames.FONTS), "--rgba"], input=len(doc).to_bytes(4, "little") + doc,
+                         capture_output=True, check=True).stdout
+    alpha = np.frombuffer(out, np.uint8).reshape(1080, 1920, 4)[:, :, 3]
+    cols = np.nonzero(alpha.max(axis=0) > 40)[0]
+    return int(cols.max()) + 1 if len(cols) else 0
+
+
+def _element(svg, text):
+    import re
+    from html import escape
+    return re.search(rf'<text [^>]*>{re.escape(escape(text))}</text>', svg)[0]
+
+
+@pytest.mark.parametrize("value", [NAME, "Ingrid Bergström-Lindqvist, Malmö 211 18",
+                                   "MOHAMMED ABDULWAHAB AL-MAMOUN WOODWARD M", "+1 111 111 1111 1111 1111 1111 1111 11",
+                                   "1111111111111111111111111111111111111111", "from -> to <- back <-> again --> now",
+                                   "東京都千代田区丸の内一丁目九番二号グラントウキョウノースタワー"])
+def test_a_value_of_ordinary_text_fits_whole_and_a_wider_one_is_cut_by_its_true_measure(value):
+    for lines in (WINDOWS["one field"], WINDOWS["a list field"], [" title Loans", " select a | Central", " field b | Name"]):
+        s = _window(lines)
+        lay = screens.laid(s)
+        for part, (x, y, w, size, _) in lay.slots.items():
+            shown = screens.fit(value, w, size, screens.family(value))
+            assert len(shown) <= len(value) and (part == "a" and s.select or shown == value or value != NAME)
+            ink = _ink(_element(screens.svg(s, {part: (value, 1.0)}), shown))
+            assert ink <= x + w + 1, (part, value, shown, ink, x + w)
+
+
+def test_no_text_a_window_draws_runs_past_its_box_as_the_rasteriser_draws_it():
+    import re
+    s = _window([" title Loans", " field n | 1234567890123456789012345678", " field b | Name"])
+    lay, svg = screens.laid(s), screens.svg(s, {})
+    label = next(t for t in re.findall(r'<text [^>]*>([^<]*)</text>', svg) if t.startswith("1234"))
+    assert _ink(_element(svg, label)) <= lay.slots["n"][0] - 10  # a label of digits, in Geist, ends before its input
+    for url in ("https://library.example.org/circulation/loans/2207/renewals/history/2024",
+                "https://library.example.org/" + "circulation/" * 20):
+        s = _window([" title Mail", f" message m | Ann | See {url} for the history"])
+        d, svg = screens.drawing(s), screens.svg(s, {})
+        for row in re.findall(r'<text [^>]*font-size="20"[^>]*>([^<]*)</text>', svg):  # the message's lines
+            assert _ink(_element(svg, row)) <= d.box[2] - screens.PAD / 2, (row, d.box[2])
+
+
+def test_fit_never_returns_more_than_it_was_given_and_measures_in_the_family_it_draws():
+    for text in ("11111111", "+1 111 111 1111", "W", "Loans"):
+        for width in (1, 30, 60, 90):
+            font = screens.family(text)
+            cut = screens.fit(text, width, 21, font)
+            assert len(cut) <= len(text) and (cut == text or screens.advance(cut, 21, font) <= width or len(cut) == 1)
+
+
+def test_a_font_that_cannot_be_read_is_named_in_a_clear_message(tmp_path, monkeypatch):
+    (tmp_path / "Geist-SemiBold.otf").write_bytes(b"OTTO" + bytes(200))
+    monkeypatch.setattr(screens, "FONTS", tmp_path)
+    screens._advances.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="cannot be measured"):
+            screens._advances()
+    finally:
+        screens._advances.cache_clear()
+
+
+def test_a_film_of_windows_alone_has_the_same_least_count_and_the_message_says_what_was_counted():
+    one = "".join(l + "\n" for l in PLAN.split("W catalogue")[0].splitlines()) + PLAN[PLAN.index("H 1 "):]
+    with pytest.raises(story.Refusal, match="1 cast members, code blocks and screens in all; a film has at least 2"):
+        story.parse_plan(one, 1)
+    assert len(story.parse_plan(PLAN, 1).screens) == 2  # two windows and nothing drawn: a film
+
+
+FRIDGE = Path(__file__).parent / "fixtures" / "fridge"
+
+
+def _beside(n):
+    """A beat that names n of the fridge's drawings and reads two windows: (plan text, chapter text)."""
+    base = (FRIDGE / "plan.txt").read_text().split("\nH ")[0]
+    plan = base + "\n" + "".join(f"W win{i} | window {i} | windows\n title W{i}\n field f{i} | Field {i}\n" for i in range(2)) + \
+        "H 1 The refrigerant boils and the loop goes round. | refrigerant | opens: a box | closes: the loop\n"
+    p = story.parse_plan(plan, 1)
+    ids = [m for m in p.cast if m not in p.screens][:n]
+    text = "B one\n" + "".join(f"S This one is here now.\n> {m}.{p.cast[m].poses[-1]}\n" for m in ids) + \
+        "S The first window shows a field.\n> win0.f0 (2207) @window\nS And the second window shows another.\n> win1.f1 @window\n" + \
+        "".join(f"S This one changes again.\n> {m}.{p.cast[m].poses[0]}\n" for m in ids) + \
+        "".join(f"B {b}\nS And so it goes on.\n> {ids[0]}.{p.cast[ids[0]].poses[j]}\n" for j, b in enumerate(("two", "three")))
+    return plan, text
+
+
+def test_a_beat_that_reads_a_window_names_few_enough_drawings_beside_it_for_the_window_to_be_read():
+    plan, text = _beside(story.MOST_BESIDE + 1)
+    with pytest.raises(story.Refusal) as r:
+        story.parse_chapter(text, story.parse_plan(plan, 1), 1)
+    assert f"beside 5 drawn members and code blocks" in str(r.value) and f"names at most {story.MOST_BESIDE}" in str(r.value)
+    plan, text = _beside(story.MOST_BESIDE)  # the most it allows, and the windows are read at 18 px
+    ch, tl, drawings = _film(text, plan, cast_dir=FRIDGE / "cast")
+    for k, s in enumerate(ch.sentences):
+        if s.changes[0].who.startswith("win"):
+            t = tl.sentences[k][1] - 0.1
+            aim = stage.camera(tl, t)
+            a, b = next((a, b) for a, b, _ in stage.scene(tl, t) if a.id == s.changes[0].who)
+            z = aim[2] if len(aim) == 3 else min(v[2] for v in aim)
+            assert screens.FONT * b[2] / drawings[a.member].box[2] * z >= stage.SCREEN_TYPE - 0.05, s.text
