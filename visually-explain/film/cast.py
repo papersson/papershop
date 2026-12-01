@@ -12,7 +12,7 @@ import hashlib
 import math
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 
 import numpy as np
 
@@ -54,13 +54,18 @@ class Drawing:
 
 TOKENS = ("ink", "paper", "accent", "accent2", "muted")
 CANVAS = {"small": (200, 200), "medium": (200, 200), "wide": (320, 160)}  # wide: a row of slots, 2:1
-EDGE = 4  # a pose keeps this far inside its canvas, so a round line end is never cut
+EDGE = 4  # a pose's geometry keeps this far inside its canvas
+PAD = 9  # a look's reach past the geometry: half its thickest line (6 x 1.6 x 1.3 / 2), jitter at 3 x 0.8; a shadow's 4 is inside it
+BIG = 2000  # ten canvases: a number further out is a mistake, and refusing it keeps every allocation small
+COPIES, DENSE, PARTS = 72, 200_000, 60  # copies in a line; sample points, parts in a drawing (busiest spike: 32k, 21)
 CELL = 2  # change is counted on 2-unit cells: 100x100 on a square canvas, as the spike's posediff
 WEAK = 0.015  # spike: 19% of pose changes altered under 1.5% of the canvas, unseen at thumbnail size
 BEHIND = re.compile(r"glow|halo|highlight|shadow|backdrop|background|^bg|aura|shine|underlay")
 DROP = {"text", "tspan", "style", "filter", "gradient", "font", "image", "use"}  # forbidden: dropped, not refused
 PLACE = re.compile(r'<g data-part="([^"]*)"/>')  # where a nested part sits in its holder's fragment
 NUM = re.compile(r"-?\d*\.?\d+(?:e[-+]?\d+)?")
+PATH = re.compile(r"[A-Za-z]|" + NUM.pattern)  # path data is commands and numbers, and nothing else
+ARITY = {"M": 2, "L": 2, "T": 2, "H": 1, "V": 1, "C": 6, "S": 4, "Q": 4, "A": 7, "Z": 0}
 STYLE = re.compile(r"\w+=\S+|thin|thick|dash")
 
 
@@ -69,7 +74,64 @@ def _f(v: float) -> str:
     return str(int(v)) if v == int(v) else str(v)
 
 
+def _num(v: str, n: int) -> float:
+    """The one way a drawing's number is read: finite and within BIG, or its line is sent back."""
+    if not abs(x := float(v) if NUM.fullmatch(v) else math.nan) <= BIG:
+        raise story.Refusal(n, f"{v!r} is not a number between -{BIG} and {BIG}")
+    return x
+
+
 # The notation -------------------------------------------------------------------------------------
+
+def _arc(p0, rx, ry, phi, large, sweep, p1) -> np.ndarray:
+    """Points along an SVG arc, found from its centre (SVG 1.1, appendix F.6.5)."""
+    c, s = math.cos(math.radians(phi)), math.sin(math.radians(phi))
+    x, y = np.array([[c, s], [-s, c]]) @ ((p0 - p1) / 2)
+    if not rx or not ry or not (x or y):
+        return p1[None]
+    rx, ry = abs(rx) * max(1.0, math.hypot(x / rx, y / ry)), abs(ry) * max(1.0, math.hypot(x / rx, y / ry))
+    k = math.sqrt(max(0.0, ((rx * ry) ** 2 - (rx * y) ** 2 - (ry * x) ** 2) / ((rx * y) ** 2 + (ry * x) ** 2)))
+    cx, cy = (-k if bool(large) == bool(sweep) else k) * np.array([rx * y / ry, -ry * x / rx])
+    t0, t1 = math.atan2((y - cy) / ry, (x - cx) / rx), math.atan2((-y - cy) / ry, (-x - cx) / rx)
+    t = t0 + ((t1 - t0) % (2 * math.pi) if sweep else -((t0 - t1) % (2 * math.pi))) * np.linspace(0, 1, 25)[1:]
+    return np.c_[cx + rx * np.cos(t), cy + ry * np.sin(t)] @ np.array([[c, s], [-s, c]]) + (p0 + p1) / 2
+
+
+def _path(d: str, n: int):
+    """Path data read and written again, with polylines along the curves and arcs it draws; None if it is not path data."""
+    toks = PATH.findall(d)
+    if PATH.sub("", d).strip(" ,") or not toks or toks[0] not in "Mm":
+        return None
+    out, lines, pts, cur, start, ctrl, prev = [], [], [], np.zeros(2), np.zeros(2), np.zeros(2), ""
+    bezier = lambda c, t=np.linspace(0, 1, 13)[1:, None]: sum(  # Bernstein form, 12 points past the start
+        math.comb(len(c) - 1, i) * (1 - t) ** (len(c) - 1 - i) * t ** i * q for i, q in enumerate(c))
+    for i, j in zip(heads := [i for i, t in enumerate(toks) if t.isalpha()], heads[1:] + [len(toks)]):
+        cmd, a = toks[i], [_num(v, n) for v in toks[i + 1:j]]
+        up, k = cmd.upper(), ARITY.get(cmd.upper(), -1)
+        if k < 0 or (len(a) % k or not a if k else a):
+            return None
+        out.append(cmd + " ".join(map(_f, a)))
+        if up == "Z":
+            lines, pts, cur, prev = lines + [(np.vstack(pts), True)], [start[None]], start, up
+        for g in range(0, len(a), k or 1):
+            v, o, axis = np.array(a[g:g + k]), (cur if cmd.islower() else np.zeros(2)), "HV".find(up)
+            q = (o + (v[5:] if up == "A" else v).reshape(-1, 2) if axis < 0 else  # H and V keep the other axis
+                 np.where(np.arange(2) == axis, v[0] + o, cur)[None])
+            p = q[-1]
+            if up == "M" and g == 0:
+                lines, pts, start = lines + ([(np.vstack(pts), False)] if len(pts) > 1 else []), [p[None]], p
+            elif up in "CS":
+                c1 = q[0] if up == "C" else 2 * cur - ctrl if prev in "CS" else cur
+                pts, ctrl = pts + [bezier([cur, c1, q[-2], p])], q[-2]
+            elif up in "QT":
+                c1 = q[0] if up == "Q" else 2 * cur - ctrl if prev in "QT" else cur
+                pts, ctrl = pts + [bezier([cur, c1, p])], c1
+            else:
+                pts += [_arc(cur, *v[:5], p) if up == "A" else p[None]]
+            cur, prev = p, up
+    lines += [(np.vstack(pts), False)] if len(pts) > 1 else []
+    return (" ".join(out), lines) if lines else None
+
 
 def _catmull(p, closed):
     n, d = len(p), f"M{_f(p[0][0])} {_f(p[0][1])}"
@@ -81,97 +143,68 @@ def _catmull(p, closed):
     return d + (" Z" if closed else "")
 
 
-def _flatten(d: str) -> list:
-    """Raw path data to polylines through its points and control points: near enough to measure."""
-    out, pts, cur, start = [], [], np.zeros(2), np.zeros(2)
-    for cmd, args in re.findall(r"([A-Za-z])([^A-Za-z]*)", d):
-        a, up, rel = [float(v) for v in NUM.findall(args)], cmd.upper(), cmd.islower()
-        if up == "Z":
-            out, pts, cur = out + [(np.array(pts or [cur]), True)], [], start
-            continue
-        if up in "HV":
-            a = [v for h in a for v in ((h, 0 if rel else cur[1]) if up == "H" else (0 if rel else cur[0], h))]
-        if up == "A":
-            a = [v for i in range(0, len(a) - 6, 7) for v in a[i + 5:i + 7]]
-        g = {"C": 3, "S": 2, "Q": 2}.get(up, 1)  # a relative curve's points all count from where it starts
-        for i in range(0, len(a) - 2 * g + 1, 2 * g):
-            group = [np.array(a[i + j:i + j + 2]) + (cur if rel else 0) for j in range(0, 2 * g, 2)]
-            if up == "M" and i == 0:
-                out, pts, start = out + ([(np.array(pts), False)] if len(pts) > 1 else []), [], group[0]
-            pts += group
-            cur = group[-1]
-    return out + ([(np.array(pts), False)] if len(pts) > 1 else [])
-
-
-def _shape(kind: str, args: str) -> tuple[str, list] | None:
-    """One notation line to (its element, polylines), or None when it does not parse."""
+def _shape(kind: str, args: str, n: int) -> tuple[str, list] | None:
+    """Notation line n to (its element, polylines), or None when it does not parse."""
     words = args.split()
-    nums = [float(w) for w in words if NUM.fullmatch(w)]
-    try:
-        if kind == "rect":
-            x, y, w, h = nums[:4]
-            r = next((min(float(v[1:]), w / 2, h / 2) for v in words if re.fullmatch("r" + NUM.pattern, v)), 0)
-            el = f'<rect x="{_f(x)}" y="{_f(y)}" width="{_f(w)}" height="{_f(h)}"' + (f' rx="{_f(r)}"' if r else "")
-            lines = [(np.array([(x, y), (x + w, y), (x + w, y + h), (x, y + h)]), True)]
-        elif kind in ("circle", "ellipse"):
-            cx, cy, rx = nums[:3]
-            ry, a = (nums[3] if kind == "ellipse" else rx), np.linspace(0, 2 * math.pi, 36, endpoint=False)
-            el = f'<ellipse cx="{_f(cx)}" cy="{_f(cy)}" rx="{_f(rx)}" ry="{_f(ry)}"'
-            lines = [(np.c_[cx + rx * np.cos(a), cy + ry * np.sin(a)], True)]
-        elif kind in ("line", "pline", "poly", "curve", "blob"):
-            p = np.array(nums[: len(nums) // 2 * 2]).reshape(-1, 2)
-            if len(p) < 2 or (kind == "line" and len(p) != 2):
-                return None
-            closed = kind in ("poly", "blob")
-            el = (f'<path d="{_catmull(p, closed)}"' if kind in ("curve", "blob") else
-                  f'<{"polygon" if closed else "polyline"} points="' + " ".join(f"{_f(a)},{_f(b)}" for a, b in p) + '"')
-            lines = [(p, closed)]  # a smooth curve passes through its points: they measure it
-        elif kind == "path":
-            d = " ".join(w for w in words if not STYLE.fullmatch(w))
-            el, lines = f'<path d="{d}"', _flatten(d)
-            if not lines:
-                return None
-        elif kind == "arc":
-            cx, cy, r, a0, a1 = nums[:5]
-            a = np.radians(np.linspace(a0, a1, 24))
-            p = np.c_[cx + r * np.cos(a), cy + r * np.sin(a)]
-            el = (f'<path d="M{_f(p[0][0])} {_f(p[0][1])} A{_f(r)} {_f(r)} 0 {int(abs(a1 - a0) % 360 > 180)} '
-                  f'{int(a1 > a0)} {_f(p[-1][0])} {_f(p[-1][1])}"')
-            lines = [(p, False)]
-        else:
+    nums = [_num(w, n) for w in words if NUM.fullmatch(w)]
+    if len(nums) < {"rect": 4, "circle": 3, "ellipse": 4, "arc": 5}.get(kind, 0):
+        return None
+    if kind == "rect":
+        x, y, w, h = nums[:4]
+        r = next((min(_num(v[1:], n), w / 2, h / 2) for v in words if re.fullmatch("r" + NUM.pattern, v)), 0)
+        el = f'<rect x="{_f(x)}" y="{_f(y)}" width="{_f(w)}" height="{_f(h)}"' + (f' rx="{_f(r)}"' if r else "")
+        lines = [(np.array([(x, y), (x + w, y), (x + w, y + h), (x, y + h)]), True)]
+    elif kind in ("circle", "ellipse"):
+        cx, cy, rx = nums[:3]
+        ry, a = (nums[3] if kind == "ellipse" else rx), np.linspace(0, 2 * math.pi, 36, endpoint=False)
+        el = f'<ellipse cx="{_f(cx)}" cy="{_f(cy)}" rx="{_f(rx)}" ry="{_f(ry)}"'
+        lines = [(np.c_[cx + rx * np.cos(a), cy + ry * np.sin(a)], True)]
+    elif kind in ("line", "pline", "poly", "curve", "blob"):
+        p = np.array(nums[: len(nums) // 2 * 2]).reshape(-1, 2)
+        if len(p) < 2 or (kind == "line" and len(p) != 2):
             return None
-    except (ValueError, IndexError):
+        closed = kind in ("poly", "blob")
+        el = (f'<path d="{_catmull(p, closed)}"' if kind in ("curve", "blob") else
+              f'<{"polygon" if closed else "polyline"} points="' + " ".join(f"{_f(a)},{_f(b)}" for a, b in p) + '"')
+        lines = _path(_catmull(p, closed), n)[1] if kind in ("curve", "blob") else [(p, closed)]
+    elif kind == "path" and (got := _path(" ".join(w for w in words if not STYLE.fullmatch(w)), n)):
+        el, lines = f'<path d="{got[0]}"', got[1]
+    elif kind == "arc":
+        cx, cy, r, a0, a1 = nums[:5]
+        p = np.c_[cx + r * np.cos(a := np.radians(np.linspace(a0, a1, 24))), cy + r * np.sin(a)]
+        el = (f'<path d="M{_f(p[0][0])} {_f(p[0][1])} A{_f(r)} {_f(r)} 0 {int(abs(a1 - a0) % 360 > 180)} '
+              f'{int(a1 > a0)} {_f(p[-1][0])} {_f(p[-1][1])}"')
+        lines = [(p, False)]
+    else:
         return None
     for w in words:  # style: tokens only; anything else a drawer wrote is repaired or dropped
         k, _, v = w.partition("=")
-        if k in ("f", "fill", "s", "stroke"):
-            name = "fill" if k[0] == "f" else "stroke"
-            el += f' {name}="{v if v in TOKENS or v == "none" else ("muted" if name == "fill" else "ink")}"'
-        elif w in ("thin", "thick"):
-            el += f' class="{w}"'
-        elif w == "dash":
-            el += ' stroke-dasharray="6 6"'
+        name = {"f": "fill", "fill": "fill", "s": "stroke", "stroke": "stroke"}.get(k)
+        el += (f' {name}="{v if v in TOKENS or v == "none" else ("muted" if name == "fill" else "ink")}"' if name else
+               {"thin": ' class="thin"', "thick": ' class="thick"', "dash": ' stroke-dasharray="6 6"'}.get(w, ""))
     return el, lines
 
 
-def _samples(el: str, lines: list, m: np.ndarray) -> list[tuple[np.ndarray, str]]:
-    """Points along a shape's line, in its stroke's token, and inside it, in its fill's: what a pose shows."""
-    fill, stroke = re.search(r'fill="(\w+)"', el), re.search(r'stroke="(\w+)"', el)
-    out, edge = [], []
-    for p, closed in lines:
-        p = np.vstack([p, p[:1]]) if closed else p
-        edge += [a + (b - a) * np.linspace(0, 1, max(2, int(np.hypot(*(b - a)) / 1.5)))[:, None] for a, b in zip(p, p[1:])]
-    if fill and fill[1] != "none" and any(c for _, c in lines):
+def _samples(el: str, lines: list) -> tuple:
+    """A shape as its fill's token, its stroke's, points inside it (its outline among them) and points
+    along its line: what a pose shows and how far it reaches. Copies of a shape share them."""
+    f, s = (re.search(r'fill="(\w+)"', el) or [0, "none"])[1], (re.search(r'stroke="(\w+)"', el) or [0, None])[1]
+    edge = np.vstack([a + (b - a) * np.linspace(0, 1, max(2, min(400, int(np.hypot(*(b - a)) / 1.5))))[:, None]
+                      for p in (np.vstack([p, p[:1]]) if c else p for p, c in lines) for a, b in zip(p, p[1:])])
+    if f != "none":
         every = np.vstack([p for p, _ in lines])
-        gx, gy = np.meshgrid(*(np.arange(lo, hi, CELL) for lo, hi in zip(every.min(0), every.max(0))))
+        step = max(CELL, (every.max(0) - every.min(0)).max() / 160)  # never more than 160x160 points for one shape
+        gx, gy = np.meshgrid(*(np.arange(lo, hi, step) for lo, hi in zip(every.min(0), every.max(0))))
         g, inside = np.c_[gx.ravel(), gy.ravel()], np.zeros(gx.size, bool)
-        for p, closed in [(p, c) for p, c in lines if c]:  # even-odd, over every closed outline
+        for p, _ in lines:  # even-odd over every outline, an open one closed as SVG fills it
             for (x0, y0), (x1, y1) in zip(p, np.roll(p, -1, 0)):
                 inside ^= ((y0 > g[:, 1]) != (y1 > g[:, 1])) & (g[:, 0] < x0 + (g[:, 1] - y0) * (x1 - x0) / ((y1 - y0) or 1e-9))
-        out.append((g[inside], fill[1]))
-    if edge and not (stroke and stroke[1] == "none"):
-        out.append((np.vstack(edge), stroke[1] if stroke else "ink"))
-    return [(p @ m[:2, :2].T + m[:2, 2], t) for p, t in out if len(p)]
+    return f, s, (np.vstack([g[inside], edge]) if f != "none" else edge[:0]), edge
+
+
+def _recolour(f: str, s: str | None, fill: str | None) -> tuple[str, str | None]:
+    """A pose's colour on one shape: a mass takes it as its fill, a bare line as its stroke; paper stays."""
+    return (f, s) if not fill else (fill, s) if f not in ("none", "paper") else (f, fill if f == "none" and s != "paper" else s)
 
 
 def _matrix(s: Shift, pivot) -> np.ndarray:
@@ -181,14 +214,12 @@ def _matrix(s: Shift, pivot) -> np.ndarray:
 
 
 def parse_drawing(text: str, member: story.Member) -> Drawing:
-    """A drawer's answer for this member, with what code enforces applied, or a story.Refusal.
-    A refusal for a pose that changes too little carries the compiled drawing as `.drawing`, so a
-    second answer that still does it can be used."""
+    """A drawer's answer for this member, with what code enforces applied, or a story.Refusal; one for a pose
+    that changes too little carries the compiled drawing as `.drawing`, for when a second answer still does it."""
     W, H = CANVAS.get(member.size, CANVAS["medium"])
-    items, pivots, nesting, hidden, raw, stack = {"": []}, {"": (W / 2, H / 2)}, {}, set(), {}, [""]
+    items, pivots, nesting, hidden, raw, stack, dense = {"": []}, {"": (W / 2, H / 2)}, {}, set(), {}, [""], 0
     for n, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        head, _, args = line.partition(" ")
+        head, _, args = (line := line.strip()).partition(" ")
         if not line or line.startswith(("```", "#", "<")) or line.endswith(":") or head in DROP:
             continue
         if head == "pose":
@@ -199,13 +230,15 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
                     if k in ("f", "s") and v in TOKENS:  # a recolour, by fill or by stroke
                         change.setdefault(part, {})["fill"] = v
                     elif k in ("x", "y", "r", "s", "o") and NUM.fullmatch(v):
-                        change.setdefault(part, {})[k] = float(v)
+                        change.setdefault(part, {})[k] = _num(v, n)
         elif head == "part":
             w = args.split()
             try:
-                pid, pivot = w[0], (float(w[w.index("pivot") + 1]), float(w[w.index("pivot") + 2]))
-            except (IndexError, ValueError):
+                pid, pivot = re.fullmatch(r"[\w-]+", w[0])[0], (_num(w[w.index("pivot") + 1], n), _num(w[w.index("pivot") + 2], n))
+            except (IndexError, ValueError, TypeError):
                 raise story.Refusal(n, f"a part needs an id and a pivot: part ID pivot X Y; got {line!r}")
+            if len(items) > PARTS:
+                raise story.Refusal(n, f"more than {PARTS} parts: draw fewer")
             if pid not in items:  # a part opened again goes on where it was left
                 items[stack[-1]].append(("part", pid))
                 items[pid], pivots[pid], nesting[pid] = [], pivot, stack[-1]
@@ -216,22 +249,23 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         else:
             copies = [np.eye(3)]
             while m := re.match(r"(rep|ring)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)", line):
-                try:
-                    k, a, b = int(m[2]), float(m[3]), float(m[4])
-                except ValueError:
-                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, A and B numbers; got {line!r}")
+                k, a, b = _num(m[2], n), _num(m[3], n), _num(m[4], n)
+                if k != int(k) or not 1 <= k * len(copies) <= COPIES:
+                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, {COPIES} copies at most in all; got {line!r}")
                 line, head, args = f"{m[5]} {m[6]}", m[5], m[6]
                 copies = [c @ _matrix(Shift(x=i * a, y=i * b) if m[1] == "rep" else Shift(turn=360 * i / k), (a, b))
-                          for c in copies for i in range(max(1, min(k, 72)))]
-            shape = _shape(head, args)
-            if shape is None and not re.search(r"\d", line):
-                continue  # a sentence of prose among the commands: nothing to draw, nothing lost
-            if shape is None:
+                          for c in copies for i in range(int(k))]
+            shape = _shape(head, args, n)
+            if shape is None and re.search(r"\d", line):  # prose among the commands has no numbers: skipped
                 raise story.Refusal(n, f"cannot read {line!r}: see the drawing format")
-            for c in copies:
+            if shape and (dense := dense + len(copies) * sum(map(len, (smp := _samples(*shape))[2:]))) > DENSE:
+                raise story.Refusal(n, "the drawing is too dense by here: draw fewer or smaller shapes")
+            for c in copies if shape else ():
                 t = "" if (c == np.eye(3)).all() else ' transform="matrix(%s)"' % " ".join(
                     _f(v) for v in (c[0, 0], c[1, 0], c[0, 1], c[1, 1], c[0, 2], c[1, 2]))
-                items[stack[-1]].append((f"{shape[0]}{t}/>", _samples(shape[0], shape[1], c)))
+                items[stack[-1]].append((f"{shape[0]}{t}/>", smp, c))
+                if stack[-1] == "" and not (((e := smp[3] @ c[:2, :2].T + c[:2, 2]) >= 0) & (e <= (W, H))).all():  # no pose moves the root
+                    raise story.Refusal(n, f"{line!r} reaches outside the canvas {W}x{H}; keep it inside, or put it in a part")
     for what, have, how in (("parts", items, "part ID pivot X Y ... end"), ("poses", raw, "pose NAME | PART ...")):
         missing = [p for p in getattr(member, what) if p not in have]
         if missing:
@@ -239,18 +273,22 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     for pid in [p for p in items if p and BEHIND.search(p)]:  # backgrounds, highlights, glows: behind
         holder = items[nesting[pid]]
         holder.insert(0, holder.pop(holder.index(("part", pid))))
-    poses, grids, lo, hi = {}, {}, np.array([W, H], float), np.zeros(2)
+    poses, grids = {}, {}
     for name in member.poses:
         given = {p: c for p, c in raw[name].items() if p in items}
         poses[name] = {p: Shift(c.get("x", 0.0), c.get("y", 0.0), c.get("r", 0.0), c.get("s", 1.0),
                                 c.get("o", 0.0 if p in hidden else 1.0), c.get("fill")) for p, c in given.items()}
         poses[name].update({p: Shift(opacity=0.0) for p in hidden if p not in given})
-        _clamp(poses[name], items, pivots, W, H)
-        pts, toks = _paint(items, pivots, poses[name], "")
-        grids[name] = _grid(pts, toks, W, H)
-        lo, hi = (np.minimum(lo, pts.min(0)), np.maximum(hi, pts.max(0))) if len(pts) else (lo, hi)
-    pad = 3  # half the thickest line a look draws, so the box holds the stroke too
-    box = tuple(float(v) for v in (lo[0] - pad, lo[1] - pad, max(1, hi[0] - lo[0]) + 2 * pad, max(1, hi[1] - lo[1]) + 2 * pad))
+        _clamp(poses[name], items, pivots, nesting, W, H)
+        grids[name] = _grid(*_paint(items, pivots, poses[name], ""), W, H)
+    # The box: every pose, faint or not, and the way between two that turn a part differently (a turn swings
+    # wide; a move or a scale stays between its ends), with the look's reach around it.
+    mix = lambda a, b, t: {p: Shift(*(u + (v - u) * t for u, v in zip(astuple(a.get(p, Shift()))[:5], astuple(b.get(p, Shift()))[:5]))) for p in {*a, *b}}
+    turns = lambda a, b: any(a.get(p, Shift()).turn != b.get(p, Shift()).turn for p in {*a, *b})
+    pts = np.vstack([_paint(items, pivots, mix(poses[a], poses[b], t), "", seen=1e-6)[0] for a in member.poses for b in member.poses
+                     if a == b or a < b and turns(poses[a], poses[b]) for t in ((0,) if a == b else (0.25, 0.5, 0.75))])
+    lo, hi = (pts.min(0), pts.max(0)) if len(pts) else (np.array([W / 2, H / 2]),) * 2
+    box = tuple(float(v) for v in (*(lo - PAD), *(np.maximum(hi - lo, 1) + 2 * PAD)))
     frags = {p: "".join(f'<g data-part="{i[1]}"/>' if i[0] == "part" else i[0] for i in its) for p, its in items.items()}
     drawing = Drawing(member.id, box, frags, pivots, nesting, poses)
     weak = [f"{b} changes {np.mean(grids[a] != grids[b]):.1%} of the canvas from {a}"
@@ -262,20 +300,22 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     return drawing
 
 
-def _paint(items, pivots, shifts, pid, m=np.eye(3), opacity=1.0, fill=None, only=None, keep=True):
-    """The samples of a part and what it holds (or only of `only` within it) under a pose, back to
-    front, as (points, token numbers)."""
+def _paint(items, pivots, shifts, pid, m=np.eye(3), opacity=1.0, fill=None, seen=0.5):
+    """The samples of a part and what it holds under a pose, back to front, as (points, token numbers).
+    A shape counts from opacity `seen`: half for what a pose shows, any for how far it reaches."""
     s = shifts.get(pid, Shift()) if pid else Shift()
     m, opacity, fill = m @ _matrix(s, pivots[pid]), opacity * s.opacity, s.fill or fill
     pts, toks = [np.zeros((0, 2))], [np.zeros(0, int)]
     for it in items[pid]:
         if it[0] == "part":
-            p, t = _paint(items, pivots, shifts, it[1], m, opacity, fill, only, keep or it[1] == only)
+            p, t = _paint(items, pivots, shifts, it[1], m, opacity, fill, seen)
             pts.append(p), toks.append(t)
-        elif opacity >= 0.5 and keep:
-            for p, tok in it[1]:
-                tok = fill if fill and tok not in ("paper", "none") else tok
-                pts.append(p @ m[:2, :2].T + m[:2, 2]), toks.append(np.full(len(p), TOKENS.index(tok) + 1 if tok in TOKENS else 0))
+        elif opacity >= seen:
+            (f, s, inner, edge), mc = it[1], m @ it[2]
+            f, s = _recolour(f, s, fill)
+            for p, tok in ((inner, f), (edge, s or "ink")):
+                if tok != "none":
+                    pts.append(p @ mc[:2, :2].T + mc[:2, 2]), toks.append(np.full(len(p), TOKENS.index(tok) + 1))
     return np.vstack(pts), np.concatenate(toks)
 
 
@@ -288,23 +328,21 @@ def _grid(pts, toks, W, H):
     return g
 
 
-def _clamp(shifts, items, pivots, W, H):
-    """Each moved part, outermost first, nudged (and shrunk if it must) until its pose sits inside the
-    canvas. A nudge is in the part's own frame, so a part inside a turned one may take a second try."""
-    room = np.array([W - 2 * EDGE, H - 2 * EDGE])
-    for pid in [p for p in items if p in shifts]:
+def _clamp(shifts, items, pivots, nesting, W, H):
+    """Each part, outermost first, moved or not, faint or not, nudged (and shrunk if it must) into the canvas.
+    A nudge is in the part's own frame, so a part inside a turned one may take a second try."""
+    for pid in [p for p in items if p]:
+        frame, up = np.eye(3), nesting[pid]
+        while up:  # where its holders, already nudged, put it
+            frame, up = _matrix(shifts.get(up, Shift()), pivots[up]) @ frame, nesting[up]
         for _ in range(3):
-            s = shifts[pid]
-            pts, _ = _paint(items, pivots, shifts, "", only=pid, keep=False)
-            if (s.x, s.y, s.turn, s.scale) == (0, 0, 0, 1) or not len(pts):
+            s, (pts, _) = shifts.get(pid, Shift()), _paint(items, pivots, shifts, pid, frame, seen=0)
+            lo, hi = (pts.min(0), pts.max(0)) if len(pts) else (np.full(2, float(EDGE)),) * 2
+            k = min(1.0, *(np.array([W - 2 * EDGE, H - 2 * EDGE]) / np.maximum(hi - lo, 1e-9)))
+            d = np.maximum(0, EDGE - lo) - np.maximum(0, hi - (W - EDGE, H - EDGE))
+            if k >= 1 and (abs(d) < 0.01).all():
                 break
-            lo, hi = pts.min(0), pts.max(0)
-            k = min(1.0, *(room / np.maximum(hi - lo, 1e-9)))
-            dx = max(0, EDGE - lo[0]) - max(0, hi[0] - (W - EDGE))
-            dy = max(0, EDGE - lo[1]) - max(0, hi[1] - (H - EDGE))
-            if k >= 1 and abs(dx) < 0.01 and abs(dy) < 0.01:
-                break
-            shifts[pid] = Shift(float(s.x + dx), float(s.y + dy), s.turn, float(s.scale * k), s.opacity, s.fill)
+            shifts[pid] = Shift(float(s.x + d[0]), float(s.y + d[1]), s.turn, float(s.scale * k), s.opacity, s.fill)
 
 
 # The look -----------------------------------------------------------------------------------------
@@ -375,15 +413,15 @@ def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
     if key in _HANDED:
         return _HANDED[key]
     col, rnd, out = look.colours, random.Random(f"{look.seed}:{drawing.member}:{pid}"), []
-    jig = lambda m: _f(float(m[0]) + rnd.gauss(0, 0.8 * look.wobble))
+    jig = lambda m: _f(float(m[0]) + rnd.gauss(0, 0.8 * look.wobble))  # a hand's unevenness; arc flags left alone
+    shake = lambda a: {k: NUM.sub(jig, v) if k in ("points", "d") and not re.search(r"[Aa]", v) else v for k, v in a.items()}
     el = lambda tag, at: f"<{tag} " + " ".join(f'{k}="{v}"' for k, v in at.items()) + "/>"
     for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", drawing.parts[pid]):
         at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
         if "data-part" in at:
             out.append(el(tag, at))
             continue
-        f, s = at.get("fill", "none"), at.get("stroke")
-        f, s = (fill, s) if fill and f not in ("none", "paper") else (f, fill if fill and f == "none" and s != "paper" else s)
+        f, s = _recolour(at.get("fill", "none"), at.get("stroke"), fill)
         mass = f not in ("none", "paper")
         if look.fill == "flat" and mass and s is None:
             s = "none"
@@ -399,19 +437,14 @@ def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
             if look.wobble:  # set down a touch off true, about its own centre
                 at["transform"] = (at.get("transform", "") + f" rotate({_f(rnd.gauss(0, 0.8 * look.wobble))} "
                                    f"{_f(float(at['x']) + w / 2)} {_f(float(at['y']) + h / 2)})").strip()
-        for k in ("points", "d") if look.wobble else ():  # a hand's unevenness (arc flags are left alone)
-            if k in at and not re.search(r"[Aa]", at[k]):
-                at[k] = NUM.sub(jig, at[k])
+        at = shake(at) if look.wobble else at
         if look.shadow and mass:
             plate = {k: v for k, v in at.items() if k not in ("fill-opacity", "stroke")}
             out.append(el(tag, plate | {"fill": _mix(col["paper"], col["muted"], 0.55), "stroke": "none", "transform":
                        f"translate({_f(look.shadow)} {_f(look.shadow)}) {at.get('transform', '')}".strip()}))
         out.append(el(tag, at))
         if look.wobble >= 0.6 and at.get("stroke") != "none":  # a sketcher's second pass, a little off the first
-            again = at | {"fill": "none", "stroke-width": _f(width * 0.5), "stroke-opacity": "0.6"}
-            for k in ("points", "d"):
-                if k in again and not re.search(r"[Aa]", again[k]):
-                    again[k] = NUM.sub(jig, again[k])
+            again = shake(at | {"fill": "none", "stroke-width": _f(width * 0.5), "stroke-opacity": "0.6"})
             if tag in ("rect", "ellipse"):
                 again["transform"] = f"{again.get('transform', '')} translate({_f(rnd.gauss(0, 1.2))} {_f(rnd.gauss(0, 1.2))})".strip()
             out.append(el(tag, again))

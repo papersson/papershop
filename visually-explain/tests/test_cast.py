@@ -105,12 +105,12 @@ def test_a_missing_part_or_pose_or_an_unreadable_line_is_refused():
 def test_every_pose_is_clamped_inside_the_canvas():
     d = cast.parse_drawing(KEY_CARD.replace("card x=4 y=-12", "card x=90 y=-80"), CARD)
     x, y, w, h = d.box
-    assert x >= 0 and y >= 0 and x + w <= 200 and y + h <= 200
+    assert min(x, y) + cast.PAD >= cast.EDGE - 0.5 and max(x + w, y + h) - cast.PAD <= 200 - cast.EDGE + 0.5
     s = d.poses["falling"]["card"]
     assert s.x < 90 and s.y > -80  # nudged back, still moved and still turned
     wide = story.Member("row", "a row", ("bar",), ("a", "b"), "wide")
     r = cast.parse_drawing("part bar pivot 160 80\n rect 20 60 280 40\nend\npose a\npose b | bar s=1.4\n", wide)
-    assert r.box[0] >= 0 and r.box[0] + r.box[2] <= 320 + 1
+    assert r.box[0] + cast.PAD >= cast.EDGE - 0.5 and r.box[0] + r.box[2] - cast.PAD <= 320 - cast.EDGE + 0.5
 
 
 def test_backgrounds_go_behind_what_they_sit_with():
@@ -156,3 +156,87 @@ def test_the_brief_names_the_canvas_the_parts_and_the_other_members():
     b = cast.brief(wide, plan(cast_=(CARD, wide)))
     assert "Canvas 320x160" in b and "Parts: slot0, slot1." in b and "Poses: empty; clash." in b
     assert "key_card (one key to be stored)" in b and "Look: warm, mechanical" in b
+
+
+# What a breaker from another model family found (~/drafts/studio-rewrite/breakers/parts/cast-codex.md).
+
+SQ = story.Member("m", "a thing", ("p",), ("a", "b"), "medium")
+
+
+def one(shape, poses="pose a\npose b | p r=30 f=accent2", pivot="100 100"):
+    return cast.parse_drawing(f"part p pivot {pivot}\n {shape}\nend\n{poses}\n", SQ)
+
+
+def drawn(d):
+    """The box without the line's reach: the geometry itself."""
+    x, y, w, h = d.box
+    return x + cast.PAD, y + cast.PAD, x + w - cast.PAD, y + h - cast.PAD
+
+
+def test_shapes_that_no_pose_moves_are_held_inside_the_canvas_too():
+    d = one("rect -20 40 250 80 f=accent", "pose a\npose b | p f=accent2")
+    x0, _, x1, _ = drawn(d)
+    assert x0 >= cast.EDGE - 0.5 and x1 <= 200 - cast.EDGE + 0.5
+    with pytest.raises(story.Refusal) as e:  # the root never moves, so it cannot be nudged: sent back
+        cast.parse_drawing("rect -20 40 250 80 f=accent\npart p pivot 100 100\n rect 50 50 9 9\nend\npose a\npose b | p r=40\n", SQ)
+    assert e.value.line == 1
+
+
+def test_curves_arcs_and_open_fills_are_measured_as_drawn():
+    _, _, _, y1 = drawn(one("curve 20 20 20 100 180 100 180 20", "pose a\npose b | p f=accent2 o=0.9"))
+    assert y1 > 105  # the cubic through those points bulges below its lowest point
+    x0, y0, x1, y1 = drawn(one("path M90 100 A40 40 0 1 1 110 100"))
+    assert y1 - y0 > 70  # a near-full circle, not a short line between its ends
+    x0, y0, x1, y1 = drawn(one("path M20 20 L180 20 L180 180 f=accent s=none", "pose a\npose b | p f=accent2"))
+    assert (x0, y0) == (20, 20) and (x1, y1) == (180, 180)  # SVG fills an open path as if closed
+
+
+def test_the_box_holds_the_thickest_line_and_the_shadow_of_every_look():
+    assert cast.PAD >= 6.0 * 1.6 * 1.3 / 2 and cast.PAD >= 4.0
+    d = one("rect 10 10 180 180 f=accent s=ink thick", "pose a | p x=100\npose b | p f=accent2")
+    assert drawn(d)[2] <= 200 - cast.EDGE + 0.5
+
+
+def test_the_box_holds_a_turn_on_its_way_between_two_poses():
+    x0, y0, x1, y1 = drawn(one("rect 10 10 180 180 f=accent", "pose a\npose b | p r=90 f=accent2"))
+    assert x0 < -20 and x1 > 220  # half way round, the square's corners reach 100 ± 127
+
+
+def test_a_pose_that_draws_the_same_picture_is_refused():
+    with pytest.raises(story.Refusal, match="b changes"):
+        one("rect 30 30 140 140 f=accent s=ink thick", "pose a\npose b | p f=accent")
+
+
+def test_a_faint_part_is_still_held_inside_the_canvas():
+    d = one("rect 40 40 120 120 f=accent", "pose a | p o=0.4 x=200\npose b")
+    assert d.poses["a"]["p"].x < 200 and drawn(d)[2] <= 200 - cast.EDGE + 0.5
+
+
+def test_path_data_is_read_and_written_again_never_passed_through():
+    assert 'd="M20 20 L180 40 L100 180 Z"' in one("path M20  20,L180 40 L100 180 Z f=accent").parts["p"]
+    for bad in ('path M20 20L40 40"style="fill:red;stroke:red', "path M20 20 L40 40 &", "path M20 20 L40", "path L20 20 30 30"):
+        with pytest.raises(story.Refusal) as e:
+            one(bad)
+        assert e.value.line == 2
+
+
+def test_numbers_must_be_finite_and_near_the_canvas():
+    for bad in ("circle 100 100 1e999", "rect 0 0 100000 100000 f=accent"):
+        with pytest.raises(story.Refusal, match="line 2"):
+            one(bad)
+    for poses in ("pose a | p r=1e999\npose b", "pose a | p x=1e999\npose b"):
+        with pytest.raises(story.Refusal, match="line 4"):
+            one("rect 50 50 90 90 f=accent", poses)
+    with pytest.raises(story.Refusal, match="line 1"):
+        one("rect 50 50 90 90 f=accent", pivot="nan 100")
+
+
+def test_repetition_is_counted_and_bounded():
+    with pytest.raises(story.Refusal, match="line 2"):
+        one("ring 0 100 100 circle 100 50 10")
+    with pytest.raises(story.Refusal, match="line 2"):
+        one("rep 72 0 0 rep 72 0 0 rep 72 0 0 rep 72 0 0 circle 100 50 10")
+    with pytest.raises(story.Refusal, match="too dense"):  # each line within bounds, the whole far too heavy
+        one("\n ".join(["ring 72 100 100 rect -2000 -2000 2000 2000 f=accent"] * 5))
+    with pytest.raises(story.Refusal, match="parts"):  # nested ever deeper, past what a drawing can mean
+        one("".join(f"part q{i} pivot 1 1\n" for i in range(2000)) + "circle 100 100 50")
