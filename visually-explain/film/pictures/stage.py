@@ -87,15 +87,6 @@ CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG lar
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
 VEIL_QUIET, VEIL_POINTED = cast.VEIL_QUIET, cast.VEIL_POINTED  # a window set back on a dark ground (cast, beside its ring)
-DESK = "#ECEEF0"    # on a dark ground, as the camera closes in on a window, the ground around it turns to this light desk:
-                    # a frame half dark ground and half light window loses the window's labels to the text reader (the
-                    # loan film's "Item barcode" mid-zoom: read whole in 0 of 20 noisy reads on night, 19 of 20 on paper
-                    # or with the ground light), and a window's label is excused before its term's sentence only where
-                    # it is read whole: every new window film on a dark look failed the frozen test's term check
-DESK_CLOSE = 0.01   # the ground is wholly the desk from this much closer than the whole stage: at once, as the camera sets
-                    # off. Turned slowly over the zoom (to 1.15), the whole frame's change of light while the window's
-                    # type grows left the encoder's noise on the labels: night read "Item barcode" whole at 4.5 s in 0 of
-                    # 3 films; turned at once, in 3 of 3 (and old paper's own zoom misses it in 10 of 31 frames too)
 RING = 6            # the line around a pointed part, in pixels; it sits this far again outside the part
 CUT = 14            # px of ground around a flat member resting in another: the gap of a paper cut-out
 LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each member's box it stops
@@ -1037,16 +1028,14 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
         aim = camera(timeline, t)
         views = aim if len(aim) == 2 else (aim,)
         tall = HEIGHT / len(views)
-        here = scene(timeline, t)
-        grounds = [ground(timeline.look, drawings, v, here) for v in views]  # as frame draws each view's ground
-        for a, box, op in here:
+        for a, box, op in scene(timeline, t):
             d = drawings.get(a.member)
             if a.kind != "drawing" or d is None or d.screen is None or op < SEEN:
                 continue
             level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
+            strong = outline_step(timeline.look, d.screen.app, a, t, op, level) >= OUTLINE
             rise = RISE * (1 - ease((t - a.enter) / ENTER))
             for j, (cx, cy, z) in enumerate(views):
-                strong = outline_step(timeline.look, d.screen.app, a, t, op, level, grounds[j]) >= OUTLINE
                 b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] + rise - cy) * z, box[2] * z, box[3] * z)
                 if not _overlaps(b, (0, j * tall, WIDTH, tall)):
                     continue
@@ -1093,28 +1082,17 @@ def _luma(c: str) -> float:
     return 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
 
 
-def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level: float, ground: str | None = None) -> float:
+def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level: float) -> float:
     """Grey levels between the ground and a window's frame as drawn at t (its frame line is the least of what
     stands off the ground at its edge; the body inside it stands off more): faded on a light ground, under its
-    veil on a dark one."""
+    veil on a dark one. The ground keeps the look's own colour through every shot."""
     frame = screens.PALETTES[app]["frame"]
-    if dark(look):  # the frame line, veiled with the window, against the ground as drawn there (the desk, close in)
+    if dark(look):  # the frame line, veiled with the window, against the ground
         shown, over_rest, over_all = veils(a, t, op, level, look)
         grey = cast.veil(look.colours["paper"])
         line = cast._mix(cast._mix(frame, grey, over_rest), grey, over_all)
-        return shown * abs(_luma(ground or look.colours["paper"]) - _luma(line))
+        return shown * abs(_luma(look.colours["paper"]) - _luma(line))
     return op * (1 - (1 - max(POINTED, look.quiet)) * level) * abs(_luma(look.colours["paper"]) - _luma(frame))
-
-
-def ground(look: cast.Look, drawings: dict, view: tuple, seen: list) -> str:
-    """The ground a view is drawn on: the paper, or, on a dark ground with the camera closing in on a window (the
-    view's centre on one, closer than the whole stage), turning to DESK by DESK_CLOSE."""
-    (cx, cy, z), paper = view, look.colours["paper"]
-    if z <= 1.0 + 1e-3 or not dark(look) or not any(  # a camera settling home is on the whole stage
-            getattr(drawings.get(a.member), "screen", None) is not None and b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]
-            for a, b, _ in seen):
-        return paper
-    return cast._mix(paper, DESK, min(1.0, (z - 1.0) / DESK_CLOSE))
 
 
 def _ahead(frames_: dict, i: int) -> tuple:
@@ -1195,7 +1173,7 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     views, one above the other, each drawing only what it shows."""
     t, look = i / FPS, timeline.look
     seen, aim = scene(timeline, t), camera(timeline, t)
-    views, out, paper = aim if len(aim) == 2 else (aim,), [], look.colours["paper"]
+    views, out = aim if len(aim) == 2 else (aim,), []
     for j, (cx, cy, z) in enumerate(views):
         tall = HEIGHT / len(views)
         sight = (cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z)  # the stage this view shows
@@ -1207,21 +1185,17 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             body.append(_code(a, t, i, box, op, look.colours) if a.kind == "code" else
                         _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken))
-        bg = ground(look, drawings, (cx, cy, z), here)
         if len(views) == 2:
-            under = f'<rect x="{sight[0]:.2f}" y="{sight[1]:.2f}" width="{sight[2]:.2f}" height="{sight[3]:.2f}" fill="{bg}"/>' \
-                if bg != look.colours["paper"] else ""
             out.append(f'<svg x="0" y="{j * tall:.0f}" width="{WIDTH}" height="{tall:.0f}" viewBox="{sight[0]:.2f} '
-                       f'{sight[1]:.2f} {sight[2]:.2f} {sight[3]:.2f}">{under}{"".join(body + top)}</svg>')
+                       f'{sight[1]:.2f} {sight[2]:.2f} {sight[3]:.2f}">{"".join(body + top)}</svg>')
         else:
-            paper = bg
             view = (f'<g transform="translate({WIDTH / 2} {HEIGHT / 2}) scale({z:.4f}) translate({-cx:.2f} {-cy:.2f})">', "</g>") \
                 if abs(z - 1) > 1e-4 else ("", "")
             out.append(view[0] + "".join(body + top) + view[1])
     if len(views) == 2:  # the line between the halves
         out.append(f'<rect x="0" y="{HEIGHT / 2 - LINE_MIN:.1f}" width="{WIDTH}" height="{2 * LINE_MIN:.1f}" fill="{look.colours["ink"]}"/>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
-            f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{paper}"/>'
+            f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
             + "".join(out) + "</svg>")
 
 

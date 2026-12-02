@@ -675,13 +675,10 @@ def test_a_beat_that_reads_a_window_names_few_enough_drawings_beside_it_for_the_
 
 
 @pytest.mark.parametrize("look", ["night | calm", "cut | calm", "words | ice", "paper | calm", "paper"])
-def test_closing_in_on_a_window_on_a_dark_ground_turns_the_ground_to_a_light_desk(look):
-    """The frozen test's text reader loses a window's labels on a frame half dark ground and half light window (the
-    loan film's "Item barcode" mid-zoom, read whole in 0 of 20 noisy reads on night and 19 of 20 with the ground
-    light), and a window's label is excused before its term's sentence only where it is read whole. So on a dark
-    ground, wherever the camera's view is centred on a window closer than the whole stage, the ground is the desk
-    by zoom 1 + DESK_CLOSE; on the whole stage, or on a light ground, it is the paper; and every whole window the
-    stage declares still has its outline against the ground as drawn."""
+def test_a_close_shot_of_a_window_keeps_the_looks_own_ground(look):
+    """A dark film stays dark: closing in on a window, the ground is the look's own paper on every frame, in every
+    look (the coordinator's decision: the ground is not turned light for the frozen test's reader, whose mid-zoom
+    reading is reported to its writer). The film has close shots of its windows, and still declares them."""
     import re
     from test_legible import speak
     root = Path(__file__).parent / "fixtures" / "loan"
@@ -692,16 +689,11 @@ def test_closing_in_on_a_window_on_a_dark_ground_turns_the_ground_to_a_light_des
     paper, closes = tl.look.colours["paper"], 0
     for i in range(0, round(tl.seconds * stage.FPS), 5):
         aim = stage.camera(tl, i / stage.FPS)
-        if len(aim) == 2:
-            continue
-        bg = re.search(r'<rect width="1920" height="1080" fill="(#\w+)"/>', stage.frame(tl, d, i))[1]
-        on = any(a.member in p.screens and b[0] <= aim[0] <= b[0] + b[2] and b[1] <= aim[1] <= b[1] + b[3]
-                 for a, b, _ in stage.scene(tl, i / stage.FPS))
-        want = stage.DESK if stage.dark(tl.look) and on and aim[2] >= 1 + stage.DESK_CLOSE else paper if aim[2] <= 1.001 or not stage.dark(tl.look) else None
-        closes += want == stage.DESK
-        assert want is None or bg == want, (look, i, aim, bg)
-    assert closes > 0 or not stage.dark(tl.look)
-    assert stage.standing(tl, d)  # its windows are still declared
+        svg = stage.frame(tl, d, i)
+        assert re.search(r'<rect width="1920" height="1080" fill="(#\w+)"/>', svg)[1] == paper, (look, i)
+        assert "#ECEEF0" not in svg  # the desk it once turned to
+        closes += len(aim) == 3 and aim[2] > 1.15
+    assert closes > 0 and stage.standing(tl, d)
 
 
 def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outline():

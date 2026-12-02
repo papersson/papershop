@@ -180,10 +180,11 @@ member no chapter uses.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's
-  `field` colour, which reads on the window, not on the ground. As the camera closes in on a window there, the
-  ground around it turns to a light desk (`stage.DESK`, at once as the camera sets off): a frame half dark ground and half
-  light window loses the window's labels to the frozen test's text reader, and a label of a window is excused
-  before its term's sentence only where it is read whole.
+  `field` colour, which reads on the window, not on the ground. The ground keeps the look's own colour through a
+  close shot: a dark film stays dark. Known: the frozen test excuses a window's label before its term's sentence
+  only where its reader reads the label whole, and on a frame in the middle of a zoom it can lose a word ("Item" of
+  "Item barcode"; old paper's own zoom reads it whole in 24 of 34 frames), more often on a dark ground; such a
+  window film may fail "term introduced before use" until the test's reader is fixed (reported to its writer).
 - **Screens are declared.** `film.json` declares a window for all the time any of it can be read
   (`stage.standing`), with its `window`, the box of its outline on the frame as drawn and its labels as drawn
   (`screens.labels`: names, never values), so the test lets those labels show before their sentences (the
