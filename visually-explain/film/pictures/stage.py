@@ -1193,3 +1193,9 @@ def _code(a: Actor, t: float, i: int, box, op: float, col) -> str:
                    f'fill="{seen["muted"]}">{r + 1}</text><text x="{x + pad + CODE_GUTTER * MONO * fs:.1f}" '
                    f'y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" xml:space="preserve">{"".join(spans)}</text>')
     return "".join(out) + "</g>"
+
+
+# The seam: figures and cards (pictures/figure.py) draw over the stage, and a chapter without either is the
+# stage's alone. The only place the stage knows of them.
+from . import figure as _figure  # noqa: E402
+stage, frame = _figure.seam(stage, frame)

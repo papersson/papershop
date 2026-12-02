@@ -182,11 +182,15 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
 
 # Laying it out ------------------------------------------------------------------------------------
 
+WEIGHTS = {400: "Geist-Regular.otf", 500: "Geist-Medium.otf", 600: "Geist-SemiBold.otf"}  # the Geist the frames have
+
+
 @functools.cache
-def _advances() -> dict[int, float]:
+def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
     """Each character's advance in Geist SemiBold, in ems, read from the font file the frames are drawn with
-    (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight."""
-    path = FONTS / "Geist-SemiBold.otf"
+    (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight.
+    Another weight's file when one is named: where each letter of a line set in it stands."""
+    path = FONTS / name
     b = path.read_bytes()
     u16 = lambda o: int.from_bytes(b[o:o + 2], "big")
     at = {b[12 + 16 * i:16 + 16 * i]: int.from_bytes(b[20 + 16 * i:24 + 16 * i], "big") for i in range(u16(4))}
@@ -213,13 +217,15 @@ def family(value: str) -> str:
     return "Geist Mono" if re.fullmatch(r"[\d\s.,:/+-]+", value) else "Geist"
 
 
-def advance(text: str, size: float, font: str = "Geist") -> float:
+def advance(text: str, size: float, font: str = "Geist", weight: int | None = None) -> float:
     """How wide a text is as a screen draws it in `font`: Geist Mono's MONO em a character, else Geist's own
-    advances, an arrow as Geist shapes it; a character Geist does not have (Chinese, Greek) a whole em."""
+    advances, an arrow as Geist shapes it; a character Geist does not have (Chinese, Greek) a whole em. With
+    a weight, Geist's advances at the nearest weight the frames have, instead of SemiBold's."""
     if font != "Geist":
         return len(text) * MONO * size
+    table = _advances(WEIGHTS[min(WEIGHTS, key=lambda w: abs(w - weight))]) if weight else _advances()
     plain = ARROW.sub("", text)
-    return (sum(_advances().get(ord(ch), 1.0) for ch in plain) + MONO * (len(text) - len(plain))) * size
+    return (sum(table.get(ord(ch), 1.0) for ch in plain) + MONO * (len(text) - len(plain))) * size
 
 
 def fit(text: str, width: float, size: float, font: str = "Geist") -> str:

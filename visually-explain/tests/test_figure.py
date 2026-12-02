@@ -1,0 +1,613 @@
+"""Figures: a picture drawn for one idea, its '>' lines, what the parser refuses, and its frames.
+
+Three figures invented on the fixture films' topics (tests/fixtures/figures/): a key going through a hash
+function into its slot, a log entry copied from a leader to its followers, and TCP's handshake drawn as
+arrows between two lines. Each refusal has a test that fires it and a near miss that passes.
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from film import cast, figure, story, words
+from film.pictures import figure as runtime
+from film.pictures import frames, stage
+
+FIXTURES = Path(__file__).parent / "fixtures"
+FIGURES = FIXTURES / "figures"
+SVG = {f.stem: f.read_text() for f in sorted(FIGURES.glob("*.svg"))}
+CARD = (FIXTURES / "hash" / "cast" / "card.txt").read_text()
+
+HASH_PLAN = """\
+T Where a key goes in a hash table
+R A hash function adds up a key's letters, and the remainder after dividing by the number of slots picks its slot.
+X five slots; owl: o=15, w=23, l=12, 15+23+12=50; 50 mod 5 = 0, so slot 0
+L paper
+C card | one entry, a key word with its value | key_word, value_tag | in_hand, filed, matched | small
+F hashing | a key's trip through the hash function into its slot
+H 1 A key's letters add up to one number, and the remainder picks its slot. | hash function, remainder | opens: a card in hand | closes: owl resting in slot 0
+"""
+
+HASH = """\
+T Where does owl go?
+B A key needs a home.
+S Here is a card with one key on it, the word owl.
+> card.in_hand (owl) @owl
+S We want to file it in a table of five slots, and find it again later on.
+> card.filed @file
+S Five slots means five places where a key could end up.
+> hold
+B The letters become one number.
+S Owl goes into a *hash function*, which turns a word into a number.
+> hashing.draw in_arrow @goes
+> hashing.show func_name @hash
+S It adds each letter's place in the alphabet: fifteen, twenty-three and twelve.
+> hashing.show sum @adds
+> hashing.look func, key @fifteen
+S Added up, those three make fifty.
+> hashing.write sum (50) @fifty
+S The same word always makes the same number, every single time.
+> hashing.look sum
+B The remainder picks the slot.
+S Now divide fifty by five, the number of slots, and keep the *remainder*.
+> hashing.show mod @remainder
+S Fifty leaves nothing over, so the remainder is zero.
+> hashing.look mod @nothing
+> hashing.write title (owl goes to slot 0) @zero
+S So owl travels along the road to slot zero, and rests there.
+> hashing.draw out_arrow @travels
+> hashing.move key -> in_slot0 @rests
+> hashing.tint slot0 accent @rests
+T Same key, same slot
+B Finding it again takes the same road.
+S To find owl later, we add its letters again and get fifty again.
+> card.matched (owl) @find
+S Fifty leaves remainder zero again, so we look in slot zero first.
+> card.in_hand (slot 0) @zero
+S And there it is, waiting, with no search through the other slots.
+> card.matched @there
+"""
+
+
+RAFT_PLAN = """\
+T How a leader copies a log entry
+R The leader appends an entry to its log, sends a copy to every follower, and once a majority holds it the entry is committed.
+X three servers; the leader S1 appends entry 4, x = 9; S2 and S3 store it; 2 of 3 is a majority, so the commit index goes from 3 to 4
+L paper
+C card | one server, its name and what it holds | key_word, value_tag | in_hand, filed, matched | small
+F replication | a log entry copied from the leader to its followers
+H 1 An entry is safe once a majority of servers hold it. | majority, committed | opens: the leader alone | closes: entry four committed on two of three
+"""
+
+RAFT = """\
+B A leader keeps the log.
+S Server one leads, and every change starts in its log.
+> card.in_hand (S1) @leads
+S Three entries are already there, copied to everyone and safe.
+> card.filed @three
+S Now a client asks the leader to set x to nine.
+> card.matched (x to 9) @nine
+B The entry travels to the followers.
+S The leader adds entry four to the end of its own log first.
+> replication.show l4 @adds
+> replication.look leader_log @adds
+S Then it sends a copy of the entry down to each follower.
+> replication.draw to_f2, to_f3 @sends
+> replication.show copy2, copy3 @copy
+S Server two stores its copy in the same place in its log.
+> replication.move copy2 -> in_f2 @stores
+S Server three does the same, a moment later.
+> replication.move copy3 -> in_f3 slowly @same
+B Two copies are enough.
+S Two of the three servers now hold entry four, which is a *majority*.
+> replication.show majority @majority
+> replication.look l4, copy2 @two
+S So the leader marks the entry *committed*, and it can never be lost.
+> replication.show committed @committed
+> replication.tint l4 accent @committed
+S Its commit index moves from three to four.
+> replication.write commit (commit index: 4) @four
+T Two of three
+B Every follower learns it.
+S With the next heartbeat, the followers hear that entry four is committed too.
+> card.in_hand (S2) @followers
+S Each one applies it, and x becomes nine on every server.
+> card.matched (x is 9) @nine
+S A server that was away catches up the same way, one entry at a time.
+> card.filed @catches
+"""
+
+TCP_PLAN = """\
+T How TCP opens a connection
+R Before any data, the client and the server trade three messages, SYN, SYN-ACK and ACK, each confirming the other's sequence number.
+X client seq 100; server seq 300; SYN seq=100; SYN-ACK seq=300 ack=101; ACK ack=301
+L paper
+C card | the page the browser asked for | key_word, value_tag | in_hand, filed, matched | small
+F handshake | the three messages between client and server, drawn down two lines
+H 1 Three messages open a connection: each side confirms the other's number. | handshake, sequence number | opens: a browser asking for a page | closes: both sides connected
+"""
+
+TCP = """\
+B A browser wants a page.
+S Your browser wants a page from example.com, so first it has to open a connection.
+> handshake.look browser @browser
+S On one side is the client, on the other side the server, and time runs down the page.
+> handshake.look client, server @client
+B Three messages open it.
+S The client sends SYN, carrying its *sequence number*, which is one hundred.
+> handshake.draw syn @sends
+> handshake.show syn_label, packet @SYN
+> handshake.move packet -> at_server @hundred
+S The server answers with SYN-ACK: its own number, three hundred, and one hundred one.
+> handshake.draw synack @answers
+> handshake.show synack_label @answers
+> handshake.hide packet @answers
+S That second number says it got one hundred, and expects one hundred one next.
+> handshake.look synack_label @expects
+S The client confirms with ACK and three hundred one, and counts on to one hundred one.
+> handshake.draw ack @confirms
+> handshake.show ack_label @ACK
+> handshake.write next (next=101) @counts
+B Both sides know both numbers.
+S Each side has now heard the other one confirm its own number.
+> card.in_hand (100, 300) @number
+S Nothing else is sent until both numbers are known on both sides.
+> card.filed @both
+S A lost message is simply sent again, with the very same number.
+> card.matched @again
+B Connected.
+S That trade of three messages is called the *handshake*.
+> handshake.show name @handshake
+S Both sides are now connected, and the page itself can finally start to flow.
+> handshake.write client_state (connected) @connected
+> handshake.write server_state (connected) @connected
+"""
+
+
+def plan_of(text: str, **svgs) -> story.Plan:
+    return story.parse_plan(text, 1, {**SVG, **svgs})
+
+
+def speak(s: story.Sentence) -> words.Spoken:
+    """Word times about as Kokoro says them, and a quiet tone under them, without the voice."""
+    t, starts, ends = 0.0, [], []
+    for w in s.words:
+        starts.append(t)
+        t += 0.1 + 0.055 * len(w)
+        ends.append(t)
+        t += 0.05
+    n = int(t * words.RATE)
+    return words.Spoken((0.1 * np.sin(np.arange(n) * 0.05)).astype(np.float32), tuple(starts), tuple(ends))
+
+
+def drawings_for(plan: story.Plan) -> dict[str, cast.Drawing]:
+    return {m: cast.parse_drawing(CARD, plan.cast[m]) for m in plan.cast}
+
+
+def staged(plan_text: str, chapter_text: str):
+    plan = plan_of(plan_text)
+    ch = story.parse_chapter(chapter_text, plan, 1)
+    spoken = [speak(s) for s in ch.sentences]
+    look = cast.look(plan)
+    return plan, ch, spoken, stage.stage(ch, plan, drawings_for(plan), spoken, look)
+
+
+def swap(text: str, old: str, new: str) -> str:
+    assert old in text, old
+    return text.replace(old, new, 1)
+
+
+def drawing_refused(svg: str, match: str, name="hashing", plan=HASH_PLAN):
+    with pytest.raises(story.Refusal, match=match) as e:
+        story.parse_plan(plan, 1, {**SVG, name: svg})
+    return e.value
+
+
+def chapter_refused(text: str, match: str, plan_text=HASH_PLAN, **svgs):
+    with pytest.raises(story.Refusal, match=match) as e:
+        story.parse_chapter(text, plan_of(plan_text, **svgs), 1)
+    return e.value
+
+
+def passes(text: str, plan_text=HASH_PLAN, **svgs) -> story.Chapter:
+    return story.parse_chapter(text, plan_of(plan_text, **svgs), 1)
+
+
+# The three figures and their chapters ----------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["hash", "raft", "tcp"])
+def test_each_invented_figure_and_its_chapter_parse(name):
+    plan_text, text = globals()[name.upper() + "_PLAN"], globals()[name.upper()]
+    ch = passes(text, plan_text)
+    fid = next(f for f in ch.figures if f)
+    fig = plan_of(plan_text).figures[fid]
+    assert 45 <= len(fig.source.splitlines()) <= 120 and len(fig.parts) >= 15  # near the spike's size
+    assert story.plan_text(plan_of(plan_text)).count(f"F {fid} | ") == 1
+    assert any(c.verb.startswith("f.") for s in ch.sentences for c in s.changes)
+
+
+def test_a_figure_plan_round_trips_and_its_drawing_is_needed():
+    plan = plan_of(HASH_PLAN)
+    again = story.parse_plan(story.plan_text(plan), 1, SVG)
+    assert again.figures["hashing"].source == plan.figures["hashing"].source
+    with pytest.raises(story.Refusal, match="has no drawing: write it as cast/hashing.svg"):
+        story.parse_plan(HASH_PLAN, 1)
+    with pytest.raises(story.Refusal, match="F id \\| what it stands for"):
+        story.parse_plan(swap(HASH_PLAN, "F hashing | a key's trip through the hash function into its slot", "F hashing"), 1, SVG)
+
+
+def test_the_verbs_reach_the_state_a_sentence_ends_in():
+    plan = plan_of(HASH_PLAN)
+    ch = passes(HASH)
+    fig, st = plan.figures["hashing"], figure.initial(plan.figures["hashing"])
+    assert st.shown["sum"] == 0.0 and st.drawn["in_arrow"] == 0.0
+    for s in ch.sentences:
+        for c in s.changes:
+            if c.verb.startswith("f."):
+                st = figure.apply(fig, st, c)
+    assert st.shown["sum"] == st.shown["mod"] == st.shown["func_name"] == 1.0
+    assert st.drawn == {"in_arrow": 1.0, "out_arrow": 1.0}
+    assert st.text["sum"] == "50" and st.text["title"] == "owl goes to slot 0"
+    assert st.at == {"key": "in_slot0"} and st.tint == {"slot0": "accent"}
+    assert ch.figures == ("", "hashing", "hashing", "")
+    assert ch.cards == ((0, "Where does owl go?"), (3, "Same key, same slot"))
+
+
+def test_slowly_and_home_and_quiet_are_read():
+    text = swap(HASH, "> hashing.move key -> in_slot0 @rests", "> hashing.move key -> in_slot0 slowly @rests")
+    text = swap(text, "> hashing.look sum\n", "> hashing.quiet func_label\n")
+    ch = passes(text)
+    move = next(c for s in ch.sentences for c in s.changes if c.verb == "f.move")
+    assert move.slow and move.what == "key>in_slot0"
+    assert any(c.verb == "f.quiet" and c.what == "func_label" for s in ch.sentences for c in s.changes)
+    home = swap(text, "> hashing.tint slot0 accent @rests", "> hashing.move key -> home")
+    assert passes(home)
+
+
+# What the parser refuses: the chapter ------------------------------------------------------------------
+
+def test_refuses_a_part_place_or_verb_the_figure_does_not_have():
+    chapter_refused(swap(HASH, "> hashing.show sum @adds", "> hashing.show total @adds"), "hashing has no part 'total'")
+    chapter_refused(swap(HASH, "-> in_slot0", "-> in_slot9"), "hashing has no place 'in_slot9'")
+    chapter_refused(swap(HASH, "> hashing.show sum @adds", "> hashing.spin sum @adds"), "hashing is a figure; its verbs are")
+    chapter_refused(swap(HASH, "> hashing.draw out_arrow", "> hashing.draw sum"), "draws a line marked data-draw")
+    chapter_refused(swap(HASH, "> hashing.write sum (50)", "> hashing.write func (50)"), "func is not a <text>")
+    chapter_refused(swap(HASH, "> hashing.tint slot0 accent", "> hashing.tint slot0 red"), "a colour of the film by name")
+    passes(swap(HASH, "> hashing.show sum @adds", "> hashing.show sum, func_label @adds"))  # near miss: both are parts
+
+
+def test_refuses_an_at_word_not_in_its_sentence():
+    chapter_refused(swap(HASH, "> hashing.show sum @adds", "> hashing.show sum @sums"), "@sums: the sentence has no words 'sums'")
+    passes(swap(HASH, "> hashing.show sum @adds", "> hashing.show sum @letter's"))
+
+
+def test_refuses_more_lines_in_a_figure_sentence_than_an_honest_figure_needs():
+    four = swap(HASH, "> hashing.tint slot0 accent @rests", "> hashing.tint slot0 accent @rests\n> hashing.look table")
+    chapter_refused(four, "a fourth change in one sentence; at most 3 in a figure beat")
+    assert story.FIGURE_CHANGES == 3
+    passes(HASH)  # near miss: that sentence with three
+
+
+def test_the_limit_of_lines_is_what_the_invented_figures_need():
+    sizes = [len(s.changes) for name in ("hash", "raft", "tcp")
+             for ch in [passes(globals()[name.upper()], globals()[name.upper() + "_PLAN"])]
+             for s in ch.sentences if ch.figures[s.beat]]
+    assert len(sizes) == 22 and sizes.count(3) == 4 and max(sizes) == story.FIGURE_CHANGES
+
+
+def test_refuses_a_look_at_more_parts_than_it_can_hold():
+    chapter_refused(swap(HASH, "> hashing.look func, key @fifteen", "> hashing.look func, key, table, title @fifteen"),
+                    "a look at 4 parts; it holds at most 3")
+    passes(swap(HASH, "> hashing.look func, key @fifteen", "> hashing.look func, key, table @fifteen"))
+
+
+def test_a_figure_beat_shows_the_figure_and_nothing_else():
+    mixed = swap(HASH, "> hashing.show sum @adds", "> card.filed @adds")
+    chapter_refused(mixed, "this beat shows the figure hashing: a beat that names a figure shows the figure and nothing else")
+    other = swap(HASH, "> card.filed @file", "> hashing.show sum @file")
+    chapter_refused(other, "this beat shows the stage")
+    passes(swap(HASH, "> hashing.look sum\n", "> hold\n"))  # near miss: a hold is allowed in a figure beat
+
+
+def test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it():
+    shown = SVG["hashing"].replace('<text id="func_name" data-hidden=""', '<text id="func_name"')
+    r = chapter_refused(HASH, "shows the term 'hash function' as the beat begins", hashing=shown)
+    assert r.line == HASH.splitlines().index("B The letters become one number.") + 1
+    later = swap(HASH, "> hashing.show func_name @hash\n", "")
+    later = swap(later, "> hashing.show sum @adds", "> hashing.show sum, func_name @adds")
+    assert passes(later)  # near miss: shown on a sentence after the one that introduces it
+    written = swap(HASH, "> hashing.write sum (50) @fifty", "> hashing.write sum (the remainder) @fifty")
+    chapter_refused(written, "shows the term 'remainder' before the sentence that introduces it")
+    passes(swap(HASH, "> hashing.write title (owl goes to slot 0) @zero", "> hashing.write title (the remainder is 0) @zero"))
+
+
+def test_refuses_two_texts_that_overlap_at_the_end_of_a_sentence():
+    svg = SVG["hashing"].replace('<rect id="in_slot0"', '<rect id="on_sum" data-place="" x="860" y="440" width="200" height="120"/>\n  <rect id="in_slot0"')
+    over = swap(HASH, "> hashing.move key -> in_slot0 @rests", "> hashing.move key -> on_sum @rests")
+    chapter_refused(over, "the text on line .* and sum .* overlap while both can be read", hashing=svg)
+    hidden = swap(over, "> hashing.tint slot0 accent @rests", "> hashing.hide sum @rests")
+    passes(hidden, hashing=svg)  # near miss: the number it would cover has gone
+
+
+def test_refuses_type_shrunk_under_the_floor_by_a_move():
+    svg = SVG["hashing"].replace('<rect id="in_slot0"', '<rect id="tiny" data-place="" x="1515" y="262" width="200" height="60"/>\n  <rect id="in_slot0"')
+    chapter_refused(swap(HASH, "-> in_slot0", "-> tiny"), r"\('owl'\) is shown at 25 px; words on screen are at least 34 px",
+                    hashing=svg)
+    passes(HASH)  # near miss: in_slot0 shows it at 36 px
+
+
+def test_refuses_a_written_text_that_runs_out_of_its_box_or_the_frame():
+    chapter_refused(swap(HASH, "(50)", "(15 + 23 + 12 = 50 in all)"), "sum .* starts inside the box on line 25 \\(func\\)|starts inside the box on line")
+    chapter_refused(swap(HASH, "(owl goes to slot 0)", "(owl goes to slot 0 " + "and stays there for ever and ever " * 2 + ")"),
+                    "title .* runs out of the frame")
+    passes(swap(HASH, "(50)", "(50 in all)"))  # near miss: still inside
+
+
+def test_refuses_a_card_too_wide_twice_in_a_row_or_with_a_term_too_soon():
+    chapter_refused(swap(HASH, "T Same key, same slot", "T Same key, same slot, every single time you look"),
+                    "a card of 9 words; a card is a heading of at most 8")
+    chapter_refused(swap(HASH, "T Same key, same slot", "T Unmistakably identical keys, unmistakably identical slots, "
+                                                       "everywhere, forevermore"), "the card is .* px wide at 80 px")
+    chapter_refused(swap(HASH, "T Same key, same slot", "T Same key\nT same slot"), "a second card in a row")
+    chapter_refused(swap(HASH, "T Where does owl go?", "T Where does the remainder go?"),
+                    "the card shows 'remainder' before the sentence that introduces it")
+    chapter_refused(swap(HASH, "T Same key, same slot\nB Finding it again takes the same road.\n", "T Same key, same slot\n"),
+                    "a sentence comes after its B line \\(a card stands between beats\\)")
+    passes(swap(HASH, "T Same key, same slot", "T The remainder picks it"))  # near miss: after its sentence
+
+
+# What the parser refuses: the drawing ---------------------------------------------------------------
+
+@pytest.mark.parametrize("bad, match", [
+    ('<image href="owl.png" x="0" y="0" width="10" height="10"/>', "an <image> brings a file"),
+    ('<rect x="0" y="0" width="10" height="10" fill="url(https://e.com/p.svg)"/>', "only url\\(#id\\)"),
+    ('<rect x="0" y="0" width="10" height="10" xlink:href="#x"/>', "xlink:href= brings something from outside"),
+    ('<script>alert(1)</script>', "a script can make"),
+    ('<style>text { font-family: Comic Sans }</style>', "a style sheet"),
+    ('<rect x="0" y="0" width="10" height="10" style="fill: red"/>', "no style attribute"),
+    ('<rect x="0" y="0" width="10" height="10" onclick="go()"/>', "onclick= is a script"),
+    ('<text x="100" y="1000" font-size="40" font-family="Arial">hi</text>', "Geist or Geist Mono"),
+    ('<rect x="0" y="0" width="10" height="10" fill="#ff0000"/>', "colours are the film's, by name"),
+    ('<rect x="0" y="0" width="10" height="10" fill="bar"/>', "colours are the film's, by name"),
+    ('<text x="100" y="1000" font-size="33">small</text>', "is set at 33 px; words on screen are at least 34 px"),
+    ('<text x="1800" y="1000" font-size="40">past the edge</text>', "runs out of the frame"),
+    ('<text x="100" y="1000" font-size="40"><tspan>a</tspan></text>', "a <tspan> cannot be measured"),
+    ('<rect id="glow" data-draw="" x="0" y="0" width="10" height="10"/>', "data-draw is on a <line>"),
+    ('<path id="bent" data-draw="" d="M 0 0 W 5 5"/>', "cannot be read"),
+    ('<rect x="0" y="0" width="10" height="10" data-glow=""/>', "data-glow: the drawing's marks are"),
+    ('<animate attributeName="x" to="5"/>', "motion is the chapter's"),
+    ('<text x="50%" y="1000" font-size="40">half</text>', "a number of pixels"),
+    ('<rect x="0" y="0" width="10" height="10" opacity="50%"/>', "a number from 0 to 1"),
+    ('<text x="100" y="1000" font-size="40" font-weight="bolder">heavy</text>', "400, 500 or 600"),
+])
+def test_refuses_what_makes_the_drawing_unmeasurable_or_not_the_same_every_time(bad, match):
+    svg = SVG["hashing"].replace("</svg>", bad + "\n</svg>").replace("<svg ", '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ', 1)
+    drawing_refused(svg, match)
+
+
+@pytest.mark.parametrize("good", [
+    '<text x="100" y="1000" font-size="34" font-family="Geist Mono">floor</text>',  # at the floor, in the other font
+    '<g data-app="windows"><rect x="0" y="960" width="300" height="100" fill="bar" stroke="frame"/></g>',  # its own colours
+    '<path id="curve" data-draw="" d="M 100 1000 Q 200 900 300 1000" stroke="ink" fill="none"/>',  # a curve, flattened
+    '<rect x="0" y="0" width="10" height="10" fill="url(#head)"/>',  # a reference inside the drawing
+])
+def test_near_misses_the_drawing_passes(good):
+    plan = story.parse_plan(HASH_PLAN, 1, {**SVG, "hashing": SVG["hashing"].replace("</svg>", good + "\n</svg>")})
+    assert "hashing" in plan.figures
+
+
+def test_refuses_a_doctype_a_wrong_canvas_and_texts_over_each_other_as_first_seen():
+    drawing_refused('<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]>\n' + SVG["hashing"], "no DOCTYPE or ENTITY")
+    drawing_refused(SVG["hashing"].replace('viewBox="0 0 1920 1080"', 'viewBox="0 0 1280 720"'), "a figure is the whole frame")
+    drawing_refused(SVG["hashing"].replace("</svg>", '<text x="130" y="150" font-size="40">over the title</text>\n</svg>'),
+                    "as the figure is first seen, .* overlap while both can be read")
+    drawing_refused(SVG["hashing"].replace('width="300" height="180" rx="18"', 'width="200" height="180" rx="18"'),
+                    "as the figure is first seen, the text on line 14 .* starts inside the box on line 13 and runs 18 px")
+    story.parse_plan(HASH_PLAN, 1, {**SVG, "hashing": SVG["hashing"].replace(  # near miss: hidden, so not read at once
+        "</svg>", '<text id="later" data-hidden="" x="130" y="150" font-size="40">over the title</text>\n</svg>')})
+
+
+def test_the_length_of_a_curve_is_measured_flattened():
+    plan = plan_of(HASH_PLAN)
+    fig = plan.figures["hashing"]
+    assert abs(fig.drawn["in_arrow"] - 256) < 0.5
+    assert 330 < fig.drawn["out_arrow"] < 350  # its chord is 330; the S-curve is a little longer
+
+
+# On the clock ---------------------------------------------------------------------------------------
+
+# Every fixture film's chapter 1 (test_legible.film: its own drawings, a steady voice) at BASE (b775a16): the
+# timeline's repr and every frame's SVG, and hash's chapter file. A film without a figure is the stage's alone.
+AT_BASE = {"hash": "e7bd7dea7b475c81", "mrna": "a25eaea0e1ecc5c6", "tcp": "a48417d4b826772e", "fridge": "4cbf983239bebb97",
+           "chain": "fe4e8ad876efb620", "closure": "a1c8e2e94f527031", "tcp2": "0238cecda5d9ca5e", "raft": "10780f3615d27401"}
+HASH_MP4_AT_BASE = "5bb0e8676889fe04"
+
+
+@pytest.mark.parametrize("name", sorted(AT_BASE))
+def test_a_film_without_a_figure_stages_and_draws_as_it_did_before(name):
+    import test_legible
+    plan, ch, drawings, tl = test_legible.film(name)
+    assert type(tl) is stage.Timeline and not ch.figures and not ch.cards
+    h = hashlib.sha256(repr(tl).encode())
+    for i in range(frames.frame_count(tl)):
+        h.update(stage.frame(tl, drawings, i).encode())
+    assert h.hexdigest()[:16] == AT_BASE[name]
+
+
+def test_a_film_without_a_figure_renders_the_same_file_as_before(tmp_path):
+    import test_legible
+    plan, ch, drawings, tl = test_legible.film("hash")
+    frames.render(tl, drawings, tmp_path / "hash.mp4")
+    assert hashlib.sha256((tmp_path / "hash.mp4").read_bytes()).hexdigest()[:16] == HASH_MP4_AT_BASE
+
+
+DIGEST = """
+import hashlib, sys
+sys.path[:0] = ["tests"]
+import test_figure as T
+from film.pictures import frames, stage
+for name in ("hash", "raft", "tcp"):
+    plan, ch, spoken, tl = T.staged(getattr(T, name.upper() + "_PLAN"), getattr(T, name.upper()))
+    d = T.drawings_for(plan)
+    h = hashlib.sha256(repr(tl.sentences).encode())
+    for i in range(frames.frame_count(tl)):
+        h.update(stage.frame(tl, d, i).encode())
+    print(name, h.hexdigest())
+"""
+
+
+def test_the_same_figure_gives_the_same_frames_twice_and_under_another_hash_seed():
+    here = Path(__file__).parent.parent
+    runs = [subprocess.run([sys.executable, "-c", DIGEST], cwd=here, capture_output=True, text=True, check=True,
+                           env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(here)}).stdout
+            for seed in ("0", "1", "4242")]
+    assert runs[0] == runs[1] == runs[2] and runs[0].count("\n") == 3
+
+
+def test_the_stage_is_given_holds_and_silence_and_the_timeline_keeps_the_true_speech_times():
+    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    assert isinstance(tl, runtime.Timeline)
+    spans = tl.sentences
+    first = [k for k, s in enumerate(ch.sentences) if s.beat == 3][0]  # after the card between beats
+    rest = spans[first][0] - spans[first - 1][1]
+    assert abs(rest - (stage.REST + stage.EXIT + stage.BREATH + runtime.PAD_BETWEEN)) < 1e-3
+    assert abs(spans[0][0] - (stage.LEAD_IN + runtime.PAD_START)) < 1e-3  # the card at the start
+    assert all(abs((e - s) - sp.seconds) < 1e-3 for (s, e), sp in zip(spans, spoken))
+    assert round(tl.seconds * stage.FPS) % frames.ALIGN == 0
+    # the stage saw no figure line, and nothing on the stage moves while a figure is wholly in
+    fig = next(o for o in tl.overlays if o.kind == "figure")
+    assert all(not a.moves or all(m.t1 <= fig.t0 + fig.fade_in or m.t0 >= fig.t1 for m in a.moves) for a in tl.tracks)
+
+
+def test_the_cards_time_is_silence_in_the_chapters_sound():
+    from film import sound
+    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    mix, _ = sound.track(tl, spoken)
+    card = next(o for o in tl.overlays if o.kind == "card" and o.t0 > 0)
+    quiet = mix[int(card.t0 * words.RATE):int((card.t1 + card.fade_out) * words.RATE)]
+    assert len(quiet) > 2 * words.RATE and not quiet.any()  # no voice and no key while the card is up
+    k = next(k for k, s in enumerate(ch.sentences) if s.beat == 3)
+    at = int(tl.sentences[k][0] * words.RATE)
+    assert np.abs(mix[at:at + 2400]).max() > 0  # the voice starts where its sentence is said to
+
+
+def test_a_figure_comes_and_goes_in_the_rest_between_beats_without_a_jump():
+    for name in ("hash", "raft", "tcp"):
+        plan, ch, spoken, tl = staged(globals()[name.upper() + "_PLAN"], globals()[name.upper()])
+        ends = {b: max(e for (s, e), x in zip(tl.sentences, ch.sentences) if x.beat == b) for b in range(len(ch.beats))}
+        starts = {b: min(s for (s, e), x in zip(tl.sentences, ch.sentences) if x.beat == b) for b in range(len(ch.beats))}
+        for o in tl.overlays:
+            for i in range(round(tl.seconds * stage.FPS)):  # eased over a dozen frames, or cut under one wholly in
+                a, b = o.alpha(i / stage.FPS), o.alpha((i + 1) / stage.FPS)
+                covered = any(p.alpha((i + 1) / stage.FPS) >= 0.999 for p in tl.overlays if p.t0 > o.t0)
+                assert abs(b - a) < 0.25 or covered, (name, o, i)
+            for b in range(len(ch.beats)):  # never coming or going while a sentence is said
+                for t in (o.t0, o.t0 + o.fade_in, o.t1, o.t1 + o.fade_out):
+                    assert not starts[b] < t < ends[b] or math.isinf(t), (name, o, b)
+        if ch.figures[0]:
+            assert tl.overlays[0].t0 == 0.0  # a chapter may begin on a figure
+        if ch.figures[-1]:
+            assert math.isinf(tl.overlays[-1].t1)  # and end on one
+
+
+def test_a_moment_wholly_in_a_figure_does_not_draw_the_stage():
+    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    d = drawings_for(plan)
+    svg = stage.frame(tl, d, round(40 * stage.FPS))
+    assert ">five slots<" in svg and 'data-part' not in svg and svg.count("<svg") == 1
+    middle = stage.frame(tl, d, round((next(o for o in tl.overlays if o.kind == "figure").t0 + 0.2) * stage.FPS))
+    assert 'data-part' not in middle and ">five slots<" in middle  # coming in over the stage, which is drawn under it
+    assert len(middle) > len(stage.frame(tl, d, round(40 * stage.FPS)))
+
+
+def test_what_a_figure_looks_like_at_its_moments(tmp_path):
+    """Pixels: the key's card fill lands in slot 0 when the sentence says it rests there, the arrow is drawn
+    along its length, and a look leaves the rest quiet but readable."""
+    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    d, look = drawings_for(plan), cast.look(plan)
+    move = next(e for e in tl.events if e.verb == "move")
+    draw = next(e for e in tl.events if e.verb == "draw" and e.parts == ("out_arrow",))
+
+    def at(t):
+        frames.still(tl, d, t, tmp_path / "s.png")
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "s.png"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                           capture_output=True, check=True)
+        return np.frombuffer(r.stdout, np.uint8).reshape(1080, 1920, 3).astype(int)
+
+    hexrgb = lambda h: np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)])
+    before, after = at(move.t0 - 0.1), at(move.t1 + 0.5)
+    slot = (slice(285, 295), slice(1585, 1595))  # inside slot 0, where the key's card rests, left of its word
+    assert np.abs(before[slot] - hexrgb(look.colours["paper"])).max() < 6
+    assert np.abs(after[slot] - hexrgb(look.colours["accent2"])).max() < 6
+    home = (slice(440, 450), slice(140, 160))  # where the key was drawn
+    assert np.abs(after[home] - hexrgb(look.colours["paper"])).max() < 6
+    half = at(draw.t0 + (draw.t1 - draw.t0) * 0.5)
+    ink = hexrgb(look.colours["ink"])
+    near = lambda img, y, x: np.abs(img[y - 4:y + 4, x - 4:x + 4] - ink).sum(axis=2).min() < 40
+    assert near(half, 510, 1240) and not near(half, 310, 1470)  # its start is drawn, its end not yet
+
+
+def test_findings_name_what_is_wrong_only_for_a_moment():
+    plan = plan_of(TCP_PLAN)
+    ch = story.parse_chapter(TCP, plan, 1)
+    found = runtime.findings(ch, plan, [speak(s) for s in ch.sentences])
+    assert (3, "figure handshake: synack_label arrives while packet leaves") in [(k, w) for k, _, w in found]
+    rplan = plan_of(RAFT_PLAN)
+    rch = story.parse_chapter(RAFT, rplan, 1)
+    rfound = runtime.findings(rch, rplan)  # no voice: word times guessed
+    assert {k for k, _, w in rfound if "overlap while both can be read" in w} == {5, 6}  # the copies leaving the leader
+    assert all(isinstance(k, int) and isinstance(t, float) and isinstance(w, str) for k, t, w in found + rfound)
+    hplan = plan_of(HASH_PLAN)
+    assert runtime.findings(story.parse_chapter(HASH, hplan, 1), hplan) == []  # the key's arc clears every word
+    calm = story.parse_chapter(swap(TCP, "> handshake.hide packet @answers\n", ""), plan, 1)
+    assert not any("leaves" in w for _, _, w in runtime.findings(calm, plan, [speak(s) for s in calm.sentences]))
+    assert runtime.findings(story.parse_chapter((FIXTURES / "hash" / "ch1.txt").read_text(), story.parse_plan(
+        (FIXTURES / "hash" / "plan.txt").read_text(), 1), 1), story.parse_plan((FIXTURES / "hash" / "plan.txt").read_text(), 1)) == []
+
+
+def _frame_at(video: Path, t: float) -> np.ndarray:
+    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1", "-f", "rawvideo",
+                        "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)
+    return np.frombuffer(r.stdout, np.uint8).reshape(1080, 1920, 3).astype(int)
+
+
+def _still_at(tl, d, t: float, tmp: Path) -> np.ndarray:
+    frames.still(tl, d, t, tmp / "x.png")
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp / "x.png"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                       capture_output=True, check=True)
+    return np.frombuffer(r.stdout, np.uint8).reshape(1080, 1920, 3).astype(int)
+
+
+def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
+    """The real stage, frames, sound and join, with the writers, drawer and voice replaced: make writes the
+    figure's drawing beside the cast's, and a redo reads it back and draws the chapter again with it."""
+    import asyncio
+    from film import make, writers
+    texts = {"ch": HASH}
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(writers, "plan", lambda *a, **k: (plan_of(HASH_PLAN), HASH_PLAN))
+    monkeypatch.setattr(writers, "chapter", lambda plan, n, **k: (story.parse_chapter(texts["ch"], plan, n), texts["ch"]))
+    monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: CARD)
+    monkeypatch.setattr(words, "speak", lambda text, ws, keep: speak(story.Sentence(text, tuple(ws), (), (), 0)))
+    film = tmp_path / "film"
+    asyncio.run(make.make("where a key goes in a hash table", 1, film))
+    assert (film / "cast" / "hashing.svg").read_text() == SVG["hashing"]
+    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    t = next(e for e in tl.events if e.verb == "move").t1 + 0.5
+    assert np.abs(_frame_at(film / "film.mp4", t) - _still_at(tl, drawings_for(plan), t, tmp_path)).mean() < 2.0
+    texts["ch"] = swap(HASH, "(owl goes to slot 0)", "(owl lands in slot 0)")
+    asyncio.run(make.redo(film, 1, "say lands"))
+    plan, ch, spoken, tl = staged(HASH_PLAN, texts["ch"])
+    seen, want = _frame_at(film / "film.mp4", t), _still_at(tl, drawings_for(plan), t, tmp_path)
+    assert np.abs(seen - want).mean() < 2.0
+    title = (slice(90, 170), slice(110, 700))
+    assert np.abs(seen[title] - want[title]).mean() < 4.0
+

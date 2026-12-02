@@ -25,6 +25,7 @@ Everything a film is made of is text a person can read, kept as the models wrote
 plan.txt          the plan
 ch1.txt …         one file per chapter
 cast/<id>.txt     one drawing per cast member
+cast/<id>.svg     a figure's drawing, the whole frame ("Figures")
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
@@ -72,6 +73,8 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   list is in `prompts/plan.md`) and typeset by code in that application's own colours, never drawn.
   Its parts are its fields, rows, messages, properties, grids, buttons and select; it is a cast member
   of size `screen` with the one pose `shown`.
+- `F id | what it stands for`. Optional, and only from the polishing pass: a figure, a cast member whose
+  drawing is the whole frame, `cast/<id>.svg` ("Figures"). `Folder.plan()` reads a plan with its figures.
 - `H n point | terms it introduces | opens: … | closes: …`, one per chapter. A term belongs to exactly
   one chapter.
 
@@ -90,7 +93,8 @@ S That's a *collision*: two keys, one slot.
 - `S` one spoken sentence. `*term*` marks the sentence that introduces a term.
 - `>` one change on screen, at most two per sentence. `@word` names the word of this sentence the
   change lands on (`@word#2` for its second occurrence); without it the change starts with the
-  sentence.
+  sentence. In a figure beat the lines speak to the figure's parts, three at most ("Figures").
+- `T` a card: one line of type alone, between beats, without a voice ("Figures").
 
 | Change | Meaning |
 |---|---|
@@ -154,6 +158,96 @@ member no chapter uses.
 
 Every number behind these lives in one table in `pictures/stage.py` with its reason beside it.
 
+## Figures
+
+Made from the cast, a picture built for one idea (a pipeline with the real names on it, a value that
+changes on its way, a row that arrives) comes out as generic boxes. A figure is that picture drawn once,
+freely, as one SVG with named parts, and spoken to by name. It is for the polishing pass, which looks at
+stills and rewrites; the fast writers are not offered it. Its notation is `figure.py`, its clock and its
+frames `pictures/figure.py`.
+
+**The plan** declares it: `F pipe | a key's trip through the hash function`. Its drawing is
+`cast/pipe.svg`, and it is a cast member like any other: a chapter must use it.
+
+**The drawing.** All geometry is in it, inside its own canvas; the chapter never says where or how large.
+
+- `<svg viewBox="0 0 1920 1080">`: the whole frame. The paper under it is laid by the runtime.
+- A **part** is any element with an `id` (lower_snake, not a verb). Put what moves or lights together in
+  one `<g id=…>`; a part inside a part goes where it goes.
+- `data-hidden` on a part: hidden until a sentence shows it. `data-draw` on a `<line>`, `<polyline>`,
+  `<polygon>` or `<path>` with an id: undrawn until a sentence draws it along its length (a curve is
+  flattened to be measured); its arrowhead (`marker-end`) comes with its tip.
+- A **place** is a `<rect id=… data-place/>`. It is not drawn: a part moved there is centred in it, as
+  large as it holds. Draw the place at the size the part should have there.
+- **Colours by name**: `ink`, `paper`, `accent`, `accent2`, `muted` or `none`, the film's look
+  (`cast.look`), so a figure follows its film's ground. Inside `<g data-app="windows">` (or `browser`,
+  `excel`) that application's own colours by name (`screens.PALETTES`: `bar`, `body`, `text`, …): a
+  window looks like itself on any film's ground, as a screen does, and is still named, never a hex.
+- **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
+  (34 px) at the size it is shown, measured by the font's own advances (`screens.advance`). A text
+  starting inside a `<rect>` stays inside it.
+- `<defs>` with markers, gradients, clip paths are allowed; `url(#id)` is the only reference.
+
+**A figure beat.** A beat whose `>` lines name a figure shows the figure and nothing else, for the whole
+beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for twice the time:
+
+| Line | Meaning |
+|---|---|
+| `pipe.show a, b` | the parts appear, or return to full strength |
+| `pipe.hide a` | the part leaves |
+| `pipe.quiet a` | the part goes quiet, and stays so until it is shown |
+| `pipe.look a, b` | look here: these parts (at most 3) at full strength, every other part quiet, until the sentence ends |
+| `pipe.draw line` | a `data-draw` line is drawn along its length |
+| `pipe.move part -> place` | the part travels on an arc to the place, at the place's size, arriving on its word (`-> home`: back) |
+| `pipe.tint part accent` | the part takes a colour of the film by name |
+| `pipe.write text (new words)` | the text now reads that: what goes fades, the letters both share slide so the rest closes up, what comes fades in |
+| `hold` | nothing changes |
+
+At most three lines a sentence (`story.FIGURE_CHANGES`): something arrives, a line is drawn to it, a
+look at it; with `look`, most sentences need one or two. What a figure shows carries through the chapter,
+across stage beats; each chapter starts from the drawing as drawn. A part that has moved is drawn over
+what its group draws after it.
+
+**What the stage decides.** Each change's time is the stage's for its kind (`ENTER`, `EXIT`, `FOCUS`,
+`LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A figure comes in over whatever is there in the
+rest after the beat before it, which stays until the figure is wholly in, and goes in the rest after its
+last beat, with the stage's members, before the next voice: never a jump or a flash, never during a
+sentence. Beats of one figure in a row are one picture. While a figure is wholly in, the stage is not
+drawn.
+
+**A card.** `T Same key, same slot` between two beats, before the first or after the last: one line of
+Geist SemiBold at 80 px (`figure.CARD_FONT`) alone on the paper, wholly in for `CARD_HOLD` (2 s), with
+no voice. At most `CARD_WORDS` (8) words fitting the safe width; never two in a row; never a term before
+its sentence. The chapter makes room by silence: the stage is given that much silence before the next
+sentence (after the last, for a closing card), so the card comes in the rest after a beat, holds, goes,
+and a breath passes before the voice. The sentences after it and the chapter's end move later by the
+card's seconds (`PAD_BETWEEN` 2.45 s, `PAD_START` 2.75 s, `PAD_END` 2.05 s), and `film.json`'s times
+with them; the card has no entry there, since nothing is said.
+
+**What the parser refuses**, with the line (of the chapter, or of the drawing) and the reason: a part,
+place or verb the figure does not have; an `@word` not in its sentence; a `data-draw` the runtime cannot
+measure; anything that could make the same text give other frames (an `<image>`, a script, a style
+sheet or attribute, an external `href` or `url()`, an entity, a font other than the two, a colour not
+named); `<tspan>`, `<use>` and motion of the drawing's own; type under the floor, out of the frame, or
+running out of the box it starts in, as drawn and at the end of every sentence; two texts that overlap
+while both can be read, as first seen and at the end of every sentence (a copy lying exactly on what it
+copies reads as one); a term of the plan in a text shown before the sentence that introduces it, or
+any later chapter's; a fourth line in a sentence; a look at more than three parts; a beat that mixes a
+figure with the stage or another figure. No number limits the parts at full strength at rest: the
+invented figures show 13 at once at the end of a sentence.
+
+**Findings.** What is wrong only for a moment (two texts crossing during a move, words out of the frame
+on the way, a part arriving while another leaves) is not refused: `pictures.figure.findings(chapter,
+plan, spoken=None)` returns (sentence, second, what), word times guessed without a voice.
+
+**The seam.** The stage knows of figures at one place, its last line:
+`stage, frame = figure.seam(stage, frame)`. A chapter with no figure beat and no card goes to the stage
+as it is and comes back untouched. Otherwise the stage is given the chapter with figure beats as holds and
+cards as silence, and the timeline it returns carries the true speech times and the figures' and cards'
+tracks, which `frame` draws over it. Whoever stages a chapter (`stage.stage`) and asks for its frames
+(`stage.frame`, so `frames.render` and `frames.still`) gets figures without knowing of them.
+`pictures/__init__.py` imports the stage first, so the seam is in place before either module is used.
+
 ## The parts
 
 The package is `film`, and its modules are named for what a film is made of. Each has one job;
@@ -165,8 +259,9 @@ nothing else reaches into it.
 | `writers` | model calls: started ahead, streamed, a second attempt for a slow one, one repair turn | prompt → text |
 | `cast` | the drawing notation, compiled to shapes; poses; what code enforces on a drawing | text → `Drawing` |
 | `screens` | the screen notation, laid out as a window in its application's colours; a `Drawing` with a box a part | text → `Screen`, `Drawing` |
+| `figure` | a figure's drawing and `>` lines read and checked; the state after each sentence | SVG, lines → `Figure`, `Change` |
 | `words` | the voice kept warm; sentences in, audio and word times out | sentence → samples, word times |
-| `pictures` | `stage`: who is where, when, as a timeline. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
+| `pictures` | `stage`: who is where, when, as a timeline. `figure`: figure beats and cards on the clock, drawn over the stage. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |

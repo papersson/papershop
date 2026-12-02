@@ -68,6 +68,13 @@ class Folder:
             f.write(json.dumps({"step": step, "start": round(start - self.t0, 3), "end": round(end - self.t0, 3),
                                 "after": after}) + "\n")
 
+    def plan(self) -> story.Plan:
+        """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
+        plan is read back from its folder."""
+        text = (self.root / "plan.txt").read_text()
+        drawings = {p.stem: p.read_text() for p in sorted((self.root / "cast").glob("*.svg"))}
+        return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
+
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
         is accepted here: the drawing works, and nobody waits for a better one."""
