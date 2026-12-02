@@ -455,6 +455,27 @@ which calls a writer or a drawer:
   move, a figure's write) that the film finishes only after the next sentence has begun, which the
   sentence's still shows finished.
 
+## The scorecard
+
+`bin/film score DIR [--chapter N] [--json] [--save FILE] [--against FILE]` (`score.py`) sorts lint's findings, and a
+few numbers counted from the texts and the timeline, into eight dimensions in the owner's order of importance:
+`eye` (the eye knows where to go), `sync` (words and picture in step), `voice` (a person talking, no term before
+it is introduced), `breath` (time and space to digest), `picture` (the picture is the explanation), `real` (real
+names, not "item 2"), `clean` (nothing the sentence does not need), `look` (it looks made). Every rule of `lint`
+and `checked` is placed in exactly one dimension in `score.RULES`, with its reason; a test fails on a rule the
+table does not place. The numbers, each with its unit and the better direction: the most stage members at full
+strength at once while speaking (eye), the longest sentence (voice), seconds without speech a minute and the most
+changes landing in any ten seconds (breath), stand-in names on screen (real), the smallest words on the stage
+(look). Each dimension says what it does not see, which is a judge's (by pairs) and not measured here: `picture`
+is almost all that. No model is asked.
+
+The card is printed one line a dimension, then the findings by dimension as lint prints them. `--save` writes
+it as JSON, the frozen baseline of a polishing round; `--against` compares with one, says better, same or worse
+per dimension with what moved, and exits 1 when any dimension has more findings or a number moved the wrong
+way. A card records the rules and numbers it was made with, and a baseline made with others is refused (exit 2):
+a check may be added, and the baseline is then saved again, never loosened. `film score` takes as long as
+`film lint`, which it runs.
+
 Every refusal of render, sheet and still is `film: <what, where, why>` (a file with its line, and the line
 itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,
 names `plan.txt`), then, where a film exists, `nothing was changed`, and nothing after it. A path
