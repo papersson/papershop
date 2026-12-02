@@ -466,7 +466,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
 
     def long_beat():
         here = [s for s in sentences if s.beat == len(beats) - 1]
-        named = {w.split(".")[0] for s in here for c in s.changes for w in (c.who, c.what if c.verb in ("move", "link") else "") if w}
+        named = {w.split(".")[0] for s in here for c in s.changes
+                 for w in (c.who, c.what if c.verb in ("move", "link") else "") if w and w != "home"}  # home is a place
         shown = {w.split(":")[0] for w in named} & set(plan.screens)
         drawn = sorted(w for w in named if w.split(":")[0] not in plan.screens)
         if beats and shown and len(drawn) > MOST_BESIDE:

@@ -61,6 +61,15 @@ def test_run_3s_chapter_types_the_address_into_the_browser_and_is_staged():
     assert len(re.findall(r'y="69.0"[^>]*>www\.example\.com<', typed)) == 1  # in the bar once, set as typed
 
 
+def test_a_member_going_home_beside_a_screen_names_no_member_home():
+    """The first fixed run was refused once for 'browser beside 5 drawn members (auth_server, home, resolver, …)':
+    `resolver -> home` was counted as a member called home. Run 3's last beat, which names the browser and four
+    drawings, with the resolver going home."""
+    text = read("run3-ch1.txt").replace("> resolver.notebook @answer", "> resolver -> home @answer")
+    ch = story.parse_chapter(text, story.parse_plan(read("run3-plan.txt"), 1), 1, read_request())
+    assert story.Change("move", "resolver", "home", word=4) in ch.sentences[-3].changes
+
+
 def read_request():
     return "What happens between typing a web address and my computer knowing which server to talk to?"
 
