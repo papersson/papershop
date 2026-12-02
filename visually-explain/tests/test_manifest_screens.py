@@ -60,70 +60,103 @@ def loan(tmp_path, voice, quick, capsys):
 
 
 def kinds(declared):
-    """The entries of a whole window, of a close shot inside one, and of a split (whole or close in its half)."""
-    return {"whole": [s for s in declared if "view" not in s and folder.whole(s)],
-            "close": [s for s in declared if "view" not in s and not folder.whole(s)],
-            "split": [s for s in declared if "view" in s]}
+    """Whole entries; loose ones, still (a close shot held, a quiet window) or moving (`to`); a split's (its `view`
+    one of the two halves)."""
+    halves = ([0, 0, 1920, 540], [0, 540, 1920, 540])
+    return {"whole": [s for s in declared if folder.whole(s) and "view" not in s],
+            "still": [s for s in declared if not folder.whole(s) and "to" not in s],
+            "moving": [s for s in declared if "to" in s],
+            "split": [s for s in declared if s.get("view") in halves]}
 
 
-def test_every_entry_names_its_window_and_a_close_one_carries_a_whole_ones_labels(loan):
+def at(s, t):
+    """An entry's box at t: from `box` at its start to `to` at its end, in a straight line."""
+    u = (t - s["start"]) / (s["end"] - s["start"])
+    return [p + (q - p) * u for p, q in zip(s["box"], s.get("to", s["box"]))]
+
+
+def test_every_entry_names_its_window_and_a_loose_one_carries_a_whole_ones_labels(loan):
     """The close-shot interface (~/drafts/studio-rewrite/briefs/close-shots-interface.md): `window` on every entry,
-    `view` on a split's two, a close entry's box the outline past its view, its labels a whole entry's."""
+    `view` on a split's two, a moving one's `to`, a loose entry's labels those of a whole entry of its window."""
     declared = json.loads((loan / "film.json").read_text())["screens"]
     k = kinds(declared)
-    assert all(k.values()), {n: len(v) for n, v in k.items()}  # the fixture has whole, close and split entries
+    assert all(k.values()), {n: len(v) for n, v in k.items()}  # the fixture has every kind
     assert {s["window"] for s in declared} == {"desk", "catalogue"}
     labels = {w: screens.labels(plan().screens[w]) for w in ("desk", "catalogue")}
     assert all(tuple(s["labels"]) == labels[s["window"]] for s in declared)
-    for s in k["close"]:
-        assert any(o["window"] == s["window"] and folder.whole(o) for o in declared)
-        (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
-        assert x < vx or y < vy or x + w > vx + vw or y + h > vy + vh  # it runs past its view
+    assert all(any(o["window"] == s["window"] and folder.whole(o) for o in declared) for s in declared)
     for s in k["split"]:
-        twin = [o for o in k["split"] if o["start"] == s["start"] and o is not s]
-        assert len(twin) == 1 and {tuple(s["view"]), tuple(twin[0]["view"])} == {(0, 0, 1920, 540), (0, 540, 1920, 540)}
-    # today's reader takes the whole entries as it always did; the close ones wait for the test's side
+        assert any(o["start"] == s["start"] and o["view"] != s["view"] for o in k["split"])
+    assert len(declared) < 300  # a minute with two windows: entries a writer can still page through
+    # today's reader takes the whole entries as it always did; the loose ones wait for the test's side
     whole_only = json.dumps({**json.loads((loan / "film.json").read_text()), "screens": [s for s in declared if folder.whole(s)]})
     (loan / "today.json").write_text(whole_only)
     film = model().load_film(loan / "film.mp4", loan / "today.json", {"request": "a loan", "minutes": 1})
     assert len(film.screens) == sum(folder.whole(s) for s in declared) >= 4
 
 
-def framed(tl, a, t, view_=None):
-    """A window's outline on the frame at t, through the camera, in its half of a split when it has one."""
+def drawn(tl, a, t):
+    """A window's outline as drawn on the frame at t (rising into place included), in each view it overlaps, with
+    that view's part of the frame."""
     aim = stage.camera(tl, t)
     views = aim if len(aim) == 2 else (aim,)
     tall, box = stage.HEIGHT / len(views), stage.place(a, t)
-    j = 1 if view_ and view_[1] > 0 else 0
-    cx, cy, z = views[j]
-    return (stage.WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
+    rise = stage.RISE * (1 - stage.ease((t - a.enter) / stage.ENTER))
+    out = [((stage.WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] + rise - cy) * z, box[2] * z, box[3] * z),
+            (0, j * tall, stage.WIDTH, tall)) for j, (cx, cy, z) in enumerate(views)]
+    return [(b, h) for b, h in out if stage._overlaps(b, h)]
 
 
-def test_a_window_is_declared_only_while_it_and_the_camera_stand_still_where_it_is_drawn(loan):
+def test_a_window_is_declared_for_all_the_time_it_can_be_read_where_it_is_drawn(loan):
+    """Every frame on which a window is drawn (at 0.05 or more) is in an entry of it, and on every frame of an entry
+    every point of the window that can be seen is within stage.STRAIGHT px of where the declared box puts it."""
     declared = json.loads((loan / "film.json").read_text())["screens"]
     (ch, tl, drawings), = make.staged(loan)
     byid = {a.id: a for a in tl.tracks}
+    for i in range(round(tl.seconds * FPS)):
+        t = i / FPS
+        for a, box, op in stage.scene(tl, t):
+            if a.id in ("desk", "catalogue") and op >= stage.SEEN and drawn(tl, a, t):
+                assert any(s["window"] == a.id and round(s["start"] * FPS) <= i < round(s["end"] * FPS) for s in declared), (a.id, t)
     for s in declared:
-        a = byid[s["window"]]
         for i in range(round(s["start"] * FPS), round(s["end"] * FPS)):
-            t = i / FPS  # on every frame of it, the window is drawn within 2 px of the declared box, camera and all
-            assert not any(m.t0 <= t < m.t1 for m in a.moves)
-            b = framed(tl, a, t, s.get("view"))
-            assert max(abs(p - q) for p, q in zip(b, s["box"])) <= 2.0, (t, b, s["box"])
+            t = i / FPS
+            assert min(stage._off(at(s, t), b, h) for b, h in drawn(tl, byid[s["window"]], t)) <= stage.STRAIGHT + 0.1, (s, t)
 
 
-def test_a_close_shot_inside_a_window_is_declared_and_only_a_window_is(loan):
+def _apart(entries, seconds):
+    return [round(i / FPS, 2) for i in range(round(seconds * FPS)) for now in [[s for s in entries if s["start"] <= i / FPS < s["end"]]]
+            if any(folder._meet(folder.occupied(p, i / FPS), folder.occupied(q, i / FPS)) for k, p in enumerate(now) for q in now[k + 1:])]
+
+
+def test_no_two_windows_occupy_one_place_at_any_moment(loan):
+    """Each entry's box at a moment, clipped to its view: no two overlap (the interface, revised twice), on the loan
+    film and on every scene the camera tests stage."""
     declared = json.loads((loan / "film.json").read_text())["screens"]
-    (ch, tl, drawings), = make.staged(loan)
-    close = [s for s in declared if not folder.whole(s)]
-    assert sum(s["end"] - s["start"] for s in close) > 10  # most of what was a close shot nothing excused
-    for s in close:  # the view's middle is on the window
-        (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
-        assert x <= vx + vw / 2 <= x + w and y <= vy + vh / 2 <= y + h
-    assert {s["window"] for s in declared} <= set(plan().screens)
+    assert _apart(declared, json.loads((loan / "film.json").read_text())["chapters"][-1]["end"]) == []
+    import test_camera_scenes as C
+    for name in sorted(C.SCENES) + sorted(C.WRONG):
+        ch, tl, drawings = C._staged(name)
+        got = folder.windows([{"start": a, "end": b, "box": list(box), "window": w, "labels": ["Name"],
+                               **({"view": list(v)} if v else {}), **({"to": list(to)} if to else {})}
+                              for w, a, b, box, v, to in stage.standing(tl, drawings)])
+        assert _apart(got, tl.seconds) == [], name
 
 
-LABEL_INK = 0.5  # of a label's place, read through the box, that its ink's own box covers, at the least
+def test_two_windows_that_would_overlap_are_both_left_out_for_that_moment():
+    e = lambda w, x0, x1: {"start": 0.0, "end": 1.0, "box": [x0, 100, 600, 400], "to": [x1, 100, 600, 400], "window": w,
+                           "view": [0, 0, 1920, 1080], "labels": ["Name"]}
+    whole = {"start": 0.0, "end": 1.0, "box": [1300, 600, 500, 300], "window": "c", "labels": ["Name"]}
+    got = folder._apart([e("a", 0, 0), e("b", 1200, 300), whole])  # b glides over a from two thirds in: neither then
+    a_, b_ = [s for s in got if s["window"] == "a"], [s for s in got if s["window"] == "b"]
+    assert max(s["end"] for s in a_) == max(s["end"] for s in b_) == round(21 / FPS, 4)  # it reaches a after frame 20
+    assert [s for s in got if s["window"] == "c"] == [whole]  # the whole one, apart from both, keeps all its time
+    assert _apart(got, 1.0) == []
+
+
+LABEL_INK = 0.5  # of a label's place, read through the box, that its ink's own box covers, at the least (a still box)
+LABEL_OFF = stage.STRAIGHT, 0.15  # px between a label's ink and its place, at the most, while the box moves: the declared
+                               # line's error, and this share of the label's height for a letter's side bearing
 
 
 def _grey(tl, drawings, t, tmp: Path) -> np.ndarray:
@@ -144,12 +177,13 @@ def _label_places(s, d):
             if text in s["labels"] and text not in out:
                 x, y, size, w = float(x), float(y), float(size), screens.advance(text, float(size))
                 x -= w / 2 if anchor == "middle" else 0
-                out[text] = (s["box"][0] + x * k, s["box"][1] + (y - 0.75 * size) * k, w * k, 0.95 * size * k)
+                out[text] = (s["box"][0] + x * k, s["box"][1] + (y - 0.75 * size) * k, w * k, 0.95 * size * k, anchor)
     return out
 
 
 def _ink_box(img, r):
-    x0, y0, x1, y1 = (int(round(v)) for v in (r[0] - 0.2 * r[3], r[1] - 0.2 * r[3], r[0] + r[2] + 0.2 * r[3], r[1] + 1.2 * r[3]))
+    # a little round the place, and no more: a field's ring sits a few px outside its label
+    x0, y0, x1, y1 = (int(round(v)) for v in (r[0], r[1] - 0.1 * r[3], r[0] + r[2], r[1] + 1.1 * r[3]))
     crop = img[max(0, y0):y1, max(0, x0):x1]
     ys, xs = np.nonzero(crop < crop.max() - 60)
     if not len(xs):
@@ -162,28 +196,56 @@ def _iou(p, q):
     return i / (p[2] * p[3] + q[2] * q[3] - i)
 
 
+def _samples(declared):
+    """Moments to look at: the middle of two entries of each kind, and, inside entries of three frames or more (never
+    at their ends), the window's first one (rising and fading in) and moving ones spread over the film."""
+    k, out = kinds(declared), []
+    for kind in ("whole", "still", "split"):
+        out += [(kind, s, (s["start"] + s["end"]) / 2) for s in k[kind][:2]]
+    long = [s for s in k["moving"] if round((s["end"] - s["start"]) * FPS) >= 3]
+    first = [min((s for s in declared if s["window"] == w), key=lambda s: s["start"]) for w in ("desk", "catalogue")]
+    out += [("coming in", s, s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS) for s in first]
+    out += [("moving", s, s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS) for s in long[::max(1, len(long) // 6)]]
+    return out
+
+
+def _in_place(img, s, t, d, change=lambda b: b):
+    """Of the labels the entry's box (at t, changed) puts wholly inside its view, those drawn there, and all of them."""
+    v = s.get("view", (0, 0, 1920, 1080))
+    places = {t_: r for t_, r in _label_places({**s, "box": change(at(s, t))}, d).items()
+              if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
+    # a place is measured by Geist SemiBold's advances, the widest weight, so lighter ink is narrower: its start is
+    # compared (its middle, for a centred label), and its middle down the frame
+    across = lambda b, r: b[0] - r[0] if r[4] == "start" else b[0] + b[2] / 2 - r[0] - r[2] / 2
+    near = lambda r: LABEL_OFF[0] + LABEL_OFF[1] * r[3]
+    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(r)
+               and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(r) for r in places.values()), len(places)
+
+
 def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path):
-    """On drawn frames (the stage's own frames, as rendered to PNG): a whole entry's outline is a step of more
-    than 24 grey levels along each side, and in whole, close and split entries every label that lies inside the
-    view is drawn where the box puts it (its ink's box over its place)."""
+    """On drawn frames (the stage's own frames, as rendered to PNG), sampled inside whole, still, split, moving and
+    incoming entries: a whole entry's outline is a step of more than 24 grey levels along each side, and every label
+    the declared box puts wholly inside the view is drawn where it puts it (its ink's box over its place). The same
+    check fails when the box is moved 12 px or made 5 % larger."""
     declared = json.loads((loan / "film.json").read_text())["screens"]
     (ch, tl, drawings), = make.staged(loan)
-    for kind, entries in kinds(declared).items():
-        for s in entries[:2]:
-            t = (s["start"] + s["end"]) / 2
-            img, d = _grey(tl, drawings, t, tmp_path), drawings[s["window"]]
+    passed_changed = []
+    for kind, s, t in _samples(declared):
+        img, d = _grey(tl, drawings, t, tmp_path), drawings[s["window"]]
+        if folder.whole(s):
             x, y, w, h = (int(round(v)) for v in s["box"])
-            if folder.whole(s):
-                g = img.astype(int)
-                sides = [g[y - 6:y + 7, x + 16:x + w - 16].T, g[y + h - 6:y + h + 7, x + 16:x + w - 16].T,
-                         g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
-                assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
-            v = s.get("view", (0, 0, 1920, 1080))
-            places = {t_: r for t_, r in _label_places(s, d).items()
-                      if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
-            assert places, (kind, s)
-            found = {t_: (b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK for t_, r in places.items()}
-            assert sum(found.values()) >= 0.9 * len(found), (kind, t, found)
+            g = img.astype(int)
+            sides = [g[y - 6:y + 7, x + 16:x + w - 16].T, g[y + h - 6:y + h + 7, x + 16:x + w - 16].T,
+                     g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
+            assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
+        found, n = _in_place(img, s, t, d)
+        assert n and found >= 0.9 * n, (kind, round(t, 2), s, found, n)
+        for how, change in (("moved 12 px", lambda b: [b[0] + 12, b[1] + 12, b[2], b[3]]),
+                            ("grown 5 %", lambda b: [b[0], b[1], b[2] * 1.05, b[3] * 1.05])):
+            f, m = _in_place(img, s, t, d, change)
+            if m >= 3 and f >= 0.9 * m:
+                passed_changed.append((kind, round(t, 2), how, f, m))
+    assert passed_changed == []  # a box moved or grown a little puts too many labels where they are not
 
 
 def test_a_film_without_a_window_writes_no_screens(tmp_path, voice, quick, capsys):
