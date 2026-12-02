@@ -4,6 +4,7 @@ synthetic one that still goes through the film's own voice cache, so what is spo
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -276,8 +277,10 @@ def prompts(monkeypatch, audience=None, folder=None) -> list[str]:
     if folder:
         monkeypatch.setattr(writers, "PROMPTS", folder)
     text = (FIXTURES / "raft" / "plan.txt").read_text()
-    plan = story.parse_plan(text, 5)
-    writers.plan("How does Raft elect a leader?", 5, audience=audience)
+    plan = story.parse_plan(text, 5)  # a point, like a redo's note, may say "{audience}" in so many words
+    plan = dataclasses.replace(plan, heads=(dataclasses.replace(plan.heads[0], point=plan.heads[0].point + " {audience}"),
+                                            *plan.heads[1:]))
+    writers.plan("How does Raft elect a leader? {audience}", 5, audience=audience)
     for n in (1, 3):
         writers.chapter(plan, n, request="How does Raft elect a leader?", audience=audience)
     return got
@@ -288,14 +291,25 @@ def test_without_an_audience_the_prompts_are_as_before(monkeypatch, tmp_path):
     before.mkdir()
     for p in writers.PROMPTS.glob("*.md"):  # the prompts as they were, before the audience had a place in them
         (before / p.name).write_text(p.read_text().replace("{audience}", ""))
-    assert prompts(monkeypatch) == prompts(monkeypatch, folder=before)
+    old = prompts(monkeypatch, folder=before)
+    assert "{audience}" in old[0] and "{audience}" in old[1]
+    for blank in (None, "", "   ", ".", " ?! "):  # a blank audience is no audience
+        assert prompts(monkeypatch, blank) == old
 
 
 def test_an_audience_goes_to_the_plan_writer_and_every_chapter_writer(monkeypatch):
     who = "Site reliability engineers who run etcd clusters every day"
     got = prompts(monkeypatch, who)
-    assert len(got) == 3 and all(f"Who will watch: {who}." in p for p in got)
-    assert all("{audience}" not in p for p in got)
+    assert len(got) == 3 and all(f"Who will watch: {who}. Use" in p for p in got)
+    # the request's own and the point's own (in the plan and as the chapter's point), left as they were
+    assert [p.count("{audience}") for p in got] == [1, 2, 1]
+    assert f"Who will watch: Kids? Use" in prompts(monkeypatch, "  Kids? ")[0]
+
+
+@pytest.mark.parametrize("who", ["{plan}", "{source}", "{request}", "{point} and {members}"])
+def test_an_audience_is_filled_in_last_so_nothing_in_it_is_a_placeholder(monkeypatch, who):
+    got = prompts(monkeypatch, who)
+    assert all(f"Who will watch: {who}. Use" in p for p in got)
 
 
 def test_make_keeps_the_audience_and_redo_writes_for_it(monkeypatch, tmp_path, capsys):
@@ -308,6 +322,13 @@ def test_make_keeps_the_audience_and_redo_writes_for_it(monkeypatch, tmp_path, c
     assert f.audiences[-1] == ("ch1", "Database engineers.")
     run(make.make("hash collisions", 1, tmp_path / "plain"), capsys)
     assert f.audiences[-2:] == [("plan", None), ("ch1", None)] and not (tmp_path / "plain" / "audience.txt").exists()
+    run(make.make("hash collisions", 1, film, audience="  "), capsys)  # made again in that folder, for nobody
+    assert f.audiences[-2:] == [("plan", None), ("ch1", None)] and not (film / "audience.txt").exists()
+    run(make.redo(film, 1, None), capsys)
+    assert f.audiences[-1] == ("ch1", None)
+    (film / "audience.txt").write_text(" .\n")
+    run(make.redo(film, 1, None), capsys)
+    assert f.audiences[-1] == ("ch1", None)
 
 
 def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):

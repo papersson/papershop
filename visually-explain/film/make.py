@@ -225,8 +225,10 @@ def warm() -> None:
 async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None) -> None:
     warm()
     film, loop = Film(out), asyncio.get_running_loop()
-    if audience:  # kept, so a redo writes for the same people
+    if audience := writers.audience_of(audience):  # kept, so a redo writes for the same people
         film.f.write("audience.txt", audience + "\n")
+    else:  # and none kept from an earlier film in this folder
+        (film.f / "audience.txt").unlink(missing_ok=True)
     reading = Reading(film)
     on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
     heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
@@ -267,7 +269,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         film.draw(m, plan, drawn.read_text() if drawn.exists() else None)
     film.look = cast.look(plan)
     ask = note or "write it again afresh, in other words than before"
-    audience = (film.f / "audience.txt").read_text().strip() if (film.f / "audience.txt").exists() else None
+    audience = writers.audience_of((film.f / "audience.txt").read_text()) if (film.f / "audience.txt").exists() else None
     noted = dataclasses.replace(plan, heads=tuple(
         dataclasses.replace(h, point=f"{h.point} (A note on the last version, to act on: {ask})") if h.n == n else h
         for h in plan.heads))
