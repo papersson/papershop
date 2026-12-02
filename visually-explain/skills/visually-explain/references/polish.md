@@ -14,18 +14,33 @@ corrections while sketching and any film named as the bar, to read beside yours.
 the plan's `R` and `X` lines and the user's words are the source. A subagent running the pass gets
 this file and all of these.
 
+Add the user's taste file, if they keep one: their standing preferences about how a film looks,
+moves and sounds, one line each with its reason, wherever their own instructions say it is. It is
+theirs, not this plugin's, and it is the measure of style for this pass: read it before writing the
+notes, and hold every picture to it. Where it and this file disagree on a matter of style, it wins;
+on what the tools refuse, the tools win, and the conflict goes on the list for the end.
+
 Copy the folder (`cp -r sketch polished`) and work on the copy; the sketch is the baseline. Notes go
 in `polish/`.
 
 The user starts it with something like "polish it". Ask nothing while it runs; say a line when the
-notes are written, as each chapter is rebuilt, and when votes are in. Decisions that are theirs (a fact
-the source does not settle, a correction that fights the thread, a change of look or cast) go on a
-list for the end: never guessed, never a reason to stop.
+notes are written, as each chapter is rebuilt, and when the readers have reported. Decisions that
+are theirs (a fact the source does not settle, a correction that fights the thread, a change of look
+or cast, a choice of style) go on a list for the end: never guessed, never a reason to stop.
 
 ## What may change
 
-All of the text, as the user asked. The look and cast too, but they are the film's character: the
-user chooses, from both sheets and your reason.
+All of the text, as the user asked: the narration, and the order of beats and chapters where a light
+restructuring makes the film hang together. The look and cast too, but they are the film's character:
+the user chooses.
+
+You built the film, so you cannot approve its style yourself, and neither can a reader or a judge.
+Where the taste file settles a choice, follow it. Where it does not (a look, a typeface, how dense a
+picture may be, a character against a diagram), keep what the sketch had and make a pair for the
+user: two stills of one moment, `film still` of the film as it is and of a copy with the one change,
+differing in nothing else. One difference a pair; people who cannot list their taste can still say
+which of two pictures is theirs. Name the pair by what differs and give your recommendation in a
+line.
 
 What holds: it answers the request; it covers all the sketch covered; it states no fact the source does
 not; every correction stays in. Never run `make` or `redo`: they write over your text.
@@ -33,14 +48,16 @@ not; every correction stays in. Never run `make` or `redo`: they write over your
 ## The order of work
 
 **1. Look.** `film sheet DIR` draws one numbered still per sentence, nine to a page. Read every
-tile. Save `film lint DIR` for the sketch; the polish must end with fewer findings. Write in three
-lines the gap between what you see and a film worth showing; named first, it keeps you from fixing
-whatever is nearest.
+tile, against the taste file where there is one. Save `film lint DIR` for the sketch; the polish
+must end with fewer findings. Write in three lines the gap between what you see and a film worth
+showing, by this user's standard, citing the taste file's lines the sketch breaks; named first, it
+keeps you from fixing whatever is nearest.
 
 **2. One page of notes** (`polish/notes.md`) before building: who watches and what they know; the
 thread, one example, value or question carried from first chapter to last; for each idea, the picture
-that would explain it and why; what narration and structure must change for that. Without it, each
-picture is polished to match its sentence and explains nothing more.
+that would explain it and why; what narration and structure must change for that; and the style
+questions the taste file leaves open, each a pair to make. Without it, each picture is polished to
+match its sentence and explains nothing more.
 
 **3. A picture for each idea**, by its shape. A path through systems: a map with the real names. A
 changing value: it travels and changes as the voice says so. A list: rows arriving. Before and after:
@@ -77,16 +94,19 @@ the user.
 
 **7. The whole film.** `film render DIR`, `film lint DIR`: some findings show only over the whole.
 
-**8. Fresh eyes.** You built it, so you are not its judge. Still six to nine moments both films cover,
-matched by idea; per reader, copy each pair to `pairK-A.png`/`pairK-B.png` by coin flip into an
-otherwise empty folder. Give a subagent new to the work the request, the audience, both narrations as
-A and B (the `S` lines only: beat titles are not spoken) and that folder; ask which picture of each
-pair and which narration explains better to that audience, why, and what is worse in its choice.
-Readers swap letters: count a vote by the picture its reason describes. Three readers; other model
-families only if the user has them and allows it. A look or cast variant gets its own comparison.
+**8. Fresh eyes, for faults.** You built it, so you do not see what it fails to say. Still six to
+nine moments both films cover, matched by idea; per reader, copy each pair to
+`pairK-A.png`/`pairK-B.png` by coin flip into an otherwise empty folder. Give a subagent new to the
+work the request, the audience, both narrations as A and B (the `S` lines only: beat titles are not
+spoken) and that folder; ask, for each picture and each narration, what that audience would misread,
+fail to read, or be left without, and which of A and B leaves less of that. Readers swap letters: map
+each fault to the picture its reason describes. Three readers; other model families only if the user
+has them and allows it.
 
-What readers find worse is the next round: fix, lint, ask new readers. Hand back the film the last
-readers saw, or name each edit made after their vote.
+Readers find faults; they do not measure the film. A vote for the polish says it confused these
+readers less, never that it is good, and a reader's taste is not the user's: a fault that is a matter
+of style goes to the taste file, or to a pair. What readers find worse is the next round: fix, lint,
+ask new readers. Hand back the film the last readers saw, or name each edit made after they read it.
 
 ## Figures and cards
 
@@ -113,9 +133,15 @@ for two seconds, without voice. Use one where the film turns.
 ## When to stop, and what to hand back
 
 Take as long as it needs, hours if so. Stop when the last readers find nothing worse that the pass
-can fix and every lint finding is cleared or answered. Favourable votes alone are not the end while
-what they found worse remains.
+can fix, every lint finding is cleared or answered, and every picture keeps the taste file or is
+named with the line it breaks and why. Favourable votes are never the end while what readers found
+worse remains.
 
-Hand back: the film and its sheet; the notes; the changed sentences with reasons; every vote; lint on
-sketch and polish, with why each finding left stands; what you could not draw, and what the tools
-lacked; and the user's decisions, each with what it changes.
+Hand back: the film and its sheet; the notes; the changed sentences with reasons; the readers'
+faults, and which were fixed; lint on sketch and polish, with why each finding left stands; what you
+could not draw, and what the tools lacked; the pairs, each one image with its two stills side by
+side, with your recommendation; and the user's decisions, each with what it changes. For each pair
+the user then picks, offer back one line for the taste file, in plain words, with the reason they
+gave or the one the pair showed (for example: "One accent colour in a frame; a second one splits the
+eye."), so their taste is written down as it shows. Without a taste file, say so in the hand-back,
+and offer to start one from the pairs they pick.
