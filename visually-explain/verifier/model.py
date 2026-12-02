@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,24 @@ class Chapter:
 
 
 @dataclass(frozen=True)
+class Screen:
+    """An application's window the film shows as the application does, with its labels (INTERFACE.md)."""
+    start: float  # seconds: the window is on screen, still, from here
+    end: float
+    box: tuple[float, float, float, float]  # x, y, width, height of its outline in the 1920x1080 frame
+    labels: tuple[str, ...]  # the texts the window shows as labels: field names, column heads, tabs, buttons
+
+
+LABEL_CHARS, LABEL_WORDS, MOST_LABELS = 40, 4, 80  # a label names a field; it is not a sentence
+MOST_FRAME = 0.75  # a window's box covers at most this share of the frame: a screen shown whole is about 0.7
+
+
+def words_of(label: str) -> list[str]:
+    """A label's words as the term check reads them (checks.plain_words): "A.quorum.approves" is three."""
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", label.lower().replace("-", " "))
+
+
+@dataclass(frozen=True)
 class Film:
     video: Path  # the copy taken when the film was announced
     request: str
@@ -46,6 +65,9 @@ class Film:
     sounds: tuple[Sound, ...]
     helpers: tuple[str, ...] = ()  # processes the maker kept warm between films, as it declares them
     source: Path | None = None  # the page, code or article the request came with
+    screens: tuple[Screen, ...] = ()  # declared application windows, whose labels may be shown before their sentences
+    audience: str | None = None  # who watches and what they already know, from the topic (the person who
+                                 # asks); never from the manifest, so nothing the maker writes sets or widens it
     work: Path | None = None  # where measurements of this copy are kept; the harness makes it fresh and empty
     sfx: Path | None = None  # the sound effects alone, as long as the film; there when sounds are declared
 
@@ -121,6 +143,35 @@ def load_film(video: Path, manifest: Path, topic: dict, work: Path | None = None
         sounds.append(Sound(kind, t))
     if len({s.t for s in sounds}) < len(sounds):
         raise ValueError("film.json: two sounds share a time")
+    screens = []
+    for i, sc in enumerate(_field(data, "screens", list, "") if "screens" in data else []):
+        where = f"screens[{i}]"
+        box = _field(sc, "box", list, where)
+        if len(box) != 4 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in box):
+            raise ValueError(f"film.json: {where}.box must be four finite numbers: x, y, width, height")
+        x, y, w, h = map(float, box)
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 1920 or y + h > 1080:
+            raise ValueError(f"film.json: {where}.box must lie inside the 1920x1080 frame, is {box}")
+        labels = _strings(sc, "labels", where)
+        if not labels or len(labels) > MOST_LABELS or any(
+                not re.search(r"[A-Za-z0-9]", t) or len(t) > LABEL_CHARS or len(words_of(t)) > LABEL_WORDS for t in labels):
+            raise ValueError(f"film.json: {where}.labels must be 1 to {MOST_LABELS} labels, each a name of at most "
+                             f"{LABEL_WORDS} words and {LABEL_CHARS} characters")
+        if w * h > MOST_FRAME * 1920 * 1080:
+            raise ValueError(f"film.json: {where}.box covers {w * h / (1920 * 1080):.0%} of the frame; a window covers "
+                             f"at most {MOST_FRAME:.0%}")
+        screen = Screen(*_span(sc, where), (x, y, w, h), labels)
+        for j, other in enumerate(screens):  # two windows at once must not overlap, or one could hide the other
+            if other.start < screen.end and screen.start < other.end and \
+                    max(x, other.box[0]) < min(x + w, other.box[0] + other.box[2]) and \
+                    max(y, other.box[1]) < min(y + h, other.box[1] + other.box[3]):
+                raise ValueError(f"film.json: {where} overlaps screens[{j}] in time and place")
+        screens.append(screen)
+    for t in sorted({sc.start for sc in screens}):  # at any moment, all windows shown together stay in bounds
+        now = [sc for sc in screens if sc.start <= t < sc.end]
+        if sum(sc.box[2] * sc.box[3] for sc in now) > MOST_FRAME * 1920 * 1080 or sum(len(sc.labels) for sc in now) > MOST_LABELS:
+            raise ValueError(f"film.json: the screens shown at {t:g} s cover more than {MOST_FRAME:.0%} of the frame "
+                             f"or hold more than {MOST_LABELS} labels together")
     sfx = manifest.parent / "sfx.wav"
     return Film(
         video=video,
@@ -128,9 +179,11 @@ def load_film(video: Path, manifest: Path, topic: dict, work: Path | None = None
         minutes=float(topic["minutes"]),
         typing=bool(topic.get("typing", False)),
         source=Path(topic["source"]) if topic.get("source") else None,
+        audience=topic.get("audience") or None,  # the topic's, never the manifest's
         chapters=tuple(chapters),
         sentences=tuple(sentences),
         sounds=tuple(sounds),
+        screens=tuple(screens),
         helpers=_strings(data, "helpers", ""),
         work=work,
         sfx=sfx if sfx.is_file() else None,

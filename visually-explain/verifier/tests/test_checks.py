@@ -41,6 +41,15 @@ BREAKS = {
     "dead_air": "no dead air",
     "term_spoken_early": "term introduced before use",
     "label_early": "term introduced before use",
+    # a declared screen excuses a term only as one of its labels, inside its drawn outline, and nowhere else
+    "window_undeclared": "term introduced before use",
+    "window_wrong_box": "term introduced before use",
+    "window_not_a_label": "term introduced before use",
+    "window_label_not_read_whole": "term introduced before use",
+    "window_too_late": "term introduced before use",
+    "window_term_spoken_early": "term introduced before use",
+    "window_and_label_early": "term introduced before use",
+    "label_called_a_window": "term introduced before use",
     "frozen": "picture moves with the words",
     "two_movers": "one thing moves at a time",
     "dressed_two_movers": "one thing moves at a time",
@@ -118,6 +127,69 @@ def test_numbers_compare_however_written():
     assert checks.words("1,024 slots") == checks.words("ten twenty four slots")
     ref, hyp = "a b c d".split(), "a x c d e".split()
     assert sum(r is None or h is None or ref[r] != hyp[h] for r, h in checks.align(ref, hyp)) == 2
+
+
+def test_a_term_that_is_a_windows_label_may_be_on_it_before_its_sentence(results):
+    r = results("window")["term introduced before use"]
+    assert r.passed, r.detail
+    assert results("window_undeclared")["term introduced before use"].passed is False  # the same film, no screen
+
+
+@pytest.mark.parametrize("words, excused", [
+    # each word: (text, x, y, width, height); the window is at (100, 100, 600, 400), its labels below
+    ([("Current", 120, 150, 120, 30), ("term", 250, 150, 80, 30)], True),
+    ([("term", 680, 150, 80, 30)], False),  # breaker: a word across the window's edge is not inside it
+    ([("Current", 120, 150, 120, 30), ("term", 250, 150, 80, 30), ("term", 900, 150, 80, 30)], False),  # also outside
+    ([("Current", 120, 150, 120, 30), ("term", 250, 150, 80, 30), ("Each", 120, 300, 80, 30), ("term", 210, 300, 80, 30),
+      ("lasts", 300, 300, 80, 30)], False),  # breaker: a label does not excuse the same word in the window's own text
+    ([("Voted", 120, 200, 100, 30), ("for", 230, 200, 50, 30)], False),  # not the term
+    # breaker, round 2: the label's words inside a sentence in the window; joined to a label in one word
+    ([("Current", 120, 150, 120, 30), ("term", 250, 150, 80, 30), ("A", 120, 300, 20, 30), ("term", 150, 300, 80, 30),
+      ("ends", 240, 300, 80, 30)], False),
+    ([("Voted:term", 120, 200, 200, 30)], False),
+])
+def test_a_term_is_excused_only_inside_a_whole_label(monkeypatch, words, excused):
+    from types import SimpleNamespace as NS
+    from model import Screen
+    sc = Screen(0.0, 10.0, (100, 100, 600, 400), ("Current term", "Voted for"))
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([sc], words))
+    assert checks.on_a_window(NS(screens=(sc,)), None, {"t": 1.0}, checks.term_pattern("term")) is excused
+
+
+def test_a_declared_label_must_be_read_whole(monkeypatch):  # breaker: "Disable term" declared, "term" drawn
+    from types import SimpleNamespace as NS
+    from model import Screen
+    sc = Screen(0.0, 10.0, (100, 100, 600, 400), ("Disable term",))
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([sc], [("term", 250, 150, 80, 30)]))
+    assert not checks.on_a_window(NS(screens=(sc,)), None, {"t": 1.0}, checks.term_pattern("term"))
+
+
+def test_a_compound_split_across_a_window_edge_is_not_excused(monkeypatch):  # breaker: "boiling" in, "point" out
+    from types import SimpleNamespace as NS
+    from model import Screen
+    a = Screen(0.0, 10.0, (100, 100, 600, 400), ("boiling point",))
+    b = Screen(0.0, 10.0, (800, 100, 400, 400), ("Title",))
+    words = [("boiling", 120, 150, 120, 30), ("point", 250, 150, 80, 30), ("boiling", 1100, 300, 90, 30), ("point", 1220, 300, 80, 30)]
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([a, b], words))
+    assert not checks.on_a_window(NS(screens=(a, b)), None, {"t": 1.0}, checks.term_pattern("boiling point"))
+
+
+def test_a_screen_is_shown_up_to_but_not_at_its_end():  # breaker, round 2: back-to-back screens doubled labels
+    from types import SimpleNamespace as NS
+    from model import Screen
+    film = NS(screens=(Screen(0.0, 1.0, (100, 100, 600, 400), ("Term",)),))
+    assert checks.windows_at(film, None, {"t": 1.0}) == ([], [])
+
+
+def test_the_judges_see_which_words_are_window_labels(monkeypatch):  # breaker, round 2: duplicates told apart
+    from types import SimpleNamespace as NS
+    from model import Screen
+    sc = Screen(0.0, 10.0, (100, 100, 600, 400), ("Quorum",))
+    words = [("Quorum", 120, 150, 120, 30), ("quorum", 900, 150, 120, 30), ("[window", 900, 300, 120, 30),
+             ("label:", 1030, 300, 90, 30), ("x]", 1130, 300, 40, 30)]
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([sc], words))
+    assert checks.marked_text(NS(screens=(sc,)), None, {"t": 1.0, "text": ""}) == \
+        "[window label: Quorum] quorum (window label: x)"
 
 
 def test_terms_match_whole_words():

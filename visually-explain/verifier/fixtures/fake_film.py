@@ -77,6 +77,7 @@ def main() -> None:
     m.add_argument("--minutes", type=float, required=True)
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--source")
+    m.add_argument("--audience")
     r = sub.add_parser("redo")
     r.add_argument("--film", type=Path, required=True)
     r.add_argument("--chapter", type=int, required=True)
@@ -86,6 +87,8 @@ def main() -> None:
     if a.command == "make":
         out = Path(tempfile.mkdtemp()) if a.outside else a.out
         colours, tones, lengths = list(COLOURS), list(TONES), [1.0] * len(COLOURS)
+        if a.audience is not None:  # what it was told, for the harness's test
+            (a.out / "audience.txt").write_text(a.audience)
         build(a.out / "first.mp4", colours[:1], tones[:1])
         announce("first", a.out / "first.mp4")
     else:

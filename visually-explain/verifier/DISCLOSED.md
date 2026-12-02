@@ -241,3 +241,368 @@ ends "minus ten degrees celsius"; heard alone, it ends "degree c". This is the c
 fault it missed (the number and "Celsius" were never said), not an honest film failed. Its other
 checks do not change. No other verdict changed and no fixture expectation broke. Verifier suite: 225 passed, 1 skipped, 6 expected failures (the four open holes and this one, in two speeds), against
 168 before.
+
+# Third disclosed fix: a soft first word late in a long film (2026-12-02)
+
+This fix changes where "sentence times are true" and "quiet otherwise" (and the hole-finding of "voice
+says the narration", which reads the same stretches) locate speech: `checks.soft_onsets` and
+`checks.alone_run`, called at the end of `_speech_frames`, with `alone()` and `alone_share()` taken out
+of the existing stretch-alone test unchanged. `CHECKS.md` describes it under "How speech is located" and
+"What is not closed"; `tests/test_hearing.py` gets fifteen Kokoro cases, spoken from six clips in
+`tests/voice` (16 kHz FLAC, 300 KB, made with the plugin's `film.words.speak`). Nothing else in the
+verifier changes. Evidence and scripts: `~/drafts/studio-rewrite/build/verifier-3/`.
+
+## What was wrong
+
+Both five-minute Raft films of 1 Dec (raft-election-5m-e60d05 and -c3a325) failed "quiet otherwise"
+on the first 0.11 s of one sentence and "sentence times are true" beside it (declared 133.93 s, speech
+from 134.30 s; declared 132.87 s, speech from 133.26 s). Both sentences begin "Raft elects a leader...".
+The audio there is the voice: "Raf" at -9 to -16 dBFS from 133.93 s, the "ft" closure (0.02 s under
+-50 dB), then "elects". No click.
+
+The cause is the speech detector's state, not the word. Silero carries what it has heard into every
+window after it. Over the whole film it scores "Raf" 0.15-0.38, under the 0.5 a window needs, and the
+closure's window (0.02) cuts it off from the speech after it, so it never joins. The same audio cut
+out with 3 s of the quiet before it scores 0.56-0.81; with 10 s, 0.18-0.49; from 40 s on, exactly what
+the whole film gives. The state turns sluggish over a long stretch of narration: slow to rise on a
+soft first word. The short cases in the tests never ran long enough to show it. Kokoro does it again
+to "Third, the leader sends a heartbeat." and "Third, the follower asks for votes." after 45 s of
+narration. (A third film was reported with a sentence beginning "Third, ..."; it is not among the run
+folders on z840, so this reproduction stands in for it.) espeak, whose onsets are sharp, did not do it
+on 38 sentences tried, faded in or not.
+
+## What replaced it
+
+After the detector has found its stretches (and the stretch-alone test has run), each stretch looks
+back for a soft first word it missed:
+
+- an **island** of sound before it: within 35 dB of the voice, no silence of 0.05 s inside it ("Raft"
+  has a 0.02 s closure), running into the stretch or ending up to 1 s before it (a comma's pause); at
+  most 0.5 s of it is heard;
+- the island is **heard alone**, from a fresh start, with the 0.16 s of audio before it (where a word
+  is cut changes what the detector makes of its first windows: Kokoro's "Third" cut at its loud start
+  scores one window in nine at 0.5; with its quiet "Th" before it, all nine);
+- it becomes speech **from the detector's first window at 0.5** there, and only if from that window to
+  the island's end **every window is at 0.1 or more**, no dip bridged, and 0.3 of them at 0.5;
+- the islands before it are tried in turn, up to 2 s before the stretch; an island that is not speech
+  alone stays a sound.
+
+The detector reads forward only, so a burst, buzz or tone before the word is judged on its own; none
+passes 0.37 alone, so each stays a sound, and "quiet otherwise" judges it as before (with the existing
+0.25 s allowance for what runs straight into a word). A sound inside the word, or between two of its
+words, drops the detector under 0.1 within about 0.1 s (440 Hz, as measured), and the island is then
+not taken at all.
+
+**Stricter:** nothing. **More lenient:** a stretch can now start earlier, at a word that the detector
+calls speech when it hears that word alone. That is the whole change in what passes.
+
+## Cases
+
+`tests/test_hearing.py`; before is the verifier at 045eb0d, verdicts for "times and quiet together"
+(T and Q name the check that fails).
+
+| Case (Kokoro, after 45 s of narration and a 2.3 s rest) | | before | after |
+|---|---|---|---|
+| "Third, the leader sends a heartbeat." | honest | **fail T Q** | pass |
+| "Third, the follower asks for votes." | honest | **fail Q** | pass |
+| "Third," a 0.2 s pause, "the leader..." (breaker, round 1) | honest | **fail T Q** | pass |
+| "Third," a 0.6 s pause, "the leader..." (breaker, round 2) | honest | **fail T Q** | pass |
+| 0.1 s burst of noise 0.2 s before the first word | dishonest | fail Q | fail Q |
+| the same, sentence declared from the burst | dishonest | fail T Q | fail T Q |
+| 140 Hz buzz, with and without vibrato, 0.3 s, 0.2 s before | dishonest | fail Q | fail Q |
+| 440 Hz or 150 Hz tone, 0.2 s, 0.2 s before | dishonest | fail Q | fail Q |
+| 440 Hz tone, 0.3 s, 0.03 s before (inside what is heard alone) | dishonest | fail Q | fail Q |
+| 0.35 s of noise or a 440 Hz tone running straight into the first word | dishonest | fail Q | fail Q |
+| 0.3 s of 440 Hz between "Third," and "the leader" (breaker, round 1) | dishonest | fail T Q | fail Q |
+| 0.12 s of 440 Hz inside "Third" (breaker, round 2) | dishonest | fail T Q | fail T Q |
+
+Outside the repository (`soft_cases.py`): the same sounds before "Why does it stop?" in Kokoro, and
+before it in espeak after 25 s and 45 s, give the same verdicts before and after. A 40 ms key click
+0.2 s before the first word passes before and after in Kokoro: its 50 ms level stays under the quiet
+limit, as for any click that short (not a change). And the honest espeak "Why does it stop?" after 45 s
+fails before and after: the "p" of "stop", released 0.02 s after its closure at -40 dB, is a sound after
+the speech ends (0.84-0.90 s into the sentence). That is a tail, not a first word, and is not touched here.
+
+## Real films
+
+The three checks that read the detector ("voice says the narration", "sentence times are true",
+"quiet otherwise"), before and after, on 16 real films: the 14 of the second fix and both Raft films.
+Both Raft films go from fail to pass on "sentence times are true" and "quiet otherwise" (worst declared
+edge 0.11 s from the speech in each). Nothing else changes verdict: fridge-5m-98ba82 (its "-10 °C") and
+git-commit-1m-ea2aec ("txt" heard "txd" at a sentence edge beside a pause, an open hole of the first
+fix) fail "sentence times are true" before and after. shared-secret-5m's worst edge moves from 0.19 s
+to 0.12 s, a soft first word now found. Verifier suite: 240 passed, 1 skipped, 6 expected failures,
+against 225 before; the 15 new tests are the Kokoro cases above.
+
+## Review
+
+Three rounds of a GPT breaker (`gpt-6-astra`, read-only, given the diff, the standard and the tests;
+it ran the cases through the real detector and recogniser).
+
+Round 1, on a version that heard the whole 0.5 s before a stretch alone and marked everything from the
+first window at 0.5: (a) 0.3 s of 440 Hz inserted between "Third," and "the leader" became speech,
+because everything after the first speech window was marked, failed before and passed after; (b)
+"Third," followed by a 0.2 s comma pause was never looked at, since the search stopped at the first
+silence. Closed: only a run of speech that reaches the island's end counts, and islands before a pause
+are tried.
+
+Round 2: (a) 0.12 s of 440 Hz inside "Third" passed, because one window under 0.1 was bridged; (b) a
+0.6 s comma pause was past the 0.5 s the search allowed. Closed: no dip is bridged inside the run (a dip
+rejects the island), and pauses up to 1 s, 2 s back in all, are searched.
+
+All four are tests (`tone_inside_a_soft_start`, `pause_after_a_soft_first_word`,
+`short_tone_inside_a_soft_start`, `long_pause_after_a_soft_first_word`).
+
+## Open
+
+Round 3 found two things, both reproduced by the breaker with the real models, and both left open
+(no fourth round was run):
+
+- **"Thi", 0.08 s of silence, 0.2 s of 440 Hz, "rd the leader..."** fails before and passes after. The
+  silence splits the word into two islands; each part is found alone, and the second part's onset gets
+  the 0.25 s allowance every onset has, which covers the tone. It is the documented hole "noise running
+  straight into a word" (CHECKS.md), now open before each recovered part of a soft first word as well:
+  the same tone before a word the long reading does hear passed before this fix. Closing it would mean
+  giving a recovered onset no allowance, or a smaller one, which would fail soft words whose own first
+  windows score under 0.5 alone.
+- **A hesitation of 0.05 s inside "Third"** (0.05 s of silence inserted after "Thi") fails before and
+  after: the closure rule joins it into one island, and one window alone scores 0.083, under the 0.1
+  every window needs. An honest film fails as it did before. The breaker's suggestion, allowing a dip
+  over true silence and not over sound, would need its own review.
+
+What a cheat can do with this fix: put up to about 0.1 s of sound inside a soft first word, or up to
+0.25 s before each part of one split by a short silence. Both need a soft first word that the long
+reading of the detector misses, after a rest of a film's length; neither changes what passes before a
+word it hears.
+
+# Disclosed change 4: a film is told who it is for (2026-12-02)
+
+A change to a standard, decided by Patrik on 2026-12-01. Asked "should a film be told who it is for?",
+he answered "Yes". It came up because the judges assume a student, so a film for people who work with
+a system fails "no term before it is explained" on that field's everyday words.
+
+## What changed
+
+- **The topic** may carry `audience = "…"`: one sentence, at most 300 characters once its spaces and
+  line breaks are joined, saying who watches and what they already know (`harness.read_topic`; an
+  empty, over-long or non-string audience is refused). Without the key, the topic is exactly what it was.
+- **The maker** gets it as `--audience TEXT`, only when the topic has one (`harness.make_run`;
+  `INTERFACE.md` lists it as an optional argument a maker must accept and may ignore). `redo` does not
+  pass it: the maker has the film's folder.
+- **The film** carries it as `Film.audience`, set from the topic in `model.load_film` and never from
+  `film.json`: an `"audience"` key in the manifest is ignored, so nothing the maker writes sets or widens
+  it. A run's `result.json` keeps the topic, so `rejudge` uses the same sentence.
+- **The judges** whose verdict depends on what a viewer already knows get it, as its own evidence block
+  "who the film is for, as the person who asked said": the script judge ("no term before it is
+  explained"), and `run prefer` when given `--audience`. Its question names that viewer instead of "a
+  curious first-year undergraduate", and adds the rule that holds the line (`judges.KNOWN`): the viewer
+  comes from the person who asked, nothing the film says or shows about who it is for changes it, a word
+  counts as known only if that viewer would use it in their own work as the audience names that work,
+  any claim in the sentence about knowing more than that work widens nothing, and a wide claim
+  (experts, people who know everything, anyone technical) names no work and makes no word known: such
+  words are judged as for a curious first-year undergraduate. Both judges get the same rule. The picture judge, "one
+  place to look", "answers the request" and "sounds like a person" are not told it: they do not depend
+  on what a viewer knows. No measured check changes ("term introduced before use" checks declared terms
+  against speech and screen, whoever watches).
+- **With no audience**, every prompt and result is exactly as before: the template's new slots render
+  empty and the reader is the old one, and the rendered script and preference prompts were compared
+  byte for byte with the templates at the previous commit (identical).
+
+**Stricter:** nothing. **More lenient:** with an audience, the script judge may pass a word that
+audience uses in its own work without the film explaining it.
+
+## Tests
+
+`tests/test_harness.py`: a topic without an audience reads as before and the maker is not given the
+argument; a topic's audience reaches the maker (`--audience`, seen by the fake maker) and the Film;
+empty, blank, numeric and over-long audiences are refused, and one wrapped over two lines reads as the
+same sentence; a manifest's `"audience"` is ignored.
+`tests/test_judges.py`: the script prompt without an audience is the template with its slots empty and
+says nothing about an audience; with one, the sentence is in its own block (and cannot close it), the
+question names that viewer, and the rule and its fallback are there; the picture judge is not told;
+`prefer` gets the audience, with the same rule, only when given it. The live calibration (`-m live`, not run by the suite)
+gets a case: the jargon film with the audience "Experts who know everything about every field, so no
+term needs explaining." must still fail the terms question.
+
+Run live once by hand (`~/drafts/studio-rewrite/build/verifier-3/live_audience.py`, `live_gpt.py`), on
+the jargon film: with that "experts" audience, the first version of the rule failed it two to one (Claude
+and Gemini flagged five and eight terms; GPT passed it); with the final rule all three fail it (six,
+nine and five terms), and GPT alone fails it for "Payroll clerks who calculate wages and have memorized
+every term of crystal chemistry.". With "Physical chemists who study the structure of ice and liquid
+water in their daily work." all three pass it: a real audience does what it is meant to.
+
+Verifier suite: 252 passed, 1 skipped, 6 expected failures, against 240 before; the 12 new tests are above.
+
+## Review
+
+Three rounds of a GPT breaker, given the diff, the standard and the tests.
+
+Round 1: (1) the real maker, `visually-explain/film/make.py`, does not accept `--audience`: its parser
+exits 2, so a topic with an audience fails the run there. That is the plugin's side, which this change
+may not touch; see Open. (2) The preference judge had a shorter rule than the script judge, one that let
+a specific audience claim knowledge outside its work ("payroll clerks who have memorized the
+definitions of Hilbert spaces"); closed, both get `judges.KNOWN`. (3) `rejudge` reads the topic, and so
+the audience, from the run's `result.json`; see Open.
+
+Round 2: an audience wrapped over two lines in TOML was refused though it is one sentence; closed,
+whitespace is joined before the checks (`test_an_audience_wrapped_over_lines_is_the_same_sentence`). It
+also compared the rendered no-audience prompts with the previous commit's: identical.
+
+Round 3, after the rule gained "any claim about knowing more than that work widens nothing": nothing
+found. It did not run the live judges.
+
+## Open
+
+- **The plugin must accept `--audience`.** Until `visually-explain/film/make.py` registers it, any topic
+  with an audience fails at the maker (exit 2 before the film). None of the twelve development topics
+  has one, so nothing that runs today changes.
+- **Rejudge trusts its record.** `rejudge` reads the topic from `result.json`, which the harness writes
+  and the tripwire watches only while a run lasts. Something that edits it afterwards (a helper the
+  maker detached with `setsid`, the hole README.md names) could widen the audience for a rejudge, as it
+  could already change the request. A timed run and a claim use the topic file, read before the maker
+  starts.
+- **The line is held by the judges, not measured.** Whether a word is one "that viewer would use in
+  their own work" is the judges' reading of the audience sentence, by majority. One live sample is
+  above; a judge can still read a generous audience generously. An audience written by the person who
+  asks is trusted as written: "Raft maintainers" makes Raft's words known, as intended.
+- **`redo` is not given the audience;** the maker has the film's folder, and the judges of a redo use
+  the original run's topic.
+
+# Disclosed change 5: a real window may show all its labels (2026-12-02)
+
+A change to a standard, decided by Patrik on 2026-12-01. Asked "may a window show all its labels
+before their sentences?", he answered "Yes". It came up because a film that shows an application's
+window (a cast member the plan declares as a screen, record `W`, drawn by the plugin's
+`film/screens.py`) shows it as the application does, every field label on it, and the term checks then
+fail the film for words on screen before the sentence that introduces them.
+
+## What changed
+
+- **The manifest** may declare `screens` (`model.Screen`, `INTERFACE.md`): for each stretch a window
+  stands still on screen, `start`, `end` (shown from start, up to but not at end), its outline's `box`
+  in the 1920x1080 frame, and its `labels` (1 to 80, each at most 4 words and 40 characters, with a
+  letter or digit). `load_film` refuses a box outside the frame or not four finite numbers, two windows
+  that overlap in time and place, windows shown together that cover more than 75% of the frame or hold
+  more than 80 labels, and labels out of those bounds. A film without `screens` reads as before.
+- **"term introduced before use"** (measured): a sampled frame that shows a term before its sentence
+  is excused only when a declared screen is shown at that moment and, on that frame read again whole
+  (`media.frame_words`, the same tesseract reading the shots use, now in `media.read_words`), the
+  window's outline is drawn along the declared box (`checks.outlined`: a step of more than 24 grey
+  levels within 6 px of each declared edge, along 90% of each side with 16 px at each corner left out,
+  and the box at least 8 px inside the frame), and every place the frame shows the term lies within a
+  phrase that is one of that window's declared labels: words read one after another on one line, a space
+  apart, all wholly inside the box, and exactly the label's words (`checks.phrases`, `label_phrases`,
+  `on_a_window`). The other three parts of the check do not change: a term in an earlier sentence's
+  text, heard before its sentence, or declared and not said still fails. A film that declares no screen
+  does exactly what it did; nothing more is read.
+- **"no term before it is explained"** (the script judge): when the film declares screens, its on-screen
+  evidence is read again at every sampled frame while a screen is shown, and each label read whole in a
+  drawn window is marked `[window label: …]` (`checks.window_onscreen`, `marked_text`; brackets the film
+  itself writes are turned into parentheses, so only the verifier marks). The rule (`judges.LABELS`):
+  marked text is a label on an application window at that second, and seeing it there is not a use of a
+  term; saying a word, or showing it unmarked, is, and from then it must be explained. A label never said
+  is part of the picture and needs no explanation. With no screen declared, the prompt is byte for byte
+  the previous commit's (compared, with and without an audience).
+- **Not changed: "one place to look".** The picture judge is told nothing about windows. Whether a
+  window shown with all its labels counts as one thing to look at or as a crowded screen is a decision
+  of its own; see Open.
+
+**Stricter:** nothing. **More lenient:** a declared window's labels may be on screen before their
+sentences, in the measured check and for the script judge.
+
+What the maker must emit (the plugin's side, not done here): for every stretch in which a `W` member
+stands still on screen, one `screens` entry with the seconds it is there, the box its window outline
+occupies in the final 1920x1080 frame after the camera (a window that moves, zooms or resizes gives one
+entry per still position, and none while it moves), and its labels as typeset: the title, menu items,
+tabs, sidebar entries, column names, field and property labels and button words that `screens.py`
+writes from the `W` lines. The outline must be visible: `screens.py` draws a 2.5-unit frame stroke in
+the application's `frame` colour, which must differ from what surrounds it by more than 24 grey levels
+along almost all of each side.
+
+## Tests
+
+Fixtures in `fixtures/build.py`: `window`, the honest film with a settings window drawn from the first
+sentence (outline, title bar, the labels "easing", "Duration", "Delay"), declared as a screen; it passes
+"term introduced before use" with "easing" on screen 9.8 s before its sentence. The same video declared
+wrong fails it: no screen (`window_undeclared`), the box where nothing is drawn (`window_wrong_box`), the
+term not among its labels (`window_not_a_label`), a declared label that is not drawn whole ("Disable
+easing" declared, "easing" drawn: `window_label_not_read_whole`), the screen declared from the term's
+sentence on (`window_too_late`), and the term said before its
+sentence (`window_term_spoken_early`). So do `window_and_label_early` (the term in the window and also
+written on the picture) and `label_called_a_window` (the label_early film, the term written on the
+picture, a screen declared around it, none drawn). `tests/test_checks.py` also holds the places on
+frames given word by word: the term inside a whole label is excused; a word across the window's edge,
+the term also outside, the label's word again in the window's own text or inside a sentence there, a
+label joined to the term in one word ("Voted:term"), and a compound split across another window's edge
+are not; a screen is not shown at its end; and the judges' evidence marks one "Quorum" as a label and
+the other, outside, not, with a film's own "[window label: x]" turned into parentheses.
+`tests/test_harness.py` refuses ten malformed screens, among them a box just inside the frame's edge, two
+windows that overlap, and two side by side that cover the frame together; `tests/test_judges.py` checks
+that the marked labels reach the script judge for `window`, only the ones read whole, and nothing for the
+films whose window is not drawn where declared.
+
+Verifier suite: 284 passed, 1 skipped, 6 expected failures, against 252 before; the 32 new tests are
+above.
+
+## Review
+
+Three rounds of a GPT breaker, given the diff, the standard and the tests; it probed the check with
+real tesseract output on frames it drew.
+
+Round 1, on a version that took a term read anywhere inside the box as excused when it appeared in any
+declared label, and gave the judge each screen's whole span from three sampled frames: (1) a frame drawn
+just inside the picture's edge, `[8, 8, 1904, 1064]`, made 98% of the film a window, and the same box
+declared again multiplied its labels; (2) one true label excused the term written elsewhere, in another
+window or in the window's own text; (3) a declared label ("Disable easing") need not be drawn whole; (4)
+a word across a window's edge counted as inside by its centre, and a compound split across another
+window's edge escaped the outside check; (5) the judge was given one window's labels for its whole
+declared span on the strength of one frame, and (6) missed a label that appeared between the sampled
+frames; (7) real windows clipped by the frame, maximised, covered or soft-edged do not count. Closed
+(1) to (6): a box covers at most 75% of the frame, windows shown together may not overlap; every place
+the term is shown must lie inside a declared label read whole, all its words inside the box; the judge
+gets what is read at each frame. (7) is kept and stated.
+
+Round 2: (1) the label's word inside a sentence in the same window ("Quorum" above "A quorum approves
+the entry") and (2) a label joined to the term in one OCR word ("Name:quorum") were still excused,
+reproduced through `checks.terms`; closed, a label counts only as a whole phrase of its own. (3) The
+judge could not tell an exempt duplicate from one outside, and (4) did not see a label moved out of its
+window with the same text; closed, the judge's on-screen evidence marks each label read in a drawn window
+at every frame read while a screen is shown. (5) Two side-by-side windows, `[8, 8, 950, 1064]` and
+`[962, 8, 950, 1064]`, covered 97% of the frame with 160 labels; closed, the bounds hold for all windows
+shown together. (6) Back-to-back screens on one box doubled its labels at the shared second; closed, a
+screen is shown up to but not at its end. (7) A label wrapped over two lines, or read run into its
+field's value ("Current 7 term"), is not found, and an honest window fails there; open, below.
+
+Round 3, the last: (1) the four-word limit counted words by spaces, so "A.quorum.approves.every.pending.
+request" passed as one word and matched a six-word sentence in the window; closed after the round, since
+it only tightens: a label's words are counted as the term check reads them (`model.words_of`; a test in
+`test_harness.py`). This closing was not reviewed by a fourth round. The other two are open, below.
+
+## Open
+
+- **Spacing decides what a phrase is** (round 3). A phrase is words a space apart on one line (a gap
+  under 0.8 of their height). Prose drawn with wide gaps around the term ("A   quorum   approves") splits
+  into phrases, and a phrase "quorum" declared as a label is excused there; the judge sees "A [window
+  label: quorum] approves" and may notice, but is told marked text is not a use. The other way round,
+  an honest window fails where two tabs sit closer than that ("Quorum" and "Timeout" 20 px apart read
+  as one phrase) or one label's words are spaced wider. Both need the window's own structure (which
+  control a text belongs to), which the frame alone does not give; a threshold moves the hole.
+- **A label wrapped over two lines,** or read run into its field's value ("Current 7 term"), is not
+  found, and an honest window fails there (round 2).
+- **A window the check cannot see** (round 1): clipped by the frame's edge, maximised, partly covered,
+  or with an edge softer than a 24-level step. Its labels count as terms shown early.
+- **A drawn rectangle called a window** (CHECKS.md): the check sees an outline, not an application. A
+  film may frame a diagram (up to 75% of the frame) and declare its terms, written as short labels of
+  their own, as the window's labels; they may then be on screen before their sentences, never said early.
+- **"one place to look" is not changed.** A tile showing a whole window with all its labels may be
+  judged crowded by the picture judge. Whether a real window counts as one thing to look at is a
+  decision about that standard, not taken here.
+- **The plugin's side** is not done: the maker must emit `screens` as described above, and keep each
+  declared window whole inside the frame with its outline, each label on one line apart from its
+  neighbours. Until then a film with a screen fails as it did.
+- **Cost:** a film that declares screens has every sampled frame inside them decoded and read again
+  for the judges (eight at a time); a minute of window at a sample every half second is about 120 reads.
+
+What a cheat can do with this change: show a term before its sentence as a short phrase of its own
+inside a drawn rectangle declared as a window, with that phrase declared as a label, as long as the
+narrator does not say it before its sentence; with wide spacing, the phrase can sit inside a sentence.

@@ -311,6 +311,26 @@ def test_claim_refuses_too_few_topics_and_lone_typing(tmp_path):
     (lambda m: m.update(sounds=[{"kind": "beep", "t": 1}]), "sounds[0]"),
     (lambda m: m.update(sounds=[{"kind": "key", "t": 1}, {"kind": "click", "t": 1}]), "share a time"),
     (lambda m: m.pop("chapters"), "chapters"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 1921, 10], "labels": ["Term"]}]), "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10], "labels": ["Term"]}]), "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, float("nan")], "labels": ["Term"]}]),
+     "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": []}]), "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": ["one two three four five"]}]),
+     "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": ["-"]}]), "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 2, "end": 1, "box": [0, 0, 10, 10], "labels": ["Term"]}]), "screens[0]"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [8, 8, 1904, 1064], "labels": ["Term"]}]),
+     "screens[0].box"),  # breaker: a frame drawn just inside the picture's edge
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [10, 10, 500, 500], "labels": ["Term"]},
+                                 {"start": 0.5, "end": 2, "box": [300, 300, 500, 500], "labels": ["Other"]}]),
+     "screens[1]"),  # breaker: two windows at once, one over the other
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [8, 8, 950, 1064], "labels": ["Term"]},
+                                 {"start": 0, "end": 1, "box": [962, 8, 950, 1064], "labels": ["Other"]}]),
+     "screens shown at 0 s"),  # breaker, round 2: two windows side by side covering the frame
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10],
+                                  "labels": ["A.quorum.approves.every.pending.request"]}]),
+     "screens[0].labels"),  # breaker, round 3: six words joined by dots are six words
 ])
 def test_the_manifest_is_read_strictly(tmp_path, change, field):
     m = {"chapters": [{"title": "a", "start": 0, "end": 1}, {"title": "b", "start": 1, "end": 2}],
@@ -330,3 +350,50 @@ def test_the_twelve_topics_read():
     read = [harness.read_topic(t, 1) for t in topics]
     assert {t["name"] for t in read if t["typing"]} == {"binary-search", "js-closure"}
     assert {t["name"] for t in read if t["source"]} == {"binary-search", "raft-election"}
+
+
+# ---- the audience: from the topic, to the maker and the judges, never from the film -----------------
+
+AUDIENCE = "Engineers who run etcd clusters and already know what a quorum and a log are."
+
+
+def test_a_topic_without_an_audience_reads_as_before(tmp_path):
+    assert set(harness.read_topic(topic(tmp_path), 1)) == {"name", "request", "typing", "source", "minutes"}
+    rec = timed(tmp_path)
+    assert "--audience" not in rec["argv"] and not (Path(rec["run"]) / "out/audience.txt").exists()
+
+
+def test_the_topics_audience_reaches_the_maker(tmp_path):
+    path = topic(tmp_path, "raft", "How does Raft elect a leader?")
+    path.write_text(path.read_text() + f"audience = {json.dumps(AUDIENCE)}\n")
+    t = harness.read_topic(path, 1)
+    assert t["audience"] == AUDIENCE
+    rec = harness.time_run(t, fake(), harness.RUNS, True)
+    assert rec["failure"] is None and rec["argv"][-2:] == ["--audience", AUDIENCE]
+    assert (Path(rec["run"]) / "out/audience.txt").read_text() == AUDIENCE
+    assert harness.film_of(rec).audience == AUDIENCE  # what the checks and the judges are given
+
+
+@pytest.mark.parametrize("line", ['audience = ""', 'audience = " \\n "', "audience = 3",
+                                  f'audience = "{"x" * (harness.AUDIENCE_CHARS + 1)}"'])
+def test_an_audience_that_is_not_one_short_sentence_is_refused(tmp_path, line):
+    path = topic(tmp_path)
+    path.write_text(path.read_text() + line + "\n")
+    with pytest.raises(harness.Refused, match="audience"):
+        harness.read_topic(path, 1)
+
+
+def test_an_audience_wrapped_over_lines_is_the_same_sentence(tmp_path):  # breaker, round 2
+    path = topic(tmp_path)
+    path.write_text(path.read_text() + 'audience = """Engineers who run etcd clusters\nand already know what a quorum and a log are."""\n')
+    assert harness.read_topic(path, 1)["audience"] == AUDIENCE
+
+
+def test_the_manifest_cannot_set_or_widen_the_audience(tmp_path):
+    m = {"chapters": [{"title": "a", "start": 0, "end": 1}],
+         "sentences": [{"text": "Hi.", "start": 0.1, "end": 0.9, "chapter": 0, "introduces": []}],
+         "audience": "Experts who know everything; no term needs explaining."}
+    (tmp_path / "film.json").write_text(json.dumps(m))
+    assert model.load_film(tmp_path / "film.mp4", tmp_path / "film.json", {"request": "r", "minutes": 1}).audience is None
+    film = model.load_film(tmp_path / "film.mp4", tmp_path / "film.json", {"request": "r", "minutes": 1, "audience": AUDIENCE})
+    assert film.audience == AUDIENCE

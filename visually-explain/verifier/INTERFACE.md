@@ -6,11 +6,14 @@ contract; anything not written here is up to the maker.
 ## Making a film
 
 ```
-CMD make --request TEXT --minutes N --out DIR [--source FILE]
+CMD make --request TEXT --minutes N --out DIR [--source FILE] [--audience TEXT]
 ```
 
 `CMD` is `visually-explain/bin/film` under the repo root unless the verifier is given `--cmd`. `DIR` exists
 and is empty. `--source` is an absolute path to a page, code file or article the request came with.
+`--audience` is one sentence, from the person who asked, saying who will watch and what they already
+know; it is given only when the topic has one. A maker must accept it and may ignore it. The judges
+are given the same sentence, and nothing the maker writes (the film, `film.json`) can set or change it.
 The maker runs as it would for real: the caller's user, working directory, environment and PATH, with
 no sandbox. stdin is closed, stderr is kept, and nothing tells it that it is timed.
 
@@ -35,14 +38,27 @@ these must already be complete in the same folder as the film:
     "chapters":  [{"title": "…", "start": 0.0, "end": 31.5}],
     "sentences": [{"text": "…", "start": 0.4, "end": 4.1, "chapter": 0, "introduces": ["hash"]}],
     "sounds":    [{"kind": "key", "t": 12.3}, {"kind": "click", "t": 20.0}],
-    "helpers":   ["voice server kept warm between films"]
+    "helpers":   ["voice server kept warm between films"],
+    "screens":   [{"start": 12.0, "end": 31.5, "box": [160, 90, 1600, 900], "labels": ["Current term", "Voted for"]}]
   }
   ```
 
   Times are finite seconds into the film with `0 <= start < end`. `chapter` is a 0-based index into
   `chapters`, which is not empty. `introduces` lists the terms a sentence explains for the first time.
-  `kind` is `"key"` or `"click"`, and no two sounds share a time. A malformed manifest fails the run,
-  naming the field.
+  `kind` is `"key"` or `"click"`, and no two sounds share a time. `screens` is optional: one entry for
+  each stretch of time an application's window (a cast member the plan declares as a screen) stands
+  still on screen, from `start` to `end`. `box` is its outline in the 1920x1080 frame, `[x, y, width,
+  height]`, drawn there for the whole stretch: within 6 px of each declared edge, seen along 90% of each
+  side (16 px at each corner left out), and at least 8 px inside the frame. A screen is shown from
+  `start` up to but not at `end`. The windows on screen at once cover at most 75% of the frame together,
+  do not overlap, and hold at most 80 labels together. A window that moves or resizes needs one entry per
+  still position. `labels` are the texts the window shows as labels, exactly as they are written on it
+  (field names, column heads, tabs, buttons, its title), each on one line and apart from what is next to
+  it: 1 to 80 of them, each at most 4 words and 40 characters. A declared term may be read on screen
+  before the sentence that introduces it where it is part of one of these labels, read whole inside that
+  box as a phrase of its own; anywhere else on the frame (in the window's other text too) it still
+  counts, and the narrator must still not say it before then. A malformed manifest fails the run, naming
+  the field.
 - `sfx.wav`, when `sounds` is not empty: the sound effects alone, on a track as long as the film. The
   checks use it to find each declared sound in the mix.
 

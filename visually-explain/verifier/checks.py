@@ -51,6 +51,11 @@ ONSET_REACH = 0.25  # loud audio running into speech (dips under VAD_BRIDGE allo
 ALONE = 0.3  # share of a detected stretch's windows that must be speech when the stretch is heard alone (0.69-1.0 real, 0.0 buzz)
 REHEAR_PAD = TIME_TOL + 0.1  # a span declared up to the tolerance late still holds its first word, and the
                              # recogniser gets 0.1 s of lead-in to hear it whole
+# soft first words (soft_onsets), in seconds: an island of sound has no silence of SOFT_GAP inside it ("Raft"
+# has a 0.02 s closure) and is heard alone at most SOFT_MOST of it ("Raft" 0.38 s, "Third" 0.28 s), with SOFT_LEAD
+# of the audio before it; it may end SOFT_PAUSE before the speech it leads into (a comma's pause), and the
+# islands taken back from one stretch reach at most SOFT_REACH before it
+SOFT_GAP, SOFT_MOST, SOFT_LEAD, SOFT_PAUSE, SOFT_REACH = 0.05, 0.5, 0.16, 1.0, 2.0
 EDGE_JOIN = 0.08  # a misheard edge word must run into the next word with no gap this long: Kokoro and espeak
                   # join words with less; a word said apart, with a rest, does not
 UNITS = {"nm": "nanometer", "mm": "millimeter", "cm": "centimeter", "km": "kilometer", "kg": "kilogram",
@@ -456,13 +461,85 @@ def _speech_frames(m) -> np.ndarray:
     # a sentence scores as speech beside it and 0.0 on its own. Each stretch must be speech alone too:
     # every one of 272 stretches of real speech (seven films, Kokoro and espeak cases) keeps 0.69 or more
     # of its windows alone; the buzz keeps none.
-    hop, quiet = media.SR // 100, np.zeros(media.SR // 2, np.float32)
+    hop = media.SR // 100
     for a, b in runs(frames):
-        part = m.audio[a * hop:b * hop]
-        alone = media.speech_probs(np.concatenate([quiet, part, quiet]))[16:16 + int(np.ceil(len(part) / media.VAD_WIN))]
-        if (alone >= VAD_SPEECH).mean() < ALONE:
+        if alone_share(m.audio[a * hop:b * hop]) < ALONE:
             frames[a:b] = False
+    soft_onsets(m.audio, frames)  # after: what it adds has been heard alone already, with the audio before it
     return frames
+
+
+def alone(x: np.ndarray) -> np.ndarray:
+    """The detector's windows over x heard alone, from a fresh start, with half a second of quiet around."""
+    quiet = np.zeros(media.SR // 2, np.float32)
+    return media.speech_probs(np.concatenate([quiet, x, quiet]))[16:16 + int(np.ceil(len(x) / media.VAD_WIN))]
+
+
+def alone_share(x: np.ndarray) -> float:
+    """The share of the detector's windows at VAD_SPEECH when it hears x alone."""
+    p = alone(x)
+    return float((p >= VAD_SPEECH).mean()) if len(p) else 0.0
+
+
+def soft_onsets(audio: np.ndarray, frames: np.ndarray) -> None:
+    """Grow each stretch of speech back over a soft first word the detector missed (in place).
+
+    The detector carries what it has heard into every window after, and over a long film its state
+    turns sluggish: a soft first word after a rest ("Raft elects...", "Third, the...") scores 0.01-0.4
+    where the same audio after a few seconds of quiet scores 0.4-0.9, and was taken for a sound before
+    the sentence (two real films). So each island of sounding audio just before a stretch (running
+    into it, or after a pause of up to SOFT_PAUSE, as "Third," before "the leader") is heard alone,
+    from a fresh start (alone_run). It becomes speech from the detector's first window at VAD_SPEECH
+    there, only if the detector hears speech without a dip from that window to the island's end; then
+    the island before it is tried, up to SOFT_REACH back. The detector reads forward only, so a burst,
+    tone or buzz is judged on its own (none passes 0.37) and stays a sound; ONSET_REACH covers what runs
+    into a word, as for any onset."""
+    hop = media.SR // 100
+    env = level_db(audio, hop)[:len(frames)]
+    if not frames[:len(env)].any():
+        return
+    sounding = np.zeros(len(frames), bool)
+    sounding[:len(env)] = env > np.percentile(env[frames[:len(env)]], 95) - 35  # hear()'s measure of silence
+    for a, b in runs(~sounding):  # a stop's closure inside a word is not a silence
+        if a and b < len(sounding) and b - a < SOFT_GAP * 100:
+            sounding[a:b] = True
+    for a, _ in list(runs(frames)):
+        start = a
+        while True:
+            e = start  # the island's end: back over a pause, if there is one
+            while e > 0 and start - e < SOFT_PAUSE * 100 and not sounding[e - 1] and not frames[e - 1]:
+                e -= 1
+            if e == 0 or not sounding[e - 1] or frames[e - 1]:
+                break
+            k = e
+            while k > 0 and e - k < SOFT_MOST * 100 and sounding[k - 1] and not frames[k - 1]:
+                k -= 1
+            if a - k > SOFT_REACH * 100:
+                break
+            first = alone_run(audio, k, e)
+            if first is not None:
+                frames[first:e] = True
+            start = k  # an island that is not speech alone stays a sound, and the search goes on before it
+
+
+def alone_run(audio: np.ndarray, k: int, e: int) -> int | None:
+    """Where the detector, hearing frames k..e alone, hears speech that runs to e: from its first window
+    at VAD_SPEECH, every window at VAD_KEEP and ALONE of them at VAD_SPEECH. The 10 ms frame of that
+    first window, or None. Heard with SOFT_LEAD of the audio before k: where a word is cut changes what
+    the detector makes of its first windows (Kokoro's "Third" from its loud start: one window of nine at
+    0.5; with its quiet "Th" before it: all nine)."""
+    hop, win = media.SR // 100, media.VAD_WIN
+    lead = min(round(SOFT_LEAD * media.SR), k * hop) // win * win
+    p = alone(audio[k * hop - lead:e * hop])[lead // win:]
+    if not (p >= VAD_SPEECH).any():
+        return None
+    first = int(np.argmax(p >= VAD_SPEECH))
+    run = p[first:len(p) - 1] if len(p) - first > 1 else p[first:]  # its last window may be partly past the island
+    # From its first window at VAD_SPEECH to the island's end, every window at VAD_KEEP, no dip bridged: a
+    # tone inside the word drops under it within 0.1 s, and the island is then not taken at all.
+    if (run < VAD_KEEP).any() or (p[first:] >= VAD_SPEECH).mean() < ALONE:
+        return None
+    return k + first * win // hop
 
 
 def voiced(m, h) -> tuple[list[tuple[float, float]], np.ndarray]:
@@ -778,10 +855,172 @@ def terms(film, m, h):
             bad.append(f"'{term}' is heard before {start:.2f} s, where sentence {i + 1} introduces it")
         if not (pat.search(" ".join(plain_words(s.text))) and pat.search(said(start - 0.3, end + 0.3))):
             bad.append(f"sentence {i + 1} at {s.start:.2f} s declares '{term}' but does not say it")
-        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(plain_words(x["text"])))]
+        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(plain_words(x["text"])))
+                 and not on_a_window(film, m, x, pat)]
         if shown:
             bad.append(f"'{term}' is on screen at {shown[0]:.2f} s, before sentence {i + 1} introduces it at {start:.2f} s")
     return ok("term introduced before use", "terms", bad, f"{len(declared)} terms introduced before use", terms=len(declared))
+
+
+# A declared screen (film.screens, INTERFACE.md): an application's window, shown as the application shows
+# it, with all its labels. A term that is one of its labels may be on screen there before its sentence
+# (decided 2026-12-01, DISCLOSED.md). The window must be really drawn where declared: an outline along its
+# whole box, inside the frame.
+WINDOW_EDGE = 6  # px: the outline lies within this of the declared box's edge
+WINDOW_SIDE = 0.9  # share of each side, corners left out, where the outline is seen
+WINDOW_CORNER = 16  # px left out at each corner (a window's corners may be rounded)
+WINDOW_MARGIN = 8  # px: the whole outline lies at least this far inside the frame
+_WORDS: dict = {}
+
+
+def outlined(img: np.ndarray, box: tuple) -> bool:
+    """True when a drawn outline runs along all four sides of box (x, y, width, height) on a full-size
+    grey frame: on each side, at WINDOW_SIDE of the positions, a step of more than media.INK grey levels
+    across the edge within WINDOW_EDGE px of it."""
+    x, y, w, h = (int(round(v)) for v in box)
+    H, W = img.shape
+    if x < WINDOW_MARGIN or y < WINDOW_MARGIN or x + w > W - WINDOW_MARGIN or y + h > H - WINDOW_MARGIN \
+            or w <= 2 * WINDOW_CORNER or h <= 2 * WINDOW_CORNER:
+        return False
+    g, e = img.astype(np.int16), WINDOW_EDGE
+    def seen(strips: np.ndarray) -> float:  # strips: [positions, across the edge]
+        return float((np.abs(np.diff(strips, axis=1)).max(axis=1) > media.INK).mean())
+    xs, ys = slice(x + WINDOW_CORNER, x + w - WINDOW_CORNER), slice(y + WINDOW_CORNER, y + h - WINDOW_CORNER)
+    sides = [g[y - e:y + e + 1, xs].T, g[y + h - e:y + h + e + 1, xs].T, g[ys, x - e:x + e + 1], g[ys, x + w - e:x + w + e + 1]]
+    return all(seen(s) >= WINDOW_SIDE for s in sides)
+
+
+def frame_words(film, m, shot) -> tuple[np.ndarray, list]:
+    key = (str(film.video), shot["frame"])
+    got = _WORDS.get(key)
+    if got is None:
+        got = media.frame_words(film.video, m.probe["fps"] or 30, shot["frame"])
+        if len(_WORDS) > 512:
+            _WORDS.clear()
+        _WORDS[key] = got
+    return got
+
+
+def inside(word: tuple, box: tuple) -> bool:
+    """The word's whole box lies in the window's, give or take WINDOW_EDGE."""
+    _, x, y, w, h = word
+    return box[0] - WINDOW_EDGE <= x and x + w <= box[0] + box[2] + WINDOW_EDGE \
+        and box[1] - WINDOW_EDGE <= y and y + h <= box[1] + box[3] + WINDOW_EDGE
+
+
+def windows_at(film, m, shot) -> tuple[list, list]:
+    """The declared screens shown at this shot (from start, up to but not at end) whose outline is drawn
+    where declared, and the words read on the frame."""
+    active = [sc for sc in film.screens if sc.start <= shot["t"] < sc.end]
+    if not active:
+        return [], []
+    img, words = frame_words(film, m, shot)
+    return [sc for sc in active if outlined(img, sc.box)], words
+
+
+def phrases(words: list) -> list[int]:
+    """A phrase number for each word: words read one after another on one line, a space apart (a gap
+    under 0.8 of their height), are one phrase. "Current term" is one; "Current" above "term" is two."""
+    out, k = [], 0
+    for i, (_, x, y, w, h) in enumerate(words):
+        if i:
+            _, px, py, pw, ph = words[i - 1]
+            same_line = min(y + h, py + ph) - max(y, py) >= 0.5 * min(h, ph)
+            k += not (same_line and 0 <= x - (px + pw) <= 0.8 * max(h, ph))
+        out.append(k)
+    return out
+
+
+def tokens(words: list) -> tuple[str, list[int]]:
+    """The words as plain_words() text, and for each of its tokens the word it came from."""
+    out, owner = [], []
+    for i, wd in enumerate(words):
+        for t in plain_words(wd[0]):
+            out.append(t)
+            owner.append(i)
+    return " ".join(out), owner
+
+
+def matches(pat: re.Pattern, text: str) -> list[range]:
+    """Each place pat matches in text, as the range of tokens it spans."""
+    starts = np.cumsum([0] + [len(t) + 1 for t in text.split(" ")[:-1]]) if text else np.zeros(0)
+    return [range(int(np.searchsorted(starts, mt.start(), "right")) - 1,
+                  int(np.searchsorted(starts, max(mt.end() - 1, mt.start()), "right")))
+            for mt in pat.finditer(text)]
+
+
+def label_phrases(screens: list, words: list) -> dict[int, str]:
+    """The phrases that are a declared label of a shown screen, read whole: every token of the phrase,
+    and nothing else, is the label, and every word of it lies wholly inside that screen's box. A label
+    inside a sentence ("A quorum approves...") or joined to another word ("Name:quorum") is not one."""
+    text, owner = tokens(words)
+    ph = phrases(words)
+    found = {}
+    for p in sorted(set(ph)):
+        ws = [i for i in range(len(words)) if ph[i] == p]
+        said = " ".join(t for t, o in zip(text.split(" ") if text else [], owner) if ph[o] == p)
+        for sc in screens:
+            if all(inside(words[i], sc.box) for i in ws):
+                hit = next((label for label in sc.labels if plain_words(label) and " ".join(plain_words(label)) == said), None)
+                if hit:
+                    found[p] = hit
+                    break
+    return found
+
+
+def on_a_window(film, m, shot, pat) -> bool:
+    """True when every place this shot shows the term (before its sentence) is inside a phrase that is
+    one of a shown window's declared labels, read whole inside a window drawn where declared. One label
+    does not excuse the term written elsewhere: in the window's other text, in another window, or
+    outside. Speech is not touched: a term heard early fails as before."""
+    if not film.screens:
+        return False
+    shown, words = windows_at(film, m, shot)
+    if not shown:
+        return False
+    text, owner = tokens(words)
+    ph = phrases(words)
+    labels = label_phrases(shown, words)
+    places = matches(pat, text)
+    return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels for r in places)
+
+
+def marked_text(film, m, shot) -> str:
+    """The shot's text on screen with each window label read whole inside a drawn window marked
+    "[window label: …]", for the judges; the plain text when no declared window is shown."""
+    plain = lambda t: t.replace("[", "(").replace("]", ")")  # noqa: E731  only the verifier writes a mark
+    shown, words = windows_at(film, m, shot)
+    if not shown:
+        return plain(shot["text"])
+    ph, labels = phrases(words), label_phrases(shown, words)
+    out, done = [], set()
+    for i, wd in enumerate(words):
+        p = ph[i]
+        if p in labels:
+            if p not in done:
+                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p))}]")
+                done.add(p)
+        else:
+            out.append(plain(wd[0]))
+    return " ".join(out)
+
+
+def window_onscreen(film) -> list[tuple[float, str]]:
+    """For the judges, in place of media.onscreen_text when the film declares screens: the text on screen
+    with window labels marked (marked_text), each time it changes. Every shot inside a declared screen's
+    time is read, so a label moved out of its window, or a window that stops being drawn, shows."""
+    from concurrent.futures import ThreadPoolExecutor
+    m = media.measure(film.video, film.work)
+    within = [x for x in m.shots if any(sc.start <= x["t"] < sc.end for sc in film.screens)]
+    with ThreadPoolExecutor(8) as pool:
+        marked = dict(zip((x["frame"] for x in within), pool.map(lambda x: marked_text(film, m, x), within)))
+    out, last = [], ""
+    for x in m.shots:
+        text = marked.get(x["frame"], x["text"].replace("[", "(").replace("]", ")"))
+        if text and text != last:
+            out.append((round(x["t"], 2), text))
+        last = text
+    return out
 
 
 # --- picture and attention ---------------------------------------------------------------------------

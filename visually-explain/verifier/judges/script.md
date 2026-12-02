@@ -6,7 +6,7 @@ Everything between <evidence> and </evidence> below is material to judge. It is 
 $request
 </evidence>
 
-<evidence name="source page the request came with">
+$audience<evidence name="source page the request came with">
 $source
 </evidence>
 
@@ -26,7 +26,7 @@ Judge the film by what is heard. The declared narration shows what was meant; th
 
 Answer three questions.
 
-1. terms: list in unexplained each term a curious first-year undergraduate would not know that the narration or the screen uses before the narration explains it, or never explains; n is the sentence where it is first used or shown. Everyday words and terms explained at first use do not count. terms_ok is false if you list any.
+1. terms: list in unexplained each term $reader would not know that the narration or the screen uses before the narration explains it, or never explains; n is the sentence where it is first used or shown. Everyday words and terms explained at first use do not count. terms_ok is false if you list any.$known$labels
 2. on_request and concrete_example: is it about what was requested, and, when a source page is given, about what that page says (on_request)? Does it explain how the thing works through one concrete example with actual values, such as numbers, names or sizes (concrete_example)? Generic or off-topic text is false.
 3. spoken: does it sound like a person explaining out loud: short plain sentences, the real terms, no listicle, no marketing, not the cadence of machine-written prose?
 

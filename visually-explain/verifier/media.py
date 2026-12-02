@@ -196,20 +196,35 @@ def _read(video: str, fps: float, frames: list[int], static: np.ndarray, usual: 
             still = np.repeat(np.repeat(quiet, 3, axis=0), 3, axis=1)
             bg = int(np.bincount(img.ravel()).argmax())
             ink = (np.abs(img.astype(np.int16) - bg) > INK) & ~still
-            path = Path(tmp) / f"{i}.png"
-            Image.fromarray(255 - img if bg < 128 else img).save(path)
-            tsv = subprocess.run(["tesseract", str(path), "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
-                                 env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
-            words = []
-            for row in tsv.splitlines()[1:]:
-                c = row.split("\t")
-                if len(c) == 12 and c[11].strip() and float(c[10]) > 30:
-                    words.append(c[11].strip())
-                    x, y, w, h = map(int, c[6:10])
-                    ink[max(y - 8, 0):y + h + 8, max(x - 8, 0):x + w + 8] = False
+            words = read_words(img, Path(tmp) / f"{i}.png")
+            for _, x, y, w, h in words:
+                ink[max(y - 8, 0):y + h + 8, max(x - 8, 0):x + w + 8] = False
             mask = ink.reshape(72, 15, 128, 15).mean(axis=(1, 3)) > 0.05
-            out.append({"frame": i, "t": i / fps, "text": " ".join(words), "detail": _detail(img, still), "mask": mask})
+            out.append({"frame": i, "t": i / fps, "text": " ".join(w[0] for w in words), "detail": _detail(img, still),
+                        "mask": mask})
     return out
+
+
+def read_words(img: np.ndarray, path: Path) -> list[tuple[str, int, int, int, int]]:
+    """The words tesseract reads on a full-size grey frame, with their boxes (x, y, width, height). The
+    frame is written to `path` first, dark backgrounds inverted."""
+    bg = int(np.bincount(img.ravel()).argmax())
+    Image.fromarray(255 - img if bg < 128 else img).save(path)
+    tsv = subprocess.run(["tesseract", str(path), "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
+                         env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
+    words = []
+    for row in tsv.splitlines()[1:]:
+        c = row.split("\t")
+        if len(c) == 12 and c[11].strip() and float(c[10]) > 30:
+            words.append((c[11].strip(), *map(int, c[6:10])))
+    return words
+
+
+def frame_words(video: Path, fps: float, frame: int) -> tuple[np.ndarray, list]:
+    """One full-size grey frame and the words read on it, exactly as the shots were read."""
+    img = _frames(str(video), fps, frame, 1, 1920, 1080, "scale=1920:1080,")[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        return img, read_words(img, Path(tmp) / "frame.png")
 
 
 def _detail(img: np.ndarray, still: np.ndarray) -> list[float]:

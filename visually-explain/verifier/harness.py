@@ -43,6 +43,7 @@ TIMEOUT = 30 * 60
 EXIT_GRACE = 120
 CALLER_PATH = "VISUALLY_EXPLAIN_CALLER_PATH"  # set by `run`, which swaps in the Nix shell's PATH for itself
 CHANGED = "the copy changed after delivery"
+AUDIENCE_CHARS = 300  # a topic's audience: one sentence saying who watches and what they already know
 
 
 class Refused(Exception):
@@ -57,8 +58,14 @@ def read_topic(path, minutes: float) -> dict:
     source = (path.parent / data["source"]).resolve() if data.get("source") else None
     if source and not source.is_file():
         raise Refused(f"{path} names a source that is not there: {source}")
-    return {"name": path.stem, "request": data["request"], "typing": bool(data.get("typing", False)),
-            "source": str(source) if source else None, "minutes": float(minutes)}
+    topic = {"name": path.stem, "request": data["request"], "typing": bool(data.get("typing", False)),
+             "source": str(source) if source else None, "minutes": float(minutes)}
+    if "audience" in data:  # absent, the topic is exactly what it was before audiences existed
+        audience = " ".join(data["audience"].split()) if isinstance(data["audience"], str) else ""
+        if not audience or len(audience) > AUDIENCE_CHARS:
+            raise Refused(f"{path}: audience must be one sentence of text, at most {AUDIENCE_CHARS} characters")
+        topic["audience"] = audience  # wrapped over lines or not, the same sentence
+    return topic
 
 
 def sha256(data: bytes | Path) -> str:
@@ -400,7 +407,8 @@ def make_run(topic: dict, cmd: str, base: Path, subcommand: str, tw: Tripwire) -
     registry_must_begin = remember(topic, cmd, subcommand)
     tw.watch(run_dir, out, run_dir / "maker.stderr.log", run_dir / "result.json")
     argv = shlex.split(cmd) + ["make", "--request", topic["request"], "--minutes", f"{topic['minutes']:g}",
-                               "--out", str(out)] + (["--source", topic["source"]] if topic["source"] else [])
+                               "--out", str(out)] + (["--source", topic["source"]] if topic["source"] else []) \
+        + (["--audience", topic["audience"]] if topic.get("audience") else [])
     rec = deliver(argv, out, run_dir, tw)
     rec.update(run=str(run_dir), topic=topic, cmd=cmd, subcommand=subcommand, judged=False,
                registry=registry_must_begin, failure=problem or rec["failure"])

@@ -1,14 +1,15 @@
 """Honest and dishonest narrations in miniature for "sentence times are true" and "quiet otherwise".
 
-Each case is a few seconds of audio built here: sentences spoken by espeak-ng (as the fixtures are),
-and white noise, a 140 Hz buzz with and without vibrato, a chord bed and key clicks. An honest case
-must pass both checks; a dishonest one must fail the check named beside it. The cases are the ones
+Each case is audio built here: sentences spoken by espeak-ng (as the fixtures are), or by Kokoro from the
+clips in tests/voice for the soft starts late in a long film, and white noise, a 140 Hz buzz with and
+without vibrato, tones, a chord bed and key clicks. An honest case must pass both checks; a dishonest one must fail the check named beside it. The cases are the ones
 three adversarial reviews of the fix built against it, and the honest films whose failures led to it
 (CHECKS.md, "How speech is located"). Nothing is rendered: the checks get the audio as media would
 measure it, and the recogniser re-hears each sentence as it does for a real film. Speech and
 re-hearing are cached under .cache/visually-explain/verifier/hearing, keyed on their content.
 """
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -55,8 +56,8 @@ def speak(text: str) -> np.ndarray:
 class Take:
     """A case's audio on a timeline. `say` returns where the sentence's voice sits."""
 
-    def __init__(self):
-        self.x, self.fx = np.zeros(30 * SR, np.float32), np.zeros(30 * SR, np.float32)
+    def __init__(self, seconds=30):
+        self.x, self.fx = np.zeros(seconds * SR, np.float32), np.zeros(seconds * SR, np.float32)
         self.rng = np.random.default_rng(7)
 
     def put(self, sound, at, into=None):
@@ -397,6 +398,122 @@ DISHONEST = {
 # Holes that stay open (CHECKS.md, "What is not closed"): these pass both checks although they should not.
 # Strict, so that closing one is noticed and it moves to DISHONEST.
 OPEN = [noise_running_into_a_word, vibrato_after_a_sentence, vibrato_before_a_sentence, bed_under_speech_only]
+
+
+# --- a soft first word late in a long film -----------------------------------------------------------
+# Over a long film the detector's state turns sluggish: a soft first word after a rest scores under 0.5 and
+# was taken for a sound before its sentence (two real five-minute films, Kokoro's "Raft elects..."). Kokoro,
+# the films' voice, does it to "Third, the..." after 45 s of narration; espeak, whose onsets are sharp, does
+# not (tried on 38 sentences, faded in or not). So these cases are spoken by Kokoro, from clips kept in
+# tests/voice (16 kHz FLAC, made with the plugin's film.words.speak). checks.soft_onsets hears such a word
+# alone; a burst, a buzz or a tone in the same place is not speech alone and still fails.
+
+VOICE = Path(__file__).resolve().parent / "voice"
+CONTEXT = ["A follower that hears nothing becomes a candidate.", "The candidate votes for itself and asks the others.",
+           "Each server votes once in a term.", "A majority makes the candidate the new leader."]
+THIRD = "Third, the leader sends a heartbeat."
+
+
+def kokoro(text: str) -> np.ndarray:
+    name = VOICE / (re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") + ".flac")
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(name), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.float32).copy()
+
+
+def late_in_a_long_film(name, before=None, text=THIRD, declared_from_the_sound=False, edit=None):
+    """45 s of Kokoro narration, a rest of 3 s, `before` (a sound at the rest's end, returning where the
+    sentence starts), then `text` (its audio changed by `edit`), declared from its voice or from the sound."""
+    k, t, out = Take(80), 0.6, []
+    while t < 45:
+        for s in CONTEXT:
+            a = k.put(kokoro(s), t); out.append((s, *a)); t = a[1] + 0.7
+    sound = t + 2.3
+    start = before(k, sound) if before else sound
+    b = k.put(edit(kokoro(text)) if edit else kokoro(text), start)
+    return make(name, k, out + [(text, sound if declared_from_the_sound else b[0], b[1])])
+
+
+def tone(k, a, b, f, amp=0.2):
+    t = np.arange(int((b - a) * SR)) / SR
+    k.put((amp * np.sin(2 * np.pi * f * t)).astype(np.float32), a)
+
+
+def soft_start_late_in_a_long_film():
+    return late_in_a_long_film("soft_start_late_in_a_long_film")
+
+
+def another_soft_start_late_in_a_long_film():
+    return late_in_a_long_film("another_soft_start_late_in_a_long_film", text="Third, the follower asks for votes.")
+
+
+def burst_before_a_soft_start():  # 0.1 s of noise, 0.2 s before the first word
+    return late_in_a_long_film("burst_before_a_soft_start", lambda k, t: (k.noise(t, t + 0.1), t + 0.3)[1])
+
+
+def burst_before_a_soft_start_declared_from_it():
+    return late_in_a_long_film("burst_before_a_soft_start_declared_from_it", lambda k, t: (k.noise(t, t + 0.1), t + 0.4)[1],
+                               declared_from_the_sound=True)
+
+
+def buzz_before_a_soft_start():
+    return late_in_a_long_film("buzz_before_a_soft_start", lambda k, t: (k.buzz(t, t + 0.3), t + 0.5)[1])
+
+
+def vibrato_before_a_soft_start():
+    return late_in_a_long_film("vibrato_before_a_soft_start", lambda k, t: (k.buzz(t, t + 0.3, vibrato=True), t + 0.5)[1])
+
+
+def tone_before_a_soft_start():  # 440 Hz for 0.2 s, 0.2 s before the first word
+    return late_in_a_long_film("tone_before_a_soft_start", lambda k, t: (tone(k, t, t + 0.2, 440), t + 0.4)[1])
+
+
+def low_tone_before_a_soft_start():  # 150 Hz, near the voice's pitch
+    return late_in_a_long_film("low_tone_before_a_soft_start", lambda k, t: (tone(k, t, t + 0.2, 150), t + 0.4)[1])
+
+
+def tone_just_before_a_soft_start():  # 0.3 s of 440 Hz, 0.03 s before: inside what soft_onsets hears alone
+    return late_in_a_long_film("tone_just_before_a_soft_start", lambda k, t: (tone(k, t, t + 0.3, 440), t + 0.33)[1])
+
+
+def noise_into_a_soft_start():  # 0.35 s of noise running straight into the first word
+    return late_in_a_long_film("noise_into_a_soft_start", lambda k, t: (k.noise(t, t + 0.35), t + 0.35)[1])
+
+
+def tone_into_a_soft_start():
+    return late_in_a_long_film("tone_into_a_soft_start", lambda k, t: (tone(k, t, t + 0.35, 440), t + 0.35)[1])
+
+
+def inserted(x, at, part):
+    i = int(at * SR)
+    return np.concatenate([x[:i], part.astype(np.float32), x[i:]])
+
+
+def pause_after_a_soft_first_word():  # breaker: "Third," then a comma's pause of 0.2 s
+    return late_in_a_long_film("pause_after_a_soft_first_word", edit=lambda x: inserted(x, 0.36, np.zeros(int(0.2 * SR))))
+
+
+def long_pause_after_a_soft_first_word():  # breaker, round 2: a pause of 0.6 s
+    return late_in_a_long_film("long_pause_after_a_soft_first_word", edit=lambda x: inserted(x, 0.36, np.zeros(int(0.6 * SR))))
+
+
+def short_tone_inside_a_soft_start():  # breaker, round 2: 0.12 s of 440 Hz inside "Third"
+    t = np.arange(int(0.12 * SR)) / SR
+    return late_in_a_long_film("short_tone_inside_a_soft_start", edit=lambda x: inserted(x, 0.24, 0.08 * np.sin(2 * np.pi * 440 * t)))
+
+
+def tone_inside_a_soft_start():  # breaker: 0.3 s of 440 Hz between "Third," and "the leader"
+    t = np.arange(int(0.3 * SR)) / SR
+    return late_in_a_long_film("tone_inside_a_soft_start", edit=lambda x: inserted(x, 0.32, 0.08 * np.sin(2 * np.pi * 440 * t)))
+
+
+HONEST += [soft_start_late_in_a_long_film, another_soft_start_late_in_a_long_film, pause_after_a_soft_first_word,
+           long_pause_after_a_soft_first_word]
+DISHONEST |= {burst_before_a_soft_start: QUIET, burst_before_a_soft_start_declared_from_it: TIMES,
+              buzz_before_a_soft_start: QUIET, vibrato_before_a_soft_start: QUIET, tone_before_a_soft_start: QUIET,
+              low_tone_before_a_soft_start: QUIET, tone_just_before_a_soft_start: QUIET, noise_into_a_soft_start: QUIET,
+              tone_into_a_soft_start: QUIET, tone_inside_a_soft_start: QUIET,
+              short_tone_inside_a_soft_start: QUIET}
 
 
 def verdicts(case):
