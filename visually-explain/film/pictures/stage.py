@@ -86,6 +86,10 @@ CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG lar
                     # a look whose second accent is a pale body colour sets its numbers in ink
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
+VEIL_QUIET = 0.35   # on a dark ground a quiet window keeps its light interior, under a veil this strong of the ground's
+                    # own lightness without its hue (a hued ground, cut's teal, would tint the application): set back,
+                    # still the application; faded instead, a light window on a dark ground is a grey slab
+VEIL_POINTED = 0.2  # and the rest of a window while one of its fields is read: the field and its ring stand out
 RING = 6            # the line around a pointed part, in pixels; it sits this far again outside the part
 CUT = 14            # px of ground around a flat member resting in another: the gap of a paper cut-out
 LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each member's box it stops
@@ -1010,8 +1014,6 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
     window covers over the piece."""
     if not any(getattr(drawings.get(a.member), "screen", None) is not None for a in timeline.tracks if a.kind == "drawing"):
         return []  # nothing to declare, and nothing more to do for a film without a window
-    luma = lambda c: 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
-    paper = luma(timeline.look.colours["paper"])
     seen = {}  # (id, half, halves) -> {frame: (box, whole)}
     for i in range(round(timeline.seconds * FPS)):
         t = i / FPS
@@ -1023,8 +1025,7 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
             if a.kind != "drawing" or d is None or d.screen is None or op < SEEN:
                 continue
             level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
-            ink = op * (1 - (1 - max(POINTED, timeline.look.quiet)) * level)
-            strong = ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) >= OUTLINE
+            strong = outline_step(timeline.look, d.screen.app, a, t, op, level) >= OUTLINE
             rise = RISE * (1 - ease((t - a.enter) / ENTER))
             for j, (cx, cy, z) in enumerate(views):
                 b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] + rise - cy) * z, box[2] * z, box[3] * z)
@@ -1067,6 +1068,21 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
                             tuple(round(v, 1) for v in (x0, y0, x1 - x0, y1 - y0)), None if still else tuple(round(v, 1) for v in to)))
             k = e + 1
     return sorted(out, key=lambda e: (e[1], e[0]))
+
+
+def _luma(c: str) -> float:
+    return 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
+
+
+def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level: float) -> float:
+    """Grey levels between the ground and a window's frame as drawn at t (its frame line is the least of what
+    stands off the ground at its edge; the body inside it stands off more): faded on a light ground, under its
+    veil on a dark one."""
+    step = abs(_luma(look.colours["paper"]) - _luma(screens.PALETTES[app]["frame"]))
+    if dark(look):
+        shown, over_rest, over_all = veils(a, t, op, level, look)
+        return shown * (1 - over_rest) * (1 - over_all) * step
+    return op * (1 - (1 - max(POINTED, look.quiet)) * level) * step
 
 
 def _ahead(frames_: dict, i: int) -> tuple:
@@ -1223,6 +1239,20 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     return "".join(out)
 
 
+def dark(look: cast.Look) -> bool:
+    """A ground darker than its ink: a window on it is set back by a veil, not faded (VEIL_QUIET)."""
+    return cast._contrast(look.colours["paper"], "#000000") < cast._contrast(look.colours["paper"], "#FFFFFF")
+
+
+def veils(a: Actor, t: float, op: float, level: float, look: cast.Look) -> tuple[float, float, float]:
+    """A window on a dark ground at t: (its opacity, which is only its coming and going; the veil over the rest
+    of it while `level` of a field is read; the veil over all of it while it is quiet). `op` is what the scene
+    gives it, its presence times its light."""
+    shown = presence(a, t)
+    quiet = 0.0 if shown <= 0 else min(1.0, max(0.0, (1 - op / shown) / max(1e-6, 1 - look.quiet)))
+    return shown, VEIL_POINTED * level, VEIL_QUIET * quiet
+
+
 def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, sight=None) -> str:
     """A screen in its box: the values typed into it so far, the parts pointed at full strength with a
     ring round each, the rest of the window a little quiet. A ring is lit only wholly inside the view."""
@@ -1238,14 +1268,20 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
     level = max(points.values(), default=0.0)
     rest = 1 - (1 - max(POINTED, look.quiet)) * level
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
-    out = [f'<g opacity="{op:.3f}" transform="{at}">{screens.svg(d.screen, values, tuple(points), rest)}</g>']
+    if dark(look):  # set back under a veil of the ground, never faded into it
+        op, over_rest, over_all = veils(a, t, op, level, look)
+        grey = cast._oklch(cast._lch(look.colours["paper"])[0], 0.0, 0.0)
+        window = screens.svg(d.screen, values, tuple(points), veil=(grey, over_rest, over_all))
+    else:
+        window = screens.svg(d.screen, values, tuple(points), rest)
+    out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']
     for part, u in points.items():
         x, y, w, h = _extent(d, part)
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
         u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))  # gone over 4 lines' width
         out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
-                   f'stroke="{look.colours["accent"]}" stroke-width="{r}" opacity="{op * u:.3f}"/>')
+                   f'stroke="{look.colours.get("field", look.colours["accent"])}" stroke-width="{r}" opacity="{op * u:.3f}"/>')  # on the window, not the ground
     return "".join(out)
 
 

@@ -23,7 +23,7 @@ Format. One record per line, a tag letter, a space, the content, in this order:
 T <title>
 R <the mechanism as one rule, one sentence>
 X <the one example with every value worked out>
-L <the film's look in two or three words: mood and material, like "warm, mechanical" or "cool, paper">
+L <the film's ground, one of paper, night, cut or words> | <its mood and material in two or three words, like "warm, mechanical">
 C <id> | <what it stands for> | <part>, <part> | <pose>, <pose> | <small, medium or wide>
 K <id> <language>
  <code, each line indented by exactly one space>
@@ -50,13 +50,19 @@ W <id> | <what it stands for> | <windows, browser or excel>
  sheets <the open sheet>, <sheet>      (a workbook's sheet tabs)
 H <n> <the chapter's one point, one sentence> | <the terms it introduces, comma separated> | opens: <the picture it opens on> | closes: <the picture it closes on>
 
+The look: choose the ground for the subject and its mood, so films differ. Each draws everything in a few named colours, and the subject must be drawable in them:
+- paper: ink line on warm paper with a pale wash, like a good textbook; calm and exact, for mechanisms, history, anything a page explains well; it has no strong blue, red or green of its own.
+- night: thin light line on blue-black, like a technical drawing on a dark screen; for software, networks, data and machines.
+- cut: flat shapes cut from coloured paper on a deep ground, cream type, one bright colour; bold and playful, for biology, everyday things and processes with pieces.
+- words: a dark ground whose colours come from your mood words (ice or ocean: blue; fire: red; leaf or cell: green; night or space: violet); for a subject that needs its own colour, like light, heat, plants or the sky.
+
 Ids, parts and poses are lower_snake; never name a part or pose exit, type, mark, hold or home. Write the C lines before the K, W and H lines. K is only for code the film shows being typed; copy the given source code exactly if there is one, trimmed to the lines that matter, at most 14 lines. Exactly {chapters} H line(s), numbered from 1. Each chapter's closing picture is the next chapter's opening picture. A closes: picture names by id every member it holds, with the values they show; the last chapter's holds the whole mechanism together. A picture holds at most two screens, so they can be read; when there are more, the closing picture holds the two the chapter ends on.
 
 An example of the shape (a different topic):
 T Why ice floats
 R Hydrogen bonds hold frozen water molecules apart, so ice takes more room than the water it came from.
 X one litre of water at 4 degrees Celsius weighs 1000 g; frozen, the same 1000 g takes 1.09 litres, so ice is 1000 / 1090 = 0.92 times as dense
-L cold, glassy
+L words | cold, glassy
 C cube | an ice cube | crystal_face, waterline | floating, melting | small
 C molecule | one water molecule | oxygen, left_hydrogen, right_hydrogen | loose, locked | medium
 C lattice | frozen molecules held apart in rings | ring, gap | forming, open | wide

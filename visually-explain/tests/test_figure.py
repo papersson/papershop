@@ -6,6 +6,7 @@ arrows between two lines. Each refusal has a test that fires it and a near miss 
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 import os
@@ -234,6 +235,21 @@ def test_each_invented_figure_and_its_chapter_parse(name):
     assert any(c.verb.startswith("f.") for s in ch.sentences for c in s.changes)
 
 
+@pytest.mark.parametrize("name", ["hash", "raft", "tcp"])
+def test_each_invented_figure_and_its_chapter_parse_in_every_look(name, monkeypatch):
+    """A figure is written once and does not break when the film's look changes: each invented figure and its
+    chapter, held to the floors as drawn and at every sentence's end, pass in every look and every extreme of a
+    film's variation (test_cast.every_look), the words looks among them."""
+    import test_cast
+    plan_text, text = globals()[name.upper() + "_PLAN"], globals()[name.upper()]
+    for which, lk in test_cast.every_look("paired"):
+        monkeypatch.setattr(cast, "look", lambda plan, direction=None, lk=lk: lk)
+        try:
+            passes(text, plan_text)
+        except story.Refusal as r:
+            pytest.fail(f"{which}: {r}")
+
+
 def test_a_figure_plan_round_trips_and_its_drawing_is_needed():
     plan = plan_of(HASH_PLAN)
     again = story.parse_plan(story.plan_text(plan), 1, SVG)
@@ -437,7 +453,10 @@ def test_a_film_without_a_figure_stages_and_draws_as_it_did_before(name):
     import test_legible
     plan, ch, drawings, tl = test_legible.film(name)
     assert type(tl) is stage.Timeline and not ch.figures and not ch.cards
-    h = hashlib.sha256(repr(tl).encode())
+    # The look has since gained two roles (warn, and field, the ring on a window); with the five colours it had,
+    # its timeline is what it was, and every frame still is.
+    old = {k: v for k, v in tl.look.colours.items() if k in ("paper", "ink", "muted", "accent", "accent2")}
+    h = hashlib.sha256(repr(dataclasses.replace(tl, look=dataclasses.replace(tl.look, colours=old))).encode())
     for i in range(frames.frame_count(tl)):
         h.update(stage.frame(tl, drawings, i).encode())
     assert h.hexdigest()[:16] == AT_BASE[name]
@@ -685,18 +704,15 @@ def test_a_text_on_the_paper_is_drawn_in_its_roles_colour_and_on_a_shape_the_par
     """Breaker 1, round two, N1 and N2: the runtime no longer picks a colour by guessing what is under a text. On
     the paper a named colour is drawn as the stage draws that role in the look (muted as its quiet ink where
     muted would not keep QUIET_INK); on a shape the writer's colour is checked against the real ground, and refused
-    with what to write. `muted` on the function's accent2 box reads on paper, not on night or cut."""
+    with what to write. `muted` on the function's accent2 box reads in every look (a look guarantees it, test_cast);
+    on a box of its own colour it is refused."""
     plan_text = HASH_PLAN.replace("L paper", f"L {direction}")
-    if direction != "paper":
-        chapter_refused(HASH, r"func_label \('add the letters'\) cannot be read on the <rect> on line \d+ \([\d.]+:1, at least 3.0\): "
-                              "on accent2 use ink", plan_text=plan_text)
-        svg = SVG["hashing"].replace('text-anchor="middle" fill="muted">add the letters', 'text-anchor="middle" fill="ink">add the letters')
-        plan, ch = plan_of(plan_text, hashing=svg), None
-        ch = story.parse_chapter(HASH, plan, 1)  # near miss: the label in ink
-        spoken = [speak(s) for s in ch.sentences]
-        tl = stage.stage(ch, plan, drawings_for(plan), spoken, cast.look(plan))
-    else:
-        plan, ch, spoken, tl = staged(plan_text, HASH)
+    plan, ch, spoken, tl = staged(plan_text, HASH)
+    box = re.search(r'<rect [^>]*fill="accent2"[^>]*/>\s*<text [^>]*fill="muted">add the letters', SVG["hashing"])
+    assert box  # the muted label on the function's accent2 box, which used to be refused on night and cut
+    on_muted = SVG["hashing"].replace(box[0], box[0].replace('fill="accent2"', 'fill="muted"'), 1)
+    drawing_refused(on_muted, r"func_label \('add the letters'\) cannot be read on the <rect> on line \d+ \(1.0:1, at least 3.0\)",
+                    plan=plan_text)  # near miss: the same label on a box of its own colour
     look, fig = cast.look(plan), plan.figures["hashing"]
     on_paper = {n.get("id") or n.line for n in fig.on_paper}
     assert {"title", "func_name", "slots_label"} <= on_paper and not {"func_label", "sum", "mod"} & on_paper

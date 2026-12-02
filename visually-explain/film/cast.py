@@ -16,7 +16,7 @@ from dataclasses import astuple, dataclass, replace
 
 import numpy as np
 
-from . import story
+from . import screens, story
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class Drawing:
     screen: object = None  # a screens.Screen when code typesets this member instead of a drawer drawing it
 
 
-TOKENS = ("ink", "paper", "accent", "accent2", "muted")
+TOKENS = ("ink", "paper", "accent", "accent2", "muted", "warn")
 THIN = 0.8  # a thin line's share of the film's line: still a distinct weight, and never under the stage's least line
 QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read
 CANVAS = {"small": (200, 200), "medium": (200, 200), "wide": (320, 160)}  # wide: a row of slots, 2:1
@@ -403,6 +403,19 @@ def _oklch(l: float, c: float, h: float) -> str:
     return "#" + "".join(f"{round(255 * min(1, max(0, enc(v)))):02X}" for v in rgb)
 
 
+def _lch(c: str) -> tuple[float, float, float]:
+    """sRGB hex to OKLCH (lightness, chroma, hue in degrees): _oklch's inverse."""
+    lin = [(v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for v in (int(c[i:i + 2], 16) / 255 for i in (1, 3, 5))]
+    lms = [math.copysign(abs(v) ** (1 / 3), v) for v in (
+        sum(w * v for w, v in zip(row, lin)) for row in ((0.4122214708, 0.5363325363, 0.0514459929),
+                                                         (0.2119034982, 0.6806995451, 0.1073969566),
+                                                         (0.0883024619, 0.2817188376, 0.6299787005)))]
+    l = 0.2104542553 * lms[0] + 0.7936177850 * lms[1] - 0.0040720468 * lms[2]
+    a = 1.9779984951 * lms[0] - 2.4285922050 * lms[1] + 0.4505937099 * lms[2]
+    b = 0.0259040371 * lms[0] + 0.7827717662 * lms[1] - 0.8086757660 * lms[2]
+    return l, math.hypot(a, b), math.degrees(math.atan2(b, a)) % 360
+
+
 def _mix(a: str, b: str, u: float) -> str:
     return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - u) + int(b[i:i + 2], 16) * u):02X}" for i in (1, 3, 5))
 
@@ -410,21 +423,42 @@ def _mix(a: str, b: str, u: float) -> str:
 # Directions: a whole look decided together, palette, line and the drawer's manner, so the parts agree.
 # A token is a role: ink the line and the type, paper the ground, accent the one colour that means
 # "this one", accent2 the body a mass is filled with, muted what is secondary.
-DIRECTION = "paper"  # the look a film has unless its look line starts with another's name: the coordinator's
-                     # pick, the default while the owner chooses
+DIRECTION = "paper"  # the look of a plan that names none: every film made before plans named their look was made
+                     # in it, so an old film keeps it (a new plan always names one: writers.plan, `named`)
+# warn is the one colour that means "wrong, danger, error": warm on every ground, never the accent of a varied
+# film, so a warning stays a warning in every look (a red arrow drawn in accent came out blue on night).
 DIRECTIONS = {
     "words": {},  # steered by the plan's look words (the look of the first chapters)
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
     # accent2 is its raised panel (--bg3), so a mass reads as a body without a second colour.
-    "night": dict(colours={"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#56606B", "accent": "#8FD3FF",
-                           "accent2": "#1A222C"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
+    # muted lifted from #56606B so a quiet label reads on a card (accent2), as a figure's labels do in every look.
+    "night": dict(colours={"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#6B7681", "accent": "#8FD3FF",
+                           "accent2": "#1A222C", "warn": "#FF8A66"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
     # A textbook figure: warm paper, ink line, a pale wash for bodies, one vermilion.
     "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#77715F", "accent": "#D9482B",
-                           "accent2": "#E3DDD0"}, stroke=1.9, fill="solid", corner=1.1, manner="paper", quiet=0.55),
-    # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron.
-    "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
-                         "accent2": "#5770A9"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
+                           "accent2": "#E3DDD0", "warn": "#D9482B"}, stroke=1.9, fill="solid", corner=1.1, manner="paper",
+                  quiet=0.55),
+    # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron. The body
+    # (accent2) is the darker tone, a shade off the ground, and muted the paler one, so ink and a quiet muted label
+    # both read on a card, as in the other looks (it was the other way round: masses #3A4C7E, inner pieces #5770A9).
+    "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#94A4CB", "accent": "#F5B53F",
+                         "accent2": "#324578", "warn": "#FF7A5C"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
 }
+LOOKS = ("paper", "night", "cut", "words")  # the grounds a plan's look line names first (prompts/plan.md)
+# Within its look a film moves a little, by its title: the ground's hue turns by up to these degrees and takes the
+# body and secondary colours (accent2, muted) with it, at their own chroma and lightness (moved only as far as keeps
+# their contrast with the ink); the accent takes one of these hues, at least ACCENT_APART from a hued ground's and
+# outside the warn's warm band, its lightness moved until it keeps VARIED_SEEN, and at least the old accent's
+# contrast with the paper up to 4.5. Paper's accents leave out its old vermilion, which is now its warn.
+VARY = {"paper": dict(ground=(-30, 30), accents=(255, 150, 200, 320)),
+        "night": dict(ground=(-50, 40), accents=(238, 185, 150, 295)),
+        "cut": dict(ground=(-75, 45), accents=(79, 160, 215, 300))}
+WORDS_WARN = "#FF8A5C"  # the words look's warn: its grounds are all dark (OKLCH lightness 0.19)
+ACCENT_APART = 60   # degrees between the accent's hue and the ground's: "this one" is another colour than the ground,
+GROUND_HUED = 0.03  # where the ground has a hue at all (OKLCH chroma from this: cut's indigo; paper and night are near grey)
+WARM = (0, 60)      # the warn's hues: no varied accent is taken from here
+VARIED_SEEN = 3.0   # a varied accent against the code panel and the paper, at the least (stage.CODE_SEEN, WCAG large text)
+RING_SEEN = 3.0     # a ring on a window against the window's body, at the least: WCAG's floor for a graphic's edge
 MANNERS = {
     "": "Default is stroke ink, no fill. Fill the main masses with a token; keep it to two or three colours.",
     "night": "Manner: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
@@ -439,31 +473,65 @@ MANNERS = {
              "Exact geometry, few details, no "
              "texture or hatching.",
     "cut": "Manner: flat shapes cut from coloured paper, with no outlines at all, like a mid-century poster. Build the "
-           "subject from filled masses: main masses f=muted, a second tone for inner pieces and overlapping planes "
-           "f=accent2, holes and small details f=paper (knocked out) or f=ink. Never draw a mass as an outline and "
+           "subject from filled masses: main masses f=accent2, a second, paler tone for inner pieces and overlapping "
+           "planes f=muted, holes and small details f=paper (knocked out) or f=ink. Never draw a mass as an outline and "
            "never give a filled shape a stroke. Use a line only where the thing really is a thin line (a string, a "
            "wire). accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. Bold, simple "
            "silhouettes; depth from overlapping planes; few pieces.",
 }
 
 
+def named(line: str) -> str | None:
+    """The look a plan's look line names by its first word, or None."""
+    words = re.findall(r"[a-z]+", line.lower())
+    return words[0] if words and words[0] in DIRECTIONS else None
+
+
+def pick(title: str) -> str:
+    """The look of a film whose writer named none: one of LOOKS by its title, the same every time."""
+    return LOOKS[int(hashlib.sha256(f"look\n{title}".encode()).hexdigest()[:8], 16) % len(LOOKS)]
+
+
+def look_line(title: str, line: str) -> str:
+    """A new plan's look line as it is kept: `<look> | <mood words>`, the look the writer named, or, where it named
+    none, the one picked by the title. The bar marks a plan written since looks were named and varied, so a plan
+    from before keeps exactly the look it was made in."""
+    head, bar, rest = line.partition("|")
+    if bar and named(head):
+        return line.strip()
+    if name := named(line):
+        rest = re.sub(rf"^\W*{name}\W*", "", line.strip(), flags=re.I)
+        return f"{name} | {rest}" if rest else f"{name} |"
+    return f"{pick(title)} | {line.strip()}"
+
+
 def look(plan: story.Plan, direction: str | None = None) -> Look:
     """The film's palette and hand: the direction given, else the one the plan's look line starts with,
-    else DIRECTION. "words" steers it by the look words, with a seed from the title for what they leave
+    else DIRECTION. A line in the form `<look> | <mood words>` (every plan written since looks were named,
+    look_line) moves its look a little by the film's title (`vary`); a plan from before keeps its look as it
+    was. "words" steers it by the look words, with a seed from the title for what they leave
     open: ground, ink and muted keep the old Studio's calm dark theme (#0F1318, #E6EBF0), tinted toward
     the film's hue; the two accents and the hand are the film's own."""
     words = re.findall(r"[a-z]+", plan.look.lower())
     seed = int(hashlib.sha256(f"{plan.title}\n{plan.look}".encode()).hexdigest()[:8], 16)
-    direction = direction or (words[0] if words and words[0] in DIRECTIONS else DIRECTION)
+    direction = direction or named(plan.look) or DIRECTION
     if DIRECTIONS[direction]:
-        return _readable(Look(seed=seed, **DIRECTIONS[direction]))
+        given = dict(DIRECTIONS[direction])
+        if "|" in plan.look and named(plan.look) == direction:
+            rnd = random.Random(f"vary\n{plan.title}")
+            given["colours"] = vary(direction, rnd.uniform(*VARY[direction]["ground"]), rnd.random())
+        return _readable(Look(seed=seed, **given))
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
     first = lambda table, other: next((v for w in words for stems, v in table if w.startswith(stems)), other)
     hue = first(HUES, rnd.choice((70, 235, 150, 305, 30))) + rnd.uniform(-14, 14)
     hue2 = hue + rnd.choice((-150, -110, 110, 150, 180))  # far enough round the wheel to mean something else
-    colours = {"paper": _oklch(0.19, 0.018, hue), "ink": _oklch(0.94, 0.012, hue), "muted": _oklch(0.52, 0.035, hue),
-               "accent": _oklch(rnd.uniform(0.76, 0.84), 0.15, hue), "accent2": _oklch(rnd.uniform(0.70, 0.78), 0.13, hue2)}
+    # accent2 is a card's body, a shade off the ground in the second hue, and muted pale enough to be a quiet label on
+    # it: a figure's labels read in this look as in the others (it was a saturated second accent, under which ink
+    # read at 2:1). Its old lightness is still drawn, so the rest of the look is what it was.
+    accent, _ = _oklch(rnd.uniform(0.76, 0.84), 0.15, hue), rnd.uniform(0.70, 0.78)
+    colours = {"paper": _oklch(0.19, 0.018, hue), "ink": _oklch(0.94, 0.012, hue), "muted": _oklch(0.62, 0.035, hue),
+               "accent": accent, "accent2": _oklch(0.30, 0.05, hue2), "warn": WORDS_WARN}
     return _readable(Look(colours=colours, stroke=2.2 if has(THIN_WORDS) else 6.0 if has(THICK) else round(rnd.uniform(3.2, 4.6), 1),
                 seed=seed, fill=first(FILL, rnd.choice(("solid", "flat", "line"))),
                 corner=0.3 if has(SHARP) else 2.2 if has(ROUND) else round(rnd.uniform(0.7, 1.4), 2),
@@ -480,12 +548,56 @@ def _contrast(a: str, b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def vary(name: str, turn: float, which: float) -> dict[str, str]:
+    """A look's colours moved for one film (VARY): its ground's hue turned by `turn` degrees, taking accent2 and
+    muted with it; its accent the hue `which` (0..1) picks among the look's accents that keep ACCENT_APART from the
+    turned ground and stay out of WARM, at the old accent's chroma and lightness, that lightness moved away from
+    the paper until the accent keeps VARIED_SEEN on the paper and on the code panel. Ink and warn stay."""
+    base = DIRECTIONS[name]["colours"]
+    out, dark = dict(base), _lch(base["paper"])[0] < 0.5
+    l, c, h = _lch(base["paper"])
+    out["paper"] = _oklch(l, c, h + turn)
+    for k in ("muted", "accent2"):  # each keeps the contrast with the ink it had, so words set on it read as well
+        l, c, h = _lch(base[k])
+        least = _contrast(base[k], base["ink"]) - 0.005
+        out[k] = _nudge(l, c, h + turn, lambda x: _contrast(x, base["ink"]) >= least, -1 if dark else 1)
+    l, c, ground = _lch(out["paper"])
+    apart = lambda h: 180 - abs(abs(h - ground) % 360 - 180) if c >= GROUND_HUED else 180
+    hues = [h for h in VARY[name]["accents"] if apart(h) >= ACCENT_APART and not WARM[0] <= h % 360 <= WARM[1]]
+    hue, (l, c, _) = hues[min(int(which * len(hues)), len(hues) - 1)], _lch(base["accent"])
+    panel, least = _mix(out["paper"], out["ink"], 0.05), max(VARIED_SEEN, min(4.5, _contrast(base["accent"], base["paper"])))
+    out["accent"] = _nudge(l, c, hue, lambda x: _contrast(x, panel) >= VARIED_SEEN and _contrast(x, out["paper"]) >= least,
+                           1 if dark else -1)
+    return out
+
+
+def _nudge(l: float, c: float, h: float, ok, step: int) -> str:
+    """The colour at (l, c, h), its lightness moved a hundredth at a time in `step`'s direction until `ok`."""
+    x = _oklch(l, c, h)
+    while not ok(x) and 0.02 < l < 0.98:
+        l += 0.01 * step
+        x = _oklch(l, c, h)
+    return x
+
+
+def _field(colours: dict[str, str]) -> str:
+    """The ring round a window's field: the accent, darkened in OKLCH until it keeps RING_SEEN on every
+    application's body (a light window lies on the film's ground, and the ring is on the window)."""
+    l, c, h = _lch(colours["accent"])
+    ring = colours["accent"]
+    while min(_contrast(ring, p["body"]) for p in screens.PALETTES.values()) < RING_SEEN and l > 0.05:
+        l -= 0.01
+        ring = _oklch(l, c, h)
+    return ring
+
+
 def _readable(lk: Look) -> Look:
-    """The look with its quiet raised, if it must be, until a quiet member's ink keeps QUIET_INK on the paper."""
+    """The look with its quiet raised, if it must be, until a quiet member's ink keeps QUIET_INK on the paper;
+    and the colour of a ring on a window's field (`field`, not a token: no drawer or figure writes it)."""
     q, (paper, ink) = lk.quiet, (lk.colours["paper"], lk.colours["ink"])
     while q < 1 and _contrast(_mix(paper, ink, q), paper) < QUIET_INK:
         q = round(q + 0.01, 2)
-    return replace(lk, quiet=q)
+    return replace(lk, quiet=q, colours={**lk.colours, "field": _field(lk.colours)})
 
 
 # Drawing it ---------------------------------------------------------------------------------------
