@@ -20,10 +20,10 @@
   <!-- the function: what it does inside, its name under it -->
   <g id="func">
     <rect x="700" y="330" width="520" height="360" rx="24" fill="accent2" stroke="ink" stroke-width="5"/>
-    <text id="func_label" x="960" y="400" font-size="40" text-anchor="middle" fill="muted">add the letters</text>
-    <text id="sum" data-hidden="" x="960" y="505" font-family="Geist Mono" font-size="52" font-weight="500"
+    <text id="func_label" x="960" y="432" font-size="40" text-anchor="middle" fill="muted">add the letters</text>
+    <text id="sum" data-hidden="" x="960" y="527" font-family="Geist Mono" font-size="52" font-weight="500"
           text-anchor="middle">15 + 23 + 12</text>
-    <text id="mod" data-hidden="" x="960" y="615" font-family="Geist Mono" font-size="52" font-weight="500"
+    <text id="mod" data-hidden="" x="960" y="625" font-family="Geist Mono" font-size="52" font-weight="500"
           text-anchor="middle">50 mod 5 = 0</text>
   </g>
   <text id="func_name" data-hidden="" x="960" y="770" font-size="44" font-weight="600" text-anchor="middle">hash function</text>

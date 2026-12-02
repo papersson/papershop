@@ -51,24 +51,13 @@ def test_a_figure_fault_is_reported_and_an_honest_figure_chapter_is_clean():
     a figure beat or a card, which they do not draw."""
     import test_figure as F
     tcp = lint.check(_figure_seen(F.TCP_PLAN, F.TCP))
-    assert [(f.sentence, f.rule, f.who, f.says) for f in tcp] == [
-        (2, "figure", "handshake", FALSE_COVER),
+    assert [(f.sentence, f.rule, f.who, f.says) for f in tcp] == [  # the packet skimming under "SYN seq=100": gone
         (3, "figure", "handshake", "figure handshake: synack_label arrives while packet leaves")]
     raft = lint.check(_figure_seen(F.RAFT_PLAN, F.RAFT))  # the copies leaving the leader cross the other x=9
     assert raft and {f.rule for f in raft} == {"figure"} and {5, 6} <= {f.sentence for f in raft} <= {4, 5, 6}
     hash_ = lint.check(_figure_seen(F.HASH_PLAN, F.HASH))  # two cards and a figure beat between stage beats: the
-    # stage's rules say nothing; the figure's do, truly (the owl card passes over "add the letters" at 54.46 s and
-    # across slot 0's edge as it lands, seen on full-size stills)
-    assert {(f.sentence, f.rule) for f in hash_} == {(9, "figure")}
-    assert any(" lies over func_label" in f.says for f in hash_)
-
-
-# A false finding of the figure's (pictures/figure.findings, as of 09aa020), expected here so that this test says when
-# it goes: on every frame of it (19.70 to 19.77 s of the invented TCP chapter) the packet's border passes 2 to 3 px
-# under the baseline of "SYN seq=100", left of the q's descender, and covers no pixel of a letter (counted on
-# full-size stills against a frame without the packet). The text's box it is measured against includes the room
-# under the baseline.
-FALSE_COVER = "figure handshake: the <rect> on line 43 lies over syn_label ('SYN seq=100')"
+    # stage's rules say nothing; the figure's say nothing either, since the owl's words moved clear of its road
+    assert hash_ == []
 
 
 def test_a_film_with_a_figure_is_linted_from_its_folder_with_its_voice(tmp_path, voice, capsys):
@@ -81,9 +70,8 @@ def test_a_film_with_a_figure_is_linted_from_its_folder_with_its_voice(tmp_path,
     (film / "cast" / "card.txt").write_text(F.CARD)
     code, out, _ = lint_cli([film, "--json"], capsys)
     found = json.loads(out)
-    assert code == 1 and [(f["sentence"], f["rule"], f["who"], f["says"]) for f in found if f["says"] != FALSE_COVER] == [
+    assert code == 1 and [(f["sentence"], f["rule"], f["who"], f["says"]) for f in found] == [
         (4, "figure", "handshake", "figure handshake: synack_label arrives while packet leaves")]
-    assert len(found) <= 2  # and, while the figure's check measures the room under a baseline, FALSE_COVER
 
 
 def lint_cli(argv, capsys):

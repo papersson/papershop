@@ -346,7 +346,7 @@ def test_refuses_type_shrunk_under_the_floor_by_a_move():
 
 
 def test_refuses_a_written_text_that_runs_out_of_its_box_or_the_frame():
-    chapter_refused(swap(HASH, "(50)", "(15 + 23 + 12 = 50 in all)"), "sum .* starts inside the box on line 25 \\(func\\)|starts inside the box on line")
+    chapter_refused(swap(HASH, "(50)", "(15 + 23 + 12 = 50 in all)"), "sum .* lies across the edge of the <rect> on line 22")
     chapter_refused(swap(HASH, "(owl goes to slot 0)", "(owl goes to slot 0 " + "and stays there for ever and ever " * 2 + ")"),
                     "title .* runs out of the frame")
     passes(swap(HASH, "(50)", "(50 in all)"))  # near miss: still inside
@@ -387,7 +387,7 @@ def test_refuses_a_card_too_wide_twice_in_a_row_or_with_a_term_too_soon():
     ('<animate attributeName="x" to="5"/>', "motion is the chapter's"),
     ('<text x="50%" y="1000" font-size="40">half</text>', "a number of pixels"),
     ('<rect x="0" y="0" width="10" height="10" opacity="50%"/>', "a number from 0 to 1"),
-    ('<text x="100" y="1000" font-size="40" font-weight="bolder">heavy</text>', "400, 500 or 600"),
+    ('<text x="100" y="1000" font-size="40" font-weight="bolder">heavy</text>', "100 to 900 in hundreds, normal or bold"),
 ])
 def test_refuses_what_makes_the_drawing_unmeasurable_or_not_the_same_every_time(bad, match):
     svg = SVG["hashing"].replace("</svg>", bad + "\n</svg>").replace("<svg ", '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ', 1)
@@ -411,7 +411,7 @@ def test_refuses_a_doctype_a_wrong_canvas_and_texts_over_each_other_as_first_see
     drawing_refused(SVG["hashing"].replace("</svg>", '<text x="130" y="150" font-size="40">over the title</text>\n</svg>'),
                     "as the figure is first seen, .* overlap while both can be read")
     drawing_refused(SVG["hashing"].replace('width="300" height="180" rx="18"', 'width="200" height="180" rx="18"'),
-                    "as the figure is first seen, the text on line 14 .* starts inside the box on line 13 and runs 18 px")
+                    "as the figure is first seen, the text on line 14 .* lies across the edge of the <rect> on line 13")
     story.parse_plan(HASH_PLAN, 1, {**SVG, "hashing": SVG["hashing"].replace(  # near miss: hidden, so not read at once
         "</svg>", '<text id="later" data-hidden="" x="130" y="150" font-size="40">over the title</text>\n</svg>')})
 
@@ -595,9 +595,9 @@ def test_findings_name_what_is_wrong_only_for_a_moment():
     assert {5, 6} <= crossing <= {4, 5, 6}  # the copies leaving the leader (the first sets off in the gap before 5)
     assert all(isinstance(k, int) and isinstance(t, float) and isinstance(w, str) for k, t, w in found + rfound)
     hplan = plan_of(HASH_PLAN)
-    hfound = runtime.findings(story.parse_chapter(HASH, hplan, 1), hplan)  # the key's card crossing the words
-    assert hfound and {k for k, _, _ in hfound} == {9} and any(" lies over func_label" in w for _, _, w in hfound)
-    calm = story.parse_chapter(swap(TCP, "> handshake.hide packet @answers\n", ""), plan, 1)
+    hfound = runtime.findings(story.parse_chapter(HASH, hplan, 1), hplan)  # the key's road clears the words, and its
+    assert hfound == []  # crossing slot 0's edge as it lands is not reported: a part on its way crosses edges
+    calm = story.parse_chapter(swap(TCP, "> handshake.show synack_label @answers", "> handshake.show synack_label @own"), plan, 1)
     assert not any("leaves" in w for _, _, w in runtime.findings(calm, plan, [speak(s) for s in calm.sentences]))
     assert runtime.findings(story.parse_chapter((FIXTURES / "hash" / "ch1.txt").read_text(), story.parse_plan(
         (FIXTURES / "hash" / "plan.txt").read_text(), 1), 1), story.parse_plan((FIXTURES / "hash" / "plan.txt").read_text(), 1)) == []
@@ -676,37 +676,50 @@ def test_a_tint_colours_a_parts_shapes_and_leaves_its_words_alone():
     owl = re.search(r'<text [^>]*>owl</text>', svg)[0]
     assert look.colours["accent"] not in owl and cast._contrast(re.search(r'fill="(#\w+)"', owl)[1], look.colours["accent"]) >= 3
     chapter_refused(swap(HASH, "> hashing.tint slot0 accent @rests", "> hashing.tint title paper @rests"),
-                    r"title \('owl goes to slot 0'\) tinted paper cannot be read on its ground \(1.0:1, at least 3.0\)")
+                    r"title \('owl goes to slot 0'\) cannot be read on the paper \(1.0:1, at least 3.0\): on paper use ink")
     passes(swap(HASH, "> hashing.tint slot0 accent @rests", "> hashing.tint title accent @rests"))  # 3.9:1 on paper
 
 
 @pytest.mark.parametrize("direction", ["paper", "night", "cut"])
-def test_every_text_reads_on_what_is_under_it_in_every_look(direction):
-    """Breaker 1, finding 2, and breaker 2, finding 2: `muted` on cut was 1.7:1 on its box. A text is drawn in its
-    colour where that reads at the stage's floor for words (stage.CODE_SEEN, 3:1), else in the film's ink, as a
-    code panel's tokens are; gone quiet, it keeps that floor."""
+def test_a_text_on_the_paper_is_drawn_in_its_roles_colour_and_on_a_shape_the_parser_holds_it(direction):
+    """Breaker 1, round two, N1 and N2: the runtime no longer picks a colour by guessing what is under a text. On
+    the paper a named colour is drawn as the stage draws that role in the look (muted as its quiet ink where
+    muted would not keep QUIET_INK); on a shape the writer's colour is checked against the real ground, and refused
+    with what to write. `muted` on the function's accent2 box reads on paper, not on night or cut."""
     plan_text = HASH_PLAN.replace("L paper", f"L {direction}")
-    plan, ch, spoken, tl = staged(plan_text, HASH)
+    if direction != "paper":
+        chapter_refused(HASH, r"func_label \('add the letters'\) cannot be read on the <rect> on line \d+ \([\d.]+:1, at least 3.0\): "
+                              "on accent2 use ink", plan_text=plan_text)
+        svg = SVG["hashing"].replace('text-anchor="middle" fill="muted">add the letters', 'text-anchor="middle" fill="ink">add the letters')
+        plan, ch = plan_of(plan_text, hashing=svg), None
+        ch = story.parse_chapter(HASH, plan, 1)  # near miss: the label in ink
+        spoken = [speak(s) for s in ch.sentences]
+        tl = stage.stage(ch, plan, drawings_for(plan), spoken, cast.look(plan))
+    else:
+        plan, ch, spoken, tl = staged(plan_text, HASH)
     look, fig = cast.look(plan), plan.figures["hashing"]
-    d = drawings_for(plan)
-    for k, s in enumerate(ch.sentences):
-        if not ch.figures[s.beat]:
-            continue
-        t = tl.sentences[k][1]
-        mo = runtime.moment(fig, dict(tl.tracks_of)["hashing"], t)
-        m = figure.matrices(fig, mo.moves)
-        seen = {n: figure.visible(fig, n, mo.shown) for n in fig.painted}
-        _, ink, needs = runtime.colours(fig, mo, look, m, seen)
-        ground = figure.grounds(fig, m, seen, look, {p: v[1] for p, v in mo.tint.items()}, set(mo.moves))
-        drawn = _texts(stage.frame(tl, d, round(t * stage.FPS)))
-        for n in fig.texts:
-            assert cast._contrast(ink[n], ground[n]) >= stage.CODE_SEEN, (k, n.line)
-            if n.get("id") in drawn:  # quiet or not, it is drawn at least as strong as it needs
-                fill, op = drawn[f"hashing-{n.get('id')}"] if f"hashing-{n.get('id')}" in drawn else (None, 1.0)
-                assert op >= needs[n] - 1e-3 or op <= 0.002, (k, n.get("id"), op, needs[n])
-    label = next(n for n in fig.texts if n.get("id") == "func_label")
-    if direction == "cut":  # muted on its box does not read: the label is drawn in ink
-        assert cast._contrast(look.colours["muted"], look.colours["accent2"]) < 3 and ink[label] == look.colours["ink"]
+    on_paper = {n.get("id") or n.line for n in fig.on_paper}
+    assert {"title", "func_name", "slots_label"} <= on_paper and not {"func_label", "sum", "mod"} & on_paper
+    t = tl.sentences[9][1]
+    drawn = _texts(stage.frame(tl, drawings_for(plan), round(t * stage.FPS)))
+    slots = next(n for n in fig.texts if n.get("id") == "slots_label")  # muted on the paper
+    want = figure.role_of(look.colours["muted"], look)
+    assert drawn["hashing-slots_label"][0] == want and cast._contrast(want, look.colours["paper"]) >= cast.QUIET_INK
+    if cast._contrast(look.colours["muted"], look.colours["paper"]) < cast.QUIET_INK:  # all three looks: 4.2, 2.9, 2.0
+        assert want == cast._mix(look.colours["paper"], look.colours["ink"], look.quiet)
+    assert figure.paint(slots, "fill", look) == look.colours["muted"]
+
+
+def test_a_wash_is_the_blend_it_is_and_a_gradient_or_an_edge_is_refused():
+    wash = '<rect id="w" x="150" y="920" width="700" height="100" fill="ink" fill-opacity="0.12"/>'
+    label = '<text id="label" x="200" y="990" font-size="56">letters add up</text>'
+    plan_of(HASH_PLAN, hashing=_with(wash + label))  # ink on a faint ink wash: the blend, and it reads
+    drawing_refused(_with(wash.replace('fill-opacity="0.12"', 'fill-opacity="0.9"') + label),
+                    r"cannot be read on the <rect> on line 63 \(w\) \(1.\d:1, at least 3.0\): on ink use paper")
+    drawing_refused(_with('<defs><linearGradient id="gr"><stop offset="0" stop-color="paper"/></linearGradient></defs>'
+                          '<rect id="g" x="150" y="920" width="700" height="100" fill="url(#gr)"/>' + label), "lies on a gradient")
+    drawing_refused(_with('<polygon id="tri" points="150,1040 850,1040 850,900" fill="ink"/>' + label), "lies across the edge of the <polygon>")
+    plan_of(HASH_PLAN, hashing=_with('<polygon id="tri" points="700,1040 1000,1040 1000,900" fill="ink"/>' + label))  # beside it, in its box
 
 
 @pytest.mark.parametrize("body, match", [
@@ -727,8 +740,27 @@ def test_refuses_a_part_moved_over_a_label(body, match):
 def test_refuses_a_shape_drawn_over_words(cover, why):
     label = '<text id="label" x="300" y="990" font-size="56">letters add up</text>'
     drawing_refused(_with(label + cover), "as the figure is first seen, the <(rect|line)> on line 6\\d .* " + why)
-    plan_of(HASH_PLAN, hashing=_with(cover.replace('stroke-width="30"', 'stroke-width="4"') + label))  # under it: fine
-    plan_of(HASH_PLAN, hashing=_with(label + cover.replace('stroke-width="30"', 'stroke-width="4"').replace('fill="ink"', 'fill="none" stroke="ink"')))
+    plan_of(HASH_PLAN, hashing=_with(cover.replace('y1="960" ', 'y1="1030" ').replace('y2="960"', 'y2="1030"')
+                                     .replace('x="300" y="940"', 'x="300" y="1000"') + label))  # under the baseline: fine
+
+
+def test_cover_is_what_is_drawn_not_a_box():
+    """Breaker 1, round two, N3, N4, N7, and lint's FALSE_COVER: a line covers where its stroke crosses the letters,
+    a ring where its band does, a marker with its line; an unfilled shape covers nothing inside it; a line not yet
+    drawn covers nothing; the room under a baseline is not the text."""
+    label = '<text id="label" x="600" y="990" font-size="56">letters add up</text>'
+    plan_of(HASH_PLAN, hashing=_with(label + '<line id="d" x1="300" y1="1060" x2="560" y2="900" stroke="ink" stroke-width="30"/>'))
+    plan_of(HASH_PLAN, hashing=_with(label + '<circle id="ring" cx="800" cy="975" r="300" fill="none" stroke="ink" stroke-width="12"/>'))
+    plan_of(HASH_PLAN, hashing=_with(label + '<rect id="z" x="560" y="930" width="500" height="80" fill="ink" fill-opacity="0"/>'))
+    drawing_refused(_with(label + '<circle id="ring" cx="800" cy="975" r="150" fill="none" stroke="ink" stroke-width="12"/>'),
+                    "the <circle> on line 63 \\(ring\\) lies over label")
+    drawing_refused(_with(label + '<line id="a" x1="200" y1="975" x2="588" y2="975" stroke="ink" stroke-width="4" marker-end="url(#head)"/>'),
+                    "the <line> on line 63 \\(a\\) lies over label")  # its line stops short; its head (5 strokes) does not
+    plan_of(HASH_PLAN, hashing=_with(label + '<line id="a" x1="200" y1="975" x2="560" y2="975" stroke="ink" stroke-width="4" marker-end="url(#head)"/>'))
+    plan_of(HASH_PLAN, hashing=_with(label + '<line id="dr" data-draw="" x1="550" y1="975" x2="1200" y2="975" stroke="ink" stroke-width="6"/>'))
+    plan = plan_of(TCP_PLAN)  # the packet skims under "SYN seq=100": no finding of it any more
+    ch = story.parse_chapter(TCP, plan, 1)
+    assert not [w for _, _, w in runtime.findings(ch, plan, [speak(s) for s in ch.sentences]) if "syn_label" in w]
 
 
 @pytest.mark.parametrize("attr, why", [  # breaker 1, findings 6, 7, 9, 11: each names what to write instead
@@ -742,7 +774,7 @@ def test_refuses_a_shape_drawn_over_words(cover, why):
     ('direction="rtl"', "left to right"), ('stroke="ink"', "a text is filled, not outlined"),
     ('xml:space="preserve"', "single spaces"), ('fill="currentColor"', "colours are the film's, by name"),
     ('fill="url(#head)"', "a text's colour is a name"), ('clip-path="url(#head)"', "never clipped"),
-    ('transform="rotate(180 600 960)"', "never turned, skewed or stretched"),
+    ('transform="rotate(180 600 960)"', "level or turned a quarter, never skewed or stretched"),
     ('transform="translate(nan 0)"', "a number of pixels"), ('transform="scale(inf)"', "a number of pixels"),
 ])
 def test_refuses_a_text_attribute_the_measure_does_not_read(attr, why):
@@ -751,9 +783,11 @@ def test_refuses_a_text_attribute_the_measure_does_not_read(attr, why):
 
 def test_refuses_what_hides_or_skews_a_text_from_above_it_and_a_text_where_it_is_never_measured():
     label = '<text id="label" x="40" y="5333" font-size="60">letters add up</text>'
-    drawing_refused(_with(f'<g id="g1" transform="scale(6 0.18)">{label}</g>'), "never turned, skewed or stretched")
+    drawing_refused(_with(f'<g id="g1" transform="scale(6 0.18)">{label}</g>'), "never skewed or stretched")
     drawing_refused(_with(f'<g id="g1" transform="translate(300 940) skewX(80)"><text x="0" y="0" font-size="56">a</text></g>'),
-                    "never turned, skewed or stretched")
+                    "never skewed or stretched")
+    plan_of(HASH_PLAN, hashing=_with('<text id="axis" x="60" y="1000" font-size="40" transform="rotate(-90 60 1000)">'
+                                     'count</text>'))  # near miss: an axis label turned a quarter, measured as turned
     drawing_refused(_with('<defs><clipPath id="c"><rect width="10" height="10"/></clipPath></defs><g id="g1" clip-path="url(#c)">'
                           '<text x="200" y="990" font-size="56">cut</text></g>'), "clip-path on <g> .*never clipped")
     drawing_refused(_with('<g id="g1" opacity="0.5"><text x="200" y="990" font-size="56">faint</text></g>'), "shown whole or hidden")
@@ -763,7 +797,7 @@ def test_refuses_what_hides_or_skews_a_text_from_above_it_and_a_text_where_it_is
     drawing_refused(_with('<rect x="0" y="0" width="10" height="10" fill="currentColor"/>'), "colours are the film's")
     drawing_refused(_with('<text x="200" y="990" font-size="56">ハッシュ 😀</text>'), "is not in Geist, so it would be drawn as a box")
     drawing_refused(_with("<g>" * 30 + "</g>" * 30), "levels deep")
-    drawing_refused(_with('<rect x="0" y="0" width="1" height="1"/>' * 2000), "more than 1500 elements")
+    drawing_refused(_with('<rect x="0" y="0" width="1" height="1"/>' * 400), "more than 400 elements")
     plan_of(HASH_PLAN, hashing=_with('<g id="g1" transform="translate(100 900) scale(1.5)" font-size="40" text-anchor="start">'
                                      '<text x="0" y="40">even</text></g>'))  # near miss: moved and evenly scaled
 
@@ -772,10 +806,13 @@ def test_refuses_a_text_running_into_a_box_or_out_of_a_circle():
     """Breaker 1, finding 11: a text starting outside a rect and running into it, or out of a circle, passed."""
     label = '<text id="label" x="200" y="990" font-size="56">letters add up key value</text>'
     drawing_refused(_with('<rect id="r" x="600" y="900" width="400" height="150" fill="accent2"/>' + label),
-                    "starts outside the box on line 63 and runs into it")
+                    "lies across the edge of the <rect> on line 63")
     drawing_refused(_with('<circle id="c" cx="500" cy="970" r="120" fill="accent2"/>'
                           '<text id="label" x="500" y="990" font-size="56" text-anchor="middle">letters add up key</text>'),
-                    "starts inside the box on line 63 .* and runs")
+                    "lies across the edge of the <circle> on line 63")
+    drawing_refused(_with('<path id="p" d="M 300 900 H 700 V 1040 H 300 Z" fill="accent2"/>'
+                          '<text id="label" x="500" y="990" font-size="56" text-anchor="middle">letters add up key value</text>'),
+                    "lies across the edge of the <path> on line 63")  # a path's outline too, now
     plan_of(HASH_PLAN, hashing=_with('<rect id="r" x="900" y="900" width="400" height="150" fill="accent2"/>' + label.replace(
         "letters add up key value", "letters add up")))  # near miss: it stops short of the box
 
@@ -860,4 +897,109 @@ def test_a_dashed_line_keeps_its_dashes_while_it_is_drawn():
     half = stage.frame(tl, drawings_for(plan), round((ev.t0 + ev.t1) / 2 * stage.FPS))
     line = re.search(r'<line [^>]*id="hashing-dash"[^>]*>', half)[0]
     assert 'stroke-dasharray="30 20"' in line and 'mask="url(#hashing-dash-reveal)"' in line and 'id="hashing-dash-reveal"' in half
+
+
+# Round two --------------------------------------------------------------------------------------------
+
+def test_a_drawings_faults_are_reported_together():
+    """Breaker 1, round two: a pasted drawing with five faults took five rounds; every fault comes in one."""
+    bad = ('<g id="pipe" style="fill: ink"><text x="200" y="990" font-size="40" letter-spacing="2">a</text></g>'
+           '<text x="600" y="990" font-size="40" dominant-baseline="middle">b</text><g id="g2" opacity="0.5">'
+           '<text x="900" y="990" font-size="40">c</text></g><rect x="0" y="0" width="10" height="10" fill="currentColor"/>')
+    r = drawing_refused(_with(bad), "style on <g>")
+    for why in ("letter-spacing on <text>", "dominant-baseline is not measured", "shown whole or hidden", "colours are the film's"):
+        assert why in str(r), why
+    assert str(r).count("\nline ") == 4
+
+
+def test_what_has_arrived_goes_with_its_places_holder():
+    """Breaker 1, round two, finding 5 back: the key arrived in slot 0, then the table moved, and the key stayed."""
+    d = SVG["hashing"].replace('<rect id="in_slot0" data-place="" x="1515" y="262" width="270" height="86"/>', '').replace(
+        '<rect x="1500" y="250" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>\n    </g>',
+        '<rect x="1500" y="250" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>\n'
+        '      <rect id="in_slot0" data-place="" x="1515" y="262" width="270" height="86"/>\n    </g>', 1).replace(
+        "</svg>", '<rect id="lower" data-place="" x="1250" y="200" width="345" height="740"/>\n</svg>')
+    text = swap(HASH, "> card.matched (owl) @find", "> card.matched (owl) @find")
+    text = swap(text, "B Finding it again takes the same road.", "B Finding it again takes the same road.")
+    text = swap(text, "> hashing.tint slot0 accent @rests", "> hashing.move table -> lower")  # after the key has landed
+    plan = plan_of(HASH_PLAN, hashing=d)
+    ch = story.parse_chapter(text, plan, 1)
+    fig = plan.figures["hashing"]
+    st = figure.initial(fig)
+    for s in ch.sentences:
+        for c in s.changes:
+            st = figure.apply(fig, st, c) if c.verb.startswith("f.") else st
+    m, _, _ = figure.view(fig, st)
+    key, slot = figure.box_of(fig, list(fig.parts["key"].walk()), m), figure.box_of(fig, [fig.places["in_slot0"]], m)
+    assert abs(key[1] + key[3] / 2 - (slot[1] + slot[3] / 2)) < 1 and abs(slot[1] - 262) > 10  # the slot moved; the key with it
+    tl = stage.stage(ch, plan, drawings_for(plan), [speak(s) for s in ch.sentences], cast.look(plan))
+    mo = runtime.moment(fig, dict(tl.tracks_of)["hashing"], tl.sentences[9][1] + 2)
+    mm = figure.matrices(fig, mo.moves)
+    key2, slot2 = figure.box_of(fig, list(fig.parts["key"].walk()), mm), figure.box_of(fig, [fig.places["in_slot0"]], mm)
+    assert abs(key2[1] + key2[3] / 2 - (slot2[1] + slot2[3] / 2)) < 1 and abs(slot2[1] - slot[1]) < 1  # the frame agrees
+
+
+def test_the_stage_holds_still_before_a_card_until_the_paper_covers_it():
+    """Breaker 2, round two, B: before a card the camera pulled out and windows came back, unvoiced."""
+    plan, ch, spoken, d, tl = _closure_with_cards()
+    card = next(o for o in tl.overlays if o.kind == "card" and o.hold < math.inf)
+    first = stage.frame.__wrapped__(tl, d, round(card.hold * stage.FPS))
+    for t in (card.hold + 0.1, card.hold + 0.8, card.t0 - stage.EXIT / 2):  # the picture the last sentence left
+        svg = stage.frame(tl, d, round(t * stage.FPS))
+        assert svg.startswith(first[:-len("</svg>")])
+    assert card.hold == max(e for (_, e), s in zip(tl.sentences, ch.sentences) if s.beat < 1) + stage.POSE
+
+
+def test_no_window_is_declared_while_a_figure_or_a_card_covers_the_frame():
+    """Breaker 2, round two, A: the loan fixture with a card, a figure beat and a closing card, as the breaker made it."""
+    from film import screens
+    root = FIXTURES / "loan"
+    plan_text = (root / "plan.txt").read_text().replace("\nH 1", "\nF handshake | the desk's request crossing the network\nH 1")
+    text = (root / "ch1.txt").read_text()
+    for drop in ("S The holds list beside it is empty, so nobody else is waiting for this book.\n> desk.holds @holds\n",
+                 "S The branch above it says where the book leaves from, the Central Library.\n> desk.branch @branch\n"):
+        text = swap(text, drop, "")
+    text = swap(text, "S The cataloguer's note says it is the second edition, kept on shelf 005.13.\n> catalogue.note @note\n",
+                "T Across the network\nB The desk asks the server.\nS Saving the loan sends a message from the desk, the client, "
+                "to the server.\n> handshake.look client, server @client\nS The server answers, and the two are connected for a "
+                "moment.\n> handshake.draw syn @answers\n> handshake.write server_state (connected) @connected\n") + "T Both screens agree\n"
+    plan = story.parse_plan(plan_text, 1, {"handshake": SVG["handshake"]})
+    ch = story.parse_chapter(text, plan, 1)
+    drawings = {m: screens.drawing(plan.screens[m]) for m in plan.screens}
+    tl = stage.stage(ch, plan, drawings, [speak(s) for s in ch.sentences], cast.look(plan))
+    declared = stage.standing(tl, drawings)
+    covered = [(o.t0 - stage.EXIT, o.t1 + o.fade_out + stage.EXIT + stage.BREATH) for o in tl.overlays]
+    assert declared and len(tl.overlays) == 3
+    for who, a, b, *_ in declared:
+        assert not any(a < c1 - 1e-6 and c0 < b - 1e-6 for c0, c1 in covered), (who, a, b, covered)
+    assert any(a >= covered[1][1] - 1e-6 for _, a, *_ in declared)  # and they begin again once the paper is gone
+    held = [e for e in declared if e[1] == tl.overlays[0].hold]
+    assert held and all(e[5] is None for e in held)  # while the stage holds, each window stands where it stood
+
+
+def test_the_small_figure_in_the_design_parses_and_its_beat_ends_clean(tmp_path):
+    """DESIGN.md, "Figures", "A whole small one": what a first writer copies works as written."""
+    design = (Path(__file__).parent.parent / "DESIGN.md").read_text()
+    svg = re.search(r"```svg\n(.*?)```", design, re.S)[1]
+    beat = re.search(r"```\n(B The key finds its slot\..*?)```", design, re.S)[1]
+    look = cast.look(story.Plan("t", "", "", "paper", {}, {}, ()))
+    fig = figure.parse("pipe", "a key's trip", svg, look)
+    st = figure.initial(fig)
+    for line in (l[2:] for l in beat.splitlines() if l.startswith("> ")):
+        st = figure.apply(fig, st, figure.change(line.rsplit(" @", 1)[0], fig, None, lambda why: pytest.fail(why)))
+    assert figure.problems(fig, st, look) == [] and st.at == {"key": "in_slot"} and st.shown["name"] == 1.0
+    runtime.whole(fig, look, tmp_path / "pipe.png")
+
+
+def test_a_part_can_start_quiet_and_a_figure_can_be_seen_whole(tmp_path):
+    svg = SVG["hashing"].replace('<g id="table">', '<g id="table" data-quiet="">')
+    plan = plan_of(HASH_PLAN, hashing=svg)
+    fig = plan.figures["hashing"]
+    assert figure.initial(fig).quiet == {"table"}
+    tl = stage.stage(*[story.parse_chapter(HASH, plan, 1)][:1], plan, drawings_for(plan),
+                     [speak(s) for s in story.parse_chapter(HASH, plan, 1).sentences], cast.look(plan))
+    svg_ = stage.frame(tl, drawings_for(plan), round((next(o for o in tl.overlays if o.kind == "figure").t0 + 1) * stage.FPS))
+    assert re.search(r'<g id="hashing-table" opacity="0\.\d+"', svg_)
+    runtime.whole(fig, cast.look(plan), tmp_path / "whole.png")
+    assert (tmp_path / "whole.png").read_bytes()[:4] == b"\x89PNG"
 

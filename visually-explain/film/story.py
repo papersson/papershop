@@ -291,7 +291,9 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             if f[0] not in (drawings or {}):
                 raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder")
-            figures[f[0]] = figure.parse(f[0], f[1], drawings[f[0]])
+            from . import cast as cast_  # the film's look, when the plan has said it, so colours are read in it
+            look = cast_.look(Plan(one["T"], "", "", one["L"], {}, {}, ())) if "T" in one and "L" in one else None
+            figures[f[0]] = figure.parse(f[0], f[1], drawings[f[0]], look)
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m else []

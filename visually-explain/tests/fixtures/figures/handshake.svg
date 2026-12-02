@@ -43,7 +43,7 @@
     <rect x="590" y="455" width="150" height="64" rx="10" fill="paper" stroke="accent" stroke-width="4"/>
     <text x="665" y="500" font-family="Geist Mono" font-size="36" font-weight="500" text-anchor="middle">SYN</text>
   </g>
-  <rect id="at_server" data-place="" x="1180" y="520" width="150" height="64"/>
+  <rect id="at_server" data-place="" x="1180" y="512" width="150" height="64"/>
 
   <text id="name" data-hidden="" x="960" y="985" font-size="48" font-weight="600" text-anchor="middle">three-way handshake</text>
 </svg>
