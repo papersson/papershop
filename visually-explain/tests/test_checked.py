@@ -114,6 +114,37 @@ def test_code_still_being_typed_through_its_sentence_is_late_and_a_short_line_ty
     assert [f for f in checked.late([_closure("> counter_code.type 6-7")]) if f[0] == 0] == []  # "};" and "}"
 
 
+def _loan(text_change=None) -> lint.Seen:
+    root = Path(__file__).parent / "fixtures" / "loan"
+    plan = story.parse_plan((root / "plan.txt").read_text(), 1)
+    text = (root / "ch1.txt").read_text()
+    ch = story.parse_chapter(text.replace(*text_change) if text_change else text, plan, 1)
+    from film import screens
+    d = {i: screens.drawing(sc) for i, sc in plan.screens.items()}
+    spoken = [L.speak(x) for x in ch.sentences]
+    return lint.Seen(plan, ch, stage.stage(ch, plan, d, spoken, cast.look(plan)), d, spoken=spoken)
+
+
+CLOSE_FIRST = ("> desk.shown\n", "> desk.patron @library\n")  # the desk's first whole shot made a close shot
+
+
+def test_a_windows_label_is_a_term_shown_early_when_and_only_when_the_films_declarations_do_not_excuse_it(monkeypatch):
+    """"Item barcode" is on the desk from the first sentence; "barcode" is introduced in the fifth. The film declares
+    the desk whole later, so its loose entries excuse the label wherever the desk is: lint is quiet, as the test is.
+    With no window ever whole (no window then fits inside the frame by the test's margin), nothing is declared and
+    the label is a term shown early, and each window is named once."""
+    s = _loan(CLOSE_FIRST)
+    assert checked.unseen([s]) == [] and [f for f in checked.terms([s]) if f[3] == "barcode"] == []
+    from film import folder
+    assert any(e["window"] == "desk" and folder.whole(e) for e in checked.declared([s]))
+    monkeypatch.setattr(stage, "INSET", 5000)  # nothing is ever whole
+    s = _loan(CLOSE_FIRST)
+    assert [(f[0], f[3]) for f in checked.unseen([s])] == [(0, "desk"), (5, "catalogue")]
+    assert "show this window whole once" in checked.unseen([s])[0][5]
+    (k, t, rule, who, says, fix), = [f for f in checked.terms([s]) if f[3] == "barcode"]
+    assert k < 4 and rule == "term"
+
+
 def test_the_measured_checks_say_nothing_about_an_honest_fixture():
     plan, ch, d, tl = L.film("tcp")
     s = lint.Seen(plan, ch, tl, d, spoken=[L.speak(x) for x in ch.sentences])

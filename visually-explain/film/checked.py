@@ -22,6 +22,7 @@ Which measured checks a text or a stage direction can break, and where each is c
 | sounds on their frames            |                | one key, one frame |                                    |
 | the picture matches the words     |                |                    | `late` (here), `read` (judges' frame at 30-95 % of a sentence) |
 | one place to look (judges)        | 3 lines a figure sentence | the stage quiets the rest | `crowded` (here): figures |
+| term shown early, a window's label| | declared windows (stage.standing) | `term`, `unseen` (here) |
 | voice, sentence times, loudness,  |                | the voice and the  |                                    |
 | quiet otherwise, 1080p, 30 fps    |                | renderer           |                                    |
 
@@ -419,8 +420,9 @@ def _gap(p, q) -> float:
 
 def terms(seens) -> list[tuple]:
     """term introduced before use (what is shown): no term is written on the stage before the sentence that
-    introduces it, sampled every 0.5 s as the test samples it, a declared window's own labels aside (the test
-    excuses those). A figure's text and a card's are the parser's to refuse."""
+    introduces it, sampled every 0.5 s as the test samples it. A window's label is reported when, and only when,
+    the film's own declarations would not excuse it there (`_excused`). A figure's text and a card's are the
+    parser's to refuse."""
     plan, out = seens[0].plan, []
     labels = {t for sc in plan.screens.values() for t in screens.labels(sc)}
     later = {t.lower(): math.inf for h in plan.heads for t in h.terms}
@@ -437,15 +439,71 @@ def terms(seens) -> list[tuple]:
             if s.covered(i / FPS):
                 continue
             for text in s.frame(i)[0]:
-                if text[0] in labels:
+                x, y, w, h = text[1:5]
+                if y + h <= 0 or y >= HEIGHT or text[0] in labels and _excused(seens, text, round(t * FPS)):
                     continue
-                for w in re.findall(r"[\w'-]+", text[0].lower()):
+                each = w / max(1, len(text[0]))  # a word cut by the frame's edge is not read as itself
+                seen_ = [m.group(0) for m in re.finditer(r"[\w'-]+", text[0].lower())
+                         if x + m.start() * each >= 0 and x + m.end() * each <= WIDTH]
+                for w in seen_:
                     for term in (w, w[:-1] if w.endswith("s") else w, w[:-2] if w.endswith("es") else w):
                         if t < when.get(term, -1) - 0.05 and term not in told:
                             told.add(term)
                             out.append((first + s.sentence_at(i / FPS), t, "term", term, f'"{term}" is written on screen at '
                                         f"{t:.2f} s, before the sentence that introduces it", "hold that value or label "
                                         "back until the term is said, or introduce the term earlier"))
+    return out
+
+
+def declared(seens) -> list[dict]:
+    """The film's `screens` as film.json will declare them (folder.deliver: stage.standing per chapter, then
+    folder.windows over the film), in film seconds; worked out once."""
+    cache = seens[0].__dict__
+    if "_declared" not in cache:
+        from . import folder
+        shown = []
+        for s in seens:
+            shown += [{"start": s.start + a, "end": s.start + b, "box": list(box), "window": who,
+                       "labels": list(screens.labels(s.drawings[who.split(":")[0]].screen)),
+                       **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
+                      for who, a, b, box, view, to in stage.standing(s.tl, s.drawings)]
+        cache["_declared"] = folder.windows(shown)
+    return cache["_declared"]
+
+
+def _excused(seens, text: tuple, frame: int) -> bool:
+    """Whether the test would let a window's label be read here before its term's sentence, approximated from the
+    film's own declarations without the test: an entry of a window that has the label covers the frame, the text
+    lies inside what that entry's window occupies then (its box clipped to its view), and the window is declared
+    whole somewhere in the film. The test also reads the label whole, in place, beside enough of its neighbours
+    (CHECKS.md, "The same window, wherever the camera is"); on the plugin's own drawing those hold, the boxes being
+    the drawing's own, and the reader's misses are not foreseen here."""
+    from . import folder
+    from .lint import inside
+    entries = declared(seens)
+    whole = {e["window"] for e in entries if folder.whole(e)}
+    t = frame / FPS
+    for e in entries:
+        if e["window"] in whole and text[0] in e["labels"] and round(e["start"] * FPS) <= frame < round(e["end"] * FPS) \
+                and inside(text[1:5], folder.occupied(e, t), 4):
+            return True
+    return False
+
+
+def unseen(seens) -> list[tuple]:
+    """A window on screen that the film never declares whole: then nothing of it is declared (a loose entry needs a
+    whole one of its window), and every label of it that holds a later term counts as shown early."""
+    from . import folder
+    whole = {e["window"] for e in declared(seens) if folder.whole(e)}
+    out = []
+    for first, s in _firsts(seens):
+        for k, sen in enumerate(s.ch.sentences):
+            for w in sorted({a for c in sen.changes for a in stage._named(c)}):
+                if w in s.byid and s.screen(w) and w not in whole and all(f[3] != w for f in out):
+                    out.append((first + k, s.start + s.tl.sentences[k][0], "unseen", w, f"the window {w} is never shown "
+                                "whole and still, so none of it is declared; its labels count as words on screen",
+                                "show this window whole once, standing still, before or after closing in: the film's "
+                                "labels can only be read ahead of their sentences on a window that has been seen whole"))
     return out
 
 
@@ -570,9 +628,9 @@ def _typed(s, k: int, c) -> float:
     return (max(shown) + 1) / FPS if shown else s1 - stage.TYPE_SLACK
 
 
-RULES = (empty, rate, rests, length, dead, still, movers, terms, repeat, late, crowded)
+RULES = (empty, rate, rests, length, dead, still, movers, terms, repeat, late, crowded, unseen)
 NAMES = ("empty", "rate", "stretch", "rests", "length", "dead", "still", "movers", "term", "repeat", "late",
-         "crowded")  # their findings' rules
+         "crowded", "unseen")  # their findings' rules
 
 
 def film(seens) -> list[tuple]:

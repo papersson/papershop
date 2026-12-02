@@ -19,7 +19,7 @@ import pytest
 from film import folder, make, screens, story
 from film.pictures import frames, stage
 from test_make import run
-from test_polish import copy, quick, voice  # noqa: F401  (fixtures: the voice and the pixels replaced)
+from test_polish import copy, edit, quick, voice  # noqa: F401  (fixtures: the voice and the pixels replaced)
 from test_screens import plan
 
 FPS = stage.FPS
@@ -57,6 +57,38 @@ def loan(tmp_path, voice, quick, capsys):
     film = copy(tmp_path, "loan")
     run(make.render(film), capsys)
     return film
+
+
+def _read(png: Path) -> list[str]:
+    """The words tesseract reads on a frame as the test reads its shots (media.frame_words: --psm 11, confidence
+    over 30), lower case."""
+    tsv = subprocess.run(["tesseract", str(png), "stdout", "--psm", "11", "tsv"], capture_output=True, text=True,
+                         check=True).stdout.splitlines()[1:]
+    return [r[11].lower() for r in (line.split("\t") for line in tsv) if len(r) == 12 and r[11].strip()
+            and float(r[10]) > 30]
+
+
+@pytest.mark.parametrize("look", ["paper", "night | calm, clerical"])
+def test_every_frame_on_which_the_reader_reads_a_label_is_inside_an_entry_of_its_window(tmp_path, voice, quick, capsys, look):
+    """A window coming in is readable from its first faint frame (the reader set its own threshold and read the
+    loan desk's labels at 1 % opacity): declared from its first drawn frame, and never from a moment later than
+    the frame. Checked with tesseract on the frames around each window's entrance, on paper and on a dark look."""
+    film = copy(tmp_path, "loan")
+    edit(film / "plan.txt", "L paper", f"L {look}")
+    run(make.render(film), capsys)
+    declared = json.loads((film / "film.json").read_text())["screens"]
+    (ch, tl, drawings), = make.staged(film)
+    words = {w: {s["window"] for s in declared if any(w in x.lower().split() for x in s["labels"])}
+             for s in declared for x in s["labels"] for w in x.lower().split()}
+    mine = {w: next(iter(ws)) for w, ws in words.items() if len(ws) == 1 and len(w) > 2}  # a word only one window has
+    read = 0
+    for a in (a for a in tl.tracks if a.id in ("desk", "catalogue")):
+        for i in range(int(a.enter * FPS) - 1, int(a.enter * FPS) + 12):
+            frames.still(tl, drawings, i / FPS, tmp_path / f"{i}.png")
+            for w in {w for w in _read(tmp_path / f"{i}.png") if w in mine}:
+                read += 1
+                assert any(s["window"] == mine[w] and s["start"] <= i / FPS < s["end"] for s in declared), (look, i, w)
+    assert read > 20  # the reader did read labels on these frames, the faint first ones among them
 
 
 def kinds(declared):
@@ -203,8 +235,9 @@ def _samples(declared):
     for kind in ("whole", "still", "split"):
         out += [(kind, s, (s["start"] + s["end"]) / 2) for s in k[kind][:2]]
     long = [s for s in k["moving"] if round((s["end"] - s["start"]) * FPS) >= 3]
-    first = [min((s for s in declared if s["window"] == w), key=lambda s: s["start"]) for w in ("desk", "catalogue")]
-    out += [("coming in", s, s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS) for s in first]
+    for w in ("desk", "catalogue"):  # 0.3 s into its entrance, rising and most of the way in (a window is declared
+        at = min(s["start"] for s in declared if s["window"] == w) + round(0.3 * FPS) / FPS  # from its first faint
+        out += [("coming in", s, at) for s in declared if s["window"] == w and s["start"] <= at < s["end"]][:1]  # frame)
     out += [("moving", s, s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS) for s in long[::max(1, len(long) // 6)]]
     return out
 
@@ -231,6 +264,8 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
     (ch, tl, drawings), = make.staged(loan)
     passed_changed = []
     for kind, s, t in _samples(declared):
+        if next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"]) < 0.3:
+            continue  # too faint for this ink count; the reader's own test above covers the faint frames
         img, d = _grey(tl, drawings, t, tmp_path), drawings[s["window"]]
         if folder.whole(s):
             x, y, w, h = (int(round(v)) for v in s["box"])
