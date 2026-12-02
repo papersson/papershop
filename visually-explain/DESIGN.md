@@ -548,6 +548,24 @@ honest path the only one the tools support, and leave every scoring and every li
   table, licence rule and log, a pick it did not answer counted as missing, and the licence
   (`NAME.round-N.licence.json` beside the picks) says it came from answers given before the user picked.
   `verdict` takes it under the same checks: the answers are in `picks.json`, whose hash the licence holds.
+- **Answers are sealed before the pick.** `add` keeps a judge's sides only when the verdicts log holds a `verdict`
+  line for that pair (the hashes of its two stills), that judge and those very answer files, and it records both
+  times with the pick (`sealed`, when `verdict` read them; `added`, when the user's pick was put in). Answers
+  that were never sealed are kept with no sides, and the round's table says how many were sealed before their
+  pick and counts the rest as missing. So the polisher runs `verdict` right after the judge answers, before the
+  pair goes to the user.
+- **Every verdict leaves a line** in `verdicts.jsonl` beside the picks (the picks the licence names, or `--picks`
+  without one): the time, the pair's two still hashes, the kind the pair was made with, the judge, both answer
+  hashes, the licence used with its try and what was printed. A licence counts only if it was scored: `verdict`
+  accepts it only when a line of the picks' `scorings.jsonl` has exactly its judge, picks hash, answer hashes and
+  result, and it scores that line's answers again at that line's try.
+- **Tries cost.** Every try is another chance to pass by luck, so the luck limit is 1 % divided by the number of
+  scorings these picks have had for that kind, by any judge name, this one counted (half a percent at the
+  second); the table, the licence and the verdict line all give the try.
+- **What is not closed.** Deleting the logs, working from a copy of the picks folder, and re-encoding the same
+  images so they count twice all still work. They work because these commands do not defend against an agent
+  that rewrites the user's files. The logs make an honest run checkable and a dishonest one a matter of forging
+  files.
 
 ## Rules for whoever changes this
 

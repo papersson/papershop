@@ -18,6 +18,7 @@ import secrets
 import shutil
 import sys
 import tempfile
+import time
 from fractions import Fraction
 from math import comb
 from pathlib import Path
@@ -36,8 +37,10 @@ AGAINST = 0.05  # largest share against the user in both orders: a sure wrong pi
                 # unseen, where a split one goes back to them; under 20 picks of a kind this means none
 RIGHT, LUCK = Fraction(2, 3), 0.01  # licensed only where a judge really right two times in three would do at least
 # this well less than 1 % of the time (an exact binomial tail); over eight kinds that some kind passes by luck is
-# then under 1 - 0.99**8 = 7.7 %, 6.0 % with 12 picks in each
+# then under 1 - 0.99**8 = 7.7 %, 6.0 % with 12 picks in each. Every try is another chance to pass by luck, so the
+# limit is LUCK divided by the scorings these picks have had for that kind, by any judge, counting this one.
 LOG = "scorings.jsonl"  # beside picks.json: every scoring of these picks, one line each
+VERDICTS_LOG = "verdicts.jsonl"  # beside picks.json: every verdict, so what a judge decided can be read afterwards
 
 
 class Refused(Exception):
@@ -53,9 +56,30 @@ def luck(k: int, n: int) -> float:
     return float(sum(comb(n, i) * RIGHT ** i * (1 - RIGHT) ** (n - i) for i in range(k, n + 1)))
 
 
-def needed(n: int) -> int | None:
-    """How many of n a judge must have on the user's side in both orders to be licensed."""
-    return next((k for k in range(n + 1) if k >= AGREE * n and luck(k, n) < LUCK), None) if n >= LEAST else None
+def needed(n: int, tries: int = 1) -> int | None:
+    """How many of n a judge must have on the user's side in both orders to be licensed, at that try."""
+    return next((k for k in range(n + 1) if k >= AGREE * n and luck(k, n) < LUCK / tries), None) if n >= LEAST else None
+
+
+def read_log(path: Path) -> list[dict]:
+    """A log's lines; one that is not a JSON object is refused with its line, never skipped."""
+    if not path.is_file():
+        return []
+    out = []
+    for i, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        if line.strip():
+            try:
+                out.append(json.loads(line))
+            except ValueError:
+                out.append(None)
+            if not isinstance(out[-1], dict):
+                raise Refused(f"{path} line {i} is not a log line (cut short or edited)")
+    return out
+
+
+def append_log(path: Path, entry: dict) -> None:
+    with path.open("a") as w:
+        w.write(json.dumps(entry, sort_keys=True) + "\n")
 
 
 def write_json(path: Path, data) -> None:
@@ -84,8 +108,10 @@ def load_picks(where, missing_ok: bool = False) -> tuple[Path, list, list[dict]]
         if missing_ok:
             return f, [], []
         raise Refused(f"{f} is missing") from None
-    except ValueError as e:
-        raise Refused(f"{f} is not JSON: {e}") from None
+    except OSError as e:
+        raise Refused(f"{f} cannot be read: {e.strerror}") from None
+    except (ValueError, RecursionError) as e:
+        raise Refused(f"{f} is not JSON: {e if isinstance(e, ValueError) else 'nested too deep'}") from None
     if not isinstance(raw, list):
         raise Refused(f"{f} must be a list of picks")
     picks, seen = [], set()
@@ -99,19 +125,35 @@ def load_picks(where, missing_ok: bool = False) -> tuple[Path, list, list[dict]]
             raise bad("id", "is not a non-empty string")
         if p["id"] in seen:
             raise bad("id", "is used twice")
+        home = f.parent.resolve()
         for side in "ab":
             if not isinstance(p.get(side), str) or not p[side]:
                 raise bad(side, "is not a file name")
-            if not (f.parent / p[side]).is_file():
+            try:
+                inside = (f.parent / p[side]).resolve().is_relative_to(home)
+                there = (f.parent / p[side]).is_file()
+            except (OSError, ValueError):
+                raise bad(side, "is not a file name this system can open") from None
+            if not inside:
+                raise bad(side, f"leaves the picks folder {f.parent}")
+            if not there:
                 raise bad(side, f"names no file in {f.parent}")
+        if (f.parent / p["a"]).resolve() == (f.parent / p["b"]).resolve() or sha(f.parent / p["a"]) == sha(f.parent / p["b"]):
+            raise bad("b", f"is the same image as a ({p['a']}): nothing to choose between")
         if p.get("choice") not in CHOICES:
             raise bad("choice", "is not a, b, same or none")
         if p["about"] not in KINDS + ("",):
             raise bad("about", f"is not one of {', '.join(KINDS)}, or empty")
-        if type(p["round"]) is not int:
-            raise bad("round", "is not a whole number")
+        if type(p["round"]) is not int or p["round"] < 1:
+            raise bad("round", "is not a whole number from 1")
         if type(p["sure"]) is not bool:
             raise bad("sure", "is not true or false")
+        judges = p.get("judges", {})
+        if not isinstance(judges, dict) or not all(
+                isinstance(k, str) and isinstance(v, dict) and v.get("set1") in ("a", "b", None)
+                and v.get("set2") in ("a", "b", None) and v.get("set1_first") in ("a", "b")
+                and all(isinstance(v.get(t, ""), str) for t in ("sealed", "added")) for k, v in judges.items()):
+            raise bad("judges", "is not what film judge add writes (a judge's name to its sides, set1_first and times)")
         seen.add(p["id"])
         picks.append(p)
     return f, raw, picks
@@ -210,8 +252,8 @@ def tally(rows: list[tuple[str, str | None, str | None]]) -> dict:
             "same picture": sum(x is not None and x == y for _, x, y in rows)}
 
 
-def licensed(t: dict) -> tuple[bool, str, float]:
-    n, k = t["decided"], t["both"]
+def licensed(t: dict, tries: int = 1) -> tuple[bool, str, float]:
+    n, k, limit = t["decided"], t["both"], LUCK / tries
     chance = luck(k, n) if n else 1.0
     if n < LEAST:
         return False, f"not enough picks yet ({n} of {LEAST})", chance
@@ -219,9 +261,16 @@ def licensed(t: dict) -> tuple[bool, str, float]:
         return False, f"the user's side in both orders on {share(k, n)}, below {AGREE:.0%}", chance
     if t["against"] > AGAINST * n:
         return False, f"against the user in both orders on {share(t['against'], n)}, above {AGAINST:.0%}", chance
-    if chance >= LUCK:
-        return False, f"a judge right two times in three does this well {chance:.1%} of the time, not under {LUCK:.0%}", chance
+    if chance >= limit:
+        return False, (f"a judge right two times in three does this well {chance:.2%} of the time, not under "
+                       f"{limit:.2%} (1% over {tries} tries of this kind)"), chance
     return True, "may decide", chance
+
+
+def tries_of(before: list[dict], kind: str) -> int:
+    """This scoring's try at a kind: the scorings of these picks before it that scored that kind, by any judge, + 1."""
+    return 1 + sum(isinstance(e.get("kinds"), dict) and isinstance(e["kinds"].get(kind), dict)
+                   and e["kinds"][kind].get("decided", 0) > 0 for e in before)
 
 
 def share(k: int, n: int) -> str:
@@ -241,10 +290,12 @@ def from_picks(ps: list[dict], name: str, round_: int) -> tuple[dict, dict, list
         if p["round"] == round_:
             rec = p.get("judges", {}).get(name) if isinstance(p.get("judges"), dict) else None
             pairs[p["id"]] = p["id"]
-            rows[p["id"]] = tuple(rec.get(s) if isinstance(rec, dict) and rec.get(s) in ("a", "b") else None
-                                  for s in ("set1", "set2"))
+            sealed = isinstance(rec, dict) and rec.get("sealed")
+            rows[p["id"]] = tuple(rec.get(s) if sealed and rec.get(s) in ("a", "b") else None for s in ("set1", "set2"))
             if None in rows[p["id"]]:
-                missing.append(f"{p['id']}: no answer from {name} recorded" + ("" if rec else " (none when the user picked)"))
+                missing.append(f"{p['id']}: no answer from {name} recorded" + (
+                    " (none when the user picked)" if not rec else
+                    " (answered, but not sealed by `film judge verdict` before the pick)" if not sealed else ""))
     return pairs, rows, missing
 
 
@@ -253,7 +304,7 @@ def answered(rows: dict) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
 
-def measure(f: Path, ps: list[dict], pairs: dict, rows: dict, missing: list[str]) -> dict:
+def measure(f: Path, ps: list[dict], pairs: dict, rows: dict, missing: list[str], tries: dict | None = None) -> dict:
     """Everything score prints and the licence holds, from the files alone: verdict calls it again to check."""
     by_id = {p["id"]: p for p in ps}
     gone = [i for i in pairs.values() if i not in by_id]
@@ -273,21 +324,20 @@ def measure(f: Path, ps: list[dict], pairs: dict, rows: dict, missing: list[str]
     kinds = {}
     for kind in KINDS:
         t = tally(row([d for d in decided if d[0]["about"] == kind and d[0]["sure"]]))
-        ok, why, chance = licensed(t)
-        kinds[kind] = {**t, "licence": ok, "why": why, "luck": round(chance, 6)}
+        tried = (tries or {}).get(kind, 1)
+        ok, why, chance = licensed(t, tried)
+        kinds[kind] = {**t, "licence": ok, "why": why, "luck": round(chance, 6), "tries": tried}
     return {"rows": rows, "missing": missing, "decided": decided, "apart": apart, "overall": tally(row(decided)),
             "unsure": tally(row([d for d in decided if not d[0]["sure"]])), "kinds": kinds, "row": row}
 
 
-def scorings(f: Path) -> list[dict]:
-    log = f.parent / LOG
-    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.is_file() else []
+COUNTS = ("decided", "both", "against", "licence", "tries")  # a kind's result, as the log and the licence keep it
 
 
 def score(picks, out: Path | None, name: str, round_: int | None = None) -> None:
     """A judge scored on a blind set (out), or, with no set, on the answers `add` recorded in that round's picks."""
     f, _, ps = load_picks(picks)
-    log = scorings(f)
+    log = read_log(f.parent / LOG)
     if out is not None:
         key = read_key(out, "blind")
         if sha(f) != key["picks_sha256"]:
@@ -311,9 +361,13 @@ def score(picks, out: Path | None, name: str, round_: int | None = None) -> None
         if any(earlier[-1]["answers"].get(k) not in (None, list(v)) for k, v in rows.items()) if earlier else False:
             raise Refused(f"{name}'s recorded answers in round {round_} differ from when it was last scored: {f} was edited")
         where, licence = f"round {round_}, answers recorded before the user picked", f.parent / f"{name}.round-{round_}.licence.json"
-    m = measure(f, ps, pairs, rows, missing)
+    new_line = not earlier or bool(source and earlier[-1]["answers_sha256"] != answers)  # a round grown: a new line
+    before = log if new_line else log[:next(i for i, e in enumerate(log) if e is earlier[-1])]
+    m = measure(f, ps, pairs, rows, missing, {kind: tries_of(before, kind) for kind in KINDS})
     t, n, row = m["overall"], m["overall"]["decided"], m["row"]
     print(f"judge {name}: {n} pairs the user decided, of {len(rows)} in {where}")
+    if out is None:
+        print(f"  answers sealed by verdict before their pick: {sum(None not in r for r in rows.values())} of {len(rows)}")
     print(f"  user's side in set1          {share(t['set1'], n)}")
     print(f"  user's side in set2          {share(t['set2'], n)}")
     print(f"  user's side in both orders   {share(t['both'], n)}   (the strict measure; a coin: {COIN:.0%})")
@@ -328,11 +382,12 @@ def score(picks, out: Path | None, name: str, round_: int | None = None) -> None
     print(f"  missing or unreadable: {len(m['missing'])}" + "".join(f"\n    {x}" for x in m["missing"]))
     print(f"  the licence, over sure picks: at least {LEAST}, the user's side in both orders on at least {AGREE:.0%}, "
           f"against in both on at most {AGAINST:.0%}, and luck (the chance a judge right two times in three does "
-          f"this well) under {LUCK:.0%}:")
+          f"this well) under {LUCK:.0%} divided by the scorings of that kind these picks have had, this one counted:")
     for kind, k in m["kinds"].items():
-        need = needed(k["decided"])
+        need = needed(k["decided"], k["tries"])
         print(f"    {kind:8} both {share(k['both'], k['decided']):11} against {share(k['against'], k['decided']):10} "
-              f"luck {k['luck']:6.1%}  {'needs ' + str(need) + ' of ' + str(k['decided']) + '; ' if need else ''}{k['why']}")
+              f"luck {k['luck']:6.2%} (try {k['tries']}, under {LUCK / k['tries']:.2%})  "
+              f"{'needs ' + str(need) + ' of ' + str(k['decided']) + '; ' if need else ''}{k['why']}")
     unnamed = tally(row([d for d in m["decided"] if not d[0]["about"]]))
     if unnamed["decided"]:
         print(f"    (none)   both {share(unnamed['both'], unnamed['decided'])}: no kind named, no licence")
@@ -340,14 +395,13 @@ def score(picks, out: Path | None, name: str, round_: int | None = None) -> None
         for g in groups:
             k = tally(row([d for d in m["decided"] if d[0][label] == g]))
             print(f"  {label + ' ' + str(g) if label == 'round' else 'sure picks only':16} both {share(k['both'], k['decided'])}")
-    kinds = {kind: {x: k[x] for x in ("decided", "both", "against", "licence", "why", "luck")} for kind, k in m["kinds"].items()}
-    counts = {kind: {x: k[x] for x in ("decided", "both", "against", "licence")} for kind, k in kinds.items()}
-    if not earlier or (source and earlier[-1]["answers_sha256"] != answers):  # a round grown by new picks: a new line
+    kinds = {kind: {x: k[x] for x in COUNTS + ("why", "luck")} for kind, k in m["kinds"].items()}
+    counts = {kind: {x: k[x] for x in COUNTS} for kind, k in kinds.items()}
+    if new_line:
         entry = {"judge": name, "picks_sha256": sha(f), "answers_sha256": answers, "kinds": counts,
                  **({"blind": str(out.resolve()), "seed": key.get("seed"), "key_sha256": key_sha} if out is not None
                     else {"source": source, "round": round_, "answers": {k: list(v) for k, v in rows.items()}})}
-        with (f.parent / LOG).open("a") as w:
-            w.write(json.dumps(entry, sort_keys=True) + "\n")
+        append_log(f.parent / LOG, entry)
         log.append(entry)
     write_json(licence, {
         "judge": name, "picks": str(f.resolve()), "picks_sha256": sha(f), "answers_sha256": answers,
@@ -416,16 +470,26 @@ def check_licence(path: Path, name: str, about: str) -> tuple[bool, str]:
             if sha(out / s / f"{name}.json") != (lic["answers_sha256"] or {}).get(s):
                 raise Refused(f"{out / s / f'{name}.json'} is not the answer file {path} was scored on")
         pairs, rows, missing = from_blind(out, name, key)
-    again = measure(f, ps, pairs, rows, missing)["kinds"]
+    claimed = lic["kinds"]
+    if not isinstance(claimed, dict) or not all(isinstance(v, dict) for v in claimed.values()):
+        raise Refused(f"{path} is not a licence `film judge score` wrote (its kinds are not an object of kinds)")
+    # it must have been scored: a line of the picks' own log with exactly its judge, picks, answers and result
+    log = read_log(f.parent / LOG)
+    at = next((i for i, e in enumerate(log) if e.get("judge") == name and e.get("picks_sha256") == lic["picks_sha256"]
+               and e.get("answers_sha256") == lic["answers_sha256"]
+               and e.get("kinds") == {k: {x: v.get(x) for x in COUNTS} for k, v in claimed.items()}), None)
+    if at is None:
+        raise Refused(f"{path} was never scored: no line of {f.parent / LOG} has its judge, picks, answers and result")
+    again = measure(f, ps, pairs, rows, missing, {kind: tries_of(log[:at], kind) for kind in KINDS})["kinds"]
     for kind, k in again.items():
-        said = lic["kinds"].get(kind, {})
-        if any(said.get(x) != k[x] for x in ("decided", "both", "against", "licence")):
+        if any(claimed.get(kind, {}).get(x) != k[x] for x in COUNTS):
             raise Refused(f"{path} does not match its own files: scored again, {kind} is {k['both']}/{k['decided']} "
                           f"({'licensed' if k['licence'] else 'not licensed'})")
-    return again[about]["licence"], again[about]["why"]
+    return again[about]["licence"], again[about]["why"], again[about]["tries"], f
 
 
-def verdict(out: Path, name: str, licence: Path | None = None) -> int:
+def verdict(out: Path, name: str, licence: Path | None = None, picks=None) -> int:
+    """new, old or undecided only on a licence checked here; every verdict is a line of the picks' verdicts log."""
     key = read_key(out, "pair")
     about = key.get("about")
     if about not in KINDS:
@@ -434,15 +498,25 @@ def verdict(out: Path, name: str, licence: Path | None = None) -> int:
     if missing:
         raise Refused("a verdict needs both orders: " + "; ".join(missing))
     x, y = rows["01"]
-    said = x if x == y else "undecided"
+    said, tries, f = (x if x == y else "undecided"), None, picks_path(picks) if picks is not None else None
     if licence is None:
         print(f"advice: {name} said {said} on this {about} pair; without a licence the user decides", file=sys.stderr)
         said = "ask the user"
     else:
-        ok, why = check_licence(licence, name, about)
+        ok, why, tries, f = check_licence(licence, name, about)
+        print(f"{name}'s licence for {about}, try {tries}: {why}; it said {said}", file=sys.stderr)
         if not ok:
-            print(f"{name} has no licence for {about}: {why}; it said {said}", file=sys.stderr)
             said = "ask the user"
+    if f is not None:
+        first = key["pairs"]["01"]["set1_first"]
+        stills = {first: out / "set1" / "01-first.png", OTHER[first]: out / "set1" / "01-second.png"}
+        append_log(f.parent / VERDICTS_LOG, {
+            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "judge": name, "about": about,
+            "pair": {side: sha(p) for side, p in stills.items()}, "pair_folder": str(out.resolve()),
+            "answers_sha256": {s: sha(out / s / f"{name}.json") for s in ("set1", "set2")},
+            "licence": None if licence is None else {"path": str(Path(licence).resolve()), "sha256": sha(Path(licence)),
+                                                     "tries": tries},
+            "printed": said})
     print(said)
     return VERDICTS[said]
 
@@ -475,13 +549,20 @@ def add(picks, out: Path, choice: str, about: str | None, unsure: bool, note: st
              "from": {"by": "film judge add, the user's own verdict", "old": key["old"], "new": key["new"],
                       "sentence": key.get("sentence"), "at": key.get("at")}}
     # Every judge that answered this pair in both orders before the user picked sits its test here: its sides kept
-    # with the pick (old a, new b; set1_first the side it saw first in set1), for `score PICKS NAME --round N`.
-    side = {"old": "a", "new": "b"}
+    # with the pick (old a, new b; set1_first the side it saw first in set1), for `score PICKS NAME --round N`. Only
+    # answers sealed before the pick count: a line of the verdicts log for this pair, this judge and these very
+    # answer files; others are kept as unsealed, with no sides.
+    side, now = {"old": "a", "new": "b"}, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    seals = read_log(f.parent / VERDICTS_LOG)
     judges = {}
     for answers in sorted((out / "set1").glob("*.json")):
         if (out / "set2" / answers.name).is_file():
-            x, y = sides(out, answers.stem, key)[0]["01"]
-            judges[answers.stem] = {"set1": side.get(x), "set2": side.get(y), "set1_first": side[first]}
+            hashes = {s: sha(out / s / answers.name) for s in ("set1", "set2")}
+            seal = next((v for v in reversed(seals) if v.get("judge") == answers.stem and v.get("answers_sha256") == hashes
+                         and v.get("pair") == {"old": old, "new": new}), None)
+            x, y = sides(out, answers.stem, key)[0]["01"] if seal else (None, None)
+            judges[answers.stem] = {"set1": side.get(x), "set2": side.get(y), "set1_first": side[first], "added": now,
+                                    **({"sealed": str(seal.get("time"))} if seal else {})}
     if judges:
         entry["judges"] = judges
     shutil.copyfile(shots["old"], f.parent / entry["a"])
@@ -490,7 +571,8 @@ def add(picks, out: Path, choice: str, about: str | None, unsure: bool, note: st
     tmp.write_text(json.dumps(raw + [entry], indent=1, ensure_ascii=False) + "\n")
     tmp.replace(f)
     print(f"added {pid} to {f}: old as a, new as b, {choice}, {about}, round {entry['round']}"
-          + (f"; kept the answers of {', '.join(judges)}" if judges else ""))
+          + "".join(f"; {j}'s answers {'kept, sealed ' + v['sealed'] if 'sealed' in v else 'not sealed by verdict: not kept'}"
+                    for j, v in judges.items()))
 
 
 def main(a) -> int:
@@ -503,11 +585,20 @@ def main(a) -> int:
         elif a.act == "pair":
             pair(a.old, a.new, a.sentence, a.at, a.out, a.about)
         elif a.act == "verdict":
-            return verdict(a.dir, a.name, a.licence)
+            return verdict(a.dir, a.name, a.licence, a.picks)
         else:
             add(a.picks, a.dir, a.choice, a.about, a.unsure, a.note, a.new_round)
     except Refused as r:
         print(f"film: {r}", file=sys.stderr)
+        return 2
+    except RecursionError:
+        print("film: a file given is nested too deep to read", file=sys.stderr)
+        return 2
+    except OSError as e:  # a name too long, a folder where a file was meant, …
+        print(f"film: {e.filename or 'a file'} cannot be used: {e.strerror}", file=sys.stderr)
+        return 2
+    except (ValueError, TypeError, KeyError, AttributeError) as e:  # a file not as these commands write it
+        print(f"film: a file given is not as film judge writes it ({type(e).__name__}: {e})", file=sys.stderr)
         return 2
     except SystemExit as e:  # a refusal of film still, already in its own words
         print(e.code if isinstance(e.code, str) else "film: still refused", file=sys.stderr)

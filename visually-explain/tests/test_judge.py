@@ -248,7 +248,7 @@ def test_verdict_needs_both_orders_and_a_checked_licence(tmp_path, capsys, still
 
 def test_the_kind_is_the_pairs_and_a_kind_without_licence_goes_to_the_user(tmp_path, capsys, stills, licensed):
     said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed), about="eye")
-    assert (said, code) == ("ask the user", 4) and "no licence for eye: not enough picks yet" in err
+    assert (said, code) == ("ask the user", 4) and "j's licence for eye, try 1: not enough picks yet" in err
 
 
 def test_a_hand_written_or_edited_licence_is_refused(tmp_path, capsys, stills, licensed):
@@ -260,7 +260,56 @@ def test_a_hand_written_or_edited_licence_is_refused(tmp_path, capsys, stills, l
     lic["kinds"]["eye"] = {**lic["kinds"]["eye"], "licence": True}
     hand.write_text(json.dumps(lic))
     said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(hand), about="eye")
-    assert code == 2 and "does not match its own files" in err
+    assert code == 2 and "was never scored" in err
+    lic["kinds"] = [1, 2]
+    hand.write_text(json.dumps(lic))
+    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(hand), about="eye")[1] == 2
+
+
+def test_a_licence_copied_to_another_judge_that_was_never_scored_is_refused(tmp_path, capsys, stills, licensed):
+    answer(tmp_path / "blind", "k", user_side)  # k answered the same sets, and was never scored
+    lic = json.loads(licensed.read_text())
+    lic["judge"] = "k"
+    lic["answers_sha256"] = {s: judge.sha(tmp_path / "blind" / s / "k.json") for s in ("set1", "set2")}
+    forged = tmp_path / "k.licence.json"
+    forged.write_text(json.dumps(lic))
+    judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / "pair", "look")
+    put_answers(tmp_path / "pair", "k", "new", "new")
+    with pytest.raises(SystemExit) as e:
+        make.main(["judge", "verdict", str(tmp_path / "pair"), "k", "--licence", str(forged)])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "was never scored" in err
+
+
+def test_every_verdict_leaves_a_line_in_the_picks_folder(tmp_path, capsys, stills, licensed):
+    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed))[:2] == ("new", 0)
+    line = json.loads((tmp_path / "picks" / judge.VERDICTS_LOG).read_text().splitlines()[-1])
+    assert line["judge"] == "j" and line["about"] == "look" and line["printed"] == "new"
+    assert line["pair"] == {"old": judge.sha(tmp_path / "pair" / "set1" / (
+        "01-first.png" if json.loads((tmp_path / "pair" / "key.json").read_text())["pairs"]["01"]["set1_first"] == "old"
+        else "01-second.png")), "new": line["pair"]["new"]}
+    assert line["licence"]["tries"] == 1 and line["licence"]["sha256"] == judge.sha(licensed) and line["time"]
+    assert set(line["answers_sha256"]) == {"set1", "set2"}
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--picks", str(tmp_path / "picks"))
+    assert (said, code) == ("ask the user", 4) and "advice: j said new" in err
+    line = json.loads((tmp_path / "picks" / judge.VERDICTS_LOG).read_text().splitlines()[-1])
+    assert line["licence"] is None and line["printed"] == "ask the user"
+    assert len((tmp_path / "picks" / judge.VERDICTS_LOG).read_text().splitlines()) == 2
+
+
+def test_tries_cost_the_luck_limit_is_divided_by_the_scorings_of_that_kind(tmp_path, capsys):
+    picks(tmp_path / "picks", ["a", "b"] * 6, about="look")
+    for t, name in ((1, "j"), (2, "k")):
+        judge.blind(tmp_path / "picks", tmp_path / f"blind{t}", seed=t)
+        answer(tmp_path / f"blind{t}", name, user_side)
+        judge.score(tmp_path / "picks", tmp_path / f"blind{t}", name)
+    printed = capsys.readouterr().out
+    first, second = (json.loads((tmp_path / f"blind{t}" / f"{n}.licence.json").read_text())["kinds"]["look"]
+                     for t, n in ((1, "j"), (2, "k")))
+    assert first["licence"] and first["tries"] == 1
+    assert not second["licence"] and second["tries"] == 2 and "over 2 tries of this kind" in second["why"]
+    assert "(try 2, under 0.50%)" in printed
+    assert judge.needed(12, 2) is None and judge.needed(20, 2) == 19
 
 
 def test_a_licence_whose_answers_or_picks_changed_is_refused(tmp_path, capsys, stills, licensed):
@@ -299,7 +348,8 @@ def test_one_scoring_per_judge_and_set_and_every_scoring_is_logged(tmp_path, cap
     assert "scorings of these picks: 2, of this set: 2" in printed
     log = [json.loads(x) for x in (tmp_path / "picks" / judge.LOG).read_text().splitlines()]
     assert [e["judge"] for e in log] == ["j", "k"] and log[0]["seed"] == 1 and set(log[0]["answers_sha256"]) == {"set1", "set2"}
-    assert log[0]["kinds"]["eye"] == {"decided": 6, "both": 6, "against": 0, "licence": False}
+    assert log[0]["kinds"]["eye"] == {"decided": 6, "both": 6, "against": 0, "licence": False, "tries": 1}
+    assert log[1]["kinds"]["eye"]["tries"] == 2  # k's scoring of eye is the second try at these picks
 
 
 def test_luck_is_exact_and_decides_how_many_must_agree():
@@ -324,14 +374,44 @@ def test_unsure_picks_and_repeated_images_do_not_count_toward_a_licence(tmp_path
     ("id", 7, "id 7 is not a non-empty string"), ("id", "", "is not a non-empty string"), ("id", "p02", "is used twice"),
     ("a", None, "a None is not a file name"), ("b", "gone.png", "names no file"), ("choice", "A", "choice 'A'"),
     ("about", "colour", "about 'colour'"), ("round", "2", "round '2' is not a whole number"),
-    ("round", None, "round None"), ("round", True, "round True"), ("sure", "yes", "sure 'yes'")])
+    ("round", None, "round None"), ("round", True, "round True"), ("round", 0, "round 0 is not a whole number from 1"),
+    ("sure", "yes", "sure 'yes'"), ("b", "p01-a.png", "is the same image as a"),
+    ("b", "copy-of-a.png", "is the same image as a"), ("a", "../outside.png", "leaves the picks folder"),
+    ("a", "x" * 300 + ".png", "is not a file name this system can open"),
+    ("judges", [], "judges [] is not what film judge add writes"),
+    ("judges", {"j": {"set1": "old", "set2": "b", "set1_first": "a"}}, "is not what film judge add writes")])
 def test_picks_are_checked_field_by_field(tmp_path, field, value, says):
     f = picks(tmp_path / "picks", ["a", "b"])
+    (tmp_path / "picks" / "copy-of-a.png").write_bytes((tmp_path / "picks" / "p01-a.png").read_bytes())
+    (tmp_path / "outside.png").write_bytes(png((1, 2, 3)))
     raw = json.loads(f.read_text())
     raw[0][field] = value
     f.write_text(json.dumps(raw))
     with pytest.raises(judge.Refused, match=re.escape(says)):
         judge.load_picks(f)
+
+
+@pytest.mark.parametrize("harm", ["truncated log", "long name", "deep brackets", "picks a folder", "long out"])
+def test_broken_files_are_refused_plainly_never_a_traceback(tmp_path, capsys, harm):
+    f = picks(tmp_path / "picks", ["a", "b"])
+    judge.blind(f, tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    args = ["score", str(tmp_path / "picks"), str(tmp_path / "blind"), "j"]
+    if harm == "truncated log":
+        (tmp_path / "picks" / judge.LOG).write_text('{"judge": "j", "kin')
+    elif harm == "long name":
+        args[1] = str(tmp_path / ("p" * 300))
+    elif harm == "deep brackets":
+        f.write_text("[" * 100000)
+    elif harm == "picks a folder":
+        f.unlink()
+        f.mkdir()
+    else:
+        args = ["blind", str(f), "--out", str(tmp_path / ("o" * 300))]
+    with pytest.raises(SystemExit) as e:
+        make.main(["judge", *args])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and err.startswith("film: ") and "Traceback" not in err
 
 
 def test_blind_refuses_a_pick_whose_images_are_different_kinds_of_file(tmp_path):
@@ -388,12 +468,15 @@ def put_answers(out, name, x, y):
         (out / s / f"{name}.json").write_text(json.dumps({"01": {"pick": "first" if want == shown else "second"}}))
 
 
-def polish(tmp_path, k, choice, x=None, y=None, new_round=False, late=False):
-    """Pair k put to the user; the judge j answered before the user picked (or after, when late)."""
+def polish(tmp_path, k, choice, x=None, y=None, new_round=False, late=False, sealed=True):
+    """Pair k put to the user; the judge j answered before the user picked, sealed by a verdict (or after, when
+    late; or before, unsealed)."""
     out = tmp_path / f"pair{k}"
     judge.pair(tmp_path / f"old{k}", tmp_path / f"new{k}", 1, None, out, "look")
     if x and not late:
         put_answers(out, "j", x, y)
+        if sealed:
+            judge.verdict(out, "j", picks=tmp_path / "picks")
     judge.add(tmp_path / "picks", out, choice, None, False, "", new_round)
     if x and late:
         put_answers(out, "j", x, y)
@@ -405,7 +488,8 @@ def test_a_judge_is_scored_on_the_answers_it_gave_before_the_user_picked(tmp_pat
     polish(tmp_path, 2, "a", "new", "new")  # against the user in both
     polish(tmp_path, 3, "b", "new", "old")  # split: decided by place
     got = json.loads((tmp_path / "picks" / "picks.json").read_text())
-    assert got[2]["judges"]["j"] == {"set1": "b", "set2": "b", "set1_first": got[2]["judges"]["j"]["set1_first"]}
+    kept = got[2]["judges"]["j"]
+    assert (kept["set1"], kept["set2"]) == ("b", "b") and kept["sealed"] <= kept["added"]
     with pytest.raises(SystemExit) as e:
         make.main(["judge", "score", str(tmp_path / "picks"), "j", "--round", "2"])
     printed = capsys.readouterr().out
@@ -417,6 +501,19 @@ def test_a_judge_is_scored_on_the_answers_it_gave_before_the_user_picked(tmp_pat
     lic = json.loads((tmp_path / "picks" / "j.round-2.licence.json").read_text())
     assert lic["source"].startswith("answers given on pairs before the user picked") and lic["round"] == 2
     assert json.loads((tmp_path / "picks" / judge.LOG).read_text().splitlines()[-1])["round"] == 2
+
+
+def test_answers_count_only_if_a_verdict_sealed_them_before_the_pick(tmp_path, capsys, films):
+    picks(tmp_path / "picks", ["a"])
+    polish(tmp_path, 1, "b", "new", "new", new_round=True, sealed=False)  # written as the pick is made, never sealed
+    polish(tmp_path, 2, "b", "new", "new")
+    got = json.loads((tmp_path / "picks" / "picks.json").read_text())
+    assert got[1]["judges"]["j"]["set1"] is None and "sealed" not in got[1]["judges"]["j"]
+    judge.score(tmp_path / "picks", None, "j", 2)
+    printed = capsys.readouterr().out
+    assert "answers sealed by verdict before their pick: 1 of 2" in printed
+    assert "p02: no answer from j recorded (answered, but not sealed by `film judge verdict` before the pick)" in printed
+    assert "user's side in both orders   1/2 50%" in printed
 
 
 def test_answers_written_after_add_do_not_count(tmp_path, capsys, films):

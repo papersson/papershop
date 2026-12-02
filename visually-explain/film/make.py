@@ -531,6 +531,7 @@ def main(argv=None) -> int:
     r.add_argument("dir", type=Path)
     r.add_argument("name")
     r.add_argument("--licence", type=Path, help="the judge's licence; checked again here, and the pair's kind read from its key")
+    r.add_argument("--picks", type=Path, help="the picks folder whose verdicts log this verdict goes to, without a licence")
     r = j.add_parser("add", help="the user's own verdict on a pair, added to their picks")
     r.add_argument("picks", type=Path)
     r.add_argument("dir", type=Path)
