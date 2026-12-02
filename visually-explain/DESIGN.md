@@ -190,9 +190,22 @@ frames `pictures/figure.py`.
   `excel`) that application's own colours by name (`screens.PALETTES`: `bar`, `body`, `text`, …): a
   window looks like itself on any film's ground, as a screen does, and is still named, never a hex.
 - **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
-  (34 px) at the size it is shown, measured by the font's own advances (`screens.advance`). A text
-  starting inside a `<rect>` stays inside it.
-- `<defs>` with markers, gradients, clip paths are allowed; `url(#id)` is the only reference.
+  (34 px) at the size it is shown, measured by the font's own advances (`screens.advance`), every
+  character one the font has. A text starting inside a rect, circle or ellipse stays inside it; one
+  starting outside does not run into it. Nothing drawn after a text (a filled shape, a line 6 px or wider,
+  a part moved there) lies over it.
+- **Readable on its ground**: a text is drawn in its colour where that keeps `stage.CODE_SEEN` (3:1, the
+  floor a code panel's tokens keep) against the filled shape under it, else in the film's ink, else its
+  paper, as a code panel draws a token it cannot see; gone quiet, it keeps that floor (`figure.need`).
+- **The allow-list** (`figure.ALLOWED`): every element and attribute a drawing may hold. A `<text>` takes
+  `x`, `y`, `font-family`, `font-size`, `font-weight`, `text-anchor`, `fill` (a name), `transform` and
+  `data-hidden`; it and every group above it is moved and scaled evenly, never turned, skewed, clipped,
+  masked, faded or spaced. Shapes take the presentation attributes the rasteriser draws (fill, stroke and
+  its width, dashes, caps, joins, opacities, markers, clip paths, masks). Anything else is refused with
+  what to write instead: `dominant-baseline="middle"` with the `y` its baseline is at, `letter-spacing`
+  with "set the words as they are". No text in a marker, mask or definition; no nested `<svg>`; no
+  `currentColor`; no number past 10,000; at most 1,500 elements, 24 deep. `url(#id)` is the only
+  reference.
 
 **A figure beat.** A beat whose `>` lines name a figure shows the figure and nothing else, for the whole
 beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for twice the time:
@@ -205,51 +218,55 @@ beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for t
 | `pipe.look a, b` | look here: these parts (at most 3) at full strength, every other part quiet, until the sentence ends |
 | `pipe.draw line` | a `data-draw` line is drawn along its length |
 | `pipe.move part -> place` | the part travels on an arc to the place, at the place's size, arriving on its word (`-> home`: back) |
-| `pipe.tint part accent` | the part takes a colour of the film by name |
+| `pipe.tint part accent` | the part's shapes take a colour of the film by name (a mass its fill, a line its stroke); its words keep theirs, unless the part is the text |
 | `pipe.write text (new words)` | the text now reads that: what goes fades, the letters both share slide so the rest closes up, what comes fades in |
 | `hold` | nothing changes |
 
 At most three lines a sentence (`story.FIGURE_CHANGES`): something arrives, a line is drawn to it, a
 look at it; with `look`, most sentences need one or two. What a figure shows carries through the chapter,
 across stage beats; each chapter starts from the drawing as drawn. A part that has moved is drawn over
-what its group draws after it.
+what its group draws after it, the one moved last on top. A place drawn inside a part goes where its part
+goes.
 
 **What the stage decides.** Each change's time is the stage's for its kind (`ENTER`, `EXIT`, `FOCUS`,
-`LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A figure comes in over whatever is there in the
-rest after the beat before it, which stays until the figure is wholly in, and goes in the rest after its
-last beat, with the stage's members, before the next voice: never a jump or a flash, never during a
-sentence. Beats of one figure in a row are one picture. While a figure is wholly in, the stage is not
-drawn.
+`LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A picture comes and goes through the paper:
+the one that leaves fades to the ground in the rest after its beat (gone `EXIT` before the stage's own
+members leave), the paper covers the stage while its members leave and arrive, and the one that comes
+fades in during the breath before its beat's first voice. Never two readable pictures at once, never
+during a sentence. Beats of one figure in a row are one picture. While the paper covers it, the stage is
+not drawn.
 
 **A card.** `T Same key, same slot` between two beats, before the first or after the last: one line of
 Geist SemiBold at 80 px (`figure.CARD_FONT`) alone on the paper, wholly in for `CARD_HOLD` (2 s), with
-no voice. At most `CARD_WORDS` (8) words fitting the safe width; never two in a row; never a term before
-its sentence. The chapter makes room by silence: the stage is given that much silence before the next
-sentence (after the last, for a closing card), so the card comes in the rest after a beat, holds, goes,
-and a breath passes before the voice. The sentences after it and the chapter's end move later by the
-card's seconds (`PAD_BETWEEN` 2.45 s, `PAD_START` 2.75 s, `PAD_END` 2.05 s), and `film.json`'s times
-with them; the card has no entry there, since nothing is said.
+no voice. At most `CARD_WORDS` (8) words fitting the safe width, every character one Geist has; never two
+in a row; never a term before its sentence. The stage is given the card as a beat of its own holding one
+silent sentence (`CARD_SILENCE`, 0.85 s), so the stage's own rest comes before it and after it: nothing
+of the next beat begins until its voice does, wherever a card came before it. Each card adds that
+sentence and one rest (`REST + EXIT + BREATH`), 3.35 s, to its chapter; the sentences after it and the
+chapter's end move later by that much in `film.json`, and the card has no entry there, since nothing is
+said.
 
 **What the parser refuses**, with the line (of the chapter, or of the drawing) and the reason: a part,
 place or verb the figure does not have; an `@word` not in its sentence; a `data-draw` the runtime cannot
-measure; anything that could make the same text give other frames (an `<image>`, a script, a style
-sheet or attribute, an external `href` or `url()`, an entity, a font other than the two, a colour not
-named); `<tspan>`, `<use>` and motion of the drawing's own; type under the floor, out of the frame, or
-running out of the box it starts in, as drawn and at the end of every sentence; two texts that overlap
-while both can be read, as first seen and at the end of every sentence (a copy lying exactly on what it
-copies reads as one); a term of the plan in a text shown before the sentence that introduces it, or
-any later chapter's; a fourth line in a sentence; a look at more than three parts; a beat that mixes a
-figure with the stage or another figure. No number limits the parts at full strength at rest: the
+measure; anything outside the allow-list, with what to write instead; a character the font lacks, in a
+drawing, a `write` or a card; type under the floor, out of the frame, running out of the box it starts in
+or into one, or under something drawn after it, as drawn and at the end of every sentence; two texts that
+overlap while both can be read (a copy lying exactly on what it copies reads as one); a text tinted a
+colour that does not read on its ground; a term of the plan shown before the sentence that introduces it,
+or any later chapter's, at any moment, in one text, in a part's texts read in order or in all of them (a
+label on two lines), soft hyphens and invisible characters folded away; a part sent to a place it
+carries; a fourth line in a sentence; a look at more than three parts; a beat that mixes a figure with
+the stage or another figure. No number limits the parts at full strength at rest: the
 invented figures show 13 at once at the end of a sentence.
 
-**Findings.** What is wrong only for a moment (two texts crossing during a move, words out of the frame
-on the way, a part arriving while another leaves) is not refused: `pictures.figure.findings(chapter,
+**Findings.** What is wrong only for a moment (two texts crossing during a move, a shape passing over
+words, words out of the frame on the way, a part arriving while another leaves) is not refused: `pictures.figure.findings(chapter,
 plan, spoken=None)` returns (sentence, second, what), word times guessed without a voice.
 
 **The seam.** The stage knows of figures at one place, its last line:
 `stage, frame = figure.seam(stage, frame)`. A chapter with no figure beat and no card goes to the stage
 as it is and comes back untouched. Otherwise the stage is given the chapter with figure beats as holds and
-cards as silence, and the timeline it returns carries the true speech times and the figures' and cards'
+cards as beats of silence, and the timeline it returns carries the true speech times and the figures' and cards'
 tracks, which `frame` draws over it. Whoever stages a chapter (`stage.stage`) and asks for its frames
 (`stage.frame`, so `frames.render` and `frames.still`) gets figures without knowing of them.
 `pictures/__init__.py` imports the stage first, so the seam is in place before either module is used.
