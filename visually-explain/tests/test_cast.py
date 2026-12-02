@@ -348,23 +348,26 @@ def test_every_look_keeps_every_floor_the_stage_and_the_figure_hold():
             "muted quieter on paper": C(c["ink"], c["paper"]) >= QUIETER * C(muted, c["paper"]),
             "quiet ink": C(cast._mix(c["paper"], c["ink"], lk.quiet), c["paper"]) >= cast.QUIET_INK,
             "accent on panel": C(c["accent"], panel) >= floor,
-            "warn on paper": C(c["warn"], c["paper"]) >= floor, "warn is warm": 0 <= cast._lch(c["warn"])[2] <= 60,
+            "warn on paper and on a card": min(C(c["warn"], c["paper"]), C(c["warn"], c["accent2"])) >= cast.WARN_ON,
+            "warn is warm": 0 <= cast._lch(c["warn"])[2] <= 60,
             "field where it is drawn": min(C(c["field"], g) for g in cast.ring_grounds(c)) >= cast.RING_SEEN,
-            "hue names": all(C(c[h], c["paper"]) >= cast.RING_SEEN and C(c[h], c["accent2"]) >= cast.RING_SEEN
-                             and cast._apart(cast._lch(c[h])[2], deg) <= 25 for h, deg in cast.HUE_NAMES.items()),
+            "hue names are their hue": all(cast._apart(cast._lch(c[h])[2], cast.SHADES[h][2]) <= 2
+                                           and abs(cast._lch(c[h])[0] - cast.SHADES[h][0]) <= cast.HUE_SHIFT + 0.005
+                                           for h in cast.SHADES),
+            "red is not warn": cast.distance(c["red"], c["warn"]) >= cast.CONFUSE,
         }
         assert all(checks.values()), f"{name}: {[k for k, ok in checks.items() if not ok]} {c}"
 
 
 def test_this_one_is_never_mistaken_for_wrong():
     """In every look, every corner of its variation and every words line (fire, red light, rust, sunset among them),
-    the accent and warn are WARN_APART degrees and WARN_SEEN in OKLab apart. A film from before keeps its look, and
-    in old paper the two are the one vermilion they always were (no old drawing has warn)."""
+    the accent and warn are WARN_APART degrees and WARN_SEEN in OKLab apart. A film from before keeps its look: old
+    paper's vermilion and old cut's saffron accent stay (no old drawing has warn, which came with the bar form)."""
     worst = (360.0, 9.0, "")
     for name, lk in every_look():
         c = lk.colours
-        if name == "paper":
-            assert c["accent"] == c["warn"] == "#D9482B"
+        if name in ("paper", "cut"):  # old plans, unvaried: their drawings have no warn (it came with the bar form)
+            assert c["accent"] in ("#D9482B", "#F5B53F")
             continue
         hue, dist = cast._apart(cast._lch(c["accent"])[2], cast._lch(c["warn"])[2]), cast.distance(c["accent"], c["warn"])
         worst = min(worst, (hue, dist, name))
@@ -374,17 +377,21 @@ def test_this_one_is_never_mistaken_for_wrong():
 
 
 def test_a_varied_look_is_still_that_look_and_films_on_one_ground_are_told_apart():
-    """Within a look a film's ground keeps the look's lightness (within VARY's light) and ink and warn stay; the
-    ground's extremes lie at least 0.05 apart in OKLab in every look (a person sees about 0.02), and seven titles
+    """Within a look a film's ground keeps the look's lightness (within VARY's light) and its family: paper warm (hue
+    60 to 100, sand to cream, or a warm grey), night blue-black to indigo-black (hue 230 to 290) or a cool charcoal;
+    ink and warn stay; the ground's extremes lie at least 0.02 apart in OKLab (what a person sees), and seven titles
     get at least three accents."""
+    family = {"paper": (60, 100), "night": (230, 290), "cut": (190, 320)}
     for n, v in cast.VARY.items():
         base = cast.DIRECTIONS[n]["colours"]
         grounds = []
         for name, c in extremes(n):
-            assert abs(cast._lch(c["paper"])[0] - cast._lch(base["paper"])[0]) <= max(map(abs, v["light"])) + 0.01, name
+            l, ch, h = cast._lch(c["paper"])
+            assert abs(l - cast._lch(base["paper"])[0]) <= max(map(abs, v["light"])) + 0.01, name
+            assert family[n][0] <= h <= family[n][1] or ch < 0.008, (name, c["paper"], h)
             assert c["ink"] == base["ink"] and c["warn"] == base["warn"]
             grounds.append(c["paper"])
-        assert max(cast.distance(a, b) for a in grounds for b in grounds) >= 0.05, n
+        assert max(cast.distance(a, b) for a in grounds for b in grounds) >= 0.02, n
     seen = {n: {cast.look(plan(f"{n} | calm", t)).colours["accent"] for t in TITLES} for n in cast.VARY}
     assert all(len(s) >= 3 for s in seen.values()), seen  # films in one look differ
 
@@ -398,13 +405,23 @@ def test_a_look_line_becomes_one_that_names_a_look(line, kept):
         assert cast.look(plan(line, t)) == cast.look(plan(cast.look_line(t, line), t))
 
 
-@pytest.mark.parametrize("line", ["neon | calm", "nigth | cool", "the night | cool"])
-def test_a_look_line_naming_no_look_before_its_bar_is_refused_with_the_reason(line):
+PLAN_WITH = "T t\nR r\nX 1\nL {}\nC a | a | p | q | small\nC b | b | p | q | small\nH 1 p | x | opens: a | closes: b\n"
+
+
+@pytest.mark.parametrize("line, read", [("**night** | cool", "night"), ("night. | cool", "night"), ("night: | cool", "night"),
+                                        ("the night | cool", "night"), ("`night` | cool", "night"), ("night-time | cool", "night"),
+                                        ("paper/night | warm", "paper")])
+def test_a_slip_before_the_bar_is_read_as_the_look_it_names(line, read):
+    assert cast.read_head(line.partition("|")[0]) == read and cast.look_line("t", line).startswith(f"{read} | ")
+    assert story.parse_plan(PLAN_WITH.format(line), 1).look == line  # the parser takes it as written
+    assert cast.look(plan(line, "t")) == cast.look(plan(cast.look_line("t", line), "t"))
+
+
+@pytest.mark.parametrize("line", ["neon | calm", "nigth | cool"])
+def test_a_look_that_does_not_exist_is_the_titles_pick_for_a_writer_and_refused_in_a_plan_edited_by_hand(line):
+    assert cast.look_line("t", line) == f"{cast.pick('t')} | {line.partition('|')[2].strip()}"  # never refused in make
     with pytest.raises(story.Refusal, match="before its bar; name one of paper, night, cut, words"):
-        cast.look_line("t", line)
-    text = "T t\nR r\nX 1\nL " + line + "\nC a | a | p | q | small\nC b | b | p | q | small\nH 1 p | x | opens: a | closes: b\n"
-    with pytest.raises(story.Refusal, match="before its bar"):
-        story.parse_plan(text, 1)
+        story.parse_plan(PLAN_WITH.format(line), 1)  # a polisher's typo in plan.txt is named
 
 
 def test_a_plan_from_before_keeps_its_look_and_a_new_one_names_its_own():

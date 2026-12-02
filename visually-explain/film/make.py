@@ -144,11 +144,8 @@ class Reading:
         tag, body = line[:1], line[2:].strip()
         if tag in "TRXL" and line[1:2] == " ":
             self.one[tag] = body
-            if tag == "L":  # as writers.plan will keep it, so a drawing started now is for the look the film has
-                try:
-                    self.one[tag] = cast.look_line(self.one.get("T", ""), body)
-                except story.Refusal:
-                    pass  # refused as the plan is parsed, and repaired: the drawings follow the repaired plan
+            if tag == "L":  # as writers.plan will keep it (a slip read or replaced, never refused), so a drawing
+                self.one[tag] = cast.look_line(self.one.get("T", ""), body)  # started now is for the film's look
         f = [x.strip() for x in body.split("|")]
         if tag != "C" or len(f) != 5 or len(self.one) < 4:
             return  # what the parser would refuse is left to it

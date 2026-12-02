@@ -140,6 +140,17 @@ def test_a_plan_keeps_the_look_its_writer_named(procs, line, kept):
     assert plan.look == kept and f"\nL {kept}\n" in text and film_cast.named(plan.look) == line.split()[0].strip(",")
 
 
+@pytest.mark.parametrize("slip", ["**night** | cool", "night. | cool", "the night | cool", "neon | calm"])
+def test_a_slip_in_the_look_line_costs_no_writer_turn(procs, slip):
+    """A slip is read (`**night**` is night) or, for a look that does not exist, replaced by the title's pick; the
+    writer is asked once, never for a repair."""
+    scripts, started = procs
+    scripts.append(([HASH_PLAN.replace("L warm, mechanical", f"L {slip}")], 0.0))
+    plan, text = writers.plan("How does a hash table handle collisions?", 1, log=lambda e: None)
+    want = "night" if "night" in slip else film_cast.pick(plan.title)
+    assert plan.look.startswith(f"{want} | ") and len(started[0].prompts) == 1
+
+
 def test_the_chapter_writer_hears_the_request_and_the_parser_holds_it_to_it(procs):
     scripts, started = procs
     unnamed = HASH.replace("table", "row").replace("hash", "sum")  # the same film saying one of the request's words

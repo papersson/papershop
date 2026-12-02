@@ -614,15 +614,17 @@ def late(s: Seen) -> list[Finding]:
 
 
 def manner(s: Seen) -> list[Finding]:
-    """A drawing made in another look's manner than the film's (its first line says which: cast.drawn_for). A look
-    line changed by hand keeps the drawings made for the old look: an outlined drawing (paper, night) in cut loses
-    every outline, its bare lines and knocked-out faces with it; a cut drawing in an outlined look gets outlines
-    round masses meant to be flat. No colour fixes that; drawing it again does. A drawing from before the mark is
-    not judged."""
+    """A drawing made for an outlined look shown in a flat one, or the other way (its first line says what it was
+    drawn for: cast.drawn_for), as DESIGN.md says: an outlined drawing (paper, night, plain) in cut or a flat words
+    hand loses every outline, its bare lines and knocked-out faces with it; a cut drawing in an outlined look gets
+    outlines round masses meant to be flat. Between paper and night a drawing stays right and is not named. No colour
+    fixes it; drawing it again does. A drawing from before the mark is not judged."""
     out, seen, want = [], set(), s.tl.look.manner or "plain"
+    flat = s.tl.look.fill == "flat"  # paper and night both outline every shape: between them a drawing stays right
     for a in s.tl.tracks:
         d = s.drawings.get(a.member)
-        if a.kind != "drawing" or d is None or d.screen is not None or a.member in seen or not d.manner or d.manner == want:
+        if a.kind != "drawing" or d is None or d.screen is not None or a.member in seen or not d.manner \
+                or (d.manner == "cut") == flat:
             continue
         seen.add(a.member)
         k = next((i for i, (b, _) in enumerate(s.tl.sentences) if b >= a.enter), 0)

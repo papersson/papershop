@@ -429,7 +429,8 @@ def _mix(a: str, b: str, u: float) -> str:
 DIRECTION = "paper"  # the look of a plan that names none: every film made before plans named their look was made
                      # in it, so an old film keeps it (a new plan always names one: writers.plan, `named`)
 # warn is the one colour that means "wrong, danger, error": warm on every ground, never the accent of a varied
-# film, so a warning stays a warning in every look (a red arrow drawn in accent came out blue on night).
+# film, so a warning stays a warning in every look (a red arrow drawn in accent came out blue on night); it reads on
+# the paper and on a card (WARN_ON), and it is not `red` (SHADES): paper's is a burnt orange, cut's a pale coral.
 DIRECTIONS = {
     "words": {},  # steered by the plan's look words (the look of the first chapters)
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
@@ -439,21 +440,30 @@ DIRECTIONS = {
                            "accent2": "#1A222C", "warn": "#FF8A66"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
     # A textbook figure: warm paper, ink line, a pale wash for bodies, one vermilion.
     "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#77715F", "accent": "#D9482B",
-                           "accent2": "#E3DDD0", "warn": "#D9482B"}, stroke=1.9, fill="solid", corner=1.1, manner="paper",
+                           "accent2": "#E3DDD0", "warn": "#B7600F"}, stroke=1.9, fill="solid", corner=1.1, manner="paper",
                   quiet=0.55),
     # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron. With no outline
     # a body is seen only by its own tone: accent2 stands off the ground at 3.4:1 (BODY_SEEN), so a quiet label on a
-    # card is written in ink here (muted on accent2 is 1.7:1). warn is a red 61 degrees from the saffron.
+    # card is written in ink here (muted on accent2 is 1.7:1). warn is a pale coral that reads on the card (3.1:1):
+    # on a mid-toned card nothing of a deeper red does, and a wrong value on a card must be markable.
     "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
-                         "accent2": "#5770A9", "warn": "#F75B6B"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
+                         "accent2": "#5770A9", "warn": "#FDBEC1"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
 }
 # A body (accent2) against the ground, at the least: in a look that outlines every shape in ink (paper, night) the
 # outline carries the body and its fill is a shade off the ground; with no outlines (cut, and words, whose hand may
 # be flat) the fill alone must be seen on a phone, as cut's was before (3.4:1).
 BODY_SEEN = {"paper": 1.1, "night": 1.1, "cut": 3.0, "words": 2.5}
-# A colour that is itself the subject (red and blue light, a green leaf): six names a figure may write, each drawn
-# in every look at a shade that keeps RING_SEEN on the paper and on accent2 (`_hues`). For nothing else.
-HUE_NAMES = {"red": 28, "orange": 58, "yellow": 98, "green": 145, "blue": 255, "violet": 305}
+# A colour that is itself the subject (red and blue light, a green leaf): six names a figure may write, for nothing
+# else. Each is its true shade (OKLCH lightness, chroma, hue), its lightness moved at most HUE_SHIFT toward reading
+# on the look's paper; where that is not enough (yellow on light paper), it stays itself and a text in it there is
+# refused with the way out (figure.type_problems), never handed back as mustard. red is apart from every look's warn
+# (0.12 or more in OKLab); orange is not, on night and words, and a figure uses one or the other (figure.confused).
+SHADES = {"red": (0.55, 0.21, 24), "orange": (0.70, 0.17, 55), "yellow": (0.86, 0.17, 98),
+          "green": (0.62, 0.17, 145), "blue": (0.55, 0.19, 260), "violet": (0.55, 0.19, 302)}
+HUE_NAMES = {name: h for name, (_, _, h) in SHADES.items()}
+HUE_SHIFT = 0.10    # OKLCH lightness a hue name may move from its true shade, and no further
+WARN_ON = 3.0       # warn against the paper and a card, at the least: a wrong value is marked on either
+CONFUSE = 0.10      # OKLab distance under which a viewer may take a hue name for a role (accent, warn): not both in one figure
 LOOKS = ("paper", "night", "cut", "words")  # the grounds a plan's look line names first (prompts/plan.md)
 # Within its look a film moves a little, by its title: the ground's hue turns by up to these degrees and takes the
 # body and secondary colours (accent2, muted) with it, at their own chroma and lightness (moved only as far as keeps
@@ -461,11 +471,15 @@ LOOKS = ("paper", "night", "cut", "words")  # the grounds a plan's look line nam
 # outside the warn's warm band, its lightness moved until it keeps VARIED_SEEN, and at least the old accent's
 # contrast with the paper up to 4.5. Paper's accents leave out its old vermilion, which is now its warn.
 # paper and night, whose grounds are near grey, also take a tint (the ground's OKLCH chroma within `chroma`, its
-# lightness moved within `light`), so two films are told apart by their ground at a glance: a hue turn alone moved
-# them 0.010 and 0.017 in OKLab, under what a person sees; with the tint the extremes are 0.05 and more apart.
-VARY = {"paper": dict(ground=(-60, 130), chroma=(0.012, 0.028), light=(-0.025, 0.01), accents=(255, 150, 200, 320)),
-        "night": dict(ground=(-180, 180), chroma=(0.012, 0.032), light=(-0.03, 0.03), accents=(238, 185, 150, 295)),
-        "cut": dict(ground=(-75, 45), chroma=None, light=(0.0, 0.0), accents=(100, 160, 215, 300))}
+# lightness moved within `light`) inside their own family: paper from sand (hue 65) through cream to a yellowed
+# ivory (97), its chroma from a warm grey (0.006) to cream (0.022), a little lighter than the old paper (OKLCH
+# lightness 0.975 to 0.99: the paper browser's outline, a light grey, must step 30 grey levels or more off it as the
+# frozen test reads a frame, quiet or read; on the old paper it steps 25.6); night from a cool blue-black (hue 234) through indigo-black
+# (284), from a cool charcoal (0.004) to a blue-black (0.03). Films in one look differ by that tint, its lightness
+# and the accent; two may lie closer than a glance tells (four grounds and their tints are the variety).
+VARY = {"paper": dict(ground=(-20, 12), chroma=(0.006, 0.022), light=(0.025, 0.04), accents=(255, 150, 200, 320)),
+        "night": dict(ground=(-20, 30), chroma=(0.004, 0.03), light=(-0.03, 0.03), accents=(238, 185, 150, 295)),
+        "cut": dict(ground=(-75, 45), chroma=None, light=(0.0, 0.0), accents=(100, 160, 215))}  # a lavender was 0.12 from the pale coral warn
 WORDS_WARN = "#FF8A5C"  # the words look's warn: its grounds are all dark (OKLCH lightness 0.19)
 ACCENT_APART = 60   # degrees between the accent's hue and the ground's: "this one" is another colour than the ground,
 GROUND_HUED = 0.018  # where the ground has a hue at all (OKLCH chroma from this)
@@ -510,15 +524,24 @@ def pick(title: str) -> str:
     return LOOKS[int(hashlib.sha256(f"look\n{title}".encode()).hexdigest()[:8], 16) % len(LOOKS)]
 
 
+FILLER = ("the", "a", "an", "look", "ground")  # words a writer may set before the look's name
+
+
+def read_head(head: str) -> str | None:
+    """The look the part of a look line before its bar names, read as a writer's slips write it: `**night**`,
+    `night.`, `night:`, `the night`, `night-time`, `paper/night` (the first) all name one; None for none."""
+    words = [w for w in re.findall(r"[a-z]+", head.lower()) if w not in FILLER]
+    return words[0] if words and words[0] in DIRECTIONS else None
+
+
 def look_line(title: str, line: str) -> str:
-    """A new plan's look line as it is kept: `<look> | <mood words>`, the look the writer named, or, where it named
-    none, the one picked by the title. The bar marks a plan written since looks were named and varied, so a plan
-    from before keeps exactly the look it was made in."""
+    """A new plan's look line as it is kept: `<look> | <mood words>`, the look the writer named (read through a
+    slip: read_head), or, where it named none or one that does not exist, the one picked by the title. Never refused:
+    a slip costs the writer no turn and the drawings no second round. The bar marks a plan written since looks were
+    named and varied, so a plan from before keeps exactly the look it was made in."""
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    if bar:  # the new form: before the bar a look and nothing else, or nothing (the title then picks one); anything
-        if head and unknown(line):  # else is refused, so the writer names one of the looks
-            raise story.Refusal(0, unknown(line))
-        return f"{head.lower() if head else pick(title)} | {rest}".strip()
+    if bar:
+        return f"{read_head(head) or pick(title)} | {rest}".strip()
     if name := named(line):  # a look named first, in the old form: kept in the new
         rest = re.sub(rf"^\W*{name}\W*", "", line.strip(), flags=re.I)
         return f"{name} | {rest}".strip()
@@ -526,10 +549,10 @@ def look_line(title: str, line: str) -> str:
 
 
 def unknown(line: str) -> str:
-    """Why a look line in the bar form names no look before its bar, or "" when it names one or is not in that form
-    (a line from before the bar names its look by its first word, or none)."""
+    """Why a look line in the bar form names a look that does not exist before its bar (for a plan.txt edited by
+    hand: the polisher fixes the typo), or "" when it names one, nothing, or is not in that form."""
     head, bar, _ = (x.strip() for x in line.partition("|"))
-    if not bar or not head or head.lower() in DIRECTIONS:  # nothing before the bar: the title picks (`look`)
+    if not bar or not re.search(r"[a-z]", head.lower()) or read_head(head):  # nothing before the bar: the title picks
         return ""
     return (f"the look line names {head!r} before its bar; name one of {', '.join(LOOKS)} there, as in "
             "L night | cool, glassy, or nothing, and the film's title picks one")
@@ -544,8 +567,8 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
     the film's hue; the two accents and the hand are the film's own."""
     line = plan.look
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    if bar:  # read as look_line keeps it: `| calm` is the look the title picks, `Night | cool` is night
-        line = f"{head.lower() if head else pick(plan.title)} | {rest}".strip()
+    if bar:  # read as look_line keeps it: `| calm` is the look the title picks, `**Night** | cool` is night
+        line = look_line(plan.title, line)
     words = re.findall(r"[a-z]+", line.lower())
     seed = int(hashlib.sha256(f"{plan.title}\n{line}".encode()).hexdigest()[:8], 16)
     chosen = named(line) if bar else None
@@ -681,15 +704,32 @@ def _readable(lk: Look) -> Look:
     q, (paper, ink) = lk.quiet, (lk.colours["paper"], lk.colours["ink"])
     while q < 1 and _contrast(_mix(paper, ink, q), paper) < QUIET_INK:
         q = round(q + 0.01, 2)
-    return replace(lk, quiet=q, colours={**lk.colours, "field": _field(lk.colours), **_hues(lk.colours)})
+    colours = {**lk.colours, "warn": _warn(lk.colours)}
+    return replace(lk, quiet=q, colours={**colours, "field": _field(colours), **_hues(colours)})
+
+
+def _warn(colours: dict[str, str]) -> str:
+    """The look's warn, its lightness moved away from the paper (as far as it must, no further) until it keeps
+    WARN_ON on the paper and on a card: a varied ground or card may sit closer to it than the look's own."""
+    ok = lambda x: min(_contrast(x, colours["paper"]), _contrast(x, colours["accent2"])) >= WARN_ON
+    if ok(colours["warn"]):
+        return colours["warn"]
+    l, c, h = _lch(colours["warn"])
+    return _nudge(l, c, h, ok, 1 if _lch(colours["paper"])[0] < 0.5 else -1)
 
 
 def _hues(colours: dict[str, str]) -> dict[str, str]:
-    """HUE_NAMES in this look: each hue at OKLCH chroma 0.16 (eased into the gamut), its lightness moved from the
-    middle, away from the paper, until it keeps RING_SEEN on the paper and on accent2."""
-    dark = _lch(colours["paper"])[0] < 0.5
-    ok = lambda x: _contrast(x, colours["paper"]) >= RING_SEEN and _contrast(x, colours["accent2"]) >= RING_SEEN
-    return {name: _nudge(0.62, 0.16, h, ok, 1 if dark else -1) for name, h in HUE_NAMES.items()}
+    """SHADES in this look: each its true shade, its lightness moved away from the paper, at most HUE_SHIFT, until it
+    keeps RING_SEEN on the paper; where that is not reached it stays at the last step, still its hue, and a text in
+    it on the paper is refused by the figure's parser with the way out."""
+    out, toward = {}, 1 if _lch(colours["paper"])[0] < 0.5 else -1
+    for name, (l, c, h) in SHADES.items():
+        x, k = _oklch(l, c, h), 0
+        while _contrast(x, colours["paper"]) < RING_SEEN and k < round(HUE_SHIFT / 0.01):
+            k += 1
+            x = _oklch(l + toward * 0.01 * k, c, h)
+        out[name] = x
+    return out
 
 
 # Drawing it ---------------------------------------------------------------------------------------

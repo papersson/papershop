@@ -424,6 +424,7 @@ def parse(fid: str, stands_for: str, text: str, look: cast.Look | None = None) -
                                                 f"{w:.0f} x {h:.0f} by Geist's advances)"))
     faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}")
                for p in type_problems(fig, cm, words, seen, look) if not any(f.line == 0 for f in faults)]
+    faults += [story.Refusal(0, f"cast/{fid}.svg: {why}") for why in (confused(names(fig), look) if look else [])]
     _fail(faults)
     return fig
 
@@ -749,8 +750,14 @@ def type_problems(fig: Figure, m: dict, words: dict, seen: dict, look: cast.Look
             out.append(f"{_what(s)} lies over {name}: move one, hide it, or draw the text after it")
         if look:  # the colour it is drawn in holds the floor against what it is on, or is refused with what to use
             ink, floor = paint(n, "fill", look, tint), _stage().CODE_SEEN
-            ink = role_of(ink, look) if n in fig.on_paper else ink
-            if cast._contrast(ink, ground) < floor:
+            hue = next((h for h in cast.HUE_NAMES if look.colours.get(h) == ink), None)
+            ink = role_of(ink, look) if n in fig.on_paper and not hue else ink  # a hue is itself, or refused
+            if hue and cast._contrast(ink, ground) < floor:  # no shade of it is both itself and readable here
+                out.append(f"{name} in {hue} cannot be read on {_what(on) if on else 'the paper'} in this film's look "
+                           f"({cast._contrast(ink, ground):.1f}:1, at least {floor}), and a shade that would is no longer "
+                           f"{hue}: draw the {hue} as a filled shape outlined in ink with the words in ink beside it, or "
+                           "set it on a card it reads on")
+            elif cast._contrast(ink, ground) < floor:
                 fix = [t for t in ("ink", "paper", "accent", "muted", "accent2") if cast._contrast(look.colours[t], ground) >= floor]
                 out.append(f"{name} cannot be read on {_what(on) if on else 'the paper'} ({cast._contrast(ink, ground):.1f}:1, "
                            f"at least {floor}): " + (f"on {on.inherited('fill') if on else 'paper'} use {fix[0]}" if fix else "set it elsewhere"))
@@ -877,6 +884,29 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
     return story.Change("f.write", fig.id, mm[1], " ".join(mm[2].split()), word=word, slow=slow)
 
 
+def names(fig: Figure) -> set[str]:
+    """The film's colours by name that a figure's drawing uses."""
+    return {v for n in fig.root.walk() for k, v in n.attrs.items() if k in ("fill", "stroke", "stop-color")} & set(cast.TOKENS)
+
+
+def confused(used: set[str], look: cast.Look) -> list[str]:
+    """A hue name (red, blue: a colour of the subject) and a role (accent: "this one"; warn: "wrong") that look alike
+    in this film's look (cast.CONFUSE), both in one figure: a viewer cannot tell which is meant. Each with what to do."""
+    out = []
+    for h in sorted(used & set(cast.HUE_NAMES)):
+        for role in ("warn", "accent"):
+            d = cast.distance(look.colours[h], look.colours[role])
+            if role in used and d < cast.CONFUSE:
+                what = "the warning colour" if role == "warn" else "the accent"
+                fix = (f"mark the wrong value another way (crossed out in ink, or say it), or let the film take a look "
+                       f"whose warning is not {h}") if role == "warn" else \
+                      (f"point at the part with `look` instead of colouring it accent, or let the film take a look whose "
+                       f"accent is not {h}")
+                out.append(f"in this film {h} and {what} ({role}) look alike ({d:.2f} apart in OKLab, at least "
+                           f"{cast.CONFUSE}): {fix}")
+    return out
+
+
 def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later, look=None) -> list[story.Refusal]:
     """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
     refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);
@@ -907,6 +937,9 @@ def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later
             report(beat_lines[b], f"figure {fid}, as the beat begins: {why}")
         for k in ks:
             ch = [c for c in sentences[k].changes if c.verb.startswith("f.")]
+            for c in (c for c in ch if c.verb == "f.tint"):  # a tint brings its colour into the figure
+                for why in confused(names(fig) | {c.value}, look):
+                    report(lines[k][0], f"figure {fid}: {why}")
             for j, c in enumerate(ch):  # every moment of the sentence, not only its end
                 st = apply(fig, st, c)
                 early(fig, st, lines[k][min(j, len(lines[k]) - 1)], k + 1, "in this sentence")

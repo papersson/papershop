@@ -696,6 +696,20 @@ def test_a_close_shot_of_a_window_keeps_the_looks_own_ground(look):
     assert closes > 0 and stage.standing(tl, d)
 
 
+def test_every_new_look_keeps_a_windows_outline_30_grey_levels_off_its_ground():
+    """Breaker 1, round two: the paper browser's outline stepped 24.5 grey levels off the darkest tinted paper, as the
+    frozen test reads a frame (limited range, 219 of 255 levels), against its 24. In every look a plan names now, every
+    corner of its variation and every application, read or quiet, the step is 30 or more. The old paper (a plan from
+    before) keeps its 25.6."""
+    import test_cast
+    a = stage.Actor("w", "w", "drawing", (0, 0, 1, 1), -10.0, 100.0)
+    for name, lk in test_cast.every_look("paired"):
+        for app in screens.APPS:
+            for op, level in ((1.0, 1.0), (lk.quiet, 0.0)):
+                step = stage.outline_step(lk, app, a, 1.0, op, level) * 219 / 255
+                assert step >= (25.5 if name == "paper" else 30), (name, app, op, level, round(step, 1))
+
+
 def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outline():
     """On a dark ground a window keeps its own light interior: quiet, or beside a field being read, it is drawn
     whole under a veil of the ground's lightness, never faded into the ground (which made a grey slab). Its frame
