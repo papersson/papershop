@@ -349,8 +349,7 @@ def sheet(root: Path, out: Path | None) -> None:
     for p, page in enumerate(pages):
         first = p * frames.SHEET + 1
         path = out if len(pages) == 1 else out.with_name(f"{out.stem}-{p + 1}{out.suffix}")
-        frames.sheet([stage.frame(tl, d, round(stage.settled(tl, d, k) * stage.FPS)) for tl, d, k, _ in page],
-                     first, path)
+        frames.sheet([stage.frame(s, d, i) for tl, d, k, _ in page for s, i in [stage.still(tl, k)]], first, path)
         say(f"sheet {path} sentences {first}-{first + len(page) - 1}")
         for j, (*_, s) in enumerate(page):
             say(f"  {first + j} {s.text}")
@@ -361,7 +360,8 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     films, start = staged(root), 0.0
     for ch, tl, d in films if (sentence is None or sentence >= 1) and (at is None or at >= 0) else ():
         if sentence is not None and sentence <= len(ch.sentences):
-            t = stage.settled(tl, d, sentence - 1)
+            tl, i = stage.still(tl, sentence - 1)
+            t = i / stage.FPS
             break
         if at is not None and at < start + tl.seconds:
             t = at - start

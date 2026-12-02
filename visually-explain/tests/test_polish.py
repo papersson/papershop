@@ -8,12 +8,14 @@ import hashlib
 import json
 import shutil
 import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from film import make, sound, story, words, writers
+import test_legible as legible
+from film import cast, make, screens, sound, story, words, writers
 from film.pictures import frames, stage
 from test_make import Film, run
 
@@ -136,15 +138,83 @@ def test_a_sheet_has_one_numbered_tile_per_sentence(tmp_path, voice, monkeypatch
     assert all(png_size(film / f"sheet-{p}.png") == (1920, 1080) for p in range(1, pages + 1))
 
 
-def test_each_sentence_is_shown_where_its_picture_has_come_to_rest(tmp_path, voice):
-    film = copy(tmp_path, "hash")
-    for ch, tl, d in make.staged(film):
-        for k, (a, b) in enumerate(tl.sentences):
-            t = stage.settled(tl, d, k)
-            i = round(t * stage.FPS)
-            end = tl.sentences[k + 1][0] if k + 1 < len(tl.sentences) else tl.seconds
-            assert a <= t < end
-            assert stage.frame(tl, d, i) == stage.frame(tl, d, i - 1), f"sentence {k + 1} is still moving at {t:.2f} s"
+def shown(svg: str) -> str:
+    """The words of every <text> in a frame that can be seen (opacity above 0.2 through its ancestors)."""
+    out = []
+
+    def walk(e, op):
+        op *= float(e.get("opacity", 1))
+        if e.tag.endswith("text") and op > 0.2:
+            out.append("".join(e.itertext()))
+        for c in e:
+            walk(c, op)
+    walk(ET.fromstring(svg), 1.0)
+    return "\n".join(out)
+
+
+def stills(root: Path):
+    """Every chapter of a film folder staged with the steady voice: (chapter, timeline, drawings)."""
+    text = (root / "plan.txt").read_text()
+    plan = story.parse_plan(text, sum(x.startswith("H ") for x in text.splitlines()))
+    for n in range(1, len(plan.heads) + 1):
+        ch = story.parse_chapter((root / f"ch{n}.txt").read_text(), plan, n)
+        d = {m: legible._drawing((root / f"cast/{m}.txt").read_text(), plan.cast[m]) if m not in plan.screens
+             else screens.drawing(plan.screens[m]) for m in story.named(ch) & set(plan.cast)}
+        yield ch, stage.stage(ch, plan, d, [legible.speak(s) for s in ch.sentences], cast.look(plan)), d
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in FIXTURES.iterdir() if (p / "plan.txt").exists()))
+def test_a_still_is_the_picture_its_sentence_leaves_behind(name):
+    left_behind(FIXTURES / name)
+
+
+def test_a_value_on_a_sentences_last_word_is_in_its_still(tmp_path):
+    film = copy(tmp_path, "hash")  # the breaker's case: "no" lands on "match", the sentence's last word
+    edit(film / "ch1.txt", "S The lookup checks owl first. No match.\n", "S The lookup checks owl first, and owl is no match.\n")
+    edit(film / "ch1.txt", "> finger.walking\n", "> card.key_word (missed) @match\n")
+    left_behind(film)
+
+
+def left_behind(root: Path):
+    """Every value a sentence shows is in its still, every ring it lights is lit and no other, its own and
+    its hosts' lights are on and the rest quiet, nobody a later sentence brings is there, whoever it moved
+    rests where it went, and nothing is still on its way."""
+    for ch, tl, d in stills(root):
+        name = root.name
+        first = {}
+        for k, s in enumerate(ch.sentences):
+            for c in s.changes:
+                for a in stage._named(c):
+                    first.setdefault(a, k)
+        rests = {}
+        for k, s in enumerate(ch.sentences):
+            st, i = stage.still(tl, k)
+            t, where = i / stage.FPS, f"{name} ch{ch.n} sentence {k + 1} ({s.text})"
+            assert tl.sentences[k][1] - 1 / stage.FPS <= t < tl.seconds, where
+            words_ = shown(stage.frame(st, d, i))
+            stop = tl.sentences[k + 1][0] if k + 1 < len(tl.sentences) else tl.seconds
+            film = [shown(stage.frame(tl, d, j)) for j in range(round(tl.sentences[k][0] * stage.FPS),
+                                                                    round(stop * stage.FPS), 3)] if s.changes else []
+            for c in s.changes:  # a value the film shows (one holding a later chapter's term never is)
+                if c.value and any(max(c.value.split(), key=len) in f for f in film):
+                    assert max(c.value.split(), key=len) in words_, f"{where}: {c.value!r} is not in its still"
+            rings = {(a.id, p) for a in st.tracks for s0, e, p, _ in a.points if s0 <= t < e}
+            assert rings == {(c.who, c.what) for c in s.changes if c.verb == "point"}, where
+            for c in s.changes:
+                if c.verb == "move":
+                    rests[c.who] = "" if c.what == "home" else c.what
+            here = {a.id: a for a, _, op in stage.scene(st, t)}
+            assert not [a for a in here if first.get(a, 0) > k], f"{where}: a later sentence's member is on stage"
+            for a, dock in rests.items():
+                if a in here:
+                    assert bool(stage.docked(here[a], t)) == bool(dock), f"{where}: {a} is not where it went"
+            for a in here.values():
+                assert stage.place(a, t) == stage.place(a, t + 30), f"{where}: {a.id} is still moving"
+            named = {x for c in s.changes for x in stage._named(c)}
+            for a in here.values():
+                if named and a.kind != "link":  # a sentence that changes nothing leaves the light as it was
+                    lit = a.id in named or stage.docked(a, t).split(".")[0] in named
+                    assert stage.light(a, t) == pytest.approx(1.0 if lit else tl.look.quiet), f"{where}: {a.id}'s light"
 
 
 def test_a_still_is_drawn_from_the_stage(tmp_path, voice, monkeypatch, capsys):

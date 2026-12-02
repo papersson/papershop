@@ -195,9 +195,15 @@ which calls a writer or a drawer:
 - `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size.
 
 Stills come from the stage, not the video: `make.staged` builds each chapter's timeline from the
-text as it is now, so a still can be looked at before rendering. A sentence's still is taken where
-its picture has settled (`stage.settled`): the frame nearest its last word that matches the frame
-before it, before the next sentence starts, a later one before an earlier one.
+text as it is now, so a still can be looked at before rendering.
+
+**A sentence's still is the picture that sentence leaves behind: every one of its own changes landed
+(its values, poses, moves and arrivals), its rings still lit, its lights on and the rest quiet, and
+nothing of a later sentence begun.** It is the film's own frame at the sentence's last word, or at the
+moment its last change lands if that is later; where the film never shows that picture because the
+next sentence sets off first, it is drawn from the timeline stopped where the next one begins
+(`stage.still`, from the `rests` the stage records for each sentence). Whether a viewer has time to
+read that picture is `lint`'s question, not the still's.
 
 ## Rules for whoever changes this
 

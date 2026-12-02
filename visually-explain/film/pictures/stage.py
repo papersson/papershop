@@ -100,6 +100,8 @@ class Timeline:
     look: cast.Look
     tracks: tuple  # Actor per member on stage, code block or link
     camera: tuple = ()  # (from, (centre x, centre y, zoom) or two, a half each): where it heads; none: the whole stage
+    rests: tuple = ()  # per sentence (landed, begun, started): when all its own changes have landed, when it first
+                       # changes anything, and when the last of its own changes sets off
 
 
 @dataclass(frozen=True)
@@ -495,6 +497,14 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         for a in _named(c):
             first_said.setdefault(a, k)
     first_beat = {a: chapter.sentences[first_said[a]].beat for a in actors}  # its own, not its host's
+    # For stills: when each sentence first changes anything (its changes, its newcomers, the room made for it,
+    # its light), and when all its own changes have landed.
+    begun, landed, started = [math.inf] * len(spans), [a for a, _ in spans], [a for a, _ in spans]
+    for k, c in changes:
+        begun[k] = min(begun[k], onset[id(c)][0])
+        started[k] = max(started[k], onset[id(c)][0])
+    for a in actors:
+        begun[first_said[a]] = min(begun[first_said[a]], enter[a])
     waits = {a: w for a, (k, w) in first_move.items() if "." in w and a not in plan.code
              and plan.cast[a.split(":")[0]].size != "wide" and chapter.sentences[k].beat == first_beat[a]
              and not any(c.who == a and c.what == "home" for _, c in changes)}
@@ -572,7 +582,8 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             focus = set().union(*shown[k:end])
             named = {a for o in chapter.sentences[k:end] for c in o.changes for a in _named(c)}
             if k == 0 or s.beat != chapter.sentences[k - 1].beat:
-                reframe(s.beat, spans[k][0], until, spans[k][0] - BREATH - EXIT, spans[k][0] - 0.1, focus, named)
+                t0 = spans[k][0] - BREATH - EXIT
+                reframe(s.beat, spans[k][0], until, t0, spans[k][0] - 0.1, focus, named)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
                 t0 = min(spans[k - 1][1] + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
@@ -584,6 +595,9 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
                 t0 = max(onset[id(c)][1] for c in chapter.sentences[k - 1].changes if c.verb == "move") + LAND
                 reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, named, settle=True)
+                landed[k - 1], started[k - 1] = max(landed[k - 1], t0 + MOVE), max(started[k - 1], t0)
+                t0 = math.inf  # the sentence before's, not this one's
+            begun[k] = min(begun[k], t0)
         now, out = set(), beat_out[s.beat]
         for c in s.changes:
             (t0, t1), me = onset[id(c)], tr.get(c.who)
@@ -625,13 +639,20 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                     vs[-1] = (vs[-1][0], t0, vs[-1][2])
                 if wait(c.value, t0) < out:
                     vs.append((wait(c.value, t0), out, _thin(c.value)))
+            landed[k] = max(landed[k], spans[k][1] - TYPE_SLACK if c.verb == "type" else t0 + EXIT if c.verb == "exit"
+                            else t1 + {"pose": POSE, "point": FADE, "link": LINK, "mark": FADE}.get(c.verb, 0.0),
+                            wait(c.value, t0) + max(FADE, TYPE_FIELD) if c.value and wait(c.value, t0) <= spans[k][1] else 0.0)
+            if c.value and wait(c.value, t0) <= spans[k][1]:  # one waiting for a later sentence's term is that one's
+                started[k] = max(started[k], wait(c.value, t0))
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
         if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
             t0 = max(onset[id(c)][1] for c in s.changes if c.verb == "move") + LAND
             reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), set(actors), settle=True)
+            landed[k], started[k] = max(landed[k], t0 + MOVE), max(started[k], t0)
         if now:  # this sentence's changes are lit, with whatever rests in them; the rest go quiet
             lit = now | {a for a, p in pos.items() if p[3].split(".")[0] in now}
             focus = min(onset[id(c)][0] for c in s.changes)
+            begun[k] = min(begun[k], focus - FOCUS)
             for a, ev in lights.items():
                 level = 1.0 if a in lit else look.quiet
                 if (ev[-1][1] if ev else 1.0) != level:
@@ -655,7 +676,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
     return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
-                    _camera(chapter, spans, onset, out, drawings, wide))
+                    _camera(chapter, spans, onset, out, drawings, wide), tuple(zip(landed, begun, started)))
 
 
 def _union(p, q):
@@ -963,22 +984,37 @@ def scene(timeline: Timeline, t: float):
 
 # The frame ----------------------------------------------------------------------------------------
 
-def settled(timeline: Timeline, drawings: dict[str, cast.Drawing], k: int) -> float:
-    """When sentence k's picture has come to rest: the frame nearest its last spoken one that is the same as
-    the frame before it, between the sentence's start and the next one's, later before earlier at one
-    distance. A move that lands after the words is waited for; the next sentence's arrangement, which may
-    set off before this one ends, is not shown."""
-    a, b = timeline.sentences[k]
-    stop = timeline.sentences[k + 1][0] if k + 1 < len(timeline.sentences) else timeline.seconds
-    lo, hi = round(a * FPS) + 1, min(math.floor(stop * FPS), round(timeline.seconds * FPS)) - 1
-    i = min(max(lo, math.ceil(b * FPS) - 1), hi)
-    seen = {}
-    pic = lambda j: seen[j] if j in seen else seen.setdefault(j, frame(timeline, drawings, j))
-    for off in range(max(hi - i, i - lo) + 1):
-        for j in (i + off, i - off - 1):
-            if lo <= j <= hi and pic(j) == pic(j - 1):
-                return j / FPS
-    return i / FPS
+def still(timeline: Timeline, k: int) -> tuple[Timeline, int]:
+    """Sentence k's still, as (timeline, frame) for `frame`: the picture the sentence leaves behind, at its last
+    word or once its own changes have landed if that is later, with its rings still lit and nothing of a later
+    sentence begun. Where the film gets there before the next sentence sets off, this is the film's own frame
+    but for the rings; where it does not, the frame is drawn from the timeline stopped where the next begins."""
+    b, n = timeline.sentences[k][1], round(timeline.seconds * FPS)
+    landed, _, started = timeline.rests[k] if timeline.rests else (b, b, b)
+    # A later sentence may set off before this one's last change does (its light, a newcomer's entrance, the
+    # room made for it): its light is told apart by when it is reached, after these words; the rest by time.
+    stop = max(min((r[1] for r in timeline.rests[k + 1:]), default=math.inf), started + 1e-3)
+    i = min(max(math.ceil(b * FPS) - 1, math.ceil(landed * FPS - 1e-6)), n - 1)
+    return _stopped(timeline, stop, b), i
+
+
+def _stopped(tl: Timeline, stop: float, b: float) -> Timeline:
+    """The timeline as if the film stopped at `stop`: nothing that would start then or later starts, nothing
+    that would end then or later ends, no light reached after `b` changes, and the rings of the sentence that
+    ends at `b` stay lit."""
+    on = lambda t: t < stop - 1e-6
+    never = lambda t: t if on(t) else math.inf
+    f = math.ceil(stop * FPS - 1e-6) if stop < math.inf else math.inf
+    tracks = tuple(dataclasses.replace(
+        a, leave=a.leave if on(a.leave - EXIT) else math.inf, moves=tuple(m for m in a.moves if on(m.t0)),
+        poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
+        values=tuple((s, never(e), v) for s, e, v in a.values if on(s)),
+        points=tuple((s, math.inf if e > b else e, p, v) for s, e, p, v in a.points if on(s)),
+        light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)), marks=tuple(x for x in a.marks if on(x[0])),
+        typed=tuple(tuple(x if x < f else 10 ** 9 for x in r) for r in a.typed),
+        fills=tuple(x for x in a.fills if on(x[0])), away=tuple((s, never(u)) for s, u in a.away if on(s)))
+        for a in tl.tracks if on(a.enter))
+    return dataclasses.replace(tl, tracks=tracks, camera=tuple(c for c in tl.camera if on(c[0])))
 
 
 def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
