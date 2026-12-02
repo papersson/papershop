@@ -1321,9 +1321,22 @@ def on_a_window(film, m, shot, pat) -> bool:
     places = matches(pat, text)
     split = text.split(" ") if text else []
     # every word of the term, as read, is a word of the label itself: a label read in part may hold a
-    # misread neighbour ("Iltem"), never a misread term ("Mall" in "Mail status")
+    # misread neighbour ("Iltem"), never a misread term ("Mall" in "Mail status"), and never a piece the
+    # frame's edge left of a word ("card" from "Discard")
     return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels
-                                and all(split[k] in plain_words(labels[ph[owner[r[0]]]]) for k in r) for r in places)
+                                and all(split[k] in plain_words(labels[ph[owner[r[0]]]])
+                                        and label_word(words, ph, labels, owner[k]) for k in r) for r in places)
+
+
+def label_word(words: list, ph: list[int], labels: dict[int, str], i: int) -> bool:
+    """Word i is a word of its phrase's label as written: each of its letters' words is one of the label's,
+    and, when the label was read in part, it is not against the frame's edge (where it may be a piece of a
+    lost word the edge cut, which cut_part() lets stand but never counts as the label's own)."""
+    label = labels.get(ph[i])
+    if label is None or not all(t in plain_words(label) for t in plain_words(words[i][0])):
+        return False
+    whole = [t for j, w in enumerate(words) if ph[j] == ph[i] for t in plain_words(w[0])] == plain_words(label)
+    return whole or not at_edge(words[i][1:])
 
 
 def marked_text(film, m, shot) -> str:
@@ -1336,10 +1349,11 @@ def marked_text(film, m, shot) -> str:
     out, done = [], set()
     for i, wd in enumerate(words):
         p = ph[i]
-        # a word of a label read in part that is not the label's word as written ("Iltem") is shown unmarked
-        if p in labels and all(t in plain_words(labels[p]) for t in plain_words(wd[0])):
+        # a word of a label read in part that is not the label's word as written ("Iltem"), or a piece the
+        # frame's edge left, is shown unmarked
+        if p in labels and label_word(words, ph, labels, i):
             if p not in done:
-                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p and all(t in plain_words(labels[p]) for t in plain_words(w[0]))))}]")
+                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p and label_word(words, ph, labels, j)))}]")
                 done.add(p)
         else:
             out.append(plain(wd[0]))

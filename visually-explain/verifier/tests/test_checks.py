@@ -255,6 +255,29 @@ def test_a_label_word_cut_by_the_frame_edge(monkeypatch, box, words, excused):  
     assert (checks.part_of_label(NS(screens=(close,)), None, close, close.box, words, ws) is not None) is excused
 
 
+@pytest.mark.parametrize("label, words, term", [
+    # the edge leaves "card" of "Discard": never the label's own "card" (edge breaker, finding 1)
+    ("Discard card", [("card", 0, 200, 40, 40), ("card", 60, 200, 200, 40)], "card"),
+    # an edge bar standing for "Amount" is never the label's "1" (finding 2)
+    ("Amount barcode 1", [("1", 0, 200, 10, 40), ("barcode", 60, 200, 200, 40)], "1"),
+])
+def test_a_piece_the_frame_edge_left_is_never_the_term(monkeypatch, label, words, term):  # eighth fix, edge pass
+    from types import SimpleNamespace as NS
+    from model import Screen
+    close = Screen(1.0, 2.0, (-180.0, 0.0, 1200.0, 800.0), (label, "Notes"), window="w")
+    per = ((100 / 1200, 0.25, 120 / 1200, 0.05), (240 / 1200, 0.25, 200 / 1200, 0.05), (450 / 1200, 0.25, 30 / 1200, 0.05))
+    per = per[:len(checks.plain_words(label))]
+    shown = words + [("Notes", 300, 500, 150, 40)]
+    monkeypatch.setattr(checks, "word_references", lambda film, m, window: {label: [per]})
+    monkeypatch.setattr(checks, "references", lambda film, m, window: {"Notes": [(480 / 1200, 0.625, 150 / 1200, 0.05)]})
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([close], shown))
+    film = NS(screens=(close,))
+    words_, ph, labels = checks.excused(film, None, {"t": 1.5})
+    assert ph[1] in labels  # the label read in part, its piece at the edge allowed
+    assert not checks.on_a_window(film, None, {"t": 1.5}, checks.term_pattern(term))
+    assert checks.marked_text(film, None, {"t": 1.5, "text": ""}).startswith(f"{words[0][0]} [window label: ")  # unmarked
+
+
 def test_a_misread_word_is_never_the_term(monkeypatch):  # breaker 8, round 2: "Mall status" for "Mail status"
     from types import SimpleNamespace as NS
     from model import Screen

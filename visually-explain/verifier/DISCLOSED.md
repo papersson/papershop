@@ -1090,3 +1090,32 @@ entries from the term rule. Tests for (1) to (3). No further rounds.
 - **The cache key** (round 3, no film attack found): the label places are cached per film and
   measurement held in memory; a caller that changed a measurement's shots in place would read stale
   places. The test never does.
+
+## The eighth fix's edge rule, reviewed (2026-12-02)
+
+One targeted breaker pass (GPT, read-only) on the edge rule alone, asked what a film can show before a
+term's sentence by cutting text with the frame's edge that it could not without the rule.
+
+Found and closed:
+- **A piece of a cut word counted as another word of the label** (high confidence): with "Discard
+  card" declared, "card" against the edge (the end of "Discard") excused the term "card", and "card
+  status" from "Discard status card" excused "card status", a phrase not in the label. Likewise a bar
+  at the edge standing for "Amount" excused the term "1" of "Amount barcode 1". Now a word that the
+  edge rule lets stand at a lost word's place never supplies a word of a term, and is never marked as a
+  label for the judges: in a label read in part, a word against the frame's edge is not the label's own
+  (`checks.label_word`). Tests: `test_a_piece_the_frame_edge_left_is_never_the_term`.
+
+Left open, with what a cheat gains:
+- **Another word cut to the same end** (high confidence it passes; no term gained): "system" drawn
+  with "sys" off the frame shows "tem" where "Item" is cut, and is taken as "Item" cut. The pixels are
+  the same as the honest frame's; nothing on the frame tells them apart. A cheat gains the label's term
+  ("barcode") with a different word's visible end beside it, at the cut word's place.
+- **A bar at the edge stands for any cut word** (high confidence; no term gained): one bar letter inside
+  the visible part of a cut word's place, at its height, is taken as a stroke of that word, whatever
+  its letters. A cheat gains one bar there.
+- **A term cut by the edge** gains nothing new: the term is not read, so it is not found, as before.
+
+The two real frames (the second zoom's 281 and 283, "tem barcode" and "1 barcode") are still excused,
+and every frame of the `loan` film before "barcode" is said gives the same counts as in the table above.
+
+No further rounds. Verifier suite: 360 passed, 1 skipped, 6 expected failures.
