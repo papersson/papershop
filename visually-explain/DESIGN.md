@@ -477,6 +477,46 @@ seen with the card gone. The polishing commands read a figure's drawing from `ca
 `Folder.plan` does; a refusal from it names that file and its line, and editing only it makes again
 the chapters that show the figure.
 
+## Judging against the user's picks
+
+Model judges given the owner's written taste, shown his own pairs blind in both orders, sided with him in both on
+about two pairs in three, and were steadily wrong on the rest, together as alone. So **a judge may decide a matter
+of style in a polish only after it has been scored against this user's own picks, and only for the kinds of
+difference where it agreed with them; everything else stays a pair for the user.** Pairwise always, never a score
+out of ten, and a change wins only if it wins in both orders. `judge.py` makes the blind material and scores the
+answers; it calls no model: the polisher runs whatever fresh judge it has.
+
+- **The picks** are a folder the user keeps outside the plugin: the images and `picks.json`, a list of
+  `{"id", "a", "b", "choice", "about", "round", "sure", "note"}`. `choice` is `a`, `b`, `same` or `none`; `about`
+  names what the pair differs in, one of the scorecard's eight (`eye`, `sync`, `voice`, `breath`, `picture`,
+  `real`, `clean`, `look`) or empty; `round` counts sittings; `sure` is false where the user said so.
+- **Blind sets** (`film judge blind PICKS --out DIR [--round N] [--seed S]`): `DIR/set1/` holds every pair as
+  `NN-first.EXT`, `NN-second.EXT`, in an order shuffled from the seed, and which side is first is dealt as a
+  shuffled deck of equal a's and b's, so place favours neither; `DIR/set2/` is set1 with first and second swapped.
+  The key (`NN` to pick and side) is `DIR/key.json`, outside both: a judge given one set folder sees two images
+  per number and nothing else. The same picks and seed give the same bytes. A folder that already holds a key is
+  refused, so no old answer meets a new key.
+- **The strict measure** (`film judge score PICKS DIR NAME`, reading `DIR/set1/NAME.json` and `set2/NAME.json`,
+  `{"01": {"pick": "first", "why": …}}`): of the pairs the user decided (`a` or `b`), how often the judge took
+  the user's side in both orders. A coin scores a quarter; one that always says `first` scores none. Printed
+  beside it: each order alone, against the user in both, the same picture in both, and the strict measure by
+  kind, by round and over sure picks. `same` and `none` picks are counted apart; a missing or unreadable answer
+  is named and counts as not agreeing.
+- **The licence** (`DIR/NAME.licence.json`, with the hashes of `picks.json` and of both answer files): for each
+  kind, the counts and whether this judge may decide such a difference. It may with at least `LEAST` (12) decided
+  picks of that kind, the user's side in both orders on at least `AGREE` (85 %) of them and against the user in
+  both on at most `AGAINST` (5 %). At 12 picks a judge right two times in three passes by luck 5 % of the time
+  (at 10, 10 %); 85 % leaves one miss in 12; a sure wrong pick overturns the user's taste unseen where a split one
+  goes back to them, so under 20 picks of a kind it allows none. Fewer picks is "not enough picks yet", never a pass.
+- **One change** (`film judge pair OLD NEW --sentence N | --at S --out DIR`): `film still` of the same moment in
+  two folders, blind as `set1/01-first.png`, `01-second.png` and mirrored in `set2/`, the key beside; identical
+  stills are refused. `film judge verdict DIR NAME [--licence FILE --about KIND]` prints `new` (exit 0) only when
+  the judge picked the new still in both orders, `old` (1) when the old in both, `undecided` (3) when the order
+  decided, and `ask the user` (4) for a judge whose licence does not cover that kind; a missing answer is refused
+  (2). `film judge add PICKS DIR --choice … --about … [--unsure] [--note …] [--new-round]` puts the user's own
+  verdict on that pair into their picks, old as `a` and new as `b`, under the next free id: the picks grow with
+  every film, and the next `blind` includes it.
+
 ## Rules for whoever changes this
 
 - A standard goes into the language or the stage, never into a prompt alone and never into a review
