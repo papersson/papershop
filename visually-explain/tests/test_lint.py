@@ -28,6 +28,13 @@ def test_a_field_said_last_is_reported_with_its_word_and_the_fix():
     assert f.sentence == 2 and f.who == "desk.barcode"
 
 
+def test_a_close_shot_left_inside_its_sentence_is_reported_with_the_newcomer_that_caused_it():
+    found = {f.rule: f for f in lint.check(_seen("intro_noat"))}
+    assert {"close", "glide", "swerve"} <= set(found)
+    assert found["close"].sentence == 1 and "make room for catalogue" in found["close"].says
+    assert found["close"].fix.startswith("give that change an @word")
+
+
 def test_the_middle_one_of_three_fields_is_never_lit():
     f = next(f for f in lint.check(_seen("three_fields")) if f.rule == "read")
     assert "for 0.00 s" in f.says and f.fix == "point at two at most in a sentence"

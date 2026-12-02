@@ -280,13 +280,15 @@ def _about(s: Seen, k: int, aim, t: float) -> bool:
 
 
 def left_early(s: Seen) -> list[Finding]:
-    """A close shot is not left before its sentence ends: no camera movement sets off inside a sentence, away
-    from a close view, toward something the sentence is not about."""
+    """A close shot is not left before its sentence ends: no camera movement sets off inside a sentence away
+    from a close view, unless the sentence points at more than one part (each read in turn) and the camera
+    goes to another of them."""
     out = []
     for t, aim in s.keys:
         k = s.sentence_at(t)
         s0, s1 = s.tl.sentences[k]
-        if s0 < t < s1 - 1 / FPS and _close(stage.camera(s.tl, t)) and not _about(s, k, aim, t + stage.CAMERA):
+        turn = sum(c.verb == "point" for c in s.ch.sentences[k].changes) > 1 and _about(s, k, aim, t + stage.CAMERA)
+        if s0 < t < s1 - 1 / FPS and _close(stage.camera(s.tl, t)) and not _same(stage.camera(s.tl, t), aim) and not turn:
             out.append(Finding(k, t, "close", "camera", f"the camera leaves its close shot at {s.when(t)}, "
                                f"{s1 - t:.2f} s before the sentence ends" + _cause(s, k, t), _cause_fix(s, k, t)))
     return out
