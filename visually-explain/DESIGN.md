@@ -464,16 +464,22 @@ few numbers counted from the texts and the timeline, into eight dimensions in th
 it is introduced), `breath` (time and space to digest), `picture` (the picture is the explanation), `real` (real
 names, not "item 2"), `clean` (nothing the sentence does not need), `look` (it looks made). Every rule of `lint`
 and `checked` is placed in exactly one dimension in `score.RULES`, with its reason; a test fails on a rule the
-table does not place. The numbers, each with its unit and the better direction: the most stage members at full
-strength at once while speaking (eye), the longest sentence (voice), seconds without speech a minute and the most
-changes landing in any ten seconds (breath), the smallest words on the stage (look). Texts shaped like a
+table does not place. The numbers, each with its unit and the better direction: the most things at full strength
+at once while speaking, stage members and a figure's innermost parts as its runtime draws them (eye); the longest
+sentence in words as spoken, split on white space (voice); seconds without speech a minute and the most changes
+landing in any ten seconds (breath); the smallest words on the stage or in a figure, at their size on the frame
+(look). Texts shaped like a
 stand-in ("item 2") are listed under `real` for the eye and never counted: a real name can have that shape and a
 stand-in can lack it. Each number keeps the least move that counts (a member, a word, half a second of rest, a pixel): a smaller
 move is the same. Each dimension says what it does not see, which is a judge's (by pairs) and not measured here:
 `picture` is almost all that. No model is asked.
 
 A ninth line, `shown`, is not a dimension: what the film says and shows (sentences, words, changes, things on
-stage or pointed at or a figure's parts named, distinct values, distinct texts on screen, cards). A worse film
+stage or pointed at or a figure's parts named, distinct values, distinct texts on screen, cards). Values and
+texts are counted alike whoever shows them: a value is a text a sentence brings (a member's value, a figure's
+write, a figure's text hidden until shown), a text anything on screen; a figure's text never shown is neither. Like
+the numbers, the counts are held to the first card too: cut a little each round, they still read `since the first
+card: shows less` unless the cut names them. A worse film
 can score better by showing less, so any of these falling is reported as `shows less` and fails the round unless
 `--cut "changes, values: what and why"` names each count that fell, with a reason of three words or more; the
 reason is printed and kept in a saved card.
