@@ -40,6 +40,50 @@ def test_the_middle_one_of_three_fields_is_never_lit():
     assert "for 0.00 s" in f.says and f.fix == "point at two at most in a sentence"
 
 
+def _loan_seen(look_line: str):
+    """The loan fixture (two windows) staged with its plan's look line replaced."""
+    from pathlib import Path
+
+    from film import cast, screens, story
+    from film.pictures import stage
+    from test_legible import speak
+    root = Path(__file__).parent / "fixtures" / "loan"
+    plan = story.parse_plan((root / "plan.txt").read_text().replace("L paper\n", f"L {look_line}\n"), 1)
+    ch = story.parse_chapter((root / "ch1.txt").read_text(), plan, 1)
+    d = {i: screens.drawing(plan.screens[i]) for i in plan.screens}
+    return lint.Seen(plan, ch, stage.stage(ch, plan, d, [speak(s) for s in ch.sentences], cast.look(plan)), d)
+
+
+@pytest.mark.parametrize("look", ["night | calm", "cut | calm", "words | ice", "paper | calm"])
+def test_a_ring_is_known_by_its_role_so_a_window_film_lints_alike_in_every_look(look):
+    """A ring round a window's field is stroked in the look's `field`, not its accent: lint finds it in every look,
+    and the loan film's findings are the paper film's (it reported every field as never lit on dark looks)."""
+    said = lambda found: sorted((f.sentence, f.rule, f.who) for f in found)
+    assert said(lint.check(_loan_seen(look))) == said(lint.check(_loan_seen("paper")))
+
+
+@pytest.mark.parametrize("look, found", [("cut | bold", {"card"}), ("paper | calm", set()), ("paper", set())])
+def test_a_drawing_made_for_another_looks_manner_is_reported(look, found):
+    """A look changed by hand keeps the drawings made for the old one: lint says which, and how to draw it again.
+    The hash film's card is marked as drawn for paper (cast.drawn_for); its other drawings, from before the mark,
+    are not judged."""
+    from pathlib import Path
+
+    from film import cast, story
+    from film.pictures import stage
+    from test_legible import speak
+    root = Path(__file__).parent / "fixtures" / "hash"
+    text = (root / "plan.txt").read_text()
+    plan = story.parse_plan(text.replace(next(x for x in text.splitlines() if x.startswith("L ")), f"L {look}"), 1)
+    ch = story.parse_chapter((root / "ch1.txt").read_text(), plan, 1)
+    d = {m: cast.parse_drawing(("# drawn for: paper\n" if m == "card" else "") + (root / f"cast/{m}.txt").read_text(), plan.cast[m])
+         for m in plan.cast}
+    assert d["card"].manner == "paper" and not d["table"].manner
+    seen = lint.Seen(plan, ch, stage.stage(ch, plan, d, [speak(s) for s in ch.sentences], cast.look(plan)), d)
+    got = [f for f in lint.check(seen) if f.rule == "manner"]
+    assert {f.who for f in got} == found and all("drawn for the paper look" in f.says and "draw it again" in f.fix for f in got)
+
+
 def _figure_seen(plan_text, text):
     import test_figure as F
     plan, ch, spoken, tl = F.staged(plan_text, text)

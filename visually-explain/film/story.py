@@ -227,6 +227,10 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, f"a second {tag} line; the plan has one")
             if tag == "X" and not re.search(r"\d", body):
                 raise Refusal(k, "the example has no values; work its numbers out on the X line")
+            if tag == "L":
+                from . import cast as cast_  # a look line in the bar form names a look, or nothing can read it
+                if why := cast_.unknown(body):
+                    raise Refusal(k, why)
             one[tag] = body
         elif tag == "C":
             f = [x.strip() for x in body.split("|")]

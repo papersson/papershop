@@ -235,17 +235,23 @@ def test_each_invented_figure_and_its_chapter_parse(name):
     assert any(c.verb.startswith("f.") for s in ch.sentences for c in s.changes)
 
 
+INKED = SVG["hashing"].replace('text-anchor="middle" fill="muted">add the letters', 'text-anchor="middle" fill="ink">add the letters')
+
+
 @pytest.mark.parametrize("name", ["hash", "raft", "tcp"])
 def test_each_invented_figure_and_its_chapter_parse_in_every_look(name, monkeypatch):
     """A figure is written once and does not break when the film's look changes: each invented figure and its
     chapter, held to the floors as drawn and at every sentence's end, pass in every look and every extreme of a
-    film's variation (test_cast.every_look), the words looks among them."""
+    film's variation (test_cast.every_look), the words looks among them. A label on a card (accent2) is written in
+    ink to read in every look: cut has no outlines, so its card is a tone the ground can see, and muted on it is
+    not read (the hashing figure's quiet "add the letters" is written in ink here; test below)."""
     import test_cast
     plan_text, text = globals()[name.upper() + "_PLAN"], globals()[name.upper()]
+    inked = {"hashing": INKED} if name == "hash" else {}
     for which, lk in test_cast.every_look("paired"):
         monkeypatch.setattr(cast, "look", lambda plan, direction=None, lk=lk: lk)
         try:
-            passes(text, plan_text)
+            passes(text, plan_text, **inked)
         except story.Refusal as r:
             pytest.fail(f"{which}: {r}")
 
@@ -296,7 +302,7 @@ def test_refuses_a_part_place_or_verb_the_figure_does_not_have():
     chapter_refused(swap(HASH, "> hashing.show sum @adds", "> hashing.spin sum @adds"), "hashing is a figure; its verbs are")
     chapter_refused(swap(HASH, "> hashing.draw out_arrow", "> hashing.draw sum"), "draws a line marked data-draw")
     chapter_refused(swap(HASH, "> hashing.write sum (50)", "> hashing.write func (50)"), "func is not a <text>")
-    chapter_refused(swap(HASH, "> hashing.tint slot0 accent", "> hashing.tint slot0 red"), "a colour of the film by name")
+    chapter_refused(swap(HASH, "> hashing.tint slot0 accent", "> hashing.tint slot0 crimson"), "a colour of the film by name")
     passes(swap(HASH, "> hashing.show sum @adds", "> hashing.show sum, func_label @adds"))  # near miss: both are parts
 
 
@@ -650,12 +656,14 @@ def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
     film = tmp_path / "film"
     asyncio.run(make.make("where a key goes in a hash table", 1, film))
     assert (film / "cast" / "hashing.svg").read_text() == SVG["hashing"]
-    plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
+    kept = (film / "plan.txt").read_text()  # the plan as make keeps it: its look named (writers.named_look)
+    assert "\nL paper |" in kept
+    plan, ch, spoken, tl = staged(kept, HASH)
     t = next(e for e in tl.events if e.verb == "move").t1 + 0.5
     assert np.abs(_frame_at(film / "film.mp4", t) - _still_at(tl, drawings_for(plan), t, tmp_path)).mean() < 2.0
     texts["ch"] = swap(HASH, "(owl goes to slot 0)", "(owl lands in slot 0)")
     asyncio.run(make.redo(film, 1, "say lands"))
-    plan, ch, spoken, tl = staged(HASH_PLAN, texts["ch"])
+    plan, ch, spoken, tl = staged(kept, texts["ch"])
     seen, want = _frame_at(film / "film.mp4", t), _still_at(tl, drawings_for(plan), t, tmp_path)
     assert np.abs(seen - want).mean() < 2.0
     title = (slice(90, 170), slice(110, 700))
@@ -667,6 +675,26 @@ def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
 def _with(body: str) -> str:
     """The hashing figure with `body` drawn last."""
     return SVG["hashing"].replace("</svg>", body + "\n</svg>")
+
+
+def test_a_colour_that_is_the_subject_is_drawn_by_its_hue_name_and_reads_in_every_look(monkeypatch):
+    """red, orange, yellow, green, blue and violet (cast.HUE_NAMES): for a subject whose own colours matter, never a
+    role. A line and a word in each, on the paper and on an accent2 card, pass the parser in every look and corner
+    of the variation, and each is drawn in that look's shade of its hue."""
+    import test_cast
+    body = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
+            '<rect id="card" x="100" y="600" width="1720" height="200" fill="accent2"/>' + "".join(
+                f'<path id="{h}_wave" d="M {120 + 280 * i} 500 L {340 + 280 * i} 500" stroke="{h}" stroke-width="8" fill="none"/>'
+                f'<text id="{h}_word" x="{120 + 280 * i}" y="420" font-size="48" fill="{h}">{h}</text>'
+                f'<text id="{h}_card" x="{120 + 280 * i}" y="720" font-size="48" fill="{h}">{h}</text>'
+                for i, h in enumerate(cast.HUE_NAMES)) + "</svg>")
+    for which, lk in test_cast.every_look("paired")[::3]:
+        monkeypatch.setattr(cast, "look", lambda plan, direction=None, lk=lk: lk)
+        try:
+            fig = plan_of(HASH_PLAN, hashing=body).figures["hashing"]
+        except story.Refusal as r:
+            pytest.fail(f"{which}: {r}")
+        assert figure.paint(next(n for n in fig.texts if n.get("id") == "blue_word"), "fill", lk) == lk.colours["blue"]
 
 
 def _texts(svg: str) -> dict:
@@ -704,10 +732,17 @@ def test_a_text_on_the_paper_is_drawn_in_its_roles_colour_and_on_a_shape_the_par
     """Breaker 1, round two, N1 and N2: the runtime no longer picks a colour by guessing what is under a text. On
     the paper a named colour is drawn as the stage draws that role in the look (muted as its quiet ink where
     muted would not keep QUIET_INK); on a shape the writer's colour is checked against the real ground, and refused
-    with what to write. `muted` on the function's accent2 box reads in every look (a look guarantees it, test_cast);
-    on a box of its own colour it is refused."""
+    with what to write. `muted` on the function's accent2 box reads on paper and night; on cut, whose card is a tone
+    the ground can see, it is refused with "use ink"; on a box of its own colour it is refused in every look."""
     plan_text = HASH_PLAN.replace("L paper", f"L {direction}")
-    plan, ch, spoken, tl = staged(plan_text, HASH)
+    if direction == "cut":
+        chapter_refused(HASH, r"func_label \('add the letters'\) cannot be read on the <rect> on line \d+ \([\d.]+:1, at least 3.0\): "
+                              "on accent2 use ink", plan_text=plan_text)
+        plan = plan_of(plan_text, hashing=INKED)  # near miss: the label in ink
+        ch = story.parse_chapter(HASH, plan, 1)
+        tl = stage.stage(ch, plan, drawings_for(plan), [speak(s) for s in ch.sentences], cast.look(plan))
+    else:
+        plan, ch, spoken, tl = staged(plan_text, HASH)
     box = re.search(r'<rect [^>]*fill="accent2"[^>]*/>\s*<text [^>]*fill="muted">add the letters', SVG["hashing"])
     assert box  # the muted label on the function's accent2 box, which used to be refused on night and cut
     on_muted = SVG["hashing"].replace(box[0], box[0].replace('fill="accent2"', 'fill="muted"'), 1)

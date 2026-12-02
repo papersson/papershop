@@ -66,16 +66,30 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   `cut` or `words`, each described in a sentence in `prompts/plan.md`), then mood words that steer the line, the
   drawers and, in `words`, the colours. Where the writer names none, `writers.plan` writes in the one the title
   picks (`cast.pick`), so plan.txt always names its film's look and the film keeps it whatever the defaults
-  become. In this bar form a look moves a little with the title (`cast.vary`: the ground's hue turned within
-  `cast.VARY`'s bounds, taking the body and muted with it, and an accent of its own), so two films on one ground
-  differ. A line without the bar is a plan from before looks were named: it keeps exactly the look it was made in
-  (the direction its first word names, else `cast.DIRECTION`, paper), unvaried.
-- Every look guarantees (tested over every look and the extremes of its variation, `test_cast`): ink reads on the
-  paper and on `accent2` (a card), paper on `accent`, `muted` on the paper and on a card and quieter than ink on
-  both, each at the figure's floor (`stage.CODE_SEEN`); a quiet member at `cast.QUIET_INK`; and the roles below.
+  become. In this bar form a look moves with the title (`cast.vary`: the ground's hue turned, and in paper and
+  night its tint and lightness set, within `cast.VARY`'s bounds, taking the body and muted with it, and an accent
+  of its own), so two films on one ground are told apart at a glance. A line without the bar is a plan from before
+  looks were named: it keeps exactly the look it was made in (the direction its first word names, else
+  `cast.DIRECTION`, paper), unvaried. Before the bar stands a look or nothing (`L | calm`: the title picks); any
+  other word there is refused with the looks to choose from.
+- **Changing a film's look by hand** keeps its drawings, which were drawn in the old look's manner (each says which
+  on its first line, `# drawn for: paper`). Between paper and night they stay right; into or out of `cut`, which
+  has no outlines, they cannot look right without drawing them again: an outlined drawing loses every edge and its
+  bare lines. `film lint` names each such drawing; delete its `cast/<id>.txt` and `redo` the chapter to draw it again.
+- Every look guarantees (tested over every look and the corners of its variation, `test_cast`): ink reads on the
+  paper and on `accent2` (a card), paper on `accent`, at the figure's floor (`stage.CODE_SEEN`); a card stands off
+  the ground by `cast.BODY_SEEN` (1.1:1 where every shape is outlined, paper and night; 3:1 in cut and 2.5:1 in
+  words, whose shapes may have no outline); `muted` reads on the paper as the figure draws it and is quieter than
+  ink. A quiet label on a card is written in `ink`: muted does not read on cut's card. A quiet member keeps
+  `cast.QUIET_INK`; and the roles below.
 - Role colours: `accent` is "this one" (a ring on a part, a lit number, the pose where the story lands); `warn` is
-  wrong, danger, error, warm on every ground and never a varied film's accent; `field` (not a token: nobody writes
-  it) is the ring round a window's field, the accent darkened until it keeps 3:1 on every application's body.
+  wrong, danger, error, warm on every ground, and at least `cast.WARN_APART` (60) degrees and `cast.WARN_SEEN`
+  (0.15 in OKLab) from the accent in every look but old paper (where no drawing has warn): a fire film's "this one"
+  is rose or gold, its "wrong" red-orange; `field` (not a token: nobody writes it) is the ring round a window's
+  field, the accent darkened until it keeps 3:1 on what it is drawn on (`cast.ring_grounds`).
+- **Colours that are the subject.** `red`, `orange`, `yellow`, `green`, `blue` and `violet` are drawn in every look
+  at a shade that reads on its paper and on a card (`cast.HUE_NAMES`): for a figure whose subject's own colours
+  matter (red and blue light, a green leaf), and for nothing else. A drawer has only the roles.
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
   can go.
@@ -166,7 +180,10 @@ member no chapter uses.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's
-  `field` colour, which reads on the window, not on the ground.
+  `field` colour, which reads on the window, not on the ground. As the camera closes in on a window there, the
+  ground around it turns to a light desk (`stage.DESK`, at once as the camera sets off): a frame half dark ground and half
+  light window loses the window's labels to the frozen test's text reader, and a label of a window is excused
+  before its term's sentence only where it is read whole.
 - **Screens are declared.** `film.json` declares a window for all the time any of it can be read
   (`stage.standing`), with its `window`, the box of its outline on the frame as drawn and its labels as drawn
   (`screens.labels`: names, never values), so the test lets those labels show before their sentences (the
@@ -241,13 +258,13 @@ drawn and each place dashed in the accent.
   flattened to be measured); its arrowhead (`marker-end`) comes with its tip.
 - A **place** is a `<rect id=… data-place/>`. It is not drawn: a part moved there is centred in it, as
   large as it holds. Draw the place at the size the part should have there.
-- **Colours by name**: `ink`, `paper`, `accent`, `accent2`, `muted`, `warn` or `none`, the film's look
+- **Colours by name**: `ink`, `paper`, `accent`, `accent2`, `muted`, `warn`, a hue name (`red` … `violet`, for a
+  colour that is the subject) or `none`, the film's look
   (`cast.look`), so a figure follows its film's ground. Inside `<g data-app="windows">` (or `browser`,
   `excel`) that application's own colours by name (`screens.PALETTES`: `bar`, `body`, `text`, …): a
   window looks like itself on any film's ground, as a screen does, and is still named, never a hex. A name is a
   role, not a hue: `accent` is "this one" and is another hue in every film (`cast.vary`), so it never stands for a
-  colour the subject has (red light, a green leaf); `warn` is the one that stays warm. A subject that needs its own
-  colours takes the `words` ground, whose mood words choose them.
+  colour the subject has (red light, a green leaf): that is a hue name's (`red` … `violet`), and nothing else is.
 - **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
   (34 px) at the size it is shown, and reads well on a phone from about 48 px; measured by the font's own
   advances (`screens.advance`), every character one the font has (its Unicode subscripts too: H₂O).

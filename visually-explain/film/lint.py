@@ -81,9 +81,10 @@ def _mul(m, n):
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
 
 
-def _walk(svg: str, accent: str | None = None):
+def _walk(svg: str, accent: set | None = None):
     """(texts, strokes, rings). A text is (words, x, y, w, h, font px): its box from Geist Mono's advance, cap
-    height and a little below; a stroke is a stroked shape's line width; a ring is the accent line round a part
+    height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
+    colours (`accent`: the look's accent and its `field`) round a part
     pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
     texts, strokes, rings = [], [], []
     frame = (0.0, 0.0, float(WIDTH), float(HEIGHT))
@@ -112,7 +113,7 @@ def _walk(svg: str, accent: str | None = None):
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
                 and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
             strokes.append(sw * k)
-        if tag == "rect" and accent and el.get("stroke") == accent and el.get("fill") == "none" \
+        if tag == "rect" and accent and el.get("stroke") in accent and el.get("fill") == "none" \
                 and el.get("rx") in (str(stage.SCREEN_RING), str(2.5 * stage.RING)):
             x, y = float(el.get("x")), float(el.get("y"))
             x, y, half = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], sw * k / 2
@@ -183,7 +184,8 @@ class Seen:
     def frame(self, i: int):
         if i not in self._read:  # the stage's own frame: a figure or card drawn over it has its own rules (others)
             draw = getattr(stage.frame, "__wrapped__", stage.frame)
-            self._read[i] = _walk(draw(self.tl, self.drawings, i), self.tl.look.colours["accent"])
+            col = self.tl.look.colours  # a ring is known by its role: the accent on the ground, `field` on a window
+            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])})
         return self._read[i]
 
     def screen(self, who: str) -> bool:
@@ -611,9 +613,28 @@ def late(s: Seen) -> list[Finding]:
     return out
 
 
+def manner(s: Seen) -> list[Finding]:
+    """A drawing made in another look's manner than the film's (its first line says which: cast.drawn_for). A look
+    line changed by hand keeps the drawings made for the old look: an outlined drawing (paper, night) in cut loses
+    every outline, its bare lines and knocked-out faces with it; a cut drawing in an outlined look gets outlines
+    round masses meant to be flat. No colour fixes that; drawing it again does. A drawing from before the mark is
+    not judged."""
+    out, seen, want = [], set(), s.tl.look.manner or "plain"
+    for a in s.tl.tracks:
+        d = s.drawings.get(a.member)
+        if a.kind != "drawing" or d is None or d.screen is not None or a.member in seen or not d.manner or d.manner == want:
+            continue
+        seen.add(a.member)
+        k = next((i for i, (b, _) in enumerate(s.tl.sentences) if b >= a.enter), 0)
+        out.append(Finding(k, round(a.enter, 2), "manner", a.member,
+                           f"{a.member} was drawn for the {d.manner} look, and this film's look is {want}",
+                           f"draw it again for this look (delete cast/{a.member}.txt and redo), or go back to the {d.manner} look"))
+    return out
+
+
 # All of them ---------------------------------------------------------------------------------------------------
 
-RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy)
+RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner)
 
 
 def check(s: Seen) -> list[Finding]:
