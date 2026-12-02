@@ -220,8 +220,8 @@ def test_a_render_killed_while_it_replaces_a_chapter_file_is_repaired_by_the_nex
 
 
 def test_the_cache_keeps_what_is_used_and_the_newest_and_drops_a_killed_runs_work(tmp_path):
-    f = make.Folder(tmp_path / "film")
-    entries = [f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {}) for i in range(8)]
+    f = make.Folder(tmp_path / "film")  # entries 0 to 6 are chapter 1's, 7 chapter 2's
+    entries = [f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {"chapter": 1 + (i == 7)}) for i in range(8)]
     work, fresh = f.begin_chapter("k9"), f.begin_chapter("k10")
     (f / "ch1.mp4").write_bytes(b"")
     f.made(1, entries[0])
@@ -229,7 +229,33 @@ def test_the_cache_keeps_what_is_used_and_the_newest_and_drops_a_killed_runs_wor
         os.utime(p, (1e9 + age, 1e9 + age))
     f.tidy(chapters=2)
     left = sorted(p.name for p in (f.cache / "chapters").iterdir())
-    assert left == sorted([entries[0].name, *(e.name for e in entries[2:]), fresh.name])  # in use, six newest, one running
+    # the one in use, chapter 1's three newest spare ones, chapter 2's one, and a run's work still going
+    assert left == sorted(e.name for e in [entries[0], *entries[4:8], fresh])
+
+
+def test_two_tidies_at_once_pass_over_what_the_other_removes(tmp_path):
+    """Breaker 1's e15 in one process: two renders finishing together over many old entries."""
+    import threading
+    for _ in range(4):
+        f = make.Folder(tmp_path / f"film{_}")
+        for i in range(150):
+            e = f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {"chapter": 1})
+            (e / "pic.mp4").write_bytes(b"x" * 200_000)
+            os.utime(e, (1e9, 1e9))
+        errors = []
+        threads = [threading.Thread(target=_guard, args=(f, errors)) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert errors == [] and len(list((f.cache / "chapters").iterdir())) == 3
+        assert f.cached_chapter("k0") is None  # one removed meanwhile is made again, not an error
+
+
+def _guard(f, errors):
+    try:
+        f.tidy(chapters=1)
+        f.cached_chapter("k5")
+    except Exception as e:  # noqa: BLE001 - what the test counts
+        errors.append(e)
 
 
 def test_render_of_one_chapter_makes_only_that_chapter(tmp_path, voice, quick, capsys):

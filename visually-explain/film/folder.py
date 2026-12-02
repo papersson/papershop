@@ -105,10 +105,11 @@ class Folder:
 
     def cached_chapter(self, k: str) -> Path | None:
         entry = self.cache / "chapters" / k
-        if not (entry / "meta.json").exists():
+        try:
+            os.utime(entry)  # in use: the newest are what `tidy` keeps
+        except FileNotFoundError:  # never made, or removed by another run meanwhile: made (again) here
             return None
-        os.utime(entry)  # in use: the newest are what `tidy` keeps
-        return entry
+        return entry if (entry / "meta.json").exists() else None
 
     def begin_chapter(self, k: str) -> Path:
         """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
@@ -118,14 +119,28 @@ class Folder:
 
     def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
         """What runs leave behind in the chapter cache: a killed run's work folders, and entries no chapter
-        file is made from, beyond the `keep` newest per chapter (an edit is often taken back). Only what has
-        not been touched for `old` seconds, so a run beside this one keeps what it is making or using."""
+        file is made from, beyond the `keep` newest of each chapter (an edit is often taken back). Only what
+        has not been touched for `old` seconds, so a run beside this one keeps what it is making or using; a
+        folder another run removes meanwhile is passed over."""
         root, cut = self.cache / "chapters", time.time() - old
         used = {self.made_from(n) for n in range(1, chapters + 1)}
-        spare = sorted((p for p in root.iterdir() if p not in used), key=lambda p: -p.stat().st_mtime) if root.is_dir() else []
-        entries = [p for p in spare if not p.name.startswith(".")]
-        for p in [p for p in spare if p.name.startswith(".")] + entries[keep * chapters:]:
-            if p.stat().st_mtime < cut:
+
+        def seen(p):  # (when last touched, its chapter), or None for a folder gone meanwhile
+            try:
+                when = p.stat().st_mtime
+            except OSError:
+                return None
+            try:  # an entry says its chapter (make.assemble); one from before that is counted on its own
+                return when, None if p.name.startswith(".") else json.loads((p / "meta.json").read_text()).get("chapter")
+            except (OSError, ValueError):
+                return when, None
+
+        spare = sorted(((p, s) for p in (root.iterdir() if root.is_dir() else ()) if p not in used and (s := seen(p))),
+                       key=lambda e: -e[1][0])
+        count = {}
+        for p, (when, n) in spare:
+            count[n] = count.get(n, 0) + (not p.name.startswith("."))
+            if (p.name.startswith(".") or count[n] > keep) and when < cut:
                 shutil.rmtree(p, ignore_errors=True)
 
     def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:

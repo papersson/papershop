@@ -205,7 +205,7 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     await asyncio.gather(film.step(f"ch{n} frames", picture(), [f"ch{n} stage"]),
                          film.step(f"ch{n} audio", asyncio.to_thread(audio), [f"ch{n} stage"]))
     return film.f.commit_chapter(work, k, {
-        "frames": frames.frame_count(tl), "keys": list(tl.keys),
+        "frames": frames.frame_count(tl), "keys": list(tl.keys), "chapter": n,  # chapter: for Folder.tidy
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                       for s, (a, b) in zip(ch.sentences, tl.sentences)],
         "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen)),
