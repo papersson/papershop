@@ -27,7 +27,7 @@ To look and polish (no model calls):
 - `bin/film sheet <folder> [--out PNG]`: one numbered still per sentence, nine to a sheet; prints which sheet holds which sentences.
 - `bin/film still <folder> --sentence N | --at SECONDS [--out PNG]`: one frame at full size.
 - `bin/film lint <folder> [--chapter N] [--json]`: what is wrong in motion, which no still shows (a field lit too briefly, the camera moving twice), one line per finding with the sentence's number and what to rewrite; exit 1 when it finds something.
-- `bin/film score <folder> [--chapter N] [--json] [--save FILE] [--against FILE]`: lint's findings and a few measured numbers in eight dimensions (eye, sync, voice, breath, picture, real, clean, look), each saying what it cannot see; `--save` a baseline, `--against` it to see each dimension better, same or worse, exit 1 when any is worse.
+- `bin/film score <folder> [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT]]`: lint's findings and a few measured numbers in eight dimensions (eye, sync, voice, breath, picture, real, clean, look), each saying what it cannot see, and what the film shows; `--save` a baseline, `--against` it to see each dimension better, same or worse. Exit 0 same or better, 1 worse or shows less (name a cut with `--cut`), 2 could not compare.
 
 To polish: once the user is happy with what the quick film covers, its order and its example, and asks for it to be polished (or made good enough to show people), follow `references/polish.md`. It is rewriting, drawing, linting and looking, alone, for as long as the film needs (often hours); run it yourself or hand it to a subagent with that file as its brief. It is better with a film to measure against: pass on any film the user holds up as the bar.
 

@@ -22,7 +22,8 @@ DIMENSIONS = {  # name: what it does not see
     "voice": "whether a word is plain to this audience, or a sentence sounds spoken: judged by listening",
     "breath": "whether a rest falls after a point, not just anywhere: judged by watching",
     "picture": "whether each idea has a picture built for it, and which explains better: judged by pairs, not measured",
-    "real": "names that are real but wrong, or vague words that match no pattern: judged by reading",
+    "real": "only the common stand-in patterns are caught (item 2, Doc-1, node_3, part one); a real name that is "
+            "wrong, or any other vague name: judged by reading",
     "clean": "whether each thing on screen is needed by its sentence, outside figures: judged by looking",
     "look": "whether it looks made, colour and composition: judged by pairs, not measured",
 }
@@ -41,14 +42,14 @@ RULES = {  # a finding's rule: (dimension, why there)
     "overrun": ("sync", "a change finishes after its sentence"),
     "late": ("sync", "a change lands too late in its sentence"),
     "still": ("sync", "the picture stands still while the words move on"),
-    "term": ("voice", "a term is on screen before the sentence that introduces it"),
-    "unseen": ("voice", "a window's labels count as terms shown early"),
+    "term": ("sync", "a term is shown before it is said: picture ahead of words (said early, the parser refuses)"),
+    "unseen": ("sync", "a window's labels count as terms shown before they are said"),
     "repeat": ("voice", "the narration says the same words again"),
     "rate": ("breath", "the narration is rushed overall"),
     "stretch": ("breath", "fifteen words in a row are rushed"),
     "rests": ("breath", "too few breaths or rests between sentences"),
     "dead": ("breath", "a rest too long, with nothing said or moving"),
-    "busy": ("breath", "something moves in too much of the chapter"),
+    "busy": ("eye", "something moves in too much of the chapter: the eye is pulled around"),
     "length": ("breath", "too short for its minutes: no time to digest"),
     "empty": ("picture", "nothing on screen while the narrator speaks"),
     "crowded": ("clean", "a figure keeps what earlier sentences built at full strength"),
@@ -60,8 +61,9 @@ RULES = {  # a finding's rule: (dimension, why there)
     "figure": ("look", "a figure's moment: texts crossing, letters covered, words out of frame"),
 }
 
-STAND_IN = re.compile(r"\b(?i:item|doc|document|part|thing|object|element|entry|record|node|example|sample)"
-                      r"(?:\s?#?\d+|\s#?[A-H])\b")  # "item 2", "Doc1", "part #3", "Thing A"; not "Items", "a record I"
+STAND_IN = re.compile(  # "item 2", "Doc1", "Item-2", "node_3", "part #3", "item one", "Thing A"; not "Items", "a record I"
+    r"\b(?i:item|doc|document|part|thing|object|element|entry|record|node|example|sample)"
+    r"(?:[\s_-]?#?\d+|[\s_-](?i:one|two|three|four|five|six|seven|eight|nine|ten)|[\s_-]#?[A-H])\b")
 
 
 def most_lit(seens) -> float:
@@ -125,19 +127,42 @@ def smallest_text(seens) -> float | None:
     return round(least, 1) if least is not None else None
 
 
-NUMBERS = {  # name: (dimension, unit, which way is better, how)
-    "most lit": ("eye", "members", "less", most_lit),
-    "longest sentence": ("voice", "words", "less", longest_sentence),
-    "rest a minute": ("breath", "s", "more", rest_per_minute),
-    "busiest ten seconds": ("breath", "changes", "less", busiest_ten),
-    "stand-ins": ("real", "names", "less", stand_ins),
-    "smallest text": ("look", "px", "more", smallest_text),
+NUMBERS = {  # name: (dimension, unit, which way is better, the least move that counts, how)
+    "most lit": ("eye", "members", "less", 1, most_lit),
+    "longest sentence": ("voice", "words", "less", 1, longest_sentence),
+    "rest a minute": ("breath", "s", "more", 0.5, rest_per_minute),  # about a pause of one sentence's breath
+    "busiest ten seconds": ("breath", "changes", "less", 1, busiest_ten),
+    "stand-ins": ("real", "names", "less", 1, stand_ins),
+    "smallest text": ("look", "px", "more", 1, smallest_text),
 }
+
+
+def shown(seens) -> dict:
+    """What the film says and shows, not a dimension: a polish that drops a change, a value or a picture has fewer.
+    Things are the stage's members, the parts pointed at, and a figure's parts its lines name."""
+    sens = [x for s in seens for x in s.ch.sentences]
+    changes = [c for x in sens for c in x.changes if c.verb != "hold"]
+    things = {a.id for s in seens for a in s.tl.tracks if a.kind != "link"} | \
+        {f"{c.who}.{p.strip()}" for c in changes if c.verb == "point" or c.verb.startswith("f.") and c.verb != "f.tint"
+         for p in re.split(r"[,>]", c.what) if p.strip() and p.strip() != "home"}
+    return {"sentences": len(sens), "words": sum(len(x.words) for x in sens), "changes": len(changes),
+            "things": len(things), "values": len({(c.who, c.value) for c in changes if c.value and c.verb != "f.tint"}),
+            "texts": len(set(_texts(seens))), "cards": sum(len(s.ch.cards) for s in seens)}
 
 
 def made_with() -> dict:
     return {"rules": {r: d for r, (d, _) in sorted(RULES.items())},
-            "numbers": {n: [d, u, b] for n, (d, u, b, _) in sorted(NUMBERS.items())}}
+            "numbers": {n: [d, u, b, step] for n, (d, u, b, step, _) in sorted(NUMBERS.items())}}
+
+
+def film_of(root: Path) -> str:
+    """Which film this is, through a polish and from one copy of its folder to another: what was asked
+    (request.txt), else the plan's title, as `make.from_disk` holds a film to it."""
+    if (root / "request.txt").is_file():
+        return (root / "request.txt").read_text().strip()
+    plan = root / "plan.txt"
+    lines = plan.read_text().splitlines() if plan.is_file() else []
+    return next((x[2:].strip() for x in lines if x.startswith("T ")), "")
 
 
 def card(root: Path, only: int | None = None) -> dict:
@@ -151,10 +176,42 @@ def card(root: Path, only: int | None = None) -> dict:
     for f in found:
         dims[RULES[f["rule"]][0]]["hard"] += 1
         dims[RULES[f["rule"]][0]]["findings"].append(f)
-    for name, (d, _, _, how) in NUMBERS.items():
+    for name, (d, *_, how) in NUMBERS.items():
         v = how(over)
         dims[d]["numbers"][name] = None if v is None else round(float(v), 2)
-    return {"made with": made_with(), "chapter": only, "dimensions": dims}
+    return {"film": film_of(root), "made with": made_with(), "chapter": only, "dimensions": dims, "shown": shown(over)}
+
+
+SHOWN = ("sentences", "words", "changes", "things", "values", "texts", "cards")
+
+
+def check(base, path: Path, film: str, only: int | None) -> None:
+    """Refuse, before anything is staged, a baseline that is not a whole card of this film, made as cards are now."""
+    broken = lambda why: SystemExit(f"film: the baseline {path} is broken: {why}; save a new one with --save")
+    if not isinstance(base, dict) or not isinstance(base.get("made with"), dict):
+        raise broken('it is not a card (no "made with")')
+    now = made_with()
+    differs = [what for what, key in (("rule table", "rules"), ("number set", "numbers")) if base["made with"].get(key) != now[key]]
+    differs += [f"chapter ({base.get('chapter') or 'the whole film'})"] if base.get("chapter") != only else []
+    if differs:
+        raise SystemExit(f"film: the baseline {path} was made with another {' and another '.join(differs)}; save a new "
+                         "baseline (--save, --why) from the version it stands for, with the rules as they are now")
+    if base.get("film") != film:
+        raise SystemExit(f"film: the baseline {path} is a card of another film ({base.get('film')!r}), not {film!r}")
+    dims = base.get("dimensions")
+    for d in DIMENSIONS:
+        x = dims.get(d) if isinstance(dims, dict) else None
+        if not isinstance(x, dict):
+            raise broken(f"it lacks the dimension {d}")
+        if type(x.get("hard")) is not int:
+            raise broken(f"{d}'s hard findings are {x.get('hard')!r}, not a count")
+        want, nums = {n for n, v in NUMBERS.items() if v[0] == d}, x.get("numbers")
+        if not isinstance(nums, dict) or set(nums) != want or \
+                any(v is not None and type(v) not in (int, float) for v in nums.values()):
+            raise broken(f"{d}'s numbers are not {', '.join(sorted(want)) or 'none'}, each a number or null")
+    sh = base.get("shown")
+    if not isinstance(sh, dict) or set(sh) != set(SHOWN) or any(type(v) is not int for v in sh.values()):
+        raise broken(f'its "shown" is not the counts {", ".join(SHOWN)}')
 
 
 def _g(v) -> str:
@@ -164,59 +221,97 @@ def _g(v) -> str:
 def printed(c: dict) -> str:
     out = []
     for d, x in c["dimensions"].items():
-        nums = ", ".join(f"{n} {_g(v)} {NUMBERS[n][1]} ({NUMBERS[n][2]} is better)" for n, v in x["numbers"].items())
+        nums = ", ".join(f"{n} {_g(v)}{'' if v is None else ' ' + NUMBERS[n][1]} ({NUMBERS[n][2]} is better)"
+                         for n, v in x["numbers"].items())
         out.append(f"{d:8} {x['hard']} hard" + (f"   {nums}" if nums else ""))
+    out.append(f"{'shown':8} " + ", ".join(f"{k} {v}" for k, v in c["shown"].items()) + "   (not a dimension: what the film "
+               "says and shows; less is a cut, to be named with --cut)")
     for d, x in c["dimensions"].items():
         out += ["", f"{d}: not seen: {DIMENSIONS[d]}"] + [f"  {lint.line(f)}" for f in x["findings"]]
     return "\n".join(out)
 
 
-def against(c: dict, base: dict) -> tuple[list[str], bool]:
-    """Each dimension better, same or worse than the baseline, with what moved; and whether any is worse."""
-    if base.get("made with") != c["made with"] or base.get("chapter") != c["chapter"]:
-        raise SystemExit("film: the baseline was made with other rules, numbers or chapter; save a new baseline "
-                         "(--save) from the version it stands for, with the rules as they are now")
-    out, worse = [], False
+def against(c: dict, base: dict, cut: str | None = None) -> tuple[list[str], bool]:
+    """Each dimension better, same or worse than the baseline (`check`ed), with what moved, then what the film shows;
+    and whether it failed: a dimension worse, or less shown with no --cut naming it."""
+    out, failed = [], False
     for d, x in c["dimensions"].items():
-        b, moved, bad, good = base["dimensions"][d], [], False, False
+        b, moved, bad, good, came = base["dimensions"][d], [], False, False, False
         if x["hard"] != b["hard"]:
             moved.append(f"hard {b['hard']} -> {x['hard']}")
             bad, good = bad or x["hard"] > b["hard"], good or x["hard"] < b["hard"]
         for n, v in x["numbers"].items():
             was = b["numbers"][n]
-            if v != was:
+            if v is None and was is not None:  # what it was counted on is gone from the film
+                moved.append(f"{n} {_g(was)} -> none, lost")
+                bad = True
+            elif was is None and v is not None:
+                moved.append(f"{n} appeared, {_g(v)}")
+                came = True
+            elif v is not None and abs(v - was) >= NUMBERS[n][3] - 1e-9:  # a move under its step is the same
                 moved.append(f"{n} {_g(was)} -> {_g(v)}")
-                if None not in (v, was):  # a number that appears or goes has no direction
-                    up = (v > was) == (NUMBERS[n][2] == "more")
-                    bad, good = bad or not up, good or up
-        worse |= bad
-        verdict = "worse" if bad else "better" if good else "same"
+                up = (v > was) == (NUMBERS[n][2] == "more")
+                bad, good = bad or not up, good or up
+        failed |= bad
+        verdict = "worse" if bad else "better" if good else "appeared" if came else "same"
         out.append(f"{d:8} {verdict}" + (f": {'; '.join(moved)}" if moved else ""))
-    return out, worse
+    fell = [f"{k} {base['shown'][k]} -> {v}" for k, v in c["shown"].items() if v < base["shown"][k]]
+    rose = [f"{k} {base['shown'][k]} -> {v}" for k, v in c["shown"].items() if v > base["shown"][k]]
+    if fell:
+        out.append(f"{'shown':8} shows less: {'; '.join(fell)}" + (f"; cut: {cut}" if cut else
+                                                                   '; name the cut with --cut "what and why"'))
+    else:
+        out.append(f"{'shown':8} " + (f"more: {'; '.join(rose)}" if rose else "same"))
+    return out, failed or bool(fell and not cut)
 
 
-def main(root: Path, only: int | None, as_json: bool, save: Path | None, base: Path | None) -> int:
-    """0, or 1 when a dimension is worse than the baseline; 2 when the folder cannot be staged or the baseline is
-    refused."""
-    try:
-        old = json.loads(base.read_text()) if base else None
-    except (OSError, ValueError) as e:
-        print(f"film: the baseline {base} cannot be read: {e}", file=sys.stderr)
+def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, base: Path | None = None,
+         cut: str | None = None, why: str | None = None) -> int:
+    """0 same or better, 1 worse or shows less, 2 could not compare (or stage, or save)."""
+    def fail(what: str) -> int:
+        print(what, file=sys.stderr)
         return 2
+    old = kept = None
+    if base:
+        try:
+            old = json.loads(base.read_text())
+        except (OSError, ValueError) as e:
+            return fail(f"film: the baseline {base} cannot be read: {e}")
+    if save and save.is_dir():
+        return fail(f"film: --save {save} is a folder; give it a file name, like {save / 'card.json'}")
+    if save and save.exists():
+        if not why:
+            return fail(f'film: {save} already holds a card; replacing a baseline needs --why "what changed and why"')
+        try:
+            kept = json.loads(save.read_text())
+        except (OSError, ValueError):
+            kept = None
+        if not isinstance(kept, dict) or "dimensions" not in kept:
+            return fail(f"film: {save} is not a card; nothing was replaced")
     try:
+        if base:
+            check(old, base, film_of(root), only)
         c = card(root, only)
-        compared = against(c, old) if base else None
+        compared = against(c, old, cut) if base else None
     except SystemExit as e:
-        print(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged", file=sys.stderr)
-        return 2
+        return fail(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged")
     except Exception as e:  # as lint: a text that stages to an error
-        print(f"film: {root} cannot be staged: {e}", file=sys.stderr)
-        return 2
-    if save:
-        save.parent.mkdir(parents=True, exist_ok=True)
-        save.write_text(json.dumps(c, indent=1) + "\n")
+        return fail(f"film: {root} cannot be staged: {e}")
+    if cut:
+        c["cut"] = cut
+    failed = bool(compared and compared[1])
+    if save and not failed:
+        if kept is not None:
+            c["history"] = kept.pop("history", []) + [{"card": kept, "why": why}]
+        try:
+            save.parent.mkdir(parents=True, exist_ok=True)
+            save.write_text(json.dumps(c, indent=1) + "\n")
+        except OSError as e:
+            return fail(f"film: the card cannot be saved to {save}: {e.strerror}")
     if as_json:
         print(json.dumps(c | ({"against": compared[0]} if compared else {}), indent=1))
     else:
         print(printed(c) + (f"\n\nagainst {base}:\n" + "\n".join(compared[0]) if compared else ""))
-    return 1 if compared and compared[1] else 0
+    if save and failed:
+        print(f"film: {save} was not saved: the film is worse than its baseline or shows less", file=sys.stderr)
+    return 1 if failed else 0

@@ -506,19 +506,22 @@ def main(argv=None) -> int:
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--json", action="store_true", help="the findings as a list of objects")
-    r = sub.add_parser("score", help="lint's findings and measured numbers in eight dimensions; with --against, "
-                                     "better, same or worse than a saved card, exit 1 when worse")
+    r = sub.add_parser("score", help="lint's findings and measured numbers in eight dimensions, and what the film "
+                                     "shows; with --against, better, same or worse than a saved card. Exit 0 same or "
+                                     "better, 1 worse or shows less, 2 could not compare")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--json", action="store_true", help="the whole card as JSON")
-    r.add_argument("--save", type=Path, help="write the card as JSON, the baseline")
-    r.add_argument("--against", type=Path, help="a saved card to compare with")
+    r.add_argument("--save", type=Path, help="write the card as JSON, the baseline; not when --against fails")
+    r.add_argument("--against", type=Path, help="a saved card of this film to compare with")
+    r.add_argument("--cut", help="what was cut and why: the film may show less than its baseline")
+    r.add_argument("--why", help="why a saved card is replaced; the earlier one is kept under history")
     a = p.parse_args(argv)
     if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
         sys.exit(lint.main(a.film, a.chapter, a.json))
     if a.command == "score":
         from . import score
-        sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against))
+        sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why))
 
     async def run():
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings

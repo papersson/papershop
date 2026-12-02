@@ -457,7 +457,8 @@ which calls a writer or a drawer:
 
 ## The scorecard
 
-`bin/film score DIR [--chapter N] [--json] [--save FILE] [--against FILE]` (`score.py`) sorts lint's findings, and a
+`bin/film score DIR [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT]]` (`score.py`)
+sorts lint's findings, and a
 few numbers counted from the texts and the timeline, into eight dimensions in the owner's order of importance:
 `eye` (the eye knows where to go), `sync` (words and picture in step), `voice` (a person talking, no term before
 it is introduced), `breath` (time and space to digest), `picture` (the picture is the explanation), `real` (real
@@ -466,15 +467,23 @@ and `checked` is placed in exactly one dimension in `score.RULES`, with its reas
 table does not place. The numbers, each with its unit and the better direction: the most stage members at full
 strength at once while speaking (eye), the longest sentence (voice), seconds without speech a minute and the most
 changes landing in any ten seconds (breath), stand-in names on screen (real), the smallest words on the stage
-(look). Each dimension says what it does not see, which is a judge's (by pairs) and not measured here: `picture`
-is almost all that. No model is asked.
+(look). Each number keeps the least move that counts (a member, a word, half a second of rest, a pixel): a smaller
+move is the same. Each dimension says what it does not see, which is a judge's (by pairs) and not measured here:
+`picture` is almost all that. No model is asked.
 
-The card is printed one line a dimension, then the findings by dimension as lint prints them. `--save` writes
-it as JSON, the frozen baseline of a polishing round; `--against` compares with one, says better, same or worse
-per dimension with what moved, and exits 1 when any dimension has more findings or a number moved the wrong
-way. A card records the rules and numbers it was made with, and a baseline made with others is refused (exit 2):
-a check may be added, and the baseline is then saved again, never loosened. `film score` takes as long as
-`film lint`, which it runs.
+A ninth line, `shown`, is not a dimension: what the film says and shows (sentences, words, changes, things on
+stage or pointed at or a figure's parts named, distinct values, distinct texts on screen, cards). A worse film
+can score better by showing less, so any of these falling is reported as `shows less` and fails the round unless
+`--cut "what and why"` names the cut; the reason is printed and kept in a saved card.
+
+The card is printed one line a dimension and `shown`, then the findings by dimension as lint prints them.
+`--save` writes it as JSON, the frozen baseline of a polishing round; onto an existing card only with `--why`,
+the earlier card and the reason kept under `history`, and never when `--against` fails. `--against` compares
+with one and says better, same, worse or appeared per dimension with what moved; a number that becomes none is
+worse. A card records its film (`request.txt`, else the plan's title) and the rules, numbers and chapter it was
+made with; a baseline of another film, made otherwise (the refusal says which), or not a whole card is refused:
+a check may be added, and the baseline is then saved again, never loosened. Exit 0 same or better, 1 worse or
+shows less, 2 could not compare. `film score` takes as long as `film lint`, which it runs.
 
 Every refusal of render, sheet and still is `film: <what, where, why>` (a file with its line, and the line
 itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,
