@@ -1,0 +1,821 @@
+"""Figures: a picture built for one idea, as one full-frame SVG with named parts that a chapter speaks to.
+
+A figure is a cast member whose drawing is the whole frame (DESIGN.md, "Figures"). Its drawing is
+`cast/<id>.svg` in the film's folder: 1920x1080, colours by the film's names, type in Geist or Geist
+Mono, parts named by `id`, some hidden at first (`data-hidden`), some lines drawn along their length
+(`data-draw`), and places a part can go to (`data-place`). A chapter's `>` lines say what happens to the
+parts; every coordinate stays in the drawing. This module reads a drawing, reads a figure's `>` lines,
+and keeps the state a figure is in after each sentence, so the parser can refuse what would be wrong at
+the end of one. The pictures' module `pictures/figure.py` puts the same changes on the clock.
+
+What this module does not measure, it refuses: every element and attribute a drawing may hold is listed
+below (ALLOWED), and anything else is sent back with what to write instead.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field, replace
+from xml.parsers import expat
+
+from . import cast, screens, story
+
+W, H = 1920, 1080
+VERBS = ("show", "hide", "quiet", "look", "draw", "move", "tint", "write")
+SLOW = "slowly"  # the one pace word: the stage doubles the change's time
+LOOK_MOST = 3  # parts a look holds at full strength. The three invented figures look at two at most; at rest
+               # they show 13 parts at once at full strength, so no number limits a figure that is not looking
+FONTS = {"Geist": "Geist-SemiBold.otf", "Geist Mono": "GeistMono-Regular.otf"}  # all the rasteriser has
+ASCENT, DESCENT = 0.72, 0.22  # of a font's size, a line of type's box above and below its baseline: Geist's
+                              # capitals reach 0.70, its descenders 0.20
+SLACK = 2.0  # px: a text this close to a box's edge, the frame's or another text's, still clears it
+THICK = 6.0  # px: a line this wide or wider across words hides them (the stage's least line is 3)
+BIG = 10_000  # px: a number further out than this is a mistake
+MOST_ELEMENTS, MOST_DEPTH = 1500, 24  # the invented figures hold 40 to 70 elements, 4 deep
+CARD_FONT = 80  # px of a card's one line, Geist SemiBold: twice the value pills, read at a glance
+CARD_WIDTH = 0.88 * W  # the safe width (stage.SAFE): a card's line fits inside it, or is refused
+CARD_WORDS = 8  # a card is a heading, not a sentence: read in two seconds without a voice
+
+# Every element a drawing may hold, and every attribute on it. Shapes take the presentation attributes the
+# rasteriser draws and the measure reads; a text takes only what its box is measured from; a group above a
+# text takes what a text inherits and the measure reads.
+SHAPE = {"id", "fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin",
+         "stroke-miterlimit", "fill-opacity", "stroke-opacity", "opacity", "fill-rule", "transform", "marker-start",
+         "marker-mid", "marker-end", "clip-path", "mask", "data-hidden", "data-draw", "data-place"}
+TEXTS = {"id", "x", "y", "font-family", "font-size", "font-weight", "text-anchor", "fill", "opacity", "transform",
+         "data-hidden"}
+GROUP = SHAPE - {"data-draw", "data-place"} | {"font-family", "font-size", "font-weight", "text-anchor", "data-app"}
+ALLOWED = {
+    "svg": {"xmlns", "xmlns:xlink", "viewBox", "width", "height", "version"},
+    "g": GROUP, "text": TEXTS, "title": set(), "desc": set(), "defs": {"id"},
+    "rect": SHAPE | {"x", "y", "width", "height", "rx", "ry"}, "circle": SHAPE | {"cx", "cy", "r"},
+    "ellipse": SHAPE | {"cx", "cy", "rx", "ry"}, "line": SHAPE | {"x1", "y1", "x2", "y2"},
+    "polyline": SHAPE | {"points"}, "polygon": SHAPE | {"points"}, "path": SHAPE | {"d"},
+    "marker": {"id", "viewBox", "refX", "refY", "markerWidth", "markerHeight", "orient", "markerUnits"},
+    "linearGradient": {"id", "x1", "y1", "x2", "y2", "gradientUnits", "spreadMethod"},
+    "radialGradient": {"id", "cx", "cy", "r", "fx", "fy", "gradientUnits", "spreadMethod"},
+    "stop": {"id", "offset", "stop-color", "stop-opacity"}, "clipPath": {"id", "clipPathUnits"},
+    "mask": {"id", "maskUnits", "maskContentUnits", "x", "y", "width", "height"},
+}
+SHAPES = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path"}
+BOXES = {"rect", "circle", "ellipse"}  # a text that starts inside one of these stays inside its box
+DEFS = {"defs", "marker", "clipPath", "mask", "linearGradient", "radialGradient"}
+TAG_WHY = {"image": "an <image> brings a file from outside the drawing; draw it",
+           "script": "a script can make the same drawing give other frames",
+           "style": "a style sheet can bring fonts and files from outside; write each attribute on its element",
+           "use": "<use> draws a copy the runtime cannot measure or speak to; draw the element again",
+           "tspan": "a <tspan> cannot be measured or written to; one <text> is one line of one style",
+           "svg": "an <svg> inside the drawing is clipped by rules the measure does not read; use a <g>",
+           **dict.fromkeys(("animate", "animateTransform", "animateMotion", "set"), "motion is the chapter's: say it with a '>' line")}
+WHY = {"style": "write each property as its own attribute (fill=\"ink\")", "class": "write each property as its own attribute",
+       "letter-spacing": "set the words as they are; spaced letters are not measured",
+       "word-spacing": "set the words with single spaces", "xml:space": "write the words with single spaces",
+       "dx": "put the offset into x", "dy": "put the offset into y", "rotate": "set the words level",
+       "textLength": "set the words at their own width", "lengthAdjust": "set the words at their own width",
+       "writing-mode": "set the words level, left to right", "direction": "set the words left to right",
+       "font-style": "Geist has no italic", "font-variant": "write the capitals you want",
+       "stroke": "a text is filled, not outlined", "display": "use data-hidden, and show it by name",
+       "visibility": "use data-hidden, and show it by name", "clip-path": "a text is shown whole, never clipped",
+       "mask": "a text is shown whole, never masked", "filter": "filters differ by renderer; draw the effect"}
+BASELINE = {"middle": 0.36, "central": 0.36, "hanging": 0.72, "text-before-edge": 0.72, "text-top": 0.72,
+            "mathematical": 0.36, "alphabetic": 0.0, "auto": 0.0}  # how far below y a baseline lies, in ems
+TRANSFORM = re.compile(r"\s*(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)\s*,?")
+NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:px)?$")
+I = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def mul(m, n):
+    """m after n, as SVG's matrix(a b c d e f)."""
+    a, b, c, d, e, f = m
+    return (a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3],
+            a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
+
+
+def at(m, x, y):
+    return m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+
+
+def inverse(m):
+    a, b, c, d, e, f = m
+    det = a * d - b * c
+    return (d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det)
+
+
+def scale_of(m) -> float:
+    return math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+
+
+def fit(part_box, place_box):
+    """(x, y, s): a part's box centred in a place's, as large as the place holds."""
+    bx, by, bw, bh = part_box
+    px, py, pw, ph = place_box
+    return (px + pw / 2, py + ph / 2, min(pw / max(bw, 1e-9), ph / max(bh, 1e-9)))
+
+
+def overlap(p, q, slack=SLACK) -> bool:
+    return p[0] + slack < q[0] + q[2] and q[0] + slack < p[0] + p[2] and p[1] + slack < q[1] + q[3] and q[1] + slack < p[1] + p[3]
+
+
+@dataclass(eq=False)
+class Node:
+    tag: str
+    attrs: dict
+    line: int
+    parent: "Node | None" = None
+    children: list = field(default_factory=list)
+    text: str = ""
+
+    def get(self, k, default=None):
+        return self.attrs.get(k, default)
+
+    def inherited(self, k, default=None):
+        n = self
+        while n is not None:
+            if k in n.attrs:
+                return n.attrs[k]
+            n = n.parent
+        return default
+
+    def ancestors(self):
+        n = self.parent
+        while n is not None:
+            yield n
+            n = n.parent
+
+    def walk(self):
+        stack = [self]
+        while stack:
+            n = stack.pop()
+            yield n
+            stack.extend(reversed(n.children))
+
+
+@dataclass(eq=False)
+class Figure:
+    id: str
+    stands_for: str
+    source: str  # the drawing as written: what the cache key holds
+    root: Node
+    parts: dict  # id -> Node, in the drawing's order
+    places: dict  # id -> its <rect> Node
+    drawn: dict  # id -> the line's length in its own units, for the lines drawn along their length
+    hidden: tuple  # parts that start hidden
+    texts: tuple  # every <text> Node, in order
+    painted: tuple  # every shape and text, in the order they are drawn
+    matrix: dict = field(default_factory=dict)  # Node -> its absolute matrix as drawn
+    local: dict = field(default_factory=dict)  # shape Node -> its outline's points in its own units
+
+    def part_of(self, node: Node) -> str | None:
+        """The innermost part a node is in, itself if it is one."""
+        return next((n.get("id") for n in [node, *node.ancestors()] if n.get("id") in self.parts), None)
+
+
+def refuse(fid: str, line: int, why: str):
+    raise story.Refusal(line, f"cast/{fid}.svg: {why}")
+
+
+def _tree(text: str, fid: str) -> Node:
+    if m := re.search(r"<!DOCTYPE|<!ENTITY", text, re.I):
+        refuse(fid, text[:m.start()].count("\n") + 1, "no DOCTYPE or ENTITY: an entity can bring a file from outside")
+    p = expat.ParserCreate()
+    stack, top, count = [], [], [0]
+
+    def start(tag, attrs):
+        count[0] += 1
+        if count[0] > MOST_ELEMENTS or len(stack) >= MOST_DEPTH:
+            refuse(fid, p.CurrentLineNumber, f"more than {MOST_ELEMENTS} elements or {MOST_DEPTH} levels deep: a figure is "
+                                             "a picture for one idea; draw fewer, flatter groups")
+        n = Node(tag, dict(attrs), p.CurrentLineNumber, stack[-1] if stack else None)
+        (stack[-1].children if stack else top).append(n)
+        stack.append(n)
+
+    def data(s):
+        if stack:
+            stack[-1].text += s
+
+    def pi(target, data_):
+        refuse(fid, p.CurrentLineNumber, f"a processing instruction <?{target} …?> can bring a style sheet from outside")
+
+    p.StartElementHandler, p.EndElementHandler, p.CharacterDataHandler = start, lambda tag: stack.pop(), data
+    p.ProcessingInstructionHandler = pi
+    try:
+        p.Parse(text, True)
+    except expat.ExpatError as e:
+        refuse(fid, e.lineno, f"not well-formed XML: {expat.ErrorString(e.code)}")
+    return top[0]
+
+
+def _float(fid, n: Node, what: str, v: str) -> float:
+    """The one way a drawing's number is read: finite, within BIG, or its line is sent back."""
+    if not NUMBER.match(v.strip()) or not abs(x := float(v.strip().removesuffix("px"))) <= BIG:
+        refuse(fid, n.line, f"{what}={v!r}: a number of pixels in the 1920x1080 frame")
+    return x
+
+
+def _num(fid, n: Node, k: str, default=None) -> float:
+    v = n.get(k)
+    if v is None:
+        if default is None:
+            refuse(fid, n.line, f"<{n.tag}> needs {k}")
+        return default
+    return _float(fid, n, k, v)
+
+
+def _transform(fid, n: Node):
+    s = n.get("transform", "")
+    if TRANSFORM.sub("", s).strip():
+        refuse(fid, n.line, f"transform={s!r}: matrix, translate, scale, rotate, skewX or skewY only")
+    m = I
+    for name, args in TRANSFORM.findall(s):
+        v = [_float(fid, n, name, x) for x in re.split(r"[\s,]+", args.strip()) if x]
+        k = {"matrix": (6,), "translate": (1, 2), "scale": (1, 2), "rotate": (1, 3), "skewX": (1,), "skewY": (1,)}[name]
+        if len(v) not in k:
+            refuse(fid, n.line, f"{name} takes {' or '.join(map(str, k))} numbers")
+        if name == "matrix":
+            t = tuple(v)
+        elif name == "translate":
+            t = (1, 0, 0, 1, v[0], v[1] if len(v) > 1 else 0)
+        elif name == "scale":
+            t = (v[0], 0, 0, v[1] if len(v) > 1 else v[0], 0, 0)
+        elif name == "rotate":
+            a = math.radians(v[0])
+            cx, cy = (v[1], v[2]) if len(v) == 3 else (0, 0)
+            t = mul((1, 0, 0, 1, cx, cy), mul((math.cos(a), math.sin(a), -math.sin(a), math.cos(a), 0, 0), (1, 0, 0, 1, -cx, -cy)))
+        else:
+            k_ = math.tan(math.radians(v[0]))
+            t = (1, 0, k_, 1, 0, 0) if name == "skewX" else (1, k_, 0, 1, 0, 0)
+        m = mul(m, t)
+    if abs(m[0] * m[3] - m[1] * m[2]) < 1e-9:
+        refuse(fid, n.line, f"transform={s!r} flattens what it holds to nothing")
+    return m
+
+
+def _points(fid, n: Node) -> list[tuple[float, float]]:
+    """A shape's outline as points in its own units: what a box, a length and a place are measured from."""
+    t = n.tag
+    if t == "rect":
+        x, y, w, h = (_num(fid, n, k, 0.0 if k in "xy" else None) for k in ("x", "y", "width", "height"))
+        return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    if t in ("circle", "ellipse"):
+        cx, cy = _num(fid, n, "cx", 0.0), _num(fid, n, "cy", 0.0)
+        rx = _num(fid, n, "r" if t == "circle" else "rx")
+        ry = rx if t == "circle" else _num(fid, n, "ry")
+        return [(cx + rx * math.cos(a), cy + ry * math.sin(a)) for a in (i * math.pi / 18 for i in range(36))]
+    if t == "line":
+        return [(_num(fid, n, "x1", 0.0), _num(fid, n, "y1", 0.0)), (_num(fid, n, "x2", 0.0), _num(fid, n, "y2", 0.0))]
+    if t in ("polyline", "polygon"):
+        v = [_float(fid, n, "points", x) for x in re.split(r"[\s,]+", n.get("points", "").strip()) if x]
+        if len(v) < 4 or len(v) % 2:
+            refuse(fid, n.line, f"<{t}> points are pairs of numbers, two pairs at least")
+        return list(zip(v[0::2], v[1::2]))
+    got = cast._path(n.get("d", ""), n.line) if t == "path" else None
+    if got is None:
+        refuse(fid, n.line, f"path d={n.get('d', '')[:40]!r} cannot be read; M L H V C S Q T A Z and numbers")
+    return [tuple(map(float, p)) for line, _ in got[1] for p in line]
+
+
+def length(fid, n: Node) -> float:
+    """A line's length in its own units, curves flattened: how far `draw` has to go."""
+    if n.tag == "path":
+        lines = cast._path(n.get("d", ""), n.line)[1]
+    else:
+        lines = [(_points(fid, n), n.tag == "polygon")]
+    total = 0.0
+    for pts, closed in lines:
+        pts = [tuple(p) for p in pts] + ([tuple(pts[0])] if closed else [])
+        total += sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+    return total
+
+
+def content(n: Node) -> str:
+    return " ".join(n.text.split())
+
+
+def font_of(n: Node) -> tuple[str, float, int, str]:
+    """A text's family, size, weight and anchor, as it inherits them."""
+    family = n.inherited("font-family", "Geist").strip().strip("'\"").strip()
+    size = float(n.inherited("font-size", "16").strip().removesuffix("px"))
+    weight = n.inherited("font-weight", "400").strip()
+    return family, size, {"normal": 400, "bold": 700}.get(weight) or int(weight), n.inherited("text-anchor", "start").strip()
+
+
+ANCHOR = {"start": 0.0, "middle": 0.5, "end": 1.0}
+
+
+def text_box(n: Node, m, text: str | None = None) -> tuple[tuple[float, float, float, float], float]:
+    """A text's box in the frame under the matrix m, measured by Geist's own advances (screens.advance), and
+    its size there in px."""
+    family, size, _, anchor = font_of(n)
+    text = content(n) if text is None else text
+    w = screens.advance(text, size, family)
+    x, y = float(n.get("x", "0").removesuffix("px")), float(n.get("y", "0").removesuffix("px"))
+    x0 = x - ANCHOR.get(anchor, 0.0) * w
+    corners = [at(m, cx, cy) for cx, cy in ((x0, y - ASCENT * size), (x0 + w, y - ASCENT * size),
+                                            (x0 + w, y + DESCENT * size), (x0, y + DESCENT * size))]
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+    return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)), size * scale_of(m)
+
+
+def box_of(fig: Figure, nodes, matrix) -> tuple[float, float, float, float]:
+    pts = []
+    for n in nodes:
+        if n.tag == "text":
+            (x, y, w, h), _ = text_box(n, matrix[n])
+            pts += [(x, y), (x + w, y + h)]
+        elif n in fig.local:
+            pts += [at(matrix[n], *p) for p in fig.local[n]]
+    if not pts:
+        return (0.0, 0.0, 1.0, 1.0)
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return (min(xs), min(ys), max(max(xs) - min(xs), 1.0), max(max(ys) - min(ys), 1.0))
+
+
+def missing(text: str, family: str) -> str:
+    """The characters of a text the font it is set in cannot draw."""
+    have = screens._advances(FONTS.get(family, FONTS["Geist"]))
+    return "".join(dict.fromkeys(ch for ch in text if ord(ch) not in have and not ch.isspace()))
+
+
+def _attrs(fid, n: Node, app: str | None, holds_text: bool):
+    """Each attribute of n is one the measure reads, or it is refused with what to write instead."""
+    allowed = ALLOWED[n.tag] - ({"clip-path", "mask"} if holds_text else set())
+    for k, v in n.attrs.items():
+        if k == "dominant-baseline" and n.tag == "text" and v.strip() in BASELINE:
+            y = _num(fid, n, "y", 0.0) + BASELINE[v.strip()] * font_of(n)[1]
+            refuse(fid, n.line, f"dominant-baseline is not measured: drop it and set y=\"{y:.0f}\", where its baseline is")
+        if k not in allowed:
+            why = "it is a script" if k.startswith("on") else "it brings something from outside" if k.endswith("href") \
+                else "the drawing's marks are data-hidden, data-draw, data-place and data-app" if k.startswith("data-") \
+                else WHY.get(k, "drop it")
+            refuse(fid, n.line, f"{k} on <{n.tag}> is not measured, so it is not drawn here: {why}")
+        if k in ("fill", "stroke", "stop-color"):
+            paint = v in cast.TOKENS or v == "none" or app is not None and isinstance(screens.PALETTES[app].get(v), str)
+            if "url(" in v.lower() and not re.fullmatch(r"url\(#[\w-]+\)", v):
+                refuse(fid, n.line, f"{k}={v!r}: only url(#id), a reference inside the drawing")
+            if not paint and not (re.fullmatch(r"url\(#[\w-]+\)", v) and n.tag != "text"):
+                own = f", or inside this {app} window its own ({', '.join(c for c, x in screens.PALETTES[app].items() if isinstance(x, str))})" if app else ""
+                refuse(fid, n.line, f"{k}={v!r}: colours are the film's, by name: {', '.join(cast.TOKENS)} or none{own}"
+                                    + ("; a text's colour is a name, so its contrast can be measured" if n.tag == "text" else ""))
+        elif k in ("opacity", "fill-opacity", "stroke-opacity", "stop-opacity"):
+            if not (NUMBER.match(v.strip()) and 0 <= float(v) <= 1):
+                refuse(fid, n.line, f"{k}={v!r}: a number from 0 to 1")
+            if n.tag == "text" or holds_text and k == "opacity" and float(v) < 1:
+                refuse(fid, n.line, f"{k}={v!r} over a text: a text is shown whole or hidden (data-hidden), and goes quiet by name")
+        elif k == "font-family" and v.strip().strip("'\"").strip() not in FONTS:
+            refuse(fid, n.line, f"font-family={v!r}: type is Geist or Geist Mono, the only fonts the frames have")
+        elif k == "font-weight" and not re.fullmatch(r"normal|bold|[1-9]00", v.strip()):
+            refuse(fid, n.line, f"font-weight={v!r}: 400, 500 or 600 (normal, bold)")
+        elif k == "font-size":
+            _float(fid, n, k, v)
+        elif k == "text-anchor" and v.strip() not in ANCHOR:
+            refuse(fid, n.line, f"text-anchor={v!r}: start, middle or end")
+        elif k == "data-app" and v not in screens.APPS:
+            refuse(fid, n.line, f"data-app={v!r}: an application is one of {', '.join(screens.APPS)}")
+        elif k.startswith("url") or "url(" in v.lower() and not re.fullmatch(r"\s*url\(#[\w-]+\)\s*", v):
+            refuse(fid, n.line, f"{k}={v!r}: only url(#id), a reference inside the drawing")
+
+
+def parse(fid: str, stands_for: str, text: str) -> Figure:
+    """A figure's drawing, read and checked, or a story.Refusal naming its line."""
+    root = _tree(text, fid)
+    if root.tag != "svg":
+        refuse(fid, root.line, "a figure's drawing is one <svg> element")
+    vb = " ".join(root.get("viewBox", "").replace(",", " ").split())
+    size = (root.get("width", "").removesuffix("px"), root.get("height", "").removesuffix("px"))
+    if vb not in ("", "0 0 1920 1080") or not vb and size != ("1920", "1080"):
+        refuse(fid, root.line, f'a figure is the whole frame: viewBox="0 0 {W} {H}", width="{W}" height="{H}"')
+    holds = {}  # node -> it is a text or holds one
+    for n in reversed(list(root.walk())):
+        holds[n] = n.tag == "text" or any(holds[c] for c in n.children)
+    ids, parts, places, drawn, hidden, texts, painted, matrix, local = {}, {}, {}, {}, [], [], [], {}, {}
+    for n in root.walk():
+        if n.tag not in ALLOWED or n.tag == "svg" and n is not root:
+            refuse(fid, n.line, TAG_WHY.get(n.tag, f"<{n.tag}> is not drawn here; a figure is made of "
+                                                   f"{', '.join(sorted(set(ALLOWED) - {'svg'}))}"))
+        defs = any(a.tag in DEFS for a in [n, *n.ancestors()])
+        app = next((a.get("data-app") for a in [n, *n.ancestors()] if a.get("data-app")), None)
+        _attrs(fid, n, app, holds[n])
+        matrix[n] = mul(matrix[n.parent], _transform(fid, n)) if n.parent is not None else _transform(fid, n)
+        if (pid := n.get("id")) is not None:
+            if pid in ids:
+                refuse(fid, n.line, f"id {pid!r} is also on line {ids[pid]}; each part has its own name")
+            ids[pid] = n.line
+        if n.tag == "text":
+            if defs:
+                refuse(fid, n.line, "a text inside a definition (a marker, a mask) is never measured; set it in the picture")
+            m, (fam, fs, _, _) = matrix[n], font_of(n)
+            if abs(m[1]) > 1e-6 or abs(m[2]) > 1e-6 or abs(m[0] - m[3]) > 1e-6 or m[0] <= 0:
+                refuse(fid, n.line, "a text is moved and scaled evenly, never turned, skewed or stretched: set it level")
+            if n.children:
+                refuse(fid, n.line, TAG_WHY["tspan"])
+            for k in ("x", "y"):
+                if len(n.get(k, "0").replace(",", " ").split()) != 1:
+                    refuse(fid, n.line, f"a text has one {k}: one line, placed once")
+                _num(fid, n, k, 0.0)
+            if not content(n):
+                refuse(fid, n.line, "an empty text: write its words, or leave it out")
+            if gone := missing(content(n), fam):
+                refuse(fid, n.line, f"{gone!r} is not in {fam}, so it would be drawn as a box: write it in letters")
+        if defs:
+            continue
+        if "data-place" in n.attrs:
+            if n.tag != "rect" or not pid:
+                refuse(fid, n.line, "a place is a <rect> with an id: where a part can go, and how large it is there")
+            if pid in story.RESERVED or pid in VERBS or pid == SLOW or not re.fullmatch(story.NAME, pid):
+                refuse(fid, n.line, f"place {pid!r}: a name is lower_snake and not a verb")
+            places[pid] = n
+            local[n] = _points(fid, n)
+            continue
+        if pid is not None and n is not root:
+            if not re.fullmatch(story.NAME, pid) or pid in story.RESERVED or pid in VERBS or pid == SLOW:
+                refuse(fid, n.line, f"part {pid!r}: a part's name is lower_snake and not {', '.join(sorted({*VERBS, *story.RESERVED, SLOW}))}")
+            parts[pid] = n
+        if "data-hidden" in n.attrs:
+            if pid is None or n is root:
+                refuse(fid, n.line, "data-hidden is on a part with an id: something hidden is shown by name")
+            hidden.append(pid)
+        if n.tag in SHAPES:
+            local[n] = _points(fid, n)  # every shape can be measured, or its line is sent back
+            painted.append(n)
+        if "data-draw" in n.attrs:
+            if n.tag not in ("line", "polyline", "polygon", "path") or not pid:
+                refuse(fid, n.line, "data-draw is on a <line>, <polyline>, <polygon> or <path> with an id: a line drawn along its length")
+            if (L := length(fid, n)) < 1:
+                refuse(fid, n.line, f"{pid} has no length to draw")
+            drawn[pid] = L
+        if n.tag == "text":
+            texts.append(n)
+            painted.append(n)
+    if not parts:
+        refuse(fid, root.line, "no parts: give the things a chapter speaks to an id")
+    fig = Figure(fid, stands_for, text, root, parts, places, drawn, tuple(hidden), tuple(texts), tuple(painted), matrix, local)
+    for n in texts:  # wherever a text ends up, it is drawn at its own size or larger, in the frame
+        (x, y, w, h), px = text_box(n, matrix[n])
+        if px < _stage().TEXT_MIN - 1e-6:
+            refuse(fid, n.line, f"{content(n)[:30]!r} is set at {_px(px)} px; words on screen are at least {_stage().TEXT_MIN} px "
+                                "(stage.TEXT_MIN: a phone shows the frame at a third)")
+        if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
+            refuse(fid, n.line, f"{content(n)[:30]!r} runs out of the frame ({x:.0f}, {y:.0f}, {w:.0f} x {h:.0f} by Geist's advances)")
+    if first := problems(fig, initial(fig)):
+        refuse(fig.id, 0, f"as the figure is first seen, {first[0]}")
+    return fig
+
+
+def _px(v: float) -> str:
+    """A size as a message shows it: never rounded onto the floor it misses."""
+    return f"{math.floor(v * 10) / 10:g}"
+
+
+def _stage():
+    from .pictures import stage  # the stage's own floors for words on screen
+    return stage
+
+
+# Colour: what a text is drawn in, against what it is drawn on --------------------------------------
+
+def paint(n: Node, key: str, look: cast.Look, tint: dict | None = None) -> str:
+    """A shape's or text's fill or stroke as a colour of the film: its own, or a tint on its part."""
+    tint = tint or {}
+    v = n.inherited(key, "ink" if key == "fill" else "none")
+    t = next((tint[a.get("id")] for a in [n, *n.ancestors()] if a.get("id") in tint), None)
+    if t and n.tag == "text":  # a tint leaves the words inside a part alone, unless the part is the text
+        v = t if key == "fill" and n.get("id") in tint else v
+    elif t:  # a mass takes it as its fill, a bare or paper-filled shape as its line, as the cast's poses do
+        mass = n.tag not in ("line", "polyline") and n.inherited("fill", "ink") not in ("none", "paper")
+        v = t if (key == "fill") == mass and v != "none" else v
+    app = next((a.get("data-app") for a in [n, *n.ancestors()] if a.get("data-app")), None)
+    return look.colours.get(v) or (screens.PALETTES[app].get(v) if app else None) or "none"
+
+
+def legible(fg: str, ground: str, look: cast.Look) -> str:
+    """The text's colour if it reads on its ground at the stage's floor for words (stage.CODE_SEEN, as a code
+    panel's tokens), else the film's ink, else its paper: what the cast does for a colour that cannot be seen."""
+    floor = _stage().CODE_SEEN
+    return next((c for c in (fg, look.colours["ink"], look.colours["paper"]) if cast._contrast(c, ground) >= floor), fg)
+
+
+def need(fg: str, ground: str) -> float:
+    """The least strength at which a text, gone quiet, still reads on its ground at the stage's floor."""
+    floor = _stage().CODE_SEEN
+    return next((a / 100 for a in range(20, 101) if cast._contrast(cast._mix(ground, fg, a / 100), ground) >= floor), 1.0)
+
+
+def grounds(fig: Figure, m: dict, seen: dict, look: cast.Look, tint=None, moved=()) -> dict:
+    """Each text -> the colour it is drawn on: the last filled shape drawn before it whose box holds its middle,
+    else the paper."""
+    out = {}
+    order = paint_order(fig, moved)
+    for i, n in enumerate(order):
+        if n.tag != "text":
+            continue
+        (x, y, w, h), _ = text_box(n, m[n])
+        cx, cy = x + w / 2, y + h / 2
+        out[n] = look.colours["paper"]
+        for s in reversed(order[:i]):
+            f = paint(s, "fill", look, tint) if s.tag not in ("text", "line", "polyline") else "none"
+            if f.startswith("#") and seen.get(s, 1.0) > 0.01:
+                bx, by, bw, bh = box_of(fig, [s], m)
+                if bx <= cx <= bx + bw and by <= cy <= by + bh:
+                    out[n] = f
+                    break
+    return out
+
+
+def paint_order(fig: Figure, moved=()) -> list:
+    """Shapes and texts in the order they are drawn: a part that has moved is drawn after what its group holds,
+    the one moved last over the others (`moved`, in the order they were last moved)."""
+    rank = {p: i for i, p in enumerate(moved)}
+
+    def walk(n):
+        if n.tag in DEFS or "data-place" in n.attrs:
+            return []
+        kids = sorted(n.children, key=lambda c: rank.get(c.get("id"), -1))
+        return ([n] if n.tag in SHAPES or n.tag == "text" else []) + [x for c in kids for x in walk(c)]
+    return walk(fig.root)
+
+
+# A figure's state after each sentence ------------------------------------------------------------
+
+@dataclass(frozen=True)
+class State:
+    shown: dict  # part -> 1.0 shown or 0.0 hidden
+    quiet: frozenset  # parts gone quiet
+    at: dict  # part -> place it rests in ("" where it was drawn)
+    drawn: dict  # line -> 0.0 or 1.0
+    tint: dict  # part -> colour name
+    text: dict  # text part -> what it reads
+    lit: tuple = ()  # the parts a look puts at full strength, until its sentence ends
+
+
+def initial(fig: Figure) -> State:
+    return State({p: 0.0 if p in fig.hidden else 1.0 for p in fig.parts}, frozenset(), {}, {p: 0.0 for p in fig.drawn},
+                 {}, {p: content(n) for p, n in fig.parts.items() if n.tag == "text"})
+
+
+def apply(fig: Figure, st: State, c: story.Change) -> State:
+    """The state after one change."""
+    verb, parts = c.verb[2:], [p.strip() for p in c.what.split(",")]
+    if verb in ("show", "quiet"):
+        return replace(st, shown={**st.shown, **{p: 1.0 for p in parts}},
+                       quiet=st.quiet | set(parts) if verb == "quiet" else st.quiet - set(parts))
+    if verb == "hide":
+        return replace(st, shown={**st.shown, **{p: 0.0 for p in parts}})
+    if verb == "look":
+        return replace(st, lit=tuple(parts))
+    if verb == "draw":
+        return replace(st, drawn={**st.drawn, **{p: 1.0 for p in parts}}, shown={**st.shown, **{p: 1.0 for p in parts}})
+    if verb == "move":
+        part, _, place = c.what.partition(">")  # the last moved last: it is drawn over the others
+        return replace(st, at={**{p: w for p, w in st.at.items() if p != part}, part: "" if place == "home" else place})
+    if verb == "tint":
+        return replace(st, tint={**st.tint, parts[0]: c.value})
+    if verb == "write":
+        return replace(st, text={**st.text, parts[0]: c.value})
+    return st
+
+
+def moved(fig: Figure, part: str, where, moves: dict) -> tuple:
+    """The absolute map that puts a part at `where` (a place's name, "" for where it was drawn, or (x, y, s): its
+    centre and scale there), given the maps of the parts already moved: a place goes where its part goes."""
+    if where == "":
+        return I
+    m = matrices(fig, moves)
+    if isinstance(where, str):
+        where = fit(box_of(fig, list(fig.parts[part].walk()), fig.matrix), box_of(fig, [fig.places[where]], m))
+    x, y, s = where
+    bx, by, bw, bh = box_of(fig, list(fig.parts[part].walk()), fig.matrix)
+    want = (s, 0.0, 0.0, s, x - s * (bx + bw / 2), y - s * (by + bh / 2))
+    above = I
+    for a in fig.parts[part].ancestors():  # what moves its holders already does, it does not do again
+        if a.get("id") in moves:
+            above = mul(moves[a.get("id")], above)
+    return mul(inverse(above), want)
+
+
+def depth(fig: Figure, part: str) -> int:
+    return sum(1 for _ in fig.parts[part].ancestors())
+
+
+def matrices(fig: Figure, moves: dict) -> dict:
+    """Each node's matrix with the parts moved: `moves` is part -> an absolute map, applied to the part as drawn
+    and to everything in it."""
+    if not moves:
+        return fig.matrix
+    out = {}
+    for n in fig.root.walk():
+        m = fig.matrix[n]
+        for a in [n, *n.ancestors()]:  # a moved ancestor carries it
+            if (pid := a.get("id")) in moves and pid in fig.parts:
+                m = mul(moves[pid], m)
+        out[n] = m
+    return out
+
+
+def visible(fig: Figure, n: Node, shown: dict) -> float:
+    """How much of a node shows: the product of its parts' presence."""
+    v = 1.0
+    for a in [n, *n.ancestors()]:
+        v *= float(a.get("opacity", "1"))
+        if (pid := a.get("id")) in shown:
+            v *= shown[pid]
+    return v
+
+
+def view(fig: Figure, st: State) -> tuple[dict, dict, dict]:
+    """What a state shows: each node's matrix, each text's words, and how much each node shows."""
+    moves = {}
+    for p in sorted((p for p, w in st.at.items() if w), key=lambda p: depth(fig, p)):
+        moves[p] = moved(fig, p, st.at[p], moves)
+    words = {n: st.text.get(n.get("id"), content(n)) for n in fig.texts}
+    return matrices(fig, moves), words, {n: visible(fig, n, st.shown) for n in fig.painted}
+
+
+def type_problems(fig: Figure, m: dict, words: dict, seen: dict, look: cast.Look | None = None, tint=None,
+                  moved=()) -> list[str]:
+    """What is wrong with the type a figure shows, in one view: words under the floor, out of the frame, run out
+    of the box they start in, over other words, under something drawn after them, or unreadable on their ground."""
+    out, boxes = [], {}
+    order = paint_order(fig, moved)
+    texts = [n for n in order if n.tag == "text" and seen[n] > 0.01]
+    for n in texts:
+        (x, y, w, h), px = text_box(n, m[n], words[n])
+        boxes[n] = (x, y, w, h)
+        name = _name(n, words[n])
+        if px < _stage().TEXT_MIN - 1e-6:
+            out.append(f"{name} is shown at {_px(px)} px; words on screen are at least {_stage().TEXT_MIN} px: give its place more room")
+        if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
+            out.append(f"{name} runs out of the frame")
+        anchor = font_of(n)[3]
+        start = (x if anchor == "start" else x + w / 2 if anchor == "middle" else x + w, y + h / 2)
+        for r in (s for s in order if s.tag in BOXES and seen[s] > 0.01):
+            rx, ry, rw, rh = box_of(fig, [r], m)
+            inside = rx <= start[0] <= rx + rw and ry <= start[1] <= ry + rh
+            if inside and (x < rx - SLACK or y < ry - SLACK or x + w > rx + rw + SLACK or y + h > ry + rh + SLACK):
+                over = max(rx - x, ry - y, x + w - rx - rw, y + h - ry - rh)
+                out.append(f"{name} starts inside the box on line {r.line}{' (' + r.get('id') + ')' if r.get('id') else ''} "
+                           f"and runs {over:.0f} px out of it: shorten it, set it smaller or make the box larger")
+            elif not inside and overlap((rx, ry, rw, rh), boxes[n]) and order.index(r) < order.index(n):
+                out.append(f"{name} starts outside the box on line {r.line} and runs into it: move one of them")
+        for s in order[order.index(n) + 1:]:  # nothing drawn later lies over it
+            if s.tag == "text" or seen[s] <= 0.01 or not overlap(box_of(fig, [s], m), boxes[n]):
+                continue
+            wide = _float(fig.id, s, "stroke-width", s.inherited("stroke-width", "1")) * scale_of(m[s])
+            filled = s.tag not in ("line", "polyline") and s.inherited("fill", "ink") != "none"
+            if not filled and (s.inherited("stroke", "none") == "none" or wide < THICK):
+                continue
+            part = fig.parts.get(fig.part_of(s) or "")
+            if part is not None and any(c.tag == "text" and words.get(c) == words[n] and all(abs(u - v) < 1 for u, v in zip(
+                    text_box(c, m[c], words[c])[0], boxes[n])) for c in part.walk()):
+                continue  # a copy lying on what it copies carries the same words
+            out.append(f"{_what(s)} lies over {name}: move one, hide it, or draw the text after it")
+    for i, a in enumerate(texts):
+        for b in texts[i + 1:]:
+            p, q = boxes[a], boxes[b]
+            if words[a] == words[b] and all(abs(u - v) < 1 for u, v in zip(p, q)):
+                continue  # a copy lying on what it copies reads as one: it has not left yet
+            if overlap(p, q):
+                out.append(f"{_name(a, words[a])} and {_name(b, words[b])} overlap while both can be read: hide one, or move it")
+    if look is not None:  # a text tinted by name reads on its ground, or the tint is refused
+        ground = grounds(fig, m, seen, look, tint, moved)
+        for n in texts:
+            if n.get("id") in (tint or {}) and cast._contrast(paint(n, "fill", look, tint), ground[n]) < _stage().CODE_SEEN:
+                out.append(f"{_name(n, words[n])} tinted {tint[n.get('id')]} cannot be read on its ground "
+                           f"({cast._contrast(paint(n, 'fill', look, tint), ground[n]):.1f}:1, at least {_stage().CODE_SEEN}): pick another colour")
+    return out
+
+
+def _name(n: Node, words: str) -> str:
+    return f"{n.get('id') or 'the text on line ' + str(n.line)} ({words[:24]!r})"
+
+
+def _what(n: Node) -> str:
+    return f"the <{n.tag}> on line {n.line}" + (f" ({n.get('id')})" if n.get("id") else "")
+
+
+def problems(fig: Figure, st: State, look: cast.Look | None = None) -> list[str]:
+    """What is wrong with the type a state shows: at the end of a sentence, or as the figure is first seen."""
+    m, words, seen = view(fig, st)
+    return type_problems(fig, m, words, seen, look, st.tint, list(st.at))
+
+
+def terms_shown(fig: Figure, st: State, terms) -> list[tuple[str, str]]:
+    """(term, the text that shows it) for each of `terms` written where the state shows it: in one text, in a
+    part's texts read in order, or in all the texts shown read in order (a label set on two lines)."""
+    _, words, seen = view(fig, st)
+    shown = [n for n in fig.texts if seen[n] > 0.01]
+    reads = [(words[n], _name(n, words[n])) for n in shown]
+    reads += [(" ".join(words[n] for n in shown if n in set(p.walk())), f"part {pid}") for pid, p in fig.parts.items()]
+    reads.append((" ".join(words[n] for n in shown), "the texts read in order"))
+    out = []
+    for text, name in reads:
+        for t in terms:
+            if story._uses(text, t) and t not in [x for x, _ in out]:
+                out.append((t, name))
+    return out
+
+
+# A figure's '>' lines ----------------------------------------------------------------------------
+
+def change(body: str, fig: Figure, word, fail) -> story.Change:
+    """One '>' line for a figure (its @word already read), or fail(reason)."""
+    slow = body.endswith(" " + SLOW)
+    body = body.removesuffix(" " + SLOW).strip()
+    m = re.fullmatch(rf"{re.escape(fig.id)}\.(\w+)(?: (.*))?", body)
+    verb, rest = (m[1], (m[2] or "").strip()) if m else ("", "")
+    form = {"show": "fig.show a, b", "hide": "fig.hide a", "quiet": "fig.quiet a", "look": "fig.look a, b",
+            "draw": "fig.draw line", "move": "fig.move part -> place (or -> home)", "tint": "fig.tint part accent",
+            "write": "fig.write text (its new words)"}
+    if verb not in VERBS:
+        fail(f"{fig.id} is a figure; its verbs are {', '.join(VERBS)} ({'; '.join(f.replace('fig', fig.id) for f in form.values())}), "
+             f"then optionally {SLOW} and @word")
+    parts_of = lambda s: [p.strip() for p in s.split(",") if p.strip()]
+
+    def known(p):
+        if p in fig.parts:
+            return p
+        near = [q for q in fig.parts if q.startswith(p) or p.startswith(q)][:4]
+        fail(f"{fig.id} has no part {p!r}" + (f" (did you mean {', '.join(near)}?)" if near else "") +
+             f"; its parts are {', '.join(list(fig.parts)[:24])}{'…' if len(fig.parts) > 24 else ''}")
+
+    if verb in ("show", "hide", "quiet", "look"):
+        ps = [known(p) for p in parts_of(rest)]
+        if not ps or len(set(ps)) != len(ps):
+            fail(f"{fig.id}.{verb} names one or more parts, each once: {form[verb].replace('fig', fig.id)}")
+        if verb == "look" and len(ps) > LOOK_MOST:
+            fail(f"a look at {len(ps)} parts; it holds at most {LOOK_MOST} at full strength, or it points at nothing: "
+                 "look at the group that holds them, or at fewer")
+        return story.Change("f." + verb, fig.id, ",".join(ps), word=word, slow=slow)
+    if verb == "draw":
+        ps = [known(p) for p in parts_of(rest)]
+        bad = [p for p in ps if p not in fig.drawn]
+        if not ps or bad:
+            fail(f"{', '.join(bad) or 'nothing'}: {fig.id}.draw draws a line marked data-draw; "
+                 f"its lines are {', '.join(fig.drawn) or 'none (mark a <line>, <polyline> or <path> data-draw)'}")
+        return story.Change("f.draw", fig.id, ",".join(ps), word=word, slow=slow)
+    if verb == "move":
+        mm = re.fullmatch(rf"({story.NAME}) -> ({story.NAME})", rest)
+        if not mm:
+            fail(f"a move is {form['move'].replace('fig', fig.id)}")
+        known(mm[1])
+        if mm[2] != "home" and mm[2] not in fig.places:
+            fail(f"{fig.id} has no place {mm[2]!r}; its places are {', '.join(fig.places) or 'none (a <rect data-place id=…>)'}, or home")
+        if mm[2] != "home" and fig.parts[mm[1]] in list(fig.places[mm[2]].ancestors()):
+            fail(f"{mm[2]} is inside {mm[1]}: a part cannot go to a place it carries")
+        return story.Change("f.move", fig.id, f"{mm[1]}>{mm[2]}", word=word, slow=slow)
+    if verb == "tint":
+        mm = re.fullmatch(rf"({story.NAME}) (\w+)", rest)
+        if not mm or mm[2] not in cast.TOKENS:
+            fail(f"a tint is {form['tint'].replace('fig', fig.id)}, a colour of the film by name: {', '.join(cast.TOKENS)}")
+        known(mm[1])
+        return story.Change("f.tint", fig.id, mm[1], mm[2], word=word, slow=slow)
+    mm = re.fullmatch(rf"({story.NAME}) \((.*)\)", rest)
+    if not mm:
+        fail(f"a write is {form['write'].replace('fig', fig.id)}")
+    known(mm[1])
+    if fig.parts[mm[1]].tag != "text":
+        fail(f"{mm[1]} is not a <text>; only a text is written")
+    if not mm[2].strip():
+        fail(f"{fig.id}.write gives the text new words; to take it away, hide it")
+    if gone := missing(mm[2], font_of(fig.parts[mm[1]])[0]):
+        fail(f"{gone!r} is not in {font_of(fig.parts[mm[1]])[0]}, so it would be drawn as a box: write it in letters")
+    return story.Change("f.write", fig.id, mm[1], " ".join(mm[2].split()), word=word, slow=slow)
+
+
+def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later, look=None) -> list[story.Refusal]:
+    """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
+    refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);
+    `intro_at`: this chapter's term -> the sentence that introduces it; `later`: terms of later chapters."""
+    out, states, said = [], {}, set()
+    look = look or cast.look(plan)
+
+    def report(line, why):
+        if why not in said:
+            said.add(why)
+            out.append(story.Refusal(line, why))
+
+    def early(fig, st, line, before, when):
+        for t, name in terms_shown(fig, st, [*later, *(t for t, j in intro_at.items() if j >= before)]):
+            report(line, f"figure {fig.id}: {name} shows the term {t!r} {when}, before the sentence that introduces it; "
+                         "mark it data-hidden and show it on that sentence")
+
+    for b, fid in enumerate(beats_fig):
+        if not fid:
+            continue
+        fig = plan.figures[fid]
+        st = states.get(fid) or initial(fig)
+        ks = [k for k, s in enumerate(sentences) if s.beat == b]
+        if not ks:
+            continue
+        early(fig, st, beat_lines[b], ks[0], "as the beat begins")
+        for why in problems(fig, st, look):
+            report(beat_lines[b], f"figure {fid}, as the beat begins: {why}")
+        for k in ks:
+            ch = [c for c in sentences[k].changes if c.verb.startswith("f.")]
+            for j, c in enumerate(ch):  # every moment of the sentence, not only its end
+                st = apply(fig, st, c)
+                early(fig, st, lines[k][min(j, len(lines[k]) - 1)], k + 1, "in this sentence")
+            for why in problems(fig, st, look):
+                report(lines[k][-1], f"figure {fid}, at the end of this sentence: {why}")
+            st = replace(st, lit=())
+        states[fid] = st
+    return out

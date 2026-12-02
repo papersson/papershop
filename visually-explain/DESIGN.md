@@ -25,6 +25,7 @@ Everything a film is made of is text a person can read, kept as the models wrote
 plan.txt          the plan
 ch1.txt …         one file per chapter
 cast/<id>.txt     one drawing per cast member
+cast/<id>.svg     a figure's drawing, the whole frame ("Figures")
 audience.txt      who watches, when `make` was told (`--audience`); `redo` writes for them too
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
@@ -73,6 +74,8 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   list is in `prompts/plan.md`) and typeset by code in that application's own colours, never drawn.
   Its parts are its fields, rows, messages, properties, grids, buttons and select; it is a cast member
   of size `screen` with the one pose `shown`.
+- `F id | what it stands for`. Optional, and only from the polishing pass: a figure, a cast member whose
+  drawing is the whole frame, `cast/<id>.svg` ("Figures"). `Folder.plan()` reads a plan with its figures.
 - `H n point | terms it introduces | opens: … | closes: …`, one per chapter. A term belongs to exactly
   one chapter.
 
@@ -91,7 +94,8 @@ S That's a *collision*: two keys, one slot.
 - `S` one spoken sentence. `*term*` marks the sentence that introduces a term.
 - `>` one change on screen, at most two per sentence. `@word` names the word of this sentence the
   change lands on (`@word#2` for its second occurrence); without it the change starts with the
-  sentence.
+  sentence. In a figure beat the lines speak to the figure's parts, three at most ("Figures").
+- `T` a card: one line of type alone, between beats, without a voice ("Figures").
 
 | Change | Meaning |
 |---|---|
@@ -146,6 +150,15 @@ member no chapter uses.
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
+- **Screens are declared.** `film.json` declares a window for all the time any of it can be read
+  (`stage.standing`), with its `window`, the box of its outline on the frame as drawn and its labels as drawn
+  (`screens.labels`: names, never values), so the test lets those labels show before their sentences (the
+  close-shot interface). Whole: still, 8 px inside its view, its outline strong enough to be seen. Loose,
+  for a window also declared whole: a close shot, a window coming, going, quiet or on the move, its box
+  running anywhere and, when it moves, going in a straight line to `to` over pieces short enough that
+  nothing seen is more than `stage.STRAIGHT` px off. A split's halves and a loose entry carry their `view`;
+  where two windows would lie over each other, neither is declared for that moment. A film without a window
+  writes `film.json` as before.
 - **Motion.** A change eases; a move travels on an arc and arrives on its word.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
   held for a breath.
@@ -154,6 +167,113 @@ member no chapter uses.
   second of quiet, so chapters join without their sound being encoded again (`frames.ALIGN`).
 
 Every number behind these lives in one table in `pictures/stage.py` with its reason beside it.
+
+## Figures
+
+Made from the cast, a picture built for one idea (a pipeline with the real names on it, a value that
+changes on its way, a row that arrives) comes out as generic boxes. A figure is that picture drawn once,
+freely, as one SVG with named parts, and spoken to by name. It is for the polishing pass, which looks at
+stills and rewrites; the fast writers are not offered it. Its notation is `figure.py`, its clock and its
+frames `pictures/figure.py`.
+
+**The plan** declares it: `F pipe | a key's trip through the hash function`. Its drawing is
+`cast/pipe.svg`, and it is a cast member like any other: a chapter must use it.
+
+**The drawing.** All geometry is in it, inside its own canvas; the chapter never says where or how large.
+
+- `<svg viewBox="0 0 1920 1080">`: the whole frame. The paper under it is laid by the runtime.
+- A **part** is any element with an `id` (lower_snake, not a verb). Put what moves or lights together in
+  one `<g id=…>`; a part inside a part goes where it goes.
+- `data-hidden` on a part: hidden until a sentence shows it. `data-draw` on a `<line>`, `<polyline>`,
+  `<polygon>` or `<path>` with an id: undrawn until a sentence draws it along its length (a curve is
+  flattened to be measured); its arrowhead (`marker-end`) comes with its tip.
+- A **place** is a `<rect id=… data-place/>`. It is not drawn: a part moved there is centred in it, as
+  large as it holds. Draw the place at the size the part should have there.
+- **Colours by name**: `ink`, `paper`, `accent`, `accent2`, `muted` or `none`, the film's look
+  (`cast.look`), so a figure follows its film's ground. Inside `<g data-app="windows">` (or `browser`,
+  `excel`) that application's own colours by name (`screens.PALETTES`: `bar`, `body`, `text`, …): a
+  window looks like itself on any film's ground, as a screen does, and is still named, never a hex.
+- **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
+  (34 px) at the size it is shown, measured by the font's own advances (`screens.advance`), every
+  character one the font has. A text starting inside a rect, circle or ellipse stays inside it; one
+  starting outside does not run into it. Nothing drawn after a text (a filled shape, a line 6 px or wider,
+  a part moved there) lies over it.
+- **Readable on its ground**: a text is drawn in its colour where that keeps `stage.CODE_SEEN` (3:1, the
+  floor a code panel's tokens keep) against the filled shape under it, else in the film's ink, else its
+  paper, as a code panel draws a token it cannot see; gone quiet, it keeps that floor (`figure.need`).
+- **The allow-list** (`figure.ALLOWED`): every element and attribute a drawing may hold. A `<text>` takes
+  `x`, `y`, `font-family`, `font-size`, `font-weight`, `text-anchor`, `fill` (a name), `transform` and
+  `data-hidden`; it and every group above it is moved and scaled evenly, never turned, skewed, clipped,
+  masked, faded or spaced. Shapes take the presentation attributes the rasteriser draws (fill, stroke and
+  its width, dashes, caps, joins, opacities, markers, clip paths, masks). Anything else is refused with
+  what to write instead: `dominant-baseline="middle"` with the `y` its baseline is at, `letter-spacing`
+  with "set the words as they are". No text in a marker, mask or definition; no nested `<svg>`; no
+  `currentColor`; no number past 10,000; at most 1,500 elements, 24 deep. `url(#id)` is the only
+  reference.
+
+**A figure beat.** A beat whose `>` lines name a figure shows the figure and nothing else, for the whole
+beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for twice the time:
+
+| Line | Meaning |
+|---|---|
+| `pipe.show a, b` | the parts appear, or return to full strength |
+| `pipe.hide a` | the part leaves |
+| `pipe.quiet a` | the part goes quiet, and stays so until it is shown |
+| `pipe.look a, b` | look here: these parts (at most 3) at full strength, every other part quiet, until the sentence ends |
+| `pipe.draw line` | a `data-draw` line is drawn along its length |
+| `pipe.move part -> place` | the part travels on an arc to the place, at the place's size, arriving on its word (`-> home`: back) |
+| `pipe.tint part accent` | the part's shapes take a colour of the film by name (a mass its fill, a line its stroke); its words keep theirs, unless the part is the text |
+| `pipe.write text (new words)` | the text now reads that: what goes fades, the letters both share slide so the rest closes up, what comes fades in |
+| `hold` | nothing changes |
+
+At most three lines a sentence (`story.FIGURE_CHANGES`): something arrives, a line is drawn to it, a
+look at it; with `look`, most sentences need one or two. What a figure shows carries through the chapter,
+across stage beats; each chapter starts from the drawing as drawn. A part that has moved is drawn over
+what its group draws after it, the one moved last on top. A place drawn inside a part goes where its part
+goes.
+
+**What the stage decides.** Each change's time is the stage's for its kind (`ENTER`, `EXIT`, `FOCUS`,
+`LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A picture comes and goes through the paper:
+the one that leaves fades to the ground in the rest after its beat (gone `EXIT` before the stage's own
+members leave), the paper covers the stage while its members leave and arrive, and the one that comes
+fades in during the breath before its beat's first voice. Never two readable pictures at once, never
+during a sentence. Beats of one figure in a row are one picture. While the paper covers it, the stage is
+not drawn.
+
+**A card.** `T Same key, same slot` between two beats, before the first or after the last: one line of
+Geist SemiBold at 80 px (`figure.CARD_FONT`) alone on the paper, wholly in for `CARD_HOLD` (2 s), with
+no voice. At most `CARD_WORDS` (8) words fitting the safe width, every character one Geist has; never two
+in a row; never a term before its sentence. The stage is given the card as a beat of its own holding one
+silent sentence (`CARD_SILENCE`, 0.85 s), so the stage's own rest comes before it and after it: nothing
+of the next beat begins until its voice does, wherever a card came before it. Each card adds that
+sentence and one rest (`REST + EXIT + BREATH`), 3.35 s, to its chapter; the sentences after it and the
+chapter's end move later by that much in `film.json`, and the card has no entry there, since nothing is
+said.
+
+**What the parser refuses**, with the line (of the chapter, or of the drawing) and the reason: a part,
+place or verb the figure does not have; an `@word` not in its sentence; a `data-draw` the runtime cannot
+measure; anything outside the allow-list, with what to write instead; a character the font lacks, in a
+drawing, a `write` or a card; type under the floor, out of the frame, running out of the box it starts in
+or into one, or under something drawn after it, as drawn and at the end of every sentence; two texts that
+overlap while both can be read (a copy lying exactly on what it copies reads as one); a text tinted a
+colour that does not read on its ground; a term of the plan shown before the sentence that introduces it,
+or any later chapter's, at any moment, in one text, in a part's texts read in order or in all of them (a
+label on two lines), soft hyphens and invisible characters folded away; a part sent to a place it
+carries; a fourth line in a sentence; a look at more than three parts; a beat that mixes a figure with
+the stage or another figure. No number limits the parts at full strength at rest: the
+invented figures show 13 at once at the end of a sentence.
+
+**Findings.** What is wrong only for a moment (two texts crossing during a move, a shape passing over
+words, words out of the frame on the way, a part arriving while another leaves) is not refused: `pictures.figure.findings(chapter,
+plan, spoken=None)` returns (sentence, second, what), word times guessed without a voice.
+
+**The seam.** The stage knows of figures at one place, its last line:
+`stage, frame = figure.seam(stage, frame)`. A chapter with no figure beat and no card goes to the stage
+as it is and comes back untouched. Otherwise the stage is given the chapter with figure beats as holds and
+cards as beats of silence, and the timeline it returns carries the true speech times and the figures' and cards'
+tracks, which `frame` draws over it. Whoever stages a chapter (`stage.stage`) and asks for its frames
+(`stage.frame`, so `frames.render` and `frames.still`) gets figures without knowing of them.
+`pictures/__init__.py` imports the stage first, so the seam is in place before either module is used.
 
 ## The parts
 
@@ -166,11 +286,13 @@ nothing else reaches into it.
 | `writers` | model calls: started ahead, streamed, a second attempt for a slow one, one repair turn | prompt → text |
 | `cast` | the drawing notation, compiled to shapes; poses; what code enforces on a drawing | text → `Drawing` |
 | `screens` | the screen notation, laid out as a window in its application's colours; a `Drawing` with a box a part | text → `Screen`, `Drawing` |
+| `figure` | a figure's drawing and `>` lines read and checked; the state after each sentence | SVG, lines → `Figure`, `Change` |
 | `words` | the voice kept warm; sentences in, audio and word times out | sentence → samples, word times |
-| `pictures` | `stage`: who is where, when, as a timeline. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
+| `pictures` | `stage`: who is where, when, as a timeline. `figure`: figure beats and cards on the clock, drawn over the stage. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
+| `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
 
 The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT]` and `bin/film redo
 --film DIR --chapter N`, as `verifier/INTERFACE.md` fixes them. `--audience` is one sentence on who
@@ -179,7 +301,7 @@ place in their prompts, which is empty without one, so their prompts are then ex
 
 ## Polishing: the levers
 
-A polisher changes the text in a film's folder and looks again. Three commands serve it, none of
+A polisher changes the text in a film's folder and looks again. Four commands serve it, none of
 which calls a writer or a drawer:
 
 - `bin/film render DIR [--chapter N]` makes the film again from the folder's text: the same steps
@@ -203,15 +325,29 @@ which calls a writer or a drawer:
   are the command's own, left by a longer film, and are taken away.
 - `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size: the
   sentence's still, or the frame a player shows at that second (the one that started at or before it).
+- `bin/film lint DIR [--chapter N] [--json]` says what a viewer would see wrong in motion, which no
+  still shows: one line a finding, `sentence N (S s): what is wrong; what would fix it`, numbered as
+  `sheet` numbers sentences. Exit 0 with none, 1 with findings, 2 when the folder cannot be staged.
+  Its rules (`lint.py`, each written once; the tests run them too): every part a sentence points at
+  is ringed in view at full strength for `READ`, a word said last included; a close shot is not left
+  before its sentence ends; the camera moves once a sentence (twice for two fields of one window),
+  never swerves before arriving and never goes out and straight back; it never sets off toward a
+  member that comes in more than an entrance later, and nothing comes in or lands while it moves
+  (except into the shot it is heading for); no close view is held, and no glide set off in a
+  sentence, while members move under it; a window pointed at is read at 18 px; members, words, rest
+  and fill as the legibility tests have them; something moves in at most 30 % of a chapter's spoken
+  frames. A figure's own findings (`pictures/figure.findings`, with the voice's word times) join the
+  list in `lint.others`; the stage's rules read the stage's frame alone and say nothing while a figure
+  or a card covers it.
 
-Every refusal of these three is `film: <what, where, why>` (a file with its line, and the line
+Every refusal of render, sheet and still is `film: <what, where, why>` (a file with its line, and the line
 itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,
 names `plan.txt`), then, where a film exists, `nothing was changed`, and nothing after it. A path
 with no film is refused without creating anything; an `--out` in a folder that is not there makes
 the folder. Whatever the name `--out` gives, the bytes are PNG.
 
-Stills come from the stage, not the video: `make.staged` builds each chapter's timeline from the
-text as it is now, so a still can be looked at before rendering.
+Stills and lint come from the stage, not the video: `make.staged` builds each chapter's timeline from
+the text as it is now, so an edit can be looked at and linted before rendering.
 
 **A sentence's still is the picture that sentence leaves behind: every one of its own changes landed
 (its values, poses, moves and arrivals), its rings still lit, its lights on and the rest quiet, and
@@ -219,7 +355,12 @@ nothing of a later sentence begun.** It is the film's own frame at the sentence'
 moment its last change lands if that is later; where the film never shows that picture because the
 next sentence sets off first, it is drawn from the timeline stopped where the next one begins
 (`stage.still`, from the `rests` the stage records for each sentence). Whether a viewer has time to
-read that picture is `lint`'s question, not the still's.
+read that picture is `lint`'s question, not the still's. A figure's sentence is the same: its
+figure's changes landed, its look on, the figure in full, no later sentence's change begun
+(`figure.Timeline.stopped`); a card is no sentence and has no still, and the sentence after it is
+seen with the card gone. The polishing commands read a figure's drawing from `cast/<id>.svg` as
+`Folder.plan` does; a refusal from it names that file and its line, and editing only it makes again
+the chapters that show the figure.
 
 ## Rules for whoever changes this
 

@@ -21,7 +21,7 @@ import pytest
 
 import test_legible as legible
 from film import cast, make, screens, sound, story, words, writers
-from film.pictures import frames, stage
+from film.pictures import figure, frames, stage
 from test_make import Film, run
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -50,7 +50,10 @@ def quick(monkeypatch):
     """Pixels replaced by a digest of the timeline, which every frame is a pure function of (stage.Timeline);
     the sound by silence."""
     def render(tl, drawings, out):
-        out.write_bytes(hashlib.sha256(repr(tl).encode()).digest())
+        h = hashlib.sha256(repr(tl).encode())
+        for i in range(0, frames.frame_count(tl), 15) if getattr(tl, "figures", ()) else ():  # a figure's drawing too
+            h.update(stage.frame(tl, drawings, i).encode())
+        out.write_bytes(h.digest())
 
     monkeypatch.setattr(frames, "render", render)
     monkeypatch.setattr(sound, "track", lambda tl, spoken: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME,
@@ -183,11 +186,12 @@ def test_render_holds_a_film_to_what_make_holds_it_to(tmp_path, voice, quick, mo
     assert asked == ["How does a hash table handle collisions?"]
     edit(film / "plan.txt", "T How does a hash table handle collisions?", "T How does a zebra crossing stop traffic?")
     with pytest.raises(SystemExit, match=r"ch1.txt line 1: .*zebra"):  # the parser's own reason, as make's writer gets it
-        make.from_disk(make.Folder(film), None)
+        make.from_disk(make.Folder(film), None, held=True)
+    make.from_disk(make.Folder(film), None)  # sheet, still and lint look at what is there
     film = copy(tmp_path, "raft")
     plan = (film / "plan.txt").read_text()
     (film / "plan.txt").write_text(plan.replace("\nH 1", "\nC ghost | a ghost | sheet | idle | small\nH 1", 1))
-    make.from_disk(make.Folder(film), None)
+    make.from_disk(make.Folder(film), None, held=True)
     assert "film: note: no chapter uses ghost" in capsys.readouterr().err
 
 
@@ -301,8 +305,8 @@ def shown(svg: str) -> str:
 
 def stills(root: Path):
     """Every chapter of a film folder staged with the steady voice: (chapter, timeline, drawings)."""
-    text = (root / "plan.txt").read_text()
-    plan = story.parse_plan(text, sum(x.startswith("H ") for x in text.splitlines()))
+    text, figs = (root / "plan.txt").read_text(), {p.stem: p.read_text() for p in sorted((root / "cast").glob("*.svg"))}
+    plan = story.parse_plan(text, sum(x.startswith("H ") for x in text.splitlines()), figs)
     for n in range(1, len(plan.heads) + 1):
         ch = story.parse_chapter((root / f"ch{n}.txt").read_text(), plan, n)
         d = {m: legible._drawing((root / f"cast/{m}.txt").read_text(), plan.cast[m]) if m not in plan.screens
@@ -357,6 +361,16 @@ def left_behind(root: Path):
                     assert bool(stage.docked(here[a], t)) == bool(dock), f"{where}: {a} is not where it went"
             for a in here.values():
                 assert stage.place(a, t) == stage.place(a, t + 30), f"{where}: {a.id} is still moving"
+            if fig := (ch.figures[s.beat] if ch.figures else ""):  # a figure's sentence: its changes there, landed
+                mine = [e for e in st.events if e.sentence == k]
+                assert all(e.sentence <= k for e in st.events if e.t0 <= t), f"{where}: a later sentence's change began"
+                assert all(e.t1 <= t + 1e-6 for e in mine if e.verb != "look"), f"{where}: a change of its own has not landed"
+                tr = dict(st.tracks_of)[fig]
+                looks = [e.parts for e in mine if e.verb == "look"]
+                assert figure.moment(dict(st.figures)[fig], tr, t).lit == (looks[-1] if looks else ()), f"{where}: look"
+                assert max(o.alpha(t) for o in st.overlays if o.what == fig) == 1.0, f"{where}: the figure is not shown"
+                continue  # the stage under it is veiled and changes nothing
+            assert all(o.alpha(t) == 0 for o in getattr(st, "overlays", ())), f"{where}: a figure or card covers it"
             named = {x for c in s.changes for x in stage._named(c)}
             for a in here.values():
                 if named and a.kind != "link":  # a sentence that changes nothing leaves the light as it was
@@ -445,3 +459,64 @@ def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
     monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
     make.main(["make", "--request", "r", "--minutes", "1", "--out", str(tmp_path / "f"), "--audience", "Nurses."])
     assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses."), "code": 0}
+
+
+# A film with a figure and a card ------------------------------------------------------------------
+
+def figure_film(tmp_path) -> Path:
+    """Two chapters: the hash fixture's, on the stage alone, then test_figure's hashing film, which opens on a
+    card and draws its middle on the invented `hashing` figure (tests/fixtures/figures/)."""
+    import test_figure as TF
+    film = copy(tmp_path, "hash")
+    (film / "cast" / "hashing.svg").write_text(TF.SVG["hashing"])
+    head = TF.HASH_PLAN.split("\nH 1 ", 1)[1].replace("| hash function, remainder |", "| remainder |")
+    plan = (film / "plan.txt").read_text().replace(
+        "\nH 1 ", "\nF hashing | a key's trip through the hash function into its slot\nH 1 ", 1)
+    (film / "plan.txt").write_text(plan.rstrip("\n") + "\nH 2 " + head)
+    (film / "ch2.txt").write_text(TF.HASH.replace("*hash function*", "hash function"))
+    return film
+
+
+def test_render_sheet_and_still_read_a_film_with_a_figure_and_a_card(tmp_path, voice, quick, monkeypatch, capsys):
+    film = figure_film(tmp_path)
+    run(make.render(film), capsys)
+    m = json.loads((film / "film.json").read_text())
+    assert len(m["chapters"]) == 2 and "Added up, those three make fifty." in [s["text"] for s in m["sentences"]], m
+    out = run(make.render(film, 2), capsys).out.splitlines()
+    assert out == [f"chapter {film / 'ch2.mp4'}"]
+    drawn = []
+    monkeypatch.setattr(frames, "_png", lambda svg, out: drawn.append(svg) or out.write_bytes(b"png"))
+    make.sheet(film, None)
+    n = len(m["sentences"])
+    assert sum(svg.count('viewBox="0 0 1920 1080">') - 1 for svg in drawn) == n
+    assert any(">add the letters<" in svg for svg in drawn)  # the figure itself, on its sentences' tiles
+    make.still(film, n, None, None)
+    assert "still" in capsys.readouterr().out
+
+
+def test_a_refusal_from_a_figures_drawing_names_its_file_and_line(tmp_path):
+    film = figure_film(tmp_path)
+    svg = (film / "cast" / "hashing.svg").read_text().splitlines()
+    k = next(k for k, x in enumerate(svg, 1) if 'id="title"' in x)
+    svg[k - 1] = svg[k - 1].replace('id="title"', 'id="title" onclick="go()"')
+    (film / "cast" / "hashing.svg").write_text("\n".join(svg) + "\n")
+    code, out, err = cli("render", film)
+    lines = err.strip().splitlines()
+    assert code == 1 and lines[0].startswith(f"film: {film / 'cast' / 'hashing.svg'} line {k}: "), err
+    assert lines[1].strip() == svg[k - 1].strip() and lines[-1] == "nothing was changed", err
+
+
+def test_editing_only_a_figures_drawing_makes_again_the_chapter_that_shows_it_and_no_other(tmp_path, voice, quick, capsys):
+    film = figure_film(tmp_path)
+    run(make.render(film), capsys)
+    before = files(film)
+    edit(film / "cast" / "hashing.svg", ">add the letters<", ">add up the letters<")
+    run(make.render(film), capsys)
+    assert voice[-1:] != [] and [n for n in before if before[n] != files(film)[n]] == ["ch2.mp4", "film.mp4"]
+
+
+def test_a_still_holds_for_a_figure_sentence_and_the_sentence_after_a_card(tmp_path):
+    film = figure_film(tmp_path)
+    left_behind(film)
+    chs = list(stills(film))
+    assert chs[1][0].cards and any(chs[1][0].figures)  # the second chapter has both

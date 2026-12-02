@@ -14,7 +14,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 from . import story
 
@@ -182,11 +182,15 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
 
 # Laying it out ------------------------------------------------------------------------------------
 
+WEIGHTS = {400: "Geist-Regular.otf", 500: "Geist-Medium.otf", 600: "Geist-SemiBold.otf"}  # the Geist the frames have
+
+
 @functools.cache
-def _advances() -> dict[int, float]:
+def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
     """Each character's advance in Geist SemiBold, in ems, read from the font file the frames are drawn with
-    (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight."""
-    path = FONTS / "Geist-SemiBold.otf"
+    (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight.
+    Another weight's file when one is named: where each letter of a line set in it stands."""
+    path = FONTS / name
     b = path.read_bytes()
     u16 = lambda o: int.from_bytes(b[o:o + 2], "big")
     at = {b[12 + 16 * i:16 + 16 * i]: int.from_bytes(b[20 + 16 * i:24 + 16 * i], "big") for i in range(u16(4))}
@@ -213,13 +217,15 @@ def family(value: str) -> str:
     return "Geist Mono" if re.fullmatch(r"[\d\s.,:/+-]+", value) else "Geist"
 
 
-def advance(text: str, size: float, font: str = "Geist") -> float:
+def advance(text: str, size: float, font: str = "Geist", weight: int | None = None) -> float:
     """How wide a text is as a screen draws it in `font`: Geist Mono's MONO em a character, else Geist's own
-    advances, an arrow as Geist shapes it; a character Geist does not have (Chinese, Greek) a whole em."""
+    advances, an arrow as Geist shapes it; a character Geist does not have (Chinese, Greek) a whole em. With
+    a weight, Geist's advances at the nearest weight the frames have, instead of SemiBold's."""
     if font != "Geist":
         return len(text) * MONO * size
+    table = _advances(WEIGHTS[min(WEIGHTS, key=lambda w: abs(w - weight))]) if weight else _advances()
     plain = ARROW.sub("", text)
-    return (sum(_advances().get(ord(ch), 1.0) for ch in plain) + MONO * (len(text) - len(plain))) * size
+    return (sum(table.get(ord(ch), 1.0) for ch in plain) + MONO * (len(text) - len(plain))) * size
 
 
 def fit(text: str, width: float, size: float, font: str = "Geist") -> str:
@@ -532,6 +538,38 @@ def _window_buttons(w, y, colour) -> str:
     x = w - WINDOW_BUTTONS
     return (f'<g stroke="{colour}" stroke-width="1.8" fill="none"><line x1="{x}" y1="{y}" x2="{x + 14}" y2="{y}"/>'
             f'<rect x="{x + 42}" y="{y - 7}" width="14" height="14"/><path d="M{x + 84} {y - 7} l14 14 M{x + 98} {y - 7} l-14 14"/></g>')
+
+
+# For the manifest ---------------------------------------------------------------------------------
+
+LABEL_WORDS, LABEL_CHARS, MOST_LABELS = 4, 40, 80  # what the test reads as a window's label (verifier/INTERFACE.md)
+
+
+def labels(s: Screen) -> tuple[str, ...]:
+    """The texts the window shows as labels, exactly as they are drawn on it, each once: its title, menu, tabs,
+    sheet tabs, sidebar entries, buttons, column and section titles, the labels of its fields, rows, properties
+    and grids, and a grid's column heads. Never a value, a heading, a message or a note. A label drawn cut short,
+    or longer than the test takes one to be (LABEL_WORDS words as it counts them, LABEL_CHARS characters), is
+    left out: its words then count as words on screen, which only ever asks more of the film."""
+    menu = s.menu or (("File", "Home", "Insert", "Draw", "Page Layout", "Formulas", "Data", "Review", "View", "Help")
+                      if s.app == "excel" else ())
+    tabs = [t.lstrip("*") if s.app == "browser" else t for t in s.tabs]
+    want = [s.title, *menu, *tabs, *s.sheets, *(t.lstrip("*") for t in s.sidebar), *(b.lstrip("*") for b in s.buttons)]
+    for title, items in s.columns:
+        want.append(title)
+        for i in items:
+            if i.kind in ("section", "field", "row", "prop", "grid"):
+                want.append(i.label)
+            if i.kind == "grid":
+                want += i.extra
+    drawn = {unescape(t) for _, g in laid(s).base for t in re.findall(r"<text [^>]*>([^<]*)</text>", g)}
+    out = []
+    for t in want:
+        t = t.strip()
+        if t and t in drawn and t not in out and re.search(r"[A-Za-z0-9]", t) and len(t) <= LABEL_CHARS \
+                and len(re.findall(r"[a-z0-9]+(?:'[a-z]+)?", t.lower().replace("-", " "))) <= LABEL_WORDS:
+            out.append(t)
+    return tuple(out[:MOST_LABELS])
 
 
 # For the stage ------------------------------------------------------------------------------------

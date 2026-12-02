@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="ink"/>
+    </marker>
+  </defs>
+
+  <!-- the browser that wants the page, in its own colours: it is a real window, on any film's ground -->
+  <g id="browser" data-app="browser">
+    <rect x="80" y="40" width="560" height="160" rx="10" fill="body" stroke="frame" stroke-width="3"/>
+    <rect x="80" y="40" width="560" height="44" rx="10" fill="bar"/>
+    <rect id="address" x="100" y="104" width="520" height="70" rx="20" fill="readonly" stroke="edge" stroke-width="2"/>
+    <text x="130" y="152" font-size="36" fill="text">example.com</text>
+  </g>
+
+  <!-- the two ends, and a line down from each: time runs downward -->
+  <g id="client">
+    <rect x="410" y="250" width="300" height="90" rx="14" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="560" y="310" font-size="44" font-weight="600" text-anchor="middle">client</text>
+    <line x1="560" y1="340" x2="560" y2="920" stroke="muted" stroke-width="4"/>
+  </g>
+  <g id="server">
+    <rect x="1210" y="250" width="300" height="90" rx="14" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="1360" y="310" font-size="44" font-weight="600" text-anchor="middle">server</text>
+    <line x1="1360" y1="340" x2="1360" y2="920" stroke="muted" stroke-width="4"/>
+  </g>
+  <text id="client_state" x="100" y="420" font-size="38" fill="muted">closed</text>
+  <text id="server_state" x="1540" y="420" font-size="38" fill="muted">listening</text>
+
+  <!-- the three messages, each an arrow and what it carries -->
+  <line id="syn" data-draw="" x1="570" y1="430" x2="1350" y2="510" stroke="ink" stroke-width="5" marker-end="url(#arrowhead)"/>
+  <text id="syn_label" data-hidden="" x="960" y="425" font-family="Geist Mono" font-size="38" text-anchor="middle">SYN seq=100</text>
+  <line id="synack" data-draw="" x1="1350" y1="610" x2="570" y2="690" stroke="ink" stroke-width="5" marker-end="url(#arrowhead)"/>
+  <text id="synack_label" data-hidden="" x="960" y="610" font-family="Geist Mono" font-size="38" text-anchor="middle">SYN-ACK seq=300 ack=101</text>
+  <line id="ack" data-draw="" x1="570" y1="790" x2="1350" y2="870" stroke="ink" stroke-width="5" marker-end="url(#arrowhead)"/>
+  <text id="ack_label" data-hidden="" x="960" y="790" font-family="Geist Mono" font-size="38" text-anchor="middle">ACK ack=301</text>
+
+  <!-- the client's next number, counted on as it is used -->
+  <text id="next" x="100" y="560" font-family="Geist Mono" font-size="40" font-weight="500">next=100</text>
+
+  <!-- a packet that rides the first arrow -->
+  <g id="packet" data-hidden="">
+    <rect x="590" y="455" width="150" height="64" rx="10" fill="paper" stroke="accent" stroke-width="4"/>
+    <text x="665" y="500" font-family="Geist Mono" font-size="36" font-weight="500" text-anchor="middle">SYN</text>
+  </g>
+  <rect id="at_server" data-place="" x="1180" y="520" width="150" height="64"/>
+
+  <text id="name" data-hidden="" x="960" y="985" font-size="48" font-weight="600" text-anchor="middle">three-way handshake</text>
+</svg>

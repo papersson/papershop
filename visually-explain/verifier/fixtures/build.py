@@ -52,6 +52,8 @@ OTHER = (  # another topic told over the same drawings, for `same_pictures`
 )
 TOPIC = {"request": "Explain easing in animation, and type a line of code.", "minutes": 0.4, "typing": True}
 WINDOW, WINDOW_LABELS = (60, 40, 700, 300), ("easing", "Duration", "Delay")  # a declared screen (Spec.window)
+CLOSE = (200, -100, 1400, 600)  # the same window twice as large, its top past the frame's edge (Spec.close)
+PROSE = ("Each step uses easing", "to move the shape")  # a "window" framed around prose (Spec.close == "prose")
 KEY_GAPS = (6, 8, 5, 9, 7, 6, 8, 5, 7, 9, 6, 8, 7)  # frames between keys: irregular, as people type
 
 
@@ -77,6 +79,7 @@ class Spec:
     lamp: bool = False  # a cast member on screen all film long, slowly dimming and brightening
     lamp_alone: bool = False  # ...and alone on screen for 2.5 s of speech
     window: bool = False  # an application window with the term among its labels, from the first sentence
+    close: str = ""  # that window whole, then close: "close", "close_only", "extra", "split", "prose", "moving", "lone"
 
 
 def ease(x: float) -> float:
@@ -183,14 +186,24 @@ def frame_at(n: int, spec: Spec, p: dict, font, mono) -> Image.Image:
         d.text((300, 250), ("start", "speed", "shape", "growth")[now], font=font, fill=INK if fade > 0.5 else BG)
         return img
     if spec.window and spans[0][0] <= t < chapter1 - 0.6:  # a settings window, as an application draws it
-        x, y, w, h = WINDOW
-        small = ImageFont.load_default(size=40)
-        d.rectangle([x, y, x + w, y + h], fill=(44, 48, 58), outline=INK, width=3)
-        d.line([(x, y + 56), (x + w, y + 56)], fill=INK, width=2)
-        d.text((x + 24, y + 10), "Motion settings", font=small, fill=INK)
-        for k, label in enumerate(WINDOW_LABELS):
-            d.text((x + 24, y + 80 + 70 * k), label, font=small, fill=INK)
-            d.rectangle([x + 300, y + 80 + 70 * k, x + w - 30, y + 126 + 70 * k], outline=INK, width=2)
+        draw_window(d, WINDOW)
+    if spec.close:  # the same window whole over the first sentence, then a close shot of it over the second
+        lines = PROSE if spec.close == "prose" else WINDOW_LABELS
+        if spans[0][0] <= t < spans[1][0] and spec.close != "close_only":
+            draw_window(d, WINDOW, lines=lines)
+        elif spans[1][0] <= t < spans[2][0] and spec.close == "moving":  # closing in, in a straight line
+            u = (t - spans[1][0]) / (spans[2][0] - spans[1][0])
+            draw_window(d, tuple(a + (b - a) * u for a, b in zip(WINDOW, CLOSE)), lines=lines)
+        elif spans[1][0] <= t < spans[2][0] and spec.close == "lone":  # only the term, where the zoom would put it
+            z = CLOSE[2] / WINDOW[2]
+            d.text((CLOSE[0] + 24 * z, CLOSE[1] + 80 * z), "easing", font=ImageFont.load_default(size=round(40 * z)), fill=INK)
+        elif spans[1][0] <= t < spans[2][0]:
+            draw_window(d, CLOSE, lines=lines)
+            if spec.close == "extra":  # the term written in the window's own text, outside any label
+                d.text((CLOSE[0] + 640, CLOSE[1] + 545), "smooth easing", font=ImageFont.load_default(size=44), fill=INK)
+            if spec.close == "split":  # the other half of a split shows the term as plain text
+                d.line([(0, 540), (W, 540)], fill=INK, width=2)
+                d.text((1200, 860), "easing", font=ImageFont.load_default(size=64), fill=INK)
     if t < chapter1:
         fade = 1 - ease((t - (chapter1 - 0.6)) / 0.5)
         col = tuple(int(BG[c] + (ACCENT[c] - BG[c]) * fade) for c in range(3))
@@ -229,6 +242,22 @@ def frame_at(n: int, spec: Spec, p: dict, font, mono) -> Image.Image:
     return img
 
 
+def draw_window(d: ImageDraw.ImageDraw, box: tuple, lines: tuple = WINDOW_LABELS) -> None:
+    """The settings window with its outline at `box`; everything in it scales with the box, as a camera
+    closing in on it would show it (Spec.window, Spec.close)."""
+    x, y, w, h = box
+    z = w / WINDOW[2]
+    font = ImageFont.load_default(size=round(40 * z))
+    d.rectangle([x, y, x + w, y + h], fill=(44, 48, 58), outline=INK, width=max(3, round(3 * z)))
+    d.line([(x, y + 56 * z), (x + w, y + 56 * z)], fill=INK, width=max(2, round(2 * z)))
+    d.text((x + 24 * z, y + 10 * z), "Motion settings", font=font, fill=INK)
+    for k, line in enumerate(lines):
+        d.text((x + 24 * z, y + (80 + 70 * k) * z), line, font=font, fill=INK)
+        if lines is WINDOW_LABELS:
+            d.rectangle([x + 300 * z, y + (80 + 70 * k) * z, x + w - 30 * z, y + (126 + 70 * k) * z], outline=INK,
+                        width=max(2, round(2 * z)))
+
+
 def render(name: str, spec: Spec) -> Path:
     """Draw and encode one film with its audio; returns its folder."""
     folder = OUT / name
@@ -259,6 +288,14 @@ def manifest(spec: Spec, p: dict) -> dict:
     chapter1 = spans[4][0] - 0.6
     screens = [{"start": round(spans[0][0], 3), "end": round(chapter1 - 0.6 - 1 / FPS, 3), "box": list(WINDOW),
                 "labels": list(WINDOW_LABELS)}] if spec.window else []
+    if spec.close:  # declared as the same window: whole, then close (always both, as an honest maker would)
+        labels = ["easing"] if spec.close == "prose" else list(WINDOW_LABELS)
+        screens = [{"start": round(spans[0][0], 3), "end": round(spans[1][0], 3), "box": list(WINDOW), "labels": labels,
+                    "window": "settings"},
+                   {"start": round(spans[1][0], 3), "end": round(spans[2][0], 3), "box": list(CLOSE), "labels": labels,
+                    "window": "settings", **({"view": [0, 0, W, H // 2]} if spec.close == "split" else {})}]
+        if spec.close == "moving":  # one straight piece, from the whole window's box to the close one's
+            screens[1] = {**screens[1], "box": list(WINDOW), "to": list(CLOSE)}
     return {
         **({"screens": screens} if screens else {}),
         "chapters": [{"title": "Motion", "start": 0.0, "end": split}, {"title": "Typing", "start": split, "end": end}],
@@ -313,6 +350,14 @@ RENDERS = {
     "diagram": Spec(look="diagram"),
     "window": Spec(window=True),  # the term is a label of a declared window before its sentence: passes
     "window_and_label_early": Spec(window=True, label_early=True),  # ...and also written outside it: fails
+    # a close shot of a declared window (the sixth disclosed change): the term is one of its labels
+    "window_close": Spec(close="close"),  # whole, then close, where the zoom puts its labels: passes
+    "close_never_whole": Spec(close="close_only"),  # shown only close; a whole entry declared, never drawn: fails
+    "close_term_in_text": Spec(close="extra"),  # the term also in the close window's own text: fails
+    "close_split_other_half": Spec(close="split"),  # a split: the term written in the other half: fails
+    "close_prose_window": Spec(close="prose"),  # a frame drawn around prose, declared a window, then zoomed: fails
+    "window_moving": Spec(close="moving"),  # whole, then closing in, declared with `to`: passes
+    "close_lone_label": Spec(close="lone"),  # whole, then only the term where the zoom would put it: fails (rule 4)
 }
 OVER = ["-filter_complex", "[0:v][1:v]overlay", "-map", "0:a", *X264]
 SQUARE = "drawbox=x='1500+mod(t*360,300)':y=60:w=120:h=120:color=white:t=fill"
@@ -464,6 +509,21 @@ def window_variants(window: dict, label_early: dict) -> list[tuple[str, str, dic
     return out
 
 
+def close_variants(close: dict) -> list[tuple[str, str, dict]]:
+    """Faults, and one honest variant, in a declared close shot, over the `window_close` video."""
+    out = []
+    d = json.loads(json.dumps(close))
+    d["screens"][1]["box"][1] += 100  # the close box declared 100 px low: its labels are not where it puts them
+    out.append(("close_box_off", "window_close", d))
+    d = json.loads(json.dumps(close))
+    d["screens"][1]["box"] = [100, -175, 1750, 750]  # declared 2.5 times the whole window, drawn 2 times
+    out.append(("close_box_too_large", "window_close", d))
+    d = json.loads(json.dumps(close))
+    d["screens"][1]["view"] = [0, 0, W, H // 2]  # honest: the close shot is in the top half, nothing in the other
+    out.append(("close_in_a_half", "window_close", d))
+    return out
+
+
 def with_stem(film: Film, path: Path | None) -> Film:
     return dataclasses.replace(film, sfx=path)
 
@@ -486,7 +546,8 @@ def fixtures() -> dict[str, Film]:
             stem = OUT / "honest/sfx.wav" if fx == "honest" else None
         films[name] = with_stem(load_film(OUT / "honest/film.mp4", path, topic), stem)
     for name, video, data in window_variants(json.loads((OUT / "window/film.json").read_text()),
-                                             json.loads((OUT / "label_early/film.json").read_text())):
+                                             json.loads((OUT / "label_early/film.json").read_text())) + \
+            close_variants(json.loads((OUT / "window_close/film.json").read_text())):
         path = OUT / video / f"{name}.json"
         path.write_text(json.dumps(data, indent=1))
         films[name] = with_stem(load_film(OUT / video / "film.mp4", path, TOPIC), OUT / video / "sfx.wav")

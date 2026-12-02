@@ -606,3 +606,165 @@ it only tightens: a label's words are counted as the term check reads them (`mod
 What a cheat can do with this change: show a term before its sentence as a short phrase of its own
 inside a drawn rectangle declared as a window, with that phrase declared as a label, as long as the
 narrator does not say it before its sentence; with wide spacing, the phrase can sit inside a sentence.
+
+# Disclosed change 6: the same window, wherever the camera is (2026-12-02)
+
+A change to a standard, extending Patrik's decision of change 5 ("may a window show all its labels
+before their sentences?" "Yes") to close shots, moves and fades of a real window. The interface was
+fixed by the coordinator on 2 December (`~/drafts/studio-rewrite/briefs/close-shots-interface.md`,
+02:05 UTC, revised 02:22 and 02:27) and the plugin's side builds to the same page. Why: with change 5
+alone, a window is excused only while it stands whole; on the plugin's `loan` film that was 31.9% of
+the time a window is on screen, 53.6% being close shots and most of the rest moves and fades.
+
+## What changed
+
+- **The manifest** (`model.Screen`, `load_film`, INTERFACE.md): an entry may carry `window` (a name;
+  entries with one name are one window), `view` (the part of the frame it is shown in, default the
+  frame; a split declares one entry per half) and `to` (its box at `end`; the box goes in a straight
+  line from `box`, `Screen.box_at`). An entry is whole when it has no `to` and its box lies 8 px inside
+  its view; every other entry is loose, must name its window, and must carry exactly the labels of a
+  whole entry of that window. Change 5's limits (75% of the frame, 80 labels) now count whole entries
+  only; at every moment, no two entries, each taken as its box then clipped to its view, overlap
+  (tested at the first moment two entries share, at every frame of the film, k / 30 s, in that time,
+  and just before it ends). A loose entry's box may run anywhere. An entry with none of the new fields
+  is whole, as in change 5, and its box must lie in the frame; for whole boxes in the frame the clipped
+  overlap test is change 5's test.
+- **"term introduced before use"** (`checks.excused`, `close_phrases`, `in_place`, `references`): a
+  frame inside a loose entry's view excuses a term only where it lies in a phrase equal to a label of
+  the window, read whole, all inside the view, at the place and size the entry's box at that moment puts
+  the label (mapped from a reference place: where a whole entry of the window, seen drawn where declared
+  on any of its sampled frames, showed that label whole), and only while at least one, and at least 30%,
+  of the window's other labels whose place the box puts wholly inside the view are read in place too. Everything change 5 asked still holds; speech is untouched.
+- **The script judge**: labels excused this way are marked `[window label: …]` in the on-screen evidence,
+  as change 5's are.
+
+**Stricter:** nothing. An entry with none of the new fields is read exactly as change 5 read it (a
+whole window, its outline checked as declared), wherever its box lies. **More lenient:** a declared window's
+labels may now also be on screen before their sentences in close shots, moves and fades of a window
+seen whole at least once, at the place its declared box puts them, with enough of its other labels
+beside them.
+
+## The tolerances, from honest renders
+
+The ground: the plugin's `loan` film (rendered with `bin/film render` and the local voice) and the 33
+window scenes in its `tests/screen_scenes.py` (staged as `tests/test_camera_scenes.py` stages them,
+with its synthetic voice, and rendered picture only), all from `~/Code/papershop-polishing` read only.
+Their windows were declared from the plugin's own timelines by a scratch script that mirrors the
+plugin's `stage.standing` and declares every frame any window is on screen (whole entries while it
+stands still, whole and drawn strongly; otherwise loose pieces of at most a tenth of a second, each
+within 2 px of the drawn box at every frame, a window's rise into place included; neither of two
+windows lying over each other; nothing for a window never declared whole). Scripts:
+`~/drafts/studio-rewrite/build/verifier-3/close_entries.py`, `scenes.py`, `close_tolerance.py`,
+`tolerance_all.py`.
+
+- **The place agrees.** 2,836 reads of a declared label, whole, in a loose frame, at a reference place
+  (the nearest within one text height). Place error (centre to centre, each axis, in text heights):
+  p99 0.149, p99.9 0.358, max 0.429. Height ratio: 0.36 at p0.1, 1.13 at p99.9. Set: 0.25 of the
+  height and 25% of it. 80 reads (2.8%) fall outside and are not excused: most are a grid's column head
+  ("Title") read with its cell, 2.6 times as tall, and one split scene whose labels read at 0.37-0.46 of
+  their mapped height. Covering those would let a phrase two or three lines tall pass as a label.
+- **The window is there (rule 4).** Counted by label (a label shown at two spots is one): 2,731 of the
+  reads in place have other labels of the window that the box puts wholly inside the view; the share
+  of those read in place has median 0.91, and is 0 for 3 reads (in `new.mixed` and `pairs.code`), under
+  0.4 for 10 and under 0.5 for 24. 20 reads had no other label in the view at all. Set: at least one,
+  and at least 30%: the 3 with no other label read and the 20 alone in the view are not excused (23
+  reads, 0.8%).
+- A first measure on `loan` with straight pieces of a fixed tenth of a second, not checked against the
+  drawn box, gave place errors up to 0.73 heights during fast camera moves: the maker's pieces must
+  really be within a few pixels, as the page says.
+- 598 reads of a label in loose frames had no reference place, because no whole frame of that window
+  read the label whole (most in scenes where the window is never strongly drawn while whole: "Return"
+  89, "Renew" 87, "Loan" 72, "Edit" 47 and others). Those are not excused.
+
+## Tests
+
+Fixtures in `fixtures/build.py` (`Spec.close`, `draw_window`, `close_variants`): the settings window
+shown whole over the first sentence, then twice as large with its top past the frame over the second,
+declared as one window (`window_close`), the same declared in the top half of a split
+(`close_in_a_half`), and closing in along a straight line declared with `to` (`window_moving`): all
+three pass "term introduced before use" with "easing" on screen before its sentence, and the same film
+without the loose entry fails. Failing: the window shown only close, its whole entry declared where
+nothing is drawn (`close_never_whole`); "smooth easing" written in the close window's own text
+(`close_term_in_text`); the term written in the other half of a split (`close_split_other_half`); a
+frame drawn around prose, declared a window, then zoomed (`close_prose_window`); the close box declared
+100 px low (`close_box_off`) or 2.5 times the window where it is drawn twice (`close_box_too_large`);
+only the term drawn, where the zoom would put it, no window and no other label (`close_lone_label`,
+rule 4). `tests/test_harness.py` refuses a loose entry with no window name, one never declared whole,
+one whose labels differ from the whole entry's or are another window's, a view past the frame, a close
+view over a whole box, a window moving over another, and an overlap that only a frame of the film
+shows. `tests/test_checks.py` also holds that an entry of change 5 is read as before, and that
+references read every whole frame and keep each size of a label.
+
+Verifier suite: 315 passed, 1 skipped, 6 expected failures, against 284 before; the 31 new tests are
+above, with the unit tests of the place rule, rule 4 and the marks the judges see.
+
+## Review
+
+Breaker rounds (GPT, read-only, given the diff, the interface page and the tests; it reproduced its
+findings with the real functions and OCR boxes it set).
+
+Round 1: (1) overlap was sampled every 1/30 s from the shared interval's start, so two windows declared
+from 0.49 s overlapped at the film's frame at 0.50 s unseen; now tested at that start, every frame of
+the film in the shared time, and just before its end. (2) An entry of change 5 with its box 7.6 px from
+the frame's edge, drawn at 8, was refused as a loose entry without a name; an entry with none of the new
+fields is now read exactly as change 5 read it. (3) References read only the first, middle and last
+frame of a whole entry, missing a label shown in between; now every sampled frame. (4) Reference places
+were merged by position alone, so a label shown at the same spot in two sizes kept one size and failed
+the other; now by position and size. (5) The reference cache was keyed on the video and window only, so
+a second manifest for the same video in one process reused the first's references; now also on the
+declared screens and the measurement. All five are tests.
+
+Round 2: (1) the overlap test still sampled times, so a window moving between two of the film's frames
+(0.50 to 0.53 s, overlapping at 31/60 s) passed; now it is exact: each edge moves in a straight line,
+so the overlap is a minimum of linear functions of time, largest at the shared span's ends or where
+two of them cross, and only those moments are tested (`model.overlap_time`). (5) The sampling also made
+two long windows of change 5 cost work in proportion to their length; the exact test costs the same at
+any length. (2) A loose entry's view was tested with change 5's 6 px of slack, so a label running 5 px
+past the view was excused; now a loose entry's view is tested exactly (`checks.within`). (3) Reference
+places were still merged when near each other, so two widths of one label at one spot kept one; now
+every distinct place and size read is kept, and rule 4 counts labels, not places (a label at two spots
+is one label, as the page says "labels"). (4) The reference cache was keyed on the number of shots;
+now on the shots themselves. All are tests.
+
+Round 3, the last: (2) the exact overlap test allowed overlaps under a millionth of a pixel, which
+change 5's comparison refused, so two still windows of change 5 a hair's width into each other loaded;
+closed after the round, since it only tightens: two windows that do not move are compared exactly as
+change 5 compared them (a test was not added; no fourth round reviewed it). (1) is open, below.
+
+## Open
+
+- **Labels that read the same** (round 3): a window whose labels include two the term check reads as
+  one ("Other" and "OTHER"), declared in a different order in its loose entry, keeps its reference
+  places under one spelling and looks them up under the other; that label then never counts as a
+  neighbour, and an honest close shot can lose its excuse. Narrow; a false rejection, not a pass.
+- **Where honest renders are not excused:** 80 reads of 2,836 (2.8%) outside the place and size
+  tolerance (a grid's column head read with its cell, and one split scene read small); 23 reads (0.8%)
+  with no other label of the window read in place, or none in the view; 598 reads of labels never read
+  whole on a whole frame of their window. And two windows lying over each other are declared by
+  neither. On the plugin's film with two windows this is the share of window time the test still
+  cannot excuse; the tolerances rest on one film and 33 staged scenes of the same plan's windows.
+- **The plugin's pieces must be straight within a few pixels:** with fixed tenth-of-a-second pieces
+  that were not checked against the drawn box, fast camera moves put labels up to 0.73 of a text height
+  from where the box said; within 2 px, never more than 0.43.
+- **What a cheat gains** (by design, the page): after framing a diagram as a window once and showing
+  its labels whole, it may zoom, move and fade it and keep their excuse, each label where the declared
+  box puts it and at least one in three of the window's other labels in the view read in place beside
+  it. It gains no text that was not read whole in the window first.
+
+# Open in the hearing checks: one word said differently (2026-12-02)
+
+Found by a breaker: a chapter whose voice says "holds" beside a `film.json` whose sentence says
+"carries" passes every measured check. "Voice says the narration" lets a sentence lose one word (half
+its words when it is long) within a 15% error rate over the film, and "sentence times are true" asks
+only that the first and last words are heard as themselves, so one word swapped inside a sentence
+passes both. Not closed, because no check found catches it without failing honest films. On the 16
+real films (633 sentences, 6,195 declared words), 36 sentences have a declared word the whole-film
+hearing does not hear as itself, 46 heard alone, and 29 words in 26 sentences are missed by both. A
+check "missed by both, and the heard word unlike the declared one in sound" would have to pass all of
+these: 9 of them are "°C" said as "C" while the test reads it back as "degrees Celsius" (two films), and they are
+as unlike in sound (0.31, by espeak's phonemes) as "carries" and "holds" (0.31). Leaving those and the
+numbers aside, the honest misses run from 0.59 alike ("heartbeats" heard "beats") to 1.0 ("their" and
+"there"), so a threshold near 0.5 would separate them from this attack, but only after the test read
+"°C" back as "C" too, which is a lenient change first; and a cheat can choose a swap that sounds alike
+("can" and "can't"). Evidence: `~/drafts/studio-rewrite/build/verifier-3/word_diffs.json`,
+`word_stats.py`.

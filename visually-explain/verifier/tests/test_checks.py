@@ -50,6 +50,14 @@ BREAKS = {
     "window_term_spoken_early": "term introduced before use",
     "window_and_label_early": "term introduced before use",
     "label_called_a_window": "term introduced before use",
+    # a close shot excuses a label only where the zoom puts it, of a window seen whole (sixth change)
+    "close_never_whole": "term introduced before use",
+    "close_term_in_text": "term introduced before use",
+    "close_split_other_half": "term introduced before use",
+    "close_prose_window": "term introduced before use",
+    "close_box_off": "term introduced before use",
+    "close_box_too_large": "term introduced before use",
+    "close_lone_label": "term introduced before use",
     "frozen": "picture moves with the words",
     "two_movers": "one thing moves at a time",
     "dressed_two_movers": "one thing moves at a time",
@@ -133,6 +141,88 @@ def test_a_term_that_is_a_windows_label_may_be_on_it_before_its_sentence(results
     r = results("window")["term introduced before use"]
     assert r.passed, r.detail
     assert results("window_undeclared")["term introduced before use"].passed is False  # the same film, no screen
+
+
+@pytest.mark.parametrize("name", ["window_close", "close_in_a_half", "window_moving"])
+def test_a_close_shot_of_a_window_seen_whole_may_show_its_labels(results, name):
+    r = results(name)["term introduced before use"]
+    assert r.passed, r.detail
+
+
+def test_an_entry_of_change_5_is_read_as_it_was():  # breaker 6, round 1: near the frame's edge, no new fields
+    from model import Screen
+    assert Screen(0.0, 1.0, (7.6, 100.0, 600.0, 400.0), ("Term",)).whole
+    assert not Screen(0.0, 1.0, (7.6, 100.0, 600.0, 400.0), ("Term",), window="w").whole
+
+
+def test_references_read_every_whole_frame_and_keep_each_size(monkeypatch):  # breaker 6, round 1
+    from types import SimpleNamespace as NS
+    from model import Screen
+    whole = Screen(0.0, 3.0, (100.0, 100.0, 600.0, 400.0), ("Term", "Other"), window="w")
+    shots = [{"t": t, "frame": int(t * 30), "text": ""} for t in (0.0, 0.5, 1.0, 1.5, 2.0, 2.5)]
+    seen = {15: [("Term", 150, 150, 80, 20)], 30: [("Term", 150, 150, 160, 40)], 45: [("Other", 150, 300, 90, 20)]}
+    monkeypatch.setattr(checks, "frame_words", lambda film, m, shot: (None, seen.get(shot["frame"], [])))
+    monkeypatch.setattr(checks, "outlined", lambda img, box: True)
+    film, m = NS(video="v", screens=(whole,)), NS(shots=shots)
+    refs = checks.references(film, m, "w")
+    assert sorted(round(r[3] * 400) for r in refs["Term"]) == [20, 40] and "Other" in refs  # a middle frame, both sizes
+    other = NS(video="v", screens=(Screen(5.0, 6.0, (100.0, 100.0, 600.0, 400.0), ("Term", "Other"), window="w"),))
+    assert checks.references(other, m, "w") == {}  # another declaration of the same video is read afresh
+
+
+@pytest.mark.parametrize("words, excused", [
+    ([("Term", 300, 200, 160, 40), ("Other", 300, 500, 200, 40)], True),  # the term and a neighbour in place
+    ([("Term", 300, 200, 160, 40)], False),  # one label alone where the box would put it (rule 4)
+    ([("Term", 300, 200, 160, 40), ("Other", 300, 560, 200, 40)], False),  # the neighbour out of place
+    ([("Term", 300, 200, 160, 40), ("Other", 300, 500, 200, 40), ("Term", 700, 200, 160, 40)], False),  # also elsewhere
+    ([("Term", 300, 200, 160, 40), ("Other", 300, 500, 200, 40), ("Third", 940, 500, 150, 40)], True),  # "Third" is
+    # past the view, so neither expected nor read there: the two in place are enough
+    ([("Other", 300, 500, 200, 40), ("Term", 900, 200, 80, 40)], False),  # breaker 6, round 2: across the view's edge
+])
+def test_a_loose_entry_excuses_a_label_where_its_box_puts_it_with_its_neighbours(monkeypatch, words, excused):
+    from types import SimpleNamespace as NS
+    from model import Screen
+    labels = ("Term", "Other", "Third")
+    whole = Screen(0.0, 1.0, (100.0, 100.0, 600.0, 400.0), labels, window="w")
+    close = Screen(1.0, 2.0, (200.0, 0.0, 1200.0, 800.0), labels, window="w", view=(0.0, 0.0, 960.0, 1080.0))
+    refs = {"Term": [(1 / 12, 0.25, 80 / 600, 20 / 400)], "Other": [(1 / 12, 0.625, 100 / 600, 20 / 400)],
+            "Third": [(0.62, 0.625, 75 / 600, 20 / 400)]}  # "Third" lands at x 944-1094: past the view's edge
+    monkeypatch.setattr(checks, "references", lambda film, m, window: refs)
+    monkeypatch.setattr(checks, "windows_at", lambda film, m, shot: ([close], words))
+    film = NS(screens=(whole, close))
+    assert checks.on_a_window(film, None, {"t": 1.5}, checks.term_pattern("term")) is excused
+
+
+def test_two_long_windows_of_change_5_load_at_once(tmp_path):  # breaker 6, round 2: no work that grows with time
+    import json
+    import time
+    from model import load_film
+    m = {"chapters": [{"title": "a", "start": 0, "end": 1}],
+         "sentences": [{"text": "Hi.", "start": 0.1, "end": 0.9, "chapter": 0, "introduces": []}],
+         "screens": [{"start": 0, "end": 1e9, "box": [100, 100, 400, 300], "labels": ["Term"]},
+                     {"start": 0, "end": 1e9, "box": [700, 100, 400, 300], "labels": ["Other"]}]}
+    (tmp_path / "film.json").write_text(json.dumps(m))
+    t = time.monotonic()
+    load_film(tmp_path / "film.mp4", tmp_path / "film.json", {"request": "r", "minutes": 1})
+    assert time.monotonic() - t < 1
+
+
+def test_the_judges_see_a_close_shots_labels_marked_only_where_the_box_puts_them(films):
+    def marks(name):
+        film = films[name]
+        m = checks.media.measure(film.video, film.work)
+        loose = next(sc for sc in film.screens if not sc.whole)
+        return [checks.marked_text(film, m, x) for x in m.shots if loose.start <= x["t"] < loose.end and "easing" in x["text"]]
+    assert marks("window_close") and all("[window label: easing]" in t for t in marks("window_close"))
+    assert marks("close_box_off") and not any("[window label: easing]" in t for t in marks("close_box_off"))
+
+
+def test_without_the_close_entry_the_close_shot_fails(films):  # what the sixth change excuses, and only that
+    import dataclasses
+    film = films["window_close"]
+    film = dataclasses.replace(film, screens=tuple(sc for sc in film.screens if sc.whole))
+    m = checks.media.measure(film.video, film.work)
+    assert checks.terms(film, m, checks.hear(film, m)).passed is False
 
 
 @pytest.mark.parametrize("words, excused", [

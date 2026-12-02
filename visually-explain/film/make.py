@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, folder, screens, sound, story, words, writers
+from . import cast, folder, lint, screens, sound, story, words, writers
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -176,7 +176,8 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     said = asyncio.gather(*(film.say(n, s.text) for s in ch.sentences))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
-    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
+    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
+                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})))  # a figure's drawing too
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
@@ -206,7 +207,10 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     return film.f.commit_chapter(work, k, {
         "frames": frames.frame_count(tl), "keys": list(tl.keys),
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
-                      for s, (a, b) in zip(ch.sentences, tl.sentences)]})
+                      for s, (a, b) in zip(ch.sentences, tl.sentences)],
+        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen)),
+                     "window": who, **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
+                    for who, a, b, box, view, to in stage.standing(tl, drawings)]})
 
 
 async def finish(film: Film, entries: list[Path]) -> None:
@@ -237,6 +241,8 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
     film.f.write("plan.txt", text)
+    for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
+        film.f.write(f"cast/{f.id}.svg", f.source)
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
@@ -262,8 +268,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     """Chapter n written again (with the note to its writer), and every other chapter reused as it is."""
     warm()
     film = Film(root)
-    text = (film.f / "plan.txt").read_text()
-    plan = film.plan = story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()))
+    plan = film.plan = film.f.plan()
     if not 1 <= n <= len(plan.heads):
         raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
     for m in plan.cast.values():
@@ -289,10 +294,11 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     await finish(film, [e for _, e in done])
 
 
-def from_disk(f: Folder, only: int | None = None):
+def from_disk(f: Folder, only: int | None = None, held: bool = False):
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
-    with the parser's message and its line, before anything is written."""
+    with the parser's message and its line, before anything is written. `held` (render) holds the film to
+    what make holds it to as well: what was asked is named, as the title says it."""
     def read(name):
         try:
             data = (f / name).read_bytes()
@@ -314,6 +320,8 @@ def from_disk(f: Folder, only: int | None = None):
         try:
             return parse(text), text
         except story.Refusal as r:
+            if (svg := re.match(r"cast/([\w-]+)\.svg: (.*)", r.reason, re.S)) and svg[1] in figures:
+                raise at(f"cast/{svg[1]}.svg", figures[svg[1]], r.line, svg[2]) from None  # the figure's own line
             if name != "plan.txt" and (idle := re.search(r"no chapter uses ([^;\n]+)[^\n]*", str(r))):
                 # a member the plan declares and no chapter uses is the plan's line, not the chapter's
                 first = idle[1].split(", ")[0]
@@ -321,14 +329,15 @@ def from_disk(f: Folder, only: int | None = None):
                 raise at("plan.txt", "\n".join(plans), k, idle[0]) from None
             raise at(name, text, r.line, str(r).split(": ", 1)[1]) from None
 
-    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines())))
+    figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}  # as Folder.plan reads them
+    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures))
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
         raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")
     # held to what make holds a film to; the title says what was asked, in the asker's words (prompts/plan.md)
-    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, plan.title))
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, plan.title if held else ""))
                 for n in ([only] if only else range(1, len(plan.heads) + 1))}
-    if len(chapters) > 1:  # what make only notes for a longer film, render notes too
+    if held and len(chapters) > 1:  # what make only notes for a longer film, render notes too
         for check in (lambda: story.check_cast(plan, [story.named(ch) for ch, _ in chapters.values()]),
                       lambda: story.check_request(plan.title, [ch for ch, _ in chapters.values()])):
             try:
@@ -364,7 +373,7 @@ def output(out: Path) -> Path:
 async def render(root: Path, only: int | None = None) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
     not change keeps its voice, and a chapter that did not change its file."""
-    plan, chapters, drawn = from_disk(folder_of(root), only)
+    plan, chapters, drawn = from_disk(folder_of(root), only, held=True)
     film = Film(root)
     film.plan, film.look = plan, cast.look(plan)
     for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
@@ -377,9 +386,10 @@ async def render(root: Path, only: int | None = None) -> None:
     film.f.tidy(len(plan.heads))
 
 
-def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
+def staged(root: Path, voices: bool = False) -> list[tuple]:
     """Each chapter's timeline from the folder's text as it is now, with the drawings it shows: what a
-    still is drawn from, with no video made or read. A sentence not spoken before is spoken now."""
+    still is drawn from, with no video made or read. A sentence not spoken before is spoken now. With
+    `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = folder_of(root)
     plan, chapters, drawn = from_disk(f)
     look = cast.look(plan)
@@ -390,7 +400,8 @@ def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
         for n, (ch, _) in chapters.items():
             used = sorted(story.named(ch) & set(plan.cast))
             d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
-            out.append((ch, stage.stage(ch, plan, d, [s.result() for s in spoken[n]], look), d))
+            said = [s.result() for s in spoken[n]]
+            out.append((ch, stage.stage(ch, plan, d, said, look), d) + ((said,) if voices else ()))
     return out
 
 
@@ -459,7 +470,13 @@ def main(argv=None) -> int:
     which.add_argument("--sentence", type=int)
     which.add_argument("--at", type=float)
     r.add_argument("--out", type=Path)
+    r = sub.add_parser("lint", help="what a viewer would see wrong in motion, sentence by sentence; exit 1 with findings")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
+    r.add_argument("--json", action="store_true", help="the findings as a list of objects")
     a = p.parse_args(argv)
+    if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
+        sys.exit(lint.main(a.film, a.chapter, a.json))
 
     async def run():
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings

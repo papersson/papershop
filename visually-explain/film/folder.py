@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, story, words
+from . import cast, screens, story, words
 from .pictures import frames
 
 HELPERS = ["voice pool (film.words) kept warm between films, idle for at most 30 minutes"]
@@ -67,6 +67,13 @@ class Folder:
         with open(self.root / "times.jsonl", "a") as f:
             f.write(json.dumps({"step": step, "start": round(start - self.t0, 3), "end": round(end - self.t0, 3),
                                 "after": after}) + "\n")
+
+    def plan(self) -> story.Plan:
+        """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
+        plan is read back from its folder."""
+        text = (self.root / "plan.txt").read_text()
+        drawings = {p.stem: p.read_text() for p in sorted((self.root / "cast").glob("*.svg"))}
+        return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
 
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
@@ -134,12 +141,13 @@ class Folder:
 def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
     """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first."""
     metas = [json.loads((e / "meta.json").read_text()) for e in entries]
-    chapters, sentences, sounds, t = [], [], [], 0.0
+    chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
         chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
         sentences += [{"text": s["text"], "start": round(t + s["start"], 4), "end": round(t + s["end"], 4),
                        "chapter": n, "introduces": s["introduces"]} for s in m["sentences"]]
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
+        shown += [{**s, "start": round(t + s["start"], 4), "end": round(t + s["end"], 4)} for s in m.get("screens", ())]
         t += m["frames"] / frames.FPS
     fx = np.concatenate([_fit(np.load(e / "fx.npy"), m["frames"]) for e, m in zip(entries, metas)])
     if sounds:
@@ -148,10 +156,92 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
         os.replace(tmp, folder / "sfx.wav")
-    folder.write("film.json", json.dumps({"chapters": chapters, "sentences": sentences, "sounds": sounds,
-                                          "helpers": HELPERS}, indent=1))
+    manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}
+    if shown := windows(shown):  # a film without a window writes exactly what it did before
+        manifest["screens"] = shown
+    folder.write("film.json", json.dumps(manifest, indent=1))
     frames.join([e / "pic.mp4" for e in entries], [e / "sound.m4a" for e in entries], folder / "film.mp4")
     return folder / "film.mp4"
+
+
+MOST_FRAME = 0.75  # of the frame, at most, the windows shown at once cover together (verifier/INTERFACE.md)
+
+
+INSET = 8  # px a whole window's box keeps inside its view (verifier/INTERFACE.md)
+
+
+def whole(s: dict) -> bool:
+    """A `screens` entry with no `to` whose box lies inside its view (the whole frame unless it says) by INSET;
+    else it is loose: a close shot, a window on the move, coming in, going or quiet, its box running anywhere."""
+    (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
+    return "to" not in s and x >= vx + INSET and y >= vy + INSET and x + w <= vx + vw - INSET and y + h <= vy + vh - INSET
+
+
+def _meet(p, q) -> bool:
+    return max(p[0], q[0]) < min(p[0] + p[2], q[0] + q[2]) and max(p[1], q[1]) < min(p[1] + p[3], q[1] + q[3])
+
+
+def windows(shown: list[dict]) -> list[dict]:
+    """The manifest's `screens` (stage.standing), whole and loose, with its labels, `window`, a split's or a loose
+    entry's `view` and a moving one's `to`, kept within what the test accepts (the close-shot interface): a window
+    with no label it can take is not declared, nor a loose entry of a window never declared whole. A whole entry
+    is left out when, with the whole ones already declared at that time, they would overlap, cover more than
+    MOST_FRAME of the frame or hold more than screens.MOST_LABELS labels; a loose one when its view would meet
+    another loose entry's view or a whole entry's box at that time. Leaving a window out only asks more of the film."""
+    out, order = [], lambda s: (s["start"], s["box"])
+    for s in sorted((s for s in shown if s["labels"] and whole(s)), key=order):  # the whole ones, as change 5 has them
+        with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
+        x, y, w, h = s["box"]
+        if not any(_meet(s["box"], o["box"]) for o in with_) and w * h + sum(o["box"][2] * o["box"][3] for o in with_) \
+                <= MOST_FRAME * 1920 * 1080 and len(s["labels"]) + sum(len(o["labels"]) for o in with_) <= screens.MOST_LABELS:
+            out.append(s)
+    shown_whole = {o.get("window") for o in out}  # a loose entry needs its window declared whole somewhere
+    out += [s for s in shown if s["labels"] and not whole(s) and s.get("window") in shown_whole]
+    return sorted(_apart(out), key=order)
+
+
+def occupied(s: dict, t: float) -> tuple:
+    """What an entry's window occupies at t: its box then (from `box` at start to `to` at end, in a straight line),
+    clipped to its view."""
+    u = (t - s["start"]) / (s["end"] - s["start"])
+    x, y, w, h = [p + (q - p) * u for p, q in zip(s["box"], s.get("to", s["box"]))]
+    vx, vy, vw, vh = s.get("view", (0, 0, 1920, 1080))
+    x0, y0, x1, y1 = max(x, vx), max(y, vy), min(x + w, vx + vw), min(y + h, vy + vh)
+    return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
+
+def _apart(entries: list[dict]) -> list[dict]:
+    """The entries cut so that at no frame do two windows' occupied boxes overlap: where two would, neither is
+    declared for that frame (the close-shot interface, revised twice)."""
+    fps = frames.FPS
+    bad = [set() for _ in entries]
+    for i, s in enumerate(entries):
+        for j in range(i + 1, len(entries)):
+            o = entries[j]
+            if o["start"] >= s["end"] or s["start"] >= o["end"] or o.get("window") == s.get("window") and "window" in s:
+                continue
+            for f in range(round(max(s["start"], o["start"]) * fps), round(min(s["end"], o["end"]) * fps)):
+                if _meet(occupied(s, f / fps), occupied(o, f / fps)):
+                    bad[i].add(f), bad[j].add(f)
+    out = []
+    for s, gone in zip(entries, bad):
+        f0, f1 = round(s["start"] * fps), round(s["end"] * fps)
+        keep = [f for f in range(f0, f1) if f not in gone]
+        if len(keep) == f1 - f0:  # on whole frames, so that one entry ends exactly where the next begins
+            out.append({**s, "start": round(f0 / fps, 4), "end": round(f1 / fps, 4)})
+            continue
+        runs = [[keep[0]]] if keep else []
+        for f in keep[1:]:
+            runs[-1].append(f) if f == runs[-1][-1] + 1 else runs.append([f])
+        for r in runs:
+            a, b = r[0] / fps, (r[-1] + 1) / fps
+            at = lambda t: [round(v, 1) for v in (p + (q - p) * (t - s["start"]) / (s["end"] - s["start"])
+                                                  for p, q in zip(s["box"], s.get("to", s["box"])))]
+            piece = {**s, "start": round(a, 4), "end": round(b, 4), "box": at(a)}
+            if "to" in s:
+                piece["to"] = at(b)
+            out.append(piece)
+    return out
 
 
 def _fit(x: np.ndarray, n_frames: int) -> np.ndarray:

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="ink"/>
+    </marker>
+  </defs>
+
+  <!-- the question the figure answers, written again once it is answered -->
+  <text id="title" x="120" y="150" font-size="56" font-weight="600">owl goes to slot ?</text>
+
+  <!-- the key, a card with its word -->
+  <g id="key">
+    <rect x="120" y="420" width="300" height="180" rx="18" fill="accent2" stroke="ink" stroke-width="5"/>
+    <text x="270" y="535" font-family="Geist Mono" font-size="76" font-weight="500" text-anchor="middle">owl</text>
+  </g>
+
+  <path id="in_arrow" data-draw="" d="M 432 510 L 688 510" fill="none" stroke="ink" stroke-width="6"
+        marker-end="url(#head)"/>
+
+  <!-- the function: what it does inside, its name under it -->
+  <g id="func">
+    <rect x="700" y="330" width="520" height="360" rx="24" fill="accent2" stroke="ink" stroke-width="5"/>
+    <text id="func_label" x="960" y="400" font-size="40" text-anchor="middle" fill="muted">add the letters</text>
+    <text id="sum" data-hidden="" x="960" y="505" font-family="Geist Mono" font-size="52" font-weight="500"
+          text-anchor="middle">15 + 23 + 12</text>
+    <text id="mod" data-hidden="" x="960" y="615" font-family="Geist Mono" font-size="52" font-weight="500"
+          text-anchor="middle">50 mod 5 = 0</text>
+  </g>
+  <text id="func_name" data-hidden="" x="960" y="770" font-size="44" font-weight="600" text-anchor="middle">hash function</text>
+
+  <path id="out_arrow" data-draw="" d="M 1232 510 C 1340 510 1380 305 1488 305" fill="none" stroke="ink"
+        stroke-width="6" marker-end="url(#head)"/>
+
+  <!-- the table: five slots, numbered beside them -->
+  <g id="table">
+    <g id="slot0">
+      <rect x="1500" y="250" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+    </g>
+    <g id="slot1">
+      <rect x="1500" y="380" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+    </g>
+    <g id="slot2">
+      <rect x="1500" y="510" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+    </g>
+    <g id="slot3">
+      <rect x="1500" y="640" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+    </g>
+    <g id="slot4">
+      <rect x="1500" y="770" width="300" height="110" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+    </g>
+    <g id="numbers" font-family="Geist Mono" font-size="48" fill="muted">
+      <text x="1826" y="322">0</text>
+      <text x="1826" y="452">1</text>
+      <text x="1826" y="582">2</text>
+      <text x="1826" y="712">3</text>
+      <text x="1826" y="842">4</text>
+    </g>
+    <text id="slots_label" x="1650" y="950" font-size="40" text-anchor="middle" fill="muted">five slots</text>
+  </g>
+
+  <!-- where the key rests once it is filed -->
+  <rect id="in_slot0" data-place="" x="1515" y="262" width="270" height="86"/>
+</svg>
