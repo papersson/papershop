@@ -83,6 +83,18 @@ def test_a_change_on_its_sentences_last_word_is_reported_and_one_tied_to_an_earl
     assert [f for f in checked.late([_hash_figure(early)]) if f[0] == 8] == []
 
 
+def test_what_earlier_sentences_built_left_at_full_strength_is_a_crowded_frame_and_a_quiet_clears_it(monkeypatch):
+    """The invented hash figure is small (three parts start hidden), so the bar is lowered to it: in its last
+    sentence the sum, the remainder and the function's name, which earlier sentences showed, are all at full
+    strength while the sentence is about the key's road. Quieting two of them in the sentence before clears it."""
+    monkeypatch.setattr(checked, "CROWD_PARTS", 3)
+    monkeypatch.setattr(checked, "CROWD_WORDS", 10)
+    (k, t, rule, who, says, fix), = checked.crowded([_hash_figure(F.HASH)])
+    assert k == 9 and who == "hashing" and says.startswith("3 parts earlier sentences showed") and "quiet" in fix
+    calm = F.HASH.replace("> hashing.look mod @nothing\n", "> hashing.look mod @nothing\n> hashing.quiet sum, func_name @nothing\n")
+    assert checked.crowded([_hash_figure(calm)]) == []
+
+
 def _closure(change: str) -> lint.Seen:
     root = Path(__file__).parent / "fixtures" / "closure"
     plan = story.parse_plan((root / "plan.txt").read_text(), 1)

@@ -415,7 +415,8 @@ which calls a writer or a drawer:
   under speech, a rushed stretch of 15 words, the narration's rate, rests, length, dead air, a picture
   still through its sentences, two things moving far apart, a term written on the stage too early, words
   said twice; and a change that lands so late that a frame from 30-95 % of its sentence (where the
-  judges look) more likely shows it before it. Its docstring tables which checks the parser, the stage or
+  judges look) more likely shows it before it; and, in a figure, a frame crowded with what earlier
+  sentences showed and left at full strength. Its docstring tables which checks the parser, the stage or
   lint keeps. And, on the stage or a figure, a change the text wrote (typing, a value, a
   move, a figure's write) that the film finishes only after the next sentence has begun, which the
   sentence's still shows finished.

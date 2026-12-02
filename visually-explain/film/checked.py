@@ -21,6 +21,7 @@ Which measured checks a text or a stage direction can break, and where each is c
 | does not repeat itself, words     |                |                    | `repeat` (here)                    |
 | sounds on their frames            |                | one key, one frame |                                    |
 | the picture matches the words     |                |                    | `late` (here), `read` (judges' frame at 30-95 % of a sentence) |
+| one place to look (judges)        | 3 lines a figure sentence | the stage quiets the rest | `crowded` (here): figures |
 | voice, sentence times, loudness,  |                | the voice and the  |                                    |
 | quiet otherwise, 1080p, 30 fps    |                | renderer           |                                    |
 
@@ -500,6 +501,57 @@ def late(seens) -> list[tuple]:
     return out
 
 
+CROWD_PARTS, CROWD_WORDS = 7, 12  # parts a figure's earlier sentences showed, at full strength while a sentence is not
+# about them, and the words they hold: at both or more the frame is crowded. From the judges of "one place to
+# look" on the polishing re-test (build/procedure-test-2): the sky film's sentences 10 and 11 (7 parts and 12 words,
+# 8 and 21), which they called cluttered, are reported; its other thirteen are not (at most 5 and 6), nor the
+# first test's sky film (at most 9 parts with 11 words, or 8 with 10), nor the three invented figure chapters (at
+# most 5 and 11). The first test's secret film is reported three times (7-10 parts, 12-18 words) on a board the
+# judges passed.
+FULL = 0.8  # a part at this strength or more is at full strength: neither quiet nor on its way
+
+
+def crowded(seens) -> list[tuple]:
+    """In a figure beat, what earlier sentences built that this one is not about, left at full strength: the parts
+    the drawing starts hidden and a show brought in, not named by the sentence, over SEEN_FROM to SEEN_TO of it
+    (the median of five moments). A `look` quiets the rest only while its sentence lasts, so what was built comes
+    back. The stage needs no such rule: every member a sentence does not change goes quiet."""
+    from .pictures import figure as runtime
+    from . import figure as notation
+    out = []
+    for first, s in _firsts(seens):
+        figs, tracks = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ()))
+        for k, (s0, s1) in enumerate(s.tl.sentences):
+            events = [e for e in getattr(s.tl, "events", ()) if e.sentence == k]
+            if not events:
+                continue
+            fid = events[0].figure
+            fig, tr = figs[fid], tracks[fid]
+            named = {p.strip() for e in events for p in e.parts}
+            counts = []
+            for u in (0.3, 0.45, 0.6, 0.75, 0.9):
+                mo = runtime.moment(fig, tr, s0 + u * (s1 - s0))
+                built = []
+                for p in fig.hidden:
+                    v = mo.shown.get(p, 0.0) * mo.level.get(p, 1.0) * mo.drawn.get(p, 1.0)
+                    if mo.look and p not in mo.lit:
+                        v *= 1 - (1 - s.tl.look.quiet) * mo.look
+                    if p not in named and v >= FULL:
+                        built.append(p)
+                said = sum(len(notation.content(n).split()) for n in fig.texts
+                           if any(a.get("id") in built for a in [n, *n.ancestors()]))
+                counts.append((len(built), said, built))
+            parts, said, built = sorted(counts)[2]
+            if parts >= CROWD_PARTS and said >= CROWD_WORDS:
+                out.append((first + k, s.start + s0 + SEEN_FROM * (s1 - s0), "crowded", fid,
+                            f"{parts} parts earlier sentences showed ({', '.join(built[:6])}{', …' if parts > 6 else ''}) "
+                            f"stay at full strength, {said} words, while this sentence is about "
+                            f"{', '.join(sorted(named)) or 'something else'}",
+                            f"quiet or hide what earlier sentences built: `{fid}.quiet {', '.join(built[:3])}` stays "
+                            "until changed; a `look` only lasts its sentence"))
+    return out
+
+
 def _typed(s, k: int, c) -> float:
     """When sentence k's typing of a code block's lines has landed: its last character's frame, as typed in this
     sentence (a line typed again later keeps only its later frames, so then the stage's own aim, TYPE_SLACK before
@@ -512,8 +564,9 @@ def _typed(s, k: int, c) -> float:
     return (max(shown) + 1) / FPS if shown else s1 - stage.TYPE_SLACK
 
 
-RULES = (empty, rate, rests, length, dead, still, movers, terms, repeat, late)
-NAMES = ("empty", "rate", "stretch", "rests", "length", "dead", "still", "movers", "term", "repeat", "late")  # their findings' rules
+RULES = (empty, rate, rests, length, dead, still, movers, terms, repeat, late, crowded)
+NAMES = ("empty", "rate", "stretch", "rests", "length", "dead", "still", "movers", "term", "repeat", "late",
+         "crowded")  # their findings' rules
 
 
 def film(seens) -> list[tuple]:
