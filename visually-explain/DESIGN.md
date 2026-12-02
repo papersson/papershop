@@ -66,16 +66,21 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   `cut` or `words`, each described in a sentence in `prompts/plan.md`), then mood words that steer the line, the
   drawers and, in `words`, the colours. Where the writer names none, `writers.plan` writes in the one the title
   picks (`cast.pick`), so plan.txt always names its film's look and the film keeps it whatever the defaults
-  become. In this bar form a look moves with the title (`cast.vary`: the ground's hue turned, and in paper and
-  night its tint and lightness set, within `cast.VARY`'s bounds, taking the body and muted with it, and an accent
-  of its own), so two films on one ground are told apart at a glance. A line without the bar is a plan from before
-  looks were named: it keeps exactly the look it was made in (the direction its first word names, else
-  `cast.DIRECTION`, paper), unvaried. Before the bar stands a look or nothing (`L | calm`: the title picks); any
-  other word there is refused with the looks to choose from.
+  become. In this bar form a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
+  ground from sand through cream to a yellowed ivory or a warm grey (hue 65 to 97, chroma up to 0.022, a little
+  lighter than the old paper so a window's outline steps 30 grey levels off it); night's from a cool blue-black
+  through indigo-black (hue 234 to 284) to a cool charcoal; cut's indigo turned toward teal or plum; each with an
+  accent of its own. Two films on one ground differ by tint, lightness and accent, and may lie closer than a glance
+  tells. A line without the bar is a plan from before looks were named: it keeps exactly the look it was made in
+  (the direction its first word names, else `cast.DIRECTION`, paper), unvaried. Before the bar stands a look, read
+  through a writer's slips (`**night**`, `night.`, `the night` are night: `cast.read_head`), or nothing; for a look
+  that does not exist (`neon`) `writers.plan` takes the title's pick: a slip never costs a writer turn or a second
+  round of drawings. In a plan.txt edited by hand, a look that does not exist is refused, so the typo is fixed.
 - **Changing a film's look by hand** keeps its drawings, which were drawn in the old look's manner (each says which
-  on its first line, `# drawn for: paper`). Between paper and night they stay right; into or out of `cut`, which
-  has no outlines, they cannot look right without drawing them again: an outlined drawing loses every edge and its
-  bare lines. `film lint` names each such drawing; delete its `cast/<id>.txt` and `redo` the chapter to draw it again.
+  on its first line, `# drawn for: paper`). Between paper and night they stay right; into or out of `cut` (or a
+  `words` look whose hand is flat), which has no outlines, they cannot look right without drawing them again: an
+  outlined drawing loses every edge and its bare lines. `film lint` names each such drawing, and only those; delete
+  its `cast/<id>.txt` and `redo` the chapter to draw it again.
 - Every look guarantees (tested over every look and the corners of its variation, `test_cast`): ink reads on the
   paper and on `accent2` (a card), paper on `accent`, at the figure's floor (`stage.CODE_SEEN`); a card stands off
   the ground by `cast.BODY_SEEN` (1.1:1 where every shape is outlined, paper and night; 3:1 in cut and 2.5:1 in
@@ -83,13 +88,20 @@ H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both 
   ink. A quiet label on a card is written in `ink`: muted does not read on cut's card. A quiet member keeps
   `cast.QUIET_INK`; and the roles below.
 - Role colours: `accent` is "this one" (a ring on a part, a lit number, the pose where the story lands); `warn` is
-  wrong, danger, error, warm on every ground, and at least `cast.WARN_APART` (60) degrees and `cast.WARN_SEEN`
-  (0.15 in OKLab) from the accent in every look but old paper (where no drawing has warn): a fire film's "this one"
-  is rose or gold, its "wrong" red-orange; `field` (not a token: nobody writes it) is the ring round a window's
+  wrong, danger, error, warm on every ground, reading 3:1 on the paper and on a card (`cast.WARN_ON`: paper's is
+  a burnt orange, cut's a pale coral), and at least `cast.WARN_APART` (60) degrees and `cast.WARN_SEEN` (0.15 in
+  OKLab) from the accent in every look but old paper and old cut (where no drawing has warn): a fire film's "this
+  one" is rose or gold, its "wrong" red-orange; `field` (not a token: nobody writes it) is the ring round a window's
   field, the accent darkened until it keeps 3:1 on what it is drawn on (`cast.ring_grounds`).
-- **Colours that are the subject.** `red`, `orange`, `yellow`, `green`, `blue` and `violet` are drawn in every look
-  at a shade that reads on its paper and on a card (`cast.HUE_NAMES`): for a figure whose subject's own colours
-  matter (red and blue light, a green leaf), and for nothing else. A drawer has only the roles.
+- **Colours that are the subject.** `red`, `orange`, `yellow`, `green`, `blue` and `violet` (`cast.SHADES`) are for
+  a figure whose subject's own colours matter (red and blue light, a green leaf), and for nothing else; a drawer
+  has only the roles. Each is drawn as its true shade, its lightness moved at most `cast.HUE_SHIFT` (0.10) toward
+  reading on the film's paper, never into another colour. Rules the parser holds: a word in a hue name that does
+  not read 3:1 where it is set (yellow on light paper, red on cut's card) is refused, with the way out (draw the
+  colour as a shape outlined in ink, the words in ink beside it, or set it on a card it reads on); and a hue name
+  and a role that look alike in the film's look (`cast.CONFUSE`, 0.10 in OKLab) are never both in one figure,
+  drawn or tinted. `red` is apart from every look's warn by construction; `orange` is not on night and words, so a
+  figure with orange light marks a wrong value some other way there.
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
   can go.

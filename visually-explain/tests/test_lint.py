@@ -62,7 +62,8 @@ def test_a_ring_is_known_by_its_role_so_a_window_film_lints_alike_in_every_look(
     assert said(lint.check(_loan_seen(look))) == said(lint.check(_loan_seen("paper")))
 
 
-@pytest.mark.parametrize("look, found", [("cut | bold", {"card"}), ("paper | calm", set()), ("paper", set())])
+@pytest.mark.parametrize("look, found", [("cut | bold", {"card"}), ("paper | calm", set()), ("paper", set()),
+                                         ("night | calm", set())])  # paper to night: it stays right (DESIGN.md)
 def test_a_drawing_made_for_another_looks_manner_is_reported(look, found):
     """A look changed by hand keeps the drawings made for the old one: lint says which, and how to draw it again.
     The hash film's card is marked as drawn for paper (cast.drawn_for); its other drawings, from before the mark,
