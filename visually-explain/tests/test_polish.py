@@ -157,6 +157,18 @@ def test_a_refusal_is_one_reason_and_that_nothing_was_changed(tmp_path, how):
     assert sorted(p for p in film.rglob("*")) == before or how.startswith("missing")
 
 
+def test_a_member_renamed_in_the_plan_only_is_refused_with_the_chapters_own_faults(tmp_path):
+    """Breaker 1: renaming finger to pointer in plan.txt alone. What is wrong is the chapter's lines naming finger,
+    not that pointer is unused."""
+    film = copy(tmp_path, "hash")
+    edit(film / "plan.txt", "C finger |", "C pointer |")
+    with pytest.raises(SystemExit) as e:
+        make.from_disk(make.Folder(film))
+    first = str(e.value).splitlines()[0]
+    k = next(k for k, x in enumerate((film / "ch1.txt").read_text().splitlines(), 1) if "finger" in x)
+    assert first.startswith(f"film: {film / 'ch1.txt'} line {k}: ") and "'finger' is not in the plan" in first, e.value
+
+
 def test_what_is_not_a_film_or_not_in_it_is_refused_in_the_same_form(tmp_path, voice, capsys):
     nowhere = tmp_path / "no" / "film"
     code, _, err = cli("render", nowhere)
@@ -289,17 +301,22 @@ def test_a_sheet_has_one_numbered_tile_per_sentence(tmp_path, voice, monkeypatch
 
 
 def test_sheets_are_numbered_pages_say_where_chapters_begin_and_leave_no_old_page(tmp_path, voice, monkeypatch, capsys):
-    monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(b"png"))
+    monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(svg[-200:].encode()))
     film = copy(tmp_path, "raft")
-    for k in range(1, 15):
-        (tmp_path / f"look-{k}.png").write_bytes(b"old")  # an earlier, longer film's pages
-    (tmp_path / "look-x.png").write_bytes(b"not a page")
+    with monkeypatch.context() as m:  # an earlier sheet of this film, in more pages
+        m.setattr(frames, "SHEET", 4)
+        make.sheet(film, tmp_path / "look.png")
+    many = len(list(tmp_path.glob("look-*.png")))
+    (tmp_path / f"look-{many - 1}.png").write_bytes(b"mine now")  # a page someone has since written over
+    (tmp_path / f"look-{many + 1}.png").write_bytes(b"not a page")  # a file that only has a page's name
+    capsys.readouterr()
     make.sheet(film, tmp_path / "look.png")
     out = capsys.readouterr().out.splitlines()
     pages = [x for x in out if x.startswith("sheet ")]
     n = len([x for x in out if x.startswith("  ")])
-    assert len(pages) == -(-n // frames.SHEET) < 14
-    assert sorted(p.name for p in tmp_path.glob("look*")) == sorted([f"look-{k}.png" for k in range(1, len(pages) + 1)] + ["look-x.png"])
+    assert len(pages) == -(-n // frames.SHEET) < many - 2
+    left = sorted(p.name for p in tmp_path.glob("look*"))
+    assert left == sorted([f"look-{k}.png" for k in range(1, len(pages) + 1)] + [f"look-{many - 1}.png", f"look-{many + 1}.png"])
     begins = [int(x.split()[0]) for x in out if "(chapter " in x]
     counts = [len(c.sentences) for c, _, _ in make.staged(film)]
     assert begins == [1 + sum(counts[:j]) for j in range(len(counts))]
@@ -377,6 +394,12 @@ def left_behind(root: Path):
                     assert max(c.value.split(), key=len) in words_, f"{where}: {c.value!r} is not in its still"
             rings = {(a.id, p) for a in st.tracks for s0, e, p, _ in a.points if s0 <= t < e}
             assert rings == {(c.who, c.what) for c in s.changes if c.verb == "point"}, where
+            for c in s.changes:  # typing is one of its changes: every line it types is there whole
+                if c.verb == "type":
+                    lo, _, hi = c.what.partition("-")
+                    code = next(a for a in st.tracks if a.id == c.who)
+                    assert all(x <= i for r in range(int(lo) - 1, int(hi or lo)) for x in code.typed[r]), \
+                        f"{where}: {c.who} is typed only in part"
             for c in s.changes:
                 if c.verb == "move":
                     rests[c.who] = "" if c.what == "home" else c.what
@@ -457,6 +480,31 @@ def test_an_audience_goes_to_the_plan_writer_and_every_chapter_writer(monkeypatc
 def test_an_audience_is_filled_in_last_so_nothing_in_it_is_a_placeholder(monkeypatch, who):
     got = prompts(monkeypatch, who)
     assert all(f"Who will watch: {who}. Use" in p for p in got)
+
+
+def test_make_keeps_the_request_and_the_source_and_redo_leaves_them(monkeypatch, tmp_path, capsys):
+    Film(monkeypatch, tmp_path)
+    film = tmp_path / "film"
+    asked, source = "How do hash  collisions\twork? {plan}", "def find(table, key):\n    return table[hash(key) % 5]\n"
+    run(make.make(asked, 1, film, source), capsys)
+    assert (film / "request.txt").read_text() == asked + "\n" and (film / "source.txt").read_text() == source
+    kept = {n: (film / n).read_bytes() for n in ("request.txt", "source.txt")}
+    run(make.redo(film, 1, None), capsys)
+    assert {n: (film / n).read_bytes() for n in kept} == kept
+    run(make.make("hash collisions", 1, film), capsys)  # made again in that folder, with no source
+    assert (film / "request.txt").read_text() == "hash collisions\n" and not (film / "source.txt").exists()
+
+
+def test_render_checks_a_one_chapter_film_against_its_kept_request(tmp_path, voice, quick, capsys):
+    film = copy(tmp_path, "hash")
+    (film / "request.txt").write_text("How does a hash table handle collisions?\n")
+    run(make.render(film), capsys)
+    before = files(film)
+    (film / "request.txt").write_text("How does a zebra crossing stop traffic?\n")  # the title still says hash tables
+    with pytest.raises(SystemExit) as e:
+        run(make.render(film), capsys)
+    assert "zebra" in str(e.value) and "the narration, all of it, says" in str(e.value) and "first beat" not in str(e.value)
+    assert files(film) == before and (film / "request.txt").read_text().startswith("How does a zebra")
 
 
 def test_make_keeps_the_audience_and_redo_writes_for_it(monkeypatch, tmp_path, capsys):
@@ -546,3 +594,33 @@ def test_a_still_holds_for_a_figure_sentence_and_the_sentence_after_a_card(tmp_p
     left_behind(film)
     chs = list(stills(film))
     assert chs[1][0].cards and any(chs[1][0].figures)  # the second chapter has both
+
+
+def test_lint_names_a_sentence_whose_change_the_film_finishes_in_the_next(tmp_path, voice, monkeypatch):
+    """Breaker 2's two cases: closure's first sentence types seven lines and the film ends them in its second; the
+    figure film's "the remainder is zero" writes the title on its last word and the 0 comes in the next sentence."""
+    from film import lint
+
+    def quick_voice(text):  # a fast talker, as the real voice is on closure's first sentence: 0.15 s a word
+        ws = story.split_words(text)
+        return np.full(int((0.1 + 0.15 * len(ws)) * words.RATE), 0.1, np.float32), \
+            [(w, 0.05 + 0.15 * k, 0.05 + 0.15 * k + 0.12) for k, w in enumerate(ws)]
+
+    monkeypatch.setattr(words, "_ask", quick_voice)
+    film = copy(tmp_path, "closure")
+    (_, tl, _), *_ = make.staged(film)
+    st, i = stage.still(tl, 0)  # and its still shows the seven lines whole, though the film ends them later
+    code = next(a for a in st.tracks if a.kind == "code")
+    assert all(x <= i for r in code.typed[:7] for x in r)
+    film_code = next(a for a in tl.tracks if a.kind == "code")
+    assert max(film_code.typed[6]) / stage.FPS > tl.sentences[1][0]  # the breaker's case: the typing runs into sentence 2
+    found = [f for f in lint.lint(film) if f["rule"] == "late"]
+    assert found and found[0]["sentence"] == 1 and found[0]["who"] == "counter_code.type", found
+    assert found[0]["fix"].startswith("type fewer lines")
+    late = {k + 1 for k, r in enumerate(tl.rests[:-1]) if r[3][0] > tl.sentences[k + 1][0] + 0.5 / stage.FPS}
+    assert {f["sentence"] for f in found} == late  # each and only those
+    film = figure_film(tmp_path / "fig")
+    found = [f for f in lint.lint(film) if f["rule"] == "late"]
+    zero = next(n for n, s in enumerate((s for c, _, _ in make.staged(film) for s in c.sentences), 1)
+                if s.text.endswith("the remainder is zero."))
+    assert any(f["sentence"] == zero and f["who"] == "hashing.write" for f in found), found

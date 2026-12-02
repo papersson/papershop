@@ -78,10 +78,10 @@ class Timeline(stage.Timeline):
     figures: tuple = ()  # (id, notation.Figure) of the figures it shows
     tracks_of: tuple = ()  # (id, Tracks)
 
-    def stopped(self, stop: float, b: float) -> "Timeline":
+    def stopped(self, stop: float, b: float, i: int) -> "Timeline":
         """As the stage's (stage.still), and so are the figures and cards: none comes or changes from `stop` on,
         none goes, and the look of the sentence that ends at `b` stays on."""
-        base = super().stopped(stop, b)
+        base = super().stopped(stop, b, i)
         events = tuple(dataclasses.replace(e, t1=math.inf) if e.verb == "look" and e.t1 > b else e
                        for e in self.events if e.t0 < stop - 1e-6)
         overlays = tuple(dataclasses.replace(o, t1=o.t1 if o.t1 < stop - 1e-6 else math.inf)
@@ -503,15 +503,17 @@ def _timeline(base, chapter, plan, plain, kinds, where, spoken, look) -> Timelin
     fields = {f.name: getattr(base, f.name) for f in dataclasses.fields(stage.Timeline)}
     rests = []  # each sentence's, as the stills read them (stage.still), with its figure's changes in them
     for k, j in enumerate(where):
-        landed, begun, started = base.rests[j] if base.rests else (*spans[k][1:],) * 3
+        landed, begun, started, last = base.rests[j] if base.rests else (*(spans[k][1],) * 3, (0.0, ""))
         for e in events:
             if e.sentence == k:
-                landed = max(landed, e.t1 if e.verb != "look" else e.t0 + stage.FOCUS)
-                begun, started = min(begun, e.t0), max(started, e.t0)
+                done = e.t1 if e.verb != "look" else e.t0 + stage.FOCUS
+                landed, begun, started = max(landed, done), min(begun, e.t0), max(started, e.t0)
+                if done > last[0]:  # what the sentence wrote that lands last, for lint's `late`
+                    last = (done, f"{e.figure}.{e.verb} {','.join(e.parts)}" + (f" ({e.value})" if e.value else ""))
         for o in _overlays(plain, kinds, base.sentences):  # a figure or card coming in for this sentence's beat
             if base.sentences[j][0] - stage.BREATH - 1e-6 <= o.t0 <= base.sentences[j][0]:
                 begun = min(begun, o.t0)
-        rests.append((landed, begun, started))
+        rests.append((landed, begun, started, last))
     return Timeline(**(fields | {"sentences": spans, "rests": tuple(rests)}), overlays=_overlays(plain, kinds, base.sentences), events=events,
                     figures=figs, tracks_of=trs)
 

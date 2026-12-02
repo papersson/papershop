@@ -27,6 +27,8 @@ ch1.txt …         one file per chapter
 cast/<id>.txt     one drawing per cast member
 cast/<id>.svg     a figure's drawing, the whole frame ("Figures")
 audience.txt      who watches, when `make` was told (`--audience`); `redo` writes for them too
+request.txt       the request as `make` was given it; `render` holds a one-chapter film to it
+source.txt        the text of `--source`, when `make` was given one, for facts to be checked against
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
@@ -306,23 +308,26 @@ which calls a writer or a drawer:
 
 - `bin/film render DIR [--chapter N]` makes the film again from the folder's text: the same steps
   as `make` after the writing (`make.chapter`), so the same `film.json`. Every text is parsed before
-  anything is written, and held to what `make` holds it to: a one-chapter film's chapter must name
-  what was asked, as the plan's title says it, and a longer film's idle member or unnamed request is
-  noted on stderr, as `make` notes it. A sentence whose words did not change keeps its voice and a chapter
+  anything is written, and held to what `make` holds it to: a one-chapter film's narration must name
+  what was asked (`request.txt`; the plan's title in a folder made before `make` kept it), and a
+  longer film's idle member or unnamed request is noted on stderr, as `make` notes it. A member
+  renamed in the plan alone is refused with the chapter's own faults, the lines that name it. A sentence whose words did not change keeps its voice and a chapter
   whose text did not change its cache entry; `chN.mp4` is joined again only when its entry is not the
   one it was made from (`.cache/chN.from`); the record is emptied before the file is replaced and
   written after, so a render killed in between leaves no record and the next one makes the file
   again. With `--chapter N` only that chapter is made, and the film is not joined. A refused render
   changes nothing of the film, though it may add entries to `.cache` (they are keyed by content).
   After a render, `.cache/chapters` keeps the entries the chapter files are made from and the three
-  newest others per chapter (an edit is often taken back); a killed run's work folders and older
-  entries go once nothing has touched them for ten minutes, so a render running beside it keeps
-  its own. An entry is 15 to 20 MB for a one-minute chapter.
+  newest others of each chapter (an entry's `meta.json` says its chapter; an edit is often taken
+  back); a killed run's work folders and older entries go once nothing has touched them for ten
+  minutes, so a render running beside it keeps its own, and a folder another run removes meanwhile
+  is passed over. An entry is 15 to 20 MB for a one-minute chapter.
 - `bin/film sheet DIR [--out PNG]` draws one numbered still per sentence, nine to a sheet of the
   frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
   as `NAME-1.png`, `NAME-2.png`… (one page too is `-1`), and prints which file holds which
   sentences, with their words and where each chapter begins. Pages of that name beyond the last
-  are the command's own, left by a longer film, and are taken away.
+  that this command wrote for this film, and that nobody has written over since, are taken away
+  (`.cache/sheets.json` keeps each page's path and digest); any other file is left alone.
 - `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size: the
   sentence's still, or the frame a player shows at that second (the one that started at or before it).
 - `bin/film lint DIR [--chapter N] [--json]` says what a viewer would see wrong in motion, which no
@@ -338,7 +343,9 @@ which calls a writer or a drawer:
   and fill as the legibility tests have them; something moves in at most 30 % of a chapter's spoken
   frames. A figure's own findings (`pictures/figure.findings`, with the voice's word times) join the
   list in `lint.others`; the stage's rules read the stage's frame alone and say nothing while a figure
-  or a card covers it.
+  or a card covers it. `late`, on the stage or a figure: a change the text wrote (typing, a value, a
+  move, a figure's write) that the film finishes only after the next sentence has begun, which the
+  sentence's still shows finished.
 
 Every refusal of render, sheet and still is `film: <what, where, why>` (a file with its line, and the line
 itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,
@@ -350,7 +357,7 @@ Stills and lint come from the stage, not the video: `make.staged` builds each ch
 the text as it is now, so an edit can be looked at and linted before rendering.
 
 **A sentence's still is the picture that sentence leaves behind: every one of its own changes landed
-(its values, poses, moves and arrivals), its rings still lit, its lights on and the rest quiet, and
+(its values, poses, moves, arrivals, typing and writes), its rings still lit, its lights on and the rest quiet, and
 nothing of a later sentence begun.** It is the film's own frame at the sentence's last word, or at the
 moment its last change lands if that is later; where the film never shows that picture because the
 next sentence sets off first, it is drawn from the timeline stopped where the next one begins

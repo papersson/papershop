@@ -202,9 +202,10 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
     said = {_stem(w) for ch in chapters for s in ch.sentences for w in _plain(s.text)}
     found = [w for w in wanted if _stem(w) in said]
     if len(found) < need:
-        raise Refusal(0, f"the narration says {len(found)} of the words the viewer asked with "
-                         f"({', '.join(wanted)}); say at least {need} of them as they are written there, in the first "
-                         "beat, in a plain statement about the mechanism, so the film is heard to be about them")
+        raise Refusal(0, f"the narration, all of it, says {len(found)} of the words the viewer asked with "
+                         f"({', '.join(wanted)}); say at least {need} of them anywhere in it (a word counts by its "
+                         "first five letters, so 'handshakes' says 'handshake'), best in a plain statement about the "
+                         "mechanism early on, so the film is heard to be about them")
 
 
 def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None) -> Plan:
