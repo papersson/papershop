@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 from . import checked, lint
-from .figure import content
+from .figure import content, text_box, visible
+from .pictures import figure as runtime
 from .pictures import stage
 from .pictures.stage import FPS
 
@@ -67,19 +68,53 @@ STAND_IN = re.compile(  # "item 2", "Doc1", "Item-2", "node_3", "part #3", "item
     r"(?:[\s_-]?#?\d+|[\s_-](?i:one|two|three|four|five|six|seven|eight|nine|ten)|[\s_-]#?[A-H])\b")
 
 
+def _figure_lit(s, t: float) -> int:
+    """A figure's innermost parts at full strength at t, as `pictures.figure.draw` draws them: shown, not quiet,
+    drawn, and lit by a look or under none; a figure counts only while it covers the frame."""
+    figs, tracks, n = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ())), 0
+    for o in getattr(s.tl, "overlays", ()):
+        if o.kind != "figure" or o.alpha(t) < 0.999:
+            continue
+        fig, mo = figs[o.what], runtime.moment(figs[o.what], tracks[o.what], t)
+        strength = {q: mo.shown[q] * mo.level[q] for q in fig.parts}
+        held = 1 - (1 - s.tl.look.quiet) * mo.look if mo.look > 0 and mo.lit else 1.0
+        outer = {a.get("id") for node in fig.parts.values() for a in node.ancestors()}
+        for p, node in fig.parts.items():
+            if p not in outer:
+                v = visible(fig, node, strength) * mo.drawn.get(p, 1.0)
+                n += v * (1.0 if any(a.get("id") in mo.lit for a in [node, *node.ancestors()]) else held) >= checked.FULL
+    return n
+
+
 def most_lit(seens) -> float:
-    """The most stage members at full strength at once while a sentence is spoken, figures and cards aside."""
-    most = 0
-    for s in seens:
-        for s0, s1 in s.tl.sentences:
-            for i in range(round(s0 * FPS), round(s1 * FPS), 3):
-                if not s.covered(i / FPS):
-                    most = max(most, sum(op >= checked.FULL for a, _, op in stage.scene(s.tl, i / FPS) if a.kind != "link"))
-    return most
+    """The most things at full strength at once in any sentence, stage members and a figure's innermost parts
+    (`_figure_lit`), as a viewer glancing mid-sentence sees them: the median of five moments from 30 to 90 % of
+    it (as `checked.crowded`), so the frames before its light lands on its word do not count."""
+    def lit(s, t):
+        on_stage = 0 if s.covered(t) else sum(op >= checked.FULL for a, _, op in stage.scene(s.tl, t) if a.kind != "link")
+        return on_stage + _figure_lit(s, t)
+    return max((sorted(lit(s, s0 + u * (s1 - s0)) for u in (0.3, 0.45, 0.6, 0.75, 0.9))[2]
+                for s in seens for s0, s1 in s.tl.sentences), default=0)
 
 
 def longest_sentence(seens) -> float:
-    return max((len(x.words) for s in seens for x in s.ch.sentences), default=0)
+    """In words as they are spoken: split on white space ("www.example.com" and "doesn't" are one each)."""
+    return max((len(x.text.split()) for s in seens for x in s.ch.sentences), default=0)
+
+
+def _figure_texts(s):
+    """(words, px on the frame) of every text a figure of this chapter ever shows: drawn shown, or brought in by a
+    show, and what a write puts in one; and whether a sentence brought it (a value) rather than the drawing."""
+    shows = {(c.who, p.strip()) for x in s.ch.sentences for c in x.changes if c.verb == "f.show" for p in c.what.split(",")}
+    writes = [c for x in s.ch.sentences for c in x.changes if c.verb == "f.write"]
+    for fid, fig in getattr(s.tl, "figures", ()):
+        for n in fig.texts:
+            ids = [a.get("id") for a in [n, *n.ancestors()]]
+            if all(i not in fig.hidden or (fid, i) in shows for i in ids):
+                yield content(n), text_box(n, fig.matrix[n])[1], any(i in fig.hidden for i in ids)
+            for c in writes:
+                if c.who == fid and c.what in ids:
+                    yield c.value, text_box(n, fig.matrix[n], c.value)[1], True
 
 
 def rest_per_minute(seens) -> float:
@@ -102,10 +137,16 @@ def _texts(seens):
         for i in range(0, round(s.tl.seconds * FPS), FPS // 2):
             if not s.covered(i / FPS):
                 yield from (x[0] for x in s.frame(i)[0])
-        yield from (c.value for x in s.ch.sentences for c in x.changes if c.value)
+        yield from (c.value for x in s.ch.sentences for c in x.changes if c.value and not c.verb.startswith("f."))
         yield from (line for _, line in s.ch.cards)
-        for _, fig in getattr(s.tl, "figures", ()):
-            yield from (content(n) for n in fig.texts)
+        yield from (words for words, _, _ in _figure_texts(s))
+
+
+def values(seens) -> set[str]:
+    """The texts a sentence brings onto the screen, the same whoever shows them: a stage member's value, a figure's
+    write, or a figure's text hidden until a show brings it; counted once each, whoever shows them."""
+    return {c.value for s in seens for x in s.ch.sentences for c in x.changes if c.value and not c.verb.startswith("f.")} | \
+        {words for s in seens for words, _, brought in _figure_texts(s) if brought}
 
 
 def stand_ins(seens) -> list[str]:
@@ -127,11 +168,14 @@ def smallest_text(seens) -> float | None:
             for x in s.frame(i)[0]:
                 if x[0].strip() and not any(lint.inside(x[1:5], w, 4) for w in windows):
                     least = x[5] if least is None else min(least, x[5])
+        for words, px, _ in _figure_texts(s):  # at the size it is drawn on the frame; a move only enlarges it
+            if words.strip():
+                least = px if least is None else min(least, px)
     return round(least, 1) if least is not None else None
 
 
 NUMBERS = {  # name: (dimension, unit, which way is better, the least move that counts, how)
-    "most lit": ("eye", "members", "less", 1, most_lit),
+    "most lit": ("eye", "things", "less", 1, most_lit),
     "longest sentence": ("voice", "words", "less", 1, longest_sentence),
     "rest a minute": ("breath", "s", "more", 0.5, rest_per_minute),  # about a pause of one sentence's breath
     "busiest ten seconds": ("breath", "changes", "less", 1, busiest_ten),
@@ -147,8 +191,8 @@ def shown(seens) -> dict:
     things = {a.id for s in seens for a in s.tl.tracks if a.kind != "link"} | \
         {f"{c.who}.{p.strip()}" for c in changes if c.verb == "point" or c.verb.startswith("f.") and c.verb != "f.tint"
          for p in re.split(r"[,>]", c.what) if p.strip() and p.strip() != "home"}
-    return {"sentences": len(sens), "words": sum(len(x.words) for x in sens), "changes": len(changes),
-            "things": len(things), "values": len({(c.who, c.value) for c in changes if c.value and c.verb != "f.tint"}),
+    return {"sentences": len(sens), "words": sum(len(x.text.split()) for x in sens), "changes": len(changes),
+            "things": len(things), "values": len(values(seens)),
             "texts": len(set(_texts(seens))), "cards": sum(len(s.ch.cards) for s in seens)}
 
 
@@ -282,8 +326,12 @@ def against(c: dict, base: dict, cut: tuple[set, str] | None = None, origin: dic
         out.append(f"{'shown':8} " + (f"more: {'; '.join(rose)}" if rose else "same"))
     if drift and origin is not None:
         out.append(f"since the first card: worse by a step or more: {'; '.join(drift)}")
+    cut_since = [f"{k} {origin['shown'][k]} -> {v}" for k, v in c["shown"].items()
+                 if origin is not None and v < origin["shown"][k] and k not in named]  # cut a little each round
+    if cut_since:
+        out.append(f"since the first card: shows less: {'; '.join(cut_since)}; name each in --cut")
     out.append(SAME)
-    return out, failed or bool(loose) or bool(drift and origin is not None)
+    return out, failed or bool(loose) or bool(drift and origin is not None) or bool(cut_since)
 
 
 def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, base: Path | None = None,

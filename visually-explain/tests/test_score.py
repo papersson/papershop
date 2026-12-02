@@ -82,6 +82,58 @@ def test_a_film_with_a_figure_is_scored_with_its_texts(tmp_path, voice):
     assert c["shown"]["things"] > len(c["shown"]) and c["shown"]["texts"] > 0
 
 
+def _figure_film(tmp_path):
+    import test_figure as F
+    film = tmp_path / "tcp"
+    (film / "cast").mkdir(parents=True)
+    (film / "plan.txt").write_text(F.TCP_PLAN)
+    (film / "ch1.txt").write_text(F.TCP)
+    (film / "cast" / "handshake.svg").write_text(F.SVG["handshake"])
+    (film / "cast" / "card.txt").write_text(F.CARD)
+    return film
+
+
+def test_a_figures_texts_and_values_count_as_a_stage_members_do(tmp_path, voice):
+    film = _figure_film(tmp_path)
+    seens = lint.seen(film)
+    said = score.values(seens)  # a write, and a text hidden until a show brings it, are values like a member's
+    assert {"next=101", "connected", "SYN seq=100", "three-way handshake"} <= said and "client" not in said
+    assert "client" in set(score._texts(seens))  # drawn shown: a text on screen, not a value
+    assert score.smallest_text(seens) == 36  # the figure's own "example.com" and "SYN", at their size on the frame
+    small = film / "cast" / "handshake.svg"
+    small.write_text(small.read_text().replace('font-size="44" font-weight="600" text-anchor="middle">client',
+                                               'font-size="35" font-weight="600" text-anchor="middle">client'))
+    assert score.smallest_text(lint.seen(film)) == 35
+
+
+def test_a_figures_parts_at_full_strength_count_and_a_look_quiets_them(tmp_path, voice):
+    film = _figure_film(tmp_path)
+    s = lint.seen(film)[0]
+    k = next(k for k, x in enumerate(s.ch.sentences) if any(c.verb == "f.look" and c.what == "synack_label" for c in x.changes))
+    at = lambda k: s.tl.sentences[k][0] + 0.8 * (s.tl.sentences[k][1] - s.tl.sentences[k][0])
+    assert 1 <= score._figure_lit(s, at(k)) < score._figure_lit(s, at(k - 1))
+    assert score.most_lit([s]) >= max(score._figure_lit(s, at(j)) for j in range(len(s.ch.sentences)))
+
+
+def test_words_are_counted_as_spoken():
+    from types import SimpleNamespace as N
+    film = N(ch=N(sentences=[N(text="You type www.example.com, but the page doesn't load.")]))
+    assert score.longest_sentence([film]) == 8
+
+
+def test_what_is_shown_is_held_to_the_first_card_too(tmp_path, voice, capsys):
+    film = copy(tmp_path, "closure")
+
+    def cut_twice(c):  # two changes cut, one a round, each against a latest card that already lacked it
+        first = json.loads(json.dumps(c))
+        first["shown"]["changes"] += 2
+        c["history"] = [{"card": first, "why": "the sketch as made"}]
+    base = _base(tmp_path, film, capsys, cut_twice)
+    code, out, _ = cli([film, "--against", base], capsys)
+    assert code == 1 and _verdicts(out)["shown"] == "same" and "since the first card: shows less: changes" in out
+    assert cli([film, "--against", base, "--cut", "changes: two repeated boxes cut"], capsys)[0] == 0
+
+
 def test_a_card_is_the_same_twice_and_holds_what_lint_found(tmp_path, voice, capsys):
     film = copy(tmp_path, "closure")
     first, again = cli([film, "--json"], capsys), cli([film, "--json"], capsys)
