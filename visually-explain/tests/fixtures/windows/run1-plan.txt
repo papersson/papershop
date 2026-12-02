@@ -1,0 +1,14 @@
+T How does a web address become a server? DNS looks up the domain name
+R A resolver finds the IP address for a domain name by asking a chain of servers, where each one either names the next server to ask or, at the end, gives the IP address.
+X The browser is given www.example.com. The resolver asks a root server about www.example.com, and the root server answers "ask the TLD server for com". The resolver asks the TLD server for com, which answers "ask the authoritative server for example.com". The resolver asks the authoritative server, which answers 192.0.2.10. That is 3 questions, 3 answers and 1 IP address (192.0.2.10 is an address reserved for documentation examples). The browser can now talk to the server at 192.0.2.10.
+L night | cool, technical
+C resolver | the resolver, a courier who does the asking for the browser | hand, notebook, satchel | waiting, asking, holding_referral, holding_address | medium
+C root_server | the root server, the first stop, which knows only who runs each ending such as com | window, referral_card | idle, answering | medium
+C tld_server | the TLD server for com, which knows who runs each name under com | window, referral_card | idle, answering | medium
+C auth_server | the authoritative server for example.com, which knows the real IP address | window, address_card | idle, answering | medium
+W browser | the browser where the web address is typed | browser
+ title Example Domain
+ url www.example.com
+ field web_address | Address | | www.example.com
+ heading Example Domain
+H 1 The resolver turns the domain name into an IP address by asking the root server, then the TLD server, then the authoritative server, each one pointing to the next until one gives the IP address. | DNS, domain name, IP address, resolver, root server, TLD server, authoritative server | opens: browser showing www.example.com in its web_address field on a nearly empty screen | closes: browser with www.example.com, resolver holding_address with 192.0.2.10 in its satchel, and root_server, tld_server and auth_server in a row, each answering with its card, the last one showing 192.0.2.10

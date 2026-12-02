@@ -1,0 +1,16 @@
+T What happens between typing a web address and my computer knowing which server to talk to?
+R To turn a domain name into an IP address, the resolver asks a root server, then a TLD server, then an authoritative server, and each one points it to the next until the last gives the answer.
+X typing www.example.com; the resolver asks the root server and is pointed to the server for .com; asks the TLD server and is pointed to the server for example.com; asks the authoritative server and gets 93.184.216.34; the browser now connects to 93.184.216.34
+L night | technical, quiet glow
+C resolver | the resolver that asks on the computer's behalf | notebook, question_slip | waiting, asking, holding_answer | medium
+C root_server | the root server, which knows who handles each ending | door, pointer | closed, pointing | medium
+C tld_server | the TLD server for .com, which knows who handles each name ending in .com | door, pointer | closed, pointing | medium
+C auth_server | the authoritative server for example.com, which holds the real record | door, record_card | closed, handing_over | medium
+C ip_card | the IP address card | digits | blank, written | small
+W browser | the browser window where the address is typed | browser
+ title New Tab
+ url www.example.com
+ buttons Reload
+ heading www.example.com
+ line Looking up host…
+H 1 A domain name becomes an IP address by passing through three servers in turn, each pointing to the next, until one gives the answer. | domain name, DNS lookup, resolver, root server, TLD server, authoritative server, IP address | opens: browser showing url www.example.com on a nearly empty screen | closes: browser with url www.example.com, resolver holding_answer, root_server pointing, tld_server pointing, auth_server handing_over, and ip_card written 93.184.216.34

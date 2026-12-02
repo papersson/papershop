@@ -275,6 +275,8 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                                  "then its lines, each indented by one space")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"screen id {f[0]!r} must be lower_snake")
+            if f[0] in cast and f[0] not in screens:
+                del cast[f[0]]  # a drawing of the software and the software itself, one id: the software is the screen
             if f[0] in cast or f[0] in code:
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             body_lines = []
@@ -430,9 +432,11 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
-    request, a one-chapter film must name it (check_request); a longer film is checked once all are in."""
+    request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
+    one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
+    leaves the idle members out of the plan instead (trimmed)."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -616,7 +620,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                       tuple((b, t) for b, t, _ in cards))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
         try:
-            check_cast(plan, [named(chapter)])
+            if idle:
+                check_cast(plan, [named(chapter)])
         except Refusal as r:
             refusals.append(Refusal(end, r.reason))
         try:
@@ -640,6 +645,24 @@ def check_cast(plan: Plan, used: list[set[str]]) -> None:
     idle = [m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)]
     if idle:
         raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan")
+
+
+def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
+    """The plan without the members no chapter uses (`named` of each), as plan.txt will read it back. A member
+    the chapters told their story without costs a drawing nobody sees; sending the writer back to fit it in
+    costs a turn and a sentence that serves the plan, not the film. When what is left is no plan (too few
+    members), check_cast's Refusal, so the writer uses them after all."""
+    idle = {m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)}
+    if not idle:
+        return plan
+    keep = lambda d: {k: v for k, v in d.items() if k not in idle}
+    left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
+                keep(plan.screens), keep(plan.figures))
+    try:
+        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()})
+    except Refusal:
+        check_cast(plan, used)
+        raise
 
 
 def plan_text(plan: Plan) -> str:

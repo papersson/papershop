@@ -276,4 +276,17 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    return write(prompt, lambda t: story.parse_chapter(t, plan, n, request), _expect(900), f"ch{n}", log, on_line)
+    return write(prompt, lambda t: kept(t, plan, n, request), _expect(900), f"ch{n}", log, on_line)
+
+
+def kept(text: str, plan: story.Plan, n: int, request: str = "") -> story.Chapter:
+    """Chapter n as the parser takes it from a writer. A member of a one-chapter film's plan that the chapter
+    does not use is no refusal: the film leaves it out (make.chapter, story.trimmed), unless that leaves
+    too few, and then the writer is told to use it."""
+    ch = story.parse_chapter(text, plan, n, request, idle=False)
+    if len(plan.heads) == 1:
+        try:
+            story.trimmed(plan, [story.named(ch)])
+        except story.Refusal as r:
+            raise story.Refusal(len(text.splitlines()), r.reason) from None
+    return ch
