@@ -40,6 +40,37 @@ def test_the_middle_one_of_three_fields_is_never_lit():
     assert "for 0.00 s" in f.says and f.fix == "point at two at most in a sentence"
 
 
+def _figure_seen(plan_text, text):
+    import test_figure as F
+    plan, ch, spoken, tl = F.staged(plan_text, text)
+    return lint.Seen(plan, ch, tl, F.drawings_for(plan), spoken=spoken)
+
+
+def test_a_figure_fault_is_reported_and_an_honest_figure_chapter_is_clean():
+    """A figure's own findings (pictures/figure.findings) join the stage's; the stage's rules say nothing about
+    a figure beat or a card, which they do not draw."""
+    import test_figure as F
+    tcp = lint.check(_figure_seen(F.TCP_PLAN, F.TCP))
+    assert [(f.sentence, f.rule, f.who, f.says) for f in tcp] == [
+        (3, "figure", "handshake", "figure handshake: synack_label arrives while packet leaves")]
+    raft = lint.check(_figure_seen(F.RAFT_PLAN, F.RAFT))
+    assert raft and {f.rule for f in raft} == {"figure"} and {f.sentence for f in raft} == {5, 6}
+    assert lint.check(_figure_seen(F.HASH_PLAN, F.HASH)) == []  # two cards and a figure beat between stage beats
+
+
+def test_a_film_with_a_figure_is_linted_from_its_folder_with_its_voice(tmp_path, voice, capsys):
+    import test_figure as F
+    film = tmp_path / "tcp"
+    (film / "cast").mkdir(parents=True)
+    (film / "plan.txt").write_text(F.TCP_PLAN)
+    (film / "ch1.txt").write_text(F.TCP)
+    (film / "cast" / "handshake.svg").write_text(F.SVG["handshake"])
+    (film / "cast" / "card.txt").write_text(F.CARD)
+    code, out, _ = lint_cli([film, "--json"], capsys)
+    found = json.loads(out)
+    assert code == 1 and [(f["sentence"], f["rule"], f["who"]) for f in found] == [(4, "figure", "handshake")]
+
+
 def lint_cli(argv, capsys):
     with pytest.raises(SystemExit) as e:
         make.main(["lint", *map(str, argv)])

@@ -303,7 +303,8 @@ def from_disk(f: Folder, only: int | None = None):
             shown = f"\n  {lines[r.line - 1]}" if 1 <= r.line <= len(lines) else ""
             raise SystemExit(f"film: {f / name} {r}{shown}\nnothing was changed") from None
 
-    plan, _ = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines())))
+    figures = {p.stem: p.read_text() for p in sorted((f / "cast").glob("*.svg"))}  # as Folder.plan reads them
+    plan, _ = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures))
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
     chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n))
@@ -328,9 +329,10 @@ async def render(root: Path, only: int | None = None) -> None:
         await finish(film, [e for _, e in done])
 
 
-def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
+def staged(root: Path, voices: bool = False) -> list[tuple]:
     """Each chapter's timeline from the folder's text as it is now, with the drawings it shows: what a
-    still is drawn from, with no video made or read. A sentence not spoken before is spoken now."""
+    still is drawn from, with no video made or read. A sentence not spoken before is spoken now. With
+    `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = Folder(root)
     plan, chapters, drawn = from_disk(f)
     look = cast.look(plan)
@@ -341,7 +343,8 @@ def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
         for n, (ch, _) in chapters.items():
             used = sorted(story.named(ch) & set(plan.cast))
             d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
-            out.append((ch, stage.stage(ch, plan, d, [s.result() for s in spoken[n]], look), d))
+            said = [s.result() for s in spoken[n]]
+            out.append((ch, stage.stage(ch, plan, d, said, look), d) + ((said,) if voices else ()))
     return out
 
 
