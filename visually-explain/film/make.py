@@ -174,7 +174,8 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     said = asyncio.gather(*(film.say(n, s.text) for s in ch.sentences))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
-    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
+    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
+                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})))  # a figure's drawing too
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
@@ -232,6 +233,8 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
     film.f.write("plan.txt", text)
+    for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
+        film.f.write(f"cast/{f.id}.svg", f.source)
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
@@ -257,8 +260,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     """Chapter n written again (with the note to its writer), and every other chapter reused as it is."""
     warm()
     film = Film(root)
-    text = (film.f / "plan.txt").read_text()
-    plan = film.plan = story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()))
+    plan = film.plan = film.f.plan()
     if not 1 <= n <= len(plan.heads):
         raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
     for m in plan.cast.values():

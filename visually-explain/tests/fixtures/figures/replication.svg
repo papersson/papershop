@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="muted"/>
+    </marker>
+  </defs>
+
+  <!-- the leader and its log: three entries, and the fourth it is about to add -->
+  <text id="leader_label" x="540" y="135" font-size="44" font-weight="600">leader S1</text>
+  <g id="leader_log" font-family="Geist Mono" font-size="44" font-weight="500" text-anchor="middle">
+    <g id="l1">
+      <rect x="540" y="160" width="200" height="100" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+      <text x="640" y="226">x=3</text>
+    </g>
+    <g id="l2">
+      <rect x="760" y="160" width="200" height="100" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+      <text x="860" y="226">y=1</text>
+    </g>
+    <g id="l3">
+      <rect x="980" y="160" width="200" height="100" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+      <text x="1080" y="226">x=7</text>
+    </g>
+    <g id="l4" data-hidden="">
+      <rect x="1200" y="160" width="200" height="100" rx="10" fill="paper" stroke="ink" stroke-width="4"/>
+      <text x="1300" y="226">x=9</text>
+    </g>
+  </g>
+  <text id="committed" data-hidden="" x="1424" y="224" font-size="40" font-weight="600" fill="accent">committed</text>
+
+  <!-- what the leader knows, on the left, clear of the copies' way down -->
+  <text id="commit" x="100" y="440" font-size="44">commit index: 3</text>
+  <text id="majority" data-hidden="" x="100" y="520" font-size="40" fill="muted">2 of 3 hold it: a majority</text>
+
+  <!-- the copies' way down to each follower's next place -->
+  <line id="to_f2" data-draw="" x1="1250" y1="272" x2="800" y2="738" stroke="muted" stroke-width="5"
+        marker-end="url(#tip)"/>
+  <line id="to_f3" data-draw="" x1="1350" y1="272" x2="1680" y2="738" stroke="muted" stroke-width="5"
+        marker-end="url(#tip)"/>
+
+  <!-- follower S2 -->
+  <text id="f2_label" x="100" y="730" font-size="40" font-weight="600">follower S2</text>
+  <g id="f2_log" font-family="Geist Mono" font-size="40" font-weight="500" text-anchor="middle">
+    <rect x="100" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="190" y="820">x=3</text>
+    <rect x="300" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="390" y="820">y=1</text>
+    <rect x="500" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="590" y="820">x=7</text>
+    <rect id="f2_slot" x="700" y="760" width="180" height="90" rx="10" fill="none" stroke="muted" stroke-width="4"
+          stroke-dasharray="12 10"/>
+  </g>
+
+  <!-- follower S3 -->
+  <text id="f3_label" x="1000" y="730" font-size="40" font-weight="600">follower S3</text>
+  <g id="f3_log" font-family="Geist Mono" font-size="40" font-weight="500" text-anchor="middle">
+    <rect x="1000" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="1090" y="820">x=3</text>
+    <rect x="1200" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="1290" y="820">y=1</text>
+    <rect x="1400" y="760" width="180" height="90" rx="10" fill="accent2" stroke="ink" stroke-width="4"/>
+    <text x="1490" y="820">x=7</text>
+    <rect id="f3_slot" x="1600" y="760" width="180" height="90" rx="10" fill="none" stroke="muted" stroke-width="4"
+          stroke-dasharray="12 10"/>
+  </g>
+
+  <!-- two copies of the new entry, lying where the leader holds it until each is sent -->
+  <g id="copy2" data-hidden="" font-family="Geist Mono" font-size="44" font-weight="500" text-anchor="middle">
+    <rect x="1200" y="160" width="200" height="100" rx="10" fill="paper" stroke="ink" stroke-width="4"/>
+    <text x="1300" y="226">x=9</text>
+  </g>
+  <g id="copy3" data-hidden="" font-family="Geist Mono" font-size="44" font-weight="500" text-anchor="middle">
+    <rect x="1200" y="160" width="200" height="100" rx="10" fill="paper" stroke="ink" stroke-width="4"/>
+    <text x="1300" y="226">x=9</text>
+  </g>
+
+  <rect id="in_f2" data-place="" x="700" y="760" width="180" height="90"/>
+  <rect id="in_f3" data-place="" x="1600" y="760" width="180" height="90"/>
+</svg>

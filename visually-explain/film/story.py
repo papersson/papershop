@@ -46,15 +46,18 @@ class Plan:
     code: dict[str, Code]
     heads: tuple[Head, ...]
     screens: dict = field(default_factory=dict)  # id -> screens.Screen; each is also in cast, of size "screen"
+    figures: dict = field(default_factory=dict)  # id -> figure.Figure: a drawing that is the whole frame
 
 
 @dataclass(frozen=True)
 class Change:
-    verb: str  # "pose", "point", "move", "link", "exit", "type", "mark" or "hold"
+    verb: str  # "pose", "point", "move", "link", "exit", "type", "mark" or "hold"; a figure's: "f.show" … "f.write"
     who: str = ""  # "tag", or "tag:guy" for a named second instance; empty for hold
     what: str = ""  # pose name | part name | "table.slot2" or "home" | the other member | "1-3" | "2"
-    value: str = ""  # a short text the member shows with its pose
+                    # a figure's: its parts, "a,b" | "part>place" for a move
+    value: str = ""  # a short text the member shows with its pose; a figure's tint colour or written words
     word: int | None = None  # index into Sentence.words it lands on; None starts with the sentence
+    slow: bool = False  # a figure's change written with "slowly": the stage gives it twice its time
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,8 @@ class Chapter:
     n: int
     beats: tuple[str, ...]
     sentences: tuple[Sentence, ...]
+    figures: tuple[str, ...] = ()  # per beat, the figure it shows, "" for the stage; () when none does
+    cards: tuple[tuple[int, str], ...] = ()  # (the beat it comes before, len(beats) for the end; its line of type)
 
 
 class Refusal(ValueError):
@@ -86,6 +91,9 @@ CAST_SIZE = (2, 6)  # members, code blocks counted: fewer is a slide, more is no
 MOST_WINDOWS = 6  # screens, counted apart: a beat shows at most MOST_SCREENS, so they never crowd one place to look
 MOST_WORDS = 24  # in a sentence: longer than one breath, and too long for one picture to follow
 MOST_CHANGES = 2  # in a sentence: one place to look, two at most
+FIGURE_CHANGES = 3  # in a sentence of a figure beat: something arrives, a line is drawn to it, and a look at it.
+                    # Of the invented figures' 22 figure sentences (tests/test_figure.py), 4 need three, the rest one
+                    # or two; a fourth is a second idea, and gets a sentence of its own
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
 LONG_NUMBER = 7  # digits in one number (separators aside) that a voice takes seconds to read: the picture shows it
 MOST_SCREENS = 2  # in a beat: a screen is read, and three side by side are too small to read
@@ -197,9 +205,10 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
                          "beat, in a plain statement about the mechanism, so the film is heard to be about them")
 
 
-def parse_plan(text: str, chapters: int) -> Plan:
-    """The plan for a film of this many chapters, or a Refusal."""
-    one, cast, code, heads, owner, screens = {}, {}, {}, [], {}, {}
+def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None) -> Plan:
+    """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
+    (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused."""
+    one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -208,8 +217,8 @@ def parse_plan(text: str, chapters: int) -> Plan:
         if not line.strip():
             continue
         tag, body = line[0], line[2:].strip()
-        if line[1:2] != " " or tag not in "TRXLCKWH" or not body:
-            raise Refusal(k, "every line is a tag (T R X L C K W H), a space and its content")
+        if line[1:2] != " " or tag not in "TRXLCKWHF" or not body:
+            raise Refusal(k, "every line is a tag (T R X L C K W F H), a space and its content")
         if tag in "TRXL":
             if tag in one:
                 raise Refusal(k, f"a second {tag} line; the plan has one")
@@ -269,6 +278,18 @@ def parse_plan(text: str, chapters: int) -> Plan:
             screen = screens_.parse(f[0], f[2], body_lines, k)
             screens[f[0]] = screen
             cast[f[0]] = Member(f[0], f[1], screen.parts, ("shown",), "screen")
+        elif tag == "F":
+            from . import figure
+            f = [x.strip() for x in body.split("|")]
+            if len(f) != 2 or not f[1]:
+                raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg")
+            if not re.fullmatch(NAME, f[0]):
+                raise Refusal(k, f"figure id {f[0]!r} must be lower_snake")
+            if f[0] in cast or f[0] in code or f[0] in figures:
+                raise Refusal(k, f"{f[0]!r} is declared twice")
+            if f[0] not in (drawings or {}):
+                raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder")
+            figures[f[0]] = figure.parse(f[0], f[1], drawings[f[0]])
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m else []
@@ -286,8 +307,9 @@ def parse_plan(text: str, chapters: int) -> Plan:
         if tag not in one:
             raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}")
     drawn = len(cast) - len(screens) + len(code)
-    if len(cast) + len(code) < CAST_SIZE[0]:
-        raise Refusal(len(lines), f"{len(cast) + len(code)} cast members, code blocks and screens in all; "
+    if len(cast) + len(code) + len(figures) < CAST_SIZE[0]:
+        raise Refusal(len(lines), f"{len(cast) + len(code) + len(figures)} cast members, code blocks"
+                                  f"{', screens and figures' if figures else ' and screens'} in all; "
                                   f"a film has at least {CAST_SIZE[0]}")
     if drawn > CAST_SIZE[1]:
         raise Refusal(len(lines), f"{drawn} drawn cast members and code blocks (its {len(screens)} screens counted "
@@ -302,7 +324,7 @@ def parse_plan(text: str, chapters: int) -> Plan:
                                           f"{a!r} too; keep one, or name one another way")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
-    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens)
+    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures)
 
 
 def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
@@ -319,6 +341,9 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         word = hits[nth - 1]
     if body == "hold":
         return Change("hold", word=word)
+    if body.split(".", 1)[0] in plan.figures:
+        from . import figure
+        return figure.change(body, plan.figures[body.split(".", 1)[0]], word, fail)
 
     def member(who):
         """who as declared. A writer shortens key_tag to tag: an unknown id is read as the one member whose id
@@ -327,7 +352,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         ids = [*plan.cast, *plan.code]
         hit = [base] if base in ids else [i for i in ids if base in (i.split("_")[0], i.split("_")[-1])]
         if len(hit) != 1:
-            fail(f"{base!r} is not in the plan; the cast is {', '.join(ids)}")
+            fail(f"{base!r} is not in the plan; the cast is {', '.join(ids + list(plan.figures))}")
         return hit[0] + sep + name
 
     if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
@@ -404,13 +429,16 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
     beats, sentences, marked, refusals, beat_lines = [], [], {}, [], []
     shown = {}  # instance -> (pose, value) it shows now, once it is on screen in this chapter
-    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen, of them dropped]
+    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen, of them dropped,
+                    # the lines of its changes]
     skip = False  # that sentence was refused, so its changes are not read
+    figs, cards, carded, said_at = [], [], False, []  # per beat its figure; cards (beat, text, line); per sentence its lines
     lines = text.splitlines()
 
     def close():
         if pending:
-            k, said, words, intro, changes, seen, dropped = pending
+            k, said, words, intro, changes, seen, dropped, where = pending
+            said_at.append(where or [k])
             if not seen:
                 refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
             elif not changes and dropped == seen:  # every change was one the picture already showed
@@ -442,6 +470,15 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
             refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT}: "
                                                     "split it with a new B line"))
 
+    def card_problem(body, k):
+        from . import figure, screens
+        if len(body.split()) > figure.CARD_WORDS:
+            raise Refusal(k, f"a card of {len(body.split())} words; a card is a heading of at most {figure.CARD_WORDS}, "
+                             "read in two seconds without a voice")
+        if (w := screens.advance(body, figure.CARD_FONT)) > figure.CARD_WIDTH:
+            raise Refusal(k, f"the card is {w:.0f} px wide at {figure.CARD_FONT} px; one line fits in "
+                             f"{figure.CARD_WIDTH:.0f}: shorten it")
+
     for k, raw in enumerate(lines, 1):
         line = raw.rstrip()
         if not line.strip() or skip and line.startswith(">"):
@@ -452,21 +489,31 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
             raise Refusal(k, why)
 
         try:
-            if line[1:2] != " " or tag not in "BS>" or not body:
-                fail("every line is B, S or > then a space and its content")
-            if tag == "B":
+            if line[1:2] != " " or tag not in "BS>T" or not body:
+                fail("every line is B, S, > or T then a space and its content")
+            if tag == "T":
+                close()
+                pending, skip, carded = None, False, True
+                if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
+                    fail("a card comes after a beat's sentences, or before the first beat")
+                if cards and cards[-1][0] == len(beats):
+                    fail("a second card in a row; one card stands between two beats")
+                cards.append((len(beats), body, k))
+                card_problem(body, k)
+            elif tag == "B":
                 close()
                 long_beat()
-                pending, skip = None, False
+                pending, skip, carded = None, False, False
                 if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
                     fail("the beat before this one has no sentences")
                 beats.append(body)
                 beat_lines.append(k)
+                figs.append("")
             elif tag == "S":
                 close()
                 pending, skip = None, True
-                if not beats:
-                    fail("a sentence comes after its B line")
+                if not beats or carded:
+                    fail("a sentence comes after its B line" + (" (a card stands between beats)" if carded else ""))
                 intro = []
                 for t in re.findall(r"\*([^*]+)\*", body):
                     low = t.lower()
@@ -498,14 +545,24 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                     if _uses(said, t) and t not in marked:
                         fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
                              f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
-                pending, skip = [k, said, words, tuple(intro), [], 0, 0], False
+                pending, skip = [k, said, words, tuple(intro), [], 0, 0, []], False
             else:
                 if not pending:
                     fail("a '>' line comes after its sentence")
                 pending[5] += 1
-                if len(pending[4]) == MOST_CHANGES:
-                    fail(f"a third change in one sentence; at most {MOST_CHANGES}: give it a sentence of its own")
+                fid = body.split(".", 1)[0] if body.split(".", 1)[0] in plan.figures else ""
+                most = FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES
+                if len(pending[4]) == most:
+                    fail(f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
+                         f"{' in a figure beat' if most != MOST_CHANGES else ''}: give it a sentence of its own")
                 c = _change(body, plan, pending[2], fail)
+                if c.verb != "hold":
+                    if figs[-1] and figs[-1] != (fid or "stage"):
+                        fail(f"this beat shows {'the figure ' + figs[-1] if figs[-1] != 'stage' else 'the stage'}: a "
+                             "beat that names a figure shows the figure and nothing else; give "
+                             f"{fid or c.who.split(':')[0]} a beat of its own")
+                    figs[-1] = fid or "stage"
+                pending[7].append(k)
                 if _still(c, plan, shown, {w for x in (sentences[-1].changes if sentences else ()) for w in _who(x)}):
                     pending[6] += 1
                     continue
@@ -533,7 +590,19 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
     if not WORDS[0] <= count <= WORDS[1]:
         refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, 150 to 165 words: "
                                      f"{'add' if count < WORDS[0] else 'cut'} a sentence or two"))
-    chapter = Chapter(n, tuple(beats), tuple(sentences))
+    figs = tuple("" if f == "stage" else f for f in figs)
+    intro_at = {t.lower(): k for k, s in enumerate(sentences) for t in s.introduces}
+    for b, text_, k in cards:  # a card is on screen before the sentences of the beat it comes before
+        first = next((j for j, s in enumerate(sentences) if s.beat >= b), len(sentences))
+        for t in [*later, *(t for t, j in intro_at.items() if j >= first)]:
+            if _uses(text_, t):
+                refusals.append(Refusal(k, f"the card shows {t!r} before the sentence that introduces it; say it "
+                                           "another way, or put the card after that sentence's beat"))
+    if any(figs) and not refusals:
+        from . import figure
+        refusals += figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
+    chapter = Chapter(n, tuple(beats), tuple(sentences), figs if any(figs) else (),
+                      tuple((b, t) for b, t, _ in cards))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
         try:
             check_cast(plan, [named(chapter)])
@@ -557,7 +626,7 @@ def named(chapter: Chapter) -> set[str]:
 
 def check_cast(plan: Plan, used: list[set[str]]) -> None:
     """Every declared member is used by some chapter (`named` of each), or a Refusal."""
-    idle = [m for m in [*plan.cast, *plan.code] if not any(m in u for u in used)]
+    idle = [m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)]
     if idle:
         raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan")
 
@@ -571,5 +640,6 @@ def plan_text(plan: Plan) -> str:
         out += [f"W {sc.id} | {plan.cast[sc.id].stands_for} | {sc.app}", *(" " + x for x in sc.source)]
     for c in plan.code.values():
         out += [f"K {c.id} {c.language}", *(" " + x for x in c.lines)]
+    out += [f"F {f.id} | {f.stands_for}" for f in plan.figures.values()]
     out += [f"H {h.n} {h.point} | {', '.join(h.terms)} | opens: {h.opens} | closes: {h.closes}" for h in plan.heads]
     return "\n".join(out) + "\n"
