@@ -149,21 +149,80 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
 MOST_FRAME = 0.75  # of the frame, at most, the windows shown at once cover together (verifier/INTERFACE.md)
 
 
+INSET = 8  # px a whole window's box keeps inside its view (verifier/INTERFACE.md)
+
+
+def whole(s: dict) -> bool:
+    """A `screens` entry with no `to` whose box lies inside its view (the whole frame unless it says) by INSET;
+    else it is loose: a close shot, a window on the move, coming in, going or quiet, its box running anywhere."""
+    (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
+    return "to" not in s and x >= vx + INSET and y >= vy + INSET and x + w <= vx + vw - INSET and y + h <= vy + vh - INSET
+
+
+def _meet(p, q) -> bool:
+    return max(p[0], q[0]) < min(p[0] + p[2], q[0] + q[2]) and max(p[1], q[1]) < min(p[1] + p[3], q[1] + q[3])
+
+
 def windows(shown: list[dict]) -> list[dict]:
-    """The manifest's `screens`, each window's still stretches (stage.standing) with its labels, kept within what
-    the test accepts: a window with no label it can take is not declared, and a stretch is left out when, with
-    the windows already declared at that time, they would overlap, cover more than MOST_FRAME of the frame or
-    hold more than screens.MOST_LABELS labels. Leaving a window out only ever asks more of the film."""
-    out = []
-    for s in sorted(shown, key=lambda s: (s["start"], s["box"])):
-        x, y, w, h = s["box"]
+    """The manifest's `screens` (stage.standing), whole and loose, with its labels, `window`, a split's or a loose
+    entry's `view` and a moving one's `to`, kept within what the test accepts (the close-shot interface): a window
+    with no label it can take is not declared, nor a loose entry of a window never declared whole. A whole entry
+    is left out when, with the whole ones already declared at that time, they would overlap, cover more than
+    MOST_FRAME of the frame or hold more than screens.MOST_LABELS labels; a loose one when its view would meet
+    another loose entry's view or a whole entry's box at that time. Leaving a window out only asks more of the film."""
+    out, order = [], lambda s: (s["start"], s["box"])
+    for s in sorted((s for s in shown if s["labels"] and whole(s)), key=order):  # the whole ones, as change 5 has them
         with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
-        if not s["labels"] or any(max(x, o["box"][0]) < min(x + w, o["box"][0] + o["box"][2]) and
-                                  max(y, o["box"][1]) < min(y + h, o["box"][1] + o["box"][3]) for o in with_) \
-                or w * h + sum(o["box"][2] * o["box"][3] for o in with_) > MOST_FRAME * 1920 * 1080 \
-                or len(s["labels"]) + sum(len(o["labels"]) for o in with_) > screens.MOST_LABELS:
+        x, y, w, h = s["box"]
+        if not any(_meet(s["box"], o["box"]) for o in with_) and w * h + sum(o["box"][2] * o["box"][3] for o in with_) \
+                <= MOST_FRAME * 1920 * 1080 and len(s["labels"]) + sum(len(o["labels"]) for o in with_) <= screens.MOST_LABELS:
+            out.append(s)
+    shown_whole = {o.get("window") for o in out}  # a loose entry needs its window declared whole somewhere
+    out += [s for s in shown if s["labels"] and not whole(s) and s.get("window") in shown_whole]
+    return sorted(_apart(out), key=order)
+
+
+def occupied(s: dict, t: float) -> tuple:
+    """What an entry's window occupies at t: its box then (from `box` at start to `to` at end, in a straight line),
+    clipped to its view."""
+    u = (t - s["start"]) / (s["end"] - s["start"])
+    x, y, w, h = [p + (q - p) * u for p, q in zip(s["box"], s.get("to", s["box"]))]
+    vx, vy, vw, vh = s.get("view", (0, 0, 1920, 1080))
+    x0, y0, x1, y1 = max(x, vx), max(y, vy), min(x + w, vx + vw), min(y + h, vy + vh)
+    return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
+
+def _apart(entries: list[dict]) -> list[dict]:
+    """The entries cut so that at no frame do two windows' occupied boxes overlap: where two would, neither is
+    declared for that frame (the close-shot interface, revised twice)."""
+    fps = frames.FPS
+    bad = [set() for _ in entries]
+    for i, s in enumerate(entries):
+        for j in range(i + 1, len(entries)):
+            o = entries[j]
+            if o["start"] >= s["end"] or s["start"] >= o["end"] or o.get("window") == s.get("window") and "window" in s:
+                continue
+            for f in range(round(max(s["start"], o["start"]) * fps), round(min(s["end"], o["end"]) * fps)):
+                if _meet(occupied(s, f / fps), occupied(o, f / fps)):
+                    bad[i].add(f), bad[j].add(f)
+    out = []
+    for s, gone in zip(entries, bad):
+        f0, f1 = round(s["start"] * fps), round(s["end"] * fps)
+        keep = [f for f in range(f0, f1) if f not in gone]
+        if len(keep) == f1 - f0:  # on whole frames, so that one entry ends exactly where the next begins
+            out.append({**s, "start": round(f0 / fps, 4), "end": round(f1 / fps, 4)})
             continue
-        out.append(s)
+        runs = [[keep[0]]] if keep else []
+        for f in keep[1:]:
+            runs[-1].append(f) if f == runs[-1][-1] + 1 else runs.append([f])
+        for r in runs:
+            a, b = r[0] / fps, (r[-1] + 1) / fps
+            at = lambda t: [round(v, 1) for v in (p + (q - p) * (t - s["start"]) / (s["end"] - s["start"])
+                                                  for p, q in zip(s["box"], s.get("to", s["box"])))]
+            piece = {**s, "start": round(a, 4), "end": round(b, 4), "box": at(a)}
+            if "to" in s:
+                piece["to"] = at(b)
+            out.append(piece)
     return out
 
 

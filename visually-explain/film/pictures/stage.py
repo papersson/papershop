@@ -966,45 +966,119 @@ OUTLINE = 36  # grey levels a window's outline must stand off the paper to be de
 INSET = 8  # px a declared window keeps inside the frame, and inside its half of a split (verifier/INTERFACE.md)
 
 
-def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple[str, float, float, tuple]]:
-    """Each stretch in which a window (a screen) stands still on the frame, whole, INSET inside it, its outline
-    drawn strong enough to be seen: (id, from, to, its outline's box on the 1920x1080 frame), shown from `from` up
-    to but not at `to`. None while it moves (rising into place too) or the camera does, while its outline is too
-    faint (coming in, going, quiet beside the window a sentence reads), nor while the camera is inside it."""
+STRAIGHT = 4.0  # px, at the most, a loose entry's straight line puts any point of the window that can be seen from where
+             # it is drawn, on any frame the entry covers: "a few pixels". The camera's eased zoom curves the most (a
+             # label at the view's edge travels 1300 px in 1.1 s), so there a piece is a frame or two; at 2 px a minute
+             # with two windows (the loan fixture) took 344 entries, at 4 px 218
+SEEN = 0.05  # a window drawn at this opacity or more can be read on screen: it is declared
+
+
+def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple]:
+    """A window (a screen) declared for all the time any of it can be read on screen (verifier/INTERFACE.md and
+    the close-shot interface): (id, from, to, box, view, box at `to` or None), shown from `from` up to but not at
+    `to`, each box its outline on the 1920x1080 frame as drawn, rising into place included, as if the frame had no
+    edge. Whole: still for a tenth of a second or more, INSET inside its view (the whole frame, view None, or one
+    half of a split), its outline strong enough to be seen. Loose, anything else (a close shot, the window or the
+    camera moving, the window coming, going or quiet): pieces in which the box goes in a straight line, each as
+    long as keeps that line within STRAIGHT px of the drawn box, its view the part of the frame (or of its half) the
+    window covers over the piece."""
     if not any(getattr(drawings.get(a.member), "screen", None) is not None for a in timeline.tracks if a.kind == "drawing"):
         return []  # nothing to declare, and nothing more to do for a film without a window
     luma = lambda c: 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
     paper = luma(timeline.look.colours["paper"])
-    runs, out = {}, []
-    for i in range(round(timeline.seconds * FPS) + 1):
-        t, now = i / FPS, {}
-        if i < round(timeline.seconds * FPS):
-            aim = camera(timeline, t)
-            views = aim if len(aim) == 2 else (aim,)
-            tall = HEIGHT / len(views)
-            for a, box, op in scene(timeline, t):
-                d = drawings.get(a.member)
-                if a.kind != "drawing" or d is None or d.screen is None or any(m.t0 <= t < m.t1 for m in a.moves) or \
-                        RISE * (1 - ease((t - a.enter) / ENTER)) * max(z for _, _, z in views) > 2.0:
-                    continue  # moving, or rising into place: coming in, it is declared once within 2 px of it (the test: 6)
-                level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
-                ink = op * (1 - (1 - max(POINTED, timeline.look.quiet)) * level)
-                if ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) < OUTLINE:
+    seen = {}  # (id, half, halves) -> {frame: (box, whole)}
+    for i in range(round(timeline.seconds * FPS)):
+        t = i / FPS
+        aim = camera(timeline, t)
+        views = aim if len(aim) == 2 else (aim,)
+        tall = HEIGHT / len(views)
+        for a, box, op in scene(timeline, t):
+            d = drawings.get(a.member)
+            if a.kind != "drawing" or d is None or d.screen is None or op < SEEN:
+                continue
+            level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
+            ink = op * (1 - (1 - max(POINTED, timeline.look.quiet)) * level)
+            strong = ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) >= OUTLINE
+            rise = RISE * (1 - ease((t - a.enter) / ENTER))
+            for j, (cx, cy, z) in enumerate(views):
+                b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] + rise - cy) * z, box[2] * z, box[3] * z)
+                if not _overlaps(b, (0, j * tall, WIDTH, tall)):
                     continue
-                for j, (cx, cy, z) in enumerate(views):
-                    b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
-                    if b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= j * tall + INSET and b[1] + b[3] <= (j + 1) * tall - INSET:
-                        now[a.id] = b
-        for who in set(runs) | set(now):
-            run = runs.get(who)
-            if run and who in now and max(abs(p - q) for p, q in zip(run[1], now[who])) <= 1.0:
-                continue  # still where it was
-            if run and i - run[0] >= 3:  # a tenth of a second or more: a still stretch, not a frame of a move
-                out.append((who, run[0] / FPS, i / FPS, tuple(round(v, 1) for v in run[1])))
-            runs.pop(who, None)
-            if who in now:
-                runs[who] = (i, now[who])
+                whole = strong and b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= j * tall + INSET \
+                    and b[1] + b[3] <= (j + 1) * tall - INSET
+                seen.setdefault((a.id, j, len(views)), {})[i] = (b, whole)
+    out = []
+    for (who, j, n), frames_ in seen.items():
+        half = (0.0, j * HEIGHT / n, float(WIDTH), HEIGHT / n)
+        view = half if n == 2 else None
+        idx = sorted(frames_)
+        k = 0
+        while k < len(idx):  # runs of consecutive frames
+            e = k
+            while e + 1 < len(idx) and idx[e + 1] == idx[e] + 1:
+                e += 1
+            run = idx[k:e + 1]
+            box = lambda i: frames_[i][0] if i in frames_ else _ahead(frames_, i)
+            loose, m = [], 0
+            while m < len(run):  # whole stretches: still, whole and strong for a tenth of a second or more
+                q = m
+                while q + 1 < len(run) and frames_[run[m]][1] and frames_[run[q + 1]][1] and \
+                        max(abs(p - r) for p, r in zip(box(run[m]), box(run[q + 1]))) <= 1.0:
+                    q += 1
+                if frames_[run[m]][1] and q - m + 1 >= 3:
+                    out.append((who, run[m] / FPS, (run[q] + 1) / FPS, tuple(round(v, 1) for v in box(run[m])), view, None))
+                else:
+                    loose += run[m:q + 1]
+                m = q + 1
+            for piece in _lines(loose, box, half):
+                a, b = piece[0], piece[-1] + 1
+                frm, to = box(a), box(b)
+                still = max(abs(p - r) for p, r in zip(frm, to)) <= 0.05
+                x0, y0 = max(min(frm[0], to[0]), half[0]), max(min(frm[1], to[1]), half[1])
+                x1 = min(max(frm[0] + frm[2], to[0] + to[2]), half[0] + half[2])
+                y1 = min(max(frm[1] + frm[3], to[1] + to[3]), half[1] + half[3])
+                out.append((who, a / FPS, b / FPS, tuple(round(v, 1) for v in frm),
+                            tuple(round(v, 1) for v in (x0, y0, x1 - x0, y1 - y0)), None if still else tuple(round(v, 1) for v in to)))
+            k = e + 1
     return sorted(out, key=lambda e: (e[1], e[0]))
+
+
+def _ahead(frames_: dict, i: int) -> tuple:
+    """The box one frame past the last one drawn: where the line it was on puts it."""
+    last, before = frames_[i - 1][0], frames_.get(i - 2, frames_[i - 1])[0]
+    return tuple(2 * p - q for p, q in zip(last, before))
+
+
+def _lines(frames_: list[int], box, half: tuple) -> list[list[int]]:
+    """Consecutive frames cut into pieces, each as long as a straight line from its first box to the box just past
+    its last puts every point of the window seen on a frame of it within STRAIGHT px of where it is drawn."""
+    out, k = [], 0
+    while k < len(frames_):
+        e = k
+        while e + 1 < len(frames_) and frames_[e + 1] == frames_[e] + 1 and _straight(frames_[k:e + 2], box, half):
+            e += 1
+        out.append(frames_[k:e + 1])
+        k = e + 1
+    return out
+
+
+def _straight(piece: list[int], box, half: tuple) -> bool:
+    a, b = piece[0], piece[-1] + 1
+    frm, to = box(a), box(b)
+    return all(_off(tuple(p + (r - p) * (i - a) / (b - a) for p, r in zip(frm, to)), box(i), half) <= STRAIGHT for i in piece)
+
+
+def _off(said: tuple, drawn: tuple, half: tuple) -> float:
+    """How far, in px, a point of the window that can be seen (inside `half`) is put by the declared box from where
+    the drawn box has it: what a label read on screen is checked against. A zoom moves the box's edges far past the
+    frame much faster than anything that can be read."""
+    worst = 0.0
+    for k in (0, 1):  # across, then down
+        x, w, lo, hi = drawn[k], drawn[k + 2], half[k], half[k] + half[k + 2]
+        for edge in (max(x, lo), min(x + w, hi)):  # the seen part's ends, as shares of the drawn box
+            u = (edge - x) / w if w else 0.0
+            worst = max(worst, abs(said[k] + u * said[k + 2] - edge))
+    return worst
 
 
 # The frame ----------------------------------------------------------------------------------------
