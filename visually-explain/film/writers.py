@@ -11,13 +11,14 @@ import atexit
 import json
 import os
 import queue
+import re
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import story
+from . import cast, story
 
 # Sonnet for plan and chapters: it ranked first of three for narration that sounds like a person
 # (judge mean rank 2.1 against opus 3.4, haiku 5.0), and it is the one model that obeys thinking off.
@@ -220,7 +221,20 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
         AUDIENCE, watching(audience, "\n"))
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
-    return write(prompt, lambda t: story.parse_plan(t, minutes), _expect(450 + 70 * minutes), "plan", log, on_line)
+    got = write(prompt, lambda t: named_look(story.parse_plan(t, minutes), t, minutes), _expect(450 + 70 * minutes),
+                "plan", log, on_line)
+    return got and got[0]  # the plan and its text with the look named
+
+
+def named_look(plan: story.Plan, text: str, minutes: int):
+    """The plan with its look line as it is kept (cast.look_line): the look the writer named, or the one its title
+    picks where it named none. plan.txt then names the film's look, and the film keeps it whatever the defaults
+    become."""
+    line = cast.look_line(plan.title, plan.look)
+    if line == plan.look:
+        return plan, text
+    text = re.sub(r"^L .*$", lambda _: f"L {line}", text, count=1, flags=re.M)
+    return story.parse_plan(text, minutes), text
 
 
 def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None):

@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from film import cast as film_cast
 from film import story, writers
 from test_story import HASH, HASH_PLAN
 
@@ -116,7 +117,9 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     cast = []
     plan, text = writers.plan("How does a hash table handle collisions?", 1, "def f(): pass",
                               log=lambda e: None, on_line=lambda l: cast.append(l) if l.startswith("C ") else None)
-    assert text == HASH_PLAN and len(cast) == 4 and plan.heads[0].terms[0] == "hash function"
+    named = HASH_PLAN.replace("L warm, mechanical", f"L {film_cast.pick(plan.title)} | warm, mechanical")
+    assert text == named and plan.look == named.split("\nL ")[1].split("\n")[0]  # the look its title picks, named
+    assert len(cast) == 4 and plan.heads[0].terms[0] == "hash function"
     prompt = started[0].prompts[0]
     assert "How does a hash table handle collisions?" in prompt and "def f(): pass" in prompt and "{" not in prompt
     ch, _ = writers.chapter(plan, 1, log=lambda e: None)
@@ -125,6 +128,16 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert "  table: poses empty, clash, filled; places others can go: slot0, slot1" in prompt
     assert "nearly empty screen" in prompt and "sums the mechanism up" in prompt and "Other writers" not in prompt
     assert len(ch.sentences) == 16
+
+
+@pytest.mark.parametrize("line, kept", [("night | cool, glassy", "night | cool, glassy"), ("cut, bold", "cut | bold"),
+                                        ("paper", "paper |")])
+def test_a_plan_keeps_the_look_its_writer_named(procs, line, kept):
+    """The look the writer named is kept in the bar form, which is what makes a new film vary within its look."""
+    scripts, _ = procs
+    scripts.append(([HASH_PLAN.replace("L warm, mechanical", f"L {line}")], 0.0))
+    plan, text = writers.plan("How does a hash table handle collisions?", 1, log=lambda e: None)
+    assert plan.look == kept and f"\nL {kept}\n" in text and film_cast.named(plan.look) == line.split()[0].strip(",")
 
 
 def test_the_chapter_writer_hears_the_request_and_the_parser_holds_it_to_it(procs):
@@ -162,7 +175,7 @@ def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_
     from film import make
     scripts, _ = procs
     warm_plan = HASH_PLAN + "Z a line the parser refuses\n"  # streamed, then repaired with another look
-    cool_plan = HASH_PLAN.replace("L warm, mechanical", "L cool, paper")
+    cool_plan = HASH_PLAN.replace("L warm, mechanical", "L paper | cool")  # a look named, as plans now name it
     scripts.append(([warm_plan, cool_plan], 0.0))
 
     async def drawing(f, m, plan):
@@ -179,7 +192,7 @@ def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_
         return await film.cast_of(list(film.plan.cast))
 
     got = asyncio.run(run())
-    assert {text for text, _ in got.values()} == {f"{i} in cool, paper" for i in got}
+    assert {text for text, _ in got.values()} == {f"{i} in paper | cool" for i in got}
 
 
 def test_shutdown_ends_and_reaps_a_process_a_writer_holds(monkeypatch):

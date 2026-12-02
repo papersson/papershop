@@ -672,3 +672,27 @@ def test_a_beat_that_reads_a_window_names_few_enough_drawings_beside_it_for_the_
             a, b = next((a, b) for a, b, _ in stage.scene(tl, t) if a.id == s.changes[0].who)
             z = aim[2] if len(aim) == 3 else min(v[2] for v in aim)
             assert screens.FONT * b[2] / drawings[a.member].box[2] * z >= stage.SCREEN_TYPE - 0.05, s.text
+
+
+def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outline():
+    """On a dark ground a window keeps its own light interior: quiet, or beside a field being read, it is drawn
+    whole under a veil of the ground's lightness, never faded into the ground (which made a grey slab). Its frame
+    stands off the ground by more than stage.OUTLINE grey levels, read or quiet, in every dark look and extreme;
+    a light ground fades it as before."""
+    import test_cast
+    a = stage.Actor("desk", "desk", "drawing", (0, 0, 100, 60), -10.0, 100.0)
+    for name, lk in test_cast.every_look("paired"):
+        if not stage.dark(lk):
+            assert name.startswith("paper")
+            continue
+        assert stage.veils(a, 1.0, 1.0, 1.0, lk) == (1.0, stage.VEIL_POINTED, 0.0)  # read: the rest a little set back
+        assert stage.veils(a, 1.0, lk.quiet, 0.0, lk) == pytest.approx((1.0, 0.0, stage.VEIL_QUIET))  # quiet: whole, veiled
+        for app in screens.APPS:
+            for op, level in ((1.0, 1.0), (lk.quiet, 0.0)):
+                assert stage.outline_step(lk, app, a, 1.0, op, level) >= stage.OUTLINE, (name, app, op, level)
+    p, s = plan(), plan().screens["desk"]
+    night = cast.look(p, "night")
+    quiet = screens.svg(s, {}, veil=("#010203", 0.0, stage.VEIL_QUIET))
+    assert "<g opacity" not in quiet and quiet.endswith(f'fill="#010203" opacity="{stage.VEIL_QUIET:.3f}"/>')
+    assert quiet.startswith(screens.svg(s, {}))  # the window whole, as the application has it, then the veil
+    assert stage.dark(night) and not stage.dark(cast.look(p, "paper"))

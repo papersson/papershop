@@ -283,3 +283,84 @@ def test_a_film_takes_the_default_direction_unless_its_look_line_names_one():
     assert cast.look(plan()) == cast.look(plan(), cast.DIRECTION)
     assert cast.look(plan("paper, calm")).manner == "paper" and cast.look(plan("cut")).fill == "flat"
     assert cast.look(plan("warm, paper-and-string")).manner == cast.look(plan("warm, paper-and-string"), cast.DIRECTION).manner
+
+
+# The looks: which one a film has, how films vary within one, and what every look guarantees ---------------
+
+TITLES = ("Why is the sky blue?", "How a hash table handles collisions", "How a library loan is recorded",
+          "How TCP opens a connection", "Why ice floats", "What a B-tree does to stay balanced", "How mRNA becomes protein")
+WORDS_LINES = ("words | warm, mechanical", "words | ice, hand-drawn", "words | fire, urgent", "words | green, organic",
+               "words | night, cosmic", "words | rose, playful", "words | chunky toy")
+
+
+def every_look(words=None):
+    """(name, look) for every look a film can have: the three directions as they were, the extremes of their
+    variation (the ground turned to each end, with every accent it allows, and the middle), and the words look
+    for several titles and look words (its warm, cold, green, violet and pink hues): each title with each line,
+    or with `words`="paired", each title with one line."""
+    out = [(n, cast.look(plan(), n)) for n in ("paper", "night", "cut")]
+    for n, v in cast.VARY.items():
+        for turn in (*v["ground"], 0):
+            for k in range(len(v["accents"])):
+                colours = cast.vary(n, turn, (k + 0.5) / len(v["accents"]))
+                out.append((f"{n} {turn:+} #{k}", cast._readable(cast.Look(seed=0, **{**cast.DIRECTIONS[n], "colours": colours}))))
+    pairs = zip(TITLES, WORDS_LINES) if words == "paired" else ((t, w) for t in TITLES for w in WORDS_LINES)
+    out += [(f"{t[:12]} {w}", cast.look(plan(w, t))) for t, w in pairs]
+    return out
+
+
+QUIETER = 1.5  # ink against a ground, at the least, times what muted has there: a quiet label is seen to be quiet
+
+
+def test_every_look_keeps_every_floor_the_stage_and_the_figure_hold():
+    """In every look and every extreme of a film's variation: the ink reads on the paper and on a card (accent2),
+    the paper on a marked card (accent), at the figure's floor (stage.CODE_SEEN); muted, as the figure draws it,
+    reads on the paper at QUIET_INK and on a card at the figure's floor, and is visibly quieter than ink on both;
+    a quiet member keeps QUIET_INK; the accent reads on the paper and on the code panel; the warn reads on the paper
+    and is warm; a ring on a window's field reads on every application's body."""
+    from film import figure, screens
+    from film.pictures import stage
+    floor = stage.CODE_SEEN
+    for name, lk in every_look():
+        c, C = lk.colours, cast._contrast
+        muted = figure.role_of(c["muted"], lk)
+        panel = cast._mix(c["paper"], c["ink"], 0.05)
+        checks = {
+            "ink on paper": C(c["ink"], c["paper"]) >= floor, "ink on accent2": C(c["ink"], c["accent2"]) >= floor,
+            "paper on accent": C(c["paper"], c["accent"]) >= floor, "muted on paper": C(muted, c["paper"]) >= cast.QUIET_INK,
+            "muted on accent2": C(c["muted"], c["accent2"]) >= floor,
+            "muted quieter on paper": C(c["ink"], c["paper"]) >= QUIETER * C(muted, c["paper"]),
+            "muted quieter on accent2": C(c["ink"], c["accent2"]) >= QUIETER * C(c["muted"], c["accent2"]),
+            "quiet ink": C(cast._mix(c["paper"], c["ink"], lk.quiet), c["paper"]) >= cast.QUIET_INK,
+            "accent on panel": C(c["accent"], panel) >= floor,
+            "warn on paper": C(c["warn"], c["paper"]) >= floor, "warn is warm": cast.WARM[0] <= cast._lch(c["warn"])[2] <= cast.WARM[1],
+            "field on windows": min(C(c["field"], p["body"]) for p in screens.PALETTES.values()) >= cast.RING_SEEN,
+        }
+        assert all(checks.values()), f"{name}: {[k for k, ok in checks.items() if not ok]} {c}"
+
+
+def test_a_varied_look_is_still_that_look_and_its_accent_is_never_its_warning():
+    for n, v in cast.VARY.items():
+        base = cast.DIRECTIONS[n]["colours"]
+        for turn in (*v["ground"], 0):
+            for k in range(len(v["accents"])):
+                c = cast.vary(n, turn, (k + 0.5) / len(v["accents"]))
+                assert abs(cast._lch(c["paper"])[0] - cast._lch(base["paper"])[0]) < 0.01  # the ground as light as the look's
+                assert c["ink"] == base["ink"] and c["warn"] == base["warn"]
+                assert not cast.WARM[0] <= cast._lch(c["accent"])[2] <= cast.WARM[1], (n, turn, k, c["accent"])
+    seen = {n: {cast.look(plan(f"{n} | calm", t)).colours["accent"] for t in TITLES} for n in cast.VARY}
+    assert all(len(s) >= 3 for s in seen.values()), seen  # films in one look differ
+
+
+def test_a_plan_from_before_keeps_its_look_and_a_new_one_names_its_own():
+    """A plan whose look line has no bar was made before looks were named and varied: it keeps exactly the look
+    it had (DIRECTION, or the direction it named). A new plan's line names its look, `<look> | <mood>`, the
+    writer's or the one picked by the title, and only such a line varies."""
+    for t in TITLES:
+        assert cast.look(plan("warm, paper-and-brass", t)).colours == cast.look(plan(), "paper").colours
+        assert cast.look(plan("night, glassy", t)).colours == cast.look(plan(), "night").colours
+        assert cast.look_line(t, "warm, mechanical") == f"{cast.pick(t)} | warm, mechanical"
+    assert cast.look_line("x", "night, glassy") == "night | glassy" and cast.look_line("x", "cut | bold") == "cut | bold"
+    assert cast.look_line("x", "paper") == "paper |"
+    assert {cast.pick(t) for t in TITLES} == set(cast.LOOKS)  # titles spread over every look
+    assert cast.pick("Why ice floats") == cast.pick("Why ice floats")
