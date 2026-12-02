@@ -63,7 +63,8 @@ a page. Read every tile, against the taste file where there is one. Before chang
 the card: `film score sketch --save polish/baseline.json`, and a copy that never changes, `cp
 polish/baseline.json polish/sketch.json`. It has eight dimensions in order of importance (eye, sync,
 voice, breath, picture, real, clean, look), each with findings and counted numbers, and a line
-`shown` counting what the film says and shows, so that showing less never scores better. Write in
+`shown` counting what the film says and shows, so that deleting a picture cannot score better (a
+picture swapped for an empty one still can: only eyes catch that). Write in
 three lines the gap between what you see and a film worth showing, by this user's standard, citing
 the taste file's lines the sketch breaks; named first, it keeps you from fixing whatever is nearest.
 
