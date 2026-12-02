@@ -404,7 +404,14 @@ which calls a writer or a drawer:
   and fill as the legibility tests have them; something moves in at most 30 % of a chapter's spoken
   frames. A figure's own findings (`pictures/figure.findings`, with the voice's word times) join the
   list in `lint.others`; the stage's rules read the stage's frame alone and say nothing while a figure
-  or a card covers it.
+  or a card covers it. Over the whole film, `checked.py` reports what the frozen test's measured checks
+  would object to, from the plugin's own timeline, frames and word times (snapped to the voiced audio as
+  the test snaps what it hears), with the test's numbers and a margin on the safe side: an empty screen
+  under speech, a rushed stretch of 15 words, the narration's rate, rests, length, dead air, a picture
+  still through its sentences, two things moving far apart, a term written on the stage too early, words
+  said twice; and a change that lands so late that a frame from 30-95 % of its sentence (where the
+  judges look) more likely shows it before it. Its docstring tables which checks the parser, the stage or
+  lint keeps.
 
 Every refusal of render, sheet and still is `film: <what, where, why>` (a file with its line, and the line
 itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,

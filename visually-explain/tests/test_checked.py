@@ -1,0 +1,89 @@
+"""What the frozen test's measured checks would object to, as `bin/film lint` reports it (film/checked.py): the two faults a
+first polishing pass made without lint saying a word (an empty screen under speech, a rushed stretch of short words),
+each against a near miss that is clean."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+import test_figure as F
+import test_legible as L
+from film import cast, checked, lint, story, words
+from film.pictures import stage
+
+HASH = Path(__file__).parent / "fixtures" / "hash"
+
+
+def _figure(change: str) -> lint.Seen:
+    """The invented hash figure chapter with every part of its figure hidden, so nothing is drawn until the figure
+    beat's first sentence shows the key, as `change` says."""
+    svg = F.SVG["hashing"]
+    for part in ("title", "key", "func", "table"):
+        svg = svg.replace(f'id="{part}"', f'id="{part}" data-hidden=""', 1)
+    plan = F.plan_of(F.HASH_PLAN, hashing=svg)
+    ch = story.parse_chapter(F.HASH.replace("> hashing.draw in_arrow @goes\n> hashing.show func_name @hash\n", change), plan, 1)
+    spoken, d = [F.speak(s) for s in ch.sentences], F.drawings_for(plan)
+    return lint.Seen(plan, ch, stage.stage(ch, plan, d, spoken, cast.look(plan)), d, spoken=spoken)
+
+
+def test_a_figure_shown_only_late_in_its_first_sentence_leaves_the_screen_empty_under_speech():
+    """The case of the polished sky film: one figure gone, the next one's parts all hidden, its first show on a late
+    word, and the voice speaks over bare paper."""
+    (k, t, rule, who, says, fix), = checked.empty([_figure("> hashing.show key @number\n")])
+    assert rule == "empty" and k == 3 and "while the narrator speaks" in says
+    assert fix.startswith("show one part of the figure hashing from the sentence's start (a show without @word)")
+    assert checked.empty([_figure("> hashing.show key\n")]) == []  # shown from the sentence's first word
+
+
+def _quick(s: story.Sentence) -> words.Spoken:
+    """A quick voice: 0.09 s a word and 0.06 s a letter, 0.03 s of silence between words, sound only inside a word."""
+    t, a, b = 0.0, [], []
+    for w in s.words:
+        a.append(t)
+        t += 0.09 + 0.06 * len(w)
+        b.append(t)
+        t += 0.03
+    x = np.zeros(int(t * words.RATE), np.float32)
+    for p, q in zip(a, b):
+        n = np.arange(int(p * words.RATE), int(q * words.RATE))
+        x[n] = 0.1 * np.sin(n * 0.05)
+    return words.Spoken(x, tuple(a), tuple(b))
+
+
+def _hash(sentence: str) -> lint.Seen:
+    """The hash fixture with one sentence written again."""
+    plan = story.parse_plan((HASH / "plan.txt").read_text(), 1)
+    old = "S It adds the letters' places in the alphabet: 15, 23, 12, which makes 50."
+    ch = story.parse_chapter((HASH / "ch1.txt").read_text().replace(old, "S " + sentence), plan, 1)
+    d = {m: L._drawing((HASH / f"cast/{m}.txt").read_text(), plan.cast[m]) for m in plan.cast}
+    spoken = [_quick(s) for s in ch.sentences]
+    return lint.Seen(plan, ch, stage.stage(ch, plan, d, spoken, cast.look(plan)), d, spoken=spoken)
+
+
+def test_a_run_of_short_words_is_a_rushed_stretch():
+    """The case of the polished secret film: nobody sped the voice up, but a run of short words is said faster
+    than the test allows, measured as the test measures it (each word snapped to its voiced audio)."""
+    (k, t, rule, who, says, fix), = checked.rate([_hash("It reads a, b, c, d, e, f, g, h, i, j, k, l, m, n, o and p as one key.")])
+    assert rule == "stretch" and k == 4 and "words a minute" in says and fix.startswith("add a rest")
+    assert checked.rate([_hash("It reads a, be, c, de, e, ef, g, ha, i, jo, k, la, m, no, o and pa as one key.")]) == []
+
+
+def _hash_figure(text: str) -> lint.Seen:
+    plan, ch, spoken, tl = F.staged(F.HASH_PLAN, text)
+    return lint.Seen(plan, ch, tl, F.drawings_for(plan), spoken=spoken)
+
+
+def test_a_change_on_its_sentences_last_word_is_reported_and_one_tied_to_an_earlier_word_is_not():
+    """The judges look at a frame from 30 % to 95 % of a sentence: a write on its last word is caught before it."""
+    late = [f for f in checked.late([_hash_figure(F.HASH)]) if f[0] == 8]
+    (k, t, rule, who, says, fix), = late
+    assert who == "hashing" and 'write on "zero"' in says and fix.startswith("tie it to an earlier word")
+    early = F.HASH.replace("> hashing.write title (owl goes to slot 0) @zero", "> hashing.write title (owl goes to slot 0) @Fifty")
+    assert [f for f in checked.late([_hash_figure(early)]) if f[0] == 8] == []
+
+
+def test_the_measured_checks_say_nothing_about_an_honest_fixture():
+    plan, ch, d, tl = L.film("tcp")
+    s = lint.Seen(plan, ch, tl, d, spoken=[L.speak(x) for x in ch.sentences])
+    assert checked.film([s]) == []

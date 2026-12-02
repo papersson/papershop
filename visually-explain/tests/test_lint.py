@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from film import lint, make
+from film import checked, lint, make
 from screen_scenes import WRONG
 from test_camera_scenes import _seen
 from test_polish import copy, edit, voice  # noqa: F401  (voice: the pool replaced by a steady synthetic one)
@@ -69,7 +69,9 @@ def test_a_film_with_a_figure_is_linted_from_its_folder_with_its_voice(tmp_path,
     (film / "cast" / "handshake.svg").write_text(F.SVG["handshake"])
     (film / "cast" / "card.txt").write_text(F.CARD)
     code, out, _ = lint_cli([film, "--json"], capsys)
-    found = json.loads(out)
+    # the steady synthetic voice says a word every 0.25 s, 240 a minute, and the invented chapter runs 52 s: the
+    # measured checks (film/checked.py, tests/test_checked.py) rightly report both, and late changes; left out here
+    found = [f for f in json.loads(out) if f["rule"] not in checked.NAMES]
     assert code == 1 and [(f["sentence"], f["rule"], f["who"], f["says"]) for f in found] == [
         (4, "figure", "handshake", "figure handshake: synack_label arrives while packet leaves")]
 
@@ -87,13 +89,16 @@ def test_a_clean_film_exits_0_and_prints_nothing(tmp_path, voice, capsys):
 
 
 def test_a_film_with_findings_exits_1_with_one_line_each_numbered_as_the_sheet_numbers_them(tmp_path, voice, capsys):
-    film = copy(tmp_path, "closure")
+    film = copy(tmp_path, "closure")  # its late changes (the measured checks, tests/test_checked.py) set aside
     code, out, _ = lint_cli([film], capsys)
-    assert code == 1 and out.splitlines() == [
+    lines = out.splitlines()
+    assert code == 1 and [x for x in lines if "lit in view" in x] == [
         'sentence 14 (40.2 s): the part inner_function.backpack is lit in view for 0.13 s of the 0.5 s it needs, '
         'because "backpack" is the sentence\'s last word; say it earlier in the sentence']
     code, out, _ = lint_cli([film, "--json"], capsys)
     found = json.loads(out)
+    assert len(found) == len(lines) and [lint.line(f) for f in found] == lines
+    found = [f for f in found if f["rule"] not in checked.NAMES]
     assert code == 1 and len(found) == 1 and found[0]["sentence"] == 14 and found[0]["chapter"] == 1 \
         and found[0]["rule"] == "read" and found[0]["who"] == "inner_function.backpack" and found[0]["seconds"] == 40.21
 
@@ -102,7 +107,7 @@ def test_an_edit_is_linted_before_it_is_rendered(tmp_path, voice, capsys):
     """The lint stages the folder's text as it is now: a fault written into a sentence is found at once."""
     film = copy(tmp_path, "closure")
     edit(film / "ch1.txt", "> inner_function.backpack @backpack", "> inner_function.backpack")
-    assert lint_cli([film], capsys)[0] == 0
+    assert not [f for f in json.loads(lint_cli([film, "--json"], capsys)[1]) if f["sentence"] == 14]
     assert not (film / "film.mp4").exists() and not list(film.glob("ch*.mp4"))
 
 

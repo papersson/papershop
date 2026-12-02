@@ -626,14 +626,25 @@ def lint(root: Path, only: int | None = None) -> list[dict]:
     plan, _, _ = make.from_disk(make.Folder(root))
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
-    out, first, start = [], 0, 0.0
+    out, first, start, seens = [], 0, 0.0, []
     for n, (ch, tl, d, spoken) in enumerate(make.staged(root, voices=True), 1):
+        seens.append(Seen(plan, ch, tl, d, start, spoken))
         if only is None or n == only:
-            for f in check(Seen(plan, ch, tl, d, start, spoken)):
+            for f in check(seens[-1]):
                 out.append({"sentence": first + f.sentence + 1, "seconds": round(start + f.t, 2), "chapter": n,
                             **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
         first, start = first + len(ch.sentences), start + tl.seconds
+    read = {f["sentence"] for f in out if f["rule"] == "read"}  # a ring lit too briefly is one fault, said once
+    out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]
     return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
+
+
+def measured(seens: list[Seen]) -> list[dict]:
+    """What the frozen test's measured checks would object to (film/checked.py), over the whole film."""
+    from . import checked
+    ends = [s.start + s.tl.seconds for s in seens]
+    return [{"sentence": k + 1, "seconds": round(t, 2), "chapter": next(c for c, e in enumerate(ends, 1) if t < e or c == len(ends)),
+             "rule": rule, "who": who, "says": says, "fix": fix} for k, t, rule, who, says, fix in checked.film(seens)]
 
 
 def line(f: dict) -> str:
