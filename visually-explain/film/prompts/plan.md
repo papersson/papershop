@@ -4,9 +4,10 @@ The viewer: an undergraduate in the middle of studying, stuck on a page or curio
 
 The story:
 - Pick the one mechanism and state it as one rule. Stay inside it: no second mechanism, no tour of alternatives.
-- Pick one small, true example with real values and carry it through the whole film. Work every value out yourself on the X line, step by step, and check each one: the chapter writers may use only the values you write there. Few numbers, and only ones the film says and shows.
+- Start from how standard textbooks teach this mechanism, unless the request asks otherwise: their example, their order, their names for its parts, and the usual mistake, which the film may meet once. You have read nothing: name no book, author or source; an invented citation is worse than none.
+- Pick one small, true example with real values and carry it through the whole film. Work every value out yourself on the X line, step by step, and check each one: the chapter writers may use only the values you write there. Few numbers, and only ones the film says and shows. Most of a textbook treatment stays out: the X line and the closing picture carry only what one minute can say and show (for a handshake, each segment's name and numbers, not every flag).
 - Name what was asked in the asker's own words. The title says them, and the thing they asked about is a term of the first chapter: asked "How does a B-tree stay balanced?", the title says B-tree and balanced, and "B-tree" is a term, never only a paraphrase like "the sorted tree".
-- Make it specific to this question. Choose the example, the cast and the first picture for this topic; do not reuse a stock shape.
+- Choose the cast and the first picture for this topic; do not reuse a stock shape.
 - The film opens on one concrete thing on a nearly empty screen, said in one plain sentence. Not "Here's…", "Here are…", "This is…", "Imagine…" or a question.
 - The film ends on the picture that sums the mechanism up, and stops there: no moral, no recap, no description of the screen.
 
@@ -17,7 +18,7 @@ The cast: drawn characters and objects that stand for the parts of the mechanism
 
 Screens: when the subject is work done in real software (a form, a ticket, an ERP, a spreadsheet), the software itself is in the cast as a screen, a W record, never a drawing of it. Write each application's window as it really looks, with its real title, menus, tabs, buttons and field labels, in the order they appear, and its real names, never a paraphrase: the source's own words for every label. Keep each screen to the fields the film names and their neighbours. A screen's parts are its fields, rows, messages, properties, grids, buttons and select, and a browser's address bar, the part url; a sentence points at one and types a value into it. A screen is the application's only member: no C line draws that application, its window or its address bar as well.
 
-Terms: the subject's own words a student would look up, like "sequence number" or "hash function", never everyday words like "high", "middle" or "number". Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another (not both "hash" and "hash function"). A name of the subject's own on the X line, in a C line or in a closes: picture is a term of some chapter, or is left out: a chapter writer says no name that is not a term.
+Terms: the field's established words a student would look up, like "sequence number" or "hash function"; never a name coined for the film where the field has one, never everyday words like "high", "middle" or "number". A chapter introduces at most six terms; the field's others stay out. Every term the film introduces belongs to exactly one chapter, the one where the picture first shows it. A chapter may use terms of earlier chapters, never of later ones. No term may contain another, and a plural or hyphened form is the same term (not both "hash" and "hash function"). A name of the subject's own on the X line, in a C line or in a closes: picture is a term of some chapter, or is left out: a chapter writer says no name that is not a term.
 
 Format. One record per line, a tag letter, a space, the content, in this order:
 T <title>

@@ -61,6 +61,14 @@ K lookup python
 H 1 Two keys, one slot | collision, chain | opens: one tag alone | closes: both tags chained in slot two
 ```
 
+The plan's writer starts from how the field teaches the subject: before it picks the example it recalls the one
+the standard textbooks and best teachers reach for, the order they take it in, the names they give its parts and
+the mistake learners usually make, and builds on that unless the request or the audience asks for another. It
+recalls from what it knows and names no book, author or source, since it has read nothing and an invented citation
+is worse than none; looking things up belongs to polishing. A textbook treatment holds more than a minute can
+say: the X line and the closing picture keep only what the film says and shows (TCP chapters given every flag ran
+to 214 words and were refused), and a chapter introduces at most six terms, the rest staying out of the film.
+
 - `T` title. `R` the mechanism as one rule. `X` the one example with its values worked out.
 - `L` the film's look: `L night | cool, glassy`, the ground the writer chose for the subject (`paper`, `night`,
   `cut` or `words`, each described in a sentence in `prompts/plan.md`), then mood words that steer the line, the
