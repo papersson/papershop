@@ -66,10 +66,33 @@ def render(timeline: Timeline, drawings: dict[str, cast.Drawing], out: Path, fra
 def still(timeline: Timeline, drawings: dict[str, cast.Drawing], seconds: float, out: Path,
           frame=stage.frame) -> None:
     """One frame as a PNG, for anyone who needs to look."""
-    i = min(max(round(seconds * FPS), 0), frame_count(timeline) - 1)
+    _png(frame(timeline, drawings, min(max(round(seconds * FPS), 0), frame_count(timeline) - 1)), out)
+
+
+# A sheet is three rows of three stills, each a third of the frame: the size a phone shows a film at, which
+# the stage keeps every word legible at (stage.TEXT_MIN), so a model reading the sheet reads what a viewer would.
+ACROSS = 3
+SHEET = ACROSS * ACROSS
+
+
+def sheet(svgs: list[str], first: int, out: Path) -> None:
+    """Up to SHEET frames as one PNG of a frame's size, in rows, each numbered from `first` in its corner."""
+    w, h, tiles = WIDTH / ACROSS, HEIGHT / ACROSS, []
+    for k, svg in enumerate(svgs):
+        x, y, inner = k % ACROSS * w, k // ACROSS * h, svg[svg.index(">") + 1:]
+        tiles.append(f'<svg x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" viewBox="0 0 {WIDTH} {HEIGHT}">{inner}'
+                     f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" fill="none" stroke="#000" stroke-width="2"/>'
+                     f'<rect x="{x:.1f}" y="{y:.1f}" width="64" height="44" fill="#000"/>'
+                     f'<text x="{x + 32:.1f}" y="{y + 32:.1f}" font-size="30" font-weight="600" fill="#fff" '
+                     f'text-anchor="middle">{first + k}</text>')
+    _png(f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">'
+         f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>{"".join(tiles)}</svg>', out)
+
+
+def _png(svg: str, out: Path) -> None:
     with _work(out) as work:
-        _draw([frame(timeline, drawings, i)], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1",
-                                                           "-c:v", "png", "-f", "image2", "-update", "1", work / "still"])
+        _draw([svg], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1",
+                                  "-c:v", "png", "-f", "image2", "-update", "1", work / "still"])
         os.replace(work / "still", out)
 
 

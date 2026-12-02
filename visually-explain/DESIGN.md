@@ -25,6 +25,7 @@ Everything a film is made of is text a person can read, kept as the models wrote
 plan.txt          the plan
 ch1.txt …         one file per chapter
 cast/<id>.txt     one drawing per cast member
+audience.txt      who watches, when `make` was told (`--audience`); `redo` writes for them too
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
@@ -171,8 +172,32 @@ nothing else reaches into it.
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
 
-The command is `bin/film make --request … --minutes N --out DIR` and `bin/film redo --film DIR
---chapter N`, as `verifier/INTERFACE.md` fixes them.
+The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT]` and `bin/film redo
+--film DIR --chapter N`, as `verifier/INTERFACE.md` fixes them. `--audience` is one sentence on who
+watches and what they already know; it reaches the plan and chapter writers through the `{audience}`
+place in their prompts, which is empty without one, so their prompts are then exactly as before.
+
+## Polishing: the levers
+
+A polisher changes the text in a film's folder and looks again. Three commands serve it, none of
+which calls a writer or a drawer:
+
+- `bin/film render DIR [--chapter N]` makes the film again from the folder's text: the same steps
+  as `make` after the writing (`make.chapter`), so the same `film.json`. Every text is parsed before
+  anything is written; one that no longer parses is refused with the parser's message and its line,
+  and the film stays as it was. A sentence whose words did not change keeps its voice and a chapter
+  whose text did not change its cache entry; `chN.mp4` is joined again only when its entry is not the
+  one it was made from (`.cache/chN.from`). With `--chapter N` only that chapter is made, and the
+  film is not joined.
+- `bin/film sheet DIR [--out PNG]` draws one numbered still per sentence, nine to a sheet of the
+  frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
+  and prints which file holds which sentences, with their words.
+- `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size.
+
+Stills come from the stage, not the video: `make.staged` builds each chapter's timeline from the
+text as it is now, so a still can be looked at before rendering. A sentence's still is taken where
+its picture has settled (`stage.settled`): the frame nearest its last word that matches the frame
+before it, before the next sentence starts, a later one before an earlier one.
 
 ## Rules for whoever changes this
 

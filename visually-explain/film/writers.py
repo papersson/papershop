@@ -195,16 +195,23 @@ def _expect(tokens: int) -> float:
     return SLACK * (FIRST_TEXT + tokens / RATE)
 
 
-def plan(request: str, minutes: int, source: str | None = None, log=print, on_line=None):
+def watching(audience: str | None, before: str = "") -> str:
+    """The film's audience as a writer is told it; nothing at all without one."""
+    return (f"{before}Who will watch: {audience.strip().rstrip('.')}. Use the words they use for their own work, without "
+            "explaining the ones they already know, and explain only what is new to them.") if audience else ""
+
+
+def plan(request: str, minutes: int, source: str | None = None, log=print, on_line=None, audience: str | None = None):
     """The plan for a film, and its text. source is the text the request came with (code, a page)."""
     src = f"\nThe request came with this source:\n{source}\n" if source else ""
     prompt = (PROMPTS / "plan.md").read_text().replace("{minutes}", str(minutes)).replace(
-        "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src)
+        "{chapters}", str(minutes)).replace("{audience}", watching(audience, "\n")).replace(
+        "{request}", request).replace("{source}", src)
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
     return write(prompt, lambda t: story.parse_plan(t, minutes), _expect(450 + 70 * minutes), "plan", log, on_line)
 
 
-def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""):
+def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None):
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request)."""
     last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
@@ -228,6 +235,7 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
         "{asked}": f"In your first beat, say {'at least two' if len(asked) > 2 else 'one'} of these words "
                    f"from it, as they are written there: {', '.join(asked)}."
                    if n == 1 and asked else "",
+        "{audience}": watching(audience, " " if n == 1 and asked else ""),
         "{request}": request or plan.title,  # after the placeholders above, so a brace in the request is left alone
         "{plan}": story.plan_text(plan),  # last, so nothing in it is taken for a placeholder
     }
