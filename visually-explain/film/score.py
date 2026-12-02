@@ -7,6 +7,7 @@ counts. Each dimension also says what it does not see, so a clean line is not re
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -22,8 +23,8 @@ DIMENSIONS = {  # name: what it does not see
     "voice": "whether a word is plain to this audience, or a sentence sounds spoken: judged by listening",
     "breath": "whether a rest falls after a point, not just anywhere: judged by watching",
     "picture": "whether each idea has a picture built for it, and which explains better: judged by pairs, not measured",
-    "real": "only the common stand-in patterns are caught (item 2, Doc-1, node_3, part one); a real name that is "
-            "wrong, or any other vague name: judged by reading",
+    "real": "whether a name is a stand-in: the possible stand-ins listed are only texts shaped like one (item 2, "
+            "Doc-1), for the eye, never counted; others (Widget 2, Lorem ipsum) are missed: judged by reading",
     "clean": "whether each thing on screen is needed by its sentence, outside figures: judged by looking",
     "look": "whether it looks made, colour and composition: judged by pairs, not measured",
 }
@@ -107,8 +108,10 @@ def _texts(seens):
             yield from (content(n) for n in fig.texts)
 
 
-def stand_ins(seens) -> float:
-    return len({m.group(0).lower() for x in _texts(seens) for m in STAND_IN.finditer(x)})
+def stand_ins(seens) -> list[str]:
+    """Texts on screen shaped like a stand-in ("item 2"): candidates for the polisher's eye, never a verdict, since
+    a real name can have that shape (Node 2 of a Raft cluster) and a stand-in can lack it (Widget 2)."""
+    return sorted({m.group(0) for x in _texts(seens) for m in STAND_IN.finditer(x)})
 
 
 def smallest_text(seens) -> float | None:
@@ -132,7 +135,6 @@ NUMBERS = {  # name: (dimension, unit, which way is better, the least move that 
     "longest sentence": ("voice", "words", "less", 1, longest_sentence),
     "rest a minute": ("breath", "s", "more", 0.5, rest_per_minute),  # about a pause of one sentence's breath
     "busiest ten seconds": ("breath", "changes", "less", 1, busiest_ten),
-    "stand-ins": ("real", "names", "less", 1, stand_ins),
     "smallest text": ("look", "px", "more", 1, smallest_text),
 }
 
@@ -179,6 +181,7 @@ def card(root: Path, only: int | None = None) -> dict:
     for name, (d, *_, how) in NUMBERS.items():
         v = how(over)
         dims[d]["numbers"][name] = None if v is None else round(float(v), 2)
+    dims["real"]["possible stand-ins"] = stand_ins(over)
     return {"film": film_of(root), "made with": made_with(), "chapter": only, "dimensions": dims, "shown": shown(over)}
 
 
@@ -203,12 +206,12 @@ def check(base, path: Path, film: str, only: int | None) -> None:
         x = dims.get(d) if isinstance(dims, dict) else None
         if not isinstance(x, dict):
             raise broken(f"it lacks the dimension {d}")
-        if type(x.get("hard")) is not int:
-            raise broken(f"{d}'s hard findings are {x.get('hard')!r}, not a count")
+        if type(x.get("hard")) is not int or not isinstance(x.get("findings"), list) or x["hard"] != len(x["findings"]):
+            raise broken(f"{d}'s hard findings are {x.get('hard')!r}, not the count of the findings it lists")
         want, nums = {n for n, v in NUMBERS.items() if v[0] == d}, x.get("numbers")
         if not isinstance(nums, dict) or set(nums) != want or \
-                any(v is not None and type(v) not in (int, float) for v in nums.values()):
-            raise broken(f"{d}'s numbers are not {', '.join(sorted(want)) or 'none'}, each a number or null")
+                any(v is not None and (type(v) not in (int, float) or not math.isfinite(v)) for v in nums.values()):
+            raise broken(f"{d}'s numbers are not {', '.join(sorted(want)) or 'none'}, each a finite number or null")
     sh = base.get("shown")
     if not isinstance(sh, dict) or set(sh) != set(SHOWN) or any(type(v) is not int for v in sh.values()):
         raise broken(f'its "shown" is not the counts {", ".join(SHOWN)}')
@@ -223,6 +226,8 @@ def printed(c: dict) -> str:
     for d, x in c["dimensions"].items():
         nums = ", ".join(f"{n} {_g(v)}{'' if v is None else ' ' + NUMBERS[n][1]} ({NUMBERS[n][2]} is better)"
                          for n, v in x["numbers"].items())
+        if "possible stand-ins" in x:
+            nums = "possible stand-ins, for the eye: " + (", ".join(x["possible stand-ins"]) or "none")
         out.append(f"{d:8} {x['hard']} hard" + (f"   {nums}" if nums else ""))
     out.append(f"{'shown':8} " + ", ".join(f"{k} {v}" for k, v in c["shown"].items()) + "   (not a dimension: what the film "
                "says and shows; less is a cut, to be named with --cut)")
@@ -231,10 +236,20 @@ def printed(c: dict) -> str:
     return "\n".join(out)
 
 
-def against(c: dict, base: dict, cut: str | None = None) -> tuple[list[str], bool]:
+SAME = ("same means nothing the card counts has moved; whether the film still says the right thing is for the fact "
+        "check, the readers and the user's pairs")
+
+
+def against(c: dict, base: dict, cut: tuple[set, str] | None = None, origin: dict | None = None) -> tuple[list[str], bool]:
     """Each dimension better, same or worse than the baseline (`check`ed), with what moved, then what the film shows;
-    and whether it failed: a dimension worse, or less shown with no --cut naming it."""
+    and whether it failed: a dimension worse, a count shown less that the cut does not name, or a number worse by a
+    step or more than the first card (`origin`), whatever was saved between."""
     out, failed = [], False
+    drift = [f"{n} {_g(o)} -> {_g(v)}" for d, x in c["dimensions"].items() for n, v in x["numbers"].items()
+             for o in [(origin or base)["dimensions"][d]["numbers"][n]] if o is not None and
+             (v is None or ((o - v) if NUMBERS[n][2] == "more" else (v - o)) >= NUMBERS[n][3] - 1e-9)]
+    drift += [f"{d} hard {(origin or base)['dimensions'][d]['hard']} -> {x['hard']}" for d, x in c["dimensions"].items()
+              if x["hard"] > (origin or base)["dimensions"][d]["hard"]]
     for d, x in c["dimensions"].items():
         b, moved, bad, good, came = base["dimensions"][d], [], False, False, False
         if x["hard"] != b["hard"]:
@@ -255,14 +270,20 @@ def against(c: dict, base: dict, cut: str | None = None) -> tuple[list[str], boo
         failed |= bad
         verdict = "worse" if bad else "better" if good else "appeared" if came else "same"
         out.append(f"{d:8} {verdict}" + (f": {'; '.join(moved)}" if moved else ""))
-    fell = [f"{k} {base['shown'][k]} -> {v}" for k, v in c["shown"].items() if v < base["shown"][k]]
+    named, why = cut or (set(), "")
+    fell = [k for k, v in c["shown"].items() if v < base["shown"][k]]
     rose = [f"{k} {base['shown'][k]} -> {v}" for k, v in c["shown"].items() if v > base["shown"][k]]
+    loose = [k for k in fell if k not in named]
     if fell:
-        out.append(f"{'shown':8} shows less: {'; '.join(fell)}" + (f"; cut: {cut}" if cut else
-                                                                   '; name the cut with --cut "what and why"'))
+        out.append(f"{'shown':8} shows less: " + "; ".join(f"{k} {base['shown'][k]} -> {c['shown'][k]}" for k in fell)
+                   + (f"; cut ({', '.join(sorted(named & set(fell)))}): {why}" if named & set(fell) else "")
+                   + (f'; not named in a cut: {", ".join(loose)} (--cut "{", ".join(loose)}: what and why")' if loose else ""))
     else:
         out.append(f"{'shown':8} " + (f"more: {'; '.join(rose)}" if rose else "same"))
-    return out, failed or bool(fell and not cut)
+    if drift and origin is not None:
+        out.append(f"since the first card: worse by a step or more: {'; '.join(drift)}")
+    out.append(SAME)
+    return out, failed or bool(loose) or bool(drift and origin is not None)
 
 
 def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, base: Path | None = None,
@@ -271,7 +292,17 @@ def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, 
     def fail(what: str) -> int:
         print(what, file=sys.stderr)
         return 2
-    old = kept = None
+    old = kept = named = None
+    enough = lambda text: len(re.findall(r"\w+", text or "")) >= 3
+    if why is not None and not enough(why):
+        return fail("film: --why needs a reason of three words at least")
+    if cut is not None:
+        counts, _, reason = cut.partition(":")
+        named = {k.strip() for k in counts.split(",")}
+        if not _ or not named <= set(SHOWN) or not enough(reason):
+            return fail(f'film: --cut names the counts it covers, then why, in three words at least: --cut "changes, '
+                        f'values: the second box repeated the first"; the counts are {", ".join(SHOWN)}')
+        named = (named, reason.strip())
     if base:
         try:
             old = json.loads(base.read_text())
@@ -280,8 +311,9 @@ def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, 
     if save and save.is_dir():
         return fail(f"film: --save {save} is a folder; give it a file name, like {save / 'card.json'}")
     if save and save.exists():
-        if not why:
-            return fail(f'film: {save} already holds a card; replacing a baseline needs --why "what changed and why"')
+        if not why or not base or base.resolve() != save.resolve():
+            return fail(f'film: {save} already holds a card; it is replaced only by a film that beats it: --against '
+                        f'{save} --save {save} --why "what changed and why"')
         try:
             kept = json.loads(save.read_text())
         except (OSError, ValueError):
@@ -289,16 +321,22 @@ def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, 
         if not isinstance(kept, dict) or "dimensions" not in kept:
             return fail(f"film: {save} is not a card; nothing was replaced")
     try:
+        origin = None
         if base:
             check(old, base, film_of(root), only)
+            history = old.get("history") or []
+            if not isinstance(history, list) or not all(isinstance(h, dict) for h in history):
+                raise SystemExit(f"film: the baseline {base} is broken: its history is not a list of cards")
+            if history:  # the first card: what every later one is held to, so nothing drifts a little each round
+                check(origin := history[0].get("card"), base, film_of(root), only)
         c = card(root, only)
-        compared = against(c, old, cut) if base else None
+        compared = against(c, old, named, origin) if base else None
     except SystemExit as e:
         return fail(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged")
     except Exception as e:  # as lint: a text that stages to an error
         return fail(f"film: {root} cannot be staged: {e}")
     if cut:
-        c["cut"] = cut
+        c["cut"] = cut.strip()
     failed = bool(compared and compared[1])
     if save and not failed:
         if kept is not None:

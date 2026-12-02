@@ -20,7 +20,7 @@ def cli(argv, capsys):
 
 
 def _verdicts(out):
-    return {v.split()[0]: v.split()[1].rstrip(":") for v in out.split("\nagainst ")[-1].splitlines()[1:]}
+    return {v.split()[0]: v.split()[1].rstrip(":") for v in out.split("\nagainst ")[-1].splitlines()[1:10]}
 
 
 def rule_names(source: str, tuples: bool = False) -> set[str]:
@@ -51,6 +51,16 @@ def test_the_table_places_every_rule_of_lint_and_checked_in_one_dimension():
         rule_names('def jitter(s):\n    name = "jitter"\n    return [Finding(0, 0.0, name, name, name)]')
 
 
+def test_every_rule_name_the_fixture_films_bring_out_is_placed(tmp_path, voice):
+    """Reading the source misses a rule reported another way (an alias, a list, a starred tuple), so every rule set
+    is also run over every fixture film. And `score.card` itself refuses, at run time, a finding whose rule the
+    table does not place."""
+    from test_polish import FIXTURES
+    for plan in sorted(FIXTURES.glob("*/plan.txt")):
+        film = copy(tmp_path, plan.parent.name)
+        assert {f["rule"] for f in lint.lint(film)} <= set(score.RULES), film.name
+
+
 def test_stand_ins_in_their_common_forms_and_not_real_names():
     found = lambda text: [m.group(0) for m in score.STAND_IN.finditer(text)]
     assert found("Item 2, doc1, Part #3, thing A, item one, Doc-2, Item-2, node_3") == \
@@ -67,7 +77,8 @@ def test_a_film_with_a_figure_is_scored_with_its_texts(tmp_path, voice):
     (film / "cast" / "handshake.svg").write_text(F.SVG["handshake"])
     (film / "cast" / "card.txt").write_text(F.CARD)
     c = score.card(film)
-    assert c["dimensions"]["look"]["hard"] == 1 and c["dimensions"]["real"]["numbers"] == {"stand-ins": 0}
+    assert c["dimensions"]["look"]["hard"] == 1 and c["dimensions"]["real"]["numbers"] == {}
+    assert c["dimensions"]["real"]["possible stand-ins"] == []
     assert c["shown"]["things"] > len(c["shown"]) and c["shown"]["texts"] > 0
 
 
@@ -100,7 +111,8 @@ def test_a_finding_added_is_worse_and_exits_1_and_one_removed_is_better(tmp_path
     (film / "ch1.txt").write_text(as_made)
     code, out, _ = cli([film, "--against", base], capsys)
     assert code == 1 and _verdicts(out)["eye"] == "worse" and "hard 0 -> 1" in out
-    cli([film, "--save", base, "--why", "the sketch again"], capsys)
+    base = tmp_path / "sketch.json"
+    cli([film, "--save", base], capsys)
     fixed()
     code, out, _ = cli([film, "--against", base], capsys)
     assert code == 0 and _verdicts(out)["eye"] == "better" and "hard 1 -> 0" in out
@@ -114,10 +126,15 @@ def test_a_film_that_shows_less_fails_unless_the_cut_is_named(tmp_path, voice, c
     edit(film / "ch1.txt", "> count_box.two @two\n", "")
     code, out, _ = cli([film, "--against", base], capsys)
     assert code == 1 and _verdicts(out)["shown"] == "shows" and "changes" in out.split("shows less")[1]
+    code, out, _ = cli([film, "--against", base, "--cut", "values: the count shown once"], capsys)
+    assert code == 1 and "not named in a cut: changes" in out  # a cut covers only the counts it names
+    for empty in (" ", "x", "changes: x", "the backpack beat said twice"):
+        assert cli([film, "--against", base, "--cut", empty], capsys)[0] == 2
     saved = tmp_path / "cut.json"
-    code, out, _ = cli([film, "--against", base, "--cut", "the backpack beat said twice", "--save", saved], capsys)
-    assert code == 0 and "cut: the backpack beat said twice" in out
-    assert json.loads(saved.read_text())["cut"] == "the backpack beat said twice"
+    cut = "changes: the backpack beat said twice"
+    code, out, _ = cli([film, "--against", base, "--cut", cut, "--save", saved], capsys)
+    assert code == 0 and "cut (changes): the backpack beat said twice" in out and score.SAME in out
+    assert json.loads(saved.read_text())["cut"] == cut
     tcp, base = copy(tmp_path, "tcp"), tmp_path / "tcp.json"
     cli([tcp, "--save", base], capsys)
     text = (tcp / "ch1.txt").read_text()
@@ -150,6 +167,19 @@ def test_a_move_under_its_step_is_the_same_and_a_lost_number_is_worse(tmp_path, 
     assert code == 1 and _verdicts(out)["look"] == "worse" and "none, lost" in out
 
 
+def test_a_number_is_held_to_the_first_card_so_it_cannot_drift_a_little_each_round(tmp_path, voice, capsys):
+    film = copy(tmp_path, "closure")
+
+    def drifted(c):  # saved twice, each time 0.4 s of rest a minute down, under the step of 0.5 s
+        rest = lambda by: json.loads(json.dumps(c)) | {"dimensions": {**c["dimensions"], "breath": {
+            **c["dimensions"]["breath"], "numbers": {**c["dimensions"]["breath"]["numbers"],
+                                                     "rest a minute": c["dimensions"]["breath"]["numbers"]["rest a minute"] + by}}}}
+        first = rest(0.8)
+        c.update(rest(0.4), history=[{"card": first, "why": "the sketch as made"}])
+    code, out, _ = cli([film, "--against", _base(tmp_path, film, capsys, drifted)], capsys)
+    assert code == 1 and _verdicts(out)["breath"] == "same" and "since the first card: worse by a step or more: rest a minute" in out
+
+
 def test_another_films_card_and_another_rule_set_are_refused_saying_which(tmp_path, voice, capsys):
     closure, tcp = copy(tmp_path, "closure"), copy(tmp_path, "tcp")
     base = tmp_path / "tcp.json"
@@ -157,13 +187,14 @@ def test_another_films_card_and_another_rule_set_are_refused_saying_which(tmp_pa
     code, out, err = cli([closure, "--against", base], capsys)
     assert code == 2 and out == "" and "another film" in err
     for change, says in ((lambda c: c["made with"]["rules"].pop("read"), "another rule table"),
-                         (lambda c: c["made with"]["numbers"].pop("stand-ins"), "another number set"),
+                         (lambda c: c["made with"]["numbers"].pop("most lit"), "another number set"),
                          (lambda c: c.update(chapter=1), "another chapter")):
         code, out, err = cli([tcp, "--against", _base(tmp_path, tcp, capsys, change)], capsys)
         assert code == 2 and says in err and "save a new baseline" in err
 
 
-@pytest.mark.parametrize("broken", [[], None, 3, "drop eye", "drop a number", "hard as text", "drop shown"])
+@pytest.mark.parametrize("broken", [[], None, 3, "drop eye", "drop a number", "hard as text", "drop shown", "nan",
+                                    "hard not its findings"])
 def test_a_broken_baseline_is_named_broken_not_the_film(tmp_path, voice, capsys, broken):
     film = copy(tmp_path, "tcp")
     base = tmp_path / "base.json"
@@ -177,6 +208,10 @@ def test_a_broken_baseline_is_named_broken_not_the_film(tmp_path, voice, capsys,
         c["dimensions"]["sync"]["hard"] = "9"
     elif broken == "drop shown":
         del c["shown"]
+    elif broken == "nan":
+        c["dimensions"]["voice"]["numbers"]["longest sentence"] = float("nan")
+    elif broken == "hard not its findings":
+        c["dimensions"]["eye"]["hard"] = 70
     else:
         c = broken
     base.write_text(json.dumps(c))
@@ -190,13 +225,17 @@ def test_a_baseline_is_not_replaced_quietly(tmp_path, voice, capsys):
     first = base.read_text()
     code, _, err = cli([film, "--save", base], capsys)
     assert code == 2 and "--why" in err and base.read_text() == first
-    assert cli([film, "--save", base, "--why", "rules unchanged, a fresh look"], capsys)[0] == 0
+    for why in (" ", "fresh look"):  # a reason of three words at least
+        assert cli([film, "--against", base, "--save", base, "--why", why], capsys)[0] == 2
+    edit(film / "ch1.txt", "> inner_function.backpack @backpack", "> hold")  # shows less
+    code, _, err = cli([film, "--save", base, "--why", "a better film now"], capsys)  # not beaten: not replaced
+    assert code == 2 and "--against" in err and base.read_text() == first
+    code, _, err = cli([film, "--against", base, "--save", base, "--why", "a better film now"], capsys)
+    assert code == 1 and base.read_text() == first and "not saved" in err
+    why = "the backpack beat said twice"
+    assert cli([film, "--against", base, "--save", base, "--why", why, "--cut", f"changes, things: {why}"], capsys)[0] == 0
     history = json.loads(base.read_text())["history"]
-    assert history == [{"card": json.loads(first), "why": "rules unchanged, a fresh look"}]
-    kept = base.read_text()
-    edit(film / "ch1.txt", "> inner_function.backpack @backpack", "> hold")
-    code, _, err = cli([film, "--against", base, "--save", base, "--why", "try"], capsys)
-    assert code == 1 and base.read_text() == kept and "not saved" in err
+    assert history == [{"card": json.loads(first), "why": why}]
     code, _, err = cli([film, "--save", tmp_path], capsys)
     assert code == 2 and "is a folder" in err
     code, _, err = cli([film, "--save", base / "card.json"], capsys)  # under a file: cannot be written
