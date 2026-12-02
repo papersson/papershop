@@ -524,12 +524,15 @@ def main(argv=None) -> int:
     r.add_argument("--round", type=int)
     r.add_argument("--seed", type=int, default=1)
     r = j.add_parser("score", help="a judge's answers on both sets against the picks, and its licence; "
-                                   "PICKS NAME --round N scores the answers it gave on that round's pairs")
+                                   "PICKS NAME scores the answers it sealed on pairs before the user picked, over "
+                                   "all rounds (--round N: that round only)")
     r.add_argument("picks", type=Path)
     r.add_argument("dir", help="the blind set; or, alone, the judge's name")
     r.add_argument("name", nargs="?")
     r.add_argument("--round", type=int)
-    r = j.add_parser("pair", help="one sentence's still before and after one change, blind in both orders")
+    r = j.add_parser("pair", help="one sentence's still before and after one change, blind in both orders; the two "
+                                  "film folders are not kept, so the key records their stills' hashes, each film's "
+                                  "request or title and the sentence's words")
     r.add_argument("old", type=Path)
     r.add_argument("new", type=Path)
     which = r.add_mutually_exclusive_group(required=True)

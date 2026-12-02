@@ -230,9 +230,21 @@ def licensed(tmp_path, capsys):
     return tmp_path / "blind" / "j.licence.json"
 
 
-def test_without_a_licence_the_judge_is_advice_and_the_user_decides(tmp_path, capsys, stills):
-    said, code, err = verdict_of(tmp_path, capsys, "new", "new")
-    assert (said, code) == ("ask the user", 4) and "advice: j said new" in err
+@pytest.mark.parametrize("x, y", [("new", "new"), ("old", "old"), ("new", "old")])
+def test_without_a_licence_the_user_decides_and_the_judges_pick_is_never_printed(tmp_path, capsys, stills, x, y):
+    (tmp_path / "picks").mkdir()
+    said, code, err = verdict_of(tmp_path, capsys, x, y, "--picks", str(tmp_path / "picks"))
+    assert (said, code) == ("ask the user", 4) and "sealed" in err
+    assert not re.search(r"\b(new|old|undecided|said)\b", err)
+    line = json.loads((tmp_path / "picks" / judge.VERDICTS_LOG).read_text())
+    assert line["printed"] == "ask the user"
+    said, code, err = verdict_of(tmp_path, capsys, x, y)
+    assert (said, code) == ("ask the user", 4) and not re.search(r"\b(new|old|undecided|said)\b", err)
+
+
+def test_a_licence_that_does_not_cover_the_kind_does_not_print_the_judges_pick(tmp_path, capsys, stills, licensed):
+    said, code, err = verdict_of(tmp_path, capsys, "old", "old", "--licence", str(licensed), about="eye")
+    assert (said, code) == ("ask the user", 4) and not re.search(r"\b(old|said)\b", err)
 
 
 def test_verdict_needs_both_orders_and_a_checked_licence(tmp_path, capsys, stills, licensed):
@@ -248,7 +260,7 @@ def test_verdict_needs_both_orders_and_a_checked_licence(tmp_path, capsys, still
 
 def test_the_kind_is_the_pairs_and_a_kind_without_licence_goes_to_the_user(tmp_path, capsys, stills, licensed):
     said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed), about="eye")
-    assert (said, code) == ("ask the user", 4) and "j's licence for eye, try 1: not enough picks yet" in err
+    assert (said, code) == ("ask the user", 4) and "licence (try 1) does not cover eye: not enough picks yet" in err
 
 
 def test_a_hand_written_or_edited_licence_is_refused(tmp_path, capsys, stills, licensed):
@@ -291,7 +303,7 @@ def test_every_verdict_leaves_a_line_in_the_picks_folder(tmp_path, capsys, still
     assert line["licence"]["tries"] == 1 and line["licence"]["sha256"] == judge.sha(licensed) and line["time"]
     assert set(line["answers_sha256"]) == {"set1", "set2"}
     said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--picks", str(tmp_path / "picks"))
-    assert (said, code) == ("ask the user", 4) and "advice: j said new" in err
+    assert (said, code) == ("ask the user", 4) and "answers on this look pair are sealed" in err
     line = json.loads((tmp_path / "picks" / judge.VERDICTS_LOG).read_text().splitlines()[-1])
     assert line["licence"] is None and line["printed"] == "ask the user"
     assert len((tmp_path / "picks" / judge.VERDICTS_LOG).read_text().splitlines()) == 2
@@ -335,20 +347,20 @@ def test_score_refuses_picks_changed_after_blind(tmp_path, capsys):
 
 
 def test_one_scoring_per_judge_and_set_and_every_scoring_is_logged(tmp_path, capsys):
-    picks(tmp_path / "picks", ["a", "b"] * 3)
+    picks(tmp_path / "picks", ["a", "b"] * 6)
     judge.blind(tmp_path / "picks", tmp_path / "blind")
     answer(tmp_path / "blind", "j", user_side)
     run_score(tmp_path, capsys)
     printed, _ = run_score(tmp_path, capsys)  # the same answers again: the same table, no new scoring
-    assert "scorings of these picks: 1, of this set: 1" in printed
+    assert "scorings in this picks folder: 1, of this set: 1; this is try 1" in printed
     answer(tmp_path / "blind", "j", lambda c, f, s, nn: "first" if nn == "01" else user_side(c, f, s, nn))
     with pytest.raises(judge.Refused, match="scored on .* already and its answers have changed"):
         judge.score(tmp_path / "picks", tmp_path / "blind", "j")
     printed, _ = run_score(tmp_path, capsys, name="k")
-    assert "scorings of these picks: 2, of this set: 2" in printed
+    assert "scorings in this picks folder: 2, of this set: 2; this is try 2" in printed
     log = [json.loads(x) for x in (tmp_path / "picks" / judge.LOG).read_text().splitlines()]
     assert [e["judge"] for e in log] == ["j", "k"] and log[0]["seed"] == 1 and set(log[0]["answers_sha256"]) == {"set1", "set2"}
-    assert log[0]["kinds"]["eye"] == {"decided": 6, "both": 6, "against": 0, "licence": False, "tries": 1}
+    assert log[0]["kinds"]["eye"] == {"decided": 12, "both": 12, "against": 0, "licence": True, "tries": 1}
     assert log[1]["kinds"]["eye"]["tries"] == 2  # k's scoring of eye is the second try at these picks
 
 
@@ -514,6 +526,46 @@ def test_answers_count_only_if_a_verdict_sealed_them_before_the_pick(tmp_path, c
     assert "answers sealed by verdict before their pick: 1 of 2" in printed
     assert "p02: no answer from j recorded (answered, but not sealed by `film judge verdict` before the pick)" in printed
     assert "user's side in both orders   1/2 50%" in printed
+
+
+def test_a_licence_is_earned_across_rounds_on_every_sealed_answer(tmp_path, capsys, films):
+    picks(tmp_path / "picks", ["a", "b"])  # an earlier sitting the judge never answered: not counted, not missing
+    for k in range(1, 13):  # three polishes of four pairs, each its own round
+        polish(tmp_path, k, "ab"[k % 2], *(["new", "new"] if k % 2 else ["old", "old"]), new_round=k in (1, 5, 9))
+    judge.score(tmp_path / "picks", None, "j", 3)
+    assert "of 4 in round 3" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as e:
+        make.main(["judge", "score", str(tmp_path / "picks"), "j"])
+    printed = capsys.readouterr().out
+    assert e.value.code == 0 and "judge j: 12 pairs the user decided, of 12 in all rounds (3 rounds: 2, 3, 4)" in printed
+    assert "covers 3 rounds: 2, 3, 4" in printed and "missing or unreadable: 0" in printed
+    lic = tmp_path / "picks" / "j.licence.json"
+    got = json.loads(lic.read_text())
+    assert got["rounds"] == [2, 3, 4] and got["round"] is None and got["kinds"]["look"]["licence"]
+    assert got["kinds"]["look"]["tries"] == 1
+    # the next polish: the licence decides, the verdict seals, the user's pick grows the picks
+    judge.pair(tmp_path / "old13", tmp_path / "new13", 1, None, tmp_path / "pair13", "look")
+    put_answers(tmp_path / "pair13", "j", "new", "new")
+    assert judge.verdict(tmp_path / "pair13", "j", lic) == 0
+    judge.add(tmp_path / "picks", tmp_path / "pair13", "b", None, False, "", True)
+    with pytest.raises(judge.Refused, match="is not the picks"):  # the picks grew: the old licence is spent
+        judge.verdict(tmp_path / "pair13", "j", lic)
+    judge.score(tmp_path / "picks", None, "j")  # a grown set of picks: its first try, not the third
+    printed = capsys.readouterr().out
+    assert "13 pairs the user decided" in printed and "(try 1, under 1.00%)" in printed and "try 2" not in printed
+    assert json.loads(lic.read_text())["kinds"]["look"]["tries"] == 1
+
+
+def test_the_pair_key_keeps_what_the_film_folders_will_not(tmp_path, films):
+    (tmp_path / "old1").mkdir()
+    (tmp_path / "old1" / "request.txt").write_text("How a hash table handles collisions\n")
+    (tmp_path / "old1" / "ch1.txt").write_text("B One.\nS First one.\n> hold\nS A *collision* is two keys in one slot.\n")
+    judge.pair(tmp_path / "old1", tmp_path / "new1", 2, None, tmp_path / "pair", "look")
+    key = json.loads((tmp_path / "pair" / "key.json").read_text())
+    assert key["films"]["old"] == {"request": "How a hash table handles collisions", "title": None,
+                                   "sentence_words": "A collision is two keys in one slot."}
+    assert key["films"]["new"] == {"request": None, "title": None, "sentence_words": None}
+    assert set(key["stills"]) == {"old", "new"} and "path only" in key["folders"]
 
 
 def test_answers_written_after_add_do_not_count(tmp_path, capsys, films):
