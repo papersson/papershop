@@ -184,8 +184,9 @@ which calls a writer or a drawer:
 
 - `bin/film render DIR [--chapter N]` makes the film again from the folder's text: the same steps
   as `make` after the writing (`make.chapter`), so the same `film.json`. Every text is parsed before
-  anything is written; one that no longer parses is refused with the parser's message and its line,
-  and the film stays as it was. A sentence whose words did not change keeps its voice and a chapter
+  anything is written, and held to what `make` holds it to: a one-chapter film's chapter must name
+  what was asked, as the plan's title says it, and a longer film's idle member or unnamed request is
+  noted on stderr, as `make` notes it. A sentence whose words did not change keeps its voice and a chapter
   whose text did not change its cache entry; `chN.mp4` is joined again only when its entry is not the
   one it was made from (`.cache/chN.from`); the record is emptied before the file is replaced and
   written after, so a render killed in between leaves no record and the next one makes the file
@@ -197,8 +198,17 @@ which calls a writer or a drawer:
   its own. An entry is 15 to 20 MB for a one-minute chapter.
 - `bin/film sheet DIR [--out PNG]` draws one numbered still per sentence, nine to a sheet of the
   frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
-  and prints which file holds which sentences, with their words.
-- `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size.
+  as `NAME-1.png`, `NAME-2.png`… (one page too is `-1`), and prints which file holds which
+  sentences, with their words and where each chapter begins. Pages of that name beyond the last
+  are the command's own, left by a longer film, and are taken away.
+- `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size: the
+  sentence's still, or the frame a player shows at that second (the one that started at or before it).
+
+Every refusal of these three is `film: <what, where, why>` (a file with its line, and the line
+itself, for a text that does not parse; a problem of the plan's, such as a member no chapter uses,
+names `plan.txt`), then, where a film exists, `nothing was changed`, and nothing after it. A path
+with no film is refused without creating anything; an `--out` in a folder that is not there makes
+the folder. Whatever the name `--out` gives, the bytes are PNG.
 
 Stills come from the stage, not the video: `make.staged` builds each chapter's timeline from the
 text as it is now, so a still can be looked at before rendering.

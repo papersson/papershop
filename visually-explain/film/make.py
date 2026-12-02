@@ -12,7 +12,9 @@ import asyncio
 import atexit
 import dataclasses
 import json
+import math
 import os
+import re
 import sys
 import threading
 import time
@@ -291,32 +293,79 @@ def from_disk(f: Folder, only: int | None = None):
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
     with the parser's message and its line, before anything is written."""
+    def read(name):
+        try:
+            data = (f / name).read_bytes()
+        except FileNotFoundError:
+            raise refused(f"{f / name} is missing") from None
+        except OSError as e:
+            raise refused(f"{f / name} cannot be read: {e.strerror}") from None
+        try:
+            return data.decode()
+        except UnicodeDecodeError as e:
+            raise refused(f"{f / name} line {data[:e.start].count(10) + 1}: not UTF-8 text") from None
+
+    def at(name, text, line, reason):
+        lines = text.splitlines()
+        return refused(f"{f / name} line {line}: {reason}" + (f"\n  {lines[line - 1]}" if 1 <= line <= len(lines) else ""))
+
     def parsed(name, parse):
-        if not (f / name).exists():
-            raise SystemExit(f"film: {f / name} is missing")
-        text = (f / name).read_text()
+        text = read(name)
         try:
             return parse(text), text
         except story.Refusal as r:
-            lines = text.splitlines()
-            shown = f"\n  {lines[r.line - 1]}" if 1 <= r.line <= len(lines) else ""
-            raise SystemExit(f"film: {f / name} {r}{shown}\nnothing was changed") from None
+            if name != "plan.txt" and (idle := re.search(r"no chapter uses ([^;\n]+)[^\n]*", str(r))):
+                # a member the plan declares and no chapter uses is the plan's line, not the chapter's
+                first = idle[1].split(", ")[0]
+                k = next((k for k, x in enumerate(plans, 1) if x[:1] in "CKWF" and x[2:].split(" ", 1)[0] == first), 0)
+                raise at("plan.txt", "\n".join(plans), k, idle[0]) from None
+            raise at(name, text, r.line, str(r).split(": ", 1)[1]) from None
 
-    plan, _ = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines())))
+    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines())))
+    plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
-        raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
-    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n))
+        raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")
+    # held to what make holds a film to; the title says what was asked, in the asker's words (prompts/plan.md)
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, plan.title))
                 for n in ([only] if only else range(1, len(plan.heads) + 1))}
+    if len(chapters) > 1:  # what make only notes for a longer film, render notes too
+        for check in (lambda: story.check_cast(plan, [story.named(ch) for ch, _ in chapters.values()]),
+                      lambda: story.check_request(plan.title, [ch for ch, _ in chapters.values()])):
+            try:
+                check()
+            except story.Refusal as r:
+                log(f"film: note: {r.reason}")
     used = set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)
     drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
     return plan, chapters, drawn
 
 
+def refused(what: str, film: bool = True) -> SystemExit:
+    """A refusal of render, sheet or still: what, where and why on one line, then, for a film that exists,
+    that nothing was changed."""
+    return SystemExit(f"film: {what}" + ("\nnothing was changed" if film else ""))
+
+
+def folder_of(root: Path) -> Folder:
+    """The film's folder, refused without creating anything if there is none."""
+    if not root.is_dir():
+        raise refused(f"there is no film at {root}", film=False)
+    return Folder(root)
+
+
+def output(out: Path) -> Path:
+    """Where a picture goes: its folder is made if need be; a folder is not a file name."""
+    if out.is_dir():
+        raise refused(f"--out {out} is a folder; give it a file name, like {out / 'still.png'}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return out
+
+
 async def render(root: Path, only: int | None = None) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
     not change keeps its voice, and a chapter that did not change its file."""
+    plan, chapters, drawn = from_disk(folder_of(root), only)
     film = Film(root)
-    plan, chapters, drawn = from_disk(film.f, only)
     film.plan, film.look = plan, cast.look(plan)
     for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
         film.draw(plan.cast[i], plan, drawn.get(i))
@@ -331,7 +380,7 @@ async def render(root: Path, only: int | None = None) -> None:
 def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
     """Each chapter's timeline from the folder's text as it is now, with the drawings it shows: what a
     still is drawn from, with no video made or read. A sentence not spoken before is spoken now."""
-    f = Folder(root)
+    f = folder_of(root)
     plan, chapters, drawn = from_disk(f)
     look = cast.look(plan)
     with ThreadPoolExecutor(words.WORKERS) as pool:
@@ -346,36 +395,42 @@ def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
 
 
 def sheet(root: Path, out: Path | None) -> None:
-    """One numbered still per sentence where its picture has settled, frames.SHEET to a sheet."""
-    tiles = [(tl, d, k, s) for ch, tl, d in staged(root) for k, s in enumerate(ch.sentences)]
+    """One numbered still per sentence (stage.still), frames.SHEET to a sheet, as NAME-1.png, NAME-2.png…;
+    pages an earlier, longer film left under that name are taken away."""
+    tiles = [(ch.n, tl, d, k, s) for ch, tl, d in staged(root) for k, s in enumerate(ch.sentences)]
+    out = output(out or root / "sheet.png")
     pages = [tiles[i:i + frames.SHEET] for i in range(0, len(tiles), frames.SHEET)]
-    out = out or root / "sheet.png"
-    for p, page in enumerate(pages):
+    page = lambda p: out.with_name(f"{out.stem}-{p}{out.suffix}")
+    for p, tiles_ in enumerate(pages):
         first = p * frames.SHEET + 1
-        path = out if len(pages) == 1 else out.with_name(f"{out.stem}-{p + 1}{out.suffix}")
-        frames.sheet([stage.frame(s, d, i) for tl, d, k, _ in page for s, i in [stage.still(tl, k)]], first, path)
-        say(f"sheet {path} sentences {first}-{first + len(page) - 1}")
-        for j, (*_, s) in enumerate(page):
-            say(f"  {first + j} {s.text}")
+        frames.sheet([stage.frame(s, d, i) for _, tl, d, k, _ in tiles_ for s, i in [stage.still(tl, k)]], first, page(p + 1))
+        say(f"sheet {page(p + 1)} sentences {first}-{first + len(tiles_) - 1}")
+        for j, (n, _, _, k, s) in enumerate(tiles_):
+            say(f"  {first + j} {f'(chapter {n} begins) ' if k == 0 else ''}{s.text}")
+    p = len(pages) + 1
+    while page(p).is_file():  # this command's own pages, from a film that had more sentences
+        page(p).unlink()
+        p += 1
 
 
 def still(root: Path, sentence: int | None, at: float | None, out: Path | None) -> None:
-    """One frame at full size, drawn from the stage: where sentence N has settled, or at a time in the film."""
-    films, start = staged(root), 0.0
-    for ch, tl, d in films if (sentence is None or sentence >= 1) and (at is None or at >= 0) else ():
-        if sentence is not None and sentence <= len(ch.sentences):
+    """One frame at full size, drawn from the stage: sentence N's still (stage.still), or the frame a player
+    shows at that second of the film."""
+    films = staged(root)
+    out = output(out or root / "still.png")
+    asked = f"sentence {sentence}" if at is None else f"moment {at} s"
+    count, length, start = sum(len(c.sentences) for c, _, _ in films), sum(tl.seconds for _, tl, _ in films), 0.0
+    for ch, tl, d in films:
+        if sentence is not None and 1 <= sentence <= len(ch.sentences):
             tl, i = stage.still(tl, sentence - 1)
-            t = i / stage.FPS
             break
-        if at is not None and at < start + tl.seconds:
-            t = at - start
+        if at is not None and start <= at < start + tl.seconds:
+            i = min(math.floor((at - start) * stage.FPS + 1e-9), frames.frame_count(tl) - 1)
             break
         sentence, start = sentence and sentence - len(ch.sentences), start + tl.seconds
     else:
-        raise SystemExit(f"film: the film has {sum(len(c.sentences) for c, _, _ in films)} sentences and "
-                         f"{start:.2f} s; there is no {'sentence' if at is None else 'moment'} like that")
-    out = out or root / "still.png"
-    frames.still(tl, d, t, out)
+        raise refused(f"the film has sentences 1 to {count} and lasts {length:.2f} s; there is no {asked}")
+    frames.still(tl, d, i / stage.FPS, out)
     say(f"still {out}")
 
 
@@ -423,6 +478,10 @@ def main(argv=None) -> int:
     code, loop = 0, asyncio.new_event_loop()
     try:  # not asyncio.run: on leaving it would wait for every thread, a late second attempt among them
         loop.run_until_complete(run())
+    except SystemExit as e:  # a refusal: its own words and nothing after them
+        if isinstance(e.code, str):
+            log(e.code)
+        code = e.code if isinstance(e.code, int) else 1
     except Exception as e:
         traceback.print_exc()
         log(f"film: {e}")

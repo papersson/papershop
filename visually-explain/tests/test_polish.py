@@ -8,8 +8,10 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -111,6 +113,84 @@ def test_a_chapter_that_no_longer_parses_is_refused_and_the_film_stays(tmp_path,
     assert files(film) == before
 
 
+def cli(*args) -> tuple[int, str, str]:
+    """bin/film's own entry, in a process of its own: (exit code, stdout, stderr)."""
+    r = subprocess.run([sys.executable, "-m", "film.make", *map(str, args)], capture_output=True, text=True,
+                       cwd=Path(make.__file__).parent.parent, env={**os.environ, "PYTHONPATH": str(Path(make.__file__).parent.parent)})
+    return r.returncode, r.stdout, r.stderr
+
+
+def spoil(film: Path, how: str) -> str:
+    """One way a film's folder can be wrong, and the refusal's first line as a pattern."""
+    ch = (film / "ch1.txt").read_text()
+    if how == "missing chapter":
+        (film / "ch1.txt").unlink()
+        return r"ch1.txt is missing"
+    if how == "missing drawing":
+        (film / "cast/hasher.txt").unlink()
+        return r"cast/hasher.txt is missing"
+    if how == "not UTF-8":
+        (film / "ch1.txt").write_bytes(ch.replace("No match.", "No café.").encode("latin-1"))
+        k = next(k for k, x in enumerate(ch.splitlines(), 1) if "No match." in x)
+        return rf"ch1.txt line {k}: not UTF-8 text"
+    if how == "unused member":
+        plan = (film / "plan.txt").read_text().splitlines()
+        k = next(k for k, x in enumerate(plan, 1) if x.startswith("C ")) + 1
+        (film / "plan.txt").write_text("\n".join(plan[:k - 1] + ["C ghost | a ghost | sheet | idle | small"] + plan[k - 1:]) + "\n")
+        return rf"plan.txt line {k}: no chapter uses ghost"
+    raise ValueError(how)
+
+
+@pytest.mark.parametrize("how", ["missing chapter", "missing drawing", "not UTF-8", "unused member"])
+def test_a_refusal_is_one_reason_and_that_nothing_was_changed(tmp_path, how):
+    film = copy(tmp_path, "hash")
+    before = sorted(p for p in film.rglob("*"))
+    first = spoil(film, how)
+    for args in (["render", film], ["sheet", film], ["still", film, "--sentence", 1]):
+        code, out, err = cli(*args)
+        lines = err.strip().splitlines()
+        assert code == 1 and out == "" and re.fullmatch(f"film: .*{first}.*", lines[0]), err
+        assert lines[-1] == "nothing was changed" and "Traceback" not in err and "Task" not in err, err
+    assert sorted(p for p in film.rglob("*")) == before or how.startswith("missing")
+
+
+def test_what_is_not_a_film_or_not_in_it_is_refused_in_the_same_form(tmp_path, voice, capsys):
+    nowhere = tmp_path / "no" / "film"
+    code, _, err = cli("render", nowhere)
+    assert (code, err) == (1, f"film: there is no film at {nowhere}\n") and not (tmp_path / "no").exists()
+    film = copy(tmp_path, "hash")
+    staged = make.staged(film)
+    n, seconds = len(staged[0][0].sentences), staged[0][1].seconds
+    for sentence, at in ((0, None), (-1, None), (n + 1, None), (None, -0.01), (None, float("nan")), (None, seconds)):
+        with pytest.raises(SystemExit) as e:
+            make.still(film, sentence, at, None)
+        asked = f"sentence {sentence}" if at is None else f"moment {at} s"
+        assert str(e.value) == (f"film: the film has sentences 1 to {n} and lasts {seconds:.2f} s; there is no {asked}\n"
+                                "nothing was changed")
+    with pytest.raises(SystemExit, match=r"--out .* is a folder; give it a file name"):
+        make.still(film, 1, None, tmp_path)
+    make.still(film, 1, None, tmp_path / "new" / "deeper" / "one.png")  # a folder that is not there is made
+    assert (tmp_path / "new" / "deeper" / "one.png").is_file()
+
+
+def test_render_holds_a_film_to_what_make_holds_it_to(tmp_path, voice, quick, monkeypatch, capsys):
+    """A one-chapter film's chapter is checked against what was asked, as the title says it; a longer film's
+    idle member and unnamed request are noted, as make notes them."""
+    asked, parse = [], story.parse_chapter
+    monkeypatch.setattr(story, "parse_chapter", lambda t, plan, n, request="": asked.append(request) or parse(t, plan, n, request))
+    film = copy(tmp_path, "hash")
+    run(make.render(film), capsys)
+    assert asked == ["How does a hash table handle collisions?"]
+    edit(film / "plan.txt", "T How does a hash table handle collisions?", "T How does a zebra crossing stop traffic?")
+    with pytest.raises(SystemExit, match=r"ch1.txt line 1: .*zebra"):  # the parser's own reason, as make's writer gets it
+        make.from_disk(make.Folder(film), None)
+    film = copy(tmp_path, "raft")
+    plan = (film / "plan.txt").read_text()
+    (film / "plan.txt").write_text(plan.replace("\nH 1", "\nC ghost | a ghost | sheet | idle | small\nH 1", 1))
+    make.from_disk(make.Folder(film), None)
+    assert "film: note: no chapter uses ghost" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("killed", ["after the join", "during the join"])
 def test_a_render_killed_while_it_replaces_a_chapter_file_is_repaired_by_the_next(tmp_path, voice, quick, monkeypatch,
                                                                                    capsys, killed):
@@ -177,6 +257,33 @@ def test_a_sheet_has_one_numbered_tile_per_sentence(tmp_path, voice, monkeypatch
     assert labels == list(range(1, n + 1))
     assert all(png_size(film / f"sheet-{p}.png") == (1920, 1080) for p in range(1, pages + 1))
 
+
+def test_sheets_are_numbered_pages_say_where_chapters_begin_and_leave_no_old_page(tmp_path, voice, monkeypatch, capsys):
+    monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(b"png"))
+    film = copy(tmp_path, "raft")
+    for k in range(1, 15):
+        (tmp_path / f"look-{k}.png").write_bytes(b"old")  # an earlier, longer film's pages
+    (tmp_path / "look-x.png").write_bytes(b"not a page")
+    make.sheet(film, tmp_path / "look.png")
+    out = capsys.readouterr().out.splitlines()
+    pages = [x for x in out if x.startswith("sheet ")]
+    n = len([x for x in out if x.startswith("  ")])
+    assert len(pages) == -(-n // frames.SHEET) < 14
+    assert sorted(p.name for p in tmp_path.glob("look*")) == sorted([f"look-{k}.png" for k in range(1, len(pages) + 1)] + ["look-x.png"])
+    begins = [int(x.split()[0]) for x in out if "(chapter " in x]
+    counts = [len(c.sentences) for c, _, _ in make.staged(film)]
+    assert begins == [1 + sum(counts[:j]) for j in range(len(counts))]
+    assert "  1 (chapter 1 begins) " in out[1]
+    make.sheet(copy(tmp_path / "one", "hash"), None)  # one page is still page 1
+    assert capsys.readouterr().out.splitlines()[0].startswith(f"sheet {tmp_path / 'one' / 'hash' / 'sheet-1.png'} ")
+
+
+def test_still_at_a_second_is_the_frame_a_player_shows_then(tmp_path, voice, monkeypatch):
+    film, asked = copy(tmp_path, "hash"), []
+    monkeypatch.setattr(frames, "still", lambda tl, d, seconds, out: asked.append(round(seconds * stage.FPS)))
+    for at in (2.0, 2.0 + 0.9 / stage.FPS, 2.0 + 0.4 / stage.FPS, 0.0):
+        make.still(film, None, at, None)
+    assert asked == [60, 60, 60, 0]  # the frame on screen from its own start until the next one's
 
 def shown(svg: str) -> str:
     """The words of every <text> in a frame that can be seen (opacity above 0.2 through its ancestors)."""
