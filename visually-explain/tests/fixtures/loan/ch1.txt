@@ -1,0 +1,28 @@
+B A loan starts at the front desk.
+S A library records every loan on one screen at the front desk.
+> desk.shown
+S The patron is found first, and number 2207 is already filled in here.
+> desk.patron @patron
+S The holds list beside it is empty, so nobody else is waiting for this book.
+> desk.holds @holds
+S The branch above it says where the book leaves from, the Central Library.
+> desk.branch @branch
+S Then the librarian scans the book, and its *barcode* fills the empty field below.
+> desk.barcode (31234000567) @barcode
+B The catalogue knows the same book.
+S Across the building, the catalogue page in a browser shows that very book.
+> catalogue.note @catalogue
+S Its status still reads available, because nothing has been saved yet.
+> catalogue.status @status
+S The cataloguer's note says it is the second edition, kept on shelf 005.13.
+> catalogue.note @note
+B Saving the loan tells both screens.
+S Now the barcode from the desk is matched to the catalogue record.
+> desk.barcode @barcode
+> catalogue.status (On loan) @catalogue
+S The due date fills in on the desk, four weeks from today.
+> desk.due (2026-12-15) @due
+S Back in the browser, the status shows the book out, so nobody else can borrow it.
+> catalogue.status @status
+S Both windows now agree, and the patron can take the book home.
+> hold

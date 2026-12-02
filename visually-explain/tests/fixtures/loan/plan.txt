@@ -1,0 +1,28 @@
+T How a library loan is recorded
+R The desk types the book's barcode into the loan screen, and the catalogue marks it out.
+X barcode 31234000567 for patron 2207; due 2026-12-15
+L paper
+W desk | the loan screen at the front desk | windows
+ title Library / Loans
+ menu File, Edit, Patrons, Items, Help
+ select branch | Central Library
+ heading New loan
+ tabs Loan, Return, Renew
+ column
+ field patron | Patron | | 2207
+ field barcode | Item barcode
+ field due | Due date | readonly
+ column Notes
+ grid holds | Holds | Title, Patron
+W catalogue | the catalogue page in a browser | browser
+ title Catalogue
+ url catalogue.example.org/items/31234000567
+ sidebar Search, *Items, Patrons
+ buttons Edit, Check in
+ heading The C Programming Language
+ tabs *Details, History
+ column
+ message note | Cataloguer | Second edition / Shelf 005.13
+ column Status
+ prop status | Status | Available
+H 1 Typing the barcode lends the book. | barcode | opens: the loan screen | closes: the catalogue showing it out

@@ -961,6 +961,52 @@ def scene(timeline: Timeline, t: float):
     return sorted(out, key=lambda e: bool(docked(e[0], t)))  # members resting in another are drawn over it
 
 
+OUTLINE = 36  # grey levels a window's outline must stand off the paper to be declared: the test sees a step of more
+              # than 24 on its limited-range grey copy (219 levels for our 255), with room for the encoder's noise
+INSET = 8  # px a declared window keeps inside the frame, and inside its half of a split (verifier/INTERFACE.md)
+
+
+def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple[str, float, float, tuple]]:
+    """Each stretch in which a window (a screen) stands still on the frame, whole, INSET inside it, its outline
+    drawn strong enough to be seen: (id, from, to, its outline's box on the 1920x1080 frame), shown from `from` up
+    to but not at `to`. None while it moves (rising into place too) or the camera does, while its outline is too
+    faint (coming in, going, quiet beside the window a sentence reads), nor while the camera is inside it."""
+    if not any(getattr(drawings.get(a.member), "screen", None) is not None for a in timeline.tracks if a.kind == "drawing"):
+        return []  # nothing to declare, and nothing more to do for a film without a window
+    luma = lambda c: 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
+    paper = luma(timeline.look.colours["paper"])
+    runs, out = {}, []
+    for i in range(round(timeline.seconds * FPS) + 1):
+        t, now = i / FPS, {}
+        if i < round(timeline.seconds * FPS):
+            aim = camera(timeline, t)
+            views = aim if len(aim) == 2 else (aim,)
+            tall = HEIGHT / len(views)
+            for a, box, op in scene(timeline, t):
+                d = drawings.get(a.member)
+                if a.kind != "drawing" or d is None or d.screen is None or any(m.t0 <= t < m.t1 for m in a.moves) or \
+                        RISE * (1 - ease((t - a.enter) / ENTER)) * max(z for _, _, z in views) > 2.0:
+                    continue  # moving, or rising into place: coming in, it is declared once within 2 px of it (the test: 6)
+                level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
+                ink = op * (1 - (1 - max(POINTED, timeline.look.quiet)) * level)
+                if ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) < OUTLINE:
+                    continue
+                for j, (cx, cy, z) in enumerate(views):
+                    b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
+                    if b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= j * tall + INSET and b[1] + b[3] <= (j + 1) * tall - INSET:
+                        now[a.id] = b
+        for who in set(runs) | set(now):
+            run = runs.get(who)
+            if run and who in now and max(abs(p - q) for p, q in zip(run[1], now[who])) <= 1.0:
+                continue  # still where it was
+            if run and i - run[0] >= 3:  # a tenth of a second or more: a still stretch, not a frame of a move
+                out.append((who, run[0] / FPS, i / FPS, tuple(round(v, 1) for v in run[1])))
+            runs.pop(who, None)
+            if who in now:
+                runs[who] = (i, now[who])
+    return sorted(out, key=lambda e: (e[1], e[0]))
+
+
 # The frame ----------------------------------------------------------------------------------------
 
 def settled(timeline: Timeline, drawings: dict[str, cast.Drawing], k: int) -> float:
