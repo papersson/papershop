@@ -175,8 +175,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
     if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
         # a member the one chapter told its story without is left out of the plan, not written in (writers.kept)
-        log({"what": "cast", "left out": sorted(set(film.plan.cast) | set(film.plan.code) | set(film.plan.figures)
-                                                - set(left.cast) - set(left.code) - set(left.figures))})
+        log({"what": "cast", "left out": story.left_out(film.plan, left)})
         film.plan = left
         film.f.write("plan.txt", story.plan_text(left))
     if fresh:

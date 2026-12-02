@@ -213,6 +213,13 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
     lines = text.splitlines()
+
+    def word_id(k, mid):
+        """A member named like a word of the changes could not be told from it: `x -> home` sends x back to its
+        place, so a member called home would never count as used, and `> hold` is no member's change."""
+        if mid in RESERVED:
+            raise Refusal(k, f"{mid!r} is a word of the changes ({', '.join(sorted(RESERVED))}), so a chapter could "
+                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}")
     i = 0
     while i < len(lines):
         k, line = i + 1, lines[i].rstrip()
@@ -239,6 +246,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             cid, parts, poses = f[0], _list(f[2]), _list(f[3])
             if not re.fullmatch(NAME, cid):
                 raise Refusal(k, f"cast id {cid!r} must be lower_snake")
+            word_id(k, cid)
             if cid in cast or cid in code:
                 raise Refusal(k, f"{cid!r} is declared twice")
             if not parts or not poses:
@@ -255,6 +263,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             m = re.fullmatch(rf"({NAME}) (\S+)", body)
             if not m:
                 raise Refusal(k, "a code line is: K id language, then the code, each line indented by one space")
+            word_id(k, m[1])
             if m[1] in cast or m[1] in code:
                 raise Refusal(k, f"{m[1]!r} is declared twice")
             body_lines = []
@@ -275,8 +284,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                                  "then its lines, each indented by one space")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"screen id {f[0]!r} must be lower_snake")
-            if f[0] in cast and f[0] not in screens:
-                del cast[f[0]]  # a drawing of the software and the software itself, one id: the software is the screen
+            word_id(k, f[0])
             if f[0] in cast or f[0] in code:
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             body_lines = []
@@ -294,6 +302,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"figure id {f[0]!r} must be lower_snake")
+            word_id(k, f[0])
             if f[0] in cast or f[0] in code or f[0] in figures:
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             if f[0] not in (drawings or {}):
@@ -659,6 +668,12 @@ def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
     idle = {m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)}
     if not idle:
         return plan
+    pictured = " ".join(f"{h.point} {h.opens} {h.closes}" for h in plan.heads)
+    if named_there := sorted(m for m in idle if re.search(rf"(?<!\w){re.escape(m)}(?!\w)", pictured)):
+        # an H line names it by id (a closing picture holds it): left out, the plan would speak of what it no
+        # longer declares, and a redo or a polisher would read that picture; so the writer uses it, as before
+        raise Refusal(0, f"no chapter uses {', '.join(sorted(idle))}; use each cast member or leave it out of the plan "
+                         f"(the plan's H line names {', '.join(named_there)}, so the film needs it)")
     keep = lambda d: {k: v for k, v in d.items() if k not in idle}
     left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
                 keep(plan.screens), keep(plan.figures))
@@ -667,6 +682,12 @@ def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
     except Refusal:
         check_cast(plan, used)
         raise
+
+
+def left_out(plan: Plan, left: Plan) -> list[str]:
+    """The members, code blocks and figures `plan` declares and `left` (its trimmed form) does not."""
+    ids = lambda p: set(p.cast) | set(p.code) | set(p.figures)
+    return sorted(ids(plan) - ids(left))
 
 
 def plan_text(plan: Plan) -> str:

@@ -104,11 +104,84 @@ def test_run_1s_refused_plans_are_taken_as_written():
     with pytest.raises(story.Refusal, match="app 'spreadsheat' is not one of"):
         story.parse_plan(read("run3-plan.txt").replace("| browser\n title", "| spreadsheat\n title"), 1)
 
-    twice = read("run3-plan.txt").replace("W browser |", "C browser | the browser window | address_bar | blank, typed | wide\nW browser |")
-    p = story.parse_plan(twice, 1)
-    assert "browser" in p.screens and p.cast["browser"].size == "screen"  # the software is the screen, never a drawing of it
     with pytest.raises(story.Refusal, match="'resolver' is declared twice"):  # two drawings of one id are still refused
         story.parse_plan(read("run3-plan.txt").replace("C root_server", "C resolver | again | a | b | small\nC root_server"), 1)
+
+
+# the breaker's findings on the first fixes (build/break-windows/found.txt) --------------------------------
+
+FX = Path(__file__).parent / "fixtures"
+HASH_PLAN, HASH_CH = (FX / "hash" / "plan.txt").read_text(), (FX / "hash" / "ch1.txt").read_text()
+HASH_ASKED = "How does a hash table handle collisions?"
+LAMP = "C lamp | a lamp that lights on a match | bulb | off, on | small\n"
+PAGE = "W page | a browser page showing the table | browser\n title Table\n url example.com/table\n buttons Refresh\n"
+
+
+def _add(text, *lines):
+    a, b = text.split("H 1 ", 1)
+    return a + "".join(lines) + "H 1 " + b
+
+
+def test_finding_1_a_member_called_home_is_refused_in_the_plan():
+    """The hash film with its finger called home: `home` counted as never used (story.named skips the place home),
+    was left out, and the stage crashed on KeyError 'home'. Refused in the plan, it cannot reach the stage; counting
+    it as used would still leave `x -> home` meaning two things."""
+    with pytest.raises(story.Refusal, match=r"line 8: 'home' is a word of the changes .* like home_page"):
+        story.parse_plan(read("home-plan.txt"), 1)
+    for word in ("hold", "exit"):  # every word of the changes, as any kind of member
+        with pytest.raises(story.Refusal, match=f"'{word}' is a word of the changes"):
+            story.parse_plan(_add(HASH_PLAN, f"K {word} python\n x = 1\n"), 1)
+    page = story.parse_plan(read("home-plan.txt").replace("C home |", "C home_page |"), 1)
+    story.parse_chapter(read("home-ch1.txt").replace("home", "home_page"), page, 1)  # named another way, it works
+
+
+@pytest.mark.parametrize("own, parts", [("buttons Back, URL", ("back", "url", "q")), ("buttons Url", ("url", "q")),
+                                        ("select url | example.org", ("url", "q"))])
+def test_finding_2_a_part_the_plan_names_url_wins_over_the_address_bar(own, parts):
+    """Browser records that parsed at 3ca9267 parse the same: the plan's own part called url is that part, and the
+    address is drawn in its bar as before, as no part."""
+    s = screens.parse("p", "browser", ["title T", "url example.com", own, "column", "field q | Search"], 1)
+    assert s.parts == parts and not s.address
+    assert screens.laid(s).boxes.get("url") != (110, 48, screens.W - 140, 30)  # p.url is the plan's part, not the bar
+    assert ">example.com<" in screens.svg(s, {})
+
+
+def test_finding_3_a_member_the_h_line_names_is_not_left_out():
+    """The hash plan with a lamp nobody uses, which the closing picture names: left out, plan.txt would still say
+    'the lamp on'. The writer is told to use it instead; a lamp the H line does not name is left out as before."""
+    named = _add(HASH_PLAN, LAMP).replace("the hasher idle", "the hasher idle, the lamp on")
+    with pytest.raises(story.Refusal, match=r"no chapter uses lamp; .*the plan's H line names lamp"):
+        writers.kept(HASH_CH, story.parse_plan(named, 1), 1, HASH_ASKED)
+    plan = story.parse_plan(_add(HASH_PLAN, LAMP), 1)
+    left = story.trimmed(plan, [story.named(writers.kept(HASH_CH, plan, 1, HASH_ASKED))])
+    assert "lamp" not in left.cast and "lamp" not in story.plan_text(left)
+
+
+def test_finding_4_a_drawing_and_a_window_of_one_id_are_refused_in_either_order():
+    """The hash plan with a spreadsheet also called table: the window won, and the chapter, about the drawn table,
+    was refused. Which one is meant cannot be told while the plan is read, so it is refused, whichever comes first."""
+    window = "W table | the table in a spreadsheet | excel\n buttons Sort\n column\n field b0 | Bucket 0\n"
+    with pytest.raises(story.Refusal, match="'table' is declared twice"):
+        story.parse_plan(_add(HASH_PLAN, window), 1)
+    with pytest.raises(story.Refusal, match="'table' is declared twice"):
+        story.parse_plan(HASH_PLAN.replace("C card |", window + "C card |"), 1)
+
+
+def test_finding_5_the_log_names_only_what_was_left_out():
+    plan = story.parse_plan(_add(HASH_PLAN, LAMP, PAGE), 1)
+    left = story.trimmed(plan, [story.named(writers.kept(HASH_CH, plan, 1, HASH_ASKED))])
+    assert story.left_out(plan, left) == ["lamp", "page"]
+
+
+@pytest.mark.parametrize("app", ["sheets", "spreadsheet", "Spreadsheets", "desktop", "window", "win", "Google Sheets"])
+def test_finding_6_another_kind_of_application_is_refused_not_drawn_as_one_vendors(app):
+    with pytest.raises(story.Refusal, match=f"app {app.strip().lower()!r} is not one of windows, browser, excel"):
+        screens.parse("w", app, ["title T", "column", "field a | A"])
+
+
+@pytest.mark.parametrize("app", ["Browsers", "web browser", "Chrome", "firefox", "Safari", "Edge"])
+def test_finding_6_a_browser_named_another_way_is_the_browser(app):
+    assert screens.parse("w", app, ["title T", "url example.com"]).app == "browser"
 
 
 def test_the_plan_prompt_says_the_address_bar_is_a_part_and_the_screen_is_drawn_once():
@@ -145,6 +218,6 @@ def test_a_member_no_chapter_uses_is_left_out_of_the_plan_and_the_film_is_made()
 def test_a_member_is_not_left_out_when_too_few_would_be_left():
     """A chapter that used only the browser would leave a film of one member: then the writer is told, as before."""
     plan = story.parse_plan(read("run3-plan.txt"), 1)
-    with pytest.raises(story.Refusal, match="no chapter uses resolver, root_server"):
+    with pytest.raises(story.Refusal, match="no chapter uses auth_server, ip_card, resolver, root_server"):
         story.trimmed(plan, [{"browser"}])
     assert story.trimmed(plan, [set(plan.cast)]) is plan  # nothing idle: the plan as it was

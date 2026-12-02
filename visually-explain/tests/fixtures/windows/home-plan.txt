@@ -1,0 +1,9 @@
+T How does a hash table handle collisions?
+R When two keys land in the same bucket of a hash table, the bucket keeps a chain of both entries, and a lookup walks that chain comparing keys until one matches.
+X The table has 5 buckets, numbered 0 to 4. The hash function adds up each letter's place in the alphabet and takes the remainder after dividing by 5. owl: o=15, w=23, l=12, 15+23+12=50, 50 mod 5 = 0, so bucket 0 (value 7). dog: d=4, o=15, g=7, 4+15+7=26, 26 mod 5 = 1, so bucket 1 (value 9). ant: a=1, n=14, t=20, 1+14+20=35, 35 mod 5 = 0, so bucket 0 again (value 3), a collision with owl. ant joins the chain behind owl. Lookup of ant: hash gives 0; the first card in bucket 0 is owl, which does not match; the second is ant, which matches and returns 3. That takes 2 comparisons.
+L warm, paper-and-brass
+C card | one entry, a key word with its value | key_word, value_tag | in_hand, filed, matched | small
+C hasher | the hash function | input_slot, output_slot | idle, running | medium
+C table | the hash table of 5 buckets numbered 0 to 4 | bucket_0, bucket_1, bucket_2, bucket_3, bucket_4 | empty, filled, chained | wide
+C home | the lookup walking along the chain | fingertip | resting, walking | small
+H 1 A collision does not overwrite or move anything: both entries wait in the same bucket as a chain, and the lookup walks it comparing keys. | hash table, collision, hash function, bucket, key, chain | opens: one card, owl with value 7, in hand on a nearly empty screen | closes: the table in chained pose with owl then ant (value 3) in bucket_0 and dog (value 9) in bucket_1, the finger resting on ant matched, the hasher idle

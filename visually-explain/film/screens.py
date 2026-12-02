@@ -19,9 +19,12 @@ from xml.sax.saxutils import escape, unescape
 from . import story
 
 APPS = ("windows", "browser", "excel")
+# A writer's other names for an application this module draws. Only browsers: the browser's chrome is no one
+# vendor's. A spreadsheet or a desktop window named another way is refused with the list, since `excel` and
+# `windows` draw one vendor's chrome and labels (Excel's ribbon reaches the manifest), which a Google Sheet or a
+# Mac window is not.
 ALIASES = {"browsers": "browser", "web": "browser", "web browser": "browser", "chrome": "browser", "firefox": "browser",
-           "safari": "browser", "edge": "browser", "window": "windows", "win": "windows", "desktop": "windows",
-           "spreadsheet": "excel", "spreadsheets": "excel", "sheets": "excel"}  # a writer's other names for them
+           "safari": "browser", "edge": "browser"}
 W = 1600            # a screen's width in its own units, at the most; its height follows from what it holds
 TALL = 560          # the least height of a window W wide; a narrower one, in proportion
 FONT = 21           # body type, in screen units: a screen alone is shown at about its own size
@@ -92,8 +95,11 @@ class Screen:
     @property
     def address(self) -> bool:
         """A browser's address bar is a part, `url`, typed into and pointed at like a field: a film about the
-        web points at the address first. A field the plan itself names url keeps the name."""
-        return self.app == "browser" and bool(self.url) and not any(i.id == "url" for _, items in self.columns for i in items)
+        web points at the address first. A part the plan itself names url (a field, a select, a button called
+        URL) keeps the name, and the address is then drawn as before, as no part."""
+        own = {i.id for _, items in self.columns for i in items} | {slug(b) for b in self.buttons} | \
+            ({self.select[0]} if self.select else set())
+        return self.app == "browser" and bool(self.url) and "url" not in own
 
     @property
     def parts(self) -> tuple[str, ...]:
