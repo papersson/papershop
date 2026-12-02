@@ -20,12 +20,14 @@ run check DIR --topic TOPIC [--minutes N] [--no-judges]               the checks
 run compare RUN_A RUN_B [--no-judges]                                 do two runs share pictures?
 run redo RUN --chapter N [--note TEXT] [--cmd CMD]                    time remaking one chapter (target under 60 s)
 run rejudge RUN                                                       the panel again on a run's verified copy
-run prefer A.mp4 B.mp4 --request TEXT [--seed N]                      the panel's blind preference
+run prefer A.mp4 B.mp4 --request TEXT [--seed N] [--audience TEXT]    the panel's blind preference
 run claim --topics DIR [--cmd CMD]                                    the claim
 ```
 
 A topic is a TOML file: `request = "…"`, optional `typing = true` (the request asks to see something
-typed), optional `source = "relative/path"`. `topics/` holds twelve for development.
+typed), optional `source = "relative/path"`, optional `audience = "…"` (one sentence, at most 300 characters
+once its spaces and line breaks are joined: who watches and what they already know; the maker gets it as `--audience` and the judges
+of terms and of preference get it too). `topics/` holds twelve for development.
 
 `time` prints `pass` only when the film arrived under its target (60 s for one minute, 120 s for five),
 every check passed (no verdict counts as not passed) and the judges ran and passed. With

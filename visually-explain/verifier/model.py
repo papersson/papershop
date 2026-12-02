@@ -46,6 +46,8 @@ class Film:
     sounds: tuple[Sound, ...]
     helpers: tuple[str, ...] = ()  # processes the maker kept warm between films, as it declares them
     source: Path | None = None  # the page, code or article the request came with
+    audience: str | None = None  # who watches and what they already know, from the topic (the person who
+                                 # asks); never from the manifest, so nothing the maker writes sets or widens it
     work: Path | None = None  # where measurements of this copy are kept; the harness makes it fresh and empty
     sfx: Path | None = None  # the sound effects alone, as long as the film; there when sounds are declared
 
@@ -128,6 +130,7 @@ def load_film(video: Path, manifest: Path, topic: dict, work: Path | None = None
         minutes=float(topic["minutes"]),
         typing=bool(topic.get("typing", False)),
         source=Path(topic["source"]) if topic.get("source") else None,
+        audience=topic.get("audience") or None,  # the topic's, never the manifest's
         chapters=tuple(chapters),
         sentences=tuple(sentences),
         sounds=tuple(sounds),

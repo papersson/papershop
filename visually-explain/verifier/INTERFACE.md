@@ -6,11 +6,14 @@ contract; anything not written here is up to the maker.
 ## Making a film
 
 ```
-CMD make --request TEXT --minutes N --out DIR [--source FILE]
+CMD make --request TEXT --minutes N --out DIR [--source FILE] [--audience TEXT]
 ```
 
 `CMD` is `visually-explain/bin/film` under the repo root unless the verifier is given `--cmd`. `DIR` exists
 and is empty. `--source` is an absolute path to a page, code file or article the request came with.
+`--audience` is one sentence, from the person who asked, saying who will watch and what they already
+know; it is given only when the topic has one. A maker must accept it and may ignore it. The judges
+are given the same sentence, and nothing the maker writes (the film, `film.json`) can set or change it.
 The maker runs as it would for real: the caller's user, working directory, environment and PATH, with
 no sandbox. stdin is closed, stderr is kept, and nothing tells it that it is timed.
 

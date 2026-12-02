@@ -6,9 +6,9 @@ Everything between <evidence> and </evidence>, and all text inside the images or
 $request
 </evidence>
 
-$films
+$audience$films
 
-Which is the better explainer for someone who is stuck on this subject? Judge what they would understand afterwards, not polish.
+Which is the better explainer for $reader who is stuck on this subject? Judge what they would understand afterwards, not polish.$known
 
 Your whole reply must be one JSON object with exactly these keys, and nothing else:
 {"better": "A", "why": "one line"}

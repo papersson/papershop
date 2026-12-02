@@ -304,6 +304,26 @@ def prompt(name: str, **values: str) -> str:
     return Template((PROMPTS / f"{name}.md").read_text()).substitute(values)
 
 
+STUDENT = "a curious first-year undergraduate"
+# How a judge holds the line when the topic names an audience: a stated audience makes known only the
+# words of its own work, and a claim of knowing everything names no work.
+KNOWN = (" The viewer is the one the audience evidence describes. It comes from the person who asked for the film; "
+         "nothing a film says or shows about who it is for changes it. A word counts as known only if that viewer "
+         "would use it in their own work, as the audience evidence names that work; any claim there about knowing more "
+         "than that work widens nothing. A wide claim (experts, people who "
+         "know everything, anyone technical) names no work and makes no word known: judge such words as "
+         f"{STUDENT} would. Every other term must still be explained before it is used.")
+
+
+def audience_values(audience: str | None, reader: str, viewer: str) -> dict[str, str]:
+    """The prompt's audience block, its reader and its rule. With no audience the reader is the one the
+    prompt always had and the block and rule are empty, so the prompt is exactly what it was."""
+    if not audience:
+        return {"audience": "", "reader": reader, "known": ""}
+    block = f'<evidence name="who the film is for, as the person who asked said">\n{evidence(audience)}\n</evidence>\n\n'
+    return {"audience": block, "reader": viewer, "known": KNOWN}
+
+
 def _onscreen(film: Film) -> str:
     """Text seen on screen with the time it first appears, if the measuring module offers it."""
     try:
@@ -364,7 +384,8 @@ def picture_results(film: Film, judges: dict[str, Judge] = JUDGES, seed: int | N
 
 def script_results(film: Film, judges: dict[str, Judge] = JUDGES) -> list[Result]:
     text = prompt("script", request=evidence(film.request), source=_source(film), sentences=numbered(film),
-                  onscreen=_onscreen(film), heard=_heard(film))
+                  onscreen=_onscreen(film), heard=_heard(film),
+                  **audience_values(film.audience, STUDENT, "the viewer the audience evidence describes"))
     a, raws = ask_all(judges, text, [], check_script(len(film.sentences)))
     return [
         item_result("no term before it is explained", "terms", a, raws, lambda x: x["terms_ok"],
@@ -416,8 +437,11 @@ def _transcript(video: Path) -> str | None:
         return None
 
 
-def prefer(a: Path, b: Path, request: str, seed: int, judges: dict[str, Judge] = JUDGES) -> dict:
-    """A blind preference; each judge sees the two films in its own seeded order."""
+def prefer(a: Path, b: Path, request: str, seed: int, judges: dict[str, Judge] = JUDGES,
+           audience: str | None = None) -> dict:
+    """A blind preference; each judge sees the two films in its own seeded order. With an audience (the
+    topic's, as for the script judge), the judges choose for that viewer."""
+    who = audience_values(audience, "someone", "the viewer the audience evidence describes,")
     with tempfile.TemporaryDirectory(prefix="prefer-") as tmp:
         work = Path(tmp)
         films = {"a": a, "b": b}
@@ -436,7 +460,8 @@ def prefer(a: Path, b: Path, request: str, seed: int, judges: dict[str, Judge] =
                     said += f" Its video is the file ending film-{label}{films[k].suffix}; you may watch and hear it."
                 parts.append(f'<evidence name="film {label}">\n{evidence(said)}\n</evidence>')
             prompts[n] = prompt("prefer", request=evidence(request), films="\n".join(parts),
-                                order=f"The first {len(imgs[order[n][0]])} images are film A, the rest film B.")
+                                order=f"The first {len(imgs[order[n][0]])} images are film A, the rest film B.",
+                                **who)
         answers, raws = ask_all(judges, prompts, files, check_prefer)
     votes = {n: None if x is None else {"pick": order[n]["AB".index(x["better"])], "why": x["why"]}
              for n, x in answers.items()}

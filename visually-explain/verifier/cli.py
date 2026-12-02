@@ -92,7 +92,8 @@ def cmd_compare(a) -> int:
 
 def cmd_prefer(a) -> int:
     import judges
-    print(json.dumps(judges.prefer(a.a.resolve(), a.b.resolve(), a.request, a.seed), indent=2, default=str))
+    print(json.dumps(judges.prefer(a.a.resolve(), a.b.resolve(), a.request, a.seed,
+                                    audience=a.audience), indent=2, default=str))
     return 0
 
 
@@ -157,6 +158,7 @@ def main(argv=None) -> int:
     f.add_argument("b", type=Path)
     f.add_argument("--request", required=True)
     f.add_argument("--seed", type=int, default=0)
+    f.add_argument("--audience", help="who the films are for, as a topic's audience says it")
     k = sub.add_parser("claim", help="six fresh topics, timed and judged: the claim")
     k.add_argument("--topics", type=Path, required=True)
     k.add_argument("--cmd", default=harness.DEFAULT_CMD)
