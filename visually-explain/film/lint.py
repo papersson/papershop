@@ -661,20 +661,33 @@ def others(s: Seen) -> list[Finding]:
 def lint(root: Path, only: int | None = None) -> list[dict]:
     """Every finding in the film as its folder's text stands now, numbered as `sheet` numbers sentences (from 1
     across the film) and timed in seconds into the film."""
+    return findings(seen(root, only), only)
+
+
+def seen(root: Path, only: int | None = None) -> list[Seen]:
+    """Every chapter of the film staged as its folder's text stands now, each at its start in the film."""
     from . import make
     if not (root / "plan.txt").is_file():
         raise SystemExit(f"film: {root / 'plan.txt'} is missing")
     plan, _, _ = make.from_disk(make.Folder(root))
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
-    out, first, start, seens = [], 0, 0.0, []
-    for n, (ch, tl, d, spoken) in enumerate(make.staged(root, voices=True), 1):
+    seens, start = [], 0.0
+    for ch, tl, d, spoken in make.staged(root, voices=True):
         seens.append(Seen(plan, ch, tl, d, start, spoken))
+        start += tl.seconds
+    return seens
+
+
+def findings(seens: list[Seen], only: int | None = None) -> list[dict]:
+    """`lint` on chapters already staged."""
+    out, first = [], 0
+    for n, s in enumerate(seens, 1):
         if only is None or n == only:
-            for f in check(seens[-1]):
-                out.append({"sentence": first + f.sentence + 1, "seconds": round(start + f.t, 2), "chapter": n,
+            for f in check(s):
+                out.append({"sentence": first + f.sentence + 1, "seconds": round(s.start + f.t, 2), "chapter": n,
                             **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
-        first, start = first + len(ch.sentences), start + tl.seconds
+        first += len(s.ch.sentences)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]
