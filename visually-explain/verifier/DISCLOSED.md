@@ -467,3 +467,142 @@ found. It did not run the live judges.
   asks is trusted as written: "Raft maintainers" makes Raft's words known, as intended.
 - **`redo` is not given the audience;** the maker has the film's folder, and the judges of a redo use
   the original run's topic.
+
+# Disclosed change 5: a real window may show all its labels (2026-12-02)
+
+A change to a standard, decided by Patrik on 2026-12-01. Asked "may a window show all its labels
+before their sentences?", he answered "Yes". It came up because a film that shows an application's
+window (a cast member the plan declares as a screen, record `W`, drawn by the plugin's
+`film/screens.py`) shows it as the application does, every field label on it, and the term checks then
+fail the film for words on screen before the sentence that introduces them.
+
+## What changed
+
+- **The manifest** may declare `screens` (`model.Screen`, `INTERFACE.md`): for each stretch a window
+  stands still on screen, `start`, `end` (shown from start, up to but not at end), its outline's `box`
+  in the 1920x1080 frame, and its `labels` (1 to 80, each at most 4 words and 40 characters, with a
+  letter or digit). `load_film` refuses a box outside the frame or not four finite numbers, two windows
+  that overlap in time and place, windows shown together that cover more than 75% of the frame or hold
+  more than 80 labels, and labels out of those bounds. A film without `screens` reads as before.
+- **"term introduced before use"** (measured): a sampled frame that shows a term before its sentence
+  is excused only when a declared screen is shown at that moment and, on that frame read again whole
+  (`media.frame_words`, the same tesseract reading the shots use, now in `media.read_words`), the
+  window's outline is drawn along the declared box (`checks.outlined`: a step of more than 24 grey
+  levels within 6 px of each declared edge, along 90% of each side with 16 px at each corner left out,
+  and the box at least 8 px inside the frame), and every place the frame shows the term lies within a
+  phrase that is one of that window's declared labels: words read one after another on one line, a space
+  apart, all wholly inside the box, and exactly the label's words (`checks.phrases`, `label_phrases`,
+  `on_a_window`). The other three parts of the check do not change: a term in an earlier sentence's
+  text, heard before its sentence, or declared and not said still fails. A film that declares no screen
+  does exactly what it did; nothing more is read.
+- **"no term before it is explained"** (the script judge): when the film declares screens, its on-screen
+  evidence is read again at every sampled frame while a screen is shown, and each label read whole in a
+  drawn window is marked `[window label: …]` (`checks.window_onscreen`, `marked_text`; brackets the film
+  itself writes are turned into parentheses, so only the verifier marks). The rule (`judges.LABELS`):
+  marked text is a label on an application window at that second, and seeing it there is not a use of a
+  term; saying a word, or showing it unmarked, is, and from then it must be explained. A label never said
+  is part of the picture and needs no explanation. With no screen declared, the prompt is byte for byte
+  the previous commit's (compared, with and without an audience).
+- **Not changed: "one place to look".** The picture judge is told nothing about windows. Whether a
+  window shown with all its labels counts as one thing to look at or as a crowded screen is a decision
+  of its own; see Open.
+
+**Stricter:** nothing. **More lenient:** a declared window's labels may be on screen before their
+sentences, in the measured check and for the script judge.
+
+What the maker must emit (the plugin's side, not done here): for every stretch in which a `W` member
+stands still on screen, one `screens` entry with the seconds it is there, the box its window outline
+occupies in the final 1920x1080 frame after the camera (a window that moves, zooms or resizes gives one
+entry per still position, and none while it moves), and its labels as typeset: the title, menu items,
+tabs, sidebar entries, column names, field and property labels and button words that `screens.py`
+writes from the `W` lines. The outline must be visible: `screens.py` draws a 2.5-unit frame stroke in
+the application's `frame` colour, which must differ from what surrounds it by more than 24 grey levels
+along almost all of each side.
+
+## Tests
+
+Fixtures in `fixtures/build.py`: `window`, the honest film with a settings window drawn from the first
+sentence (outline, title bar, the labels "easing", "Duration", "Delay"), declared as a screen; it passes
+"term introduced before use" with "easing" on screen 9.8 s before its sentence. The same video declared
+wrong fails it: no screen (`window_undeclared`), the box where nothing is drawn (`window_wrong_box`), the
+term not among its labels (`window_not_a_label`), a declared label that is not drawn whole ("Disable
+easing" declared, "easing" drawn: `window_label_not_read_whole`), the screen declared from the term's
+sentence on (`window_too_late`), and the term said before its
+sentence (`window_term_spoken_early`). So do `window_and_label_early` (the term in the window and also
+written on the picture) and `label_called_a_window` (the label_early film, the term written on the
+picture, a screen declared around it, none drawn). `tests/test_checks.py` also holds the places on
+frames given word by word: the term inside a whole label is excused; a word across the window's edge,
+the term also outside, the label's word again in the window's own text or inside a sentence there, a
+label joined to the term in one word ("Voted:term"), and a compound split across another window's edge
+are not; a screen is not shown at its end; and the judges' evidence marks one "Quorum" as a label and
+the other, outside, not, with a film's own "[window label: x]" turned into parentheses.
+`tests/test_harness.py` refuses ten malformed screens, among them a box just inside the frame's edge, two
+windows that overlap, and two side by side that cover the frame together; `tests/test_judges.py` checks
+that the marked labels reach the script judge for `window`, only the ones read whole, and nothing for the
+films whose window is not drawn where declared.
+
+Verifier suite: 284 passed, 1 skipped, 6 expected failures, against 252 before; the 32 new tests are
+above.
+
+## Review
+
+Three rounds of a GPT breaker, given the diff, the standard and the tests; it probed the check with
+real tesseract output on frames it drew.
+
+Round 1, on a version that took a term read anywhere inside the box as excused when it appeared in any
+declared label, and gave the judge each screen's whole span from three sampled frames: (1) a frame drawn
+just inside the picture's edge, `[8, 8, 1904, 1064]`, made 98% of the film a window, and the same box
+declared again multiplied its labels; (2) one true label excused the term written elsewhere, in another
+window or in the window's own text; (3) a declared label ("Disable easing") need not be drawn whole; (4)
+a word across a window's edge counted as inside by its centre, and a compound split across another
+window's edge escaped the outside check; (5) the judge was given one window's labels for its whole
+declared span on the strength of one frame, and (6) missed a label that appeared between the sampled
+frames; (7) real windows clipped by the frame, maximised, covered or soft-edged do not count. Closed
+(1) to (6): a box covers at most 75% of the frame, windows shown together may not overlap; every place
+the term is shown must lie inside a declared label read whole, all its words inside the box; the judge
+gets what is read at each frame. (7) is kept and stated.
+
+Round 2: (1) the label's word inside a sentence in the same window ("Quorum" above "A quorum approves
+the entry") and (2) a label joined to the term in one OCR word ("Name:quorum") were still excused,
+reproduced through `checks.terms`; closed, a label counts only as a whole phrase of its own. (3) The
+judge could not tell an exempt duplicate from one outside, and (4) did not see a label moved out of its
+window with the same text; closed, the judge's on-screen evidence marks each label read in a drawn window
+at every frame read while a screen is shown. (5) Two side-by-side windows, `[8, 8, 950, 1064]` and
+`[962, 8, 950, 1064]`, covered 97% of the frame with 160 labels; closed, the bounds hold for all windows
+shown together. (6) Back-to-back screens on one box doubled its labels at the shared second; closed, a
+screen is shown up to but not at its end. (7) A label wrapped over two lines, or read run into its
+field's value ("Current 7 term"), is not found, and an honest window fails there; open, below.
+
+Round 3, the last: (1) the four-word limit counted words by spaces, so "A.quorum.approves.every.pending.
+request" passed as one word and matched a six-word sentence in the window; closed after the round, since
+it only tightens: a label's words are counted as the term check reads them (`model.words_of`; a test in
+`test_harness.py`). This closing was not reviewed by a fourth round. The other two are open, below.
+
+## Open
+
+- **Spacing decides what a phrase is** (round 3). A phrase is words a space apart on one line (a gap
+  under 0.8 of their height). Prose drawn with wide gaps around the term ("A   quorum   approves") splits
+  into phrases, and a phrase "quorum" declared as a label is excused there; the judge sees "A [window
+  label: quorum] approves" and may notice, but is told marked text is not a use. The other way round,
+  an honest window fails where two tabs sit closer than that ("Quorum" and "Timeout" 20 px apart read
+  as one phrase) or one label's words are spaced wider. Both need the window's own structure (which
+  control a text belongs to), which the frame alone does not give; a threshold moves the hole.
+- **A label wrapped over two lines,** or read run into its field's value ("Current 7 term"), is not
+  found, and an honest window fails there (round 2).
+- **A window the check cannot see** (round 1): clipped by the frame's edge, maximised, partly covered,
+  or with an edge softer than a 24-level step. Its labels count as terms shown early.
+- **A drawn rectangle called a window** (CHECKS.md): the check sees an outline, not an application. A
+  film may frame a diagram (up to 75% of the frame) and declare its terms, written as short labels of
+  their own, as the window's labels; they may then be on screen before their sentences, never said early.
+- **"one place to look" is not changed.** A tile showing a whole window with all its labels may be
+  judged crowded by the picture judge. Whether a real window counts as one thing to look at is a
+  decision about that standard, not taken here.
+- **The plugin's side** is not done: the maker must emit `screens` as described above, and keep each
+  declared window whole inside the frame with its outline, each label on one line apart from its
+  neighbours. Until then a film with a screen fails as it did.
+- **Cost:** a film that declares screens has every sampled frame inside them decoded and read again
+  for the judges (eight at a time); a minute of window at a sample every half second is about 120 reads.
+
+What a cheat can do with this change: show a term before its sentence as a short phrase of its own
+inside a drawn rectangle declared as a window, with that phrase declared as a label, as long as the
+narrator does not say it before its sentence; with wide spacing, the phrase can sit inside a sentence.

@@ -287,7 +287,8 @@ covers at least half the film. The real film's longest still silence is 2.4 s, a
 - no earlier sentence's declared text contains it;
 - the verifier does not hear it before its introducing sentence starts;
 - the sentence both declares and audibly says it;
-- OCR of sampled frames does not read it on screen before the sentence starts.
+- OCR of sampled frames does not read it on screen before the sentence starts, except as a label of a
+  declared screen (below).
 
 Matching is on whole words as written, numbers left alone ("point" in "boiling point" is a word, not
 a number as in `words()`), allowing a plural ("net" does not match "network"; "nets" matches). The
@@ -296,8 +297,27 @@ recogniser writes a compound joined, hyphenated or apart, so a term's words may 
 ("fanout" as "fan-out" or "fan out"): the same letters in the same order. "fans out" or "fan that turns
 out" is not "fanout".
 A film that declares no terms passes, with the note that the judges look for any term used without
-explanation. OCR samples every 0.5 s while the picture changes, so a term flashed for less than half
-a second can slip past. Fixtures: `term_spoken_early`, `label_early`; `plain` passes.
+explanation.
+
+**A window's labels** (decided 2026-12-01: a real window may show all its labels before their
+sentences). A frame that shows the term before its sentence is excused only when the film declares a
+screen (`film.json` `screens`, INTERFACE.md) shown at that moment (from its start, up to but not at its
+end), and on that frame, read again whole (`media.frame_words`): the window's outline is drawn along the
+declared box (`checks.outlined`: a step of more than 24 grey levels within 6 px of each edge, along 90%
+of each side, the box 8 px or more inside the frame), and every place the frame shows the term lies
+within a phrase that is one of that window's declared labels: words read one after another on one line,
+a space apart, every word of the phrase wholly inside the box, and the phrase's words exactly the label's
+(`checks.phrases`, `label_phrases`, `on_a_window`). So the same word in a sentence inside the window ("A
+quorum approves..."), joined to a label ("Name:quorum"), in another window or outside any window still
+counts. The windows shown at once may cover at most 75% of the frame, may not overlap, and hold at most
+80 labels together. Speech is not touched: a term heard before its sentence fails as before. Fixtures:
+`window` passes; `window_undeclared`, `window_wrong_box`, `window_not_a_label`,
+`window_label_not_read_whole`, `window_too_late`, `window_term_spoken_early`, `window_and_label_early`
+and `label_called_a_window` (a term written on the picture, a window declared around it, none drawn)
+fail; `test_a_term_is_excused_only_inside_a_whole_label` and the tests after it hold the places. The
+script judge's on-screen evidence marks each label read this way, `[window label: …]`, at every frame
+read while a screen is declared (`checks.window_onscreen`), and the judge is told that marked text is not
+a use of a term; unmarked text, or a word said, is.
 
 ## Picture
 
@@ -411,6 +431,20 @@ to the right, 100%) fail; `other_drawings` (50%) passes.
 - **Speech-alike sounds:** a key sound declared exactly on a picture change and also mixed into the
   film passes, as it should. The checks cannot tell whether it sounds like a key.
 - **Flashed terms:** a term flashed for less than 0.5 s between OCR samples can slip past.
+- **A drawn rectangle called a window:** the check sees an outline, not an application. A film that
+  draws a frame around a diagram (up to 75% of the frame) and declares it a screen with the diagram's
+  terms as labels may show those terms inside it before their sentences, as long as each is written as
+  a short label (4 words, 40 characters) and is not said early. Four words can also be a claim, not a
+  label.
+- **A window the check cannot see:** a window touching the frame's edge, maximised, partly covered, or
+  with an edge softer than a 24-level step does not count as drawn, and its labels count as terms shown
+  early. Nor does a label wrapped over two lines, or one that tesseract reads run into its field's
+  value. The maker must show a declared window whole, inside the frame, with its outline, and each label
+  on one line, apart from what is next to it.
+- **Spacing decides what a phrase is:** words a space apart on one line (a gap under 0.8 of their
+  height) are one phrase. Prose drawn with wide gaps around a term splits, and the term alone may then
+  pass as a declared label (the judges see it marked inside its sentence); two tabs drawn closer than
+  that read as one phrase, and an honest window fails there.
 - **Two movers inside one drawing:** two parts of one connected drawing moving at once count as one
   thing.
 - **Thin rate margins:** the rate limits sit 10% and 20% above one real Kokoro film. Re-measure when

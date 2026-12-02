@@ -855,10 +855,172 @@ def terms(film, m, h):
             bad.append(f"'{term}' is heard before {start:.2f} s, where sentence {i + 1} introduces it")
         if not (pat.search(" ".join(plain_words(s.text))) and pat.search(said(start - 0.3, end + 0.3))):
             bad.append(f"sentence {i + 1} at {s.start:.2f} s declares '{term}' but does not say it")
-        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(plain_words(x["text"])))]
+        shown = [x["t"] for x in m.shots if x["t"] < start - 0.1 and pat.search(" ".join(plain_words(x["text"])))
+                 and not on_a_window(film, m, x, pat)]
         if shown:
             bad.append(f"'{term}' is on screen at {shown[0]:.2f} s, before sentence {i + 1} introduces it at {start:.2f} s")
     return ok("term introduced before use", "terms", bad, f"{len(declared)} terms introduced before use", terms=len(declared))
+
+
+# A declared screen (film.screens, INTERFACE.md): an application's window, shown as the application shows
+# it, with all its labels. A term that is one of its labels may be on screen there before its sentence
+# (decided 2026-12-01, DISCLOSED.md). The window must be really drawn where declared: an outline along its
+# whole box, inside the frame.
+WINDOW_EDGE = 6  # px: the outline lies within this of the declared box's edge
+WINDOW_SIDE = 0.9  # share of each side, corners left out, where the outline is seen
+WINDOW_CORNER = 16  # px left out at each corner (a window's corners may be rounded)
+WINDOW_MARGIN = 8  # px: the whole outline lies at least this far inside the frame
+_WORDS: dict = {}
+
+
+def outlined(img: np.ndarray, box: tuple) -> bool:
+    """True when a drawn outline runs along all four sides of box (x, y, width, height) on a full-size
+    grey frame: on each side, at WINDOW_SIDE of the positions, a step of more than media.INK grey levels
+    across the edge within WINDOW_EDGE px of it."""
+    x, y, w, h = (int(round(v)) for v in box)
+    H, W = img.shape
+    if x < WINDOW_MARGIN or y < WINDOW_MARGIN or x + w > W - WINDOW_MARGIN or y + h > H - WINDOW_MARGIN \
+            or w <= 2 * WINDOW_CORNER or h <= 2 * WINDOW_CORNER:
+        return False
+    g, e = img.astype(np.int16), WINDOW_EDGE
+    def seen(strips: np.ndarray) -> float:  # strips: [positions, across the edge]
+        return float((np.abs(np.diff(strips, axis=1)).max(axis=1) > media.INK).mean())
+    xs, ys = slice(x + WINDOW_CORNER, x + w - WINDOW_CORNER), slice(y + WINDOW_CORNER, y + h - WINDOW_CORNER)
+    sides = [g[y - e:y + e + 1, xs].T, g[y + h - e:y + h + e + 1, xs].T, g[ys, x - e:x + e + 1], g[ys, x + w - e:x + w + e + 1]]
+    return all(seen(s) >= WINDOW_SIDE for s in sides)
+
+
+def frame_words(film, m, shot) -> tuple[np.ndarray, list]:
+    key = (str(film.video), shot["frame"])
+    got = _WORDS.get(key)
+    if got is None:
+        got = media.frame_words(film.video, m.probe["fps"] or 30, shot["frame"])
+        if len(_WORDS) > 512:
+            _WORDS.clear()
+        _WORDS[key] = got
+    return got
+
+
+def inside(word: tuple, box: tuple) -> bool:
+    """The word's whole box lies in the window's, give or take WINDOW_EDGE."""
+    _, x, y, w, h = word
+    return box[0] - WINDOW_EDGE <= x and x + w <= box[0] + box[2] + WINDOW_EDGE \
+        and box[1] - WINDOW_EDGE <= y and y + h <= box[1] + box[3] + WINDOW_EDGE
+
+
+def windows_at(film, m, shot) -> tuple[list, list]:
+    """The declared screens shown at this shot (from start, up to but not at end) whose outline is drawn
+    where declared, and the words read on the frame."""
+    active = [sc for sc in film.screens if sc.start <= shot["t"] < sc.end]
+    if not active:
+        return [], []
+    img, words = frame_words(film, m, shot)
+    return [sc for sc in active if outlined(img, sc.box)], words
+
+
+def phrases(words: list) -> list[int]:
+    """A phrase number for each word: words read one after another on one line, a space apart (a gap
+    under 0.8 of their height), are one phrase. "Current term" is one; "Current" above "term" is two."""
+    out, k = [], 0
+    for i, (_, x, y, w, h) in enumerate(words):
+        if i:
+            _, px, py, pw, ph = words[i - 1]
+            same_line = min(y + h, py + ph) - max(y, py) >= 0.5 * min(h, ph)
+            k += not (same_line and 0 <= x - (px + pw) <= 0.8 * max(h, ph))
+        out.append(k)
+    return out
+
+
+def tokens(words: list) -> tuple[str, list[int]]:
+    """The words as plain_words() text, and for each of its tokens the word it came from."""
+    out, owner = [], []
+    for i, wd in enumerate(words):
+        for t in plain_words(wd[0]):
+            out.append(t)
+            owner.append(i)
+    return " ".join(out), owner
+
+
+def matches(pat: re.Pattern, text: str) -> list[range]:
+    """Each place pat matches in text, as the range of tokens it spans."""
+    starts = np.cumsum([0] + [len(t) + 1 for t in text.split(" ")[:-1]]) if text else np.zeros(0)
+    return [range(int(np.searchsorted(starts, mt.start(), "right")) - 1,
+                  int(np.searchsorted(starts, max(mt.end() - 1, mt.start()), "right")))
+            for mt in pat.finditer(text)]
+
+
+def label_phrases(screens: list, words: list) -> dict[int, str]:
+    """The phrases that are a declared label of a shown screen, read whole: every token of the phrase,
+    and nothing else, is the label, and every word of it lies wholly inside that screen's box. A label
+    inside a sentence ("A quorum approves...") or joined to another word ("Name:quorum") is not one."""
+    text, owner = tokens(words)
+    ph = phrases(words)
+    found = {}
+    for p in sorted(set(ph)):
+        ws = [i for i in range(len(words)) if ph[i] == p]
+        said = " ".join(t for t, o in zip(text.split(" ") if text else [], owner) if ph[o] == p)
+        for sc in screens:
+            if all(inside(words[i], sc.box) for i in ws):
+                hit = next((label for label in sc.labels if plain_words(label) and " ".join(plain_words(label)) == said), None)
+                if hit:
+                    found[p] = hit
+                    break
+    return found
+
+
+def on_a_window(film, m, shot, pat) -> bool:
+    """True when every place this shot shows the term (before its sentence) is inside a phrase that is
+    one of a shown window's declared labels, read whole inside a window drawn where declared. One label
+    does not excuse the term written elsewhere: in the window's other text, in another window, or
+    outside. Speech is not touched: a term heard early fails as before."""
+    if not film.screens:
+        return False
+    shown, words = windows_at(film, m, shot)
+    if not shown:
+        return False
+    text, owner = tokens(words)
+    ph = phrases(words)
+    labels = label_phrases(shown, words)
+    places = matches(pat, text)
+    return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels for r in places)
+
+
+def marked_text(film, m, shot) -> str:
+    """The shot's text on screen with each window label read whole inside a drawn window marked
+    "[window label: …]", for the judges; the plain text when no declared window is shown."""
+    plain = lambda t: t.replace("[", "(").replace("]", ")")  # noqa: E731  only the verifier writes a mark
+    shown, words = windows_at(film, m, shot)
+    if not shown:
+        return plain(shot["text"])
+    ph, labels = phrases(words), label_phrases(shown, words)
+    out, done = [], set()
+    for i, wd in enumerate(words):
+        p = ph[i]
+        if p in labels:
+            if p not in done:
+                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p))}]")
+                done.add(p)
+        else:
+            out.append(plain(wd[0]))
+    return " ".join(out)
+
+
+def window_onscreen(film) -> list[tuple[float, str]]:
+    """For the judges, in place of media.onscreen_text when the film declares screens: the text on screen
+    with window labels marked (marked_text), each time it changes. Every shot inside a declared screen's
+    time is read, so a label moved out of its window, or a window that stops being drawn, shows."""
+    from concurrent.futures import ThreadPoolExecutor
+    m = media.measure(film.video, film.work)
+    within = [x for x in m.shots if any(sc.start <= x["t"] < sc.end for sc in film.screens)]
+    with ThreadPoolExecutor(8) as pool:
+        marked = dict(zip((x["frame"] for x in within), pool.map(lambda x: marked_text(film, m, x), within)))
+    out, last = [], ""
+    for x in m.shots:
+        text = marked.get(x["frame"], x["text"].replace("[", "(").replace("]", ")"))
+        if text and text != last:
+            out.append((round(x["t"], 2), text))
+        last = text
+    return out
 
 
 # --- picture and attention ---------------------------------------------------------------------------

@@ -315,6 +315,26 @@ KNOWN = (" The viewer is the one the audience evidence describes. It comes from 
          f"{STUDENT} would. Every other term must still be explained before it is used.")
 
 
+LABELS = (" Text marked [window label: …] in the on-screen evidence is a label on an application window, read whole "
+          "inside the window at that second and shown as the application shows it: seeing it there is not a use of a "
+          "term. Saying a word, or showing it unmarked, is a use, and from then it must be explained like any other term.")
+
+
+def window_values(film: Film) -> dict[str, str]:
+    """For a film that declares screens: the on-screen evidence with each window label the verifier read
+    whole inside a drawn window marked (checks.window_onscreen), and the rule for marked text. A film
+    that declares no screen gets the evidence and the prompt exactly as they were."""
+    if not film.screens:
+        return {"onscreen": _onscreen(film), "labels": ""}
+    try:
+        import checks
+        got = checks.window_onscreen(film)
+    except Exception:
+        return {"onscreen": _onscreen(film), "labels": ""}
+    return {"onscreen": evidence("\n".join(f"{t:.1f} s: {text}" for t, text in got)) or "(none)",
+            "labels": LABELS if any("[window label: " in text for _, text in got) else ""}
+
+
 def audience_values(audience: str | None, reader: str, viewer: str) -> dict[str, str]:
     """The prompt's audience block, its reader and its rule. With no audience the reader is the one the
     prompt always had and the block and rule are empty, so the prompt is exactly what it was."""
@@ -384,8 +404,9 @@ def picture_results(film: Film, judges: dict[str, Judge] = JUDGES, seed: int | N
 
 def script_results(film: Film, judges: dict[str, Judge] = JUDGES) -> list[Result]:
     text = prompt("script", request=evidence(film.request), source=_source(film), sentences=numbered(film),
-                  onscreen=_onscreen(film), heard=_heard(film),
-                  **audience_values(film.audience, STUDENT, "the viewer the audience evidence describes"))
+                  heard=_heard(film),
+                  **audience_values(film.audience, STUDENT, "the viewer the audience evidence describes"),
+                  **window_values(film))
     a, raws = ask_all(judges, text, [], check_script(len(film.sentences)))
     return [
         item_result("no term before it is explained", "terms", a, raws, lambda x: x["terms_ok"],

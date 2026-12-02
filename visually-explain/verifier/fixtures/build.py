@@ -51,6 +51,7 @@ OTHER = (  # another topic told over the same drawings, for `same_pictures`
     ("Each letter you watch is a letter you hear.", 1, (), "underline"),
 )
 TOPIC = {"request": "Explain easing in animation, and type a line of code.", "minutes": 0.4, "typing": True}
+WINDOW, WINDOW_LABELS = (60, 40, 700, 300), ("easing", "Duration", "Delay")  # a declared screen (Spec.window)
 KEY_GAPS = (6, 8, 5, 9, 7, 6, 8, 5, 7, 9, 6, 8, 7)  # frames between keys: irregular, as people type
 
 
@@ -75,6 +76,7 @@ class Spec:
     keys_under: bool = False  # the line is typed while the narrator speaks
     lamp: bool = False  # a cast member on screen all film long, slowly dimming and brightening
     lamp_alone: bool = False  # ...and alone on screen for 2.5 s of speech
+    window: bool = False  # an application window with the term among its labels, from the first sentence
 
 
 def ease(x: float) -> float:
@@ -180,6 +182,15 @@ def frame_at(n: int, spec: Spec, p: dict, font, mono) -> Image.Image:
                 d.line([(x + 300, 500), (x + 510, 500)], fill=tuple(int(BG[c] + (INK[c] - BG[c]) * fade) for c in range(3)), width=6)
         d.text((300, 250), ("start", "speed", "shape", "growth")[now], font=font, fill=INK if fade > 0.5 else BG)
         return img
+    if spec.window and spans[0][0] <= t < chapter1 - 0.6:  # a settings window, as an application draws it
+        x, y, w, h = WINDOW
+        small = ImageFont.load_default(size=40)
+        d.rectangle([x, y, x + w, y + h], fill=(44, 48, 58), outline=INK, width=3)
+        d.line([(x, y + 56), (x + w, y + 56)], fill=INK, width=2)
+        d.text((x + 24, y + 10), "Motion settings", font=small, fill=INK)
+        for k, label in enumerate(WINDOW_LABELS):
+            d.text((x + 24, y + 80 + 70 * k), label, font=small, fill=INK)
+            d.rectangle([x + 300, y + 80 + 70 * k, x + w - 30, y + 126 + 70 * k], outline=INK, width=2)
     if t < chapter1:
         fade = 1 - ease((t - (chapter1 - 0.6)) / 0.5)
         col = tuple(int(BG[c] + (ACCENT[c] - BG[c]) * fade) for c in range(3))
@@ -245,7 +256,11 @@ def render(name: str, spec: Spec) -> Path:
 def manifest(spec: Spec, p: dict) -> dict:
     spans, end = p["spans"], p["frames"] / FPS
     split = (spans[3][1] + spans[4][0]) / 2
+    chapter1 = spans[4][0] - 0.6
+    screens = [{"start": round(spans[0][0], 3), "end": round(chapter1 - 0.6 - 1 / FPS, 3), "box": list(WINDOW),
+                "labels": list(WINDOW_LABELS)}] if spec.window else []
     return {
+        **({"screens": screens} if screens else {}),
         "chapters": [{"title": "Motion", "start": 0.0, "end": split}, {"title": "Typing", "start": split, "end": end}],
         "sentences": [{"text": text, "start": round(s, 3), "end": round(e, 3), "chapter": ch, "introduces": list(terms)}
                       for (text, ch, terms, _), (s, e) in zip(spec.script, spans)],
@@ -296,6 +311,8 @@ RENDERS = {
     "other_drawings": Spec(script=OTHER, label="orbit", code="aim(planet)", look="b"),
     "lamp": Spec(lamp=True, lamp_alone=True),
     "diagram": Spec(look="diagram"),
+    "window": Spec(window=True),  # the term is a label of a declared window before its sentence: passes
+    "window_and_label_early": Spec(window=True, label_early=True),  # ...and also written outside it: fails
 }
 OVER = ["-filter_complex", "[0:v][1:v]overlay", "-map", "0:a", *X264]
 SQUARE = "drawbox=x='1500+mod(t*360,300)':y=60:w=120:h=120:color=white:t=fill"
@@ -417,6 +434,36 @@ def manifest_variants(honest: dict) -> list[tuple[str, dict, dict, np.ndarray | 
     return out
 
 
+def window_variants(window: dict, label_early: dict) -> list[tuple[str, str, dict]]:
+    """Faults in a declared screen: (name, the video they are declared over, manifest)."""
+    out = []
+    def copy(d):
+        return json.loads(json.dumps(d))
+    d = copy(window)
+    d.pop("screens")
+    out.append(("window_undeclared", "window", d))
+    d = copy(window)
+    d["screens"][0]["box"] = [1100, 600, 700, 300]  # where nothing is drawn
+    out.append(("window_wrong_box", "window", d))
+    d = copy(window)
+    d["screens"][0]["labels"] = ["Duration", "Delay"]  # the term is not one of its labels
+    out.append(("window_not_a_label", "window", d))
+    d = copy(window)
+    d["screens"][0]["labels"] = ["Disable easing", "Duration", "Delay"]  # a label that is not read whole
+    out.append(("window_label_not_read_whole", "window", d))
+    d = copy(window)
+    d["screens"][0]["start"] = d["sentences"][2]["start"]  # declared only once the term's sentence starts
+    out.append(("window_too_late", "window", d))
+    d = copy(window)
+    d["sentences"][2]["introduces"], d["sentences"][3]["introduces"] = [], ["easing"]  # said before its sentence
+    out.append(("window_term_spoken_early", "window", d))
+    d = copy(label_early)  # a term written on the picture, a window declared around it, none drawn
+    d["screens"] = [{"start": d["sentences"][0]["start"], "end": d["sentences"][2]["start"], "box": [1080, 180, 420, 140],
+                     "labels": ["easing"]}]
+    out.append(("label_called_a_window", "label_early", d))
+    return out
+
+
 def with_stem(film: Film, path: Path | None) -> Film:
     return dataclasses.replace(film, sfx=path)
 
@@ -438,6 +485,11 @@ def fixtures() -> dict[str, Film]:
         else:
             stem = OUT / "honest/sfx.wav" if fx == "honest" else None
         films[name] = with_stem(load_film(OUT / "honest/film.mp4", path, topic), stem)
+    for name, video, data in window_variants(json.loads((OUT / "window/film.json").read_text()),
+                                             json.loads((OUT / "label_early/film.json").read_text())):
+        path = OUT / video / f"{name}.json"
+        path.write_text(json.dumps(data, indent=1))
+        films[name] = with_stem(load_film(OUT / video / "film.mp4", path, TOPIC), OUT / video / "sfx.wav")
     return films
 
 

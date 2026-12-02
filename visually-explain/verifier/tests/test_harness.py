@@ -311,6 +311,26 @@ def test_claim_refuses_too_few_topics_and_lone_typing(tmp_path):
     (lambda m: m.update(sounds=[{"kind": "beep", "t": 1}]), "sounds[0]"),
     (lambda m: m.update(sounds=[{"kind": "key", "t": 1}, {"kind": "click", "t": 1}]), "share a time"),
     (lambda m: m.pop("chapters"), "chapters"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 1921, 10], "labels": ["Term"]}]), "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10], "labels": ["Term"]}]), "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, float("nan")], "labels": ["Term"]}]),
+     "screens[0].box"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": []}]), "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": ["one two three four five"]}]),
+     "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10], "labels": ["-"]}]), "screens[0].labels"),
+    (lambda m: m.update(screens=[{"start": 2, "end": 1, "box": [0, 0, 10, 10], "labels": ["Term"]}]), "screens[0]"),
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [8, 8, 1904, 1064], "labels": ["Term"]}]),
+     "screens[0].box"),  # breaker: a frame drawn just inside the picture's edge
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [10, 10, 500, 500], "labels": ["Term"]},
+                                 {"start": 0.5, "end": 2, "box": [300, 300, 500, 500], "labels": ["Other"]}]),
+     "screens[1]"),  # breaker: two windows at once, one over the other
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [8, 8, 950, 1064], "labels": ["Term"]},
+                                 {"start": 0, "end": 1, "box": [962, 8, 950, 1064], "labels": ["Other"]}]),
+     "screens shown at 0 s"),  # breaker, round 2: two windows side by side covering the frame
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10],
+                                  "labels": ["A.quorum.approves.every.pending.request"]}]),
+     "screens[0].labels"),  # breaker, round 3: six words joined by dots are six words
 ])
 def test_the_manifest_is_read_strictly(tmp_path, change, field):
     m = {"chapters": [{"title": "a", "start": 0, "end": 1}, {"title": "b", "start": 1, "end": 2}],

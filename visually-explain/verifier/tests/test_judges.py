@@ -378,11 +378,12 @@ def test_without_an_audience_the_script_prompt_is_as_it_was(honest):
     p = script_prompt(honest)
     assert "list in unexplained each term a curious first-year undergraduate would not know that the narration" in p
     assert "audience" not in p.lower() and "terms_ok is false if you list any.\n" in p
-    assert judges.prompt("script", request="R", source="S", sentences="N", onscreen="O", heard="H",
-                         **judges.audience_values(None, judges.STUDENT, "x")) == \
+    assert judges.prompt("script", request="R", source="S", sentences="N", heard="H",
+                         **judges.audience_values(None, judges.STUDENT, "x"),
+                         **{**judges.window_values(honest), "onscreen": "O"}) == \
         (judges.PROMPTS / "script.md").read_text().replace("$audience", "").replace("$reader", judges.STUDENT) \
-        .replace("$known", "").replace("$request", "R").replace("$source", "S").replace("$sentences", "N") \
-        .replace("$onscreen", "O").replace("$heard", "H")
+        .replace("$known", "").replace("$labels", "").replace("$request", "R") \
+        .replace("$source", "S").replace("$sentences", "N").replace("$onscreen", "O").replace("$heard", "H")
 
 
 def test_the_audience_reaches_the_script_judge_and_the_line_is_held(honest):
@@ -411,3 +412,22 @@ def test_prefer_gets_the_audience_only_when_given(honest, cases):
     told = always_a["claude"].calls[-1][0]
     assert AUDIENCE in told and "for the viewer the audience evidence describes, who is stuck" in told
     assert judges.KNOWN in told  # the same line as the script judge's: only the words of their own work
+
+
+# ---- a declared window's labels -----------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def fixture_films():
+    needs_ffmpeg()
+    import build
+    return build.fixtures()
+
+
+def test_a_windows_labels_reach_the_script_judge_only_when_seen_drawn(fixture_films):
+    p = script_prompt(fixture_films["window"])
+    assert "[window label: easing]" in p and "[window label: Duration]" in p and judges.LABELS in p
+    q = script_prompt(fixture_films["window_label_not_read_whole"])  # "Disable easing" declared, "easing" drawn
+    assert "[window label: Duration]" in q and "[window label: easing]" not in q
+    for name in ("window_undeclared", "window_wrong_box", "label_called_a_window"):
+        q = script_prompt(fixture_films[name])
+        assert "[window label" not in q and judges.LABELS not in q, name
