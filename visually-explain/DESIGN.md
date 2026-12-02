@@ -177,14 +177,49 @@ stills and rewrites; the fast writers are not offered it. Its notation is `figur
 frames `pictures/figure.py`.
 
 **The plan** declares it: `F pipe | a key's trip through the hash function`. Its drawing is
-`cast/pipe.svg`, and it is a cast member like any other: a chapter must use it.
+`cast/pipe.svg`, and it is a cast member like any other: a chapter must use it, and a `C` line the
+chapters no longer use (a member the figure has replaced) must go from the plan, or the plan is refused.
+
+**A whole small one.** The plan's line, `F pipe | a key's trip through the hash function into its slot`;
+the drawing, `cast/pipe.svg`:
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <g id="key">
+    <rect x="160" y="440" width="300" height="160" rx="16" fill="accent2" stroke="ink" stroke-width="5"/>
+    <text x="310" y="545" font-family="Geist Mono" font-size="72" text-anchor="middle">owl</text>
+  </g>
+  <path id="road" data-draw="" d="M 480 520 L 1400 520" fill="none" stroke="ink" stroke-width="6"/>
+  <rect id="slot" x="1420" y="430" width="340" height="180" rx="12" fill="paper" stroke="ink" stroke-width="5"/>
+  <text id="name" data-hidden="" x="960" y="760" font-size="56" font-weight="600" text-anchor="middle">hash function</text>
+  <rect id="in_slot" data-place="" x="1440" y="450" width="300" height="140"/>
+</svg>
+```
+
+and a beat of its chapter (the plan's terms include `hash function`):
+
+```
+B The key finds its slot.
+S A *hash function* turns the key into the number of its slot.
+> pipe.show name @hash
+> pipe.draw road @turns
+S So owl goes along the road and rests in that slot.
+> pipe.move key -> in_slot @rests
+> pipe.look key, slot @rests
+```
+
+The label naming the term starts hidden (`data-hidden`) and is shown on the sentence that introduces
+it; shown earlier, by any spelling, the parser refuses it. See a drawing whole before a chapter uses it
+with `pictures.figure.whole(figure, cast.look(plan), path)`: a PNG with every part shown, every line
+drawn and each place dashed in the accent.
 
 **The drawing.** All geometry is in it, inside its own canvas; the chapter never says where or how large.
 
 - `<svg viewBox="0 0 1920 1080">`: the whole frame. The paper under it is laid by the runtime.
 - A **part** is any element with an `id` (lower_snake, not a verb). Put what moves or lights together in
   one `<g id=…>`; a part inside a part goes where it goes.
-- `data-hidden` on a part: hidden until a sentence shows it. `data-draw` on a `<line>`, `<polyline>`,
+- `data-hidden` on a part: hidden until a sentence shows it; `data-quiet`: quiet until a sentence shows
+  it. `data-draw` on a `<line>`, `<polyline>`,
   `<polygon>` or `<path>` with an id: undrawn until a sentence draws it along its length (a curve is
   flattened to be measured); its arrowhead (`marker-end`) comes with its tip.
 - A **place** is a `<rect id=… data-place/>`. It is not drawn: a part moved there is centred in it, as
@@ -194,21 +229,29 @@ frames `pictures/figure.py`.
   `excel`) that application's own colours by name (`screens.PALETTES`: `bar`, `body`, `text`, …): a
   window looks like itself on any film's ground, as a screen does, and is still named, never a hex.
 - **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
-  (34 px) at the size it is shown, measured by the font's own advances (`screens.advance`), every
-  character one the font has. A text starting inside a rect, circle or ellipse stays inside it; one
-  starting outside does not run into it. Nothing drawn after a text (a filled shape, a line 6 px or wider,
-  a part moved there) lies over it.
-- **Readable on its ground**: a text is drawn in its colour where that keeps `stage.CODE_SEEN` (3:1, the
-  floor a code panel's tokens keep) against the filled shape under it, else in the film's ink, else its
-  paper, as a code panel draws a token it cannot see; gone quiet, it keeps that floor (`figure.need`).
+  (34 px) at the size it is shown, and reads well on a phone from about 48 px; measured by the font's own
+  advances (`screens.advance`), every character one the font has (its Unicode subscripts too: H₂O).
+- **What a text is on**, judged from the geometry as drawn, its letters from their capitals' tops to their
+  baseline: on the paper, or wholly on one solid shape (a wash, `fill-opacity` under 1, is the blend it
+  is). Across a shape's edge, along a line drawn before it, or on a gradient, it is refused. Nothing drawn
+  after it lies over its letters: a filled shape, a line or a ring where its band crosses them, an
+  arrowhead with its line; a line not yet drawn covers nothing.
+- **Its colour.** On the paper a name is drawn as the stage draws that role in the film's look, a fixed
+  table: ink and paper as they are, `muted` as the stage's quiet ink where muted itself would not keep
+  `cast.QUIET_INK` on that paper, an accent that would not keep `stage.CODE_SEEN` (3:1) as the ink. On a
+  shape it is the writer's colour, held to `CODE_SEEN` against that shape at every sentence's end, and
+  refused with what to use ("on accent2 use ink"). Under a `show` or `tint` that changes the ground, tint
+  the text in the same sentence: both ease together. Gone quiet, a text keeps the floor against what it is
+  drawn on.
 - **The allow-list** (`figure.ALLOWED`): every element and attribute a drawing may hold. A `<text>` takes
-  `x`, `y`, `font-family`, `font-size`, `font-weight`, `text-anchor`, `fill` (a name), `transform` and
-  `data-hidden`; it and every group above it is moved and scaled evenly, never turned, skewed, clipped,
-  masked, faded or spaced. Shapes take the presentation attributes the rasteriser draws (fill, stroke and
+  `x`, `y`, `font-family`, `font-size`, `font-weight`, `text-anchor`, `fill` (a name), `transform`,
+  `data-hidden` and `data-quiet`; it and every group above it is moved and scaled evenly, level or turned
+  a quarter (an axis label), never skewed, clipped, masked, faded or spaced. Shapes take the presentation attributes the rasteriser draws (fill, stroke and
   its width, dashes, caps, joins, opacities, markers, clip paths, masks). Anything else is refused with
   what to write instead: `dominant-baseline="middle"` with the `y` its baseline is at, `letter-spacing`
   with "set the words as they are". No text in a marker, mask or definition; no nested `<svg>`; no
-  `currentColor`; no number past 10,000; at most 1,500 elements, 24 deep. `url(#id)` is the only
+  `currentColor`; no number past 10,000; at most 400 elements, 24 deep. A drawing's faults are reported
+  together, each with its line. `url(#id)` is the only
   reference.
 
 **A figure beat.** A beat whose `>` lines name a figure shows the figure and nothing else, for the whole
@@ -229,16 +272,20 @@ beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for t
 At most three lines a sentence (`story.FIGURE_CHANGES`): something arrives, a line is drawn to it, a
 look at it; with `look`, most sentences need one or two. What a figure shows carries through the chapter,
 across stage beats; each chapter starts from the drawing as drawn. A part that has moved is drawn over
-what its group draws after it, the one moved last on top. A place drawn inside a part goes where its part
-goes.
+what its group draws after it, the one moved last on top, and one resting in a place over the place's
+holder. A place drawn inside a part goes where its part goes, and what has arrived in it goes too, until
+it is moved again.
 
 **What the stage decides.** Each change's time is the stage's for its kind (`ENTER`, `EXIT`, `FOCUS`,
 `LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A picture comes and goes through the paper:
 the one that leaves fades to the ground in the rest after its beat (gone `EXIT` before the stage's own
 members leave), the paper covers the stage while its members leave and arrive, and the one that comes
 fades in during the breath before its beat's first voice. Never two readable pictures at once, never
-during a sentence. Beats of one figure in a row are one picture. While the paper covers it, the stage is
-not drawn.
+during a sentence. Beats of one figure in a row are one picture. Before a figure or a card that follows a
+stage beat, the stage holds as its last sentence left it (from `POSE` after that sentence) until the paper
+covers it: no camera pulled out, no member brought back. While the paper covers it, the stage is not
+drawn, and `film.json` declares no window: its entries end when the paper comes up and begin again when
+it is gone; while the stage holds, each window is declared still where it stands.
 
 **A card.** `T Same key, same slot` between two beats, before the first or after the last: one line of
 Geist SemiBold at 80 px (`figure.CARD_FONT`) alone on the paper, wholly in for `CARD_HOLD` (2 s), with
@@ -253,22 +300,23 @@ said.
 **What the parser refuses**, with the line (of the chapter, or of the drawing) and the reason: a part,
 place or verb the figure does not have; an `@word` not in its sentence; a `data-draw` the runtime cannot
 measure; anything outside the allow-list, with what to write instead; a character the font lacks, in a
-drawing, a `write` or a card; type under the floor, out of the frame, running out of the box it starts in
-or into one, or under something drawn after it, as drawn and at the end of every sentence; two texts that
-overlap while both can be read (a copy lying exactly on what it copies reads as one); a text tinted a
-colour that does not read on its ground; a term of the plan shown before the sentence that introduces it,
+drawing, a `write` or a card; type under the floor, out of the frame, across an edge, on a gradient, in a
+colour that does not read on the shape it is on, or under something drawn after it, as drawn and at the
+end of every sentence; two texts that overlap while both can be read (a copy lying exactly on what it
+copies reads as one); a term of the plan shown before the sentence that introduces it,
 or any later chapter's, at any moment, in one text, in a part's texts read in order or in all of them (a
 label on two lines), soft hyphens and invisible characters folded away; a part sent to a place it
 carries; a fourth line in a sentence; a look at more than three parts; a beat that mixes a figure with
 the stage or another figure. No number limits the parts at full strength at rest: the
 invented figures show 13 at once at the end of a sentence.
 
-**Findings.** What is wrong only for a moment (two texts crossing during a move, a shape passing over
-words, words out of the frame on the way, a part arriving while another leaves) is not refused: `pictures.figure.findings(chapter,
+**Findings.** What a viewer would see as wrong for a moment (two texts crossing during a move, a shape
+passing over letters, words out of the frame on the way, a part arriving while another leaves; not a part
+crossing the edges of the places it leaves and enters) is not refused: `pictures.figure.findings(chapter,
 plan, spoken=None)` returns (sentence, second, what), word times guessed without a voice.
 
 **The seam.** The stage knows of figures at one place, its last line:
-`stage, frame = figure.seam(stage, frame)`. A chapter with no figure beat and no card goes to the stage
+`stage, frame, standing = figure.seam(stage, frame, standing)`. A chapter with no figure beat and no card goes to the stage
 as it is and comes back untouched. Otherwise the stage is given the chapter with figure beats as holds and
 cards as beats of silence, and the timeline it returns carries the true speech times and the figures' and cards'
 tracks, which `frame` draws over it. Whoever stages a chapter (`stage.stage`) and asks for its frames

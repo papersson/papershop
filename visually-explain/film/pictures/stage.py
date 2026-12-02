@@ -1377,4 +1377,4 @@ def _code(a: Actor, t: float, i: int, box, op: float, col) -> str:
 # The seam: figures and cards (pictures/figure.py) draw over the stage, and a chapter without either is the
 # stage's alone. The only place the stage knows of them.
 from . import figure as _figure  # noqa: E402
-stage, frame = _figure.seam(stage, frame)
+stage, frame, standing = _figure.seam(stage, frame, standing)
