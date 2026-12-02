@@ -1008,7 +1008,8 @@ STRAIGHT = 4.0  # px, at the most, a loose entry's straight line puts any point 
              # it is drawn, on any frame the entry covers: "a few pixels". The camera's eased zoom curves the most (a
              # label at the view's edge travels 1300 px in 1.1 s), so there a piece is a frame or two; at 2 px a minute
              # with two windows (the loan fixture) took 344 entries, at 4 px 218
-SEEN = 0.05  # a window drawn at this opacity or more can be read on screen: it is declared
+SEEN = 0.0  # a window drawn at more than this opacity is declared: the test's reader (tesseract, which sets its own
+            # threshold on each frame) read 16 of the loan desk's label words at 0.0115, one frame into its fade
 
 
 def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple]:
@@ -1030,7 +1031,7 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
         tall = HEIGHT / len(views)
         for a, box, op in scene(timeline, t):
             d = drawings.get(a.member)
-            if a.kind != "drawing" or d is None or d.screen is None or op < SEEN:
+            if a.kind != "drawing" or d is None or d.screen is None or op <= SEEN:
                 continue
             level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
             strong = outline_step(timeline.look, d.screen.app, a, t, op, level) >= OUTLINE

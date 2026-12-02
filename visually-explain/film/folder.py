@@ -11,6 +11,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import pickle
 import shutil
@@ -162,7 +163,8 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
         sentences += [{"text": s["text"], "start": round(t + s["start"], 4), "end": round(t + s["end"], 4),
                        "chapter": n, "introduces": s["introduces"]} for s in m["sentences"]]
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
-        shown += [{**s, "start": round(t + s["start"], 4), "end": round(t + s["end"], 4)} for s in m.get("screens", ())]
+        shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
+        # them on whole frames
         t += m["frames"] / frames.FPS
     fx = np.concatenate([_fit(np.load(e / "fx.npy"), m["frames"]) for e, m in zip(entries, metas)])
     if sounds:
@@ -243,7 +245,7 @@ def _apart(entries: list[dict]) -> list[dict]:
         f0, f1 = round(s["start"] * fps), round(s["end"] * fps)
         keep = [f for f in range(f0, f1) if f not in gone]
         if len(keep) == f1 - f0:  # on whole frames, so that one entry ends exactly where the next begins
-            out.append({**s, "start": round(f0 / fps, 4), "end": round(f1 / fps, 4)})
+            out.append({**s, "start": _second(f0), "end": _second(f1)})
             continue
         runs = [[keep[0]]] if keep else []
         for f in keep[1:]:
@@ -252,11 +254,17 @@ def _apart(entries: list[dict]) -> list[dict]:
             a, b = r[0] / fps, (r[-1] + 1) / fps
             at = lambda t: [round(v, 1) for v in (p + (q - p) * (t - s["start"]) / (s["end"] - s["start"])
                                                   for p, q in zip(s["box"], s.get("to", s["box"])))]
-            piece = {**s, "start": round(a, 4), "end": round(b, 4), "box": at(a)}
+            piece = {**s, "start": _second(r[0]), "end": _second(r[-1] + 1), "box": at(a)}
             if "to" in s:
                 piece["to"] = at(b)
             out.append(piece)
     return out
+
+
+def _second(frame: int) -> float:
+    """A frame's time to four places, never after it: an entry declared from 0.2667 s would miss frame 8, at
+    0.26667 s, which the test shows (a screen is shown from its start)."""
+    return math.floor(frame / frames.FPS * 1e4) / 1e4
 
 
 def _fit(x: np.ndarray, n_frames: int) -> np.ndarray:
