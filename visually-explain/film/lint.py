@@ -593,6 +593,24 @@ def movement(s: Seen) -> tuple[float, dict[int, float]]:
     return moved / max(1, total), per
 
 
+# 8. A change is done while its sentence is heard -----------------------------------------------------------------
+
+def late(s: Seen) -> list[Finding]:
+    """Every change a sentence writes (typing, a value, a move, a figure's write) is finished in the film before
+    the next sentence begins. Its still (stage.still) shows it finished; the viewer sees that only later. The
+    stage's own rearranging after an arrival is not a change the text wrote, and is not counted."""
+    out, ss = [], s.tl.sentences
+    for k, r in enumerate(s.tl.rests[:len(ss) - 1]):
+        done, what = r[3] if len(r) > 3 else (0.0, "")
+        if what and done > ss[k + 1][0] + 0.5 / FPS:
+            fix = "type fewer lines in this sentence, or give it more words" if ".type" in what else \
+                "say its word earlier in the sentence, or give the sentence more words after it"
+            out.append(Finding(k, round(done, 2), "overrun", what.split(" ")[0],
+                               f"{what} is finished {done - ss[k + 1][0]:.2f} s into the next sentence: its still shows it "
+                               "done, the film only once the next sentence is heard", fix))
+    return out
+
+
 # All of them ---------------------------------------------------------------------------------------------------
 
 RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy)
@@ -600,9 +618,9 @@ RULES = (unread, left_early, restless, early, held, small_screen, too_small, pil
 
 def check(s: Seen) -> list[Finding]:
     """Every rule on one chapter, in the order a viewer meets them. What the stage's rules find while a figure or
-    a card covers the frame is not seen, and is not said."""
+    a card covers the frame is not seen, and is not said; `overrun` is about the figure too, and always said."""
     found = [f for rule in RULES for f in rule(s) if not s.covered(f.t)]
-    found += others(s)
+    found += late(s) + others(s)
     return sorted(set(found))
 
 
@@ -634,7 +652,8 @@ def lint(root: Path, only: int | None = None) -> list[dict]:
                 out.append({"sentence": first + f.sentence + 1, "seconds": round(start + f.t, 2), "chapter": n,
                             **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
         first, start = first + len(ch.sentences), start + tl.seconds
-    read = {f["sentence"] for f in out if f["rule"] == "read"}  # a ring lit too briefly is one fault, said once
+    # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
+    read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]
     return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
 

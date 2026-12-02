@@ -11,6 +11,7 @@ import argparse
 import asyncio
 import atexit
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -205,7 +206,7 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     await asyncio.gather(film.step(f"ch{n} frames", picture(), [f"ch{n} stage"]),
                          film.step(f"ch{n} audio", asyncio.to_thread(audio), [f"ch{n} stage"]))
     return film.f.commit_chapter(work, k, {
-        "frames": frames.frame_count(tl), "keys": list(tl.keys),
+        "frames": frames.frame_count(tl), "keys": list(tl.keys), "chapter": n,  # chapter: for Folder.tidy
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                       for s, (a, b) in zip(ch.sentences, tl.sentences)],
         "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen)),
@@ -231,6 +232,12 @@ def warm() -> None:
 async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None) -> None:
     warm()
     film, loop = Film(out), asyncio.get_running_loop()
+    # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
+    film.f.write("request.txt", request + "\n")
+    if source is not None:
+        film.f.write("source.txt", source)
+    else:
+        (film.f / "source.txt").unlink(missing_ok=True)
     if audience := writers.audience_of(audience):  # kept, so a redo writes for the same people
         film.f.write("audience.txt", audience + "\n")
     else:  # and none kept from an earlier film in this folder
@@ -322,8 +329,9 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
         except story.Refusal as r:
             if (svg := re.match(r"cast/([\w-]+)\.svg: (.*)", r.reason, re.S)) and svg[1] in figures:
                 raise at(f"cast/{svg[1]}.svg", figures[svg[1]], r.line, svg[2]) from None  # the figure's own line
-            if name != "plan.txt" and (idle := re.search(r"no chapter uses ([^;\n]+)[^\n]*", str(r))):
-                # a member the plan declares and no chapter uses is the plan's line, not the chapter's
+            if name != "plan.txt" and (idle := re.fullmatch(r"no chapter uses ([^;\n]+)[^\n]*", r.reason)):
+                # a member the plan declares and no chapter uses is the plan's line, not the chapter's; when the
+                # chapter has faults of its own (a member renamed in the plan only), those are what is wrong
                 first = idle[1].split(", ")[0]
                 k = next((k for k, x in enumerate(plans, 1) if x[:1] in "CKWF" and x[2:].split(" ", 1)[0] == first), 0)
                 raise at("plan.txt", "\n".join(plans), k, idle[0]) from None
@@ -334,12 +342,14 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
         raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")
-    # held to what make holds a film to; the title says what was asked, in the asker's words (prompts/plan.md)
-    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, plan.title if held else ""))
+    # held to what make holds a film to: the request as make kept it (request.txt); in a folder from before that,
+    # the title, which says what was asked in the asker's words (prompts/plan.md)
+    asked = (read("request.txt").strip() if (f / "request.txt").is_file() else plan.title) if held else ""
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, asked))
                 for n in ([only] if only else range(1, len(plan.heads) + 1))}
     if held and len(chapters) > 1:  # what make only notes for a longer film, render notes too
         for check in (lambda: story.check_cast(plan, [story.named(ch) for ch, _ in chapters.values()]),
-                      lambda: story.check_request(plan.title, [ch for ch, _ in chapters.values()])):
+                      lambda: story.check_request(asked, [ch for ch, _ in chapters.values()])):
             try:
                 check()
             except story.Refusal as r:
@@ -407,21 +417,33 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
 
 def sheet(root: Path, out: Path | None) -> None:
     """One numbered still per sentence (stage.still), frames.SHEET to a sheet, as NAME-1.png, NAME-2.png…;
-    pages an earlier, longer film left under that name are taken away."""
+    pages an earlier, longer film left under that name are taken away: only pages this command wrote, as it
+    wrote them (the film's .cache/sheets.json keeps each page's path and digest)."""
     tiles = [(ch.n, tl, d, k, s) for ch, tl, d in staged(root) for k, s in enumerate(ch.sentences)]
     out = output(out or root / "sheet.png")
     pages = [tiles[i:i + frames.SHEET] for i in range(0, len(tiles), frames.SHEET)]
     page = lambda p: out.with_name(f"{out.stem}-{p}{out.suffix}")
+    record = root / ".cache" / "sheets.json"
+    try:
+        wrote = json.loads(record.read_text())
+    except (OSError, ValueError):
+        wrote = {}
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     for p, tiles_ in enumerate(pages):
         first = p * frames.SHEET + 1
         frames.sheet([stage.frame(s, d, i) for _, tl, d, k, _ in tiles_ for s, i in [stage.still(tl, k)]], first, page(p + 1))
+        wrote[str(page(p + 1).resolve())] = digest(page(p + 1))
         say(f"sheet {page(p + 1)} sentences {first}-{first + len(tiles_) - 1}")
         for j, (n, _, _, k, s) in enumerate(tiles_):
             say(f"  {first + j} {f'(chapter {n} begins) ' if k == 0 else ''}{s.text}")
     p = len(pages) + 1
-    while page(p).is_file():  # this command's own pages, from a film that had more sentences
-        page(p).unlink()
+    while page(p).is_file():  # this command's own pages, from a film that had more sentences, and only those
+        key = str(page(p).resolve())
+        if wrote.get(key) == digest(page(p)):
+            page(p).unlink()
+        wrote.pop(key, None)
         p += 1
+    folder.put(record, json.dumps(wrote, indent=1))
 
 
 def still(root: Path, sentence: int | None, at: float | None, out: Path | None) -> None:

@@ -104,13 +104,15 @@ class Timeline:
     look: cast.Look
     tracks: tuple  # Actor per member on stage, code block or link
     camera: tuple = ()  # (from, (centre x, centre y, zoom) or two, a half each): where it heads; none: the whole stage
-    # per sentence (landed, begun, started): when all its own changes have landed, when it first changes anything, and
-    # when the last of its own changes sets off; for stills, and nothing a frame is drawn from (so not in its repr)
+    # per sentence (landed, begun, started, (when, what)): when all its own changes have landed, when it first changes
+    # anything, when the last of its own changes sets off, and which change the text wrote lands last; for stills and
+    # lint, and nothing a frame is drawn from (so not in its repr)
     rests: tuple = dataclasses.field(default=(), repr=False)
 
-    def stopped(self, stop: float, b: float) -> "Timeline":
-        """As if the film stopped at `stop`, for a still (`still`); a timeline that shows more stops that too."""
-        return _stopped(self, stop, b)
+    def stopped(self, stop: float, b: float, i: int) -> "Timeline":
+        """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
+        that too."""
+        return _stopped(self, stop, b, i)
 
 
 @dataclass(frozen=True)
@@ -509,6 +511,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # For stills: when each sentence first changes anything (its changes, its newcomers, the room made for it,
     # its light), and when all its own changes have landed.
     begun, landed, started = [math.inf] * len(spans), [a for a, _ in spans], [a for a, _ in spans]
+    last_change = [(0.0, "")] * len(spans)  # (when, what): the sentence's own change that lands last
     for k, c in changes:
         begun[k] = min(begun[k], onset[id(c)][0])
         started[k] = max(started[k], onset[id(c)][0])
@@ -648,9 +651,17 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                     vs[-1] = (vs[-1][0], t0, vs[-1][2])
                 if wait(c.value, t0) < out:
                     vs.append((wait(c.value, t0), out, _thin(c.value)))
-            landed[k] = max(landed[k], spans[k][1] - TYPE_SLACK if c.verb == "type" else t0 + EXIT if c.verb == "exit"
-                            else t1 + {"pose": POSE, "point": FADE, "link": LINK, "mark": FADE}.get(c.verb, 0.0),
-                            wait(c.value, t0) + max(FADE, TYPE_FIELD) if c.value and wait(c.value, t0) <= spans[k][1] else 0.0)
+            if c.verb == "type":  # the last of its characters shows on this frame, however far past its sentence
+                lo, _, hi = c.what.partition("-")
+                done = (max(me["typed"][r][-1] for r in range(int(lo) - 1, int(hi or lo)) if me["typed"][r]) + 1) / FPS
+            else:
+                done = t0 + EXIT if c.verb == "exit" else t1 + {"pose": POSE, "point": FADE, "link": LINK, "mark": FADE}.get(c.verb, 0.0)
+            if c.value and wait(c.value, t0) <= spans[k][1]:
+                done = max(done, wait(c.value, t0) + max(FADE, TYPE_FIELD))
+            landed[k] = max(landed[k], done)
+            if done > last_change[k][0]:  # what the sentence wrote that lands last, for lint's `late`
+                last_change[k] = (done, f"{c.who}.{c.verb if c.verb in ('type', 'exit') else c.what}"
+                                        + (f" {c.what}" if c.verb == "type" else "") + (f" ({c.value})" if c.value else ""))
             if c.value and wait(c.value, t0) <= spans[k][1]:  # one waiting for a later sentence's term is that one's
                 started[k] = max(started[k], wait(c.value, t0))
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
@@ -685,7 +696,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
     return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
-                    _camera(chapter, spans, onset, out, drawings, wide), tuple(zip(landed, begun, started)))
+                    _camera(chapter, spans, onset, out, drawings, wide), tuple(zip(landed, begun, started, last_change)))
 
 
 def _union(p, q):
@@ -1131,21 +1142,21 @@ def still(timeline: Timeline, k: int) -> tuple[Timeline, int]:
     sentence begun. Where the film gets there before the next sentence sets off, this is the film's own frame
     but for the rings; where it does not, the frame is drawn from the timeline stopped where the next begins."""
     b, n = timeline.sentences[k][1], round(timeline.seconds * FPS)
-    landed, _, started = timeline.rests[k] if timeline.rests else (b, b, b)
+    landed, _, started = timeline.rests[k][:3] if timeline.rests else (b, b, b)
     # A later sentence may set off before this one's last change does (its light, a newcomer's entrance, the
     # room made for it): its light is told apart by when it is reached, after these words; the rest by time.
     stop = max(min((r[1] for r in timeline.rests[k + 1:]), default=math.inf), started + 1e-3)
     i = min(max(math.ceil(b * FPS) - 1, math.ceil(landed * FPS - 1e-6)), n - 1)
-    return timeline.stopped(stop, b), i
+    return timeline.stopped(stop, b, i), i
 
 
-def _stopped(tl: Timeline, stop: float, b: float) -> Timeline:
+def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     """The timeline as if the film stopped at `stop`: nothing that would start then or later starts, nothing
     that would end then or later ends, no light reached after `b` changes, and the rings of the sentence that
-    ends at `b` stay lit."""
+    ends at `b` stay lit. Typing that runs past `stop` is the sentence's own, finished by frame `i`."""
     on = lambda t: t < stop - 1e-6
     never = lambda t: t if on(t) else math.inf
-    f = math.ceil(stop * FPS - 1e-6) if stop < math.inf else math.inf
+    f = max(math.ceil(stop * FPS - 1e-6), i + 1) if stop < math.inf else math.inf
     tracks = tuple(dataclasses.replace(
         a, leave=a.leave if on(a.leave - EXIT) else math.inf, moves=tuple(m for m in a.moves if on(m.t0)),
         poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
