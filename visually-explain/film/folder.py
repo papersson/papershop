@@ -85,23 +85,41 @@ class Folder:
         put(path, pickle.dumps(d))
         return d
 
-    def made(self, n: int, entry: Path) -> None:
-        put(self.cache / f"ch{n}.from", entry.name)
+    def made(self, n: int, entry: Path | None) -> None:
+        """Record the entry chN.mp4 is made from; None, before it is replaced, so that a run killed while
+        replacing it leaves no record, and the next run makes it again."""
+        put(self.cache / f"ch{n}.from", entry.name if entry else "")
 
     def made_from(self, n: int) -> Path | None:
-        """The cache entry chN.mp4 was last made from, if the file is there."""
+        """The cache entry chN.mp4 was last made from, if the file is there and was made whole."""
         p = self.cache / f"ch{n}.from"
-        return self.cache / "chapters" / p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else None
+        name = p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else ""
+        return self.cache / "chapters" / name if name else None
 
     def cached_chapter(self, k: str) -> Path | None:
         entry = self.cache / "chapters" / k
-        return entry if (entry / "meta.json").exists() else None
+        if not (entry / "meta.json").exists():
+            return None
+        os.utime(entry)  # in use: the newest are what `tidy` keeps
+        return entry
 
     def begin_chapter(self, k: str) -> Path:
         """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
         it the cache entry in one rename."""
         (self.cache / "chapters").mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / "chapters"))
+
+    def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
+        """What runs leave behind in the chapter cache: a killed run's work folders, and entries no chapter
+        file is made from, beyond the `keep` newest per chapter (an edit is often taken back). Only what has
+        not been touched for `old` seconds, so a run beside this one keeps what it is making or using."""
+        root, cut = self.cache / "chapters", time.time() - old
+        used = {self.made_from(n) for n in range(1, chapters + 1)}
+        spare = sorted((p for p in root.iterdir() if p not in used), key=lambda p: -p.stat().st_mtime) if root.is_dir() else []
+        entries = [p for p in spare if not p.name.startswith(".")]
+        for p in [p for p in spare if p.name.startswith(".")] + entries[keep * chapters:]:
+            if p.stat().st_mtime < cut:
+                shutil.rmtree(p, ignore_errors=True)
 
     def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
         put(work / "meta.json", json.dumps(meta))

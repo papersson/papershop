@@ -187,8 +187,14 @@ which calls a writer or a drawer:
   anything is written; one that no longer parses is refused with the parser's message and its line,
   and the film stays as it was. A sentence whose words did not change keeps its voice and a chapter
   whose text did not change its cache entry; `chN.mp4` is joined again only when its entry is not the
-  one it was made from (`.cache/chN.from`). With `--chapter N` only that chapter is made, and the
-  film is not joined.
+  one it was made from (`.cache/chN.from`); the record is emptied before the file is replaced and
+  written after, so a render killed in between leaves no record and the next one makes the file
+  again. With `--chapter N` only that chapter is made, and the film is not joined. A refused render
+  changes nothing of the film, though it may add entries to `.cache` (they are keyed by content).
+  After a render, `.cache/chapters` keeps the entries the chapter files are made from and the three
+  newest others per chapter (an edit is often taken back); a killed run's work folders and older
+  entries go once nothing has touched them for ten minutes, so a render running beside it keeps
+  its own. An entry is 15 to 20 MB for a one-minute chapter.
 - `bin/film sheet DIR [--out PNG]` draws one numbered still per sentence, nine to a sheet of the
   frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
   and prints which file holds which sentences, with their words.

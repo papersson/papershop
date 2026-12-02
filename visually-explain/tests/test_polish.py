@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import shutil
 import struct
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -106,6 +108,43 @@ def test_a_chapter_that_no_longer_parses_is_refused_and_the_film_stays(tmp_path,
     k = next(k for k, x in enumerate((film / "ch1.txt").read_text().splitlines(), 1) if "nobody" in x)
     assert f"ch1.txt line {k}:" in str(e.value) and "> nobody.idle" in str(e.value)
     assert files(film) == before
+
+
+@pytest.mark.parametrize("killed", ["after the join", "during the join"])
+def test_a_render_killed_while_it_replaces_a_chapter_file_is_repaired_by_the_next(tmp_path, voice, quick, monkeypatch,
+                                                                                   capsys, killed):
+    """The breaker's way: edit a word, a render dies around chN.mp4, the edit is reverted, render again."""
+    film = copy(tmp_path, "hash")
+    run(make.render(film), capsys)
+    before, text = files(film), (film / "ch1.txt").read_text()
+    line = next(x for x in text.splitlines() if x.startswith("S "))
+    edit(film / "ch1.txt", line, line.rstrip(".") + ", again.")
+    with monkeypatch.context() as m:
+        if killed == "after the join":
+            made = make.Folder.made
+            m.setattr(make.Folder, "made", lambda self, n, e: made(self, n, e) if e is None else sys.exit("killed"))
+        else:
+            join = frames.join
+            m.setattr(frames, "join", lambda pics, audio, out: (join(pics, audio, out), sys.exit("killed")))
+        with pytest.raises(SystemExit, match="killed"):
+            run(make.render(film), capsys)
+    assert files(film)["ch1.mp4"] != before["ch1.mp4"]  # the edited chapter's file is in place, unrecorded
+    (film / "ch1.txt").write_text(text)
+    run(make.render(film), capsys)
+    assert files(film) == before
+
+
+def test_the_cache_keeps_what_is_used_and_the_newest_and_drops_a_killed_runs_work(tmp_path):
+    f = make.Folder(tmp_path / "film")
+    entries = [f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {}) for i in range(8)]
+    work, fresh = f.begin_chapter("k9"), f.begin_chapter("k10")
+    (f / "ch1.mp4").write_bytes(b"")
+    f.made(1, entries[0])
+    for age, p in enumerate([*entries, work]):  # entries[0] the oldest of all; work as old as the rest
+        os.utime(p, (1e9 + age, 1e9 + age))
+    f.tidy(chapters=2)
+    left = sorted(p.name for p in (f.cache / "chapters").iterdir())
+    assert left == sorted([entries[0].name, *(e.name for e in entries[2:]), fresh.name])  # in use, six newest, one running
 
 
 def test_render_of_one_chapter_makes_only_that_chapter(tmp_path, voice, quick, capsys):

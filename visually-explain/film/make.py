@@ -177,6 +177,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
+        film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
         await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
                                                          film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
         film.f.made(n, entry)
@@ -322,6 +323,7 @@ async def render(root: Path, only: int | None = None) -> None:
         say(f"chapter {film.f / f'ch{only}.mp4'}")
     else:
         await finish(film, [e for _, e in done])
+    film.f.tidy(len(plan.heads))
 
 
 def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
