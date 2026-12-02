@@ -39,7 +39,18 @@ fixed openly after the freeze, see the git log). They use two other measurements
   reads a window in the light of its neighbours, so a steady buzz just before a sentence scores as
   speech beside it: each stretch must also be speech when run through the detector alone, with at
   least 0.3 of its windows at 0.5 (272 stretches of real speech keep 0.69-1.0; that buzz keeps none).
-  For timing, a stretch is then cut back to where the audio is within 35 dB of the voice (as for the
+  The detector carries what it has heard into every window after, and over a long film it turns
+  sluggish: a soft first word after a rest (Kokoro's "Raft elects..." in two real five-minute films,
+  "Third, the..." after 45 s of narration) scores 0.01-0.4 where the same audio after a few seconds
+  of quiet scores 0.5-0.9. So each island of sound just before a stretch (within 35 dB of the voice, no
+  silence of 0.05 s inside it, at most 0.5 s of it heard), running into the stretch or ending up to
+  1 s before it (a comma's pause, as in "Third, the leader..."), is heard alone from a fresh start,
+  with the 0.16 s of audio before it. It becomes speech from the detector's first window at 0.5 there,
+  if from that window to the island's end every window is at 0.1 or more (no dip) and 0.3 of them at
+  0.5. The islands before are tried in turn, up to 2 s before the stretch. The detector reads forward
+  only, so a burst, buzz or tone before the word is judged on its own and stays a sound, and one inside
+  the word drops the detector under 0.1 within about 0.1 s, so the island is not taken at all (`checks.soft_onsets`; the Kokoro cases in `tests/test_hearing.py`, from clips in
+  `tests/voice`). For timing, a stretch is then cut back to where the audio is within 35 dB of the voice (as for the
   words above): the detector runs on about 0.05 s past a voice's end and bridges a quarter-second rest
   between two sentences; the level marks both silences exactly. On the real films the detector's edges
   lie within 0.2 s of the declared ones; its onset is late by 0.02-0.06 s (median), up to 0.19 s on a
@@ -368,7 +379,21 @@ to the right, 100%) fail; `other_drawings` (50%) passes.
 
 - **Noise running straight into a word:** up to 0.25 s of noise ending exactly where the voice begins
   passes both checks, and a sentence may be declared from the noise's start (0.18 s in the test case).
-  The detector cannot tell it from the onset it hears late. The first version passed it too.
+  The detector cannot tell it from the onset it hears late. The first version passed it too. A soft
+  first word found by hearing it alone gets the same 0.25 s, counted from where the detector alone
+  first hears speech in it.
+- **A short sound inside a soft first word:** heard alone, the detector carries speech over a sound
+  inside a word for a few windows before it drops under 0.1, so a tone or noise of about 0.1 s between
+  the syllables of a soft first word the long reading missed can be taken as part of it (0.12 s of
+  440 Hz is not: `short_tone_inside_a_soft_start`). And each part of a word found this way is an onset
+  with its own 0.25 s allowance, as every onset has: "Thi", 0.08 s of silence, 0.2 s of 440 Hz, "rd"
+  passes (the third review), where before this fix it failed. The same sound before a word the long
+  reading does hear passed before and passes now.
+- **A soft first word the detector does not hear whole:** a soft first word is found only if, heard
+  alone, every window from its first one at 0.5 stays at 0.1 or more. A hesitation of 0.05 s inside it
+  can drop one window under 0.1 ("Third" with 0.05 s of silence inserted: 0.083), and the word is then a
+  sound, as before this fix. So is a soft first word followed by a pause of more than 1 s, or found
+  more than 2 s before the speech the detector did hear.
 - **A music bed only under speech:** it is under detected speech, so quiet otherwise allows it. One
   that runs on through the rests fails.
 - **A speech-like buzz against a sentence:** a 140 Hz buzz with a 5 Hz vibrato is speech to the

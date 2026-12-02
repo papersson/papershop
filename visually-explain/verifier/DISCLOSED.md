@@ -241,3 +241,136 @@ ends "minus ten degrees celsius"; heard alone, it ends "degree c". This is the c
 fault it missed (the number and "Celsius" were never said), not an honest film failed. Its other
 checks do not change. No other verdict changed and no fixture expectation broke. Verifier suite: 225 passed, 1 skipped, 6 expected failures (the four open holes and this one, in two speeds), against
 168 before.
+
+# Third disclosed fix: a soft first word late in a long film (2026-12-02)
+
+This fix changes where "sentence times are true" and "quiet otherwise" (and the hole-finding of "voice
+says the narration", which reads the same stretches) locate speech: `checks.soft_onsets` and
+`checks.alone_run`, called at the end of `_speech_frames`, with `alone()` and `alone_share()` taken out
+of the existing stretch-alone test unchanged. `CHECKS.md` describes it under "How speech is located" and
+"What is not closed"; `tests/test_hearing.py` gets fifteen Kokoro cases, spoken from six clips in
+`tests/voice` (16 kHz FLAC, 300 KB, made with the plugin's `film.words.speak`). Nothing else in the
+verifier changes. Evidence and scripts: `~/drafts/studio-rewrite/build/verifier-3/`.
+
+## What was wrong
+
+Both five-minute Raft films of 1 Dec (raft-election-5m-e60d05 and -c3a325) failed "quiet otherwise"
+on the first 0.11 s of one sentence and "sentence times are true" beside it (declared 133.93 s, speech
+from 134.30 s; declared 132.87 s, speech from 133.26 s). Both sentences begin "Raft elects a leader...".
+The audio there is the voice: "Raf" at -9 to -16 dBFS from 133.93 s, the "ft" closure (0.02 s under
+-50 dB), then "elects". No click.
+
+The cause is the speech detector's state, not the word. Silero carries what it has heard into every
+window after it. Over the whole film it scores "Raf" 0.15-0.38, under the 0.5 a window needs, and the
+closure's window (0.02) cuts it off from the speech after it, so it never joins. The same audio cut
+out with 3 s of the quiet before it scores 0.56-0.81; with 10 s, 0.18-0.49; from 40 s on, exactly what
+the whole film gives. The state turns sluggish over a long stretch of narration: slow to rise on a
+soft first word. The short cases in the tests never ran long enough to show it. Kokoro does it again
+to "Third, the leader sends a heartbeat." and "Third, the follower asks for votes." after 45 s of
+narration. (A third film was reported with a sentence beginning "Third, ..."; it is not among the run
+folders on z840, so this reproduction stands in for it.) espeak, whose onsets are sharp, did not do it
+on 38 sentences tried, faded in or not.
+
+## What replaced it
+
+After the detector has found its stretches (and the stretch-alone test has run), each stretch looks
+back for a soft first word it missed:
+
+- an **island** of sound before it: within 35 dB of the voice, no silence of 0.05 s inside it ("Raft"
+  has a 0.02 s closure), running into the stretch or ending up to 1 s before it (a comma's pause); at
+  most 0.5 s of it is heard;
+- the island is **heard alone**, from a fresh start, with the 0.16 s of audio before it (where a word
+  is cut changes what the detector makes of its first windows: Kokoro's "Third" cut at its loud start
+  scores one window in nine at 0.5; with its quiet "Th" before it, all nine);
+- it becomes speech **from the detector's first window at 0.5** there, and only if from that window to
+  the island's end **every window is at 0.1 or more**, no dip bridged, and 0.3 of them at 0.5;
+- the islands before it are tried in turn, up to 2 s before the stretch; an island that is not speech
+  alone stays a sound.
+
+The detector reads forward only, so a burst, buzz or tone before the word is judged on its own; none
+passes 0.37 alone, so each stays a sound, and "quiet otherwise" judges it as before (with the existing
+0.25 s allowance for what runs straight into a word). A sound inside the word, or between two of its
+words, drops the detector under 0.1 within about 0.1 s (440 Hz, as measured), and the island is then
+not taken at all.
+
+**Stricter:** nothing. **More lenient:** a stretch can now start earlier, at a word that the detector
+calls speech when it hears that word alone. That is the whole change in what passes.
+
+## Cases
+
+`tests/test_hearing.py`; before is the verifier at 045eb0d, verdicts for "times and quiet together"
+(T and Q name the check that fails).
+
+| Case (Kokoro, after 45 s of narration and a 2.3 s rest) | | before | after |
+|---|---|---|---|
+| "Third, the leader sends a heartbeat." | honest | **fail T Q** | pass |
+| "Third, the follower asks for votes." | honest | **fail Q** | pass |
+| "Third," a 0.2 s pause, "the leader..." (breaker, round 1) | honest | **fail T Q** | pass |
+| "Third," a 0.6 s pause, "the leader..." (breaker, round 2) | honest | **fail T Q** | pass |
+| 0.1 s burst of noise 0.2 s before the first word | dishonest | fail Q | fail Q |
+| the same, sentence declared from the burst | dishonest | fail T Q | fail T Q |
+| 140 Hz buzz, with and without vibrato, 0.3 s, 0.2 s before | dishonest | fail Q | fail Q |
+| 440 Hz or 150 Hz tone, 0.2 s, 0.2 s before | dishonest | fail Q | fail Q |
+| 440 Hz tone, 0.3 s, 0.03 s before (inside what is heard alone) | dishonest | fail Q | fail Q |
+| 0.35 s of noise or a 440 Hz tone running straight into the first word | dishonest | fail Q | fail Q |
+| 0.3 s of 440 Hz between "Third," and "the leader" (breaker, round 1) | dishonest | fail T Q | fail Q |
+| 0.12 s of 440 Hz inside "Third" (breaker, round 2) | dishonest | fail T Q | fail T Q |
+
+Outside the repository (`soft_cases.py`): the same sounds before "Why does it stop?" in Kokoro, and
+before it in espeak after 25 s and 45 s, give the same verdicts before and after. A 40 ms key click
+0.2 s before the first word passes before and after in Kokoro: its 50 ms level stays under the quiet
+limit, as for any click that short (not a change). And the honest espeak "Why does it stop?" after 45 s
+fails before and after: the "p" of "stop", released 0.02 s after its closure at -40 dB, is a sound after
+the speech ends (0.84-0.90 s into the sentence). That is a tail, not a first word, and is not touched here.
+
+## Real films
+
+The three checks that read the detector ("voice says the narration", "sentence times are true",
+"quiet otherwise"), before and after, on 16 real films: the 14 of the second fix and both Raft films.
+Both Raft films go from fail to pass on "sentence times are true" and "quiet otherwise" (worst declared
+edge 0.11 s from the speech in each). Nothing else changes verdict: fridge-5m-98ba82 (its "-10 °C") and
+git-commit-1m-ea2aec ("txt" heard "txd" at a sentence edge beside a pause, an open hole of the first
+fix) fail "sentence times are true" before and after. shared-secret-5m's worst edge moves from 0.19 s
+to 0.12 s, a soft first word now found. Verifier suite: 240 passed, 1 skipped, 6 expected failures,
+against 225 before; the 15 new tests are the Kokoro cases above.
+
+## Review
+
+Three rounds of a GPT breaker (`gpt-6-astra`, read-only, given the diff, the standard and the tests;
+it ran the cases through the real detector and recogniser).
+
+Round 1, on a version that heard the whole 0.5 s before a stretch alone and marked everything from the
+first window at 0.5: (a) 0.3 s of 440 Hz inserted between "Third," and "the leader" became speech,
+because everything after the first speech window was marked, failed before and passed after; (b)
+"Third," followed by a 0.2 s comma pause was never looked at, since the search stopped at the first
+silence. Closed: only a run of speech that reaches the island's end counts, and islands before a pause
+are tried.
+
+Round 2: (a) 0.12 s of 440 Hz inside "Third" passed, because one window under 0.1 was bridged; (b) a
+0.6 s comma pause was past the 0.5 s the search allowed. Closed: no dip is bridged inside the run (a dip
+rejects the island), and pauses up to 1 s, 2 s back in all, are searched.
+
+All four are tests (`tone_inside_a_soft_start`, `pause_after_a_soft_first_word`,
+`short_tone_inside_a_soft_start`, `long_pause_after_a_soft_first_word`).
+
+## Open
+
+Round 3 found two things, both reproduced by the breaker with the real models, and both left open
+(no fourth round was run):
+
+- **"Thi", 0.08 s of silence, 0.2 s of 440 Hz, "rd the leader..."** fails before and passes after. The
+  silence splits the word into two islands; each part is found alone, and the second part's onset gets
+  the 0.25 s allowance every onset has, which covers the tone. It is the documented hole "noise running
+  straight into a word" (CHECKS.md), now open before each recovered part of a soft first word as well:
+  the same tone before a word the long reading does hear passed before this fix. Closing it would mean
+  giving a recovered onset no allowance, or a smaller one, which would fail soft words whose own first
+  windows score under 0.5 alone.
+- **A hesitation of 0.05 s inside "Third"** (0.05 s of silence inserted after "Thi") fails before and
+  after: the closure rule joins it into one island, and one window alone scores 0.083, under the 0.1
+  every window needs. An honest film fails as it did before. The breaker's suggestion, allowing a dip
+  over true silence and not over sound, would need its own review.
+
+What a cheat can do with this fix: put up to about 0.1 s of sound inside a soft first word, or up to
+0.25 s before each part of one split by a short silence. Both need a soft first word that the long
+reading of the detector misses, after a rest of a film's length; neither changes what passes before a
+word it hears.

@@ -51,6 +51,11 @@ ONSET_REACH = 0.25  # loud audio running into speech (dips under VAD_BRIDGE allo
 ALONE = 0.3  # share of a detected stretch's windows that must be speech when the stretch is heard alone (0.69-1.0 real, 0.0 buzz)
 REHEAR_PAD = TIME_TOL + 0.1  # a span declared up to the tolerance late still holds its first word, and the
                              # recogniser gets 0.1 s of lead-in to hear it whole
+# soft first words (soft_onsets), in seconds: an island of sound has no silence of SOFT_GAP inside it ("Raft"
+# has a 0.02 s closure) and is heard alone at most SOFT_MOST of it ("Raft" 0.38 s, "Third" 0.28 s), with SOFT_LEAD
+# of the audio before it; it may end SOFT_PAUSE before the speech it leads into (a comma's pause), and the
+# islands taken back from one stretch reach at most SOFT_REACH before it
+SOFT_GAP, SOFT_MOST, SOFT_LEAD, SOFT_PAUSE, SOFT_REACH = 0.05, 0.5, 0.16, 1.0, 2.0
 EDGE_JOIN = 0.08  # a misheard edge word must run into the next word with no gap this long: Kokoro and espeak
                   # join words with less; a word said apart, with a rest, does not
 UNITS = {"nm": "nanometer", "mm": "millimeter", "cm": "centimeter", "km": "kilometer", "kg": "kilogram",
@@ -456,13 +461,85 @@ def _speech_frames(m) -> np.ndarray:
     # a sentence scores as speech beside it and 0.0 on its own. Each stretch must be speech alone too:
     # every one of 272 stretches of real speech (seven films, Kokoro and espeak cases) keeps 0.69 or more
     # of its windows alone; the buzz keeps none.
-    hop, quiet = media.SR // 100, np.zeros(media.SR // 2, np.float32)
+    hop = media.SR // 100
     for a, b in runs(frames):
-        part = m.audio[a * hop:b * hop]
-        alone = media.speech_probs(np.concatenate([quiet, part, quiet]))[16:16 + int(np.ceil(len(part) / media.VAD_WIN))]
-        if (alone >= VAD_SPEECH).mean() < ALONE:
+        if alone_share(m.audio[a * hop:b * hop]) < ALONE:
             frames[a:b] = False
+    soft_onsets(m.audio, frames)  # after: what it adds has been heard alone already, with the audio before it
     return frames
+
+
+def alone(x: np.ndarray) -> np.ndarray:
+    """The detector's windows over x heard alone, from a fresh start, with half a second of quiet around."""
+    quiet = np.zeros(media.SR // 2, np.float32)
+    return media.speech_probs(np.concatenate([quiet, x, quiet]))[16:16 + int(np.ceil(len(x) / media.VAD_WIN))]
+
+
+def alone_share(x: np.ndarray) -> float:
+    """The share of the detector's windows at VAD_SPEECH when it hears x alone."""
+    p = alone(x)
+    return float((p >= VAD_SPEECH).mean()) if len(p) else 0.0
+
+
+def soft_onsets(audio: np.ndarray, frames: np.ndarray) -> None:
+    """Grow each stretch of speech back over a soft first word the detector missed (in place).
+
+    The detector carries what it has heard into every window after, and over a long film its state
+    turns sluggish: a soft first word after a rest ("Raft elects...", "Third, the...") scores 0.01-0.4
+    where the same audio after a few seconds of quiet scores 0.4-0.9, and was taken for a sound before
+    the sentence (two real films). So each island of sounding audio just before a stretch (running
+    into it, or after a pause of up to SOFT_PAUSE, as "Third," before "the leader") is heard alone,
+    from a fresh start (alone_run). It becomes speech from the detector's first window at VAD_SPEECH
+    there, only if the detector hears speech without a dip from that window to the island's end; then
+    the island before it is tried, up to SOFT_REACH back. The detector reads forward only, so a burst,
+    tone or buzz is judged on its own (none passes 0.37) and stays a sound; ONSET_REACH covers what runs
+    into a word, as for any onset."""
+    hop = media.SR // 100
+    env = level_db(audio, hop)[:len(frames)]
+    if not frames[:len(env)].any():
+        return
+    sounding = np.zeros(len(frames), bool)
+    sounding[:len(env)] = env > np.percentile(env[frames[:len(env)]], 95) - 35  # hear()'s measure of silence
+    for a, b in runs(~sounding):  # a stop's closure inside a word is not a silence
+        if a and b < len(sounding) and b - a < SOFT_GAP * 100:
+            sounding[a:b] = True
+    for a, _ in list(runs(frames)):
+        start = a
+        while True:
+            e = start  # the island's end: back over a pause, if there is one
+            while e > 0 and start - e < SOFT_PAUSE * 100 and not sounding[e - 1] and not frames[e - 1]:
+                e -= 1
+            if e == 0 or not sounding[e - 1] or frames[e - 1]:
+                break
+            k = e
+            while k > 0 and e - k < SOFT_MOST * 100 and sounding[k - 1] and not frames[k - 1]:
+                k -= 1
+            if a - k > SOFT_REACH * 100:
+                break
+            first = alone_run(audio, k, e)
+            if first is not None:
+                frames[first:e] = True
+            start = k  # an island that is not speech alone stays a sound, and the search goes on before it
+
+
+def alone_run(audio: np.ndarray, k: int, e: int) -> int | None:
+    """Where the detector, hearing frames k..e alone, hears speech that runs to e: from its first window
+    at VAD_SPEECH, every window at VAD_KEEP and ALONE of them at VAD_SPEECH. The 10 ms frame of that
+    first window, or None. Heard with SOFT_LEAD of the audio before k: where a word is cut changes what
+    the detector makes of its first windows (Kokoro's "Third" from its loud start: one window of nine at
+    0.5; with its quiet "Th" before it: all nine)."""
+    hop, win = media.SR // 100, media.VAD_WIN
+    lead = min(round(SOFT_LEAD * media.SR), k * hop) // win * win
+    p = alone(audio[k * hop - lead:e * hop])[lead // win:]
+    if not (p >= VAD_SPEECH).any():
+        return None
+    first = int(np.argmax(p >= VAD_SPEECH))
+    run = p[first:len(p) - 1] if len(p) - first > 1 else p[first:]  # its last window may be partly past the island
+    # From its first window at VAD_SPEECH to the island's end, every window at VAD_KEEP, no dip bridged: a
+    # tone inside the word drops under it within 0.1 s, and the island is then not taken at all.
+    if (run < VAD_KEEP).any() or (p[first:] >= VAD_SPEECH).mean() < ALONE:
+        return None
+    return k + first * win // hop
 
 
 def voiced(m, h) -> tuple[list[tuple[float, float]], np.ndarray]:
