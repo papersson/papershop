@@ -159,6 +159,8 @@ def _uses(text: str, term: str) -> bool:
     """A term is used when its words appear in order as whole words, a hyphen as good as a space ("SYN-ACK"
     says SYN and ACK); a plural counts."""
     words = re.split(r"[\s-]+", term.lower())
+    text = re.sub(r"[­​-‍⁠﻿]", "", text)  # a soft hyphen or an invisible space hides nothing
+    text = re.sub(r"[‐-―−]", "-", text).replace(" ", " ").replace(" ", " ")
     return re.search(r"(?<!\w)" + r"[\s-]+".join(map(re.escape, words)) + r"(?:s|es)?(?!\w)", text.lower()) is not None
 
 
@@ -475,6 +477,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
         if len(body.split()) > figure.CARD_WORDS:
             raise Refusal(k, f"a card of {len(body.split())} words; a card is a heading of at most {figure.CARD_WORDS}, "
                              "read in two seconds without a voice")
+        if gone := figure.missing(body, "Geist"):
+            raise Refusal(k, f"{gone!r} is not in Geist, so the card would show a box: write it in letters")
         if (w := screens.advance(body, figure.CARD_FONT)) > figure.CARD_WIDTH:
             raise Refusal(k, f"the card is {w:.0f} px wide at {figure.CARD_FONT} px; one line fits in "
                              f"{figure.CARD_WIDTH:.0f}: shorten it")
