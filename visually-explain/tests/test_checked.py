@@ -83,6 +83,24 @@ def test_a_change_on_its_sentences_last_word_is_reported_and_one_tied_to_an_earl
     assert [f for f in checked.late([_hash_figure(early)]) if f[0] == 8] == []
 
 
+def _closure(change: str) -> lint.Seen:
+    root = Path(__file__).parent / "fixtures" / "closure"
+    plan = story.parse_plan((root / "plan.txt").read_text(), 1)
+    ch = story.parse_chapter((root / "ch1.txt").read_text().replace("> counter_code.type 1-7 @code", change), plan, 1)
+    d = {m: L._drawing((root / f"cast/{m}.txt").read_text(), plan.cast[m]) for m in plan.cast}
+    spoken = [L.speak(x) for x in ch.sentences]
+    return lint.Seen(plan, ch, stage.stage(ch, plan, d, spoken, cast.look(plan)), d, spoken=spoken)
+
+
+def test_code_still_being_typed_through_its_sentence_is_late_and_a_short_line_typed_is_not():
+    """The closure film's first sentence: seven lines typed from "code", the last key after the words end, so the
+    whole sentence is heard over half-typed code. Typing lands with its last character."""
+    late = [f for f in checked.late([_closure("> counter_code.type 1-7 @code")]) if f[0] == 0]
+    (k, t, rule, who, says, fix), = late
+    assert who == "counter_code" and 'typing on "code"' in says and fix.startswith("type fewer lines")
+    assert [f for f in checked.late([_closure("> counter_code.type 6-7")]) if f[0] == 0] == []  # "};" and "}"
+
+
 def test_the_measured_checks_say_nothing_about_an_honest_fixture():
     plan, ch, d, tl = L.film("tcp")
     s = lint.Seen(plan, ch, tl, d, spoken=[L.speak(x) for x in ch.sentences])
