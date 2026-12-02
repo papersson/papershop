@@ -319,6 +319,32 @@ script judge's on-screen evidence marks each label read this way, `[window label
 read while a screen is declared (`checks.window_onscreen`), and the judge is told that marked text is not
 a use of a term; unmarked text, or a word said, is.
 
+**The same window, wherever the camera is** (decided 2 December 2026: a close shot of a real window,
+and the window on its way there, is still that window). A loose entry (`window`, `view`, `to`;
+INTERFACE.md) excuses a term read before its sentence inside its view only when (`checks.close_phrases`,
+`in_place`, `references`):
+- a whole entry of the same window was seen drawn where declared (`outlined`, on any of its sampled
+  frames) and showed the label there, read whole as a phrase of its own: its place and size, as a share
+  of that box, is a reference place of the label;
+- every place the term is read lies in a phrase equal to the label, read whole, all of it inside the
+  view;
+- the place agrees: mapped through the loose entry's box at that moment (`Screen.box_at`, a straight
+  line from `box` to `to`), the reference place lands within 0.25 of the text's height of the phrase,
+  centre to centre on each axis, and the phrase's height is within 25% of the mapped one;
+- the window is there, not one label of it: of the window's other labels whose reference place the box
+  puts wholly inside the view (exactly inside, no slack), at least one, and at least 30%, are read in
+  place too.
+On honest renders (the plugin's `loan` film and its 33 window scenes, declared for every frame a window
+is on screen; 2,836 label reads in loose frames at a reference place, moving and fading ones among
+them; DISCLOSED.md, sixth change): place error p99 0.15 of the text height, height ratio p0.1-p99.9
+0.36-1.13; 80 reads (2.8%) fall outside the tolerance and are not excused, most of them a grid's
+column head read with its cell, or one split scene. Of the other labels in the view, the share read in
+place is 0 for 3 reads of 2,731 and at least 0.3 for the rest; 20 reads had no other label in the view. The limits of whole entries
+are as above; at every moment no two entries, each its box clipped to its view, overlap. Fixtures:
+`window_close`, `close_in_a_half` and `window_moving` pass; `close_never_whole`, `close_term_in_text`,
+`close_split_other_half`, `close_prose_window`, `close_box_off`, `close_box_too_large` and
+`close_lone_label` fail.
+
 ## Picture
 
 **picture moves with the words.** A sentence moves the picture if, from 0.5 s before it starts to its
@@ -436,11 +462,18 @@ to the right, 100%) fail; `other_drawings` (50%) passes.
   terms as labels may show those terms inside it before their sentences, as long as each is written as
   a short label (4 words, 40 characters) and is not said early. Four words can also be a claim, not a
   label.
-- **A window the check cannot see:** a window touching the frame's edge, maximised, partly covered, or
-  with an edge softer than a 24-level step does not count as drawn, and its labels count as terms shown
-  early. Nor does a label wrapped over two lines, or one that tesseract reads run into its field's
-  value. The maker must show a declared window whole, inside the frame, with its outline, and each label
-  on one line, apart from what is next to it.
+- **A window the check cannot see:** a whole entry touching the frame's edge, maximised, partly covered,
+  or with an edge softer than a 24-level step does not count as drawn. Nor does a label wrapped over two
+  lines, or one that tesseract reads run into its field's value. Loose entries (the sixth change) excuse
+  close shots, moves and fades of a window seen whole at least once; a window never shown whole gets
+  nothing.
+- **A label never read whole in a whole frame:** it has no reference place, and a loose entry cannot
+  excuse it (598 reads in loose frames of the honest renders, most in scenes whose window is never
+  strongly drawn while whole). Nor can two windows lying over each other, which the maker leaves
+  undeclared.
+- **A diagram framed once as a window** may then be zoomed, moved and faded with its labels' excuse kept:
+  only labels already read whole, each where the box puts it, with at least one in three of its
+  neighbours in place (the sixth change).
 - **Spacing decides what a phrase is:** words a space apart on one line (a gap under 0.8 of their
   height) are one phrase. Prose drawn with wide gaps around a term splits, and the term alone may then
   pass as a declared label (the judges see it marked inside its sentence); two tabs drawn closer than

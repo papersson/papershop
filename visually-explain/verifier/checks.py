@@ -909,13 +909,14 @@ def inside(word: tuple, box: tuple) -> bool:
 
 
 def windows_at(film, m, shot) -> tuple[list, list]:
-    """The declared screens shown at this shot (from start, up to but not at end) whose outline is drawn
-    where declared, and the words read on the frame."""
+    """The declared screens shown at this shot (from start, up to but not at end): the whole ones whose
+    outline is drawn where declared, and every close one (judged by its labels' places, close_phrases);
+    and the words read on the frame."""
     active = [sc for sc in film.screens if sc.start <= shot["t"] < sc.end]
     if not active:
         return [], []
     img, words = frame_words(film, m, shot)
-    return [sc for sc in active if outlined(img, sc.box)], words
+    return [sc for sc in active if not sc.whole or outlined(img, sc.box)], words
 
 
 def phrases(words: list) -> list[int]:
@@ -953,14 +954,12 @@ def label_phrases(screens: list, words: list) -> dict[int, str]:
     """The phrases that are a declared label of a shown screen, read whole: every token of the phrase,
     and nothing else, is the label, and every word of it lies wholly inside that screen's box. A label
     inside a sentence ("A quorum approves...") or joined to another word ("Name:quorum") is not one."""
-    text, owner = tokens(words)
     ph = phrases(words)
     found = {}
-    for p in sorted(set(ph)):
+    for p, said in phrase_texts(words, ph).items():
         ws = [i for i in range(len(words)) if ph[i] == p]
-        said = " ".join(t for t, o in zip(text.split(" ") if text else [], owner) if ph[o] == p)
         for sc in screens:
-            if all(inside(words[i], sc.box) for i in ws):
+            if sc.whole and all(inside(words[i], sc.box) for i in ws):
                 hit = next((label for label in sc.labels if plain_words(label) and " ".join(plain_words(label)) == said), None)
                 if hit:
                     found[p] = hit
@@ -968,19 +967,144 @@ def label_phrases(screens: list, words: list) -> dict[int, str]:
     return found
 
 
-def on_a_window(film, m, shot, pat) -> bool:
-    """True when every place this shot shows the term (before its sentence) is inside a phrase that is
-    one of a shown window's declared labels, read whole inside a window drawn where declared. One label
-    does not excuse the term written elsewhere: in the window's other text, in another window, or
-    outside. Speech is not touched: a term heard early fails as before."""
-    if not film.screens:
-        return False
+def phrase_texts(words: list, ph: list[int]) -> dict[int, str]:
+    """Each phrase's words as plain_words() text."""
+    out: dict[int, list[str]] = {}
+    for i, wd in enumerate(words):
+        out.setdefault(ph[i], []).extend(plain_words(wd[0]))
+    return {p: " ".join(ts) for p, ts in out.items()}
+
+
+def phrase_box(words: list, ws: list[int]) -> tuple[float, float, float, float]:
+    x0 = min(words[i][1] for i in ws)
+    y0 = min(words[i][2] for i in ws)
+    return x0, y0, max(words[i][1] + words[i][3] for i in ws) - x0, max(words[i][2] + words[i][4] for i in ws) - y0
+
+
+# A loose entry (INTERFACE.md, `window`, `view`, `to`): the same window closer, moving, coming or going.
+# Its labels are excused only where a whole entry of the window showed them, mapped through the whole
+# entry's box and the loose entry's box at that moment. The place agrees when the phrase read in the loose
+# frame lies within CLOSE_PLACE of its height from where the mapping puts it (centre to centre, each
+# axis), and its height is within CLOSE_SIZE of the mapped height (as a ratio). And the window is there:
+# of the window's other labels whose place the box puts wholly inside the view, at least one, and at least
+# CLOSE_SHARE of them, are read in place too. Measured on honest renders (DISCLOSED.md, sixth change).
+CLOSE_PLACE, CLOSE_SIZE, CLOSE_SHARE = 0.25, 0.25, 0.3
+_REFS: dict = {}
+
+
+def references(film, m, window: str) -> dict[str, list[tuple[float, float, float, float]]]:
+    """Where each label of `window` stands in the window, as a share of its box: read whole as a phrase
+    of its own on any sampled frame where a whole entry of that window has its outline drawn where
+    declared. A place read again at the same spot and size is one place; another size is another."""
+    key = (str(film.video), hashlib.sha256(repr((film.screens, [(s["frame"], s["t"], s["text"]) for s in m.shots]))
+                                          .encode()).hexdigest(), window)
+    if key in _REFS:
+        return _REFS[key]
+    out: dict[str, list] = {}
+    for sc in film.screens:
+        if not sc.whole or sc.window != window:
+            continue
+        for x in [s for s in m.shots if sc.start <= s["t"] < sc.end]:
+            img, words = frame_words(film, m, x)
+            if not outlined(img, sc.box):
+                continue
+            ph = phrases(words)
+            bx, by, bw, bh = sc.box
+            for p, label in label_phrases([sc], words).items():
+                px, py, pw, phh = phrase_box(words, [i for i in range(len(words)) if ph[i] == p])
+                place = ((px - bx) / bw, (py - by) / bh, pw / bw, phh / bh)
+                if place not in out.get(label, ()):  # every place and size read is kept; only the same one is one
+                    out.setdefault(label, []).append(place)
+    _REFS[key] = out
+    return out
+
+
+def mapped(ref: tuple, box: tuple) -> tuple[float, float, float, float]:
+    """A place in the window (a share of its box) on the frame, for the window's box there."""
+    bx, by, bw, bh = box
+    return bx + ref[0] * bw, by + ref[1] * bh, ref[2] * bw, ref[3] * bh
+
+
+def place_agrees(seen: tuple, ref: tuple, box: tuple) -> bool:
+    """Whether a phrase seen at `seen` in a close frame is where the window's box puts the place `ref`
+    (a share of the box) read in a whole frame, and as large."""
+    px, py, pw, phh = mapped(ref, box)
+    sx, sy, sw, sh = seen
+    return abs((sx + sw / 2) - (px + pw / 2)) <= CLOSE_PLACE * phh and abs((sy + sh / 2) - (py + phh / 2)) <= CLOSE_PLACE * phh \
+        and abs(sh / phh - 1) <= CLOSE_SIZE
+
+
+def within(rect: tuple, view: tuple) -> bool:
+    """Wholly inside the view, no slack: a loose entry's view is where its window is shown, and nothing
+    past its edge belongs to it."""
+    x, y, w, h = rect
+    return x >= view[0] and y >= view[1] and x + w <= view[0] + view[2] and y + h <= view[1] + view[3]
+
+
+def in_place(film, m, sc, t: float, words: list) -> tuple[dict[int, tuple], set[str]]:
+    """For a loose entry at time t: the phrases read in place (phrase -> (label, place)), and the labels
+    of the window whose place (one of them, for a label shown in two) its box then puts wholly inside its
+    view."""
+    box = sc.box_at(t)
+    refs = references(film, m, sc.window)
+    expected = {label for label, rs in refs.items() if label in sc.labels and any(within(mapped(r, box), sc.view) for r in rs)}
+    ph = phrases(words)
+    found = {}
+    for p, said in phrase_texts(words, ph).items():
+        ws = [i for i in range(len(words)) if ph[i] == p]
+        if not all(within(words[i][1:], sc.view) for i in ws):
+            continue
+        label = next((label for label in sc.labels if plain_words(label) and " ".join(plain_words(label)) == said), None)
+        r = next((r for r in refs.get(label, ()) if place_agrees(phrase_box(words, ws), r, box)), None) if label else None
+        if r is not None:
+            found[p] = (label, r)
+    return found, expected
+
+
+def close_phrases(film, m, screens: list, words: list, t: float) -> dict[int, str]:
+    """The phrases a loose entry excuses: a declared label read whole, every word wholly inside the
+    entry's view, where a whole entry of the same window showed it, mapped through the two boxes; and
+    the window is there, not one label of it: of the window's other labels the box puts wholly inside
+    the view, at least one, and at least CLOSE_SHARE of them, are read in place too."""
+    found = {}
+    for sc in screens:
+        if sc.whole:
+            continue
+        got, expected = in_place(film, m, sc, t, words)
+        for p, (label, _) in got.items():
+            others = expected - {label}
+            seen = {v[0] for v in got.values()} - {label}
+            if others and len(others & seen) >= max(1, CLOSE_SHARE * len(others)):
+                found.setdefault(p, label)
+    return found
+
+
+def excused(film, m, shot) -> tuple[list, list[int], dict[int, str]]:
+    """The words read on the frame, their phrases, and the phrases that are window labels: read whole in a
+    whole window drawn where declared (label_phrases), or in a close shot where the zoom puts them
+    (close_phrases)."""
     shown, words = windows_at(film, m, shot)
     if not shown:
+        return words, phrases(words), {}
+    labels = label_phrases([sc for sc in shown if sc.whole], words)
+    close = [sc for sc in shown if not sc.whole]
+    if close:
+        labels = {**close_phrases(film, m, close, words, shot["t"]), **labels}
+    return words, phrases(words), labels
+
+
+def on_a_window(film, m, shot, pat) -> bool:
+    """True when every place this shot shows the term (before its sentence) is inside a phrase that is
+    one of a shown window's declared labels: read whole inside a window drawn where declared, or in a
+    close shot of a window already seen whole, where the zoom puts it. One label does not excuse the term
+    written elsewhere: in the window's other text, in another window, or outside. Speech is not touched:
+    a term heard early fails as before."""
+    if not film.screens:
+        return False
+    words, ph, labels = excused(film, m, shot)
+    if not labels:
         return False
     text, owner = tokens(words)
-    ph = phrases(words)
-    labels = label_phrases(shown, words)
     places = matches(pat, text)
     return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels for r in places)
 
@@ -989,10 +1113,9 @@ def marked_text(film, m, shot) -> str:
     """The shot's text on screen with each window label read whole inside a drawn window marked
     "[window label: …]", for the judges; the plain text when no declared window is shown."""
     plain = lambda t: t.replace("[", "(").replace("]", ")")  # noqa: E731  only the verifier writes a mark
-    shown, words = windows_at(film, m, shot)
-    if not shown:
+    if not any(sc.start <= shot["t"] < sc.end for sc in film.screens):
         return plain(shot["text"])
-    ph, labels = phrases(words), label_phrases(shown, words)
+    words, ph, labels = excused(film, m, shot)
     out, done = [], set()
     for i, wd in enumerate(words):
         p = ph[i]

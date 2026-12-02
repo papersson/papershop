@@ -57,7 +57,26 @@ these must already be complete in the same folder as the film:
   it: 1 to 80 of them, each at most 4 words and 40 characters. A declared term may be read on screen
   before the sentence that introduces it where it is part of one of these labels, read whole inside that
   box as a phrase of its own; anywhere else on the frame (in the window's other text too) it still
-  counts, and the narrator must still not say it before then. A malformed manifest fails the run, naming
+  counts, and the narrator must still not say it before then.
+
+  The same window wherever the camera is (decided 2 December 2026): an entry may also carry
+  `"window": "<name>"` (entries with one name are one window), `"view": [x, y, width, height]` (the part
+  of the frame the window is shown in, default the whole frame; a split declares one entry per half)
+  and `"to": [x, y, width, height]` (its box at `end`; between `start` and `end` the box goes in a
+  straight line from `box`; a movement that is not straight is declared as short pieces, each within a
+  few pixels of the drawn box at every frame). An entry is **whole** when it has no `to` and its box
+  lies 8 px inside its view; everything said above is about whole entries, and their limits (75%, no
+  overlap, 80 labels) count whole entries only. Any other entry is **loose** (a close shot, a window
+  moving, coming or going): its `box` is the outline as if the frame had no edge, and may run anywhere;
+  it must name its `window`, and its `labels` must be exactly the labels of a whole entry of that window.
+  Declare a window for all the time any of it can be read. At every moment, each entry shown, whole or
+  loose, taken as its box then clipped to its view, must not overlap another: where two windows lie
+  over each other, declare neither. A term may be read before its sentence inside a loose entry's view
+  only where it is part of one of the window's labels, read whole as a phrase of its own, at the place
+  and size its box at that moment puts it (mapped from where a whole entry of the window, seen drawn,
+  showed that label; within a quarter of the text's height, and a quarter of its size), and only while at
+  least one, and at least 30%, of the window's other labels that the box puts wholly inside the view are
+  read in place too. A window never shown whole gets nothing. A malformed manifest fails the run, naming
   the field.
 - `sfx.wav`, when `sounds` is not empty: the sound effects alone, on a track as long as the film. The
   checks use it to find each declared sound in the mix.

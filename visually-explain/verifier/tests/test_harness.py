@@ -331,6 +331,40 @@ def test_claim_refuses_too_few_topics_and_lone_typing(tmp_path):
     (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [0, 0, 10, 10],
                                   "labels": ["A.quorum.approves.every.pending.request"]}]),
      "screens[0].labels"),  # breaker, round 3: six words joined by dots are six words
+    # a close shot (sixth change): named, of a window declared whole with exactly its labels, in a view in the frame
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [-100, 0, 3000, 1200], "labels": ["Term"]}]),
+     "screens[0].box"),  # close, and no window named
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [-100, 0, 3000, 1200], "labels": ["Term"], "window": "w"}]),
+     "no whole entry"),  # never declared whole
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [100, 100, 600, 300], "labels": ["Term"], "window": "w"},
+                                 {"start": 1, "end": 2, "box": [-100, 0, 3000, 1200], "labels": ["Term", "More"],
+                                  "window": "w"}]), "no whole entry"),  # labels the whole window does not have
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [100, 100, 600, 300], "labels": ["Term"], "window": "w"},
+                                 {"start": 1, "end": 2, "box": [-100, 0, 3000, 1200], "labels": ["Term"], "window": "v"}]),
+     "no whole entry"),  # another window's whole entry
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [100, 100, 600, 300], "labels": ["Term"], "window": "w"},
+                                 {"start": 1, "end": 2, "box": [-100, 0, 3000, 1200], "labels": ["Term"], "window": "w",
+                                  "view": [0, 600, 1920, 600]}]), "screens[1].view"),  # a view past the frame
+    (lambda m: m.update(screens=[{"start": 0, "end": 2, "box": [100, 100, 600, 300], "labels": ["Term"], "window": "w"},
+                                 {"start": 1, "end": 2, "box": [-100, 0, 3000, 1200], "labels": ["Term"], "window": "w"}]),
+     "screens[1] overlaps"),  # a close view covers what is beside it
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [100, 100, 600, 300], "labels": ["Term"], "window": "w"},
+                                 {"start": 0, "end": 1, "box": [1000, 100, 600, 300], "to": [-500, 100, 600, 300],
+                                  "labels": ["Term"], "window": "w"}]),
+     "screens[1] overlaps screens[0] at"),  # one window moving over another (revised twice)
+    (lambda m: m.update(screens=[{"start": 0, "end": 0.4, "box": [100, 100, 400, 300], "labels": ["Term"], "window": "a"},
+                                 {"start": 0.49, "end": 0.52, "box": [100, 100, 400, 300], "to": [1300, 100, 400, 300],
+                                  "labels": ["Term"], "window": "a"},
+                                 {"start": 0.49, "end": 0.52, "box": [700, 100, 400, 300], "labels": ["Other"]}]),
+     "screens[2] overlaps screens[1] at"),  # breaker 6, round 1: an overlap only at a frame of the film
+    (lambda m: m.update(screens=[{"start": 0, "end": 0.4, "box": [100, 100, 400, 300], "labels": ["Term"], "window": "a"},
+                                 {"start": 0.50, "end": 0.53, "box": [100, 100, 400, 300], "to": [1300, 100, 400, 300],
+                                  "labels": ["Term"], "window": "a"},
+                                 {"start": 0.50, "end": 0.53, "box": [700, 100, 400, 300], "labels": ["Other"]}]),
+     "screens[2] overlaps screens[1] at"),  # breaker 6, round 2: an overlap between the film's frames
+    (lambda m: m.update(screens=[{"start": 0, "end": 1, "box": [100, 100, 600, 300], "labels": ["Term"]},
+                                 {"start": 1, "end": 2, "box": [100, 100, 600, 300], "to": [500, 100, 600, 300],
+                                  "labels": ["Term"]}]), "screens[1].box"),  # moving, so loose, and no window named
 ])
 def test_the_manifest_is_read_strictly(tmp_path, change, field):
     m = {"chapters": [{"title": "a", "start": 0, "end": 1}, {"title": "b", "start": 1, "end": 2}],
