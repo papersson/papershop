@@ -515,6 +515,96 @@ seen with the card gone. The polishing commands read a figure's drawing from `ca
 `Folder.plan` does; a refusal from it names that file and its line, and editing only it makes again
 the chapters that show the figure.
 
+## Judging against the user's picks
+
+Model judges given the owner's written taste, shown his own pairs blind in both orders, sided with him in both on
+about two pairs in three, and were steadily wrong on the rest, together as alone. So **a judge may decide a matter
+of style in a polish only after it has been scored against this user's own picks, and only for the kinds of
+difference where it agreed with them; everything else stays a pair for the user.** Pairwise always, never a score
+out of ten, and a change wins only if it wins in both orders. `judge.py` makes the blind material and scores the
+answers; it calls no model: the polisher runs whatever fresh judge it has. Hand a judge a copy of one set folder
+and nothing else: the key and the picks sit one folder away from the sets.
+
+These commands cannot stop an agent that reads the user's picks from disk, and they do not try to. They make the
+honest path the only one the tools support, and leave every scoring and every licence checkable afterwards.
+
+- **The picks** are a folder the user keeps outside the plugin: the images and `picks.json`, a list of
+  `{"id", "a", "b", "choice", "about", "round", "sure", "note"}`. `choice` is `a`, `b`, `same` or `none`; `about`
+  names what the pair differs in, one of the scorecard's eight (`eye`, `sync`, `voice`, `breath`, `picture`,
+  `real`, `clean`, `look`) or empty; `round` counts sittings; `sure` is false where the user said so. Every field
+  is checked on reading (a non-empty, unique string id; `a` and `b` naming files in the folder; a whole-number
+  round; a true-or-false sure), and a fault is refused with the pick and the field.
+- **Blind sets** (`film judge blind PICKS --out DIR [--round N] [--seed S]`): `DIR/set1/` holds every pair as
+  `NN-first.EXT`, `NN-second.EXT`, in an order shuffled from the seed, and which side is first is dealt as a
+  shuffled deck of equal a's and b's, so place favours neither; `DIR/set2/` is set1 with first and second swapped.
+  The key (`NN` to pick and side) is `DIR/key.json`, outside both: a judge given one set folder sees two images
+  per number and nothing else. The same picks and seed give the same bytes. A folder that already holds a key is
+  refused, so no old answer meets a new key, and so is a pick whose two images are different kinds of file (the
+  extension would name the side).
+- **The strict measure** (`film judge score PICKS DIR NAME`, reading `DIR/set1/NAME.json` and `set2/NAME.json`,
+  `{"01": {"pick": "first", "why": …}}`): of the pairs the user decided (`a` or `b`), how often the judge took
+  the user's side in both orders. A coin scores a quarter; one that always says `first` scores none. Printed
+  beside it: each order alone, against the user in both, the same picture in both, and the strict measure by
+  kind, by round and over sure picks. `same` and `none` picks are counted apart, and so are the same two images
+  under a second id (compared by content: they count once); a missing or unreadable answer is named, with a hint
+  where it was numbered `1` for `01`, and counts as not agreeing. `score` refuses picks that changed after
+  `blind` made the sets (make new sets), and scores one judge name on one set once: a second scoring with other
+  answers is refused, since rescoring one changed answer at a time reads the user's choices back. Every scoring
+  is appended to `scorings.jsonl` beside `picks.json` (the judge, the set's seed and key, the hashes of the picks
+  and both answer files, the strict result per kind), and the table prints how many these picks have had.
+- **The licence** (`DIR/NAME.licence.json`, with the paths and hashes of the picks, the key and both answer
+  files): for each kind, the counts and whether this judge may decide such a difference. Only sure picks count.
+  It may with at least `LEAST` (12) of them, the user's side in both orders on at least `AGREE` (85 %), against
+  the user in both on at most `AGAINST` (5 %), and luck under `LUCK` (1 %): the exact binomial chance that a judge
+  really right two times in three does at least this well, printed beside each kind. The share alone rounds in
+  steps (at 12 picks it asks 11, which such a judge reaches 5.4 % of the time; at 14 it asks 12, 10.5 %; over
+  eight kinds that some kind passes was about 36 %), so luck decides: 12 of 12, 14 of 14, 19 of 20, 51 of 60.
+  Now the chance is under 1 % for one kind, 0.77 % at 12 picks, and under 7.7 % that some one of the eight
+  passes (6.0 % with 12 picks in each). A sure wrong pick overturns the user's taste unseen where a split one goes
+  back to them, so under 20 picks of a kind `AGAINST` allows none. Fewer picks is "not enough picks yet", never a pass.
+- **One change** (`film judge pair OLD NEW --sentence N | --at S --about KIND --out DIR`): `film still` of the same
+  moment in two folders, blind as `set1/01-first.png`, `01-second.png` and mirrored in `set2/`, the key beside
+  with the pair's kind and which came first, drawn from the system's randomness (never from the stills, which
+  anyone holding them could recompute); identical stills are refused. `film judge verdict DIR NAME [--licence
+  FILE]` reads the kind from the pair's key. Without a licence it prints `ask the user` (exit 4), the judge's
+  answer on stderr as advice. With one, it reads again the picks, key and answer files the licence names,
+  compares their hashes, scores that judge again, and refuses (exit 2, with the reason) on any mismatch, a
+  hand-written licence among them; then it prints `new` (0) only when the judge picked the new still in both
+  orders, `old` (1) when the old in both, `undecided` (3) when the order decided, and `ask the user` (4) when the
+  licence does not cover the pair's kind. A missing answer is refused (2). Adding a pick changes the picks'
+  hash, so every licence made before it is refused: score again on new sets.
+- **The picks grow** with `film judge add PICKS DIR --choice … [--unsure] [--note …] [--new-round]`: only the
+  user's own verdict is ever added; a judge's answer is never a pick. It copies the pair in, old as `a` and new as
+  `b`, under the next free id with the pair's kind, marked `from` the pair it came from; it refuses a picks folder
+  that does not exist and a pair already there either way round. The next `blind` includes it.
+- **The judge sits its test on every film.** A licence is only worth something when it is earned on picks the
+  user's taste file has not absorbed yet, and the pairs a polish hands back are exactly that. So the polisher has
+  its judge answer each pair (`pair`, both orders) before the user picks, and `add` keeps, for every name with
+  both answer files in the pair's set folders, which side it picked in each order (`a` old, `b` new, and which it
+  saw first) with the pick, under `judges`; answers written after `add` are never read.
+  `film judge score PICKS NAME --round N` scores that judge on that round from those recorded answers: the same
+  table, licence rule and log, a pick it did not answer counted as missing, and the licence
+  (`NAME.round-N.licence.json` beside the picks) says it came from answers given before the user picked.
+  `verdict` takes it under the same checks: the answers are in `picks.json`, whose hash the licence holds.
+- **Answers are sealed before the pick.** `add` keeps a judge's sides only when the verdicts log holds a `verdict`
+  line for that pair (the hashes of its two stills), that judge and those very answer files, and it records both
+  times with the pick (`sealed`, when `verdict` read them; `added`, when the user's pick was put in). Answers
+  that were never sealed are kept with no sides, and the round's table says how many were sealed before their
+  pick and counts the rest as missing. So the polisher runs `verdict` right after the judge answers, before the
+  pair goes to the user.
+- **Every verdict leaves a line** in `verdicts.jsonl` beside the picks (the picks the licence names, or `--picks`
+  without one): the time, the pair's two still hashes, the kind the pair was made with, the judge, both answer
+  hashes, the licence used with its try and what was printed. A licence counts only if it was scored: `verdict`
+  accepts it only when a line of the picks' `scorings.jsonl` has exactly its judge, picks hash, answer hashes and
+  result, and it scores that line's answers again at that line's try.
+- **Tries cost.** Every try is another chance to pass by luck, so the luck limit is 1 % divided by the number of
+  scorings these picks have had for that kind, by any judge name, this one counted (half a percent at the
+  second); the table, the licence and the verdict line all give the try.
+- **What is not closed.** Deleting the logs, working from a copy of the picks folder, and re-encoding the same
+  images so they count twice all still work. They work because these commands do not defend against an agent
+  that rewrites the user's files. The logs make an honest run checkable and a dishonest one a matter of forging
+  files.
+
 ## Rules for whoever changes this
 
 - A standard goes into the language or the stage, never into a prompt alone and never into a review

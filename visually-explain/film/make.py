@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, folder, lint, screens, sound, story, words, writers
+from . import cast, folder, judge, lint, screens, sound, story, words, writers
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -516,12 +516,48 @@ def main(argv=None) -> int:
     r.add_argument("--against", type=Path, help="a saved card of this film to compare with")
     r.add_argument("--cut", help="what was cut and why: the film may show less than its baseline")
     r.add_argument("--why", help="why a saved card is replaced; the earlier one is kept under history")
+    j = sub.add_parser("judge", help="blind pairs for a judge, scored against the user's own picks").add_subparsers(
+        dest="act", required=True)
+    r = j.add_parser("blind", help="every pick as two blind sets, one the other's mirror, the key outside them")
+    r.add_argument("picks", type=Path)
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--round", type=int)
+    r.add_argument("--seed", type=int, default=1)
+    r = j.add_parser("score", help="a judge's answers on both sets against the picks, and its licence; "
+                                   "PICKS NAME --round N scores the answers it gave on that round's pairs")
+    r.add_argument("picks", type=Path)
+    r.add_argument("dir", help="the blind set; or, alone, the judge's name")
+    r.add_argument("name", nargs="?")
+    r.add_argument("--round", type=int)
+    r = j.add_parser("pair", help="one sentence's still before and after one change, blind in both orders")
+    r.add_argument("old", type=Path)
+    r.add_argument("new", type=Path)
+    which = r.add_mutually_exclusive_group(required=True)
+    which.add_argument("--sentence", type=int)
+    which.add_argument("--at", type=float)
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--about", required=True, choices=judge.KINDS, help="what the change is a change of")
+    r = j.add_parser("verdict", help="new, old, undecided or ask the user: exit 0, 1, 3, 4 (2 refused)")
+    r.add_argument("dir", type=Path)
+    r.add_argument("name")
+    r.add_argument("--licence", type=Path, help="the judge's licence; checked again here, and the pair's kind read from its key")
+    r.add_argument("--picks", type=Path, help="the picks folder whose verdicts log this verdict goes to, without a licence")
+    r = j.add_parser("add", help="the user's own verdict on a pair, added to their picks")
+    r.add_argument("picks", type=Path)
+    r.add_argument("dir", type=Path)
+    r.add_argument("--choice", required=True, choices=judge.CHOICES)
+    r.add_argument("--about", choices=judge.KINDS, help="the pair's own kind; refused if it differs")
+    r.add_argument("--unsure", action="store_true")
+    r.add_argument("--note", default="")
+    r.add_argument("--new-round", action="store_true")
     a = p.parse_args(argv)
     if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
         sys.exit(lint.main(a.film, a.chapter, a.json))
     if a.command == "score":
         from . import score
         sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why))
+    if a.command == "judge":  # no model call: blind sets, scores, verdicts and picks (judge.py)
+        sys.exit(judge.main(a))
 
     async def run():
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
