@@ -201,15 +201,22 @@ honest fixture 2%, two of six sentences replaced 34%. With Kokoro at 0.6%, 15% h
 stays there because a recogniser mishears jargon ("SYN-ACK", "HMAC"), and the per-sentence rule does
 the catching. Fixture: `narration_differs`.
 
-A hole in the whole-film transcript is filled, and nothing else: where a stretch of detected speech
-("How speech is located") lies in a declared sentence and the recogniser's whole-film pass wrote no
-word over any of it, that sentence's words are the ones it is heard saying alone (as for "sentence
-times are true"), in place of whatever the whole-film pass wrote inside its span. backprop-5m-d427ee's
-whole-film pass wrote nothing for 7.5 s of speech, two sentences that heard alone are word for word;
-no other real film has a hole. A sentence declared over silence has no detected speech and so no hole,
-and speech in a hole that is heard alone as other words still fails (`tests/test_written.py`). A word
-the whole-film pass stretches over the edge of a hole keeps it from counting: such a hole is left as
-it is, as before.
+A hole in the whole-film transcript is filled, and nothing else (`checks.holes`, `holes_heard`, done
+once before every check, so "no dead air" and the other checks that read the words read the filled
+transcript too): where a stretch of detected speech ("How speech is located") lies in a declared
+sentence and the recogniser's whole-film words cover less than 10% of it or leave a run of 1.0 s
+uncovered (words over 1.8 s left out), and in a sentence a word over 1.8 s lies over whose stretches
+the words cover under 50% or leave 0.5 s uncovered, that
+sentence's words are the ones it is heard saying alone (as for "sentence times are true"), in place of
+whatever the whole-film pass wrote inside its span. The recogniser decodes a film in 30 s windows; where
+one ends on a timestamp inside speech it can skip to after it, writing nothing there, or one word
+stretched over seconds: a breaker's film got "with" from 49.2 to 57.5 s over three sentences, and the
+same film 0.5 s later had none (DISCLOSED.md, seventh fix). On the 16 real films, each heard at nine
+places in time, no word of the narration lasts over 1.64 s, covered stretches run from 26% up with no
+uncovered run over 0.82 s, and dropped ones are under 10%; backprop-5m-d427ee's whole-film pass
+wrote nothing for 7.5 s of speech, two sentences that heard alone are word for word. A sentence declared
+over silence or noise has no detected speech and so no hole, and speech in a hole that is heard alone as
+other words still fails (`tests/test_written.py`, `tests/test_hearing.py`).
 
 **sentence times are true.** 0.3 s is the delay at which a viewer notices the picture leading or
 trailing its words. Against detected speech and each sentence heard alone ("How speech is located"):

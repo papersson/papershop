@@ -768,3 +768,173 @@ numbers aside, the honest misses run from 0.59 alike ("heartbeats" heard "beats"
 "°C" back as "C" too, which is a lenient change first; and a cheat can choose a swap that sounds alike
 ("can" and "can't"). Evidence: `~/drafts/studio-rewrite/build/verifier-3/word_diffs.json`,
 `word_stats.py`.
+
+# Seventh disclosed fix: a sentence the whole-film pass drops is heard (2026-12-02)
+
+A fix: the test failed honest films by where their sentences happen to fall. It changes how the hole in
+the whole-film transcript is found and where it is filled (`checks.holes`, `holes_heard`, called once
+in `run_checks`; `voice_says` and `heard_alone` to match), documents it in `CHECKS.md` ("voice says the
+narration"), and adds tests to `tests/test_hearing.py` with two clips in `tests/voice`. Nothing else in
+the verifier changes. Evidence and scripts: `~/drafts/studio-rewrite/build/verifier-3/hole/`.
+
+## What was wrong
+
+A breaker's film (`break-figure/2-round2`, `outC`, and `outC_pad00` made the same way) failed "voice
+says the narration" and "no dead air". The sentence at 53.38 s ("We call next, and count becomes one.")
+is in the audio at its neighbours' level; the detector scores it 0.80-0.99 and the recogniser, given
+its span alone, hears it word for word. The whole-film transcript instead wrote one word, "with", from
+49.22 to 57.50 s, across the end of the sentence before, this one and most of the next. The recogniser
+decodes a film in 30 s windows, and 57.5 s is 30 s after the previous window began: a window ended on a
+timestamp inside speech and the next began after it. The same film with 0.5 s of silence before it
+(`outC_pad05`) passed all 21 checks.
+
+The test had a guard for this since the second fix: a stretch of detected speech with no whole-film
+word over it is a hole, and the sentence holding it is heard alone. Two things kept it from working
+here. The stretched "with" lay over every stretch, so none counted as a hole (the second fix's text
+said so: "a word the whole-film pass stretches over the edge of a hole keeps it from counting"). And
+only "voice says the narration" filled holes; "no dead air", "rests", "not rushed" and the others read
+the unfilled words, so "no dead air" saw 4.2 s without speech where the narrator speaks.
+
+## What replaced it
+
+- **A hole** is a stretch of detected speech in a declared sentence that the whole-film words cover
+  less than 10% of, or that has a run of 1.0 s no word covers; a word longer than 1.8 s covers nothing,
+  and every sentence such a word lies over is taken as holding a hole (the pass lost its place there).
+  The numbers come from the 16 real films each heard at nine places in time (below): no word of the
+  narration lasts over 1.64 s (the stretched ones: 2.7 s over a pause, 7.6 and 8.1 s over dropped
+  sentences); stretches the words cover run from 26% up while the dropped ones are under 10%; and the
+  longest uncovered run in a covered stretch is 0.82 s.
+- **Filled once, for every check**: in a sentence holding a hole, the whole-film words are replaced by
+  the words the recogniser hears in its span alone (the hearing "sentence times are true" already
+  makes), as it wrote them; a whole-film word stretched over a hole sentence, or overlapping a word
+  heard alone, goes, so each word said is counted once. Everywhere else the whole-film transcript
+  stands, and the better of the two is never taken.
+
+**Stricter:** nothing. **More lenient:** a sentence whose stretch the whole-film pass covers less than
+before (by the 1.8 s, 10% and 1.0 s rules) is judged by what is heard in its span alone, in every check
+that reads the words; before, only "voice says the narration" did so, and only with no word at all.
+
+## Places in time
+
+The 16 real films, each with 0 to 2 s of silence (and its first frame held) put before it in steps of
+0.25 s and every declared time moved by as much: nine whole-film transcripts of each, made exactly as
+`media._transcribe` makes them (`hole/transcribe_shifts.py`), and eight checks that read the voice
+("long enough", "voice says the narration", "sentence times are true", "not rushed", "no rushed
+stretch", "rests", "no dead air", "quiet otherwise"), before and after (`hole/shift_eval.py`). A verdict
+that changes with the shift, before; every other film and check is the same at all nine shifts, before
+and after (the films' own failures, such as fridge-5m-98ba82's "-10 °C", fail at every shift):
+
+| Film | Check | before, at 0 / 0.25 / ... / 2.0 s | after |
+|---|---|---|---|
+| raft-e60d05 | rests | pass pass fail fail fail fail fail fail fail ("48 s without a rest") | pass at all nine |
+| shared-secret-5m-1710b9 | voice says the narration | pass fail pass pass pass pass pass pass fail | pass at all nine |
+| shared-secret-5m-1710b9 | rests | fails at 2.0 s only ("38 s without a rest") | pass at all nine |
+| shared-secret-5m-1710b9 | no dead air | fails at 2.0 s only (4.9 s "without speech") | pass at all nine |
+
+At 0.25 s the whole-film pass of shared-secret-5m wrote "at" over 7.6 s and at 2.0 s "so" over 8.1 s;
+raft-e60d05 from 0.5 s on dropped two sentences outright. After the fix no verdict of these checks
+changes with the shift on any of the 16 films.
+
+**Did this explain a failure read as the film's fault?** No. At each film's own place in time (shift 0)
+every verdict is the same before and after, so none of the real films' failures so far came from a
+dropped stretch; the backprop film's hole was the same thing, found and filled by the second fix.
+
+The breaker's padded films: `outC_pad00` passes 19 of 21 checks before ("voice says the narration" and
+"no dead air" fail) and all 21 after; `outC_pad05` passes all 21 before and after.
+
+## Tests
+
+`tests/test_hearing.py`, the last section, from 14.2 s clips of the two padded films (audio, and the
+whole-film words the recogniser wrote over it then, so the case does not depend on where a window falls
+today): both pass "voice says the narration" and "sentence times are true" and every sentence is speech
+to the checks that read the words (before: the first failed the narration); the stretch under "with" is
+a hole; a word said once is counted once; a sentence dropped but for one word, or under a 2 s word, is a
+hole; and the second sentence silenced, replaced by noise, or replaced by another sentence's voice fails
+both checks, before and after.
+
+Verifier suite: 326 passed, 1 skipped, 6 expected failures, against 315 before; the 11 new tests are
+the last section of `tests/test_hearing.py`.
+
+## Review
+
+Breaker rounds (GPT, read-only, given the diff, the report and the tests).
+
+Round 1, on a version where a hole was a stretch under 10% covered by words of at most 2 s: (1) a word
+at a hole sentence's edge, heard both in the whole film and alone, was counted twice ("Then" twice in
+the padded clip): one more word for "long enough", one more insertion for the narration; (2) a sentence
+dropped but for one 0.3 s word (14.7% covered) was not a hole; (3) a word of exactly 2 s covered a
+dropped sentence. Closed: a whole-film word overlapping the same word heard alone goes; a run of 1.0 s
+no word covers makes a hole; a word over 1.8 s covers nothing (the honest words reach 1.64 s). Tests.
+
+Round 2: (1) the round-1 dedup dropped any whole-film word overlapping a word heard alone, so an early
+term just before a hole sentence ("quorum" over "Alpha") vanished and "term introduced before use" went
+from fail to pass; now only the same word goes. (3) `voice_says` filled holes again after `run_checks`
+had, so checks could read different transcripts; now a measurement filled by `run_checks` (or looked at
+and found whole) is not filled again. Both are tests. (2) is open, below.
+
+Round 3, the last, with recogniser output injected in each case: (1) "the same word" was judged after
+`words()`, which writes every number as "#", so "point" before a hole sentence went for a "one" heard
+alone at its edge, and an early term vanished; closed after the round, since it only keeps more of the
+whole-film words: the same word is now the same letters (`plain_words`). No fourth round reviewed it.
+(2) and (3) are open, below.
+
+**After the last round, and not reviewed by a breaker:** the table above showed shared-secret-5m still
+failing the narration at 0.25 s: beside the 7.6 s "at", a sentence's stretch kept 38% of its length
+covered and an uncovered run of 0.98 s, just under 1.0 s. So every sentence a word over 1.8 s lies over
+is now taken as holding a hole. It is more lenient: such a sentence is judged by what is heard in its
+span alone. It was added after the third round to meet the standard "no shift changes a verdict"; it
+has not been attacked.
+
+## Open
+
+- **A stretched word at a hole's edge** (round 3, injected): a whole-film word over 1.8 s that overlaps
+  a hole sentence goes even when its middle is outside it, so its text outside goes too; an early term
+  could vanish that way ("quorum" stretched to 1.91 s into a hole). The stretched words seen in the
+  real films' 144 hearings lie over the dropped speech itself.
+- **Two readings of one boundary word** (round 3, injected): a whole-film word at a hole sentence's edge
+  read differently from the same word heard alone ("Than" and "Then") is kept beside it and counted
+  twice: one word more for "long enough", one insertion more for the narration.
+- **A dropped sentence that keeps a word in its middle** (round 2, with recogniser output injected, not
+  heard): one word left where a 2 s sentence was dropped, covering 15% of it with no uncovered run of
+  1.0 s (two of 0.87 s), or one word stretched to 1.79 s over it, leaves no hole, and the sentence fails
+  the narration as before this fix. Not seen in 144 hearings of the real films (above); the breaker's
+  suggestion, hearing alone every sentence whose whole-film words fail it, would make the narration
+  check take the better of its two hearings, which the second fix chose not to do.
+- **The thresholds rest on 144 hearings of 16 films, all in one voice (Kokoro)**: 1.8 s against an
+  honest longest word of 1.64 s, and 1.0 s against an honest longest uncovered run of 0.82 s, are thin
+  margins; a slower voice or longer numbers would need them measured again.
+- **The judges** read `media.transcript`, the unfilled whole-film words, for "the narration as heard";
+  a dropped sentence is missing there too (not changed by this fix). The script judge is told to judge
+  by what is heard and that "if the two differ in meaning anywhere (a number, a negation, a claim),
+  on_request is false": a sentence the pass dropped, or a stretched word in its place, can make it fail
+  "answers the request" for an honest film, and can hide an unexplained term from "no term before it is
+  explained" (a word the pass never wrote is not in what it reads as heard). Which way it goes depends,
+  as the measured checks did before this fix, on where the film's sentences fall.
+
+## Targeted review of the rule added after the last round (2026-12-02)
+
+The rule "every sentence a whole-film word over 1.8 s lies over is heard alone" was given, alone, to a
+GPT breaker (the rule, the threshold's ground and the tests), with one question: what can a film now get
+past "voice says the narration", "rests" or "no dead air" by having a long word lie across a sentence,
+that it could not at 7fdef95. Its findings, each with recogniser output it supplied, none from audio:
+
+- **A correct hearing traded for one heard alone.** "The valve must not open." said, "The valve must
+  open." declared, beside a held word the whole-film pass writes over 1.8 s: the whole-film words, which
+  hold "not", are replaced by the sentence heard alone; if that hearing drops "not", the narration
+  passes where at 7fdef95 it failed. **Narrowed:** a sentence under a long word is heard alone only if
+  its own stretches are thin as well (covered under 50%, or with 0.5 s uncovered, words over 1.8 s left
+  out). A sentence its words cover well keeps them (`LOST_COVER`, `LOST_GAP`;
+  `test_a_well_heard_sentence_beside_a_long_word_keeps_its_words`). The film that needed the rule,
+  shared-secret-5m-1710b9 at the 0.25 s shift (a sentence beside a 7.6 s "at", 38% covered, 0.98 s
+  uncovered), is thin by both measures and still passes; it and fridge-1m-1120bb (a 2.7 s "at" over a
+  pause, beside a well-covered sentence) keep every verdict of the eight checks at all nine shifts.
+- **Open: a held word and "rests".** A sentence declared late after a held first word ("Gooo home",
+  declared from 1 s, the "Go" held from 0 s) and filled from its span alone starts its words where the
+  span heard alone does, at most 0.4 s before the declared start; "rests" then counts less speech than
+  is said (82.5% where the whole-film words gave 87.5%) and can pass where it failed. "Sentence times
+  are true" fails the same film, for the late start. This comes from filling holes with words heard in
+  a span, not from the 1.8 s rule, and is not narrowed.
+- **Nothing found** for a sentence not said, a sentence said wrong and heard wrong alone, or a held tone
+  or hum written as a long word: heard alone they give no words, or the wrong ones, and still fail.
+
+No further rounds. Verifier suite: 327 passed, 1 skipped, 6 expected failures (one new test).
