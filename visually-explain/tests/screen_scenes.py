@@ -46,3 +46,22 @@ SCENES = {
     'new.dock_then_other': ('PLAN1', 'B one\nS A card is in hand first.\n> card.in_hand @card\nS The desk opens a new loan here.\n> desk.patron @desk\nS The catalogue shows the item status.\n> catalogue.status @catalogue\nS The card goes into the barcode field.\n> card -> desk.barcode @barcode\nS The catalogue note says second edition.\n> catalogue.note @note\nS Then the loan is made today.\n> desk.shown\n'),
     'exp1': ('LIBRARY', 'B The desk opens a loan.\nS The desk shows the loan screen now.\n> desk.patron @desk\nS Both the patron here and the holds list matter.\n> desk.patron @patron\n> desk.holds @holds\nS Then the loan is made today.\n> desk.due @loan\nB rest\nS The catalogue shows the item now.\n> catalogue.status @item\n'),
 }
+PLANS['PLAN6Z'] = PLANS['PLAN6'].replace('W catalogue', 'W zcatalogue')  # one window, a code block and a card
+
+# Scenes the third round of breakers found wrong in motion (~/drafts/studio-rewrite/build/break-polish/1-round3,
+# REPORT.md and scripts/r3.py), with the finding `bin/film lint` must make on each: name -> (plan, chapter, rule, who).
+# pairs.base above is the eighth: its destination field is said last (rule "read", desk.barcode).
+WRONG = {
+    # a beat that ends on a close shot, then opens on the same field: out to the whole stage and straight back in
+    'beat2_known': ('LIBRARY', 'B one\nS The desk opens a new loan here.\n> desk.patron @desk\nS The catalogue shows the item status.\n> catalogue.status @status\nB two\nS Status changes in the catalogue when the loan is made.\n> catalogue.status (On loan) @Status\nS Then the loan is made today.\n> desk.shown\n', 'back', 'camera'),
+    # a window first named late in a later beat: the camera flies into empty paper before it comes in
+    'beat2_late': ('LIBRARY', 'B one\nS The desk opens a new loan here.\n> desk.patron @desk\nS The patron is typed in first.\n> desk.patron @patron\nB two\nS Somewhere else entirely the catalogue item status changes.\n> catalogue.status (On loan) @status\nS Then the loan is made today.\n> desk.shown\n', 'early', 'catalogue'),
+    # a window first named mid-beat with no @word: the room is made inside the sentence before, under its close shot
+    'intro_noat': ('LIBRARY', 'B one\nS The desk opens a new loan here.\n> desk.patron @desk\nS The patron is typed in first.\n> desk.patron @patron\nS The catalogue shows the item status.\n> catalogue.status\nS Then the loan is made today.\n> desk.shown\n', 'glide', 'desk'),
+    # an arrival into a window after a close shot of it lands while the camera zooms out
+    'dock_noat': ('PLAN1', 'B one\nS A card is in hand first.\n> card.in_hand @card\nS The desk opens a new loan here.\n> desk.patron @desk\nS The patron is typed in first.\n> desk.patron @patron\nS The card goes into the barcode field.\n> card -> desk.barcode\nS Then the loan is made today.\n> desk.shown\n', 'arrives', 'card'),
+    # three fields of one window in one sentence: the middle one is never lit in view
+    'three_fields': ('LIBRARY', 'B one\nS The due date is read only here.\n> desk.due @due\nS First the branch is chosen, then the holds are checked, and at last the patron is typed in by hand.\n> desk.branch @branch\n> desk.holds @holds\n> desk.patron @patron\nS Then the loan is made today.\n> desk.shown\n', 'read', 'desk.holds'),
+    # a window, a code block and a card: no close shot, and the window read at 10 px
+    'crowd1': ('PLAN6Z', 'B one\nS The code lends the item.\n> lend.type 1-2\nS A card is in hand first.\n> card.in_hand @card\nS The desk opens a new loan here.\n> desk.patron @desk\nS The due date is read only here.\n> desk.due @due\nS The holds list is empty.\n> desk.holds @holds\nS And the status line runs.\n> lend.type 3-4\n', 'small', 'desk'),
+}

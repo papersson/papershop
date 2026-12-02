@@ -171,6 +171,7 @@ nothing else reaches into it.
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
+| `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
 
 The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT]` and `bin/film redo
 --film DIR --chapter N`, as `verifier/INTERFACE.md` fixes them. `--audience` is one sentence on who
@@ -179,7 +180,7 @@ place in their prompts, which is empty without one, so their prompts are then ex
 
 ## Polishing: the levers
 
-A polisher changes the text in a film's folder and looks again. Three commands serve it, none of
+A polisher changes the text in a film's folder and looks again. Four commands serve it, none of
 which calls a writer or a drawer:
 
 - `bin/film render DIR [--chapter N]` makes the film again from the folder's text: the same steps
@@ -193,9 +194,21 @@ which calls a writer or a drawer:
   frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
   and prints which file holds which sentences, with their words.
 - `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size.
+- `bin/film lint DIR [--chapter N] [--json]` says what a viewer would see wrong in motion, which no
+  still shows: one line a finding, `sentence N (S s): what is wrong; what would fix it`, numbered as
+  `sheet` numbers sentences. Exit 0 with none, 1 with findings, 2 when the folder cannot be staged.
+  Its rules (`lint.py`, each written once; the tests run them too): every part a sentence points at
+  is ringed in view at full strength for `READ`, a word said last included; a close shot is not left
+  before its sentence ends; the camera moves once a sentence (twice for two fields of one window),
+  never swerves before arriving and never goes out and straight back; it never sets off toward a
+  member that comes in more than an entrance later, and nothing comes in or lands while it moves
+  (except into the shot it is heading for); no close view is held, and no glide set off in a
+  sentence, while members move under it; a window pointed at is read at 18 px; members, words, rest
+  and fill as the legibility tests have them; something moves in at most 30 % of a chapter's spoken
+  frames. Findings another module makes about its own cast members join the list in `lint.others`.
 
-Stills come from the stage, not the video: `make.staged` builds each chapter's timeline from the
-text as it is now, so a still can be looked at before rendering. A sentence's still is taken where
+Stills and lint come from the stage, not the video: `make.staged` builds each chapter's timeline from
+the text as it is now, so an edit can be looked at and linted before rendering. A sentence's still is taken where
 its picture has settled (`stage.settled`): the frame nearest its last word that matches the frame
 before it, before the next sentence starts, a later one before an earlier one.
 

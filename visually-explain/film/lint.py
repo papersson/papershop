@@ -1,0 +1,644 @@
+"""What a viewer would see wrong in a film, in motion, sentence by sentence (DESIGN.md, "Polishing: the levers").
+
+A still shows where things are; these rules are about when: a field lit for a tenth of a second, a close shot
+left before its sentence ends, the camera zooming out and straight back in, the camera flying toward a window
+that has not come yet. Each rule is a function of one chapter's timeline (`Seen`) that returns `Finding`s,
+and is written once: `bin/film lint` runs them all on a film's folder, and the tests run them on invented
+scenes and the fixture films. Measurements are taken from the frames' SVG, which is what is drawn, or from
+the timeline the frames are a pure function of.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+
+from . import screens, story
+from .pictures import stage
+from .pictures.stage import FPS, HEIGHT, WIDTH
+
+HOME = (WIDTH / 2, HEIGHT / 2, 1.0)
+# The checks' own numbers, not read from the stage, so a stage that drifts from its targets is caught.
+LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a third, so 11 px, the smallest
+                 # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
+LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
+LEAST_MEMBER = 0.24  # of the frame's height, a member at its own place on its longer side: 260 px, about a quarter of
+                     # the frame, so a phone shows it at 87 px, larger than an app icon; less is a thing not seen
+LEAST_SCREEN = 18  # px of a window's body type while a sentence points at it: a laptop shows the film near its own
+                   # size, where 18 px is comfortable reading; a phone reads a field in the camera's close shot
+SHARE = (0.7, 0.5)  # the group reaches this share of the frame on its longer side; with a wide member, which can go
+                    # under or beside the rest, this on the other (a line of round members cannot be taller without
+                    # being smaller). A lone member keeps room under it for its value, so 0.7, not the safe area's 0.84
+BUSY = 0.3  # of a chapter's spoken frames, at most, in which something moves; see `busy`
+BACK = stage.CAMERA + stage.READ  # a shot left and taken again within this is the camera going out and straight back
+SWERVE = 0.1  # s: camera keys closer than this are one movement; the eased camera has hardly set off (ease < 0.2 %)
+LATE = stage.ENTER  # s: the camera sets off toward a member that begins to come in later than this: a third of its
+                    # way (ease(0.45 / 1.1) = 0.33) is flown over empty paper
+
+
+@dataclass(frozen=True, order=True)
+class Finding:
+    """One thing a viewer would see wrong, where it is (sentence, from 0 in its chapter, and seconds into the
+    chapter), which rule, what it is about, what is wrong in a writer's words, and what would fix it if known."""
+    sentence: int
+    t: float
+    rule: str
+    who: str
+    says: str
+    fix: str = ""
+
+
+# Reading a frame: every piece of type, every line and every ring, where it is on the 1080p frame ----------------
+
+def _affine(text):
+    """A transform attribute as (a, b, c, d, e, f): x' = a x + c y + e, y' = b x + d y + f."""
+    m = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for op, args in re.findall(r"(\w+)\(([^)]*)\)", text or ""):
+        v = [float(x) for x in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", args)]
+        if op == "translate":
+            n = (1.0, 0.0, 0.0, 1.0, v[0], v[1] if len(v) > 1 else 0.0)
+        elif op == "scale":
+            n = (v[0], 0.0, 0.0, v[1] if len(v) > 1 else v[0], 0.0, 0.0)
+        elif op == "rotate":
+            a = math.radians(v[0])
+            c, s = math.cos(a), math.sin(a)
+            n = (c, s, -s, c, 0.0, 0.0)
+            if len(v) == 3:  # about a point: there, turn, and back
+                n = _mul(_mul((1.0, 0.0, 0.0, 1.0, v[1], v[2]), n), (1.0, 0.0, 0.0, 1.0, -v[1], -v[2]))
+        else:  # matrix
+            n = tuple(v[:6])
+        m = _mul(m, n)
+    return m
+
+
+def _mul(m, n):
+    a, b, c, d, e, f = m
+    return (a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3],
+            a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
+
+
+def _walk(svg: str, accent: str | None = None):
+    """(texts, strokes, rings). A text is (words, x, y, w, h, font px): its box from Geist Mono's advance, cap
+    height and a little below; a stroke is a stroked shape's line width; a ring is the accent line round a part
+    pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
+    texts, strokes, rings = [], [], []
+    frame = (0.0, 0.0, float(WIDTH), float(HEIGHT))
+
+    def walk(el, m, sw, stroke, op, view):
+        if el.get("viewBox"):  # the frame, or one half of a split: its own view of the stage
+            x, y, w, h = (float(el.get(a, 0)) for a in ("x", "y", "width", "height"))
+            vx, vy, vw, vh = map(float, el.get("viewBox").split())
+            m = _mul(m, (w / vw, 0.0, 0.0, h / vh, x - vx * w / vw, y - vy * h / vh))
+            view = (x, y, w, h) if view else frame
+        m = _mul(m, _affine(el.get("transform")))
+        sw = float(el.get("stroke-width", sw))
+        stroke = el.get("stroke", stroke)
+        op *= float(el.get("opacity", 1))
+        tag = el.tag.rpartition("}")[2]
+        k = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+        if tag == "text":
+            content = "".join(el.itertext())
+            f = float(el.get("font-size", 16)) * k
+            x, y = float(el.get("x", 0)), float(el.get("y", 0))
+            x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+            w = len(content) * 0.6 * f
+            if op > 0.05:
+                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f))
+            return
+        if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
+                and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
+            strokes.append(sw * k)
+        if tag == "rect" and accent and el.get("stroke") == accent and el.get("fill") == "none" \
+                and el.get("rx") in (str(stage.SCREEN_RING), str(2.5 * stage.RING)):
+            x, y = float(el.get("x")), float(el.get("y"))
+            x, y, half = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], sw * k / 2
+            rings.append(((x - half, y - half, float(el.get("width")) * k + 2 * half, float(el.get("height")) * k + 2 * half),
+                          op, view))
+        for c in el:
+            walk(c, m, sw, stroke, op, view)
+
+    walk(ET.fromstring(svg), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 1.0, None, 1.0, None)
+    return texts, strokes, rings
+
+
+def read(svg: str):
+    """(texts, strokes) of a frame's SVG: see `_walk`."""
+    return _walk(svg)[:2]
+
+
+def views(tl: stage.Timeline, t: float):
+    """The views at t, each (the stage it shows, its zoom)."""
+    aim = stage.camera(tl, t)
+    vs = aim if len(aim) == 2 else (aim,)
+    tall = HEIGHT / len(vs)
+    return [((cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z), z) for cx, cy, z in vs]
+
+
+def view(tl, t, box):
+    """A stage box as the camera shows it on the frame; in a split, in the half that shows its middle."""
+    aim = stage.camera(tl, t)
+    vs, tall = (aim, HEIGHT / 2) if len(aim) == 2 else ((aim,), HEIGHT)
+    j = next((j for j, (_, cy, z) in enumerate(vs) if abs(box[1] + box[3] / 2 - cy) * z <= tall / 2), 0)
+    cx, cy, z = vs[j]
+    return (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
+
+
+def overlap(p, q):
+    return max(0, min(p[0] + p[2], q[0] + q[2]) - max(p[0], q[0])) * max(0, min(p[1] + p[3], q[1] + q[3]) - max(p[1], q[1]))
+
+
+def inside(p, q, slack=2):
+    return p[0] >= q[0] - slack and p[1] >= q[1] - slack and p[0] + p[2] <= q[0] + q[2] + slack \
+        and p[1] + p[3] <= q[1] + q[3] + slack
+
+
+def part_box(d, part, box):
+    x, y, w, h = stage._extent(d, part)
+    k = box[2] / d.box[2]
+    return (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
+
+
+# One chapter, staged ----------------------------------------------------------------------------------------
+
+class Seen:
+    """A chapter's timeline with its frames read at most once each."""
+
+    def __init__(self, plan: story.Plan, chapter: story.Chapter, timeline: stage.Timeline, drawings: dict,
+                 start: float = 0.0):
+        self.plan, self.ch, self.tl, self.drawings = plan, chapter, timeline, drawings
+        self.start = start  # where the chapter begins in the film: times in what a finding says are the film's
+        self.byid = {a.id: a for a in timeline.tracks}
+        self.keys = list(timeline.camera)
+        self._read = {}
+
+    def frame(self, i: int):
+        if i not in self._read:
+            self._read[i] = _walk(stage.frame(self.tl, self.drawings, i), self.tl.look.colours["accent"])
+        return self._read[i]
+
+    def screen(self, who: str) -> bool:
+        return getattr(self.drawings.get(who.split(":")[0]), "screen", None) is not None
+
+    def sentence_at(self, t: float) -> int:
+        """The sentence spoken at t; in a pause, the one that comes next; after the last, the last."""
+        return next((k for k, (_, s1) in enumerate(self.tl.sentences) if t <= s1), len(self.tl.sentences) - 1)
+
+    def moving(self, i: int) -> bool:
+        """Whether the camera's view changes between frame i - 1 and frame i."""
+        a, b = stage.camera(self.tl, (i - 1) / FPS), stage.camera(self.tl, i / FPS)
+        flat = lambda v: v if len(v) == 3 else v[0] + v[1]
+        return len(a) != len(b) or max(abs(x - y) for x, y in zip(flat(a), flat(b))) > 1e-3
+
+    def when(self, t: float) -> str:
+        return f"{self.start + t:.2f} s"
+
+    def word(self, k: int, c: story.Change) -> str:
+        return self.ch.sentences[k].words[c.word] if c.word is not None else self.ch.sentences[k].words[0]
+
+
+def _close(aim) -> bool:
+    return len(aim) == 2 or abs(aim[2] - 1.0) > 1e-3
+
+
+# 1. Every field a sentence points at is read: ringed, wholly in view, at full strength, for READ ---------------
+
+def unread(s: Seen, excuse_late: bool = False, screens_only: bool = False) -> list[Finding]:
+    """Every part a sentence points at is ringed, wholly in its view, at full strength (0.9) for stage.READ
+    before its sentence's own shot is left (from its word to the next sentence's start, the ring's own end).
+    The tests' older form (`excuse_late`, `screens_only`) skipped a word said too late to be read, and
+    sentences that point at anything but fields of windows."""
+    tl, out = s.tl, []
+    for k, (s0, s1) in enumerate(tl.sentences):
+        cs = s.ch.sentences[k].changes
+        if screens_only and (not cs or any(c.verb != "point" or not s.screen(c.who) for c in cs)):
+            continue
+        points = [c for c in cs if c.verb == "point" and c.who in s.byid]
+        for c in points:
+            a, d = s.byid[c.who], s.drawings[s.byid[c.who].member]
+            onset = next((p[0] for p in a.points if p[2] == c.what and abs(p[1] - s1 - stage.FADE) < 1e-6), None)
+            if onset is None or excuse_late and onset > s1 - stage.READ - stage.FADE:
+                continue
+            lit = _lit(s, a, d, c.what, onset, s1 + stage.GAP)
+            if lit >= stage.READ - 1e-9:
+                continue
+            words, kind = s.ch.sentences[k].words, "field" if d.screen is not None else "part"
+            said = f'"{s.word(k, c)}"'
+            if c.word is not None and c.word == len(words) - 1:
+                why, fix = f"because {said} is the sentence's last word", "say it earlier in the sentence"
+            elif onset > s1 - stage.READ - stage.FADE:
+                why, fix = f"because the sentence ends {s1 - onset:.2f} s after {said}", \
+                    "say it earlier in the sentence, or give the sentence more words after it"
+            elif sum(p.who == c.who for p in points) > 2:
+                why, fix = f"one of {sum(p.who == c.who for p in points)} parts of {c.who} in one sentence", \
+                    "point at two at most in a sentence"
+            else:
+                why, fix = "the camera does not show it whole that long", ""
+            out.append(Finding(k, onset, "read", f"{c.who}.{c.what}",
+                               f"the {kind} {c.who}.{c.what} is lit in view for {lit:.2f} s of the {stage.READ} s it needs, {why}", fix))
+    return out
+
+
+def _lit(s: Seen, a, d, part, t0, t1) -> float:
+    """Seconds between t0 and t1 the part's ring is drawn at 0.9 or more, wholly inside its view, where it should
+    be, on every second frame."""
+    x, y, w, h = stage._extent(d, part)
+    pad, line = (stage.SCREEN_RING, stage.SCREEN_RING) if d.screen is not None else (2 * stage.RING, stage.RING)
+    lit = 0
+    for i in range(round(t0 * FPS), round(t1 * FPS), 2):
+        t, box = i / FPS, stage.place(a, i / FPS)
+        q = box[2] / d.box[2]
+        ox, oy = (box[0], box[1]) if d.screen is not None else (box[0] - d.box[0] * q, box[1] - d.box[1] * q)
+        ring = (ox + x * q - pad, oy + y * q - pad, w * q + 2 * pad, h * q + 2 * pad)
+        if lit * 2 / FPS >= stage.READ - 1e-9:
+            break  # read: how much longer it is lit does not matter
+        rings = s.frame(i)[2]
+        lit += any(op >= 0.9 and inside(b, v, 1.0) and abs(b[0] - v[0] - want[0]) < 3 and abs(b[1] - v[1] - want[1]) < 3
+                   and abs(b[2] - want[2]) < 3
+                   for (vx, vy, _, _), z in views(s.tl, t)
+                   for want in [((ring[0] - vx) * z - z * line / 2, (ring[1] - vy) * z - z * line / 2, ring[2] * z + z * line)]
+                   for b, op, v in rings)
+    return lit * 2 / FPS
+
+
+# 2, 3. The camera: a close shot kept to its sentence's end, one movement a sentence, never out and back --------
+
+def _about(s: Seen, k: int, aim, t: float) -> bool:
+    """Whether a camera aim shows what sentence k is about: the whole stage, or a view whose middle is on a
+    member the sentence names."""
+    if not _close(aim):
+        return True
+    named = {a for c in s.ch.sentences[k].changes for a in stage._named(c)}
+    for cx, cy, _ in (aim if len(aim) == 2 else (aim,)):
+        if not any(b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] for a in named if a in s.byid
+                   for b in [stage.place(s.byid[a], t)]):
+            return False
+    return True
+
+
+def left_early(s: Seen) -> list[Finding]:
+    """A close shot is not left before its sentence ends: no camera movement sets off inside a sentence, away
+    from a close view, toward something the sentence is not about."""
+    out = []
+    for t, aim in s.keys:
+        k = s.sentence_at(t)
+        s0, s1 = s.tl.sentences[k]
+        if s0 < t < s1 - 1 / FPS and _close(stage.camera(s.tl, t)) and not _about(s, k, aim, t + stage.CAMERA):
+            out.append(Finding(k, t, "close", "camera", f"the camera leaves its close shot at {s.when(t)}, "
+                               f"{s1 - t:.2f} s before the sentence ends" + _cause(s, k, t), _cause_fix(s, k, t)))
+    return out
+
+
+def _cause(s: Seen, k: int, t: float) -> str:
+    who = _newcomer(s, k)
+    return f", to make room for {who}, who first comes in the next sentence" if who else ""
+
+
+def _cause_fix(s: Seen, k: int, t: float) -> str:
+    who = _newcomer(s, k)
+    if not who:
+        return ""
+    nxt = s.ch.sentences[k + 1]
+    c = next(c for c in nxt.changes if who in stage._named(c))
+    return (f"give that change an @word later in the next sentence, so {who} comes in under its own words"
+            if c.word is None or c.word == 0 else f"name {who} later in the next sentence")
+
+
+def _newcomer(s: Seen, k: int) -> str:
+    """A member first named in sentence k + 1 that comes in, or makes the others move, before sentence k ends."""
+    if k + 1 >= len(s.ch.sentences):
+        return ""
+    s1 = s.tl.sentences[k][1]
+    seen = {a for o in s.ch.sentences[:k + 1] for c in o.changes for a in stage._named(c)}
+    for c in s.ch.sentences[k + 1].changes:
+        for a in stage._named(c):
+            if a not in seen and a in s.byid and (s.byid[a].enter < s1 or any(
+                    m.t0 < s1 for o in s.tl.tracks for m in o.moves if s.tl.sentences[k][0] < m.t0)):
+                return a
+    return ""
+
+
+def restless(s: Seen, every: bool = True) -> list[Finding]:
+    """The camera moves at most once a sentence (counted from the previous sentence's end to its own, a cut into
+    a split not counted), twice when the sentence points at two fields of one window, each read in turn.
+    Unless `every` is False (the tests' older form), it also never sets off for one place and turns away before
+    arriving, and never goes out and straight back to the shot it left."""
+    out, tl = [], s.tl
+    for k, (s0, s1) in enumerate(tl.sentences):
+        start = tl.sentences[k - 1][1] if k else 0.0
+        moves = sorted({round(t, 3) for t, aim in s.keys if start < t <= s1 and len(aim) == 3})
+        if every:  # keys a few frames apart are one movement: the camera has hardly set off before it turns
+            moves = [m for j, m in enumerate(moves) if not j or m - moves[j - 1] >= SWERVE]
+        pts = [c for c in s.ch.sentences[k].changes]
+        two = len(pts) == 2 and all(c.verb == "point" and s.screen(c.who) for c in pts) and len({c.who for c in pts}) == 1
+        if len(moves) > 1 + two:
+            out.append(Finding(k, moves[1], "moves", "camera", f"the camera moves {len(moves)} times for this sentence "
+                               f"(at {', '.join(f'{s.start + m:.2f}' for m in moves)} s)", _restless_fix(s, k, moves)))
+    if not every:
+        return out
+    for j in range(1, len(s.keys)):
+        (t0, a0), (t1, a1) = s.keys[j - 1], s.keys[j]
+        if SWERVE <= t1 - t0 < stage.CAMERA - 1e-6 and len(a0) == 3 and len(a1) == 3 and a1 != a0 \
+                and not _same(stage.camera(tl, t0 - 1e-6), a0) and not (j >= 2 and _same(s.keys[j - 2][1], a1)):
+            out.append(Finding(s.sentence_at(t1), t1, "swerve", "camera", f"the camera sets off at {s.when(t0)} and "
+                               f"turns away at {s.when(t1)}, {t1 - t0:.2f} s later, before it arrives"))
+        if j >= 2 and _same(s.keys[j - 2][1], a1) and not _same(a0, a1) and _close(a1) and t1 - t0 < BACK:
+            out.append(Finding(s.sentence_at(t1), t1, "back", "camera", f"the camera goes out at {s.when(t0)} and "
+                               f"straight back to the same shot at {s.when(t1)}", _back_fix(s, t0, t1)))
+    return out
+
+
+def _same(a, b) -> bool:
+    flat = lambda v: v if len(v) == 3 else v[0] + v[1]
+    return len(a) == len(b) and max(abs(x - y) for x, y in zip(flat(a), flat(b))) < 1.0
+
+
+def _back_fix(s: Seen, t0, t1) -> str:
+    k0, k1 = s.sentence_at(t0), s.sentence_at(t1)
+    if k0 == k1 and k1 and s.ch.sentences[k1].beat != s.ch.sentences[k1 - 1].beat:
+        return "the beat ends on the whole stage and the next opens on the same shot: join the two beats, or open the new one on something else"
+    return ""
+
+
+def _restless_fix(s: Seen, k: int, moves) -> str:
+    if k and s.ch.sentences[k].beat != s.ch.sentences[k - 1].beat:
+        return "the new beat goes to the whole stage and then close again: join the two beats, or open the new one on the whole stage"
+    return ""
+
+
+# 4. Nothing arrives under a moving camera, and the camera never flies toward what is not there yet -------------
+
+def early(s: Seen) -> list[Finding]:
+    """The camera never sets off toward a member that begins to come in more than LATE later, and no member
+    comes in or lands in another while the camera moves; one coming in where the camera is headed is the stage
+    showing it to us, and is judged by when the camera set off."""
+    out, tl = [], s.tl
+    for j, (t, aim) in enumerate(s.keys):
+        if not _close(aim):
+            continue
+        sights = [v for v, _ in views(replace(tl, camera=((t, aim),)), t + stage.CAMERA)]  # where it is headed
+        until = s.keys[j + 1][0] if j + 1 < len(s.keys) else tl.seconds  # while it is headed or held there
+        for a in tl.tracks:
+            if a.kind == "link" or not t + LATE < a.enter < until:
+                continue
+            box = stage.place(a, max(a.enter, t + stage.CAMERA))
+            if any(stage._overlaps(box, v) for v in sights):
+                out.append(Finding(s.sentence_at(t), t, "early", a.id, f"the camera sets off toward {a.id} at {s.when(t)}, "
+                                   f"{a.enter - t:.2f} s before it begins to come in",
+                                   f"name {a.id} earlier, so it is there before the camera goes to it"))
+    n = round(tl.seconds * FPS)
+    moving = [False] + [s.moving(i) for i in range(1, n)]
+    for a in tl.tracks:
+        if a.kind == "link":
+            continue
+        arrivals = [("comes in", a.enter, a.enter + stage.ENTER)] if a.enter > 0 else []
+        last = ""
+        for m in a.moves:
+            if m.dock and m.dock != last:
+                arrivals.append((f"lands in {m.dock}", m.t0, m.t1))
+            last = m.dock
+        for what, t0, t1 in arrivals:
+            hit = [i for i in range(max(1, math.ceil(t0 * FPS)), min(n, math.floor(t1 * FPS) + 1))
+                   if moving[i] and not (what == "comes in" and _toward(s, a, i / FPS))]
+            if hit:
+                k = s.sentence_at(t1)
+                change = next((c for c in s.ch.sentences[k].changes if a.id in stage._named(c)), None)
+                fix = "give its change an @word, so it comes on its own word after the camera has stopped" \
+                    if change is not None and change.word is None else ""
+                out.append(Finding(k, t0, "arrives", a.id, f"{a.id} {what} at {s.when(t0)} to {s.when(t1)} while the camera "
+                                   f"moves", fix))
+    return out
+
+
+def _toward(s: Seen, a, t: float) -> bool:
+    """Whether the camera, at t, is on its way to a close shot of a: the stage's own reveal of a newcomer, whose
+    timing `early` judges."""
+    key = next(((k, aim) for k, aim in reversed(s.keys) if k <= t), None)
+    if key is None or not _close(key[1]):
+        return False
+    box = stage.place(a, key[0] + stage.CAMERA)
+    return any(stage._overlaps(box, v) for v, _ in views(replace(s.tl, camera=(key,)), key[0] + stage.CAMERA))
+
+
+# 5. No view is held while what is under it moves --------------------------------------------------------------
+
+def held(s: Seen, every: bool = True) -> list[Finding]:
+    """No close view is held while members move (from its arrival, or a split's cut, to the next key). Unless
+    `every` is False (the tests' older form), no member in a close view sets off on a glide while a sentence is
+    spoken, whether the view is held or still on its way."""
+    out, tl, told = [], s.tl, set()
+    for j, (t0, aim) in enumerate(s.keys):
+        t1 = s.keys[j + 1][0] if j + 1 < len(s.keys) else tl.seconds
+        hold = t0 if len(aim) == 2 else t0 + stage.CAMERA
+        if not _close(aim) or hold >= t1:
+            continue
+        for a in tl.tracks:
+            for m in a.moves:
+                if m.t0 < t1 - 1e-6 and m.t1 > hold + 1e-6:
+                    told.add((a.id, m))
+                    out.append(Finding(s.sentence_at(max(m.t0, hold)), max(m.t0, hold), "held", a.id,
+                                       f"the camera holds a close view from {s.when(hold)} while {a.id} moves under it "
+                                       f"({s.when(m.t0)} to {s.when(m.t1)})"))
+    if every:
+        for a in tl.tracks:
+            for m in a.moves:
+                if (a.id, m) in told:
+                    continue  # already said: it moves under a held view
+                k = s.sentence_at(m.t0)
+                s0, s1 = tl.sentences[k]
+                aim = stage.camera(tl, m.t0)
+                if s0 + 0.01 < m.t0 < s1 - 0.01 and _close(aim) and any(
+                        stage._overlaps(stage.place(a, m.t0), v) for v, _ in views(tl, m.t0)) and \
+                        not any(m.t0 - 1e-6 <= t <= m.t0 + 1e-6 and not _close(x) for t, x in s.keys):
+                    out.append(Finding(k, m.t0, "glide", a.id, f"{a.id} glides at {s.when(m.t0)} to {s.when(m.t1)} under the "
+                                       f"close shot, {s1 - m.t0:.2f} s before the sentence ends" + _cause(s, k, m.t0),
+                                       _cause_fix(s, k, m.t0)))
+    return out
+
+
+# 6. Legible: a window read at its floor, words and members large enough, nothing piled up, the frame filled -----
+
+def small_screen(s: Seen, excuse_two: bool = False) -> list[Finding]:
+    """While a sentence points at a window, its type on the frame is at least LEAST_SCREEN, by the sentence's end
+    (and at 60 % through it, unless the camera is on its way then). `excuse_two`: the tests' older form, which
+    let two windows a sentence is about share the frame."""
+    out, tl = [], s.tl
+    for k, (s0, s1) in enumerate(tl.sentences):
+        about = {c.who for c in s.ch.sentences[k].changes if c.verb == "point" and s.screen(c.who) and c.who in s.byid}
+        if not about or excuse_two and len(about) > 1:
+            continue
+        for who in sorted(about):
+            a, d = s.byid[who], s.drawings[s.byid[who].member]
+            px = []
+            for t in (s0 + 0.6 * (s1 - s0), s1 - 0.1):
+                box = stage.place(a, t)
+                zs = [z for v, z in views(tl, t) if stage._overlaps(box, v)] or [stage.camera(tl, t)[-1]]
+                px.append(screens.FONT * box[2] / d.box[2] * max(zs))
+            if min(px) < LEAST_SCREEN - 0.05:
+                crowd = sorted(o.id for o, _, _ in stage.scene(tl, s1 - 0.1) if o.kind != "link" and o.id != who)
+                out.append(Finding(k, s1 - 0.1, "small", who, f"{who}'s type is {min(px):.1f} px on the frame while this "
+                                   f"sentence points at it; it needs {LEAST_SCREEN} px",
+                                   f"give {who}'s sentences a beat without {', '.join(crowd)}" if crowd else ""))
+    return out
+
+
+def too_small(s: Seen, step: int = 6) -> list[Finding]:
+    """No member at its own place is under LEAST_MEMBER of the frame's height, and no words under LEAST_TEXT;
+    a window's own type has its floor in `small_screen`."""
+    out, tl, seen = [], s.tl, set()
+    for i in range(0, round(tl.seconds * FPS), step):
+        t = i / FPS
+        z = stage.camera(tl, t)[2] if len(stage.camera(tl, t)) == 3 else 1.0
+        windows = [view(tl, t, b) for a, b, _ in stage.scene(tl, t) if a.kind == "drawing" and s.screen(a.member)]
+        for a, box, _ in stage.scene(tl, t):
+            if a.kind == "drawing" and not stage.docked(a, t) and stage.presence(a, t) > 0.99 and \
+                    max(box[2], box[3]) * z < LEAST_MEMBER * HEIGHT - 0.5 and not any(m.t0 <= t < m.t1 for m in a.moves) \
+                    and (a.id, "small") not in seen:
+                seen.add((a.id, "small"))
+                out.append(Finding(s.sentence_at(t), t, "tiny", a.id, f"{a.id} is {max(box[2], box[3]) * z:.0f} px on its "
+                                   f"longer side; a member needs {LEAST_MEMBER * HEIGHT:.0f} px"))
+        for x in s.frame(i)[0]:
+            if x[5] < LEAST_TEXT - 0.5 and (x[0], "words") not in seen and not any(inside(x[1:5], w, 4) for w in windows):
+                seen.add((x[0], "words"))
+                out.append(Finding(s.sentence_at(t), t, "tiny", x[0], f'the words "{x[0]}" are set at {x[5]:.0f} px; '
+                                   f"words need {LEAST_TEXT} px"))
+    return out
+
+
+def piled(s: Seen, pointers: bool = False, step: int = 3) -> list[Finding]:
+    """Any two members resting in others, in one host or in two, apart (a sliver of 3 % of the smaller allowed);
+    one resting in the other aside. With `pointers`, only pairs where one is a pointer (resting on something
+    itself at rest); without, pointers are left out."""
+    out, tl, seen = [], s.tl, set()
+    for i in range(0, round(tl.seconds * FPS), step):
+        t = i / FPS
+        rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
+        points = {a.id for a, _ in rest if stage.docked(s.byid[stage.docked(a, t).split(".")[0]], t)}
+        rest = [(a, b) for a, b in rest if (a.id in points) == pointers or a.id not in points]
+        for j, (a, p) in enumerate(rest):
+            for b, q in rest[j + 1:]:
+                if b.id != stage.docked(a, t).split(".")[0] and a.id != stage.docked(b, t).split(".")[0] and \
+                        overlap(p, q) > 0.03 * min(p[2] * p[3], q[2] * q[3]) and \
+                        (not pointers or a.id in points or b.id in points) and (a.id, b.id) not in seen:
+                    seen.add((a.id, b.id))
+                    out.append(Finding(s.sentence_at(t), t, "piled", f"{a.id}, {b.id}",
+                                       f"{a.id} and {b.id} rest on top of each other"))
+    return out
+
+
+def unfilled(s: Seen) -> list[Finding]:
+    """On the whole stage, near each sentence's end, the group reaches SHARE of the frame on its longer side and,
+    with a wide member beside others, on the other."""
+    out, tl = [], s.tl
+    for k, (s0, e) in enumerate(tl.sentences):
+        t = max(s0, e - 0.15)
+        aim = stage.camera(tl, t)
+        if len(aim) == 2 or aim[2] > 1:
+            continue  # a close shot is framed by the camera's own rule
+        texts = s.frame(round(t * FPS))[0]
+        boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link"] + [x[1:5] for x in texts]
+        boxes = [(max(0, x), max(0, y), min(WIDTH, x + w) - max(0, x), min(HEIGHT, y + h) - max(0, y)) for x, y, w, h in boxes]
+        if not boxes:
+            continue
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        w, h = max(b[0] + b[2] for b in boxes) - x0, max(b[1] + b[3] for b in boxes) - y0
+        here = [a for a, _, _ in stage.scene(tl, t) if a.kind != "link" and not stage.docked(a, t)]
+        band = len(here) > 1 and any(a.kind == "drawing" and s.plan.cast[a.member].size == "wide" for a in here)
+        long, other = sorted((w / WIDTH, h / HEIGHT), reverse=True)
+        if long < SHARE[0] or (other < SHARE[1] and band):
+            out.append(Finding(k, t, "fill", "stage", f"the picture fills {w / WIDTH:.0%} x {h / HEIGHT:.0%} of the frame; "
+                               f"it needs {SHARE[0]:.0%} on its longer side" + (f" and {SHARE[1]:.0%} on the other" if band else "")))
+    return out
+
+
+# 7. Mostly still ----------------------------------------------------------------------------------------------
+
+def busy(s: Seen) -> list[Finding]:
+    """Something moves (a member, or the camera) in at most BUSY of a chapter's spoken frames: a picture that
+    keeps moving under the words is not looked at. Measured with a steady synthetic voice: the fixture films
+    (drawings and code) move in 2 to 17 % of their spoken frames, the scenes of windows the camera tests use
+    in 2 to 28 % (a field's close shot is a movement a drawing's sentence does not have), and the breakers'
+    restless scenes in 32 to 49 %."""
+    share, worst = movement(s)
+    if share <= BUSY:
+        return []
+    k = max(worst, key=worst.get)
+    return [Finding(k, s.tl.sentences[k][0], "busy", "chapter", f"something moves in {100 * share:.1f} % of this "
+                    f"chapter's spoken frames, more than {100 * BUSY:.0f} %; this sentence moves the most, in "
+                    f"{100 * worst[k]:.0f} % of its frames", "fewer changes of place or of shot in a row: stay with one "
+                    "thing for two sentences before turning to the next")]
+
+
+def movement(s: Seen) -> tuple[float, dict[int, float]]:
+    """The share of spoken frames in which a member moves or the camera's view changes, and each sentence's."""
+    tl, total, moved, per = s.tl, 0, 0, {}
+    for k, (s0, s1) in enumerate(tl.sentences):
+        here = [i for i in range(math.ceil(s0 * FPS), math.floor(s1 * FPS) + 1)]
+        hit = sum(1 for i in here if any(m.t0 < i / FPS < m.t1 for a in tl.tracks for m in a.moves)
+                  or (i > math.ceil(s0 * FPS) and s.moving(i)))
+        total, moved, per[k] = total + len(here), moved + hit, hit / max(1, len(here))
+    return moved / max(1, total), per
+
+
+# All of them ---------------------------------------------------------------------------------------------------
+
+RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy)
+
+
+def check(s: Seen) -> list[Finding]:
+    """Every rule on one chapter, in the order a viewer meets them."""
+    found = [f for rule in RULES for f in rule(s)]
+    found += others(s)
+    return sorted(set(found))
+
+
+def others(s: Seen) -> list[Finding]:
+    """Findings that other modules make about their own kinds of cast member join the list here: each such
+    module exposes a function of the staged chapter that returns `Finding`s, and is called from this one."""
+    return []
+
+
+# The command ---------------------------------------------------------------------------------------------------
+
+def lint(root: Path, only: int | None = None) -> list[dict]:
+    """Every finding in the film as its folder's text stands now, numbered as `sheet` numbers sentences (from 1
+    across the film) and timed in seconds into the film."""
+    from . import make
+    if not (root / "plan.txt").is_file():
+        raise SystemExit(f"film: {root / 'plan.txt'} is missing")
+    plan, _, _ = make.from_disk(make.Folder(root))
+    if only is not None and not 1 <= only <= len(plan.heads):
+        raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
+    out, first, start = [], 0, 0.0
+    for n, (ch, tl, d) in enumerate(make.staged(root), 1):
+        if only is None or n == only:
+            for f in check(Seen(plan, ch, tl, d, start)):
+                out.append({"sentence": first + f.sentence + 1, "seconds": round(start + f.t, 2), "chapter": n,
+                            **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
+        first, start = first + len(ch.sentences), start + tl.seconds
+    return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
+
+
+def line(f: dict) -> str:
+    return f"sentence {f['sentence']} ({f['seconds']:.1f} s): {f['says']}" + (f"; {f['fix']}" if f["fix"] else "")
+
+
+def main(root: Path, only: int | None, as_json: bool) -> int:
+    """0 with no findings, 1 with findings, 2 when the folder cannot be staged."""
+    try:
+        found = lint(root, only)
+    except SystemExit as e:
+        print(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged", file=sys.stderr)
+        return 2
+    except Exception as e:  # a text that stages to an error (two members overlapping, a voice that will not start)
+        print(f"film: {root} cannot be staged: {e}", file=sys.stderr)
+        return 2
+    if as_json:
+        print(json.dumps(found, indent=1))
+    else:
+        for f in found:
+            print(line(f))
+    return 1 if found else 0

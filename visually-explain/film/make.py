@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, folder, screens, sound, story, words, writers
+from . import cast, folder, lint, screens, sound, story, words, writers
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -400,7 +400,13 @@ def main(argv=None) -> int:
     which.add_argument("--sentence", type=int)
     which.add_argument("--at", type=float)
     r.add_argument("--out", type=Path)
+    r = sub.add_parser("lint", help="what a viewer would see wrong in motion, sentence by sentence; exit 1 with findings")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
+    r.add_argument("--json", action="store_true", help="the findings as a list of objects")
     a = p.parse_args(argv)
+    if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
+        sys.exit(lint.main(a.film, a.chapter, a.json))
 
     async def run():
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
