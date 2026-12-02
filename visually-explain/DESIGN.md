@@ -159,7 +159,11 @@ Each refusal names the line and the reason, and the writer gets one more turn wi
 A cast member, pose, part or code block that the plan does not declare. An `@word` its sentence does
 not contain. A third change in one sentence. A sentence over 24 words. A value over 14 characters. A
 term used before the sentence that marks it, or marked by a chapter that does not own it. A cast
-member no chapter uses.
+member no chapter uses: in a film being made, that member is left out of the plan instead, unless too
+few would be left or an H line names it (`story.trimmed`), since a writer sent back to fit it in spends
+a turn on a sentence the film does not need. A member named like a word of the changes (`home`, `hold`).
+What code can repair is not sent back: a browser named another way (`Browsers`, `Chrome`); another kind
+of application (a spreadsheet, a desktop) is refused, since `excel` and `windows` are one vendor's.
 
 ## What the stage decides (and nobody writes)
 

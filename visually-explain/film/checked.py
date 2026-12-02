@@ -464,9 +464,10 @@ def declared(seens) -> list[dict]:
         shown = []
         for s in seens:
             shown += [{"start": s.start + a, "end": s.start + b, "box": list(box), "window": who,
-                       "labels": list(screens.labels(s.drawings[who.split(":")[0]].screen)),
+                       "labels": list(labels),
                        **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
-                      for who, a, b, box, view, to in stage.standing(s.tl, s.drawings)]
+                      for who, a, b, box, view, to in stage.standing(s.tl, s.drawings)
+                      if (labels := screens.labels(s.drawings[who.split(":")[0]].screen))]  # as make.assemble
         cache["_declared"] = folder.windows(shown)
     return cache["_declared"]
 

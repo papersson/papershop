@@ -1,0 +1,47 @@
+B The browser holds a web address, and the resolver goes looking.
+S A web address sits typed in the browser, and the computer still has no server to talk to.
+> browser.web_address (www.example.com) @address
+S What happens between typing and knowing is *DNS*, a lookup from name to number.
+> browser.web_address @DNS
+S The name is a *domain name*.
+> browser.web_address @domain
+S A *resolver* does the asking for the browser.
+> resolver.waiting
+
+B The root server points to com.
+S It asks the *root server* about www.example.com.
+> resolver.asking
+> root_server.idle
+S The root server knows only who runs each ending, like com.
+> root_server.window
+S So it answers: ask the *TLD server* for com.
+> root_server.answering (ask TLD: com)
+> tld_server.idle
+
+B The TLD server points to example.com.
+S The resolver asks the TLD server.
+> resolver.holding_referral
+S It knows who runs each name under com, and nothing more.
+> tld_server.window
+S So it answers: ask the *authoritative server* for example.com.
+> tld_server.answering (ask example)
+> auth_server.idle
+
+B The authoritative server gives the address.
+S The resolver asks the authoritative server.
+> resolver.asking
+S This one holds the real *IP address*.
+> auth_server.window
+S It answers 192 dot 0 dot 2 dot 10.
+> auth_server.answering (192.0.2.10)
+S The resolver tucks it in its satchel.
+> resolver.holding_address (192.0.2.10)
+
+B Three answers, one address.
+S Three questions, three answers, one address.
+> root_server.referral_card
+> tld_server.referral_card
+S Each server pointed onward, until the last one gave the number.
+> auth_server.address_card
+S The name www.example.com became 192 dot 0 dot 2 dot 10, and the browser can talk to that server.
+> resolver.satchel (192.0.2.10) @became

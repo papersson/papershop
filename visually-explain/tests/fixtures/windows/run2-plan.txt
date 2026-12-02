@@ -1,0 +1,15 @@
+T What happens between typing a web address and my computer knowing which server to talk to?
+R A resolver asks a chain of DNS servers, root server then TLD server then authoritative server, and each one points to the next until the last gives the IP address for the domain name.
+X You type www.example.com. The resolver asks the root server, which does not know the address but says to ask the TLD server for .com. The TLD server says to ask the authoritative server for example.com. The authoritative server answers that www.example.com is 203.0.113.7. That is 3 questions and 3 replies: 2 referrals, then 1 answer. The browser then talks to 203.0.113.7.
+L night | cool, technical, quiet
+C browser_tab | the browser where the web address is typed | address_bar, page_area | blank, typed, waiting | wide
+C resolver | the resolver, a courier with a notebook that asks on the computer's behalf | satchel, notebook | waiting, asking, carrying_answer | medium
+C root_server | the root server, a desk at the start of the chain | window, referral_slot | closed, handing_over | medium
+C tld_server | the TLD server for .com, a desk in the middle of the chain | window, referral_slot | closed, handing_over | medium
+C auth_server | the authoritative server for example.com, a desk at the end of the chain | window, answer_slot | closed, handing_over | medium
+C reply_card | a reply card passed back to the resolver | label, written_value | referral_com, referral_example, address | small
+W browser | the browser's address bar | browser
+ title New Tab
+ url www.example.com
+ field address_bar | Address | | www.example.com
+H 1 The resolver does not know the IP address, so it follows referrals from the root server to the TLD server to the authoritative server until one of them answers with it. | DNS, domain name, resolver, root server, TLD server, authoritative server, IP address | opens: browser_tab alone on a nearly empty screen, typed with www.example.com | closes: resolver carrying_answer holding reply_card address 203.0.113.7 in front of browser_tab typed www.example.com, with root_server, tld_server and auth_server in a row behind it each handing_over

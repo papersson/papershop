@@ -1,0 +1,45 @@
+B Between typing a web address and the computer knowing which server to talk to, there's only a name.
+S Between typing a web address and the computer knowing which server to talk to, there's only a name.
+> browser.shown (www.example.com) @address
+S That name is a *domain name*, and a computer can't connect to it.
+> browser.shown (Looking up host…) @domain
+S Turning it into a number is a *DNS lookup*.
+> browser.reload @lookup
+
+B The resolver starts at the top.
+S A *resolver* does the asking for the computer.
+> resolver.waiting (asking) @resolver
+S It starts at a *root server*, which knows who handles each ending.
+> root_server.closed @root
+> resolver -- root_server @ending
+S The root server points to the server for dot com.
+> root_server.pointing @points
+
+B The next server narrows it down.
+S So the resolver asks a *TLD server*, which knows who handles names ending in dot com.
+> resolver.asking @asks
+> resolver -- tld_server @TLD
+S It can't give the number, only the next step.
+> tld_server.closed @number
+S That one points to the server for example dot com.
+> tld_server.pointing @points
+
+B The last server knows.
+S Last comes the *authoritative server*, which holds the real record.
+> resolver -- auth_server @authoritative
+S It hands over 93 dot 184 dot 216 dot 34.
+> auth_server.handing_over @hands
+> ip_card.written (93.184.216.34) @93
+S That number is the *IP address*.
+> ip_card.digits @address
+
+B The browser can finally connect.
+S The resolver holds the answer.
+> resolver.holding_answer @holds
+> resolver.notebook @answer
+S Each server only pointed onward, until the last one knew.
+> root_server.pointer @pointed
+> tld_server.pointer @onward
+S The browser now connects to 93 dot 184 dot 216 dot 34.
+> auth_server.record_card @connects
+> browser.reload @browser

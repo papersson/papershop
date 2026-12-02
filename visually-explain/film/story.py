@@ -213,6 +213,13 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
     lines = text.splitlines()
+
+    def word_id(k, mid):
+        """A member named like a word of the changes could not be told from it: `x -> home` sends x back to its
+        place, so a member called home would never count as used, and `> hold` is no member's change."""
+        if mid in RESERVED:
+            raise Refusal(k, f"{mid!r} is a word of the changes ({', '.join(sorted(RESERVED))}), so a chapter could "
+                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}")
     i = 0
     while i < len(lines):
         k, line = i + 1, lines[i].rstrip()
@@ -239,6 +246,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             cid, parts, poses = f[0], _list(f[2]), _list(f[3])
             if not re.fullmatch(NAME, cid):
                 raise Refusal(k, f"cast id {cid!r} must be lower_snake")
+            word_id(k, cid)
             if cid in cast or cid in code:
                 raise Refusal(k, f"{cid!r} is declared twice")
             if not parts or not poses:
@@ -255,6 +263,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             m = re.fullmatch(rf"({NAME}) (\S+)", body)
             if not m:
                 raise Refusal(k, "a code line is: K id language, then the code, each line indented by one space")
+            word_id(k, m[1])
             if m[1] in cast or m[1] in code:
                 raise Refusal(k, f"{m[1]!r} is declared twice")
             body_lines = []
@@ -275,6 +284,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                                  "then its lines, each indented by one space")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"screen id {f[0]!r} must be lower_snake")
+            word_id(k, f[0])
             if f[0] in cast or f[0] in code:
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             body_lines = []
@@ -292,6 +302,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"figure id {f[0]!r} must be lower_snake")
+            word_id(k, f[0])
             if f[0] in cast or f[0] in code or f[0] in figures:
                 raise Refusal(k, f"{f[0]!r} is declared twice")
             if f[0] not in (drawings or {}):
@@ -403,8 +414,11 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         fail(f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
              f"its parts {', '.join(member_.parts)}")
     value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
-    if m[3] or len(value) > most:
-        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters")
+    if m[3] or len(value) > most:  # a long value on a drawing, even one the plan wrote: say what to do instead
+        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters" + (
+            "" if m[3] else f", even where the plan writes it longer: show a shorter form of it on {base}" +
+            (f", and the whole of it typed into a part of {', '.join(plan.screens)} (up to {SCREEN_VALUE})"
+             if plan.screens and base not in plan.screens else "")))
     return Change("pose" if verb in member_.poses else "point", who, verb, value, word)
 
 
@@ -430,9 +444,11 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
-    request, a one-chapter film must name it (check_request); a longer film is checked once all are in."""
+    request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
+    one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
+    leaves the idle members out of the plan instead (trimmed)."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -462,7 +478,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
 
     def long_beat():
         here = [s for s in sentences if s.beat == len(beats) - 1]
-        named = {w.split(".")[0] for s in here for c in s.changes for w in (c.who, c.what if c.verb in ("move", "link") else "") if w}
+        named = {w.split(".")[0] for s in here for c in s.changes
+                 for w in (c.who, c.what if c.verb in ("move", "link") else "") if w and w != "home"}  # home is a place
         shown = {w.split(":")[0] for w in named} & set(plan.screens)
         drawn = sorted(w for w in named if w.split(":")[0] not in plan.screens)
         if beats and shown and len(drawn) > MOST_BESIDE:
@@ -616,7 +633,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "") -> Chapter:
                       tuple((b, t) for b, t, _ in cards))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
         try:
-            check_cast(plan, [named(chapter)])
+            if idle:
+                check_cast(plan, [named(chapter)])
         except Refusal as r:
             refusals.append(Refusal(end, r.reason))
         try:
@@ -640,6 +658,36 @@ def check_cast(plan: Plan, used: list[set[str]]) -> None:
     idle = [m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)]
     if idle:
         raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan")
+
+
+def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
+    """The plan without the members no chapter uses (`named` of each), as plan.txt will read it back. A member
+    the chapters told their story without costs a drawing nobody sees; sending the writer back to fit it in
+    costs a turn and a sentence that serves the plan, not the film. When what is left is no plan (too few
+    members), check_cast's Refusal, so the writer uses them after all."""
+    idle = {m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)}
+    if not idle:
+        return plan
+    pictured = " ".join(f"{h.point} {h.opens} {h.closes}" for h in plan.heads)
+    if named_there := sorted(m for m in idle if re.search(rf"(?<!\w){re.escape(m)}(?!\w)", pictured)):
+        # an H line names it by id (a closing picture holds it): left out, the plan would speak of what it no
+        # longer declares, and a redo or a polisher would read that picture; so the writer uses it, as before
+        raise Refusal(0, f"no chapter uses {', '.join(sorted(idle))}; use each cast member or leave it out of the plan "
+                         f"(the plan's H line names {', '.join(named_there)}, so the film needs it)")
+    keep = lambda d: {k: v for k, v in d.items() if k not in idle}
+    left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
+                keep(plan.screens), keep(plan.figures))
+    try:
+        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()})
+    except Refusal:
+        check_cast(plan, used)
+        raise
+
+
+def left_out(plan: Plan, left: Plan) -> list[str]:
+    """The members, code blocks and figures `plan` declares and `left` (its trimmed form) does not."""
+    ids = lambda p: set(p.cast) | set(p.code) | set(p.figures)
+    return sorted(ids(plan) - ids(left))
 
 
 def plan_text(plan: Plan) -> str:

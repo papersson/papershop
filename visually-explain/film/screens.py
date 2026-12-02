@@ -19,6 +19,12 @@ from xml.sax.saxutils import escape, unescape
 from . import story
 
 APPS = ("windows", "browser", "excel")
+# A writer's other names for an application this module draws. Only browsers: the browser's chrome is no one
+# vendor's. A spreadsheet or a desktop window named another way is refused with the list, since `excel` and
+# `windows` draw one vendor's chrome and labels (Excel's ribbon reaches the manifest), which a Google Sheet or a
+# Mac window is not.
+ALIASES = {"browsers": "browser", "web": "browser", "web browser": "browser", "chrome": "browser", "firefox": "browser",
+           "safari": "browser", "edge": "browser"}
 W = 1600            # a screen's width in its own units, at the most; its height follows from what it holds
 TALL = 560          # the least height of a window W wide; a narrower one, in proportion
 FONT = 21           # body type, in screen units: a screen alone is shown at about its own size
@@ -87,8 +93,18 @@ class Screen:
     source: tuple[str, ...] = ()  # its lines as the plan wrote them
 
     @property
+    def address(self) -> bool:
+        """A browser's address bar is a part, `url`, typed into and pointed at like a field: a film about the
+        web points at the address first. A part the plan itself names url (a field, a select, a button called
+        URL) keeps the name, and the address is then drawn as before, as no part."""
+        own = {i.id for _, items in self.columns for i in items} | {slug(b) for b in self.buttons} | \
+            ({self.select[0]} if self.select else set())
+        return self.app == "browser" and bool(self.url) and "url" not in own
+
+    @property
     def parts(self) -> tuple[str, ...]:
-        out = [self.select[0]] if self.select else []
+        out = ["url"] if self.address else []
+        out += [self.select[0]] if self.select else []
         out += [slug(b) for b in self.buttons]
         out += [i.id for _, items in self.columns for i in items if i.id]
         return tuple(out)
@@ -104,7 +120,9 @@ FLAGS = {"list", "readonly", "short", "mandatory", "wrong"}
 
 
 def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
-    """A W record's indented lines, or a Refusal naming the line (k: the W line's number)."""
+    """A W record's indented lines, or a Refusal naming the line (k: the W line's number). An application named
+    another way (Browsers, Chrome, a spreadsheet) is read as the one it is, not sent back."""
+    app = ALIASES.get(app.strip().lower(), app.strip().lower())
     if app not in APPS:
         raise story.Refusal(k, f"screen {sid}: app {app!r} is not one of {', '.join(APPS)}")
     if not lines:
@@ -170,7 +188,7 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
                 column().append(Item("prop", pid, f[1], f[2]))
     cols = tuple((t, tuple(items)) for t, items in s.pop("columns"))
     screen = Screen(sid, app, columns=cols, source=tuple(lines), **{k_: v for k_, v in s.items()})
-    names = [screen.select[0]] if screen.select else []
+    names = (["url"] if screen.address else []) + ([screen.select[0]] if screen.select else [])
     for b in screen.buttons:
         if slug(b) in names or slug(b) in seen:
             raise story.Refusal(k, f"screen {sid}: button {b!r} has the same part id as another part, {slug(b)}")
@@ -294,9 +312,14 @@ def _layout(s: Screen, width: int) -> Layout:
             add(_caret(sx + 306, 101, p["muted"]))
     elif s.app == "browser":
         add(_rect(0, 0, width, 40, p["bar"]) + _rect(70, 6, 300, 34, p["menu"], rx=8) + _text(90, 29, fit(s.title, 260, SMALL), SMALL, p["bar_text"]))
-        add(_rect(0, 40, width, 46, p["menu"]) + _text(22, 70, "←", FONT - 2, p["muted"])
-            + _rect(110, 48, width - 140, 30, p["readonly"], rx=15) + _text(134, 69, fit(s.url, width - 200, SMALL), SMALL, p["text"])
-            + _hline(0, 86, width, p["rule"]))
+        add(_rect(0, 40, width, 46, p["menu"]) + _text(22, 70, "←", FONT - 2, p["muted"]) + _hline(0, 86, width, p["rule"]))
+        bar = _rect(110, 48, width - 140, 30, p["readonly"], rx=15)
+        if s.address:  # the address is a part: its value is set in its slot, as a field's is
+            add(bar, "url")
+            out.boxes["url"] = (110, 48, width - 140, 30)
+            out.slots["url"] = (134, 69, width - 200, SMALL, p["text"])
+        else:
+            add(bar + _text(134, 69, fit(s.url, width - 200, SMALL), SMALL, p["text"]))
         y = 86
     else:  # excel
         add(_rect(0, 0, width, 40, p["bar"]) + _rect(14, 9, 24, 24, p["side"], rx=3) + _text(26, 27, "X", SMALL, p["side_text"], 700, "middle")
@@ -366,11 +389,12 @@ def _layout(s: Screen, width: int) -> Layout:
             need(tx)
         add(tabs + _hline(x0 - 10, y + 42, width - x0 - PAD + 20, p["rule"]))
         y += 62
-    # The columns: widths from what each holds, scaled to the room there is.
+    # The columns: widths from what each holds, scaled to the room there is. A window may have none: a browser
+    # whose parts are its address and buttons, a form whose parts are its buttons.
     room = width - x0 - PAD
     wants = [_want(items) for _, items in s.columns]
     gap = 40
-    k = (room - gap * (len(wants) - 1)) / sum(wants)
+    k = (room - gap * (len(wants) - 1)) / sum(wants) if wants else 1.0
     cx, bottom = x0, y
     for (title, items), want in zip(s.columns, wants):
         cw, cy = want * k, y
@@ -607,6 +631,8 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
     lay = laid(s)
     p = PALETTES[s.app]
     defaults = {i.id: i.value for _, items in s.columns for i in items if i.id}
+    if s.address:
+        defaults["url"] = s.url
     if s.select:
         defaults[s.select[0]] = s.select[1]
     words = []

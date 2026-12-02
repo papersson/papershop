@@ -49,7 +49,7 @@ def test_a_screen_is_a_cast_member_whose_parts_are_its_fields():
     p = plan()
     assert p.cast["desk"].size == "screen" and p.cast["desk"].poses == ("shown",)
     assert p.cast["desk"].parts == ("branch", "patron", "barcode", "due", "holds")
-    assert p.cast["catalogue"].parts == ("edit", "check_in", "note", "status")
+    assert p.cast["catalogue"].parts == ("url", "edit", "check_in", "note", "status")  # a browser's address bar too
 
 
 def test_the_plan_writes_its_screens_back_as_it_read_them():

@@ -173,6 +173,11 @@ async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter
 async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, Path]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
     ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
+    if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
+        # a member the one chapter told its story without is left out of the plan, not written in (writers.kept)
+        log({"what": "cast", "left out": story.left_out(film.plan, left)})
+        film.plan = left
+        film.f.write("plan.txt", story.plan_text(left))
     if fresh:
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
@@ -212,9 +217,10 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
         "frames": frames.frame_count(tl), "keys": list(tl.keys), "chapter": n,  # chapter: for Folder.tidy
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                       for s, (a, b) in zip(ch.sentences, tl.sentences)],
-        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen)),
+        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(labels),
                      "window": who, **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
-                    for who, a, b, box, view, to in stage.standing(tl, drawings)]})
+                    for who, a, b, box, view, to in stage.standing(tl, drawings)
+                    if (labels := screens.labels(drawings[who.split(":")[0]].screen))]})  # a window of no labels excuses none
 
 
 async def finish(film: Film, entries: list[Path]) -> None:
