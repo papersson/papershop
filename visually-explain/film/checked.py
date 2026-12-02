@@ -507,7 +507,12 @@ CROWD_PARTS, CROWD_WORDS = 7, 12  # parts a figure's earlier sentences showed, a
 # 8 and 21), which they called cluttered, are reported; its other thirteen are not (at most 5 and 6), nor the
 # first test's sky film (at most 9 parts with 11 words, or 8 with 10), nor the three invented figure chapters (at
 # most 5 and 11). The first test's secret film is reported three times (7-10 parts, 12-18 words) on a board the
-# judges passed.
+# judges passed. A second round (two more judged-crowded frames, five polished films) found no better measure:
+# every part on screen weighted by its strength, lines of text, words, the share of the frame inked, the share
+# this sentence names, and the built parts weighted by strength all put judged-crowded frames among passed ones
+# (one judged crowded at 5 weighted parts and 10 words, passed ones at up to 10 and 21), and neighbouring
+# sentences with near-equal measures got opposite verdicts. What changed is the advice: quieting the built parts
+# cleared this rule on a judged-crowded frame and did not clear the judges.
 FULL = 0.8  # a part at this strength or more is at full strength: neither quiet nor on its way
 
 
@@ -547,8 +552,9 @@ def crowded(seens) -> list[tuple]:
                             f"{parts} parts earlier sentences showed ({', '.join(built[:6])}{', …' if parts > 6 else ''}) "
                             f"stay at full strength, {said} words, while this sentence is about "
                             f"{', '.join(sorted(named)) or 'something else'}",
-                            f"quiet or hide what earlier sentences built: `{fid}.quiet {', '.join(built[:3])}` stays "
-                            "until changed; a `look` only lasts its sentence"))
+                            f"hide what is finished (`{fid}.hide {', '.join(built[:3])}`), or give this step its own "
+                            "picture; a `quiet` leaves it all on screen, which viewers still find crowded, and a "
+                            "`look` only lasts its sentence"))
     return out
 
 

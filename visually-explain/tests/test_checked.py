@@ -90,7 +90,8 @@ def test_what_earlier_sentences_built_left_at_full_strength_is_a_crowded_frame_a
     monkeypatch.setattr(checked, "CROWD_PARTS", 3)
     monkeypatch.setattr(checked, "CROWD_WORDS", 10)
     (k, t, rule, who, says, fix), = checked.crowded([_hash_figure(F.HASH)])
-    assert k == 9 and who == "hashing" and says.startswith("3 parts earlier sentences showed") and "quiet" in fix
+    assert k == 9 and who == "hashing" and says.startswith("3 parts earlier sentences showed")
+    assert fix.startswith("hide what is finished (`hashing.hide") and "own picture" in fix
     calm = F.HASH.replace("> hashing.look mod @nothing\n", "> hashing.look mod @nothing\n> hashing.quiet sum, func_name @nothing\n")
     assert checked.crowded([_hash_figure(calm)]) == []
 
