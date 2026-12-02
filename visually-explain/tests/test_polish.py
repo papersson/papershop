@@ -546,14 +546,26 @@ def test_the_polishing_pass_climbs_against_a_frozen_card_and_a_judge_that_has_pa
     text = " ".join(POLISH.read_text().split())
     for must in ("film score sketch --save polish/baseline.json", "film score polished --against polish/baseline.json",
                  "--save polish/baseline.json --why", "--cut", "film judge pair", "film judge verdict",
-                 "film judge add", "film judge score PICKS NAME --round N", "both orders", "licence",
-                 "polish/rounds.md", "not seen"):
+                 "film judge add", "film judge score PICKS NAME", "--licence PICKS/NAME.licence.json",
+                 "both orders", "licence", "polish/rounds.md", "not seen",
+                 # how the field teaches it, and what a search may carry
+                 "How the field teaches it", "only the public name of the concept",
+                 "never anything from the user's source, request or material", "marked as from memory",
+                 # when to stop: never on pairs waiting, never on votes, not before the readers
+                 "Pairs waiting for the user never end the pass", "fresh readers have had at least one turn",
+                 "every finding is cleared or answered",
+                 # a pair sent to the user keeps its new version
+                 "cp -r polished polish/rounds/K/film",
+                 # the judge's answer stays with the judge until the user has picked
+                 "never open the answer files yourself", "reach the user only after they have picked"):
         assert must in text, must
-    # the card frozen before the first render; answers sealed before the user's pick is added; the judge scored on
-    # those picks before the taste file absorbs them
+    # the card frozen before the first render; the field read before the notes; answers sealed before the user's
+    # pick is added; the judge scored on those picks before the taste file absorbs them
     assert text.index("film score sketch --save") < text.index("film render")
-    assert text.index("film judge verdict") < text.index("film judge add")
-    assert text.index("film judge score PICKS NAME --round N") < text.index("offer back one line for the taste file")
+    assert text.index("How the field teaches it") < text.index("One page of notes")
+    assert text.index("film judge verdict") < text.index("film judge add") < text.index("film judge score PICKS NAME")
+    assert text.index("film judge score PICKS NAME") < text.index("offer back one line for the taste file")
+    assert "--round N" not in text  # a licence is earned across films, not one sitting
 
 
 def test_every_command_in_the_polishing_procedure_takes_the_flags_it_is_written_with():
