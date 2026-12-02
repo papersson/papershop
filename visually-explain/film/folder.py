@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, story, words
+from . import cast, screens, story, words
 from .pictures import frames
 
 HELPERS = ["voice pool (film.words) kept warm between films, idle for at most 30 minutes"]
@@ -123,12 +123,13 @@ class Folder:
 def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
     """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first."""
     metas = [json.loads((e / "meta.json").read_text()) for e in entries]
-    chapters, sentences, sounds, t = [], [], [], 0.0
+    chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
         chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
         sentences += [{"text": s["text"], "start": round(t + s["start"], 4), "end": round(t + s["end"], 4),
                        "chapter": n, "introduces": s["introduces"]} for s in m["sentences"]]
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
+        shown += [{**s, "start": round(t + s["start"], 4), "end": round(t + s["end"], 4)} for s in m.get("screens", ())]
         t += m["frames"] / frames.FPS
     fx = np.concatenate([_fit(np.load(e / "fx.npy"), m["frames"]) for e, m in zip(entries, metas)])
     if sounds:
@@ -137,10 +138,33 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
         os.replace(tmp, folder / "sfx.wav")
-    folder.write("film.json", json.dumps({"chapters": chapters, "sentences": sentences, "sounds": sounds,
-                                          "helpers": HELPERS}, indent=1))
+    manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}
+    if shown := windows(shown):  # a film without a window writes exactly what it did before
+        manifest["screens"] = shown
+    folder.write("film.json", json.dumps(manifest, indent=1))
     frames.join([e / "pic.mp4" for e in entries], [e / "sound.m4a" for e in entries], folder / "film.mp4")
     return folder / "film.mp4"
+
+
+MOST_FRAME = 0.75  # of the frame, at most, the windows shown at once cover together (verifier/INTERFACE.md)
+
+
+def windows(shown: list[dict]) -> list[dict]:
+    """The manifest's `screens`, each window's still stretches (stage.standing) with its labels, kept within what
+    the test accepts: a window with no label it can take is not declared, and a stretch is left out when, with
+    the windows already declared at that time, they would overlap, cover more than MOST_FRAME of the frame or
+    hold more than screens.MOST_LABELS labels. Leaving a window out only ever asks more of the film."""
+    out = []
+    for s in sorted(shown, key=lambda s: (s["start"], s["box"])):
+        x, y, w, h = s["box"]
+        with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
+        if not s["labels"] or any(max(x, o["box"][0]) < min(x + w, o["box"][0] + o["box"][2]) and
+                                  max(y, o["box"][1]) < min(y + h, o["box"][1] + o["box"][3]) for o in with_) \
+                or w * h + sum(o["box"][2] * o["box"][3] for o in with_) > MOST_FRAME * 1920 * 1080 \
+                or len(s["labels"]) + sum(len(o["labels"]) for o in with_) > screens.MOST_LABELS:
+            continue
+        out.append(s)
+    return out
 
 
 def _fit(x: np.ndarray, n_frames: int) -> np.ndarray:

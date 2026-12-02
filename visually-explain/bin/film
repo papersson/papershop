@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The film maker's command: `film make --request TEXT --minutes N --out DIR [--source FILE] [--audience TEXT]` and
-# `film redo --film DIR --chapter N [--note TEXT]` (verifier/INTERFACE.md); `render`, `sheet` and `still` for
+# `film redo --film DIR --chapter N [--note TEXT]` (verifier/INTERFACE.md); `render`, `sheet`, `still` and `lint` for
 # polishing (DESIGN.md, "Polishing: the levers"). ffmpeg and film-raster are
 # the flake's, linked into .cache/tools by script/bootstrap; without those links they come from the
 # flake's shell, which costs seconds. claude comes from the caller's PATH, kept behind them.

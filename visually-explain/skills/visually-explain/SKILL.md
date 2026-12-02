@@ -26,5 +26,6 @@ To look and polish (no model calls):
 - `bin/film render <folder> [--chapter N]`: the film again from the text files in its folder, after editing them.
 - `bin/film sheet <folder> [--out PNG]`: one numbered still per sentence, nine to a sheet; prints which sheet holds which sentences.
 - `bin/film still <folder> --sentence N | --at SECONDS [--out PNG]`: one frame at full size.
+- `bin/film lint <folder> [--chapter N] [--json]`: what is wrong in motion, which no still shows (a field lit too briefly, the camera moving twice), one line per finding with the sentence's number and what to rewrite; exit 1 when it finds something.
 
 On failure, the last stderr lines say why; tell them plainly.

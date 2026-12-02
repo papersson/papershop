@@ -8,27 +8,21 @@ from __future__ import annotations
 
 import math
 import re
-import xml.etree.ElementTree as ET
 from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from film import cast, story, words
+from film import cast, lint, story, words
+from film.lint import LEAST_LINE, LEAST_TEXT, inside, overlap, part_box, read, view  # noqa: F401  (the frame's reading)
 from film.pictures import stage
 from film.pictures.stage import FPS, HEIGHT, WIDTH
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FILMS = ("hash", "mrna", "tcp", "fridge", "chain", "closure", "tcp2")  # chain: a key hung on another key in a bucket;
 # closure: a code panel beside drawings; tcp2: an envelope with two numbered fields resting in a server (judged runs)
-LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a third, so 11 px, the smallest
-                 # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
-LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
 LEAST_QUIET = 4.5  # contrast of a quiet member's ink against the paper: WCAG AA for text, so its words read
-SHARE = (0.7, 0.5)  # the group reaches this share of the frame on its longer side; with a wide member, which can go
-                    # under or beside the rest, this on the other (a line of round members cannot be taller without
-                    # being smaller). A lone member keeps room under it for its value, so 0.7, not the safe area's 0.84
 
 
 def speak(s: story.Sentence) -> words.Spoken:
@@ -61,89 +55,14 @@ def film(name, n=1):
 
 # Reading a frame's SVG: every shape and every piece of type, where it is on the 1080p frame ----------
 
-def _affine(text):
-    m = np.eye(3)
-    for op, args in re.findall(r"(\w+)\(([^)]*)\)", text or ""):
-        v = [float(x) for x in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", args)]
-        if op == "translate":
-            n = np.array([[1, 0, v[0]], [0, 1, v[1] if len(v) > 1 else 0], [0, 0, 1]])
-        elif op == "scale":
-            n = np.diag([v[0], v[1] if len(v) > 1 else v[0], 1])
-        elif op == "rotate":
-            a = math.radians(v[0])
-            c, s = math.cos(a), math.sin(a)
-            r = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
-            if len(v) == 3:
-                t = np.array([[1, 0, v[1]], [0, 1, v[2]], [0, 0, 1]])
-                r = t @ r @ np.linalg.inv(t)
-            n = r
-        else:  # matrix
-            n = np.array([[v[0], v[2], v[4]], [v[1], v[3], v[5]], [0, 0, 1]])
-        m = m @ n
-    return m
-
-
-def read(svg):
-    """(texts, strokes): each text as (words, x, y, w, h, font size) in frame px, its box from Geist Mono's advance;
-    each stroked shape's line width in frame px."""
-    texts, strokes = [], []
-
-    def walk(el, m, sw, stroke, op):
-        if el.get("viewBox"):  # the frame, or one half of a split: its own view of the stage
-            x, y, w, h = (float(el.get(a, 0)) for a in ("x", "y", "width", "height"))
-            vx, vy, vw, vh = map(float, el.get("viewBox").split())
-            m = m @ np.array([[w / vw, 0, x - vx * w / vw], [0, h / vh, y - vy * h / vh], [0, 0, 1]])
-        m = m @ _affine(el.get("transform"))
-        sw = float(el.get("stroke-width", sw))
-        stroke = el.get("stroke", stroke)
-        op *= float(el.get("opacity", 1))
-        tag = el.tag.split("}")[-1]
-        k = math.sqrt(abs(np.linalg.det(m[:2, :2])))
-        if tag == "text":
-            content = "".join(el.itertext())
-            f = float(el.get("font-size", 16)) * k
-            x, y = (m @ [float(el.get("x", 0)), float(el.get("y", 0)), 1])[:2]
-            w = len(content) * 0.6 * f
-            x0 = x - w / 2 if el.get("text-anchor") == "middle" else x
-            if op > 0.05:  # its box: cap height and a little below, where two lines' type would touch
-                texts.append((content, x0, y - 0.72 * f, w, 0.8 * f, f))
-            return
-        if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
-                and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
-            strokes.append(sw * k)
-        for c in el:
-            walk(c, m, sw, stroke, op)
-
-    walk(ET.fromstring(svg), np.eye(3), 1.0, None, 1.0)
-    return texts, strokes
-
-
-def view(tl, t, box):
-    """A stage box as the camera shows it on the frame; in a split, in the half that shows its middle."""
-    aim = stage.camera(tl, t)
-    vs, tall = (aim, HEIGHT / 2) if len(aim) == 2 else ((aim,), HEIGHT)
-    j = next((j for j, (_, cy, z) in enumerate(vs) if abs(box[1] + box[3] / 2 - cy) * z <= tall / 2), 0)
-    cx, cy, z = vs[j]
-    return (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
-
-
-def overlap(p, q):
-    return max(0, min(p[0] + p[2], q[0] + q[2]) - max(p[0], q[0])) * max(0, min(p[1] + p[3], q[1] + q[3]) - max(p[1], q[1]))
-
-
-def inside(p, q, slack=2):
-    return p[0] >= q[0] - slack and p[1] >= q[1] - slack and p[0] + p[2] <= q[0] + q[2] + slack \
-        and p[1] + p[3] <= q[1] + q[3] + slack
+def seen(name, n=1):
+    """The film's chapter as the lint reads it (film/lint.py, which holds the frame's reading and the rules)."""
+    plan, ch, drawings, tl = film(name, n)
+    return lint.Seen(plan, ch, tl, drawings)
 
 
 def near(p, q, gap):
     return overlap((p[0] - gap, p[1] - gap, p[2] + 2 * gap, p[3] + 2 * gap), q) > 0
-
-
-def part_box(d, part, box):
-    x, y, w, h = stage._extent(d, part)
-    k = box[2] / d.box[2]
-    return (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
 
 
 def frames_of(tl, step=3):
@@ -181,30 +100,12 @@ def test_a_labelled_member_shows_its_name_inside_itself_large_enough_to_read(nam
 @pytest.mark.parametrize("name", FILMS)
 def test_members_at_rest_never_pile_up(name):
     """Any two members resting in others, in one host or in two, apart; one resting in the other aside."""
-    assert _resting_overlaps(name, pointers=False) == []
+    assert lint.piled(seen(name)) == []
 
 
 @pytest.mark.xfail(strict=True, reason="a pointer comes from one side only, as drawn; turning it to the side with room is not built")
 def test_a_pointer_lies_across_no_other_member():
-    assert _resting_overlaps("hash", pointers=True) == []
-
-
-def _resting_overlaps(name, pointers):
-    """Pairs of members at rest that overlap; a pointer (resting on something itself at rest) only when asked."""
-    plan, ch, drawings, tl = film(name)
-    byid, faults = {a.id: a for a in tl.tracks}, []
-    for i in frames_of(tl):
-        t = i / FPS
-        rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
-        points = {a.id for a, _ in rest if stage.docked(byid[stage.docked(a, t).split(".")[0]], t)}
-        rest = [(a, b) for a, b in rest if (a.id in points) == pointers or a.id not in points]
-        for j, (a, p) in enumerate(rest):
-            for b, q in rest[j + 1:]:
-                if b.id != stage.docked(a, t).split(".")[0] and a.id != stage.docked(b, t).split(".")[0] and \
-                        overlap(p, q) > 0.03 * min(p[2] * p[3], q[2] * q[3]):  # a sliver: 3 % of the smaller
-                    if not pointers or a.id in points or b.id in points:
-                        faults.append((round(t, 2), a.id, b.id))
-    return faults[:12]
+    assert lint.piled(seen("hash"), pointers=True) == []
 
 
 @pytest.mark.parametrize("name", FILMS)
@@ -234,47 +135,14 @@ def test_a_pointer_touches_its_target_and_keeps_off_its_words(name):
 
 # The picture fills the frame ----------------------------------------------------------------------------
 
-LEAST_MEMBER = 0.24  # of the frame's height, a member at its own place on its longer side: 260 px, about a quarter of
-                     # the frame, so a phone shows it at 87 px, larger than an app icon; less is a thing not seen
-
-
 @pytest.mark.parametrize("name", FILMS)
 def test_no_member_and_no_words_are_too_small_to_read(name):
-    plan, ch, drawings, tl = film(name)
-    faults = set()
-    for i in frames_of(tl, 6):
-        t = i / FPS
-        z = stage.camera(tl, t)[2]
-        for a, box, _ in stage.scene(tl, t):
-            if a.kind == "drawing" and not stage.docked(a, t) and stage.presence(a, t) > 0.99 and \
-                    max(box[2], box[3]) * z < LEAST_MEMBER * HEIGHT - 0.5 and not any(m.t0 <= t < m.t1 for m in a.moves):
-                faults.add((a.id, "small"))
-        faults |= {(x[0], "words") for x in read(stage.frame(tl, drawings, i))[0] if x[5] < LEAST_TEXT - 0.5}
-    assert faults == set(), sorted(faults)[:12]
+    assert lint.too_small(seen(name)) == []
 
 
 @pytest.mark.parametrize("name", FILMS)
 def test_the_group_on_stage_fills_the_frame_on_every_sentence(name):
-    plan, ch, drawings, tl = film(name)
-    faults = []
-    for k, (s, e) in enumerate(tl.sentences):
-        t = max(s, e - 0.15)
-        if stage.camera(tl, t)[2] > 1:
-            continue  # a close shot is framed by the camera's own rule (test_stage), on its part
-        texts = read(stage.frame(tl, drawings, round(t * FPS)))[0]
-        boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link"]
-        boxes += [x[1:5] for x in texts]
-        boxes = [(max(0, x), max(0, y), min(WIDTH, x + w) - max(0, x), min(HEIGHT, y + h) - max(0, y)) for x, y, w, h in boxes]
-        if not boxes:
-            continue
-        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
-        w, h = max(b[0] + b[2] for b in boxes) - x0, max(b[1] + b[3] for b in boxes) - y0
-        here = [a for a, _, _ in stage.scene(tl, t) if a.kind != "link" and not stage.docked(a, t)]
-        band = len(here) > 1 and any(a.kind == "drawing" and plan.cast[a.member].size == "wide" for a in here)
-        long, other = sorted((w / WIDTH, h / HEIGHT), reverse=True)
-        if long < SHARE[0] or (other < SHARE[1] and band):
-            faults.append((k + 1, f"{w / WIDTH:.0%} x {h / HEIGHT:.0%}"))
-    assert faults == [], faults
+    assert lint.unfilled(seen(name)) == []  # a close shot is framed by the camera's own rule (test_stage), on its part
 
 
 # The quiet stays readable ---------------------------------------------------------------------------------
