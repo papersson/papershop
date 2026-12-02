@@ -101,7 +101,9 @@ def test_a_judge_on_the_users_side_scores_all_and_earns_a_licence_with_enough_pi
     assert lic["kinds"]["eye"]["licence"] and lic["overall"]["both"] == 12
     assert lic["picks_sha256"] == judge.sha(tmp_path / "picks" / "picks.json")
     assert lic["answers_sha256"]["set2"] == judge.sha(tmp_path / "blind" / "set2" / "j.json")
-    assert lic["rules"] == {"least": judge.LEAST, "agree": judge.AGREE, "against": judge.AGAINST}
+    assert lic["rules"] == {"least": judge.LEAST, "agree": judge.AGREE, "against": judge.AGAINST, "luck": judge.LUCK,
+                            "right": "2/3"}
+    assert lic["key_sha256"] == judge.sha(tmp_path / "blind" / "key.json") and lic["kinds"]["eye"]["luck"] < 0.01
 
 
 def test_too_few_picks_of_a_kind_is_not_a_pass(tmp_path, capsys):
@@ -174,9 +176,9 @@ def test_missing_and_unreadable_answers_are_named_never_guessed(tmp_path, capsys
     assert f"02 ({key['pairs']['02']['id']}) set1: 'maybe' is not first or second" in printed
     assert f"03 ({key['pairs']['03']['id']}) set2: no answer" in printed
     assert lic["overall"]["both"] == 4
-    (tmp_path / "blind" / "set2" / "j.json").unlink()
-    printed, lic = run_score(tmp_path, capsys)
-    assert "set2/j.json is missing" in printed and lic["overall"]["both"] == 0
+    (tmp_path / "blind" / "set1" / "k.json").write_text((tmp_path / "blind" / "set1" / "j.json").read_text())
+    printed, lic = run_score(tmp_path, capsys, name="k")
+    assert "set2/k.json is missing" in printed and lic["overall"]["both"] == 0
 
 
 @pytest.fixture
@@ -188,14 +190,24 @@ def stills(monkeypatch):
 
 def test_pair_refuses_identical_stills(tmp_path, stills):
     with pytest.raises(judge.Refused, match="identical"):
-        judge.pair(tmp_path / "old", tmp_path / "same", 3, None, tmp_path / "pair")
+        judge.pair(tmp_path / "old", tmp_path / "same", 3, None, tmp_path / "pair", "look")
     assert not (tmp_path / "pair").exists()
 
 
-def verdict_of(tmp_path, capsys, x, y, *args):
-    out = tmp_path / "pair"
+def test_which_still_comes_first_is_random_and_kept_in_the_key_never_read_from_the_stills(tmp_path, stills):
+    firsts = set()
+    for i in range(24):
+        judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / f"pair{i}", "look")
+        key = json.loads((tmp_path / f"pair{i}" / "key.json").read_text())
+        assert key["about"] == "look"
+        firsts.add(key["pairs"]["01"]["set1_first"])
+    assert firsts == {"old", "new"}  # identical stills every time: only the system's randomness can differ
+
+
+def verdict_of(tmp_path, capsys, x, y, *args, about="look", out=None):
+    out = out or tmp_path / "pair"
     if not out.exists():
-        judge.pair(tmp_path / "old", tmp_path / "new", 3, None, out)
+        judge.pair(tmp_path / "old", tmp_path / "new", 3, None, out, about)
     key = json.loads((out / "key.json").read_text())
     first = key["pairs"]["01"]["set1_first"]
     for s, want in (("set1", x), ("set2", y)):
@@ -203,39 +215,173 @@ def verdict_of(tmp_path, capsys, x, y, *args):
         (out / s / "j.json").write_text(json.dumps({"01": {"pick": "first" if want == shown else "second", "why": ""}}))
     with pytest.raises(SystemExit) as e:
         make.main(["judge", "verdict", str(out), "j", *args])
-    return capsys.readouterr().out.strip().splitlines()[-1], e.value.code
+    captured = capsys.readouterr()
+    return (captured.out.strip().splitlines() or [""])[-1], e.value.code, captured.err
 
 
-def test_verdict_needs_both_orders(tmp_path, capsys, stills):
-    assert verdict_of(tmp_path, capsys, "new", "new") == ("new", 0)
-    assert verdict_of(tmp_path, capsys, "old", "old") == ("old", 1)
-    assert verdict_of(tmp_path, capsys, "new", "old") == ("undecided", 3)
+@pytest.fixture
+def licensed(tmp_path, capsys):
+    """Twelve sure look picks, a judge on the user's side in every one, and its licence for look."""
+    picks(tmp_path / "picks", ["a", "b"] * 6, about="look")
+    judge.blind(tmp_path / "picks", tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    _, lic = run_score(tmp_path, capsys)
+    assert lic["kinds"]["look"]["licence"]
+    return tmp_path / "blind" / "j.licence.json"
+
+
+def test_without_a_licence_the_judge_is_advice_and_the_user_decides(tmp_path, capsys, stills):
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new")
+    assert (said, code) == ("ask the user", 4) and "advice: j said new" in err
+
+
+def test_verdict_needs_both_orders_and_a_checked_licence(tmp_path, capsys, stills, licensed):
+    lic = str(licensed)
+    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", lic)[:2] == ("new", 0)
+    assert verdict_of(tmp_path, capsys, "old", "old", "--licence", lic)[:2] == ("old", 1)
+    assert verdict_of(tmp_path, capsys, "new", "old", "--licence", lic)[:2] == ("undecided", 3)
     (tmp_path / "pair" / "set2" / "j.json").unlink()
     with pytest.raises(judge.Refused, match="both orders: set2/j.json is missing"):
-        judge.verdict(tmp_path / "pair", "j")
-    set1 = sorted(p.name for p in (tmp_path / "pair" / "set1").iterdir())
-    assert set1 == ["01-first.png", "01-second.png", "j.json"]
+        judge.verdict(tmp_path / "pair", "j", licensed)
+    assert sorted(p.name for p in (tmp_path / "pair" / "set1").iterdir()) == ["01-first.png", "01-second.png", "j.json"]
 
 
-def test_a_judge_without_a_licence_for_the_kind_gets_ask_the_user(tmp_path, capsys, stills):
-    lic = tmp_path / "j.licence.json"
-    lic.write_text(json.dumps({"judge": "j", "kinds": {"eye": {"licence": True}, "look": {"licence": False, "why": "x"}}}))
-    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(lic), "--about", "eye") == ("new", 0)
-    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(lic), "--about", "look") == ("ask the user", 4)
-    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(lic), "--about", "sync") == ("ask the user", 4)
+def test_the_kind_is_the_pairs_and_a_kind_without_licence_goes_to_the_user(tmp_path, capsys, stills, licensed):
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed), about="eye")
+    assert (said, code) == ("ask the user", 4) and "no licence for eye: not enough picks yet" in err
+
+
+def test_a_hand_written_or_edited_licence_is_refused(tmp_path, capsys, stills, licensed):
+    hand = tmp_path / "hand.json"
+    hand.write_text(json.dumps({"judge": "j", "kinds": {"look": {"licence": True}}}))
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(hand))
+    assert said != "new" and code == 2 and "not a licence" in err
+    lic = json.loads(licensed.read_text())
+    lic["kinds"]["eye"] = {**lic["kinds"]["eye"], "licence": True}
+    hand.write_text(json.dumps(lic))
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(hand), about="eye")
+    assert code == 2 and "does not match its own files" in err
+
+
+def test_a_licence_whose_answers_or_picks_changed_is_refused(tmp_path, capsys, stills, licensed):
+    answers = tmp_path / "blind" / "set2" / "j.json"
+    kept = answers.read_text()
+    answers.write_text(kept.replace("first", "x"))
+    assert verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed))[1] == 2
+    answers.write_text(kept)
+    f = tmp_path / "picks" / "picks.json"
+    f.write_text(f.read_text() + " ")
+    said, code, err = verdict_of(tmp_path, capsys, "new", "new", "--licence", str(licensed))
+    assert code == 2 and "is not the picks" in err
+
+
+def test_score_refuses_picks_changed_after_blind(tmp_path, capsys):
+    f = picks(tmp_path / "picks", ["a", "b"] * 3)
+    judge.blind(f, tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    f.write_text(f.read_text().replace('"choice": "a"', '"choice": "X"').replace('"choice": "b"', '"choice": "a"')
+                 .replace('"choice": "X"', '"choice": "b"'))
+    with pytest.raises(judge.Refused, match="has changed since these sets were made"):
+        judge.score(f, tmp_path / "blind", "j")
+
+
+def test_one_scoring_per_judge_and_set_and_every_scoring_is_logged(tmp_path, capsys):
+    picks(tmp_path / "picks", ["a", "b"] * 3)
+    judge.blind(tmp_path / "picks", tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    run_score(tmp_path, capsys)
+    printed, _ = run_score(tmp_path, capsys)  # the same answers again: the same table, no new scoring
+    assert "scorings of these picks: 1, of this set: 1" in printed
+    answer(tmp_path / "blind", "j", lambda c, f, s, nn: "first" if nn == "01" else user_side(c, f, s, nn))
+    with pytest.raises(judge.Refused, match="scored on .* already and its answers have changed"):
+        judge.score(tmp_path / "picks", tmp_path / "blind", "j")
+    printed, _ = run_score(tmp_path, capsys, name="k")
+    assert "scorings of these picks: 2, of this set: 2" in printed
+    log = [json.loads(x) for x in (tmp_path / "picks" / judge.LOG).read_text().splitlines()]
+    assert [e["judge"] for e in log] == ["j", "k"] and log[0]["seed"] == 1 and set(log[0]["answers_sha256"]) == {"set1", "set2"}
+    assert log[0]["kinds"]["eye"] == {"decided": 6, "both": 6, "against": 0, "licence": False}
+
+
+def test_luck_is_exact_and_decides_how_many_must_agree():
+    assert round(judge.luck(11, 12), 4) == 0.0540 and round(judge.luck(12, 14), 4) == 0.1053
+    assert [judge.needed(n) for n in (11, 12, 14, 20, 60)] == [None, 12, 14, 19, 51]
+    assert all(judge.luck(judge.needed(n), n) < judge.LUCK for n in range(12, 80))
+
+
+def test_unsure_picks_and_repeated_images_do_not_count_toward_a_licence(tmp_path, capsys):
+    f = picks(tmp_path / "picks", ["a", "b"] * 7, sure=[True] * 12 + [False] * 2)
+    raw = json.loads(f.read_text())
+    raw[1].update(a=raw[0]["a"], b=raw[0]["b"], choice=raw[0]["choice"])  # p02 is p01's images again
+    f.write_text(json.dumps(raw))
+    judge.blind(f, tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    printed, lic = run_score(tmp_path, capsys)
+    assert lic["kinds"]["eye"]["decided"] == 11 and not lic["kinds"]["eye"]["licence"]
+    assert "the same images as an earlier pick: 1" in printed and "unsure picks (not counted toward a licence): both 2/2" in printed
+
+
+@pytest.mark.parametrize("field, value, says", [
+    ("id", 7, "id 7 is not a non-empty string"), ("id", "", "is not a non-empty string"), ("id", "p02", "is used twice"),
+    ("a", None, "a None is not a file name"), ("b", "gone.png", "names no file"), ("choice", "A", "choice 'A'"),
+    ("about", "colour", "about 'colour'"), ("round", "2", "round '2' is not a whole number"),
+    ("round", None, "round None"), ("round", True, "round True"), ("sure", "yes", "sure 'yes'")])
+def test_picks_are_checked_field_by_field(tmp_path, field, value, says):
+    f = picks(tmp_path / "picks", ["a", "b"])
+    raw = json.loads(f.read_text())
+    raw[0][field] = value
+    f.write_text(json.dumps(raw))
+    with pytest.raises(judge.Refused, match=re.escape(says)):
+        judge.load_picks(f)
+
+
+def test_blind_refuses_a_pick_whose_images_are_different_kinds_of_file(tmp_path):
+    f = picks(tmp_path / "picks", ["a", "b"])
+    (tmp_path / "picks" / "p01-b.jpg").write_bytes(b"jpeg")
+    f.write_text(f.read_text().replace("p01-b.png", "p01-b.jpg"))
+    with pytest.raises(judge.Refused, match="different kinds of file"):
+        judge.blind(f, tmp_path / "blind")
+
+
+def test_an_answer_numbered_without_its_zero_gets_a_hint(tmp_path, capsys):
+    picks(tmp_path / "picks", ["a", "b"])
+    judge.blind(tmp_path / "picks", tmp_path / "blind")
+    answer(tmp_path / "blind", "j", user_side)
+    got = json.loads((tmp_path / "blind" / "set1" / "j.json").read_text())
+    got["1"] = got.pop("01")
+    (tmp_path / "blind" / "set1" / "j.json").write_text(json.dumps(got))
+    printed, _ = run_score(tmp_path, capsys)
+    assert "set1: no answer (there is one under '1': the numbers are written '01')" in printed
 
 
 def test_add_grows_the_picks_and_a_second_blind_includes_the_new_pair(tmp_path, capsys, stills):
     f = picks(tmp_path / "picks", ["a", "b"], rounds=[1, 2])
-    judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / "pair")
-    judge.add(f, tmp_path / "pair", "b", "look", True, "calmer", new_round=True)
+    judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / "pair", "look")
+    judge.add(f, tmp_path / "pair", "b", None, True, "calmer", new_round=True)
     got = json.loads(f.read_text())
-    assert len(got) == 3 and got[-1] == {"id": "p03", "a": "p03-a.png", "b": "p03-b.png", "choice": "b",
-                                         "about": "look", "round": 3, "sure": False, "note": "calmer"}
+    assert len(got) == 3 and {k: v for k, v in got[-1].items() if k != "from"} == {
+        "id": "p03", "a": "p03-a.png", "b": "p03-b.png", "choice": "b", "about": "look", "round": 3, "sure": False,
+        "note": "calmer"}
+    assert got[-1]["from"]["by"].startswith("film judge add") and got[-1]["from"]["new"] == str((tmp_path / "new").resolve())
     assert (tmp_path / "picks" / "p03-a.png").read_bytes() == png((0, 0, 0))
     assert (tmp_path / "picks" / "p03-b.png").read_bytes() == png((255, 255, 255))
     with pytest.raises(judge.Refused, match="already has this pair as p03"):
-        judge.add(f, tmp_path / "pair", "b", "look", False, "", False)
+        judge.add(f, tmp_path / "pair", "b", None, False, "", False)
+    with pytest.raises(judge.Refused, match="is about look, not eye"):
+        judge.add(f, tmp_path / "pair", "b", "eye", False, "", False)
     judge.blind(f, tmp_path / "blind")
     key = json.loads((tmp_path / "blind" / "key.json").read_text())
     assert sorted(e["id"] for e in key["pairs"].values()) == ["p01", "p02", "p03"]
+
+
+def test_add_refuses_a_missing_folder_and_the_same_pair_the_other_way_round(tmp_path, stills):
+    judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / "pair", "look")
+    with pytest.raises(judge.Refused, match="there is no picks folder"):
+        judge.add(tmp_path / "nowhere", tmp_path / "pair", "a", None, False, "", False)
+    assert not (tmp_path / "nowhere").exists()
+    (tmp_path / "picks").mkdir()
+    (tmp_path / "picks" / "p01-a.png").write_bytes(png((255, 255, 255)))
+    (tmp_path / "picks" / "p01-b.png").write_bytes(png((0, 0, 0)))
+    (tmp_path / "picks" / "picks.json").write_text(json.dumps(
+        [{"id": "p01", "a": "p01-a.png", "b": "p01-b.png", "choice": "a"}]))
+    with pytest.raises(judge.Refused, match="old and new the other way round"):
+        judge.add(tmp_path / "picks", tmp_path / "pair", "b", None, False, "", False)
