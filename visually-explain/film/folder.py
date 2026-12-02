@@ -85,6 +85,14 @@ class Folder:
         put(path, pickle.dumps(d))
         return d
 
+    def made(self, n: int, entry: Path) -> None:
+        put(self.cache / f"ch{n}.from", entry.name)
+
+    def made_from(self, n: int) -> Path | None:
+        """The cache entry chN.mp4 was last made from, if the file is there."""
+        p = self.cache / f"ch{n}.from"
+        return self.cache / "chapters" / p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else None
+
     def cached_chapter(self, k: str) -> Path | None:
         entry = self.cache / "chapters" / k
         return entry if (entry / "meta.json").exists() else None

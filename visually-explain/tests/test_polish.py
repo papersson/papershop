@@ -1,0 +1,210 @@
+"""The polisher's levers: render the film again from its folder's text, a sheet of stills, one still, and an
+audience for the writers. On the fixtures (tests/fixtures/<film>/), with the voice replaced by a steady
+synthetic one that still goes through the film's own voice cache, so what is spoken again can be counted."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import shutil
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from film import make, sound, story, words, writers
+from film.pictures import frames, stage
+from test_make import Film, run
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def voice(monkeypatch):
+    """The pool replaced: each word a quarter second of steady sound. Returns the texts it was asked to say."""
+    asked = []
+
+    def ask(text):
+        asked.append(text)
+        ws = story.split_words(text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), tokens
+
+    monkeypatch.setattr(words, "_ask", ask)
+    nobody = lambda *a, **k: pytest.fail("render called a writer or a drawer")
+    for name in ("ask", "plan", "chapter", "warm"):
+        monkeypatch.setattr(writers, name, nobody)
+    return asked
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    """Pixels replaced by a digest of the timeline, which every frame is a pure function of (stage.Timeline);
+    the sound by silence."""
+    def render(tl, drawings, out):
+        out.write_bytes(hashlib.sha256(repr(tl).encode()).digest())
+
+    monkeypatch.setattr(frames, "render", render)
+    monkeypatch.setattr(sound, "track", lambda tl, spoken: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME,
+                                                                      np.float32),) * 2)  # 3.5 s a chapter, real
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+
+
+def copy(tmp_path, name) -> Path:
+    return Path(shutil.copytree(FIXTURES / name, tmp_path / name))
+
+
+def edit(path: Path, old: str, new: str) -> None:
+    text = path.read_text()
+    assert text.count(old) == 1, old
+    path.write_text(text.replace(old, new))
+
+
+def files(film: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted(film.glob("*.mp4")) + [film / "film.json"]}
+
+
+def test_render_after_editing_one_sentence_speaks_exactly_that_sentence_again(tmp_path, voice, quick, capsys):
+    film = copy(tmp_path, "hash")
+    run(make.render(film), capsys)
+    first = {s.text for s in story.parse_chapter((film / "ch1.txt").read_text(),
+                                                  make.from_disk(make.Folder(film))[0], 1).sentences}
+    assert sorted(voice) == sorted(first)
+    line = next(x for x in (film / "ch1.txt").read_text().splitlines() if x.startswith("S "))
+    edit(film / "ch1.txt", line, line.rstrip(".") + ", again.")
+    voice.clear()
+    out = run(make.render(film), capsys).out.splitlines()
+    assert voice == [story.unmarked(line[2:].strip()).rstrip(".") + ", again."]
+    assert out == [f"film {film / 'film.mp4'}"]
+    m = json.loads((film / "film.json").read_text())  # the manifest make writes
+    assert set(m) >= {"chapters", "sentences", "sounds", "helpers"} and m["sentences"][0]["text"].endswith(", again.")
+
+
+def test_render_after_editing_one_stage_direction_changes_that_chapter_and_no_other(tmp_path, voice, quick, capsys):
+    film = copy(tmp_path, "raft")
+    run(make.render(film), capsys)
+    before = files(film)
+    edit(film / "ch2.txt", "> s1.crown\n", "> s1.crown @leader\n")
+    voice.clear()
+    run(make.render(film), capsys)
+    after = files(film)
+    assert voice == []  # no word changed
+    assert [n for n in before if before[n] != after[n]] == ["ch2.mp4", "film.mp4"]  # no time moved: film.json is as it was
+
+
+def test_a_chapter_that_no_longer_parses_is_refused_and_the_film_stays(tmp_path, voice, quick, capsys):
+    film = copy(tmp_path, "hash")
+    run(make.render(film), capsys)
+    before = files(film)
+    edit(film / "ch1.txt", "> hasher.idle\n", "> nobody.idle\n")
+    with pytest.raises(SystemExit) as e:
+        run(make.render(film), capsys)
+    k = next(k for k, x in enumerate((film / "ch1.txt").read_text().splitlines(), 1) if "nobody" in x)
+    assert f"ch1.txt line {k}:" in str(e.value) and "> nobody.idle" in str(e.value)
+    assert files(film) == before
+
+
+def test_render_of_one_chapter_makes_only_that_chapter(tmp_path, voice, quick, capsys):
+    film = copy(tmp_path, "raft")
+    run(make.render(film), capsys)
+    before = files(film)
+    edit(film / "ch3.txt", (film / "ch3.txt").read_text().splitlines()[1], "S A new sentence for chapter three.")
+    out = run(make.render(film, 3), capsys).out.splitlines()
+    assert out == [f"chapter {film / 'ch3.mp4'}"]
+    assert [n for n in before if before[n] != files(film)[n]] == ["ch3.mp4"]
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    return struct.unpack(">II", path.read_bytes()[16:24])
+
+
+def test_a_sheet_has_one_numbered_tile_per_sentence(tmp_path, voice, monkeypatch, capsys):
+    film = copy(tmp_path, "tcp")
+    drawn, png = [], frames._png
+    monkeypatch.setattr(frames, "_png", lambda svg, out: drawn.append(svg) or png(svg, out))
+    make.sheet(film, None)
+    out = capsys.readouterr().out.splitlines()
+    n = sum(x.startswith("S ") for x in (film / "ch1.txt").read_text().splitlines())
+    pages = -(-n // frames.SHEET)
+    assert [x.split()[0] for x in out if not x.startswith(" ")] == ["sheet"] * pages
+    assert out[0] == f"sheet {film / 'sheet-1.png'} sentences 1-{frames.SHEET}"
+    assert sum(svg.count('viewBox="0 0 1920 1080">') - 1 for svg in drawn) == n  # each sheet's own viewBox, then its tiles
+    labels = [int(x.split()[0]) for x in out if x.startswith("  ")]
+    assert labels == list(range(1, n + 1))
+    assert all(png_size(film / f"sheet-{p}.png") == (1920, 1080) for p in range(1, pages + 1))
+
+
+def test_each_sentence_is_shown_where_its_picture_has_come_to_rest(tmp_path, voice):
+    film = copy(tmp_path, "hash")
+    for ch, tl, d in make.staged(film):
+        for k, (a, b) in enumerate(tl.sentences):
+            t = stage.settled(tl, d, k)
+            i = round(t * stage.FPS)
+            end = tl.sentences[k + 1][0] if k + 1 < len(tl.sentences) else tl.seconds
+            assert a <= t < end
+            assert stage.frame(tl, d, i) == stage.frame(tl, d, i - 1), f"sentence {k + 1} is still moving at {t:.2f} s"
+
+
+def test_a_still_is_drawn_from_the_stage(tmp_path, voice, monkeypatch, capsys):
+    film = copy(tmp_path, "hash")
+    monkeypatch.setattr(frames, "_frames_in", lambda v: pytest.fail("a still decoded the video"))
+    make.still(film, 3, None, None)
+    make.still(film, None, 2.0, tmp_path / "at.png")
+    assert capsys.readouterr().out.splitlines() == [f"still {film / 'still.png'}", f"still {tmp_path / 'at.png'}"]
+    assert png_size(film / "still.png") == png_size(tmp_path / "at.png") == (1920, 1080)
+    for bad in ((99, None), (0, None), (None, 9999.0)):
+        with pytest.raises(SystemExit, match="there is no"):
+            make.still(film, *bad, None)
+
+
+# The audience -------------------------------------------------------------------------------------
+
+def prompts(monkeypatch, audience=None, folder=None) -> list[str]:
+    got = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: got.append(prompt))
+    if folder:
+        monkeypatch.setattr(writers, "PROMPTS", folder)
+    text = (FIXTURES / "raft" / "plan.txt").read_text()
+    plan = story.parse_plan(text, 5)
+    writers.plan("How does Raft elect a leader?", 5, audience=audience)
+    for n in (1, 3):
+        writers.chapter(plan, n, request="How does Raft elect a leader?", audience=audience)
+    return got
+
+
+def test_without_an_audience_the_prompts_are_as_before(monkeypatch, tmp_path):
+    before = tmp_path / "prompts"
+    before.mkdir()
+    for p in writers.PROMPTS.glob("*.md"):  # the prompts as they were, before the audience had a place in them
+        (before / p.name).write_text(p.read_text().replace("{audience}", ""))
+    assert prompts(monkeypatch) == prompts(monkeypatch, folder=before)
+
+
+def test_an_audience_goes_to_the_plan_writer_and_every_chapter_writer(monkeypatch):
+    who = "Site reliability engineers who run etcd clusters every day"
+    got = prompts(monkeypatch, who)
+    assert len(got) == 3 and all(f"Who will watch: {who}." in p for p in got)
+    assert all("{audience}" not in p for p in got)
+
+
+def test_make_keeps_the_audience_and_redo_writes_for_it(monkeypatch, tmp_path, capsys):
+    f = Film(monkeypatch, tmp_path)
+    film = tmp_path / "film"
+    run(make.make("hash collisions", 1, film, audience="Database engineers."), capsys)
+    assert (film / "audience.txt").read_text() == "Database engineers.\n"
+    assert f.audiences == [("plan", "Database engineers."), ("ch1", "Database engineers.")]
+    run(make.redo(film, 1, None), capsys)
+    assert f.audiences[-1] == ("ch1", "Database engineers.")
+    run(make.make("hash collisions", 1, tmp_path / "plain"), capsys)
+    assert f.audiences[-2:] == [("plan", None), ("ch1", None)] and not (tmp_path / "plain" / "audience.txt").exists()
+
+
+def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(make, "make", lambda *a: seen.update(args=a) or asyncio.sleep(0))
+    monkeypatch.setattr(make.os, "_exit", lambda code: seen.setdefault("code", code))
+    monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
+    make.main(["make", "--request", "r", "--minutes", "1", "--out", str(tmp_path / "f"), "--audience", "Nurses."])
+    assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses."), "code": 0}

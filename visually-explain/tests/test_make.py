@@ -31,7 +31,7 @@ class Film:
     def __init__(self, monkeypatch, tmp_path, chapters=1, slow_chapter=None):
         self.t0, self.events, self.lock = time.monotonic(), [], threading.Lock()
         self.plan_text = TWO_PLAN if chapters == 2 else ONE_PLAN
-        self.chapters, self.notes, self.renders = chapters, [], []
+        self.chapters, self.notes, self.renders, self.audiences = chapters, [], [], []
         self.slow_chapter, self.voice_time = slow_chapter, 0.02
         mp = monkeypatch
         mp.setattr(writers, "warm", lambda *a, **k: None)
@@ -55,7 +55,8 @@ class Film:
     def at(self, what) -> float:
         return next(t for t, e in self.events if e == what)
 
-    def plan(self, request, minutes, source=None, log=print, on_line=None):
+    def plan(self, request, minutes, source=None, log=print, on_line=None, audience=None):
+        self.audiences.append(("plan", audience))
         self.note("plan start")
         for line in self.plan_text.splitlines():
             time.sleep(0.02)
@@ -63,7 +64,8 @@ class Film:
         self.note("plan end")
         return story.parse_plan(self.plan_text, self.chapters), self.plan_text
 
-    def chapter(self, plan, n, log=print, on_line=None, request=""):
+    def chapter(self, plan, n, log=print, on_line=None, request="", audience=None):
+        self.audiences.append((f"ch{n}", audience))
         self.note(f"ch{n} start")
         point = plan.heads[n - 1].point
         self.notes.append(point)
@@ -122,7 +124,7 @@ def test_a_repaired_chapter_speaks_only_the_sentences_that_changed(monkeypatch, 
     f = Film(monkeypatch, tmp_path)
     good = f.chapter
 
-    def chapter(plan, n, log=print, on_line=None, request=""):  # the first answer's lines, then the repaired answer's
+    def chapter(plan, n, log=print, on_line=None, request="", audience=None):  # the first answer's lines, then the repaired answer's
         for line in chapter_text("table").replace("number 3.", "number three.").splitlines():
             on_line(line)
         return good(plan, n, log, on_line)
@@ -215,7 +217,7 @@ def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
     calls = []
     good = f.chapter
 
-    def chapter(plan, n, log=print, on_line=None, request=""):
+    def chapter(plan, n, log=print, on_line=None, request="", audience=None):
         calls.append(n)
         if len(calls) == 1:
             raise story.Refusal(3, "too short")

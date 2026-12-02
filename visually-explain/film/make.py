@@ -176,9 +176,10 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids))
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
-    if fresh or not (film.f / f"ch{n}.mp4").exists():
+    if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
                                                          film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
+        film.f.made(n, entry)
     return ch, entry
 
 
@@ -220,20 +221,22 @@ def warm() -> None:
     threading.Thread(target=words.start, daemon=True).start()
 
 
-async def make(request: str, minutes: int, out: Path, source: str | None = None) -> None:
+async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None) -> None:
     warm()
     film, loop = Film(out), asyncio.get_running_loop()
+    if audience:  # kept, so a redo writes for the same people
+        film.f.write("audience.txt", audience + "\n")
     reading = Reading(film)
     on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
     heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
     film.plan, text = await film.step("plan", asyncio.to_thread(
-        once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line), "plan"))
+        once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
     film.f.write("plan.txt", text)
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
     write = lambda n: lambda: once_more(
-        lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n), request=request), f"ch{n}")
+        lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n), request=request, audience=audience), f"ch{n}")
     tasks = [asyncio.ensure_future(chapter(film, n, write(n))) for n in range(1, len(film.plan.heads) + 1)]
     await tasks[0]
     say(f"first {film.f / 'ch1.mp4'}")
@@ -263,6 +266,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         film.draw(m, plan, drawn.read_text() if drawn.exists() else None)
     film.look = cast.look(plan)
     ask = note or "write it again afresh, in other words than before"
+    audience = (film.f / "audience.txt").read_text().strip() if (film.f / "audience.txt").exists() else None
     noted = dataclasses.replace(plan, heads=tuple(
         dataclasses.replace(h, point=f"{h.point} (A note on the last version, to act on: {ask})") if h.n == n else h
         for h in plan.heads))
@@ -274,10 +278,101 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
     done = await asyncio.gather(*(
-        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard), f"ch{n}"))
+        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"))
                 if k == n else kept(k),
                 fresh=k == n) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
+
+
+def from_disk(f: Folder, only: int | None = None):
+    """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
+    now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
+    with the parser's message and its line, before anything is written."""
+    def parsed(name, parse):
+        if not (f / name).exists():
+            raise SystemExit(f"film: {f / name} is missing")
+        text = (f / name).read_text()
+        try:
+            return parse(text), text
+        except story.Refusal as r:
+            lines = text.splitlines()
+            shown = f"\n  {lines[r.line - 1]}" if 1 <= r.line <= len(lines) else ""
+            raise SystemExit(f"film: {f / name} {r}{shown}\nnothing was changed") from None
+
+    plan, _ = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines())))
+    if only is not None and not 1 <= only <= len(plan.heads):
+        raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n))
+                for n in ([only] if only else range(1, len(plan.heads) + 1))}
+    used = set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)
+    drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+    return plan, chapters, drawn
+
+
+async def render(root: Path, only: int | None = None) -> None:
+    """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
+    not change keeps its voice, and a chapter that did not change its file."""
+    film = Film(root)
+    plan, chapters, drawn = from_disk(film.f, only)
+    film.plan, film.look = plan, cast.look(plan)
+    for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
+        film.draw(plan.cast[i], plan, drawn.get(i))
+    done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
+    if only:
+        say(f"chapter {film.f / f'ch{only}.mp4'}")
+    else:
+        await finish(film, [e for _, e in done])
+
+
+def staged(root: Path) -> list[tuple[story.Chapter, stage.Timeline, dict]]:
+    """Each chapter's timeline from the folder's text as it is now, with the drawings it shows: what a
+    still is drawn from, with no video made or read. A sentence not spoken before is spoken now."""
+    f = Folder(root)
+    plan, chapters, drawn = from_disk(f)
+    look = cast.look(plan)
+    with ThreadPoolExecutor(words.WORKERS) as pool:
+        spoken = {n: [pool.submit(words.speak, s.text, story.split_words(s.text), f.cache / "voice") for s in ch.sentences]
+                  for n, (ch, _) in chapters.items()}
+        out = []
+        for n, (ch, _) in chapters.items():
+            used = sorted(story.named(ch) & set(plan.cast))
+            d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
+            out.append((ch, stage.stage(ch, plan, d, [s.result() for s in spoken[n]], look), d))
+    return out
+
+
+def sheet(root: Path, out: Path | None) -> None:
+    """One numbered still per sentence where its picture has settled, frames.SHEET to a sheet."""
+    tiles = [(tl, d, k, s) for ch, tl, d in staged(root) for k, s in enumerate(ch.sentences)]
+    pages = [tiles[i:i + frames.SHEET] for i in range(0, len(tiles), frames.SHEET)]
+    out = out or root / "sheet.png"
+    for p, page in enumerate(pages):
+        first = p * frames.SHEET + 1
+        path = out if len(pages) == 1 else out.with_name(f"{out.stem}-{p + 1}{out.suffix}")
+        frames.sheet([stage.frame(tl, d, round(stage.settled(tl, d, k) * stage.FPS)) for tl, d, k, _ in page],
+                     first, path)
+        say(f"sheet {path} sentences {first}-{first + len(page) - 1}")
+        for j, (*_, s) in enumerate(page):
+            say(f"  {first + j} {s.text}")
+
+
+def still(root: Path, sentence: int | None, at: float | None, out: Path | None) -> None:
+    """One frame at full size, drawn from the stage: where sentence N has settled, or at a time in the film."""
+    films, start = staged(root), 0.0
+    for ch, tl, d in films if (sentence is None or sentence >= 1) and (at is None or at >= 0) else ():
+        if sentence is not None and sentence <= len(ch.sentences):
+            t = stage.settled(tl, d, sentence - 1)
+            break
+        if at is not None and at < start + tl.seconds:
+            t = at - start
+            break
+        sentence, start = sentence and sentence - len(ch.sentences), start + tl.seconds
+    else:
+        raise SystemExit(f"film: the film has {sum(len(c.sentences) for c, _, _ in films)} sentences and "
+                         f"{start:.2f} s; there is no {'sentence' if at is None else 'moment'} like that")
+    out = out or root / "still.png"
+    frames.still(tl, d, t, out)
+    say(f"still {out}")
 
 
 def main(argv=None) -> int:
@@ -288,17 +383,36 @@ def main(argv=None) -> int:
     m.add_argument("--minutes", type=float, required=True)
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--source", type=Path)
+    m.add_argument("--audience", help="who watches and what they already know, in one sentence")
     r = sub.add_parser("redo")
     r.add_argument("--film", type=Path, required=True)
     r.add_argument("--chapter", type=int, required=True)
     r.add_argument("--note")
+    r = sub.add_parser("render", help="the film again from the text in its folder, with no writer or drawer")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
+    r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
+    r.add_argument("film", type=Path)
+    r.add_argument("--out", type=Path)
+    r = sub.add_parser("still", help="one frame at full size")
+    r.add_argument("film", type=Path)
+    which = r.add_mutually_exclusive_group(required=True)
+    which.add_argument("--sentence", type=int)
+    which.add_argument("--at", type=float)
+    r.add_argument("--out", type=Path)
     a = p.parse_args(argv)
 
     async def run():
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
         if a.command == "make":
             source = a.source.read_text(errors="replace") if a.source else None
-            await make(a.request, max(1, round(a.minutes)), a.out, source)
+            await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience)
+        elif a.command == "render":
+            await render(a.film, a.chapter)
+        elif a.command == "sheet":
+            await asyncio.to_thread(sheet, a.film, a.out)
+        elif a.command == "still":
+            await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
         else:
             await redo(a.film, a.chapter, a.note)
 

@@ -963,6 +963,24 @@ def scene(timeline: Timeline, t: float):
 
 # The frame ----------------------------------------------------------------------------------------
 
+def settled(timeline: Timeline, drawings: dict[str, cast.Drawing], k: int) -> float:
+    """When sentence k's picture has come to rest: the frame nearest its last spoken one that is the same as
+    the frame before it, between the sentence's start and the next one's, later before earlier at one
+    distance. A move that lands after the words is waited for; the next sentence's arrangement, which may
+    set off before this one ends, is not shown."""
+    a, b = timeline.sentences[k]
+    stop = timeline.sentences[k + 1][0] if k + 1 < len(timeline.sentences) else timeline.seconds
+    lo, hi = round(a * FPS) + 1, min(math.floor(stop * FPS), round(timeline.seconds * FPS)) - 1
+    i = min(max(lo, math.ceil(b * FPS) - 1), hi)
+    seen = {}
+    pic = lambda j: seen[j] if j in seen else seen.setdefault(j, frame(timeline, drawings, j))
+    for off in range(max(hi - i, i - lo) + 1):
+        for j in (i + off, i - off - 1):
+            if lo <= j <= hi and pic(j) == pic(j - 1):
+                return j / FPS
+    return i / FPS
+
+
 def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     """Frame i as an SVG document of WIDTH x HEIGHT: the stage through the camera, or through its two
     views, one above the other, each drawing only what it shows."""

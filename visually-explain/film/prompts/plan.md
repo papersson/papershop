@@ -62,5 +62,5 @@ C molecule | one water molecule | oxygen, left_hydrogen, right_hydrogen | loose,
 C lattice | frozen molecules held apart in rings | ring, gap | forming, open | wide
 H 1 Each molecule grabs four neighbours and holds them at arm's length. | hydrogen bond, lattice | opens: one cube bobbing at a waterline | closes: the open lattice with its gaps
 
-The request: {request}
+The request: {request}{audience}
 {source}
