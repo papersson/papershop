@@ -537,6 +537,41 @@ def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
 
 # A film with a figure and a card ------------------------------------------------------------------
 
+# The procedure (skills/visually-explain/references/polish.md) -----------------------------------
+
+POLISH = Path(make.__file__).parent.parent / "skills" / "visually-explain" / "references" / "polish.md"
+
+
+def test_the_polishing_pass_climbs_against_a_frozen_card_and_a_judge_that_has_passed_the_users_picks():
+    text = " ".join(POLISH.read_text().split())
+    for must in ("film score sketch --save polish/baseline.json", "film score polished --against polish/baseline.json",
+                 "--save polish/baseline.json --why", "--cut", "film judge pair", "film judge verdict",
+                 "film judge add", "film judge score PICKS NAME --round N", "both orders", "licence",
+                 "polish/rounds.md", "not seen"):
+        assert must in text, must
+    # the card frozen before the first render; answers sealed before the user's pick is added; the judge scored on
+    # those picks before the taste file absorbs them
+    assert text.index("film score sketch --save") < text.index("film render")
+    assert text.index("film judge verdict") < text.index("film judge add")
+    assert text.index("film judge score PICKS NAME --round N") < text.index("offer back one line for the taste file")
+
+
+def test_every_command_in_the_polishing_procedure_takes_the_flags_it_is_written_with():
+    spans = re.findall(r"`(film [^`]+)`", POLISH.read_text().replace("\n", " "))
+    helps = {}
+    for span in spans:
+        words_ = span.split()
+        sub = tuple(words_[1:3] if words_[1] == "judge" else words_[1:2])
+        if sub not in helps:
+            code, out, err = cli(*sub, "-h")
+            assert code == 0, (span, err)
+            helps[sub] = out
+        for flag in (w.split("=")[0] for w in words_ if w.startswith("--")):
+            assert re.search(rf"{re.escape(flag)}\b", helps[sub]), f"{span}: {flag} is not a flag of film {' '.join(sub)}"
+    assert {("score",), ("render",), ("sheet",), ("still",), ("lint",),
+            ("judge", "pair"), ("judge", "verdict"), ("judge", "add"), ("judge", "score")} <= set(helps)
+
+
 def figure_film(tmp_path) -> Path:
     """Two chapters: the hash fixture's, on the stage alone, then test_figure's hashing film, which opens on a
     card and draws its middle on the invented `hashing` figure (tests/fixtures/figures/)."""
