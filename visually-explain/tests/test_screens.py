@@ -674,6 +674,28 @@ def test_a_beat_that_reads_a_window_names_few_enough_drawings_beside_it_for_the_
             assert screens.FONT * b[2] / drawings[a.member].box[2] * z >= stage.SCREEN_TYPE - 0.05, s.text
 
 
+@pytest.mark.parametrize("look", ["night | calm", "cut | calm", "words | ice", "paper | calm", "paper"])
+def test_a_close_shot_of_a_window_keeps_the_looks_own_ground(look):
+    """A dark film stays dark: closing in on a window, the ground is the look's own paper on every frame, in every
+    look (the coordinator's decision: the ground is not turned light for the frozen test's reader, whose mid-zoom
+    reading is reported to its writer). The film has close shots of its windows, and still declares them."""
+    import re
+    from test_legible import speak
+    root = Path(__file__).parent / "fixtures" / "loan"
+    p = story.parse_plan((root / "plan.txt").read_text().replace("L paper\n", f"L {look}\n"), 1)
+    ch = story.parse_chapter((root / "ch1.txt").read_text(), p, 1)
+    d = {i: screens.drawing(p.screens[i]) for i in p.screens}
+    tl = stage.stage(ch, p, d, [speak(s) for s in ch.sentences], cast.look(p))
+    paper, closes = tl.look.colours["paper"], 0
+    for i in range(0, round(tl.seconds * stage.FPS), 5):
+        aim = stage.camera(tl, i / stage.FPS)
+        svg = stage.frame(tl, d, i)
+        assert re.search(r'<rect width="1920" height="1080" fill="(#\w+)"/>', svg)[1] == paper, (look, i)
+        assert "#ECEEF0" not in svg  # the desk it once turned to
+        closes += len(aim) == 3 and aim[2] > 1.15
+    assert closes > 0 and stage.standing(tl, d)
+
+
 def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outline():
     """On a dark ground a window keeps its own light interior: quiet, or beside a field being read, it is drawn
     whole under a veil of the ground's lightness, never faded into the ground (which made a grey slab). Its frame

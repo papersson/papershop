@@ -86,10 +86,7 @@ CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG lar
                     # a look whose second accent is a pale body colour sets its numbers in ink
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
-VEIL_QUIET = 0.35   # on a dark ground a quiet window keeps its light interior, under a veil this strong of the ground's
-                    # own lightness without its hue (a hued ground, cut's teal, would tint the application): set back,
-                    # still the application; faded instead, a light window on a dark ground is a grey slab
-VEIL_POINTED = 0.2  # and the rest of a window while one of its fields is read: the field and its ring stand out
+VEIL_QUIET, VEIL_POINTED = cast.VEIL_QUIET, cast.VEIL_POINTED  # a window set back on a dark ground (cast, beside its ring)
 RING = 6            # the line around a pointed part, in pixels; it sits this far again outside the part
 CUT = 14            # px of ground around a flat member resting in another: the gap of a paper cut-out
 LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each member's box it stops
@@ -1088,12 +1085,14 @@ def _luma(c: str) -> float:
 def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level: float) -> float:
     """Grey levels between the ground and a window's frame as drawn at t (its frame line is the least of what
     stands off the ground at its edge; the body inside it stands off more): faded on a light ground, under its
-    veil on a dark one."""
-    step = abs(_luma(look.colours["paper"]) - _luma(screens.PALETTES[app]["frame"]))
-    if dark(look):
+    veil on a dark one. The ground keeps the look's own colour through every shot."""
+    frame = screens.PALETTES[app]["frame"]
+    if dark(look):  # the frame line, veiled with the window, against the ground
         shown, over_rest, over_all = veils(a, t, op, level, look)
-        return shown * (1 - over_rest) * (1 - over_all) * step
-    return op * (1 - (1 - max(POINTED, look.quiet)) * level) * step
+        grey = cast.veil(look.colours["paper"])
+        line = cast._mix(cast._mix(frame, grey, over_rest), grey, over_all)
+        return shown * abs(_luma(look.colours["paper"]) - _luma(line))
+    return op * (1 - (1 - max(POINTED, look.quiet)) * level) * abs(_luma(look.colours["paper"]) - _luma(frame))
 
 
 def _ahead(frames_: dict, i: int) -> tuple:
@@ -1252,7 +1251,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
 
 def dark(look: cast.Look) -> bool:
     """A ground darker than its ink: a window on it is set back by a veil, not faded (VEIL_QUIET)."""
-    return cast._contrast(look.colours["paper"], "#000000") < cast._contrast(look.colours["paper"], "#FFFFFF")
+    return cast.dark(look.colours)
 
 
 def veils(a: Actor, t: float, op: float, level: float, look: cast.Look) -> tuple[float, float, float]:
@@ -1281,8 +1280,7 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
     if dark(look):  # set back under a veil of the ground, never faded into it
         op, over_rest, over_all = veils(a, t, op, level, look)
-        grey = cast._oklch(cast._lch(look.colours["paper"])[0], 0.0, 0.0)
-        window = screens.svg(d.screen, values, tuple(points), veil=(grey, over_rest, over_all))
+        window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all))
     else:
         window = screens.svg(d.screen, values, tuple(points), rest)
     out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']

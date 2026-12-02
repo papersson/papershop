@@ -234,7 +234,7 @@ def named_look(plan: story.Plan, text: str, minutes: int):
     if line == plan.look:
         return plan, text
     text = re.sub(r"^L .*$", lambda _: f"L {line}", text, count=1, flags=re.M)
-    return story.parse_plan(text, minutes), text
+    return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}), text
 
 
 def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None):

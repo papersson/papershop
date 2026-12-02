@@ -117,8 +117,9 @@ class Film:
 
 async def drawing(f: Folder, m: story.Member, plan: story.Plan) -> tuple[str, cast.Drawing]:
     prompt = f"{DRAWING}\n\n{cast.brief(m, plan)}"
+    mark = cast.drawn_for(cast.look(plan))  # kept with the drawing: the manner it was drawn in (lint's `manner`)
     attempt = lambda model: asyncio.ensure_future(asyncio.to_thread(
-        lambda: (text := writers.ask(prompt, model), f.drawing(text, m))))
+        lambda: (text := mark + writers.ask(prompt, model), f.drawing(text, m))))
     tries = [attempt(DRAWER)]
     done, _ = await asyncio.wait(tries, timeout=LATE)
     if not done or tries[0].exception():
@@ -143,6 +144,11 @@ class Reading:
         tag, body = line[:1], line[2:].strip()
         if tag in "TRXL" and line[1:2] == " ":
             self.one[tag] = body
+            if tag == "L":  # as writers.plan will keep it, so a drawing started now is for the look the film has
+                try:
+                    self.one[tag] = cast.look_line(self.one.get("T", ""), body)
+                except story.Refusal:
+                    pass  # refused as the plan is parsed, and repaired: the drawings follow the repaired plan
         f = [x.strip() for x in body.split("|")]
         if tag != "C" or len(f) != 5 or len(self.one) < 4:
             return  # what the parser would refuse is left to it
@@ -247,6 +253,7 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
+    film.plan, text = writers.named_look(film.plan, text, minutes)  # as Reading read it: a drawing begun is kept
     film.f.write("plan.txt", text)
     for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
         film.f.write(f"cast/{f.id}.svg", f.source)

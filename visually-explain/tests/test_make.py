@@ -209,7 +209,8 @@ def test_a_late_drawing_gets_a_second_attempt_on_another_model(monkeypatch, tmp_
     monkeypatch.setattr(writers, "ask", ask)
     run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
     assert models.count(make.STANDBY) == 4
-    assert (tmp_path / "film" / "cast" / "tag.txt").read_text() == "text by " + make.STANDBY
+    kept = (tmp_path / "film" / "cast" / "tag.txt").read_text()  # with the manner it was drawn in, on its first line
+    assert kept.startswith("# drawn for: ") and kept.endswith("\ntext by " + make.STANDBY)
 
 
 def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
