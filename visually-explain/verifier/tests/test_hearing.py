@@ -8,6 +8,7 @@ three adversarial reviews of the fix built against it, and the honest films whos
 measure it, and the recogniser re-hears each sentence as it does for a real film. Speech and
 re-hearing are cached under .cache/visually-explain/verifier/hearing, keyed on their content.
 """
+import dataclasses
 import hashlib
 import re
 import shutil
@@ -568,3 +569,111 @@ def term_film(text: str, term: str, heard: list[str]):
 def test_term_is_heard_as_its_own_words(text, term, heard, says):
     r = term_film(text, term, heard)
     assert r.passed is says, r.detail
+
+
+# --- a sentence the whole-film pass drops (seventh fix) ----------------------------------------------
+# The recogniser decodes a film in 30 s windows; where one ends on a timestamp inside speech it can skip to
+# after it. On a breaker's film (break-figure/2-round2, outC_pad00) it wrote one word, "with", from 49.2 to
+# 57.5 s over three sentences, and "voice says the narration" and "no dead air" failed; the same film 0.5 s
+# later (outC_pad05) passed. The clips in tests/voice hold 16 s of each film's audio and the whole-film
+# words the recogniser wrote over it then, so the case does not depend on where a window falls today.
+
+def whole_film_drop(name, change=None):
+    """A clip of a breaker's film with the whole-film words it got; `change` edits the audio (x, sentences)."""
+    import json
+    data = json.loads((VOICE / f"{name}.json").read_text())
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(VOICE / f"{name}.flac"), "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    x = np.frombuffer(raw, np.float32).copy()
+    ss = data["sentences"]
+    if change:
+        x = change(x, ss)
+    work = CACHE / name / (change.__name__ if change else "as_heard")
+    work.mkdir(parents=True, exist_ok=True)
+    length = len(x) / SR
+    film = Film(video=Path("case.mp4"), request="x", minutes=0.1, typing=False, chapters=(Chapter("one", 0.0, length),),
+                sentences=tuple(Sentence(s["text"], s["start"], s["end"], 0) for s in ss), sounds=(), work=work, sfx=None)
+    m = media.Media({}, np.zeros(1), np.zeros((1, 9, 16)), np.zeros((1, 9, 16)), x, [tuple(w) for w in data["words"]], [],
+                    np.zeros((0, 72, 128)), {})
+    return film, m
+
+
+def silenced(x, ss):  # the second sentence not said
+    a, b = ss[1]["start"], ss[1]["end"]
+    x[int(a * SR):int(b * SR)] = 0
+    return x
+
+
+def noised(x, ss):  # the second sentence replaced by noise
+    a, b = ss[1]["start"], ss[1]["end"]
+    x[int(a * SR):int(b * SR)] = (0.15 * np.random.default_rng(3).standard_normal(int(b * SR) - int(a * SR))).astype(np.float32)
+    return x
+
+
+def said_wrong(x, ss):  # the second sentence's place holds the third sentence's words
+    a, b, c = ss[1]["start"], ss[1]["end"], ss[2]["start"]
+    other = x[int(c * SR):int(c * SR) + int(b * SR) - int(a * SR)].copy()
+    x[int(a * SR):int(b * SR)] = other
+    return x
+
+
+def hearing(film, m):
+    m = checks.holes_heard(film, m)
+    h = checks.hear(film, m)
+    return m, h, {r.check: r for r in (checks.voice_says(film, m, h), checks.sentence_times(film, m, h))}
+
+
+@pytest.mark.parametrize("name", ["whole_film_drop_pad00", "whole_film_drop_pad05"])
+def test_a_sentence_the_whole_film_pass_drops_is_heard(name):
+    film, m = whole_film_drop(name)
+    m, h, rs = hearing(film, m)
+    assert all(r.passed for r in rs.values()), {k: r.detail for k, r in rs.items()}
+    for s in film.sentences:  # every sentence is speech to the checks that read the words ("no dead air")
+        assert any(a <= (s.start + s.end) / 2 <= b for a, b in h.speech), s.text
+
+
+def test_a_word_said_once_is_counted_once_when_a_hole_is_filled():  # breaker 7, round 1: "Then" twice
+    film, m = whole_film_drop("whole_film_drop_pad00")
+    ws = checks.holes_heard(film, m).words
+    assert not any(a[1] < b[2] and b[1] < a[2] for i, a in enumerate(ws) for b in ws[i + 1:]), ws
+
+
+def test_a_different_word_beside_a_filled_hole_stays():  # breaker 7, round 2: an early term must not vanish
+    film, m = whole_film_drop("whole_film_drop_pad00")
+    m = dataclasses.replace(m, words=[("quorum", 0.0, 0.2)] + [w for w in m.words if w[1] >= 0.2])
+    assert ("quorum", 0.0, 0.2) in checks.holes_heard(film, m).words
+
+
+def test_holes_are_filled_once_for_every_check(monkeypatch):  # breaker 7, round 2
+    film, m = whole_film_drop("whole_film_drop_pad00")
+    filled = checks.holes_heard(film, m)
+    calls = []
+    monkeypatch.setattr(checks, "holes_heard", lambda *a: calls.append(a))
+    checks.voice_says(film, filled, checks.hear(film, filled))
+    assert not calls
+
+
+def test_the_dropped_stretch_is_a_hole_and_a_word_stretched_over_it_covers_nothing():
+    film, m = whole_film_drop("whole_film_drop_pad00")
+    found, _ = checks.holes(film, m, checks.hear(film, m))
+    assert 1 in found  # "We call next, and count becomes one.", under the stretched "with"
+
+
+@pytest.mark.parametrize("words", [[("one", 10.10, 10.40)], [("with", 8.48, 10.48)]], ids=["one word left", "two seconds"])
+def test_a_sentence_dropped_but_for_one_word_is_a_hole(words):  # breaker 7, round 1
+    film, m = whole_film_drop("whole_film_drop_pad00")
+    s = film.sentences[1]
+    rest = [w for w in m.words if not (w[1] < s.end and w[2] > s.start)]
+    m = dataclasses.replace(m, words=sorted(rest + words, key=lambda w: w[1]))
+    found, _ = checks.holes(film, m, checks.hear(film, m))
+    assert 1 in found
+    _, _, rs = hearing(film, m)
+    assert rs["voice says the narration"].passed, rs["voice says the narration"].detail
+
+
+@pytest.mark.parametrize("change", [silenced, noised, said_wrong], ids=lambda c: c.__name__)
+def test_a_sentence_not_said_or_said_wrong_in_a_dropped_stretch_still_fails(change):
+    film, m = whole_film_drop("whole_film_drop_pad00", change)
+    _, _, rs = hearing(film, m)
+    assert not rs["voice says the narration"].passed and not rs["sentence times are true"].passed, \
+        {k: r.detail for k, r in rs.items()}

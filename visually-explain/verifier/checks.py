@@ -86,9 +86,76 @@ class Heard:
 
 
 def run_checks(film: Film) -> list[Result]:
-    m = media.measure(film.video, film.work)
+    m = holes_heard(film, media.measure(film.video, film.work))
     h = hear(film, m)
     return [check(film, m, h) for check in CHECKS]
+
+
+WORD_MOST = 1.8  # s: no word of the narration lasts longer (the 16 real films, each heard at 9 shifts: a number,
+                 # 1.64 s); a word the whole-film pass stretches further marks where it lost its place (2.7 s over
+                 # a pause, 7.6 and 8.1 s over dropped sentences), and covers nothing
+HOLE_COVER = 0.1  # a stretch of speech whose words cover less of it than this is a hole: over those 144 hearings,
+                  # covered stretches run from 0.26 up, the dropped ones are under 0.1
+HOLE_GAP = 1.0  # s: so is a stretch with a run this long that no word covers (a sentence dropped but for a word;
+                # elsewhere the longest such run is 0.82 s)
+
+
+def holes(film, m, h) -> tuple[list[int], tuple]:
+    """The declared sentences holding a hole in the whole-film transcript: a stretch of detected speech in
+    the sentence that the transcript's words (none longer than WORD_MOST) cover less than HOLE_COVER of,
+    or leave a run of HOLE_GAP uncovered; and every sentence a word longer than WORD_MOST lies over.
+    The recogniser decodes the film in 30 s windows, and where a window ends on a timestamp inside speech
+    it can skip to after it, writing nothing there or one word stretched over seconds (DISCLOSED.md,
+    seventh fix). Returns the sentences and owned()'s stretches, sounding audio and owners."""
+    segs, sounding, owner = owned(film, m, h)
+    words = [(s, e) for _, s, e in m.words if e - s <= WORD_MOST]
+    out = set()
+    for (a, b), k in zip(segs, owner):
+        if k < 0:
+            continue
+        iv, cur, got, gap = sorted((max(s, a), min(e, b)) for s, e in words if e > a and s < b), a, 0.0, 0.0
+        for s, e in iv:
+            gap = max(gap, s - cur)
+            s = max(s, cur)
+            if e > s:
+                got, cur = got + e - s, e
+        gap = max(gap, b - cur)
+        if got < HOLE_COVER * (b - a) or gap >= HOLE_GAP:
+            out.add(k)
+    # A word stretched past WORD_MOST shows where the pass lost its place: every sentence it lies over is
+    # heard alone (shared-secret-5m-1710b9 heard 0.25 s later: "at" over 7.6 s, and a sentence beside it
+    # with only 0.98 s left uncovered failed)
+    for _, s, e in m.words:
+        if e - s > WORD_MOST:
+            out |= {k for k, x in enumerate(film.sentences) if x.start < e and s < x.end}
+    return sorted(out), (segs, sounding, owner)
+
+
+def holes_heard(film, m) -> "media.Media":
+    """The measurement with each hole filled: in a sentence holding a hole, the whole-film words are
+    replaced by the words the recogniser hears in its span alone (as "sentence times are true" hears it),
+    as it wrote them. Everywhere else the whole-film transcript stands; the better of the two is never
+    taken. Every check that reads the words then reads these."""
+    found, (segs, sounding, owner) = holes(film, m, hear(film, m))
+    if not found:
+        _FILLED.clear()
+        _FILLED[id(m)] = []  # looked at, nothing to fill
+        return m
+    alone = heard_alone(film, m, segs, owner, sounding, raw=True)
+    spans = [(film.sentences[k].start, film.sentences[k].end) for k in found]
+    new = [w for k in found for w in alone[k]]
+    # a whole-film word goes when it lies in a hole sentence's span, is stretched over one, or is the same word
+    # heard alone at the same time (overlapping it): each word said is counted once, and no other word goes
+    kept = [w for w in m.words if not any(a <= (w[1] + w[2]) / 2 <= b or (w[2] - w[1] > WORD_MOST and w[1] < b and w[2] > a)
+                                          for a, b in spans)
+            and not any(w[1] < e and w[2] > s and plain_words(x) == plain_words(w[0]) for x, s, e in new)]
+    out = dataclasses.replace(m, words=sorted(kept + new, key=lambda w: w[1]))
+    _FILLED.clear()
+    _FILLED[id(out)] = found  # for voice_says to report
+    return out
+
+
+_FILLED: dict = {}
 
 
 # --- hearing ---------------------------------------------------------------------------------------
@@ -405,16 +472,18 @@ def manifest_coherent(film, m, h):
 # --- words -------------------------------------------------------------------------------------------
 
 def voice_says(film, m, h):
-    # A hole in the recogniser's whole-film pass: detected speech inside a declared sentence with no word
-    # written over it (backprop-5m-d427ee: 7.5 s of speech, two sentences, dropped). Only there, the
-    # sentence's words are the ones it is heard saying alone; everywhere else the whole-film transcript.
-    segs, sounding, owner = owned(film, m, h)
-    holes = sorted({k for (a, b), k in zip(segs, owner) if k >= 0 and not any(s < b and e > a for _, s, e in m.words)})
-    if holes:
-        alone = heard_alone(film, m, segs, owner, sounding)
-        spans = [(film.sentences[k].start, film.sentences[k].end) for k in holes]
-        kept = [w for w in m.words if not any(a <= (w[1] + w[2]) / 2 <= b for a, b in spans)]
-        h = hear(film, dataclasses.replace(m, words=sorted(kept + [w for k in holes for w in alone[k]], key=lambda w: w[1])))
+    # A hole in the recogniser's whole-film pass (holes()): detected speech inside a declared sentence that
+    # the words written cover almost none of (backprop-5m-d427ee: 7.5 s of speech, two sentences, dropped).
+    # Only there, the sentence's words are the ones it is heard saying alone; everywhere else the whole-film
+    # transcript. run_checks() fills them before any check (holes_heard); a caller that did not is served here.
+    if id(m) in _FILLED:  # run_checks filled the holes once, for every check: nothing more is done here
+        holes_n = len(_FILLED[id(m)])
+    else:  # a caller that did not (a test): filled here, once
+        found, _ = holes(film, m, h)
+        if found:
+            m = holes_heard(film, m)
+            h = hear(film, m)
+        holes_n = len(found)
     total = sum(h.sizes)
     wer = sum(h.errors) / max(total, 1)
     # A short sentence may lose one word to the recogniser; beyond that, at most half its words.
@@ -426,7 +495,7 @@ def voice_says(film, m, h):
         s = film.sentences[max(wrong)[1]]
         bad.append(f"{len(wrong)} sentences are not what the voice says, e.g. at {s.start:.2f} s \"{s.text[:60]}\"")
     return ok("voice says the narration", "words", bad, f"word error rate {wer:.0%}", wer=wer, wrong_sentences=len(wrong),
-              holes=len(holes))
+              holes=holes_n)
 
 
 _FRAMES: dict = {}
@@ -557,11 +626,11 @@ def voiced(m, h) -> tuple[list[tuple[float, float]], np.ndarray]:
     return [(a / 100, b / 100) for a, b in runs(frames)], h.env > level - 35
 
 
-def heard_alone(film, m, segs, owner, sounding) -> list[list[tuple[str, float, float]]]:
+def heard_alone(film, m, segs, owner, sounding, raw: bool = False) -> list[list[tuple[str, float, float]]]:
     """Each declared span, widened by REHEAR_PAD, through the recogniser alone: [(word, start, end)]
-    normalised as words() does, in film time. Speech in the widening that belongs to another sentence
-    (detected there, from where its sound begins) is silenced first: the next sentence's first syllable
-    is not something said after this one's last word."""
+    normalised as words() does (as the recogniser wrote them, with raw), in film time. Speech in the
+    widening that belongs to another sentence (detected there, from where its sound begins) is silenced
+    first: the next sentence's first syllable is not something said after this one's last word."""
     clips = []
     for i, s in enumerate(film.sentences):
         lo, hi = max(int((s.start - REHEAR_PAD) * media.SR), 0), max(int((s.end + REHEAR_PAD) * media.SR), 0)
@@ -581,6 +650,9 @@ def heard_alone(film, m, segs, owner, sounding) -> list[list[tuple[str, float, f
     for s, heard in zip(film.sentences, media.rehear(clips, film.work)):
         t0, ws = max(s.start - REHEAR_PAD, 0.0), []
         for word, a, b in heard:
+            if raw:
+                ws.append((word, t0 + a, t0 + b))
+                continue
             for w in heard_words(word):
                 if not (w == "#" and ws and ws[-1][0] == "#"):  # "four" "fifty" is one number, as words() makes it
                     ws.append((w, t0 + a, t0 + b))

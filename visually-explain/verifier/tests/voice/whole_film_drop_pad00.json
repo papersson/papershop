@@ -1,0 +1,113 @@
+{
+ "from": "outC_pad00",
+ "at": 44.9,
+ "words": [
+  [
+   "Then",
+   0.1,
+   0.7
+  ],
+  [
+   "make",
+   0.7,
+   0.92
+  ],
+  [
+   "counter",
+   0.92,
+   1.22
+  ],
+  [
+   "returns",
+   1.22,
+   1.76
+  ],
+  [
+   "that",
+   1.76,
+   2.06
+  ],
+  [
+   "function,",
+   2.06,
+   2.48
+  ],
+  [
+   "and",
+   2.9,
+   3.02
+  ],
+  [
+   "we",
+   3.02,
+   3.16
+  ],
+  [
+   "store",
+   3.16,
+   3.38
+  ],
+  [
+   "it",
+   3.38,
+   3.5
+  ],
+  [
+   "as",
+   3.5,
+   3.68
+  ],
+  [
+   "next,",
+   3.68,
+   3.9
+  ],
+  [
+   "with",
+   4.32,
+   12.6
+  ],
+  [
+   "count",
+   12.6,
+   12.6
+  ],
+  [
+   "one",
+   12.6,
+   12.94
+  ],
+  [
+   "and",
+   12.94,
+   13.2
+  ],
+  [
+   "returns",
+   13.2,
+   13.54
+  ],
+  [
+   "it.",
+   13.54,
+   13.86
+  ]
+ ],
+ "sentences": [
+  {
+   "text": "Then makeCounter returns that function, and we store it as next, with count packed in its backpack.",
+   "start": 0.5125,
+   "end": 5.976
+  },
+  {
+   "text": "We call next, and count becomes one.",
+   "start": 8.476,
+   "end": 10.5286
+  },
+  {
+   "text": "Each call reads count, adds one, and returns it.",
+   "start": 11.0786,
+   "end": 13.9129
+  }
+ ]
+}
