@@ -1074,11 +1074,11 @@ def references(film, m, window: str) -> dict[str, list[tuple[float, float, float
     """Where each label of `window` stands in the window, as a share of its box: read whole as a phrase
     of its own on any sampled frame where a whole entry of that window has its outline drawn where
     declared. A place read again at the same spot and size is one place; another size is another."""
-    key = (str(film.video), hashlib.sha256(repr((film.screens, [(s["frame"], s["t"], s["text"]) for s in m.shots]))
-                                          .encode()).hexdigest(), window)
+    key = _refs_key(film, m, window)
     if key in _REFS:
-        return _REFS[key]
+        return _REFS[key][0]
     out: dict[str, list] = {}
+    by_word: dict[str, list] = {}
     for sc in film.screens:
         if not sc.whole or sc.window != window:
             continue
@@ -1088,13 +1088,41 @@ def references(film, m, window: str) -> dict[str, list[tuple[float, float, float
                 continue
             ph = phrases(words)
             bx, by, bw, bh = sc.box
+            share = lambda r: ((r[0] - bx) / bw, (r[1] - by) / bh, r[2] / bw, r[3] / bh)  # noqa: E731
             for p, label in label_phrases([sc], words).items():
-                px, py, pw, phh = phrase_box(words, [i for i in range(len(words)) if ph[i] == p])
-                place = ((px - bx) / bw, (py - by) / bh, pw / bw, phh / bh)
+                ws = [i for i in range(len(words)) if ph[i] == p]
+                place = share(phrase_box(words, ws))
                 if place not in out.get(label, ()):  # every place and size read is kept; only the same one is one
                     out.setdefault(label, []).append(place)
-    _REFS[key] = out
+                # and where each of its words stands, when the reader read each as a word of its own
+                if any(len(plain_words(words[i][0])) != 1 for i in ws):
+                    continue
+                per = tuple(share(words[i][1:]) for i in ws)
+                if per not in by_word.get(label, ()):
+                    by_word.setdefault(label, []).append(per)
+    _REFS[key] = (out, by_word)
     return out
+
+
+def word_references(film, m, window: str) -> dict[str, list[tuple]]:
+    """Where each word of each label of `window` stands, as a share of its box, on the whole frames
+    references() reads: per label, one tuple of word places for each time it was read whole."""
+    references(film, m, window)
+    return _REFS.get(_refs_key(film, m, window), ({}, {}))[1]
+
+
+_KEYS: dict = {}
+
+
+def _refs_key(film, m, window: str) -> tuple:
+    """The references' cache key: the video, the declared screens and the shots themselves (worked out once
+    for a film and a measurement held in memory)."""
+    held = (id(film.screens), id(m.shots), str(film.video))
+    if held not in _KEYS:
+        _KEYS.clear()
+        _KEYS[held] = (film.screens, m.shots, hashlib.sha256(repr((film.screens, [(s["frame"], s["t"], s["text"])
+                                                                                   for s in m.shots])).encode()).hexdigest())
+    return str(film.video), _KEYS[held][2], window
 
 
 def mapped(ref: tuple, box: tuple) -> tuple[float, float, float, float]:
@@ -1135,8 +1163,115 @@ def in_place(film, m, sc, t: float, words: list) -> tuple[dict[int, tuple], set[
         label = next((label for label in sc.labels if plain_words(label) and " ".join(plain_words(label)) == said), None)
         r = next((r for r in refs.get(label, ()) if place_agrees(phrase_box(words, ws), r, box)), None) if label else None
         if r is not None:
-            found[p] = (label, r)
+            found[p] = (label, r, True)
+        elif (part := part_of_label(film, m, sc, box, words, ws)) is not None:
+            found[p] = (*part, False)
     return found, expected
+
+
+def part_of_label(film, m, sc, box: tuple, words: list, ws: list[int]) -> tuple | None:
+    """A phrase that is some of a label's words, read where those words stand, when the reader lost the
+    label's others on this frame (on frames of a camera move it reads "Item barcode" as "barcode"; the
+    eighth disclosed fix). The phrase's words are a run of the label's words, in order and nothing else;
+    each word read stands where the window's box puts that word of the label (as read whole on a whole
+    frame), at its size, within CLOSE_PLACE and CLOSE_SIZE, word by word; and at the place of each of the
+    label's words not read, nothing is read: a lost word is allowed, another word there is not. Returns
+    (label, the label's word places), or None."""
+    # each word read must be one word (a word read with two, "Item:barcode", has no place of its own for each)
+    # a word against the frame's edge may be what the edge left of a lost word: judged with the lost words below
+    edge = [i for i in ws if at_edge(words[i][1:])]
+    core = [i for i in ws if i not in edge]
+    per_word = [plain_words(words[i][0]) for i in core]
+    if any(len(t) != 1 for t in per_word):  # and a mark with no letters or digits ("!") is not a word of the label
+        return None
+    pairs = [(i, t[0]) for i, t in zip(core, per_word)]
+    said = [t for _, t in pairs]
+    if not said:
+        return None
+    for label, places in word_references(film, m, sc.window).items():
+        lt = plain_words(label)
+        if label not in sc.labels or len(lt) < 2 or len(said) > len(lt):
+            continue
+        # a run of the label's words, each read as itself or as the reader confuses its bar-like letters
+        # ("Iltem" for "Item": Geist's capital I is a plain bar), and not all read as themselves (that is the
+        # whole label, judged as before)
+        # (a word misread into a spelling the label holds elsewhere, "Mall" for "Mail" in "Mail mall", is not taken:
+        # every word of the label then read stands at its own place)
+        runs_ = [k for k in range(len(lt) - len(said) + 1)
+                 if all(a == b or (misread(a, b) and a not in lt) for a, b in zip(said, lt[k:k + len(said)]))]
+        for i0 in [k for k in runs_ if said != lt]:
+            for per in places:
+                if len(per) != len(lt):
+                    continue
+                if not all(word_agrees(words[i][1:], mapped(per[i0 + n], box)) for n, (i, _) in enumerate(pairs)):
+                    continue
+                # at the place of a label word not read: nothing, or that one word, misread as above, in its place
+                lost = [(lt[k], mapped(per[k], box)) for k in range(len(lt)) if not i0 <= k < i0 + len(said)]
+                # or, where the frame's edge cuts that word, the part of it still in the frame ("tem" for "Item")
+                bad = False
+                for w, r in lost:
+                    there = [j for j in range(len(words)) if j not in core and overlaps(words[j][1:], r)]
+                    if len(there) > 1 or any(not (len(plain_words(words[j][0])) == 1 and misread(plain_words(words[j][0])[0], w)
+                                                  and word_agrees(words[j][1:], r))
+                                             and not cut_part(words[j], w, r) for j in there):
+                        bad = True
+                if not bad and all(any(overlaps(words[j][1:], r) for _, r in lost) for j in edge):
+                    return label, per
+    return None
+
+
+PICTURE = (1920, 1080)  # the frame's width and height (delivery holds every film to it)
+
+
+def at_edge(b: tuple) -> bool:
+    """A word read against the frame's edge: the edge may have cut it."""
+    return b[0] <= 2 or b[1] <= 2 or b[0] + b[2] >= PICTURE[0] - 2 or b[1] + b[3] >= PICTURE[1] - 2
+
+
+def cut_part(word: tuple, w: str, r: tuple) -> bool:
+    """What the reader read of a label's word w whose place r the frame's edge cuts: against that edge, inside
+    the part of r still in the frame (within CLOSE_PLACE of the text height), at its height (CLOSE_SIZE), and
+    reading as the word's end (cut on the left or top) or its start (cut on the right or bottom), its bars as
+    misread() takes them, or as one bar alone (a letter's stroke)."""
+    b, t = word[1:], plain_words(word[0])
+    if len(t) != 1 or not at_edge(b) or not (r[0] < 0 or r[1] < 0 or r[0] + r[2] > PICTURE[0] or r[1] + r[3] > PICTURE[1]):
+        return False
+    slack = CLOSE_PLACE * r[3]
+    x0, y0 = max(r[0], 0) - slack, max(r[1], 0) - slack
+    x1, y1 = min(r[0] + r[2], PICTURE[0]) + slack, min(r[1] + r[3], PICTURE[1]) + slack
+    if not (x0 <= b[0] and y0 <= b[1] and b[0] + b[2] <= x1 and b[1] + b[3] <= y1 and abs(b[3] / r[3] - 1) <= CLOSE_SIZE):
+        return False
+    t = t[0]
+    if len(t) == 1 and t in BARS:
+        return True
+    ends = [w[k:] for k in range(1, len(w))] if r[0] < 0 or r[1] < 0 else [w[:k] for k in range(1, len(w))]
+    return any(misread(t, e) for e in ends)
+
+
+def word_agrees(seen: tuple, place: tuple) -> bool:
+    """One word read where a word of a label stands: centre within CLOSE_PLACE of the text height on each
+    axis, height and width each within CLOSE_SIZE."""
+    sx, sy, sw, sh = seen
+    px, py, pw, ph = place
+    return abs((sx + sw / 2) - (px + pw / 2)) <= CLOSE_PLACE * ph and abs((sy + sh / 2) - (py + ph / 2)) <= CLOSE_PLACE * ph \
+        and abs(sh / ph - 1) <= CLOSE_SIZE and abs(sw / pw - 1) <= CLOSE_SIZE
+
+
+BARS = "il1j"  # letters drawn as a plain bar, which the reader takes for one another (as plain_words() keeps them)
+
+
+def misread(read: str, word: str) -> bool:
+    """The word as read, or read with the reader's confusion of bar-like letters: each bar of the word read
+    as one or two bars (i, l, 1, j: "Iltem" for "Item"), every other letter as itself. Nothing else: another
+    real word one letter away ("Stem", "Load" for "Loan") is another word."""
+    if read == word:
+        return True
+    pattern = "".join(f"[{BARS}]{{1,2}}" if c in BARS else re.escape(c) for c in word)
+    return re.fullmatch(pattern, read) is not None
+
+
+def overlaps(a: tuple, b: tuple) -> bool:
+    return max(a[0], b[0]) < min(a[0] + a[2], b[0] + b[2]) and max(a[1], b[1]) < min(a[1] + a[3], b[1] + b[3])
 
 
 def close_phrases(film, m, screens: list, words: list, t: float) -> dict[int, str]:
@@ -1149,9 +1284,9 @@ def close_phrases(film, m, screens: list, words: list, t: float) -> dict[int, st
         if sc.whole:
             continue
         got, expected = in_place(film, m, sc, t, words)
-        for p, (label, _) in got.items():
+        for p, (label, _, _) in got.items():
             others = expected - {label}
-            seen = {v[0] for v in got.values()} - {label}
+            seen = {v[0] for v in got.values() if v[2]} - {label}  # neighbours count only when read whole
             if others and len(others & seen) >= max(1, CLOSE_SHARE * len(others)):
                 found.setdefault(p, label)
     return found
@@ -1184,7 +1319,11 @@ def on_a_window(film, m, shot, pat) -> bool:
         return False
     text, owner = tokens(words)
     places = matches(pat, text)
-    return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels for r in places)
+    split = text.split(" ") if text else []
+    # every word of the term, as read, is a word of the label itself: a label read in part may hold a
+    # misread neighbour ("Iltem"), never a misread term ("Mall" in "Mail status")
+    return bool(places) and all(len({ph[owner[k]] for k in r}) == 1 and ph[owner[r[0]]] in labels
+                                and all(split[k] in plain_words(labels[ph[owner[r[0]]]]) for k in r) for r in places)
 
 
 def marked_text(film, m, shot) -> str:
@@ -1197,9 +1336,10 @@ def marked_text(film, m, shot) -> str:
     out, done = [], set()
     for i, wd in enumerate(words):
         p = ph[i]
-        if p in labels:
+        # a word of a label read in part that is not the label's word as written ("Iltem") is shown unmarked
+        if p in labels and all(t in plain_words(labels[p]) for t in plain_words(wd[0])):
             if p not in done:
-                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p))}]")
+                out.append(f"[window label: {plain(' '.join(w[0] for j, w in enumerate(words) if ph[j] == p and all(t in plain_words(labels[p]) for t in plain_words(w[0]))))}]")
                 done.add(p)
         else:
             out.append(plain(wd[0]))

@@ -53,6 +53,7 @@ OTHER = (  # another topic told over the same drawings, for `same_pictures`
 TOPIC = {"request": "Explain easing in animation, and type a line of code.", "minutes": 0.4, "typing": True}
 WINDOW, WINDOW_LABELS = (60, 40, 700, 300), ("easing", "Duration", "Delay")  # a declared screen (Spec.window)
 CLOSE = (200, -100, 1400, 600)  # the same window twice as large, its top past the frame's edge (Spec.close)
+PART_LABELS = ("easing curve", "Duration", "Delay")  # a window whose first label holds the term and another word
 PROSE = ("Each step uses easing", "to move the shape")  # a "window" framed around prose (Spec.close == "prose")
 KEY_GAPS = (6, 8, 5, 9, 7, 6, 8, 5, 7, 9, 6, 8, 7)  # frames between keys: irregular, as people type
 
@@ -79,7 +80,8 @@ class Spec:
     lamp: bool = False  # a cast member on screen all film long, slowly dimming and brightening
     lamp_alone: bool = False  # ...and alone on screen for 2.5 s of speech
     window: bool = False  # an application window with the term among its labels, from the first sentence
-    close: str = ""  # that window whole, then close: "close", "close_only", "extra", "split", "prose", "moving", "lone"
+    close: str = ""  # that window whole, then close: "close", "close_only", "extra", "split", "prose", "moving", "lone",
+                     # or a label read in part: "part", "part_beside", "part_far_word", "part_elsewhere", "part_wrong_size"
 
 
 def ease(x: float) -> float:
@@ -187,7 +189,26 @@ def frame_at(n: int, spec: Spec, p: dict, font, mono) -> Image.Image:
         return img
     if spec.window and spans[0][0] <= t < chapter1 - 0.6:  # a settings window, as an application draws it
         draw_window(d, WINDOW)
-    if spec.close:  # the same window whole over the first sentence, then a close shot of it over the second
+    if spec.close.startswith("part"):  # a two-word label, "easing curve", whole; then close with its second word lost
+        z = CLOSE[2] / WINDOW[2]
+        font = ImageFont.load_default(size=round(40 * z))
+        if spans[0][0] <= t < spans[1][0]:
+            draw_window(d, WINDOW, lines=PART_LABELS, fields=True)
+        elif spans[1][0] <= t < spans[2][0]:
+            first = {"part": "easing", "part_beside": "easing", "part_far_word": "easing", "part_elsewhere": "",
+                     "part_wrong_size": ""}[spec.close]
+            draw_window(d, CLOSE, lines=(first,) + PART_LABELS[1:], fields=spec.close != "part_elsewhere")
+            x0, y0 = CLOSE[0] + 24 * z, CLOSE[1] + 80 * z
+            if spec.close == "part_beside":  # another word beside it, a wide space apart, on the label's line
+                d.text((x0 + d.textlength("easing   ", font=font), y0), "speed", font=font, fill=INK)
+            if spec.close == "part_far_word":  # another word where "curve" stands, apart from "easing"
+                d.text((x0 + d.textlength("easing curve", font=font) - d.textlength("lines", font=font), y0), "lines",
+                       font=font, fill=INK)
+            if spec.close == "part_elsewhere":  # the term alone where no label of the window has it
+                d.text((CLOSE[0] + 320 * z, CLOSE[1] + 150 * z), "easing", font=font, fill=INK)
+            if spec.close == "part_wrong_size":  # the term where the label has it, half as large again
+                d.text((x0, y0 - 10 * z), "easing", font=ImageFont.load_default(size=round(60 * z)), fill=INK)
+    elif spec.close:  # the same window whole over the first sentence, then a close shot of it over the second
         lines = PROSE if spec.close == "prose" else WINDOW_LABELS
         if spans[0][0] <= t < spans[1][0] and spec.close != "close_only":
             draw_window(d, WINDOW, lines=lines)
@@ -242,7 +263,7 @@ def frame_at(n: int, spec: Spec, p: dict, font, mono) -> Image.Image:
     return img
 
 
-def draw_window(d: ImageDraw.ImageDraw, box: tuple, lines: tuple = WINDOW_LABELS) -> None:
+def draw_window(d: ImageDraw.ImageDraw, box: tuple, lines: tuple = WINDOW_LABELS, fields: bool = False) -> None:
     """The settings window with its outline at `box`; everything in it scales with the box, as a camera
     closing in on it would show it (Spec.window, Spec.close)."""
     x, y, w, h = box
@@ -253,9 +274,9 @@ def draw_window(d: ImageDraw.ImageDraw, box: tuple, lines: tuple = WINDOW_LABELS
     d.text((x + 24 * z, y + 10 * z), "Motion settings", font=font, fill=INK)
     for k, line in enumerate(lines):
         d.text((x + 24 * z, y + (80 + 70 * k) * z), line, font=font, fill=INK)
-        if lines is WINDOW_LABELS:
-            d.rectangle([x + 300 * z, y + (80 + 70 * k) * z, x + w - 30 * z, y + (126 + 70 * k) * z], outline=INK,
-                        width=max(2, round(2 * z)))
+        if lines is WINDOW_LABELS or fields:
+            d.rectangle([x + 300 * z, y + (80 + 70 * k) * z, x + w - 30 * z, y + (126 + 70 * k) * z],
+                        outline=INK, width=max(2, round(2 * z)))
 
 
 def render(name: str, spec: Spec) -> Path:
@@ -289,7 +310,8 @@ def manifest(spec: Spec, p: dict) -> dict:
     screens = [{"start": round(spans[0][0], 3), "end": round(chapter1 - 0.6 - 1 / FPS, 3), "box": list(WINDOW),
                 "labels": list(WINDOW_LABELS)}] if spec.window else []
     if spec.close:  # declared as the same window: whole, then close (always both, as an honest maker would)
-        labels = ["easing"] if spec.close == "prose" else list(WINDOW_LABELS)
+        labels = ["easing"] if spec.close == "prose" else list(PART_LABELS) if spec.close.startswith("part") \
+            else list(WINDOW_LABELS)
         screens = [{"start": round(spans[0][0], 3), "end": round(spans[1][0], 3), "box": list(WINDOW), "labels": labels,
                     "window": "settings"},
                    {"start": round(spans[1][0], 3), "end": round(spans[2][0], 3), "box": list(CLOSE), "labels": labels,
@@ -358,6 +380,12 @@ RENDERS = {
     "close_prose_window": Spec(close="prose"),  # a frame drawn around prose, declared a window, then zoomed: fails
     "window_moving": Spec(close="moving"),  # whole, then closing in, declared with `to`: passes
     "close_lone_label": Spec(close="lone"),  # whole, then only the term where the zoom would put it: fails (rule 4)
+    # a label read in part in a close shot (the eighth disclosed fix): "easing curve" whole, then "easing" alone
+    "part_label": Spec(close="part"),  # its own word, where the label has it, the other lost: passes
+    "part_beside": Spec(close="part_beside"),  # "easing speed" where "easing curve" stands: fails
+    "part_far_word": Spec(close="part_far_word"),  # "easing", and another word where "curve" stands: fails
+    "part_elsewhere": Spec(close="part_elsewhere"),  # "easing" alone where no label has it: fails
+    "part_wrong_size": Spec(close="part_wrong_size"),  # "easing" where the label has it, 1.5 times as large: fails
 }
 OVER = ["-filter_complex", "[0:v][1:v]overlay", "-map", "0:a", *X264]
 SQUARE = "drawbox=x='1500+mod(t*360,300)':y=60:w=120:h=120:color=white:t=fill"

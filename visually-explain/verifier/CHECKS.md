@@ -340,7 +340,21 @@ INTERFACE.md) excuses a term read before its sentence inside its view only when 
   centre to centre on each axis, and the phrase's height is within 25% of the mapped one;
 - the window is there, not one label of it: of the window's other labels whose reference place the box
   puts wholly inside the view (exactly inside, no slack), at least one, and at least 30%, are read in
-  place too.
+  place too, each read whole.
+- **A label read in part** (the eighth disclosed fix; `checks.part_of_label`): on frames of a camera move
+  the reader often loses a word of a two-word label, or misreads it ("Item barcode" read "barcode", or
+  "Iltem barcode": a capital I drawn as a bar). The term is then excused too when its phrase is a run of
+  the label's words, each read as one word of its own, as itself or with its bar-like letters (i, l, 1, j)
+  each read as one or two of them, and not all read as themselves; the term's own words are read as the
+  label's words exactly; each word read stands where the box puts that word of the label (its place on a
+  whole frame where the label was read whole), its centre within 0.25 of the text height, its height and
+  width within 25%, word by word; and at the place of each of the label's words not read, nothing is
+  read, or one word that is that word misread so, in its place, or, where the frame's edge cuts that
+  word, against the edge and inside the part of its place still in the frame, the word's end or start
+  (misread so) or one bar alone ("tem" for "Item"). Rule 4 counts only labels read whole.
+  On the `loan` film's first zoom into the desk window (34 frames, 4.02-5.12 s; paper, night, cut), the
+  reader read "Item barcode" whole on 23-24 frames and the rest in part; before this fix the term was
+  excused on 23-24 frames of 34, after it on all 34, on every ground.
 On honest renders (the plugin's `loan` film and its 33 window scenes, declared for every frame a window
 is on screen; 2,836 label reads in loose frames at a reference place, moving and fading ones among
 them; DISCLOSED.md, sixth change): place error p99 0.15 of the text height, height ratio p0.1-p99.9

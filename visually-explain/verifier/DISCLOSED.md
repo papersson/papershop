@@ -938,3 +938,155 @@ that it could not at 7fdef95. Its findings, each with recogniser output it suppl
   or hum written as a long word: heard alone they give no words, or the wrong ones, and still fail.
 
 No further rounds. Verifier suite: 327 passed, 1 skipped, 6 expected failures (one new test).
+
+# Eighth disclosed fix: a window's label read in part during a camera move (2026-12-02)
+
+A fix: the test failed honest films with a window by where a sample fell in a camera move. It changes
+how a loose entry (change 6) excuses a term (`checks.part_of_label`, `misread`, `word_references`; rule 4
+in `close_phrases` now counts labels read whole only), documents it in `CHECKS.md`, and adds fixtures to
+`fixtures/build.py` and tests to `tests/test_checks.py`. Evidence and scripts:
+`~/drafts/studio-rewrite/build/verifier-3/part/`; the frames: `~/drafts/studio-rewrite/build/looks/fix/reader/`.
+
+## What was wrong
+
+Change 6 excused a window's label only where the reader read the label whole, as a phrase of its own.
+On frames of a camera move the reader often does not: in the `loan` film's first zoom into the desk
+window (frames 121-154, 4.02-5.12 s) it read "Item barcode" whole on 24 of 34 frames on paper, 23 on
+night, 24 on cut, and on the rest "barcode" alone or "Iltem barcode" (Geist's capital I is a plain bar).
+"barcode" is a term introduced at 18.57 s, so a film failed "term introduced before use" when its 4.50 s
+sample fell on such a frame: on paper it did not, on the dark grounds it did. The same film passed or
+failed by chance; the film should not bend to the reader.
+
+## What replaced it
+
+In a loose entry's view, a phrase is also excused as **part of a label** when:
+- its words are a run of the label's words, each read as one word of its own, as itself or with its
+  bar-like letters (i, l, 1, j) each read as one or two of them, and not all of them read as themselves
+  (that is the whole label, judged as before); the term's own words are the label's words read exactly;
+- each word read stands where the declared box at that moment puts that word of the label, within the
+  tolerance change 6 uses (centre within 0.25 of the text height on each axis; height within 25%), and
+  its width within 25% too, word by word; the word places come from whole frames of the window, its
+  outline verified, where the label was read whole, each word of it as a word of its own;
+- at the place of each of the label's words not read, nothing is read, or one word that is that word
+  misread as above, in its place; another word, or a mark, there is not allowed;
+- where the frame's edge cuts a label's word (the second zoom into the desk window runs the window off
+  the frame's left edge, and the reader reads "tem" for "Item", or a stroke of its "m" as "1"), what is
+  read against that edge, inside the part of the word's place still in the frame and at its height, may
+  be the word's end (cut on the left or top) or its start (cut on the right or bottom), its bars misread
+  as above, or one bar alone; it is not a word of the label (it is never the term, nor marked for the
+  judges).
+Everything else of change 6 holds: a whole entry of the window seen drawn, the term anywhere else still
+counting, said early still failing. Rule 4 is stricter: only labels read whole count as the window's
+other labels in place. Whole entries (change 5) are unchanged.
+
+**Stricter:** rule 4 counts only labels read whole (before, only whole labels could be read in place at
+all, so this changes nothing that passed). **More lenient:** a term in a label read in part, where its
+words stand.
+
+**What a cheat gains over change 6:** the term alone, shown exactly where a verified window has it as
+part of a declared label of two words or more, at that word's size and width, without the label's other
+words legible on that frame (at their places: nothing, the same words with their bar letters misread,
+or, where the frame's edge cuts one, a piece of it), while at least one in three of the window's other
+labels in view are read whole in place.
+
+## The zoom frames
+
+The saved frames of the first zoom into the desk window (`reader/as-shipped/`, as the test decodes a
+shot), each judged for "barcode" with the film's own manifest and whole frames (`part/png_table.py`):
+
+| Ground | frames, all declared | "barcode" read | excused before | excused after |
+|---|---|---|---|---|
+| old paper | 34 | 34 | 24 | 34 |
+| night | 34 | 34 | 23 | 34 |
+| cut | 34 | 34 | 24 | 34 |
+
+The frames not excused before read "Iltem barcode" or "barcode" alone; after, every one is.
+
+Every frame of the `loan` film before "barcode" is said (554 frames, 0-18.47 s), each read as a shot
+is and judged for "barcode" (`part/every_frame.py`), so that a sample falls on each frame of both zooms:
+
+| Ground | "barcode" read | not excused before | not excused after |
+|---|---|---|---|
+| old paper | 278 | 22 | 3 (frames 6-8) |
+| night, high title | 277 | 19 | 2 (frames 7-8) |
+| night, low title | 277 | 20 | 2 (frames 7-8) |
+| cut, high title | 277 | 19 | 2 (frames 7-8) |
+| cut, low title | 277 | 19 | 2 (frames 7-8) |
+
+Frames 6-8 (0.20-0.27 s) are on no declared screen: the window is on screen as it fades in, and the
+film's first entry starts at 0.2667 s, just after frame 8 (8/30 = 0.26667 s). That is the film's
+declaration, not the reader, and this fix leaves it failing. The last failures it fixed were frames 281
+and 283 of the second zoom, where the window runs off the frame's left edge ("tem barcode",
+"1 barcode"): that is the edge rule above.
+
+## Tests
+
+`fixtures/build.py`, `Spec.close` "part": a window whose first label is "easing curve", whole, then close
+with "curve" not drawn (`part_label`): before this fix it failed the term check, after it passes. Failing,
+before and after: "easing speed" where the label stands (`part_beside`); "easing" with another word,
+"lines", where "curve" stands (`part_far_word`); "easing" alone in the window where no label has it
+(`part_elsewhere`); "easing" where the label has it, half as large again (`part_wrong_size`). The
+dishonest fixtures of changes 5 and 6 still fail.
+
+Unit tests of the rule word by word, of the misreading, of a misread word that is never the term, and of
+a label's word cut by the frame's edge.
+
+Verifier suite: 358 passed, 1 skipped, 6 expected failures.
+
+## Review
+
+Breaker rounds (GPT, read-only, given the diff, the standard and the tests; it reproduced each case with
+the real matching functions and OCR boxes it set).
+
+Round 1, on a version that let a label's word be misread by any one letter: (1) another real word one
+letter away passed as a misreading ("Stem barcode" for "Item barcode", "Load status" for "Loan status",
+excusing "load", a term not in the label); (2) at a lost word's place, several words, three times the
+height and displaced, passed as long as they spelled that word; (3) a word read with two ("Item:barcode")
+shared one box between them, so a word could sit anywhere in it; (4) a word's width was not checked
+("barcode" 2.8 times as wide passed); (5) some honest readings still fail ("Item bar code", "ltemm").
+Closed: a misreading is only the reader's confusion of bar-like letters (i, l, 1, |, !, j for one another,
+or one read as two); at a lost word's place, nothing or one word, misread so, in its place; a word read
+with two places nothing; each word's width is held to 25% as its height is. Tests. (5) is open, below.
+
+Round 2: (1) the term alone where the label has it, in a still close shot too, passes: that is the
+allowance itself (below, "what a cheat gains"); (2) the bar-letter misreading still excused a term not in
+the label ("Mall status" against a verified "Mail status", term "mall"); now the term's own words must
+be the label's words read exactly; (3) the misreading collapsed runs of bars on both sides
+("lllllllltem" passed for "item", "flng" for "filing"); now each bar of the label's word is read as one or
+two bars, every other letter as itself; (4) a mark with no letters ("!") at a lost word's place slipped
+past the guard; now every word of the phrase must be one word; (5) "!" and "|" can never be matched (the
+reader's words lose them), so the rule names only i, l, 1 and j; (6) two unit tests of change 6 called
+the new word places on an incomplete stand-in; fixed. Tests for each.
+
+Round 3: (1) the term rule asked only whether the term's spelling was somewhere in the label, so a word
+misread into a spelling the label holds elsewhere ("Mall mall" against a verified "Mail mall") excused
+"mall" at "Mail"'s place; now a word misread into another of the label's words is not part of the label;
+(2) the text the judges read marked a label read in part whole, misread word and all ("[window label:
+Mall status]"); now only the label's own words are marked and a misread word stays plain text; (3) a word
+of two letters ("lD" for "ID") could not be misread at all; the length limit is gone (only bars change).
+Round 3 also found nothing in the new cache key, and no change to whole labels or to change 5's whole
+entries from the term rule. Tests for (1) to (3). No further rounds.
+
+## Open
+
+- **Readings the rule does not take** (round 1): a label's word split in two ("Item bar code"), or misread
+  other than in its bar-like letters ("ltemm"), or read joined to the next ("Item:barcode"), is not part
+  of the label, and a term in it fails as before this fix. On the `loan` zoom none of these occurred.
+- **The edge rule was not reviewed by a breaker.** It was added after round 3, when every frame of the
+  `loan` film was judged (below) and the second zoom's frames 281 and 283 failed on "tem" and "1" at the
+  frame's edge. It allows, at a label word's place that the frame cuts and only against the edge, a
+  piece of that word's end or start, or one bar.
+- **A deliberate deletion looks like a lost word** (round 2): a still close shot that draws only the term,
+  where a verified window has it as part of a label, passes; nothing on one frame tells a word the reader
+  lost from a word never drawn. That is the allowance disclosed above.
+- **A window not declared is not excused.** A label on screen before its sentence, on a window no
+  `screens` entry covers at that moment, fails as before; this fix does not touch it. (A second ground,
+  a real film that failed at three labels, failed for this reason: its windows on screen there were not
+  declared at all.)
+- **The judges' wording** (round 3): their instruction still says a marked label was "read whole"; a
+  label read in part is now marked with only its words read ("[window label: barcode]"). Left as it is,
+  so the judges' prompt, and every judgement made with it, stays the same; the marked words are the
+  label's own, at their places.
+- **The cache key** (round 3, no film attack found): the label places are cached per film and
+  measurement held in memory; a caller that changed a measurement's shots in place would read stale
+  places. The test never does.
