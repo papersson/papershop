@@ -149,22 +149,40 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
 MOST_FRAME = 0.75  # of the frame, at most, the windows shown at once cover together (verifier/INTERFACE.md)
 
 
+INSET = 8  # px a whole window's box keeps inside its view (verifier/INTERFACE.md)
+
+
+def whole(s: dict) -> bool:
+    """A `screens` entry whose box lies inside its view (the whole frame unless it says) by INSET; else it is a
+    close one, a close shot resting inside the window, its box running past the view."""
+    (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
+    return x >= vx + INSET and y >= vy + INSET and x + w <= vx + vw - INSET and y + h <= vy + vh - INSET
+
+
 def windows(shown: list[dict]) -> list[dict]:
-    """The manifest's `screens`, each window's still stretches (stage.standing) with its labels, kept within what
-    the test accepts: a window with no label it can take is not declared, and a stretch is left out when, with
-    the windows already declared at that time, they would overlap, cover more than MOST_FRAME of the frame or
-    hold more than screens.MOST_LABELS labels. Leaving a window out only ever asks more of the film."""
-    out = []
-    for s in sorted(shown, key=lambda s: (s["start"], s["box"])):
-        x, y, w, h = s["box"]
-        with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
-        if not s["labels"] or any(max(x, o["box"][0]) < min(x + w, o["box"][0] + o["box"][2]) and
-                                  max(y, o["box"][1]) < min(y + h, o["box"][1] + o["box"][3]) for o in with_) \
-                or w * h + sum(o["box"][2] * o["box"][3] for o in with_) > MOST_FRAME * 1920 * 1080 \
-                or len(s["labels"]) + sum(len(o["labels"]) for o in with_) > screens.MOST_LABELS:
-            continue
-        out.append(s)
-    return out
+    """The manifest's `screens`: each window's still stretches (stage.standing), whole or close, with its labels,
+    its `window` and, in a split, its `view`, kept within what the test accepts (the close-shot interface): a
+    window with no label it can take is not declared, nor a close stretch of a window never declared whole; a
+    whole stretch is left out when, with the whole windows already declared at that time, they would overlap or
+    cover more than MOST_FRAME of the frame; and any stretch when the windows declared with it would hold more
+    than screens.MOST_LABELS labels. Leaving a window out only ever asks more of the film."""
+    out, order = [], lambda s: (s["start"], s["box"])
+    for close in (False, True):  # the whole ones first: a close one needs its window declared whole somewhere
+        for s in sorted((s for s in shown if s["labels"] and whole(s) != close), key=order):
+            x, y, w, h = s["box"]
+            with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
+            if len(s["labels"]) + sum(len(o["labels"]) for o in with_) > screens.MOST_LABELS:
+                continue
+            if close:
+                if any(o.get("window") == s.get("window") for o in out if whole(o)):
+                    out.append(s)
+                continue
+            with_ = [o for o in with_ if whole(o)]
+            if not any(max(x, o["box"][0]) < min(x + w, o["box"][0] + o["box"][2]) and
+                       max(y, o["box"][1]) < min(y + h, o["box"][1] + o["box"][3]) for o in with_) \
+                    and w * h + sum(o["box"][2] * o["box"][3] for o in with_) <= MOST_FRAME * 1920 * 1080:
+                out.append(s)
+    return sorted(out, key=order)
 
 
 def _fit(x: np.ndarray, n_frames: int) -> np.ndarray:

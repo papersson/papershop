@@ -966,11 +966,14 @@ OUTLINE = 36  # grey levels a window's outline must stand off the paper to be de
 INSET = 8  # px a declared window keeps inside the frame, and inside its half of a split (verifier/INTERFACE.md)
 
 
-def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple[str, float, float, tuple]]:
-    """Each stretch in which a window (a screen) stands still on the frame, whole, INSET inside it, its outline
-    drawn strong enough to be seen: (id, from, to, its outline's box on the 1920x1080 frame), shown from `from` up
-    to but not at `to`. None while it moves (rising into place too) or the camera does, while its outline is too
-    faint (coming in, going, quiet beside the window a sentence reads), nor while the camera is inside it."""
+def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple[str, float, float, tuple, tuple | None]]:
+    """Each stretch in which a window (a screen) stands still on the frame: (id, from, to, its outline's box on the
+    1920x1080 frame, the view it is shown in: one half of a split, or None for the whole frame), shown from `from`
+    up to but not at `to`. A window is declared whole when its box lies INSET inside its view, its outline drawn
+    strong enough to be seen; close when a close shot rests inside it (the view's middle on it), its box then the
+    outline as if the frame had no edge (verifier/INTERFACE.md and the close-shot interface). None while it moves
+    (rising into place too) or the camera does, nor while a whole one's outline is too faint (coming in, going,
+    quiet beside the window a sentence reads)."""
     if not any(getattr(drawings.get(a.member), "screen", None) is not None for a in timeline.tracks if a.kind == "drawing"):
         return []  # nothing to declare, and nothing more to do for a film without a window
     luma = lambda c: 0.299 * int(c[1:3], 16) + 0.587 * int(c[3:5], 16) + 0.114 * int(c[5:7], 16)
@@ -989,21 +992,23 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
                     continue  # moving, or rising into place: coming in, it is declared once within 2 px of it (the test: 6)
                 level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
                 ink = op * (1 - (1 - max(POINTED, timeline.look.quiet)) * level)
-                if ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) < OUTLINE:
-                    continue
+                seen = ink * abs(paper - luma(screens.PALETTES[d.screen.app]["frame"])) >= OUTLINE
                 for j, (cx, cy, z) in enumerate(views):
                     b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
-                    if b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= j * tall + INSET and b[1] + b[3] <= (j + 1) * tall - INSET:
-                        now[a.id] = b
-        for who in set(runs) | set(now):
-            run = runs.get(who)
-            if run and who in now and max(abs(p - q) for p, q in zip(run[1], now[who])) <= 1.0:
+                    v = (0.0, j * tall, float(WIDTH), tall)
+                    whole = b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= v[1] + INSET and b[1] + b[3] <= v[1] + tall - INSET
+                    close = (len(views) == 2 or z > 1.001) and b[0] <= WIDTH / 2 <= b[0] + b[2] and b[1] <= v[1] + tall / 2 <= b[1] + b[3]
+                    if whole and seen or close and not whole:
+                        now[a.id, j] = (b, v if len(views) == 2 else None)
+        for key in set(runs) | set(now):
+            run = runs.get(key)
+            if run and key in now and run[2] == now[key][1] and max(abs(p - q) for p, q in zip(run[1], now[key][0])) <= 1.0:
                 continue  # still where it was
             if run and i - run[0] >= 3:  # a tenth of a second or more: a still stretch, not a frame of a move
-                out.append((who, run[0] / FPS, i / FPS, tuple(round(v, 1) for v in run[1])))
-            runs.pop(who, None)
-            if who in now:
-                runs[who] = (i, now[who])
+                out.append((key[0], run[0] / FPS, i / FPS, tuple(round(v, 1) for v in run[1]), run[2]))
+            runs.pop(key, None)
+            if key in now:
+                runs[key] = (i, *now[key])
     return sorted(out, key=lambda e: (e[1], e[0]))
 
 

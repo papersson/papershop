@@ -205,8 +205,9 @@ async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
         "frames": frames.frame_count(tl), "keys": list(tl.keys),
         "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                       for s, (a, b) in zip(ch.sentences, tl.sentences)],
-        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen))}
-                    for who, a, b, box in stage.standing(tl, drawings)]})
+        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(screens.labels(drawings[who.split(":")[0]].screen)),
+                     "window": who, **({"view": list(view)} if view else {})}
+                    for who, a, b, box, view in stage.standing(tl, drawings)]})
 
 
 async def finish(film: Film, entries: list[Path]) -> None:

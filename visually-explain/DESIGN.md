@@ -150,11 +150,13 @@ member no chapter uses.
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
-- **Screens are declared.** `film.json` lists each stretch in which a window stands still on the frame,
-  whole and 8 px inside it, its outline strong enough to be seen (`stage.standing`), with the box after
-  the camera and its labels as drawn (`screens.labels`: names, never values), so the test lets those
-  labels show before their sentences. None while it moves or the camera does, while it is faint, or
-  while the camera is inside it; a film without a window writes `film.json` as before.
+- **Screens are declared.** `film.json` lists each stretch in which a window stands still on the frame
+  (`stage.standing`), with its `window`, the box of its outline after the camera and its labels as drawn
+  (`screens.labels`: names, never values), so the test lets those labels show before their sentences: whole,
+  8 px inside the frame with its outline strong enough to be seen, or close, a close shot resting inside it,
+  the box then running past the frame (the close-shot interface; a close one only for a window also declared
+  whole). A split's two halves each carry their `view`. None while it or the camera moves; a film without a
+  window writes `film.json` as before.
 - **Motion.** A change eases; a move travels on an arc and arrives on its word.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
   held for a breath.
