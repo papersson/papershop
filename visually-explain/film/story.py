@@ -405,8 +405,11 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         fail(f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
              f"its parts {', '.join(member_.parts)}")
     value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
-    if m[3] or len(value) > most:
-        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters")
+    if m[3] or len(value) > most:  # a long value on a drawing, even one the plan wrote: say what to do instead
+        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters" + (
+            "" if m[3] else f", even where the plan writes it longer: show a shorter form of it on {base}" +
+            (f", and the whole of it typed into a part of {', '.join(plan.screens)} (up to {SCREEN_VALUE})"
+             if plan.screens and base not in plan.screens else "")))
     return Change("pose" if verb in member_.poses else "point", who, verb, value, word)
 
 

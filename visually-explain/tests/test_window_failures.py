@@ -70,6 +70,18 @@ def test_a_member_going_home_beside_a_screen_names_no_member_home():
     assert story.Change("move", "resolver", "home", word=4) in ch.sentences[-3].changes
 
 
+def test_a_long_value_on_a_drawing_is_refused_with_what_to_do_instead():
+    """The third fixed run was refused four times, twice after repair, for 'www.example.com' on a drawn card: the
+    plan's closing picture asked for it, and the refusal said only the limit. The limit stays; the plan's writer is
+    told it, and the refusal says where the whole value can go."""
+    text = read("run3-ch1.txt").replace("> ip_card.written (93.184.216.34) @93", "> ip_card.written (www.example.com) @93")
+    with pytest.raises(story.Refusal, match=r"at most 14 characters, even where the plan writes it longer: show a "
+                                            r"shorter form of it on ip_card, and the whole of it typed into a part of browser"):
+        story.parse_chapter(text, story.parse_plan(read("run3-plan.txt"), 1), 1, read_request())
+    prompt = (Path(writers.__file__).parent / "prompts" / "plan.md").read_text()
+    assert "a drawn member shows at most 14 characters" in prompt and story.MOST_VALUE == 14
+
+
 def read_request():
     return "What happens between typing a web address and my computer knowing which server to talk to?"
 
