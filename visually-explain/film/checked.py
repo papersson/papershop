@@ -454,8 +454,8 @@ SEEN_FROM, SEEN_TO = 0.3, 0.95  # the judges of "the picture matches the words" 
                                 # 95 % of each sentence (the figure's breaker, build/break-figure/2-round3/REPORT.md)
 LANDED = 0.5  # of that part of a sentence, at the least, every one of the sentence's changes has landed in
 LANDS = {"pose": stage.POSE, "point": stage.FADE, "link": stage.LINK, "exit": stage.EXIT, "mark": stage.FADE,
-         "move": 0.0}  # s from its word to where a stage change has landed (a move arrives on its word); typing is
-                       # spread over its sentence by design, and a hold changes nothing
+         "move": 0.0}  # s from its word to where a stage change has landed (a move arrives on its word); typing lands
+                       # with its last character (`_typed`), and a hold changes nothing
 
 
 def late(seens) -> list[tuple]:
@@ -481,6 +481,8 @@ def late(seens) -> list[tuple]:
                     typed = c.verb == "point" and c.value and s.screen(c.who)
                     lands.append((at + (stage.TYPE_FIELD if typed else LANDS[c.verb]), c.verb, c.who,
                                   s.word(k, c) if c.word is not None else None))
+                elif c.verb == "type" and c.who in s.byid:
+                    lands.append((_typed(s, k, c), "typing", c.who, s.word(k, c) if c.word is not None else None))
             if not lands or length_ <= 0:
                 continue
             a, b = s0 + SEEN_FROM * length_, s0 + SEEN_TO * length_
@@ -489,11 +491,25 @@ def late(seens) -> list[tuple]:
             if share < LANDED:
                 when, verb, who, word = last
                 on = f'on "{word}"' if word else "with the sentence"
-                out.append((first + k, s.start + when, "late", who, f"{who}'s {verb} {on} has landed only "
-                            f"{max(0.0, s1 - when):.2f} s before the sentence ends: a frame from its middle on shows it "
-                            f"finished {share:.0%} of the time", "tie it to an earlier word, give it no word so it starts "
-                            "with the sentence, or say the word earlier"))
+                landed = f"has landed only {s1 - when:.2f} s before the sentence ends" if when <= s1 else \
+                    f"lands {when - s1:.2f} s after the sentence ends"
+                out.append((first + k, s.start + when, "late", who, f"{who}'s {verb} {on} {landed}: a frame from its middle on shows it "
+                            f"finished {share:.0%} of the time", "type fewer lines in this sentence, or give the sentence "
+                            "more words after them" if verb == "typing" else "tie it to an earlier word, give it no word "
+                            "so it starts with the sentence, or say the word earlier"))
     return out
+
+
+def _typed(s, k: int, c) -> float:
+    """When sentence k's typing of a code block's lines has landed: its last character's frame, as typed in this
+    sentence (a line typed again later keeps only its later frames, so then the stage's own aim, TYPE_SLACK before
+    the sentence ends)."""
+    lo, _, hi = c.what.partition("-")
+    s0, s1 = s.tl.sentences[k]
+    until = s.tl.sentences[k + 1][0] if k + 1 < len(s.tl.sentences) else s.tl.seconds
+    rows = s.byid[c.who].typed
+    shown = [f for r in range(int(lo) - 1, int(hi or lo)) if r < len(rows) for f in rows[r] if s0 - 1 <= f / FPS <= until]
+    return (max(shown) + 1) / FPS if shown else s1 - stage.TYPE_SLACK
 
 
 RULES = (empty, rate, rests, length, dead, still, movers, terms, repeat, late)
