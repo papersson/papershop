@@ -21,9 +21,11 @@ if [[ " ${suites[*]} " == *" studio "* ]] && [ -z "${STUDIO_ENV:-}" ] && command
       'for v in PATH STUDIO_ENV SSL_CERT_FILE NIX_SSL_CERT_FILE; do
          if [ -n "${!v:-}" ]; then printf "%s=%s\n" "$v" "${!v}"; fi; done')
 fi
-# visually-explain's tests need ffmpeg and film-raster: bootstrap's links, else the flake's shell PATH.
+# visually-explain's tests need ffmpeg, film-raster and tesseract (two tests read window labels off frames):
+# bootstrap's links when they cover all three, else the flake's shell PATH.
 ve_path="$root/.cache/tools/film-raster/bin:$root/.cache/tools/ffmpeg-bin/bin:$PATH"
-if [[ " ${suites[*]} " == *" visually-explain "* ]] && [ ! -e "$root/.cache/tools/film-raster" ] && command -v nix >/dev/null; then
+if [[ " ${suites[*]} " == *" visually-explain "* ]] && command -v nix >/dev/null \
+   && { [ ! -e "$root/.cache/tools/film-raster" ] || ! PATH="$ve_path" command -v tesseract >/dev/null; }; then
   ve_path="$(nix --extra-experimental-features 'nix-command flakes' develop "$root#visually-explain" -c bash -c 'printf "%s" "$PATH"')"
 fi
 failed=()
