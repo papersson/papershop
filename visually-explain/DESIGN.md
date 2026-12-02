@@ -305,7 +305,9 @@ which calls a writer or a drawer:
   (except into the shot it is heading for); no close view is held, and no glide set off in a
   sentence, while members move under it; a window pointed at is read at 18 px; members, words, rest
   and fill as the legibility tests have them; something moves in at most 30 % of a chapter's spoken
-  frames. Findings another module makes about its own cast members join the list in `lint.others`.
+  frames. A figure's own findings (`pictures/figure.findings`, with the voice's word times) join the
+  list in `lint.others`; the stage's rules read the stage's frame alone and say nothing while a figure
+  or a card covers it.
 
 Stills and lint come from the stage, not the video: `make.staged` builds each chapter's timeline from
 the text as it is now, so an edit can be looked at and linted before rendering. A sentence's still is taken where

@@ -168,16 +168,22 @@ class Seen:
     """A chapter's timeline with its frames read at most once each."""
 
     def __init__(self, plan: story.Plan, chapter: story.Chapter, timeline: stage.Timeline, drawings: dict,
-                 start: float = 0.0):
+                 start: float = 0.0, spoken: list | None = None):
         self.plan, self.ch, self.tl, self.drawings = plan, chapter, timeline, drawings
         self.start = start  # where the chapter begins in the film: times in what a finding says are the film's
+        self.spoken = spoken  # the sentences as voiced, for word times; None: guessed where needed
         self.byid = {a.id: a for a in timeline.tracks}
         self.keys = list(timeline.camera)
         self._read = {}
 
+    def covered(self, t: float) -> bool:
+        """Whether a figure or a card covers the whole frame at t: the stage is not drawn, and nothing on it is seen."""
+        return any(o.alpha(t) >= 0.999 for o in getattr(self.tl, "overlays", ()))
+
     def frame(self, i: int):
-        if i not in self._read:
-            self._read[i] = _walk(stage.frame(self.tl, self.drawings, i), self.tl.look.colours["accent"])
+        if i not in self._read:  # the stage's own frame: a figure or card drawn over it has its own rules (others)
+            draw = getattr(stage.frame, "__wrapped__", stage.frame)
+            self._read[i] = _walk(draw(self.tl, self.drawings, i), self.tl.look.colours["accent"])
         return self._read[i]
 
     def screen(self, who: str) -> bool:
@@ -493,6 +499,8 @@ def too_small(s: Seen, step: int = 6) -> list[Finding]:
     out, tl, seen = [], s.tl, set()
     for i in range(0, round(tl.seconds * FPS), step):
         t = i / FPS
+        if s.covered(t):
+            continue
         z = stage.camera(tl, t)[2] if len(stage.camera(tl, t)) == 3 else 1.0
         windows = [view(tl, t, b) for a, b, _ in stage.scene(tl, t) if a.kind == "drawing" and s.screen(a.member)]
         for a, box, _ in stage.scene(tl, t):
@@ -578,7 +586,7 @@ def movement(s: Seen) -> tuple[float, dict[int, float]]:
     """The share of spoken frames in which a member moves or the camera's view changes, and each sentence's."""
     tl, total, moved, per = s.tl, 0, 0, {}
     for k, (s0, s1) in enumerate(tl.sentences):
-        here = [i for i in range(math.ceil(s0 * FPS), math.floor(s1 * FPS) + 1)]
+        here = [i for i in range(math.ceil(s0 * FPS), math.floor(s1 * FPS) + 1) if not s.covered(i / FPS)]
         hit = sum(1 for i in here if any(m.t0 < i / FPS < m.t1 for a in tl.tracks for m in a.moves)
                   or (i > math.ceil(s0 * FPS) and s.moving(i)))
         total, moved, per[k] = total + len(here), moved + hit, hit / max(1, len(here))
@@ -591,16 +599,20 @@ RULES = (unread, left_early, restless, early, held, small_screen, too_small, pil
 
 
 def check(s: Seen) -> list[Finding]:
-    """Every rule on one chapter, in the order a viewer meets them."""
-    found = [f for rule in RULES for f in rule(s)]
+    """Every rule on one chapter, in the order a viewer meets them. What the stage's rules find while a figure or
+    a card covers the frame is not seen, and is not said."""
+    found = [f for rule in RULES for f in rule(s) if not s.covered(f.t)]
     found += others(s)
     return sorted(set(found))
 
 
 def others(s: Seen) -> list[Finding]:
     """Findings that other modules make about their own kinds of cast member join the list here: each such
-    module exposes a function of the staged chapter that returns `Finding`s, and is called from this one."""
-    return []
+    module exposes a function of the staged chapter, and is called from this one. A figure's: what it gets wrong
+    only for a moment (pictures/figure.findings), with the voice's word times where the film has them."""
+    from .pictures import figure
+    return [Finding(k, t, "figure", what.partition(":")[0].removeprefix("figure ") if what.startswith("figure ") else "figure", what)
+            for k, t, what in figure.findings(s.ch, s.plan, s.spoken, s.tl.look)]
 
 
 # The command ---------------------------------------------------------------------------------------------------
@@ -615,9 +627,9 @@ def lint(root: Path, only: int | None = None) -> list[dict]:
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
     out, first, start = [], 0, 0.0
-    for n, (ch, tl, d) in enumerate(make.staged(root), 1):
+    for n, (ch, tl, d, spoken) in enumerate(make.staged(root, voices=True), 1):
         if only is None or n == only:
-            for f in check(Seen(plan, ch, tl, d, start)):
+            for f in check(Seen(plan, ch, tl, d, start, spoken)):
                 out.append({"sentence": first + f.sentence + 1, "seconds": round(start + f.t, 2), "chapter": n,
                             **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
         first, start = first + len(ch.sentences), start + tl.seconds
