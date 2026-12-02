@@ -10,15 +10,22 @@ example, are in `../../../DESIGN.md` ("Figures").
 ## Before you start
 
 The folder keeps `request.txt`, `source.txt` and `audience.txt` if `make` had them; add the user's
-corrections while sketching and any film named as the bar, to read beside yours. Without a source,
-the plan's `R` and `X` lines and the user's words are the source. A subagent running the pass gets
-this file and all of these.
+corrections while sketching. Without a source, the plan's `R` and `X` lines and the user's words are
+the source. A subagent running the pass gets this file and all of these, and the two below.
 
 Add the user's taste file, if they keep one: their standing preferences about how a film looks,
 moves and sounds, one line each with its reason, wherever their own instructions say it is. It is
 theirs, not this plugin's, and it is the measure of style for this pass: read it before writing the
 notes, and hold every picture to it. Where it and this file disagree on a matter of style, it wins;
 on what the tools refuse, the tools win, and the conflict goes on the list for the end.
+
+Add the reference film, if the user holds one up as the bar: their own earlier film, the other
+chapters of this one, or anyone's. People who cannot describe their taste know it when they see two
+pictures side by side, and so does the one who polishes: a pass given words about taste stays
+clearly behind, and one given stills of the bar comes close. The reference gives the look, never the pictures:
+each picture is still built for its own idea. Where the tools will not let you match it (a face, a
+colour, a size, a motion), make the closest thing they allow and write the limit down exactly: what
+you wanted, and what the tool said.
 
 Copy the folder (`cp -r sketch polished`) and work on the copy; the sketch is the baseline. Notes go
 in `polish/`.
@@ -53,16 +60,40 @@ must end with fewer findings. Write in three lines the gap between what you see 
 showing, by this user's standard, citing the taste file's lines the sketch breaks; named first, it
 keeps you from fixing whatever is nearest.
 
+With a reference film, cut sheets of it before drawing anything, at the tile size `film sheet` uses:
+
+```
+ffmpeg -v error -i REF.mp4 -vf "fps=1/20,scale=640:-2,tile=3x3" polish/ref-%d.png
+```
+
+That is one still every 20 seconds, nine to a page (the last page padded black); take a still more
+often for a short film, and put `-ss START -to END` before `-i` for one chapter of it. Without `ffmpeg` on
+PATH, take the plugin's shell: `nix develop ROOT#visually-explain -c ffmpeg …`, ROOT being
+`../../../..` from this file.
+
 **2. One page of notes** (`polish/notes.md`) before building: who watches and what they know; the
 thread, one example, value or question carried from first chapter to last; for each idea, the picture
 that would explain it and why; what narration and structure must change for that; and the style
 questions the taste file leaves open, each a pair to make. Without it, each picture is polished to
-match its sentence and explains nothing more.
+match its sentence and explains nothing more. With a reference, the notes also say what it does, in
+concrete terms: the ground; the faces and weights of type; how much is on screen at once; where the
+subject sits and how large; how real the content is (names, numbers, text).
 
 **3. A picture for each idea**, by its shape. A path through systems: a map with the real names. A
-changing value: it travels and changes as the voice says so. A list: rows arriving. Before and after:
-one picture changing in place. An application: its window (a `W` screen). Draw it as a figure (below): assembled from
-cast members, it comes out generic.
+changing value: it travels and changes as the voice says so. A quantity that changes smoothly: a
+curve; bars are for separate things. A list: rows arriving. Before and after: one picture changing in
+place. An application: its window (a `W` screen). Draw it as a figure (below): assembled from cast
+members, it comes out generic. These shapes, the two paragraphs below and the placing of a figure
+(under Figures) are defaults; the taste file overrules them.
+
+Each idea gets a picture built for it, and the picture gets the frame. A table or list that stays for
+the whole film while words and numbers are written into it is a slide. Come back to an earlier
+picture only when the narration comes back to its subject.
+
+Real names and real text, from the source and the material around it (earlier chapters, the
+documents themselves, the reference film). A numbered stand-in ("item 2", "part 3") is a fault when
+the real name exists; when none does, the narration introduces the thing as supposed ("say the file
+is called notes.txt").
 
 Characters suit a story of who does what (two people trading messages, an eavesdropper): keep the
 film's own, a figure beside them for the working. Numbers, states and paths read better as a
@@ -85,6 +116,9 @@ that say one thing over one picture. Add a beat where a rule would explain a cha
 - `film lint DIR --chapter N`: one line per finding, `sentence N (S s): what is wrong; what would fix
   it`; nothing printed means nothing found. A still is what a sentence leaves behind; lint sees the
   screen while it is spoken. Clear each finding, or write why it stands, before the next round.
+- With a reference, lay each page of your sheet beside a page of its sheets (the tiles are one size)
+  and ask of every still: is mine as calm, as centred, as large, as real? Fix what falls short, or
+  write it in the notes with why it stands.
 
 A change you have not looked at and linted is not done.
 
@@ -117,6 +151,10 @@ part, so group what lights together; `data-hidden` waits for `show` (a label nam
 sentence), `data-draw` for `draw`; `<rect data-place>` is where `move` goes; colours by name; one
 `<text>` a line, 48 px or more for a phone.
 
+Draw the subject large, near the middle, with air on every side. Do not park it in a corner to keep
+room for something that arrives later; when that arrives, the subject may move (`move` to a place)
+or the next beat may be a new picture.
+
 A beat naming the figure shows only it, at most three lines a sentence; `look` lights up to three
 parts. Viewers glance mid-sentence, and lint holds a figure to what they would see:
 
@@ -139,9 +177,10 @@ worse remains.
 
 Hand back: the film and its sheet; the notes; the changed sentences with reasons; the readers'
 faults, and which were fixed; lint on sketch and polish, with why each finding left stands; what you
-could not draw, and what the tools lacked; the pairs, each one image with its two stills side by
+could not draw, and what the tools lacked, with each limit met in matching the reference; the pairs, each one image with its two stills side by
 side, with your recommendation; and the user's decisions, each with what it changes. For each pair
 the user then picks, offer back one line for the taste file, in plain words, with the reason they
 gave or the one the pair showed (for example: "One accent colour in a frame; a second one splits the
 eye."), so their taste is written down as it shows. Without a taste file, say so in the hand-back,
-and offer to start one from the pairs they pick.
+and offer to start one from the pairs they pick. Without a reference film, say so too, and ask once
+whether there is a film they hold up as the bar.
