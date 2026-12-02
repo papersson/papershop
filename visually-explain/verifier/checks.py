@@ -98,6 +98,8 @@ HOLE_COVER = 0.1  # a stretch of speech whose words cover less of it than this i
                   # covered stretches run from 0.26 up, the dropped ones are under 0.1
 HOLE_GAP = 1.0  # s: so is a stretch with a run this long that no word covers (a sentence dropped but for a word;
                 # elsewhere the longest such run is 0.82 s)
+LOST_COVER, LOST_GAP = 0.5, 0.5  # under a word stretched past WORD_MOST, a stretch covered less than this, or
+                                 # with a run this long (s) uncovered, is thin enough to count as dropped
 
 
 def holes(film, m, h) -> tuple[list[int], tuple]:
@@ -110,6 +112,7 @@ def holes(film, m, h) -> tuple[list[int], tuple]:
     segs, sounding, owner = owned(film, m, h)
     words = [(s, e) for _, s, e in m.words if e - s <= WORD_MOST]
     out = set()
+    thin = set()
     for (a, b), k in zip(segs, owner):
         if k < 0:
             continue
@@ -122,12 +125,15 @@ def holes(film, m, h) -> tuple[list[int], tuple]:
         gap = max(gap, b - cur)
         if got < HOLE_COVER * (b - a) or gap >= HOLE_GAP:
             out.add(k)
-    # A word stretched past WORD_MOST shows where the pass lost its place: every sentence it lies over is
-    # heard alone (shared-secret-5m-1710b9 heard 0.25 s later: "at" over 7.6 s, and a sentence beside it
-    # with only 0.98 s left uncovered failed)
+        elif got < LOST_COVER * (b - a) or gap >= LOST_GAP:
+            thin.add(k)
+    # A word stretched past WORD_MOST shows where the pass lost its place: a sentence it lies over is heard
+    # alone when its own words are thin there too (shared-secret-5m-1710b9 heard 0.25 s later: "at" over 7.6
+    # s, and a sentence beside it 38% covered, 0.98 s uncovered, failed). A sentence its words cover well
+    # keeps them, so a correct whole-film hearing is never traded for one heard alone (the targeted review).
     for _, s, e in m.words:
         if e - s > WORD_MOST:
-            out |= {k for k, x in enumerate(film.sentences) if x.start < e and s < x.end}
+            out |= {k for k, x in enumerate(film.sentences) if x.start < e and s < x.end and k in thin}
     return sorted(out), (segs, sounding, owner)
 
 

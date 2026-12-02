@@ -900,8 +900,41 @@ has not been attacked.
   the narration as before this fix. Not seen in 144 hearings of the real films (above); the breaker's
   suggestion, hearing alone every sentence whose whole-film words fail it, would make the narration
   check take the better of its two hearings, which the second fix chose not to do.
-- **The thresholds rest on 144 hearings of 16 films, all in one voice (Kokoro)**: 1.8 s against an honest longest word of 1.64 s, and 1.0 s against an honest longest
-  uncovered run of 0.82 s, are thin margins; a slower voice or longer numbers would need them measured
-  again.
+- **The thresholds rest on 144 hearings of 16 films, all in one voice (Kokoro)**: 1.8 s against an
+  honest longest word of 1.64 s, and 1.0 s against an honest longest uncovered run of 0.82 s, are thin
+  margins; a slower voice or longer numbers would need them measured again.
 - **The judges** read `media.transcript`, the unfilled whole-film words, for "the narration as heard";
-  a dropped sentence is missing there too (not changed by this fix).
+  a dropped sentence is missing there too (not changed by this fix). The script judge is told to judge
+  by what is heard and that "if the two differ in meaning anywhere (a number, a negation, a claim),
+  on_request is false": a sentence the pass dropped, or a stretched word in its place, can make it fail
+  "answers the request" for an honest film, and can hide an unexplained term from "no term before it is
+  explained" (a word the pass never wrote is not in what it reads as heard). Which way it goes depends,
+  as the measured checks did before this fix, on where the film's sentences fall.
+
+## Targeted review of the rule added after the last round (2026-12-02)
+
+The rule "every sentence a whole-film word over 1.8 s lies over is heard alone" was given, alone, to a
+GPT breaker (the rule, the threshold's ground and the tests), with one question: what can a film now get
+past "voice says the narration", "rests" or "no dead air" by having a long word lie across a sentence,
+that it could not at 7fdef95. Its findings, each with recogniser output it supplied, none from audio:
+
+- **A correct hearing traded for one heard alone.** "The valve must not open." said, "The valve must
+  open." declared, beside a held word the whole-film pass writes over 1.8 s: the whole-film words, which
+  hold "not", are replaced by the sentence heard alone; if that hearing drops "not", the narration
+  passes where at 7fdef95 it failed. **Narrowed:** a sentence under a long word is heard alone only if
+  its own stretches are thin as well (covered under 50%, or with 0.5 s uncovered, words over 1.8 s left
+  out). A sentence its words cover well keeps them (`LOST_COVER`, `LOST_GAP`;
+  `test_a_well_heard_sentence_beside_a_long_word_keeps_its_words`). The film that needed the rule,
+  shared-secret-5m-1710b9 at the 0.25 s shift (a sentence beside a 7.6 s "at", 38% covered, 0.98 s
+  uncovered), is thin by both measures and still passes; it and fridge-1m-1120bb (a 2.7 s "at" over a
+  pause, beside a well-covered sentence) keep every verdict of the eight checks at all nine shifts.
+- **Open: a held word and "rests".** A sentence declared late after a held first word ("Gooo home",
+  declared from 1 s, the "Go" held from 0 s) and filled from its span alone starts its words where the
+  span heard alone does, at most 0.4 s before the declared start; "rests" then counts less speech than
+  is said (82.5% where the whole-film words gave 87.5%) and can pass where it failed. "Sentence times
+  are true" fails the same film, for the late start. This comes from filling holes with words heard in
+  a span, not from the 1.8 s rule, and is not narrowed.
+- **Nothing found** for a sentence not said, a sentence said wrong and heard wrong alone, or a held tone
+  or hum written as a long word: heard alone they give no words, or the wrong ones, and still fail.
+
+No further rounds. Verifier suite: 327 passed, 1 skipped, 6 expected failures (one new test).

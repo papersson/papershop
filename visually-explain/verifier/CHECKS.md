@@ -205,7 +205,8 @@ A hole in the whole-film transcript is filled, and nothing else (`checks.holes`,
 once before every check, so "no dead air" and the other checks that read the words read the filled
 transcript too): where a stretch of detected speech ("How speech is located") lies in a declared
 sentence and the recogniser's whole-film words cover less than 10% of it or leave a run of 1.0 s
-uncovered (words over 1.8 s left out), and in every sentence a word over 1.8 s lies over, that
+uncovered (words over 1.8 s left out), and in a sentence a word over 1.8 s lies over whose stretches
+the words cover under 50% or leave 0.5 s uncovered, that
 sentence's words are the ones it is heard saying alone (as for "sentence times are true"), in place of
 whatever the whole-film pass wrote inside its span. The recogniser decodes a film in 30 s windows; where
 one ends on a timestamp inside speech it can skip to after it, writing nothing there, or one word

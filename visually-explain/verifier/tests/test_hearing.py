@@ -653,6 +653,14 @@ def test_holes_are_filled_once_for_every_check(monkeypatch):  # breaker 7, round
     assert not calls
 
 
+def test_a_well_heard_sentence_beside_a_long_word_keeps_its_words():  # targeted review of the 1.8 s rule
+    film, m = whole_film_drop("whole_film_drop_pad05")
+    s = film.sentences[1]
+    m = dataclasses.replace(m, words=sorted(m.words + [("hmm", s.start - 2.4, s.start + 0.3)], key=lambda w: w[1]))
+    found, _ = checks.holes(film, m, checks.hear(film, m))
+    assert 1 not in found  # a held sound beside it must not trade a correct whole-film hearing for one heard alone
+
+
 def test_the_dropped_stretch_is_a_hole_and_a_word_stretched_over_it_covers_nothing():
     film, m = whole_film_drop("whole_film_drop_pad00")
     found, _ = checks.holes(film, m, checks.hear(film, m))
