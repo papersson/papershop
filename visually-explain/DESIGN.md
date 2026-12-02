@@ -539,6 +539,15 @@ honest path the only one the tools support, and leave every scoring and every li
   user's own verdict is ever added; a judge's answer is never a pick. It copies the pair in, old as `a` and new as
   `b`, under the next free id with the pair's kind, marked `from` the pair it came from; it refuses a picks folder
   that does not exist and a pair already there either way round. The next `blind` includes it.
+- **The judge sits its test on every film.** A licence is only worth something when it is earned on picks the
+  user's taste file has not absorbed yet, and the pairs a polish hands back are exactly that. So the polisher has
+  its judge answer each pair (`pair`, both orders) before the user picks, and `add` keeps, for every name with
+  both answer files in the pair's set folders, which side it picked in each order (`a` old, `b` new, and which it
+  saw first) with the pick, under `judges`; answers written after `add` are never read.
+  `film judge score PICKS NAME --round N` scores that judge on that round from those recorded answers: the same
+  table, licence rule and log, a pick it did not answer counted as missing, and the licence
+  (`NAME.round-N.licence.json` beside the picks) says it came from answers given before the user picked.
+  `verdict` takes it under the same checks: the answers are in `picks.json`, whose hash the licence holds.
 
 ## Rules for whoever changes this
 

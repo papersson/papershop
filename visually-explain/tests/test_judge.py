@@ -373,6 +373,78 @@ def test_add_grows_the_picks_and_a_second_blind_includes_the_new_pair(tmp_path, 
     assert sorted(e["id"] for e in key["pairs"].values()) == ["p01", "p02", "p03"]
 
 
+@pytest.fixture
+def films(monkeypatch):
+    """film still, replaced: folder oldK or newK has a still of its own colour."""
+    monkeypatch.setattr(make, "still", lambda root, s, at, out: out.write_bytes(
+        png((int(root.name[3:]), 0 if root.name.startswith("old") else 255, 9))))
+
+
+def put_answers(out, name, x, y):
+    """A judge's answers on a pair: the side it picked in set1 and in set2."""
+    first = json.loads((out / "key.json").read_text())["pairs"]["01"]["set1_first"]
+    for s, want in (("set1", x), ("set2", y)):
+        shown = first if s == "set1" else judge.OTHER[first]
+        (out / s / f"{name}.json").write_text(json.dumps({"01": {"pick": "first" if want == shown else "second"}}))
+
+
+def polish(tmp_path, k, choice, x=None, y=None, new_round=False, late=False):
+    """Pair k put to the user; the judge j answered before the user picked (or after, when late)."""
+    out = tmp_path / f"pair{k}"
+    judge.pair(tmp_path / f"old{k}", tmp_path / f"new{k}", 1, None, out, "look")
+    if x and not late:
+        put_answers(out, "j", x, y)
+    judge.add(tmp_path / "picks", out, choice, None, False, "", new_round)
+    if x and late:
+        put_answers(out, "j", x, y)
+
+
+def test_a_judge_is_scored_on_the_answers_it_gave_before_the_user_picked(tmp_path, capsys, films):
+    picks(tmp_path / "picks", ["a", "b"])  # round 1, from an earlier sitting, never answered by j
+    polish(tmp_path, 1, "b", "new", "new", new_round=True)  # on the user's side in both orders
+    polish(tmp_path, 2, "a", "new", "new")  # against the user in both
+    polish(tmp_path, 3, "b", "new", "old")  # split: decided by place
+    got = json.loads((tmp_path / "picks" / "picks.json").read_text())
+    assert got[2]["judges"]["j"] == {"set1": "b", "set2": "b", "set1_first": got[2]["judges"]["j"]["set1_first"]}
+    with pytest.raises(SystemExit) as e:
+        make.main(["judge", "score", str(tmp_path / "picks"), "j", "--round", "2"])
+    printed = capsys.readouterr().out
+    assert e.value.code == 0
+    assert "judge j: 3 pairs the user decided, of 3 in round 2" in printed  # those three, not round 1's
+    assert "user's side in set1          2/3 67%" in printed and "user's side in set2          1/3 33%" in printed
+    assert "user's side in both orders   1/3 33%" in printed and "against the user in both     1/3 33%" in printed
+    assert "same picture in both orders  2/3 67%" in printed and "missing or unreadable: 0" in printed
+    lic = json.loads((tmp_path / "picks" / "j.round-2.licence.json").read_text())
+    assert lic["source"].startswith("answers given on pairs before the user picked") and lic["round"] == 2
+    assert json.loads((tmp_path / "picks" / judge.LOG).read_text().splitlines()[-1])["round"] == 2
+
+
+def test_answers_written_after_add_do_not_count(tmp_path, capsys, films):
+    picks(tmp_path / "picks", ["a"])
+    polish(tmp_path, 1, "b", "new", "new", new_round=True, late=True)
+    judge.score(tmp_path / "picks", None, "j", 2)
+    printed = capsys.readouterr().out
+    assert "user's side in both orders   0/1 0%" in printed
+    assert "p02: no answer from j recorded (none when the user picked)" in printed
+
+
+def test_a_licence_earned_on_recorded_answers_passes_verdict_under_the_same_checks(tmp_path, capsys, films):
+    picks(tmp_path / "picks", ["a"])
+    for k in range(1, 13):
+        polish(tmp_path, k, "ab"[k % 2], *(["new", "new"] if k % 2 else ["old", "old"]), new_round=k == 1)
+    judge.score(tmp_path / "picks", None, "j", 2)
+    lic = tmp_path / "picks" / "j.round-2.licence.json"
+    assert json.loads(lic.read_text())["kinds"]["look"]["licence"]
+    judge.pair(tmp_path / "old13", tmp_path / "new13", 1, None, tmp_path / "pair13", "look")
+    put_answers(tmp_path / "pair13", "j", "new", "new")
+    assert judge.verdict(tmp_path / "pair13", "j", lic) == 0
+    raw = json.loads((tmp_path / "picks" / "picks.json").read_text())
+    raw[1]["judges"]["j"]["set2"] = judge.OTHER[raw[1]["judges"]["j"]["set2"]]
+    (tmp_path / "picks" / "picks.json").write_text(json.dumps(raw))
+    with pytest.raises(judge.Refused, match="is not the picks"):
+        judge.verdict(tmp_path / "pair13", "j", lic)
+
+
 def test_add_refuses_a_missing_folder_and_the_same_pair_the_other_way_round(tmp_path, stills):
     judge.pair(tmp_path / "old", tmp_path / "new", 3, None, tmp_path / "pair", "look")
     with pytest.raises(judge.Refused, match="there is no picks folder"):

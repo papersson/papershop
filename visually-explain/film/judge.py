@@ -228,16 +228,40 @@ def share(k: int, n: int) -> str:
     return f"{k}/{n} {round(100 * k / n)}%" if n else f"{k}/0 -"
 
 
-def measure(f: Path, ps: list[dict], key: dict, out: Path, name: str) -> dict:
+def from_blind(out: Path, name: str, key: dict) -> tuple[dict, dict, list[str]]:
+    """(label to pick id, label to the judge's sides, what is missing) from a blind set's answer files."""
+    rows, missing = sides(out, name, key)
+    return {nn: e["id"] for nn, e in key["pairs"].items()}, rows, missing
+
+
+def from_picks(ps: list[dict], name: str, round_: int) -> tuple[dict, dict, list[str]]:
+    """The same from the answers `add` recorded with each pick of that round: given before the user picked."""
+    pairs, rows, missing = {}, {}, []
+    for p in ps:
+        if p["round"] == round_:
+            rec = p.get("judges", {}).get(name) if isinstance(p.get("judges"), dict) else None
+            pairs[p["id"]] = p["id"]
+            rows[p["id"]] = tuple(rec.get(s) if isinstance(rec, dict) and rec.get(s) in ("a", "b") else None
+                                  for s in ("set1", "set2"))
+            if None in rows[p["id"]]:
+                missing.append(f"{p['id']}: no answer from {name} recorded" + ("" if rec else " (none when the user picked)"))
+    return pairs, rows, missing
+
+
+def answered(rows: dict) -> str:
+    """The hash of a recorded scoring's answers, for its licence and its log."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
+def measure(f: Path, ps: list[dict], pairs: dict, rows: dict, missing: list[str]) -> dict:
     """Everything score prints and the licence holds, from the files alone: verdict calls it again to check."""
     by_id = {p["id"]: p for p in ps}
-    gone = [e["id"] for e in key["pairs"].values() if e["id"] not in by_id]
+    gone = [i for i in pairs.values() if i not in by_id]
     if gone:
         raise Refused(f"{f} no longer has {', '.join(gone)}, which this blind set holds")
-    rows, missing = sides(out, name, key)
     seen, decided, apart = {}, [], {"same": [], "none": [], "repeated": []}
-    for nn, e in sorted(key["pairs"].items(), key=lambda kv: kv[1]["id"]):  # the first id of a repeated pair counts
-        p, (x, y) = by_id[e["id"]], rows[nn]
+    for label, pid in sorted(pairs.items(), key=lambda kv: kv[1]):  # the first id of a repeated pair counts
+        p, (x, y) = by_id[pid], rows[label]
         if p["choice"] not in ("a", "b"):
             apart[p["choice"]].append((p, x, y))
         elif (both := frozenset((sha(f.parent / p["a"]), sha(f.parent / p["b"])))) in seen:
@@ -260,20 +284,36 @@ def scorings(f: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.is_file() else []
 
 
-def score(picks, out: Path, name: str) -> None:
+def score(picks, out: Path | None, name: str, round_: int | None = None) -> None:
+    """A judge scored on a blind set (out), or, with no set, on the answers `add` recorded in that round's picks."""
     f, _, ps = load_picks(picks)
-    key = read_key(out, "blind")
-    if sha(f) != key["picks_sha256"]:
-        raise Refused(f"{f} has changed since these sets were made from it: make new sets with `film judge blind`")
-    answers = {s: sha(out / s / f"{name}.json") for s in ("set1", "set2")}
-    key_sha, log = sha(out / "key.json"), scorings(f)
-    earlier = [e for e in log if e["key_sha256"] == key_sha and e["judge"] == name]
-    if earlier and earlier[-1]["answers_sha256"] != answers:
-        raise Refused(f"{name} was scored on {out} already and its answers have changed since: one scoring per judge "
-                      "and set; a new try needs new sets (another --seed) and another name")
-    m = measure(f, ps, key, out, name)
+    log = scorings(f)
+    if out is not None:
+        key = read_key(out, "blind")
+        if sha(f) != key["picks_sha256"]:
+            raise Refused(f"{f} has changed since these sets were made from it: make new sets with `film judge blind`")
+        answers, key_sha, source = {s: sha(out / s / f"{name}.json") for s in ("set1", "set2")}, sha(out / "key.json"), None
+        pairs, rows, missing = from_blind(out, name, key)
+        earlier = [e for e in log if e.get("key_sha256") == key_sha and e["judge"] == name]
+        if earlier and earlier[-1]["answers_sha256"] != answers:
+            raise Refused(f"{name} was scored on {out} already and its answers have changed since: one scoring per "
+                          "judge and set; a new try needs new sets (another --seed) and another name")
+        where, licence = str(out), out / f"{name}.licence.json"
+    else:
+        if round_ is None:
+            raise Refused("without a blind set, say which round's recorded answers to score: --round N")
+        pairs, rows, missing = from_picks(ps, name, round_)
+        if not pairs:
+            raise Refused(f"{f} has no picks in round {round_}")
+        key, key_sha, source = {}, None, f"answers given on pairs before the user picked, recorded by film judge add; round {round_}"
+        answers = answered({k: list(v) for k, v in rows.items()})
+        earlier = [e for e in log if e.get("source") == source and e["judge"] == name]
+        if any(earlier[-1]["answers"].get(k) not in (None, list(v)) for k, v in rows.items()) if earlier else False:
+            raise Refused(f"{name}'s recorded answers in round {round_} differ from when it was last scored: {f} was edited")
+        where, licence = f"round {round_}, answers recorded before the user picked", f.parent / f"{name}.round-{round_}.licence.json"
+    m = measure(f, ps, pairs, rows, missing)
     t, n, row = m["overall"], m["overall"]["decided"], m["row"]
-    print(f"judge {name}: {n} pairs the user decided, of {len(m['rows'])} in {out}")
+    print(f"judge {name}: {n} pairs the user decided, of {len(rows)} in {where}")
     print(f"  user's side in set1          {share(t['set1'], n)}")
     print(f"  user's side in set2          {share(t['set2'], n)}")
     print(f"  user's side in both orders   {share(t['both'], n)}   (the strict measure; a coin: {COIN:.0%})")
@@ -301,20 +341,23 @@ def score(picks, out: Path, name: str) -> None:
             k = tally(row([d for d in m["decided"] if d[0][label] == g]))
             print(f"  {label + ' ' + str(g) if label == 'round' else 'sure picks only':16} both {share(k['both'], k['decided'])}")
     kinds = {kind: {x: k[x] for x in ("decided", "both", "against", "licence", "why", "luck")} for kind, k in m["kinds"].items()}
-    if not earlier:
-        entry = {"judge": name, "blind": str(out.resolve()), "seed": key.get("seed"), "key_sha256": key_sha,
-                 "picks_sha256": sha(f), "answers_sha256": answers,
-                 "kinds": {kind: {x: k[x] for x in ("decided", "both", "against", "licence")} for kind, k in kinds.items()}}
+    counts = {kind: {x: k[x] for x in ("decided", "both", "against", "licence")} for kind, k in kinds.items()}
+    if not earlier or (source and earlier[-1]["answers_sha256"] != answers):  # a round grown by new picks: a new line
+        entry = {"judge": name, "picks_sha256": sha(f), "answers_sha256": answers, "kinds": counts,
+                 **({"blind": str(out.resolve()), "seed": key.get("seed"), "key_sha256": key_sha} if out is not None
+                    else {"source": source, "round": round_, "answers": {k: list(v) for k, v in rows.items()}})}
         with (f.parent / LOG).open("a") as w:
             w.write(json.dumps(entry, sort_keys=True) + "\n")
         log.append(entry)
-    write_json(out / f"{name}.licence.json", {
-        "judge": name, "picks": str(f.resolve()), "picks_sha256": sha(f), "blind": str(out.resolve()),
-        "key_sha256": key_sha, "answers_sha256": answers, "missing": m["missing"], "overall": t, "kinds": kinds,
+    write_json(licence, {
+        "judge": name, "picks": str(f.resolve()), "picks_sha256": sha(f), "answers_sha256": answers,
+        "missing": m["missing"], "overall": t, "kinds": kinds,
+        **({"blind": str(out.resolve()), "key_sha256": key_sha} if out is not None else {"source": source, "round": round_}),
         "rules": {"least": LEAST, "agree": AGREE, "against": AGAINST, "luck": LUCK, "right": str(RIGHT)}})
-    print(f"scorings of these picks: {len(log)}, of this set: {sum(e['key_sha256'] == key_sha for e in log)} "
-          f"(every one is in {f.parent / LOG})")
-    print(f"licence {out / f'{name}.licence.json'}: "
+    same = (lambda e: e.get("key_sha256") == key_sha) if out is not None else (lambda e: e.get("source") == source)
+    print(f"scorings of these picks: {len(log)}, of this {'set' if out is not None else 'round'}: "
+          f"{sum(map(same, log))} (every one is in {f.parent / LOG})")
+    print(f"licence {licence}: "
           f"{', '.join(k for k, v in kinds.items() if v['licence']) or 'no kind'} may be decided by {name}")
 
 
@@ -349,22 +392,31 @@ def check_licence(path: Path, name: str, about: str) -> tuple[bool, str]:
         lic = json.loads(Path(path).read_text())
     except (OSError, ValueError):
         raise Refused(f"{path} is missing or not JSON") from None
-    need = ("judge", "picks", "picks_sha256", "blind", "key_sha256", "answers_sha256", "kinds")
+    recorded = isinstance(lic, dict) and "blind" not in lic and "round" in lic
+    need = ("judge", "picks", "picks_sha256", "answers_sha256", "kinds") + (("round",) if recorded else ("blind", "key_sha256"))
     if not isinstance(lic, dict) or (lacks := [x for x in need if x not in lic]):
         raise Refused(f"{path} is not a licence `film judge score` wrote (it has no {', '.join(lacks or need)})")
     if lic["judge"] != name:
         raise Refused(f"{path} is {lic['judge']}'s licence, not {name}'s")
     f, _, ps = load_picks(lic["picks"])
-    out = Path(lic["blind"])
-    key = read_key(out, "blind")
-    if sha(f) != lic["picks_sha256"] or key.get("picks_sha256") != lic["picks_sha256"]:
-        raise Refused(f"{f} is not the picks {path} was scored on: score the judge again on new sets")
-    if sha(out / "key.json") != lic["key_sha256"]:
-        raise Refused(f"{out / 'key.json'} is not the key {path} was scored with")
-    for s in ("set1", "set2"):
-        if sha(out / s / f"{name}.json") != lic["answers_sha256"].get(s):
-            raise Refused(f"{out / s / f'{name}.json'} is not the answer file {path} was scored on")
-    again = measure(f, ps, key, out, name)["kinds"]
+    if sha(f) != lic["picks_sha256"]:
+        raise Refused(f"{f} is not the picks {path} was scored on: score the judge again")
+    if recorded:
+        pairs, rows, missing = from_picks(ps, name, lic["round"])
+        if answered({k: list(v) for k, v in rows.items()}) != lic["answers_sha256"]:
+            raise Refused(f"the answers recorded in {f} are not the ones {path} was scored on")
+    else:
+        out = Path(lic["blind"])
+        key = read_key(out, "blind")
+        if key.get("picks_sha256") != lic["picks_sha256"]:
+            raise Refused(f"{f} is not the picks {path} was scored on: score the judge again on new sets")
+        if sha(out / "key.json") != lic["key_sha256"]:
+            raise Refused(f"{out / 'key.json'} is not the key {path} was scored with")
+        for s in ("set1", "set2"):
+            if sha(out / s / f"{name}.json") != (lic["answers_sha256"] or {}).get(s):
+                raise Refused(f"{out / s / f'{name}.json'} is not the answer file {path} was scored on")
+        pairs, rows, missing = from_blind(out, name, key)
+    again = measure(f, ps, pairs, rows, missing)["kinds"]
     for kind, k in again.items():
         said = lic["kinds"].get(kind, {})
         if any(said.get(x) != k[x] for x in ("decided", "both", "against", "licence")):
@@ -422,12 +474,23 @@ def add(picks, out: Path, choice: str, about: str | None, unsure: bool, note: st
              "round": last + 1 if new_round else max(last, 1), "sure": not unsure, "note": note,
              "from": {"by": "film judge add, the user's own verdict", "old": key["old"], "new": key["new"],
                       "sentence": key.get("sentence"), "at": key.get("at")}}
+    # Every judge that answered this pair in both orders before the user picked sits its test here: its sides kept
+    # with the pick (old a, new b; set1_first the side it saw first in set1), for `score PICKS NAME --round N`.
+    side = {"old": "a", "new": "b"}
+    judges = {}
+    for answers in sorted((out / "set1").glob("*.json")):
+        if (out / "set2" / answers.name).is_file():
+            x, y = sides(out, answers.stem, key)[0]["01"]
+            judges[answers.stem] = {"set1": side.get(x), "set2": side.get(y), "set1_first": side[first]}
+    if judges:
+        entry["judges"] = judges
     shutil.copyfile(shots["old"], f.parent / entry["a"])
     shutil.copyfile(shots["new"], f.parent / entry["b"])
     tmp = f.with_name(f.name + ".part")
     tmp.write_text(json.dumps(raw + [entry], indent=1, ensure_ascii=False) + "\n")
     tmp.replace(f)
-    print(f"added {pid} to {f}: old as a, new as b, {choice}, {about}, round {entry['round']}")
+    print(f"added {pid} to {f}: old as a, new as b, {choice}, {about}, round {entry['round']}"
+          + (f"; kept the answers of {', '.join(judges)}" if judges else ""))
 
 
 def main(a) -> int:
@@ -435,8 +498,8 @@ def main(a) -> int:
     try:
         if a.act == "blind":
             blind(a.picks, a.out, a.round, a.seed)
-        elif a.act == "score":
-            score(a.picks, a.dir, a.name)
+        elif a.act == "score":  # PICKS DIR NAME, or PICKS NAME --round N on the answers add recorded
+            score(a.picks, Path(a.dir) if a.name else None, a.name or a.dir, a.round)
         elif a.act == "pair":
             pair(a.old, a.new, a.sentence, a.at, a.out, a.about)
         elif a.act == "verdict":
