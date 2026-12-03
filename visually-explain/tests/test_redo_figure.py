@@ -153,7 +153,8 @@ def test_a_writer_that_keeps_naming_a_part_wrongly_stops_with_one_line(monkeypat
     with pytest.raises(SystemExit) as e:
         r.run()
     line = str(e.value.code)
-    assert "\n" not in line and line.startswith("redo: chapter 1's writer twice wrote lines the parser refused")
+    assert "\n" not in line and line.startswith("redo: chapter 1's 3 writers each wrote lines the parser refused")
+    assert len(r.prompts) == 3 and "A writer before you was refused for this" in r.prompts[2]
     assert r.drawn == [] and r.files() == r.before
 
 
@@ -245,6 +246,34 @@ def test_two_findings_of_one_rule_in_one_sentence_are_two():
     assert make.fresh(was, was + was) == ["one"] and make.fresh(was, was) == []
     other = [(("late", (1, ("a",), 1), "key"), "about another thing")]
     assert make.fresh(was, other) == ["about another thing"]
+
+
+def test_a_card_that_is_gone_or_reworded_between_kept_sentences_is_named():
+    """Audit 4, finding 2: a redo lost its end card while the last line said `kept 20 of 20 changes`. A card of the
+    last version whose sentences round it are kept is counted and named like any change that is gone."""
+    ended = HASH + "T Three questions, one answer\n"
+    base = make.lost(parsed(ended), parsed(ended))
+    assert base[0] == base[1] and base[2] == []
+    n = len(parsed(ended).sentences)
+    kept_, total, gone = make.lost(parsed(ended), parsed(HASH))  # the end card dropped
+    assert total == base[1] and kept_ == total - 1
+    assert gone == [f"the card after sentence {n}: `T Three questions, one answer` is gone"]
+    mid = swap(swap(ended, "T Same key, same slot\n", ""), "T Where does owl go?", "T Where does an owl go?")
+    kept_, total, gone = make.lost(parsed(ended), parsed(mid), first=4)
+    assert kept_ == total - 2 and gone == ["the card before sentence 5: `T Where does owl go?` became `T Where does an owl go?`",
+                                           "the card before sentence 15: `T Same key, same slot` is gone"]
+    # a sentence beside the card rewritten: where the card goes is the note's, and it is not counted
+    moved = swap(ended, "S So owl travels along the road to slot zero, and rests there.",
+                 "S So owl travels to slot zero, and rests there.")
+    kept_, total, gone = make.lost(parsed(ended), parsed(swap(moved, "T Same key, same slot\n", "")))
+    assert not [g for g in gone if "card" in g]
+
+
+def test_a_redo_that_drops_a_card_has_it_named_in_its_repair_turn(monkeypatch, tmp_path):
+    dropped = swap(HASH, "T Same key, same slot\n", "")
+    r = Redo(monkeypatch, tmp_path, chapter=[dropped, HASH])
+    r.run("say it plainer")
+    assert len(r.repairs) == 1 and "`T Same key, same slot` is gone" in r.repairs[0]
 
 
 def test_a_sentence_said_twice_pairs_in_order_and_commas_do_not_count():

@@ -538,18 +538,23 @@ def read_head(head: str) -> str | None:
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
-# A ground other than GROUND is a writer's to name only when the request asks for it: by the ground's name or one
-# of these words. Otherwise the film is on the one ground, whatever the writer chose.
-ASKED = {"paper": ("light", "white", "textbook", "page", "pale", "bright"),
-         "cut": ("cutout", "cut-out", "collage", "papercut", "poster"),
-         "words": ("colour", "colours", "color", "colors", "colourful", "colorful")}
+# A ground other than GROUND is a writer's to name only when the request asks for it: by one of these phrases about
+# the film's look, each a whole-word pattern. A bare word (`paper`, `page`, `light`, `white`, `cut`, `colour`) is
+# no ask: "Why does light bend in water?" and "how to cut a mango" say nothing about the look. Otherwise the film
+# is on the one ground, whatever the writer chose.
+_LOOK = r"(?:look|looks|style|styled|ground|background|backdrop|theme|mode|film|video)"
+_SEP = r"[\s-]+"
+ASKED = {"paper": (r"on paper", rf"paper{_SEP}{_LOOK}", rf"(?:light|white|pale|bright){_SEP}{_LOOK}",
+                   rf"textbook{_SEP}(?:look|style)", r"like a textbook"),
+         "cut": (r"cut-?outs?", r"collages?", r"paper-?cuts?", rf"cut{_SEP}paper", rf"cut{_SEP}(?:look|style)",
+                 rf"poster{_SEP}(?:look|style)"),
+         "words": (r"in colou?rs?", r"full colou?r", rf"colou?r(?:ful|ed)?{_SEP}{_LOOK}", rf"words{_SEP}{_LOOK}")}
 
 
 def asked(request: str) -> set[str]:
-    """The grounds other than GROUND a request asks for in its own words."""
-    said = set(re.findall(r"[a-z]+(?:-[a-z]+)?", request.lower()))
-    said |= {w for x in said for w in x.split("-")}
-    return {g for g, words in ASKED.items() if g in said or said & set(words)}
+    """The grounds other than GROUND a request asks for, by a phrase about the look (ASKED)."""
+    said = " ".join(request.lower().split())
+    return {g for g, phrases in ASKED.items() if any(re.search(rf"\b{p}\b", said) for p in phrases)}
 
 
 def look_line(title: str, line: str, request: str | None = None) -> str:

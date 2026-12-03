@@ -215,12 +215,14 @@ AUDIENCE = "\0audience\0"  # the template's place for it, held while the rest is
                            # last, so nothing in it is read as a placeholder and a "{audience}" elsewhere stays
 
 
-def plan(request: str, minutes: int, source: str | None = None, log=print, on_line=None, audience: str | None = None):
-    """The plan for a film, and its text. source is the text the request came with (code, a page)."""
+def plan(request: str, minutes: int, source: str | None = None, log=print, on_line=None, audience: str | None = None,
+         warn: str = ""):
+    """The plan for a film, and its text. source is the text the request came with (code, a page). warn: one
+    sentence naming what an earlier writer was refused for (make.once_more), added at the end."""
     src = f"\nThe request came with this source:\n{source}\n" if source else ""
     prompt = (PROMPTS / "plan.md").read_text().replace("{audience}", AUDIENCE).replace("{minutes}", str(minutes)).replace(
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
-        AUDIENCE, watching(audience, "\n"))
+        AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
     got = write(prompt, lambda t: (story.parse_plan(look_named(no_ways(t), request), minutes), look_named(no_ways(t), request)), _expect(450 + 70 * minutes),
                 "plan", log, on_line)
@@ -258,7 +260,7 @@ def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = 
 
 
 def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None,
-            grow: bool = False, previous: str | None = None, keep=None):
+            grow: bool = False, previous: str | None = None, keep=None, warn: str = ""):
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
     `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
@@ -303,6 +305,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
                        "of its own, and the chapter uses each of them.\n")
         if previous:
             prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to change:\n{previous.strip()}\n"
+    if warn:  # the last fresh writer: what the one before it was refused for (make.once_more)
+        prompt += f"\n{warn}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
     check = (lambda t: growing(t, plan, n, request, keep)) if grow and plan.figures else (lambda t: kept(t, plan, n, request))
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
