@@ -907,6 +907,109 @@ def confused(used: set[str], look: cast.Look) -> list[str]:
     return out
 
 
+# A figure as a chapter's writer is told it, and the parts a note adds to it --------------------------
+
+MOST_NEW = 6  # new parts one note may ask of a figure: a note adds to a picture, it does not draw another
+
+
+def inventory(fig: Figure) -> list[str]:
+    """Each part and place of a figure, one line each, as a chapter's writer is told them: what it is, the words it
+    holds, how it starts, so the writer names the part it means."""
+    order = paint_order(fig)
+
+    def on(n: Node) -> str:
+        """The part a text lies on, as drawn: where its words are seen."""
+        if n.tag != "text" or n in fig.on_paper:
+            return ""
+        pts = ink_box(n, fig.matrix[n])
+        s = next((s for s in reversed(order[:order.index(n)]) if s.tag != "text" and filled(s)
+                  and _cover(fig, s, fig.matrix, pts) == 1), None)
+        p = s is not None and fig.part_of(s)
+        return f", lying on {p}" if p and p != n.get("id") else ""
+
+    def what(n: Node) -> str:
+        words = [content(t) for t in n.walk() if t.tag == "text"]
+        kind = ("a text" if n.tag == "text" else "a line drawn along its length (draw it)" if n.get("id") in fig.drawn
+                else "a group" if n.tag == "g" else f"a {n.tag}")
+        said = (f' reading "{words[0]}"' if n.tag == "text" else
+                f" holding {', '.join(repr(w) for w in words[:3])}" if words else "")
+        start = ", hidden at first" if n.get("id") in fig.hidden else ", quiet at first" if n.get("id") in fig.quiet else ""
+        return f"{kind}{said}{on(n)}{start}"
+    return ([f"{p}: {what(n)}" for p, n in fig.parts.items()] +
+            [f"{p}: a place (move a part there)" for p in fig.places])
+
+
+def asked(text: str, plan) -> dict[str, dict[str, str]]:
+    """The names a chapter's '>' lines give each figure that it does not have: figure -> {name: kind}, the kind
+    read from the verb that names it ("text" written, "line" drawn, "place" moved to, else "part")."""
+    out: dict[str, dict[str, str]] = {}
+    for line in text.splitlines():
+        if not line.startswith("> "):
+            continue
+        body = re.sub(r"\s@\S+$", "", line[2:].strip())
+        body = body.removesuffix(" " + SLOW).strip()
+        m = re.fullmatch(r"(\w+)\.(\w+)(?: (.*))?", body)
+        if not m or m[1] not in plan.figures or m[2] not in VERBS:
+            continue
+        fig, verb, rest = plan.figures[m[1]], m[2], (m[3] or "").strip()
+        names = []
+        if verb in ("show", "hide", "quiet", "look", "draw"):
+            names = [(p.strip(), "line" if verb == "draw" else "part") for p in rest.split(",") if p.strip()]
+        elif verb == "move" and (mm := re.fullmatch(r"(\w+) -> (\w+)", rest)):
+            names = [(mm[1], "part")] + ([(mm[2], "place")] if mm[2] != "home" else [])
+        elif verb in ("tint", "write") and (mm := re.match(r"(\w+)", rest)):
+            names = [(mm[1], "text" if verb == "write" else "part")]
+        for name, kind in names:
+            have = fig.places if kind == "place" else fig.parts
+            if name in have or not re.fullmatch(story.NAME, name) or name in VERBS or name in story.RESERVED:
+                continue  # a part it has, or a name the parser refuses with its own reason
+            got = out.setdefault(fig.id, {})
+            if got.get(name, "part") == "part":  # a write or a draw says more than a show
+                got[name] = kind
+    return out
+
+
+STUB = {"line": '<path id="{0}" data-draw="" d="M 4 4 L 44 4" fill="none" stroke="none"/>',
+        "part": '<path id="{0}" data-hidden="" d="M 4 4 L 44 4" fill="none" stroke="none"/>',
+        "text": '<text id="{0}" data-hidden="" x="960" y="540" font-size="48" text-anchor="middle">new</text>',
+        "place": '<rect id="{0}" data-place="" x="760" y="340" width="400" height="400"/>'}
+
+
+def stubbed(fig: Figure, new: dict[str, str], look: cast.Look | None = None) -> Figure:
+    """The figure with an unseen stand-in for each new name: what a chapter that names them is read against
+    before the drawer has drawn them (its state is checked only once they are drawn)."""
+    return parse(fig.id, fig.stands_for, grown(fig.source, "\n".join(STUB[k].format(p) for p, k in new.items())), look)
+
+
+def grown(source: str, added: str) -> str:
+    """The drawing with `added` drawn after everything it had: every element before it stays, byte for byte."""
+    end = source.rindex("</svg>")
+    return source[:end] + "".join(f"  {x.strip()}\n" for x in added.strip().splitlines() if x.strip()) + source[end:]
+
+
+def additions(answer: str) -> str:
+    """A drawer's answer as the elements it adds: fences and a whole <svg> around them taken away."""
+    text = re.sub(r"^```\w*\s*$", "", answer.strip(), flags=re.M).strip()
+    if m := re.search(r"<svg\b[^>]*>(.*)</svg>", text, re.S):
+        text = m[1].strip()
+    return text
+
+
+def check_added(fig: Figure, new: dict[str, str], got: Figure) -> None:
+    """Each new name is in the grown figure, as what its chapter uses it for; or a Refusal saying which is not."""
+    for p, kind in new.items():
+        if kind == "place" and p not in got.places:
+            refuse(fig.id, 0, f"{p} is a place: a <rect id=\"{p}\" data-place=\"\"/> the size a part has there")
+        if kind != "place" and p not in got.parts:
+            refuse(fig.id, 0, f"no part {p}: give the element that draws it id=\"{p}\"")
+        if kind == "line" and p not in got.drawn:
+            refuse(fig.id, got.parts[p].line, f"{p} is drawn along its length: a <line>, <polyline> or <path> with data-draw")
+        if kind == "text" and got.parts[p].tag != "text":
+            refuse(fig.id, got.parts[p].line, f"{p} is written: a <text id=\"{p}\">")
+        if kind != "place" and p not in got.hidden and p not in got.drawn:
+            refuse(fig.id, got.parts[p].line, f"{p} would be seen before its sentence: mark it data-hidden=\"\"")
+
+
 def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later, look=None) -> list[story.Refusal]:
     """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
     refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);

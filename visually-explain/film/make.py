@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cast, folder, judge, lint, screens, sound, story, words, writers
+from . import cast, figure, folder, judge, lint, screens, sound, story, words, writers
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -304,16 +304,75 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     await finish(film, [e for _, e in done])
 
 
+FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
+KINDS = {"line": "a line the chapter draws along its length", "text": "a text the chapter writes",
+         "place": "a place a part is moved to", "part": "a part the chapter shows"}
+
+
+def uses(text: str, fid: str, names) -> str:
+    """The sentences of a chapter whose changes name any of `names` in figure fid, each with its changes."""
+    out, said, lines = [], None, []
+    for line in [*text.splitlines(), "S "]:
+        if line.startswith(("S ", "B ", "T ")):
+            if said and any(re.search(rf"^> {fid}\.\w+ .*\b({'|'.join(map(re.escape, names))})\b", x) for x in lines):
+                out.append("\n".join([said, *lines]))
+            said, lines = (line if line.startswith("S ") else None), []
+        elif line.startswith("> "):
+            lines.append(line)
+    return "\n\n".join(out)
+
+
+def grow(plan: story.Plan, n: int, text: str, new: dict, request: str = "") -> tuple[story.Plan, story.Chapter]:
+    """The figures with the parts chapter n names added by the drawer, and the chapter read against them: each
+    figure's drawing keeps every element it had, byte for byte, with the new ones drawn after. A drawing the
+    parser refuses goes back to the drawer once with the reason; refused again, a Refusal naming the figure."""
+    look, figures = cast.look(plan), dict(plan.figures)
+    for fid, names in new.items():
+        fig = plan.figures[fid]
+        prompt = FIGURE.replace("{parts}", "\n".join(f"  {p}: {KINDS[k]}" for p, k in names.items())).replace(
+            "{sentences}", uses(text, fid, names)).replace("{figure}", fig.source)
+        answer, why = "", None
+        for attempt in range(2):
+            ask = prompt if not attempt else (f"{prompt}\n\nYour earlier answer:\n{answer}\n\nThe parser refused it: {why}\n"
+                                              "Write the new elements again with that fixed, and only them.")
+            answer = writers.ask(ask, DRAWER)
+            try:
+                got = figure.parse(fid, fig.stands_for, figure.grown(fig.source, figure.additions(answer)), look)
+                figure.check_added(fig, names, got)
+                figures[fid] = got
+                ch = writers.kept(text, dataclasses.replace(plan, figures=figures), n, request) \
+                    if fid == list(new)[-1] else None  # what the figure shows, sentence by sentence, once all are drawn
+                break
+            except (story.Refusal, ValueError) as e:
+                why = str(e)
+                log({"what": f"grow {fid}", "attempt": attempt + 1, "refused": why})
+                figures[fid] = fig
+        else:
+            raise story.Refusal(0, fid)
+    return dataclasses.replace(plan, figures=figures), ch
+
+
+def stop(root: Path, what: str, files) -> SystemExit:
+    """A note redo cannot meet: one plain line, what it needed and what to do by hand. Nothing was written."""
+    return SystemExit(f"redo: {what}; nothing was changed. To do it by hand, edit "
+                      f"{' and '.join(str(root / f) for f in files)}, then run: film render {root}")
+
+
 async def redo(root: Path, n: int, note: str | None) -> None:
-    """Chapter n written again (with the note to its writer), and every other chapter reused as it is."""
+    """Chapter n written again (with the note to its writer), and every other chapter reused as it is. In a
+    film with a figure, the writer is told the figure's parts and may name new ones, which the drawer adds
+    (grow) before anything is written; a note it cannot meet stops with one line (stop) and changes nothing."""
     warm()
     film = Film(root)
     plan = film.plan = film.f.plan()
     if not 1 <= n <= len(plan.heads):
         raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
-    for m in plan.cast.values():
-        drawn = film.f / f"cast/{m.id}.txt"
-        film.draw(m, plan, drawn.read_text() if drawn.exists() else None)
+    def draw():
+        for m in plan.cast.values():
+            drawn = film.f / f"cast/{m.id}.txt"
+            film.draw(m, plan, drawn.read_text() if drawn.exists() else None)
+    if not plan.figures:  # with a figure, once the note is met: a note that is not leaves the folder as it was
+        draw()
     film.look = cast.look(plan)
     ask = note or "write it again afresh, in other words than before"
     audience = writers.audience_of((film.f / "audience.txt").read_text()) if (film.f / "audience.txt").exists() else None
@@ -323,12 +382,32 @@ async def redo(root: Path, n: int, note: str | None) -> None:
 
     def kept(k):
         t = (film.f / f"ch{k}.txt").read_text()
-        return lambda: (story.parse_chapter(t, plan, k), t)
+        return lambda: (story.parse_chapter(t, film.plan, k), t)
 
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    await chapter(film, n, lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"),
-                  fresh=True)
+    write = lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}")
+    if plan.figures:  # written, and the figure grown, before anything in the folder changes
+        last = (film.f / f"ch{n}.txt").read_text() if (film.f / f"ch{n}.txt").exists() else None
+        try:
+            ch, text = await asyncio.to_thread(once_more, lambda: writers.chapter(
+                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last), f"ch{n}")
+        except (story.Refusal, TimeoutError):
+            raise stop(root, f"chapter {n}'s writer twice wrote lines the parser refused, so the note was not met "
+                             f"(\"{ask}\")", [f"ch{n}.txt"]) from None
+        if new := figure.asked(text, plan):
+            what = "; ".join(f"{', '.join(names)} in the figure {fid}" for fid, names in new.items())
+            try:
+                film.plan, ch = await asyncio.to_thread(grow, plan, n, text, new)
+            except story.Refusal:
+                raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
+                                 "twice", [*(f"cast/{fid}.svg" for fid in new), f"ch{n}.txt"]) from None
+            for fid in new:
+                film.f.write(f"cast/{fid}.svg", film.plan.figures[fid].source)
+            log({"what": "grow", "added": {fid: list(names) for fid, names in new.items()}})
+        draw()
+        write = lambda: (ch, text)
+    await chapter(film, n, write, fresh=True)
     film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
     done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])

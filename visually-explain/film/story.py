@@ -454,11 +454,12 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True) -> Chapter:
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, states: bool = True) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
-    leaves the idle members out of the plan instead (trimmed)."""
+    leaves the idle members out of the plan instead (trimmed). `states=False` leaves out what a figure shows
+    after each sentence: a figure with parts not yet drawn (figure.stubbed) is checked once they are."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -636,7 +637,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             if _uses(text_, t):
                 refusals.append(Refusal(k, f"the card shows {t!r} before the sentence that introduces it; say it "
                                            "another way, or put the card after that sentence's beat"))
-    if any(figs) and not refusals:
+    if any(figs) and not refusals and states:
         from . import figure
         refusals += figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
     chapter = Chapter(n, tuple(beats), tuple(sentences), figs if any(figs) else (),

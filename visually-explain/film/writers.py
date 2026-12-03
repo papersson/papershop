@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cast, story
+from . import cast, figure, story
 
 # Sonnet for plan and chapters: it ranked first of three for narration that sounds like a person
 # (judge mean rank 2.1 against opus 3.4, haiku 5.0), and it is the one model that obeys thinking off.
@@ -256,9 +256,12 @@ def named_look(plan: story.Plan, text: str, minutes: int):
     return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}), text
 
 
-def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None):
+def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None,
+            grow: bool = False, previous: str | None = None):
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
-    request is what the viewer asked, in their words; the narration names it (story.check_request)."""
+    request is what the viewer asked, in their words; the narration names it (story.check_request). With
+    `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
+    (growing), and is shown the chapter's `previous` version, which the note is on."""
     last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
     fill = {
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
@@ -275,7 +278,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
             [f"  {m.id}: a screen ({plan.screens[m.id].app}); its parts, each one pointed at with {m.id}.part, and typed into "
              f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
              for m in plan.cast.values() if m.id in plan.screens] +
-            [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()]),
+            [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()] +
+            [figure_lines(f) for f in plan.figures.values()]),
         "{n}": str(n), "{chapters}": str(last), "{point}": plan.heads[n - 1].point,
         "{asked}": f"In your first beat, say {'at least two' if len(asked) > 2 else 'one'} of these words "
                    f"from it, as they are written there: {', '.join(asked)}."
@@ -289,8 +293,66 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
         prompt = prompt.replace(k, v)
     if "strong" in plan.ways:  # the one thing a chapter's writer is told of the ways: what is not named goes far back
         prompt += STRONG_LINE
+    if grow and plan.figures:
+        prompt += GROW_LINE.format(most=figure.MOST_NEW, ids=" or ".join(plan.figures))
+        others = [m for m in [*plan.cast, *plan.code] if m not in plan.figures]
+        if others:
+            prompt += (f"The figure does not draw {', '.join(others)}: each is a member of its own, on screen in beats "
+                       "of its own, and the chapter uses each of them.\n")
+        if previous:
+            prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to change:\n{previous.strip()}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    return write(prompt, lambda t: kept(t, plan, n, request), _expect(900), f"ch{n}", log, on_line)
+    check = (lambda t: growing(t, plan, n, request)) if grow and plan.figures else (lambda t: kept(t, plan, n, request))
+    return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
+
+
+def figure_lines(f) -> str:
+    """A figure as a chapter's writer is told it: its verbs, and each part by its name with what it is."""
+    v = (f"{f.id}.show a, b; {f.id}.hide a; {f.id}.quiet a; {f.id}.look a, b (at most {figure.LOOK_MOST}); "
+         f"{f.id}.draw line; {f.id}.move part -> place (or -> home); {f.id}.tint part accent; {f.id}.write text (new words)")
+    return (f"  {f.id}: a figure, the whole frame drawn for one idea ({f.stands_for}). A beat whose changes name it shows "
+            f"it and nothing else, so give the other members beats of their own; at most {story.FIGURE_CHANGES} of its "
+            f"changes a sentence. Its changes: {v}, each optionally ending in slowly. Its parts, by these names "
+            "exactly, and nothing else:\n" + "\n".join(f"    {x}" for x in figure.inventory(f)))
+
+
+GROW_LINE = ("\nKeep every line of the last version below that the note does not ask to change, word for word. Use the "
+             "figure's parts as they are: a note about the words needs no new part. Only if the note asks for "
+             "something {ids} does not show, name it as a new part in your changes, lower_snake, "
+             "and a drawer adds it to the figure after you, leaving every part it has as it is: a new line comes in with "
+             "{ids}.draw new_name; anything else new, a text too, starts unseen and comes in with {ids}.show new_name on "
+             "the sentence it appears, and a new text's words change later with {ids}.write new_name (new words). Name a "
+             "new part only for what the figure does not have, never an old part under a new name, and at most {most} "
+             "new parts.\n")
+
+
+def growing(text: str, plan: story.Plan, n: int, request: str = "") -> story.Chapter:
+    """Chapter n as the parser takes it when the figures may grow: names a figure lacks are read against
+    stand-ins (figure.stubbed), and what the figure shows is checked once the drawer has drawn them
+    (make.grow); a chapter that names nothing new is held to everything, as kept holds it."""
+    new = figure.asked(text, plan)
+    if not new:
+        return kept(text, plan, n, request)
+    for fid, names in new.items():
+        if len(names) > figure.MOST_NEW:
+            raise story.Refusal(len(text.splitlines()), f"{len(names)} new parts for {fid} ({', '.join(names)}); a note "
+                                                        f"adds at most {figure.MOST_NEW}: use the parts it has")
+        shown = set(re.findall(rf"^> {fid}\.(?:show|draw) ([\w, ]+)", text, re.M))
+        shown = {p.split()[0] for s in shown for p in s.split(",") if p.strip()}  # "a, b slowly"
+        if unseen := [p for p, k in names.items() if k in ("text", "part") and p not in shown]:
+            k = next(i for i, x in enumerate(text.splitlines(), 1) if re.search(rf"\b{unseen[0]}\b", x))
+            raise story.Refusal(k, f"{', '.join(unseen)}: new in {fid}, so unseen until a sentence brings it in with "
+                                   f"{fid}.show {unseen[0]}; show it on the sentence where it appears")
+    look = cast.look(plan)
+    figs = {**plan.figures, **{fid: figure.stubbed(plan.figures[fid], names, look) for fid, names in new.items()}}
+    stand_in = dataclasses.replace(plan, figures=figs)
+    ch = story.parse_chapter(text, stand_in, n, request, idle=False, states=False)
+    if len(plan.heads) == 1:
+        try:
+            story.trimmed(stand_in, [story.named(ch)])
+        except story.Refusal as r:
+            raise story.Refusal(len(text.splitlines()), r.reason) from None
+    return ch
 
 
 def kept(text: str, plan: story.Plan, n: int, request: str = "") -> story.Chapter:
