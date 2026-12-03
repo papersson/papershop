@@ -21,7 +21,7 @@ To remake one chapter with their note:
 SKILL_ROOT/../../bin/film redo --film <that folder> --chapter N --note "<their words>"
 ```
 
-In a film with a drawn figure (`cast/<id>.svg`), the note may ask for something the figure does not show (an arrow back, a new label): the drawer adds it to the figure and leaves everything already drawn as it was. When it cannot, redo stops with one line naming the file to edit by hand and `film render` after it, and the folder is unchanged; a note a figure cannot hold (a photo, a second diagram, motion) is declined in that line. A finished redo ends with a `redo:` line saying what of the last version was kept or lost, any new lint finding and anything of the note left out: pass it on.
+In a film with a drawn figure (`cast/<id>.svg`), the note may ask for something the figure does not show (an arrow back, a new label): the drawer adds it to the figure and leaves everything already drawn as it was. When it cannot, redo stops with one line naming the file to edit by hand and `film render` after it, and the folder is unchanged; a note a figure cannot hold (a photo, a second diagram, motion) is declined in that line. A finished redo ends with a `redo:` line saying what of the last version is gone or moved, what `film lint` newly finds in the finished film and anything of the note left out: pass it on.
 
 To look and polish (no model calls):
 

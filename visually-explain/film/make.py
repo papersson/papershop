@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import atexit
+import collections
 import dataclasses
 import hashlib
 import json
@@ -353,118 +354,114 @@ def grow(plan: story.Plan, n: int, text: str, new: dict, request: str = "") -> t
     return dataclasses.replace(plan, figures=figures), ch
 
 
-def changes_of(text: str) -> list[tuple[str, list[str]]]:
-    """A chapter's sentences as said (term marks dropped), each with its '>' lines, spaces folded."""
-    out = []
-    for line in text.splitlines():
-        if line.startswith("S "):
-            out.append((story.unmarked(line[2:].strip()), []))
-        elif line.startswith("> ") and out:
-            out[-1][1].append(" ".join(line.split()))
-    return out
+def places(texts) -> list[tuple]:
+    """Each sentence's place: (its words as the voice splits them, k), the k-th sentence with those words. Commas,
+    spaces, case and term marks do not count."""
+    seen = collections.Counter()
+    for w in (tuple(x.lower() for x in story.split_words(story.unmarked(t))) for t in texts):
+        seen[w] += 1
+        yield w, seen[w]
 
 
 def lost(last: str, text: str) -> tuple[int, int, list[str]]:
-    """What a redo lost of the last version: in each sentence whose words did not change, each change of the last
-    version that is gone or whose @word or targets moved. (kept, of how many, what was lost: one line each)."""
-    now = {said: lines for said, lines in reversed(changes_of(text))}  # the first sentence of these words
-    kept_, total, out = 0, 0, []
-    for k, (said, lines) in enumerate(changes_of(last), 1):
-        for x in (x for x in lines if x != "> hold" and said in now):
-            total += 1
-            if x in now[said]:
-                kept_ += 1
-            else:
-                base = x.split(" @")[0]
-                moved = next((y for y in now[said] if y.split(" @")[0] == base), None)
-                out.append(f"sentence {k}: `{x}` " + (f"now lands on @{moved.split(' @')[1]}" if moved and " @" in moved
-                                                      else "now starts with the sentence" if moved else "is gone"))
-    return kept_, total, out
+    """What a redo lost of the last version: sentences pair by place; within a pair, a change of the last version
+    that is not there is gone, one whose @word differs is moved. (kept, of how many, what was lost)."""
+    def read(t):  # place -> (the sentence's number, its '>' lines, spaces folded)
+        said = []
+        for x in t.splitlines():
+            if x.startswith("S "):
+                said.append((x[2:], []))
+            elif x.startswith("> ") and said:
+                said[-1][1].append(" ".join(x.split()))
+        return {p: (k, lines) for k, (p, (_, lines)) in enumerate(zip(places(s for s, _ in said), said), 1)}
+    now, was, out = read(text), read(last), []
+    pairs = [(k, x, now[p][1]) for p, (k, lines) in was.items() if p in now for x in lines if x != "> hold"]
+    for k, x, there in pairs:
+        moved = next((y.split(" @")[1:] for y in there if y.split(" @")[0] == x.split(" @")[0]), None)
+        if x not in there:
+            out.append(f"sentence {k}: `{x}` " + ("is gone" if moved is None else f"now lands on @{moved[0]}" if moved
+                                                  else "now starts with the sentence"))
+    return len(pairs) - len(out), len(pairs), out
 
 
-def linted(f: Folder, plan: story.Plan, ch: story.Chapter, speak=None) -> dict[str, str] | None:
-    """What `film lint` finds in one chapter, staged in memory as it would be made: (rule, sentence's words) -> what
-    it says. None when a drawing it needs is not in the folder yet. Only what lint reads is made: the timeline, with
-    the voice's word times; no audio file, raster frame or chapter file. speak(text) -> Spoken: the film's own voice,
-    so a sentence the chapter speaks anyway is spoken once."""
-    used = sorted(story.named(ch) & set(plan.cast))
-    if any(i not in plan.screens and not (f / f"cast/{i}.txt").exists() for i in used):
-        return None
-    d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
-         for i in used}
-    speak = speak or (lambda text: words.speak(text, story.split_words(text), f.cache / "voice"))
-    with ThreadPoolExecutor(words.WORKERS) as pool:
-        said = list(pool.map(lambda s: speak(s.text), ch.sentences))
-    tl = stage.stage(ch, plan, d, said, cast.look(plan))
-    return {f"{x.rule}|{ch.sentences[x.sentence].text}": f"sentence {x.sentence + 1}: {x.says}"
-            for x in lint.check(lint.Seen(plan, ch, tl, d, 0.0, said))}
+def findings_of(seens: list) -> list[tuple[tuple, str]]:
+    """`film lint`'s findings (lint.findings: the stage's and the measured ones), keyed by rule, sentence (chapter
+    and place) and what each is about."""
+    at = [(c, p) for c, s in enumerate(seens, 1) for p in places(x.text for x in s.ch.sentences)]
+    return [((f["rule"], at[f["sentence"] - 1] if 0 < f["sentence"] <= len(at) else 0, f["who"]), lint.line(f))
+            for f in lint.findings(seens)]
+
+
+def fresh(was: list, now: list) -> list[str]:
+    """The findings of `now` the last version had no finding of: one finding answers one, so two are two."""
+    left, out = collections.Counter(k for k, _ in was), []
+    for k, line in now:
+        if left[k]:
+            left[k] -= 1  # the last version had this one
+        else:
+            out.append(line)
+    return out
 
 
 class Lints:
-    """A redo's lint, each made once: the last version's, started at once beside the writer, and each answer's,
-    kept by its text, so the final line reports the one the check made unless a repair changed the chapter. Each
-    is a step in times.jsonl, held back (`steps`) until the note is met, so a redo that stops changes nothing."""
+    """`film lint`, the one lint of a redo, made three times: of the last version (begun beside the writer), of the
+    writer's first answer against the stand-ins (its one repair turn, `keep`), and of the film as written (the last
+    line). Each is a step in times.jsonl, held back until the note is met."""
 
-    def __init__(self, film: Film, plan: story.Plan, n: int, last: str):
-        self.film, self.n, self.steps, self.answers, self.lock = film, n, [], {}, threading.Lock()
-        loop = asyncio.get_running_loop()
-
-        async def said(text):
-            return await film.say(n, text)
-        self.speak = lambda text: asyncio.run_coroutine_threadsafe(said(text), loop).result()
-        self.last = ThreadPoolExecutor(1).submit(self.timed, f"ch{n} lint last", lambda: self._was(plan, last))
+    def __init__(self, film: Film, n: int, last: str):
+        self.film, self.n, self.lastText, self.steps, self.first = film, n, last, [], True
+        self.last = ThreadPoolExecutor(1).submit(self.timed, f"ch{n} lint last", lambda: lint.seen(film.f.root))
 
     def timed(self, name, work, after=()):
         t = time.monotonic()
         try:
             return work()
         finally:
-            with self.lock:
-                self.steps.append((name, t, time.monotonic(), list(after)))
+            self.steps.append((name, t, time.monotonic(), list(after)))
 
-    def _was(self, plan, last):
+    def was(self):
         try:
-            return linted(self.film.f, plan, story.parse_chapter(last, plan, self.n, idle=False), self.speak) or {}
-        except Exception as e:
+            return self.last.result()
+        except Exception as e:  # a last version that no longer stages: nothing to hold the answer to
             log({"what": "lint of the last version", "failed": _first(e)})
-            return {}
+            return []
 
-    def old(self) -> dict[str, str]:
-        return self.last.result()
+    def answer(self, plan: story.Plan, ch: story.Chapter) -> list[str]:
+        """What lint finds in the film with this answer for chapter n, staged in memory, and not in the last version."""
+        if not (seens := self.was()):
+            return []
+        f, n = self.film.f, self.n
+        d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
+             for i in sorted(story.named(ch) & set(plan.cast))}
+        with ThreadPoolExecutor(words.WORKERS) as pool:
+            said = list(pool.map(lambda x: words.speak(x.text, story.split_words(x.text), f.cache / "voice"), ch.sentences))
+        every = tuple(c for s in seens for x in (ch if s is seens[n - 1] else s.ch).sentences for c in x.changes)
+        now = [lint.Seen(plan, ch, stage.stage(ch, plan, d, said, cast.look(plan), every), d, s.start, said)
+               if s is seens[n - 1] else s for s in seens]
+        return fresh(findings_of(seens), findings_of(now))
 
-    def of(self, plan, ch, text) -> dict[str, str]:
-        """What lint finds in an answer and the last version did not."""
-        if text not in self.answers:
-            self.answers[text] = self.timed(f"ch{self.n} lint answer", lambda: linted(self.film.f, plan, ch, self.speak) or {},
-                                            [f"ch{self.n} answer"])
-        return {k: v for k, v in self.answers[text].items() if k not in self.old()}
+    def finished(self) -> list[str]:
+        """What `film lint` finds in the folder as it now stands and not in the last version."""
+        return self.timed(f"ch{self.n} lint film", lambda: fresh(findings_of(self.was()), findings_of(lint.seen(self.film.f.root))))
 
-    def flush(self):
-        with self.lock:
-            for name, a, b, after in self.steps:
-                self.film.f.time(name, a, b, after)
-            self.steps.clear()
-
-
-def keeper(lints: Lints, last: str):
-    """The check a redo's writer gets beside the parser, once: what its first answer lost of the last version that
-    the note did not ask for, and what lint finds that it did not, go back to it in its one repair turn."""
-    state = {"first": True}
-
-    def keep(text, ch, used):
-        if not state["first"]:
+    def keep(self, text, ch, used):
+        """The writer's first answer: what it lost of the last version and what lint newly finds go back to it in
+        its one repair turn. The repair is taken."""
+        if not self.first:
             return
-        state["first"] = False
-        _, _, gone = lost(last, text)
-        new = lints.of(used, ch, text)
+        self.first = False
+        gone = lost(self.lastText, text)[2]
+        new = self.timed(f"ch{self.n} lint answer", lambda: self.answer(used, ch), [f"ch{self.n} answer"])
         if gone or new:
             raise story.Refusal(len(text.splitlines()), "; ".join(
-                ([f"the note did not ask for these: {'; '.join(gone)}. A sentence may carry three changes, so keep "
-                  "them as they were and add yours"] if gone else []) +
-                ([f"the film now shows what lint finds wrong, which the last version did not: {'; '.join(new.values())}"]
-                 if new else [])) + ". To keep your version of a line, keep it and add after the chapter one line: "
-                "KEEP <the line> | <why the note needs it>")
-    return keep
+                ([f"these changes of the last version are gone or moved: {'; '.join(gone)}. A sentence may carry three "
+                  "changes, so keep them as they were and add yours, unless the note asks for them to go"] if gone else []) +
+                ([f"lint finds what the last version did not: {'; '.join(new)}"] if new else [])))
+
+    def flush(self):
+        for name, a, b, after in self.steps:
+            self.film.f.time(name, a, b, after)
+        self.steps.clear()
 
 
 def stop(root: Path, what: str, files) -> SystemExit:
@@ -502,15 +499,13 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
     write = lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}")
-    said, lints = None, None
+    lints = None
     if plan.figures:  # written, and the figure grown, before anything in the folder changes
-        last = (film.f / f"ch{n}.txt").read_text() if (film.f / f"ch{n}.txt").exists() else ""
-        lints = Lints(film, plan, n, last) if last else None  # the last version's lint begins now, beside the writer
-        keep = keeper(lints, last) if last else None
+        last = (film.f / f"ch{n}.txt").read_text()
+        lints = Lints(film, n, last)  # the last version's lint begins now, beside the writer
         try:
-            answer = lambda: once_more(lambda: writers.chapter(
-                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=keep), f"ch{n}")
-            ch, text = await (asyncio.to_thread(lints.timed, f"ch{n} answer", answer) if lints else asyncio.to_thread(answer))
+            ch, text = await asyncio.to_thread(lints.timed, f"ch{n} answer", lambda: once_more(lambda: writers.chapter(
+                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=lints.keep), f"ch{n}"))
         except writers.Declined as d:
             raise SystemExit(f"redo: the note cannot be met in this film: {d}; nothing was changed") from None
         except story.Refusal:
@@ -519,15 +514,12 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         except Exception as e:  # a call that timed out or died: one line, as for any note not met
             raise stop(root, f"chapter {n}'s writer could not answer ({_first(e)})", [f"ch{n}.txt"]) from None
         text, said = writers.asides(text)
-        if lints:  # a repaired answer's lint, for the final line, made now beside the drawer (made once: Lints.of)
-            beside = ThreadPoolExecutor(1).submit(lints.of, writers.stand_ins(plan, figure.asked(text, plan)), ch, text)
         if new := figure.asked(text, plan):
             what = "; ".join(f"{', '.join(names)} in the figure {fid}" for fid, names in new.items())
             files = [*(f"cast/{fid}.svg" for fid in new), f"ch{n}.txt"]
             try:
-                grown_ = lambda: grow(plan, n, text, new)
-                film.plan, ch = await (asyncio.to_thread(lints.timed, f"ch{n} grow", grown_, [f"ch{n} answer"]) if lints
-                                       else asyncio.to_thread(grown_))
+                film.plan, ch = await asyncio.to_thread(lints.timed, f"ch{n} grow", lambda: grow(plan, n, text, new),
+                                                        [f"ch{n} answer"])
             except story.Refusal:
                 raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
                                  "twice", files) from None
@@ -537,13 +529,12 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             for fid in new:
                 film.f.write(f"cast/{fid}.svg", film.plan.figures[fid].source)
             log({"what": "grow", "added": {fid: list(names) for fid, names in new.items()}})
-        if lints:
-            lints.flush()  # the note is met: its steps go to times.jsonl
+        lints.flush()  # the note is met: its steps go to times.jsonl
         draw()
         write = lambda: (ch, text)
-    if lints:  # the final line: the check's own lint, or the repaired answer's, made beside the drawer
-        line = asyncio.ensure_future(asyncio.to_thread(lambda: (beside.exception(), summary(lints, last, film.plan, ch, text, said))[1]))
-    final, _ = await chapter(film, n, write, fresh=True)
+    await chapter(film, n, write, fresh=True)
+    if lints:  # the last line: `film lint` of the film as written, beside the chapters' second production
+        line = asyncio.ensure_future(asyncio.to_thread(summary, lints, last, text, said))
     film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
     done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
@@ -557,19 +548,20 @@ def _first(e: BaseException) -> str:
     return (str(e).strip().splitlines() or [type(e).__name__])[0][:160]
 
 
-def summary(lints: Lints, last: str, after: story.Plan, ch, text: str, said: dict) -> str:
-    """One line a caller reads after a redo on a figure: what of the last version was kept, what was removed or
-    moved (three named, then a count), what lint finds that it did not, and what of the note was left out."""
+def summary(lints: Lints, last: str, text: str, said: dict) -> str:
+    """One line a caller reads after a redo on a figure: what of the last version was kept, what is gone or moved
+    (three named, then a count), what `film lint` finds in the film as written that the last version did not,
+    and what of the note was left out."""
     kept_, total, gone = lost(last, text)
     try:
-        new = list(lints.of(after, ch, text).values())
+        new = lints.finished()
     except Exception as e:  # the film is made; the line says lint could not be read rather than failing it
         new = [f"lint could not run ({_first(e)})"]
     parts = [f"redo: kept {kept_} of {total} changes of the last version in sentences whose words stayed"]
     if gone:
-        parts.append("removed or moved: " + "; ".join(gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else ""))
+        parts.append("gone or moved: " + "; ".join(gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else ""))
     parts.append(("new lint: " + "; ".join(new)) if new else "no new lint finding")
-    parts += [f"left out: {x}" for x in said["LEFT"]] + [f"kept by the writer: {x}" for x in said["KEEP"]]
+    parts += [f"left out: {x}" for x in said["LEFT"]]
     return " | ".join(parts).replace("\n", " ")
 
 

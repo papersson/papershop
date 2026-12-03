@@ -1047,6 +1047,8 @@ def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") 
             refuse(fig.id, got.parts[p].line, f"{p} is drawn along its length: a <line>, <polyline> or <path> with data-draw")
         if kind == "text" and got.parts[p].tag != "text":
             refuse(fig.id, got.parts[p].line, f"{p} is written: a <text id=\"{p}\">")
+        if kind != "place" and float(got.parts[p].get("opacity", "1")) < 1:
+            refuse(fig.id, got.parts[p].line, f"{p} has opacity under 1, so shown it is never seen whole: drop the opacity")
         if kind != "place" and p not in got.hidden and p not in got.drawn:
             refuse(fig.id, got.parts[p].line, f"{p} would be seen before its sentence: mark it data-hidden=\"\"")
 

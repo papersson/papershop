@@ -333,7 +333,7 @@ GROW_LINE = ("\nKeep every line of the last version below that the note does not
              "note asks> | <why the film cannot show it>. If part of it is possible, do that part, and after the "
              "chapter add one line: LEFT <what was left out> | <why>.\n")
 
-ASIDES = ("CANNOT", "LEFT", "KEEP")  # a writer's lines to the caller, after the chapter: never part of it
+ASIDES = ("CANNOT", "LEFT")  # a writer's lines to the caller, after the chapter: never part of it
 
 
 class Declined(Exception):
@@ -341,12 +341,16 @@ class Declined(Exception):
 
 
 def asides(text: str) -> tuple[str, dict[str, list[str]]]:
-    """A writer's answer as its chapter and its lines to the caller (CANNOT, LEFT, KEEP), each kind in order."""
+    """A writer's answer as its chapter and its lines to the caller (CANNOT, LEFT), each kind in order; one that
+    says nothing after its word is dropped."""
     said = {k: [] for k in ASIDES}
     body = []
     for line in text.splitlines():
         k = line.split(" ", 1)[0]
-        (said[k].append(line[len(k):].strip()) if k in said else body.append(line))
+        if k not in said:
+            body.append(line)
+        elif k == "CANNOT" or line[len(k):].strip(" |"):
+            said[k].append(line[len(k):].strip())
     return "\n".join(body).strip("\n") + "\n", said
 
 

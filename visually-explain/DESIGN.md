@@ -439,12 +439,14 @@ name new parts, at most six a note: the drawer (opus, `prompts/figure.md`) draws
 until its sentence, before the root's end tag, every earlier byte kept (CRLF too). Each figure is checked
 with its own drawing and a fault goes back to its drawer once (`make.grow`); a fault not about a new part is
 the writer's, refused before anything is drawn (stand-ins whose faults are excused, `story.parse_chapter`).
-What the writer's first answer lost of the last version in sentences whose words stayed (a change gone, an
-@word moved), and what lint finds that it did not, go back to it in its one repair turn, where it keeps its
-version only with a `KEEP` line saying why; the redo ends on a line saying what was kept, lost and newly
-found. Each lint is made once (`make.Lints`): the last version's beside the writer, a repaired answer's beside
-the drawer, each a step in `times.jsonl`. A note the figure cannot hold is declined with `CANNOT`, a part left out named with `LEFT`. A note
-not met stops with one line, the folder as it was.
+Sentences pair by their words, the k-th with the k-th (`make.lost`); what the writer's first answer lost of
+the last version (a change gone, an @word moved) and what `film lint` finds that the last version did not (same
+rule, sentence and subject; two are two) go back to it in its one repair turn, and its repair is taken. The one
+lint is `film lint`'s, made three times (`make.Lints`): of the last version beside the writer, of the first
+answer against stand-ins, of the film as written; the redo's last line says what is gone or moved and what that
+last lint newly finds. A note the figure cannot hold is declined with `CANNOT`, a part left out named with
+`LEFT`. A note not met stops with one line, the folder as it was. A redo on a film without a figure no longer
+fails when the plan declares a member no chapter uses: the other chapters are read against the plan as kept.
 
 **Findings.** What a viewer would see as wrong for a moment (two texts crossing during a move, a shape
 passing over letters, words out of the frame on the way, a part arriving while another leaves; not a part

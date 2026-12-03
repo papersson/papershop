@@ -36,9 +36,18 @@ class Redo:
         mp.setattr(writers, "ask", self.ask)
         mp.setattr(make, "chapter", self.chapter)
         mp.setattr(make, "finish", self.finish)
-        self.linted = []  # the chapters lint was made of, in order
-        mp.setattr(make, "linted", lambda f, plan, ch, speak=None: (self.linted.append(ch), {
-            k: v for k, v in self.lint.items() if k in repr(ch)})[1])
+        # `film lint` faked: a finding (key -> what it says) wherever its key is in what is linted. `lints` records
+        # what lint was made of: the last version, the answer, the film as written (with its figure as drawn)
+        self.lints = []
+
+        def seen(root, only=None):
+            self.lints.append("film" if self.lints else "last")
+            return [(root / "ch1.txt").read_text() + (root / "cast/hashing.svg").read_text()]
+        mp.setattr(make.lint, "seen", seen)
+        mp.setattr(make, "findings_of", lambda seens: [((k, i), v) for k, v in self.lint.items()
+                                                       for i in range(repr(seens).count(k))])
+        mp.setattr(make.Lints, "answer", lambda me, plan, ch: (self.lints.append("answer"), make.fresh(
+            make.findings_of(me.was()), make.findings_of([repr(ch)])))[1])
 
     def write(self, prompt, check, *a, **k):
         self.prompts.append(prompt)
@@ -191,37 +200,56 @@ DROPPED = swap(swap(NEW, "> hashing.look func, key @fifteen\n", ""), "> hashing.
 
 def test_what_the_note_did_not_ask_to_change_goes_back_to_the_writer_once(monkeypatch, tmp_path, capsys):
     """B: a writer that drops a look and moves an anchor is told so in its one repair turn, with lint's new findings;
-    a second answer that keeps one of them says why, and the film is made with a line naming what was lost."""
-    kept_why = DROPPED + "KEEP > hashing.show mod @divide | the note asks for the division to be heard first\n"
-    r = Redo(monkeypatch, tmp_path, chapter=[DROPPED, kept_why], lint={"twenty-three": "read: a ring lit too briefly"})
+    its second answer is taken as it is, and the last line says truly what is gone or moved and what lint finds."""
+    r = Redo(monkeypatch, tmp_path, chapter=[DROPPED, DROPPED], lint={"twenty-three": "read: a ring lit too briefly"})
     (r.root / "ch1.txt").write_text(HASH.replace("fifteen, twenty-three", "fifteen, twenty-two"))
     r.before = r.files()
     r.run()
     told = r.repairs[0]
     assert "`> hashing.look func, key @fifteen` is gone" not in told  # its sentence's words changed: not held to it
     assert "sentence 8: `> hashing.show mod @remainder` now lands on @divide" in told
-    assert "a sentence may carry three changes" in told.lower() and "KEEP <the line> | <why the note needs it>" in told
-    assert "read: a ring lit too briefly" in told
+    assert "a sentence may carry three changes" in told.lower() and "read: a ring lit too briefly" in told
     line = capsys.readouterr().out.strip().splitlines()[-1]
-    assert line.startswith("redo: kept ") and "now lands on @divide" in line and "new lint: read: a ring" in line
-    assert "kept by the writer: > hashing.show mod @divide" in line and "KEEP" not in (r.root / "ch1.txt").read_text()
-    assert (r.root / "ch1.txt").read_text().endswith("\n")
+    assert line.startswith("redo: kept ") and "gone or moved: sentence 8" in line and "new lint: read: a ring" in line
+    assert (r.root / "ch1.txt").read_text() == DROPPED
 
 
-def test_lint_is_made_once_for_the_last_version_and_once_for_the_answer(monkeypatch, tmp_path, capsys):
-    """The answer's lint from the check is the one the final line reports; the last version's is made once, and
-    the new steps are in times.jsonl, where 'the film waited longest on' reads."""
-    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+def test_lint_is_made_of_the_last_version_the_answer_and_the_film_as_written(monkeypatch, tmp_path, capsys):
+    """The one lint, three times: the last line's is of the folder, with the figure as the drawer drew it."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW, lint={"M 1400 1000": "late: the arrow lands late"})
     r.run()
-    assert len(r.linted) == 2 and "no new lint finding" in capsys.readouterr().out
+    assert r.lints == ["last", "answer", "film"]  # with a repair too: the repaired answer is taken, not linted
+    assert "new lint: late: the arrow lands late" in capsys.readouterr().out  # only the drawn arrow carries it
     steps = [json.loads(x)["step"] for x in (r.root / "times.jsonl").read_text().splitlines()]
-    assert {"ch1 lint last", "ch1 answer", "ch1 lint answer", "ch1 grow"} <= set(steps)
+    assert {"ch1 lint last", "ch1 answer", "ch1 lint answer", "ch1 grow", "ch1 lint film"} <= set(steps)
 
 
-def test_a_repaired_answer_is_linted_again_for_the_final_line(monkeypatch, tmp_path, capsys):
-    r = Redo(monkeypatch, tmp_path, chapter=[DROPPED, NEW])
+def test_two_findings_of_one_rule_in_one_sentence_are_two():
+    was = [(("late", (1, ("a",), 1), "dns"), "one")]
+    assert make.fresh(was, was + was) == ["one"] and make.fresh(was, was) == []
+    other = [(("late", (1, ("a",), 1), "key"), "about another thing")]
+    assert make.fresh(was, other) == ["about another thing"]
+
+
+def test_a_sentence_said_twice_pairs_in_order_and_commas_do_not_count():
+    twice = swap(HASH, "> card.matched @there\n", "> card.matched @there\nS Fifty leaves remainder zero again, so we look "
+                 "in slot zero first.\n> card.in_hand (slot 1) @zero\n")
+    assert make.lost(twice, twice)[2] == []
+    comma = swap(swap(HASH, "Added up, those three make fifty.", "Added up those  three, make fifty."),
+                 "> hashing.write sum (50) @fifty\n", "")
+    assert make.lost(HASH, comma)[2] == ["sentence 6: `> hashing.write sum (50) @fifty` is gone"]
+
+
+def test_a_bare_left_is_dropped_and_keep_is_no_aside():
+    _, said = writers.asides(NEW + "LEFT\nLEFT |\n")
+    assert said["LEFT"] == [] and "KEEP" not in writers.ASIDES
+
+
+def test_an_added_part_hidden_for_good_is_refused(monkeypatch, tmp_path):
+    ghost = ARROW.replace('stroke-width="6"', 'stroke-width="6" opacity="0"')
+    r = Redo(monkeypatch, tmp_path, chapter=NEW, drawer=(ghost, ARROW))
     r.run()
-    assert len(r.linted) == 3  # the last version, the first answer, the repaired one
+    assert "back_arrow has opacity under 1" in r.drawn[1]
 
 
 def test_a_dropped_look_in_a_sentence_left_as_it_was_is_named():
