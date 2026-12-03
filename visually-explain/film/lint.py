@@ -131,7 +131,8 @@ def _walk(svg: str, accent: set | None = None):
 
 def read(svg: str):
     """(texts, strokes) of a frame's SVG: see `_walk`."""
-    return _walk(svg)[:2]
+    texts, strokes, _ = _walk(svg)
+    return [x[:6] for x in texts], strokes  # as before the ways: words, box and size, not how strongly drawn
 
 
 def views(tl: stage.Timeline, t: float):
