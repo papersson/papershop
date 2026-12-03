@@ -798,6 +798,8 @@ def main(argv=None) -> int:
     r.add_argument("--save", type=Path, help="write the card as JSON, the baseline; not when --against fails")
     r.add_argument("--against", type=Path, help="a saved card of this film to compare with")
     r.add_argument("--cut", help="what was cut and why: the film may show less than its baseline")
+    r.add_argument("--added", help="ids of parts or members added on request, comma separated: left out of the counts "
+                                   "they only grow by existing (most lit, busiest ten seconds) in the comparison")
     r.add_argument("--why", help="why a saved card is replaced; the earlier one is kept under history")
     j = sub.add_parser("judge", help="blind pairs for a judge, scored against the user's own picks").add_subparsers(
         dest="act", required=True)
@@ -841,7 +843,7 @@ def main(argv=None) -> int:
         sys.exit(lint.main(a.film, a.chapter, a.json))
     if a.command == "score":
         from . import score
-        sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why))
+        sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why, a.added))
     if a.command == "judge":  # no model call: blind sets, scores, verdicts and picks (judge.py)
         sys.exit(judge.main(a))
 

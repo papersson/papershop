@@ -546,7 +546,7 @@ which calls a writer or a drawer:
 
 ## The scorecard
 
-`bin/film score DIR [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT]]` (`score.py`)
+`bin/film score DIR [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT] [--added IDS]]` (`score.py`)
 sorts lint's findings, and a
 few numbers counted from the texts and the timeline, into eight dimensions in the owner's order of importance:
 `eye` (the eye knows where to go), `sync` (words and picture in step), `voice` (a person talking, no term before
@@ -571,7 +571,11 @@ the numbers, the counts are held to the first card too: cut a little each round,
 card: shows less` unless the cut names them. A worse film
 can score better by showing less, so any of these falling is reported as `shows less` and fails the round unless
 `--cut "changes, values: what and why"` names each count that fell, with a reason of three words or more; the
-reason is printed and kept in a saved card.
+reason is printed and kept in a saved card. `--added "from_root, from_com"` is its other side, for what the user
+asked to be added: a card lists its `ids` (the stage's members, every figure part), and each id named must be in the
+film and not in the baseline's; the comparison then counts `most lit` and `busiest ten seconds` without them (a
+part not lit, a change only about them not counted; `score.ADDED`), says so in one line, and exits on that. The
+card printed and saved keeps every count; hard findings and every other number count as before.
 
 The card is printed one line a dimension and `shown`, then the findings by dimension as lint prints them.
 `--save` writes it as JSON, the frozen baseline of a polishing round. An existing card is replaced only by a film

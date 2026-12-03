@@ -142,7 +142,10 @@ or the notes say it matters for this film. Name the weakest moment, make one hyp
 and one small change. Render, and score against the baseline. On exit 1 take the change back (`rm
 -rf polished && cp -r last polished`) or rework it: a round that fixes eye by breaking sync is not a
 gain. A round that cuts something names the counts that fell, what and why: `film score polished
---against polish/baseline.json --cut "values: the 0 is already said aloud"`.
+--against polish/baseline.json --cut "values: the 0 is already said aloud"`. A round that adds what
+the user or a note asked for (three reply arrows) names the ids it added: `--added "from_root,
+from_com, from_auth"` leaves them out of "most lit" and "busiest ten seconds" in the comparison.
+Never name something you added on your own: that is the clutter the card is there to catch.
 
 A change the card scores better is still looked at before it is kept: `film still` of the moment,
 against the taste file. If it also changes what the card says it cannot see ("not seen") and the

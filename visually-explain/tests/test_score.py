@@ -292,3 +292,55 @@ def test_a_baseline_is_not_replaced_quietly(tmp_path, voice, capsys):
     assert code == 2 and "is a folder" in err
     code, _, err = cli([film, "--save", base / "card.json"], capsys)  # under a file: cannot be written
     assert code == 2 and "cannot be saved" in err
+
+
+def test_a_part_added_on_request_is_left_out_of_the_counts_it_only_grows_by_being_there(tmp_path, voice, capsys):
+    """The owner asked for three reply arrows; drawn, they made "most lit" and "busiest ten seconds" grow and the
+    card called the film worse. With --added naming them the comparison counts the film without them in those two
+    numbers, says so in one line, and exits on that; the card as saved keeps every count. A baseline standing for the
+    film before has the members as they were: here the closure film's card with one member taken out of its ids and
+    its two numbers as counted without it."""
+    film = copy(tmp_path, "closure")
+    seens = lint.seen(film)
+    member = next(m for m in score.ids(seens) if score.most_lit(seens, {m}) < score.most_lit(seens)
+                  or score.busiest_ten(seens, {m}) < score.busiest_ten(seens))
+
+    def before(c):  # the film before the member was added on request
+        c["ids"].remove(member)
+        c["dimensions"]["eye"]["numbers"]["most lit"] = score.most_lit(seens, {member})
+        c["dimensions"]["breath"]["numbers"]["busiest ten seconds"] = score.busiest_ten(seens, {member})
+    base = _base(tmp_path, film, capsys, before)
+    code, out, _ = cli([film, "--against", base], capsys)
+    assert code == 1 and "worse" in out.split("\nagainst ")[1]
+    saved = tmp_path / "added.json"
+    code, out, _ = cli([film, "--against", base, "--added", f" {member} ", "--save", saved], capsys)
+    assert code == 0 and f"added on request, left out of most lit and busiest ten seconds here: {member}" in out
+    assert " worse" not in out.split("\nagainst ")[1]
+    kept = json.loads(saved.read_text())  # the card keeps every count, so the next round compares like with like
+    assert kept["added"] == [member] and member in kept["ids"] and "without added" not in kept
+    assert kept["dimensions"]["eye"]["numbers"]["most lit"] == score.most_lit(seens)
+    other = next(m for m in score.ids(seens) if m != member and m in json.loads(base.read_text())["ids"])
+    code, _, err = cli([film, "--against", base, "--added", other], capsys)  # the base had it: refused
+    assert code == 2 and "already had" in err and other in err
+    code, _, err = cli([film, "--against", base, "--added", "no_such_part"], capsys)
+    assert code == 2 and "not in this film" in err
+    for wrong in ([film, "--added", member], [film, "--against", base, "--added", " , "]):
+        assert cli(wrong, capsys)[0] == 2
+    old = json.loads(base.read_text())
+    del old["ids"]
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    code, _, err = cli([film, "--against", tmp_path / "old.json", "--added", member], capsys)
+    assert code == 2 and "does not list its ids" in err
+
+
+def test_a_figures_part_named_as_added_is_not_lit_and_its_own_changes_are_not_counted(tmp_path, voice):
+    film = _figure_film(tmp_path)
+    seens = lint.seen(film)
+    s = seens[0]
+    parts = {p for _, fig in s.tl.figures for p in fig.parts}
+    assert parts <= set(score.ids(seens))
+    assert score.most_lit(seens, parts) < score.most_lit(seens)
+    only = {c.what.strip() for x in s.ch.sentences for c in x.changes if c.verb == "f.draw" and "," not in c.what}
+    assert only and score.busiest_ten(seens, only) < score.busiest_ten(seens)
+    mixed = next(c for x in s.ch.sentences for c in x.changes if c.verb == "f.look" and "," in c.what)
+    assert not score._only(mixed, {mixed.what.split(",")[0].strip()})  # a look at another part as well still counts
