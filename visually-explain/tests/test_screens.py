@@ -766,6 +766,24 @@ def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_se
         assert drawings["desk"].screen is p.screens["desk"]  # it fits: the very window it was
 
 
+def test_a_settled_close_shot_cuts_no_word_of_its_window_at_the_frames_edge():
+    """Once the camera has come to rest on a field, every word of the window is wholly in the frame or wholly
+    out of it, the pointed field's own label among those in it."""
+    C = story.Change
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    tl, drawings = _staged(sent("The patron is already filled in here, as it was before the loan was opened.",
+                                C("point", "desk", "patron", word=1)),
+                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+    t, aim = next((t, aim) for t, aim in tl.camera if aim[2] > 1.0)
+    _, texts = _seen(stage.frame(tl, drawings, round((t + stage.CAMERA + 0.1) * stage.FPS)), tl.look.colours["accent"])
+    view = (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT))
+    shown = [(x, y - 0.75 * px, screens.advance(w, px), px, w) for x, y, px, op, v, w in texts if op > 0.05 and w.strip()]
+    assert any(w == "Patron" for *_, w in shown)
+    for x, y, w, h, word in shown:
+        out = x + w <= 0 or x >= view[2] or y + h <= 0 or y >= view[3]
+        assert out or _inside((x, y, w, h), view, tol=2.0), word
+
+
 def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
     long = "x" * 150
     with pytest.raises(story.Refusal, match=r"150 characters, longer than one line across the window holds: the first 116 of them fit"):

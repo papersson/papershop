@@ -218,6 +218,10 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   A value a chapter types is held to `SCREEN_VALUE` (40 characters), which always fits. Known: the first `make`
   stages each chapter as it is written, before the others exist, so there a window is laid out for its own
   chapter; the next `film render` lays it out for the film.
+- **No word cut at the frame's edge.** A close shot of a window keeps each of its texts (`screens.texts`: labels,
+  titles, values typed so far and the ones the shot is for) whole in its view or wholly out of it, widening by
+  4 % steps from the closest framing of the pointed parts. Where no view at `SCREEN_TYPE` does that, the closest
+  framing is kept: the pointed parts and their labels whole, a neighbour cut at the edge.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's

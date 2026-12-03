@@ -769,6 +769,10 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             box = _union(box, _reach(a, t, hb, d, boxes))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
+        # a window's every text, the values typed so far and those this shot is for: each whole in the view or out
+        words = [] if d.screen is None else [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
+                                             for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
+        first = None
         while z >= least:
             vx, vy = WIDTH / (2 * z), tall / (2 * z)
             if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
@@ -776,9 +780,11 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
                 and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
             if not any(cut(ob) for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"):
-                return cx, cy, z
-            z /= 1.04  # a wider view, until whoever was cut is wholly in it
-        return None
+                first = first or (cx, cy, z)
+                if not any(cut(b) for b in words):
+                    return cx, cy, z
+            z /= 1.04  # a wider view, until whoever or whatever words were cut are wholly in it
+        return first  # no view at the least type cuts no word: the part and its label whole, a neighbour cut
 
     screen = lambda h: getattr(drawings.get(h.split(":")[0]), "screen", None) is not None
 

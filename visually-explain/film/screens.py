@@ -667,6 +667,24 @@ def labels(s: Screen) -> tuple[str, ...]:
 
 # For the stage ------------------------------------------------------------------------------------
 
+TEXT = re.compile(r'<text x="([-\d.]+)" y="([-\d.]+)" font-family="([^"]+)" font-size="([\d.]+)"[^>]*?text-anchor="(\w+)">([^<]*)</text>')
+
+
+def texts(s: Screen, values: dict[str, str] = {}) -> list[tuple[float, float, float, float]]:
+    """The box of every text the window draws, in its own units, with `values` (part -> text) and the plan's
+    own in their slots: what the camera keeps either whole in its view or wholly out of it."""
+    lay, out = laid(s), []
+    for _, g in lay.base:
+        for x, y, fam, size, anchor, t in TEXT.findall(g):
+            x, y, size = float(x), float(y), float(size)
+            w = advance(unescape(t), size, fam)
+            out.append((x - (w if anchor == "end" else w / 2 if anchor == "middle" else 0), y - 0.8 * size, w, size))
+    for part, text in {**_defaults(s), **values}.items():
+        if text and part in lay.slots:
+            x, y, w, size, _ = lay.slots[part]
+            out.append((x, y - 0.8 * size, min(w, advance(text, size, family(text))), size))
+    return out
+
 
 _LAID: dict = {}
 
