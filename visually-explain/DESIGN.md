@@ -433,6 +433,13 @@ carries; a fourth line in a sentence; a look at more than three parts; a beat th
 the stage or another figure. No number limits the parts at full strength at rest: the
 invented figures show 13 at once at the end of a sentence.
 
+**A note on a figure.** `redo` shows the chapter's writer the version the note is on and each part of the
+figure by name, with what it is, the words it holds and what they lie on (`figure.inventory`), and lets it
+name new parts: those are drawn by the drawer
+(opus, `prompts/figure.md`) after every element the figure had, which stay byte for byte, and the grown
+drawing and the chapter must pass the parser, with one retry that is told why (`make.grow`). A note it
+cannot meet stops with one line naming the file to edit by hand, before anything in the folder changes.
+
 **Findings.** What a viewer would see as wrong for a moment (two texts crossing during a move, a shape
 passing over letters, words out of the frame on the way, a part arriving while another leaves; not a part
 crossing the edges of the places it leaves and enters) is not refused: `pictures.figure.findings(chapter,

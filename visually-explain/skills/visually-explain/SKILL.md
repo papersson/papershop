@@ -21,6 +21,8 @@ To remake one chapter with their note:
 SKILL_ROOT/../../bin/film redo --film <that folder> --chapter N --note "<their words>"
 ```
 
+In a film with a drawn figure (`cast/<id>.svg`), the note may ask for something the figure does not show (an arrow back, a new label): the drawer adds it to the figure and leaves everything already drawn as it was. When it cannot, redo stops with one line naming the file to edit by hand and `film render` after it, and the folder is unchanged.
+
 To look and polish (no model calls):
 
 - `bin/film render <folder> [--chapter N]`: the film again from the text files in its folder, after editing them.
