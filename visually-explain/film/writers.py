@@ -8,6 +8,7 @@ Measurements: ~/drafts/studio-rewrite/spikes/model-calls.md and contract.md.
 from __future__ import annotations
 
 import atexit
+import dataclasses
 import json
 import os
 import queue
@@ -221,9 +222,15 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
         AUDIENCE, watching(audience, "\n"))
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
-    got = write(prompt, lambda t: (story.parse_plan(look_named(t), minutes), look_named(t)), _expect(450 + 70 * minutes),
+    got = write(prompt, lambda t: (story.parse_plan(look_named(no_ways(t)), minutes), look_named(no_ways(t))), _expect(450 + 70 * minutes),
                 "plan", log, on_line)
     return got and got[0]  # the plan and its text with the look named
+
+
+def no_ways(text: str) -> str:
+    """A plan as its writer wrote it, less any E line: the ways are the user's standing choice (`make --ways`),
+    never the writer's, and no writer is told of them."""
+    return re.sub(r"^E( .*)?\n?", "", text, flags=re.M)
 
 
 def look_named(text: str) -> str:
@@ -269,7 +276,7 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
                    f"from it, as they are written there: {', '.join(asked)}."
                    if n == 1 and asked else "",
         "{request}": request or plan.title,  # after the placeholders above, so a brace in the request is left alone
-        "{plan}": story.plan_text(plan),  # last, so nothing in it is taken for a placeholder
+        "{plan}": story.plan_text(dataclasses.replace(plan, ways=())),  # last, so nothing in it is taken for a placeholder
         AUDIENCE: watching(audience, " " if n == 1 and asked else ""),
     }
     prompt = (PROMPTS / "chapter.md").read_text().replace("{audience}", AUDIENCE)

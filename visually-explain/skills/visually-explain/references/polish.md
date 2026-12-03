@@ -92,7 +92,7 @@ thread, one example, value or question carried from first chapter to last; for e
 that would explain it and why; what narration and structure must change for that; and the style
 questions the taste file leaves open, each a pair to make. Without notes, each picture is polished to
 match its sentence and explains nothing more. If the taste file names ways to lead the eye, say
-which this film uses, and where. With a reference, say concretely what it does: the ground, the type,
+which this film uses, and where; the plan's `E` line carries the ones the stage draws (`E strong, underline`). With a reference, say concretely what it does: the ground, the type,
 how much is on screen at once, where the subject sits and how large, how real the content is.
 
 **4. A picture for each idea**, by its shape. A path through systems: a map with the real names. A

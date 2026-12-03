@@ -81,9 +81,12 @@ def _mul(m, n):
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
 
 
-def _walk(svg: str, accent: set | None = None):
-    """(texts, strokes, rings). A text is (words, x, y, w, h, font px): its box from Geist Mono's advance, cap
-    height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
+HELD = 0.25  # under `strong`, a text drawn weaker than this is held back (stage.STRONG_TEXT), there to be seen, not read
+
+
+def _walk(svg: str, accent: set | None = None, read: float = 0.05):
+    """(texts, strokes, rings). A text is (words, x, y, w, h, font px), counted when drawn stronger than `read`: its
+    box from Geist Mono's advance, cap height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
     colours (`accent`: the look's accent and its `field`) round a part
     pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
     texts, strokes, rings = [], [], []
@@ -107,7 +110,7 @@ def _walk(svg: str, accent: set | None = None):
             x, y = float(el.get("x", 0)), float(el.get("y", 0))
             x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
             w = len(content) * 0.6 * f
-            if op > 0.05:
+            if op > read:
                 texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
@@ -185,7 +188,8 @@ class Seen:
         if i not in self._read:  # the stage's own frame: a figure or card drawn over it has its own rules (others)
             draw = getattr(stage.frame, "__wrapped__", stage.frame)
             col = self.tl.look.colours  # a ring is known by its role: the accent on the ground, `field` on a window
-            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])})
+            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])},
+                                  HELD if "strong" in self.tl.look.ways else 0.05)
         return self._read[i]
 
     def screen(self, who: str) -> bool:
@@ -263,6 +267,12 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
         ring = (ox + x * q - pad, oy + y * q - pad, w * q + 2 * pad, h * q + 2 * pad)
         if lit * 2 / FPS >= stage.READ - 1e-9:
             break  # read: how much longer it is lit does not matter
+        if "underline" in s.tl.look.ways:  # no ring is drawn: the underline is the light, and the part is read while
+            # its point is at full strength with where its ring would be wholly in view
+            u = max((stage._window(t, p0, p1) for p0, p1, p, _ in a.points if p == part), default=0.0) * stage.presence(a, t)
+            lit += u >= 0.9 and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
+                                           (0.0, 0.0, vw * z, vh * z), 1.0) for (vx, vy, vw, vh), z in views(s.tl, t))
+            continue
         rings = s.frame(i)[2]
         lit += any(op >= 0.9 and inside(b, v, 1.0) and abs(b[0] - v[0] - want[0]) < 3 and abs(b[1] - v[1] - want[1]) < 3
                    and abs(b[2] - want[2]) < 3

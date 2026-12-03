@@ -354,22 +354,43 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
     hold = 1 - (1 - look.quiet) * mo.look  # what a look leaves at less than full strength is at this
     lit, under = set(mo.lit), _holds(fig)
     least = lambda n: max([needs[x] for x in under[n][1]], default=0.0)  # its words still read, quiet
+    strong, lines = "strong" in look.ways, []
+    if strong:  # held back hard (stage.STRONG_TEXT, STRONG_FILL): the floor that kept quiet words read is given up
+        least = lambda n: 0.0
+
+    def back(n: notation.Node, b: float) -> float:
+        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: a text or a line with no fill
+        on down to a sixth, a mass to a third."""
+        thin = n.tag == "text" or n.tag in notation.SHAPES and n.inherited("fill", "ink") == "none"
+        return 1 - b * (1 - (stage.STRONG_TEXT if thin else stage.STRONG_FILL))
 
     def ref(v):
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
 
-    def node(n: notation.Node, quieted: bool) -> str:
+    def node(n: notation.Node, quieted: bool, b: float = 0.0, shone: bool = False) -> str:
         if "data-place" in n.attrs or n.tag in ("title", "desc"):
             return ""
         pid = n.get("id") if n.get("id") in fig.parts else None
         op = float(n.get("opacity", "1"))
-        if pid:
+        if pid and strong:  # held back by the leaves, each by its kind, not by the group
+            op *= mo.shown[pid]
+            b = max(b, min(1.0, (1 - mo.level[pid]) / (1 - look.quiet)))
+        elif pid:
             op *= mo.shown[pid] * max(mo.level[pid], least(n))
         if not quieted and mo.look > 0 and lit:
-            if pid in lit:
-                quieted = True  # at full strength, and all it holds
+            if pid in lit:  # at full strength, and all it holds; its one text, if it has one, underlined
+                quieted, shone = True, len(under[n][1]) == 1
             elif not (under[n][0] & lit):
-                op, quieted = op * max(hold, least(n)), True
+                if strong:
+                    b, quieted = max(b, mo.look), True
+                else:
+                    op, quieted = op * max(hold, least(n)), True
+        if strong and b > 0 and (n.tag == "text" or n.tag in notation.SHAPES):
+            op *= back(n, b)
+        if shone and n.tag == "text" and "underline" in look.ways and op > 0.002:  # the text the look is at
+            (x, y, w, h), _ = notation.text_box(n, m.get(n, fig.matrix[n]),
+                                                w_ if isinstance(w_ := mo.text.get(pid), str) else None)
+            lines.append(stage._underline(x, y + h, w, stage.LINE_MIN * 2, look.colours["accent"], op, mo.look))
         if pid in mo.drawn and mo.drawn[pid] <= 0 or op <= 0.002:
             return ""
         at = {k: ref(f"{fig.id}-{v}" if k == "id" else v) for k, v in n.attrs.items()
@@ -410,13 +431,13 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
                 return _written(n, at, mo.text[pid])
             return f"<text{_attrs(at)}>{escape(notation.content(n))}</text>"
         kids = sorted(n.children, key=lambda c: rank.get(c.get("id"), -1))  # what has gone somewhere is drawn over
-        inner = "".join(node(c, quieted) for c in kids)
+        inner = "".join(node(c, quieted, b, shone) for c in kids)
         return mask + f"<{n.tag}{_attrs(at)}>{inner}</{n.tag}>" if inner or n.tag not in ("g", "defs") else ""
 
     rank = {p: i for i, p in enumerate(mo.order)}
     body = "".join(node(c, False) for c in sorted(fig.root.children, key=lambda c: rank.get(c.get("id"), -1)))
     return (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
+            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>' + "".join(lines))
 
 
 _HOLDS: dict = {}
