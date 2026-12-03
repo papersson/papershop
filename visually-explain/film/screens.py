@@ -155,8 +155,8 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
             f[3] if word in ("field", "row") and len(f) > 3 else ""
         size, room = (SMALL, W - 200) if word == "url" else (FONT, LONGEST)  # the address bar's slot at W
         if (n_ := fits(value, size, room)) < len(value):
-            fail(f"the value {value!r} is {len(value)} characters, wider than a window shows on one line "
-                 f"({room} units at {size}); the first {n_} fit: write a shorter form of it")
+            fail(f"the value {value!r} is {len(value)} characters, longer than one line across the window holds: "
+                 f"the first {n_} of them fit; write a shorter form of it")
         if word in ("title", "url", "banner", "heading", "line", "note"):
             s[word] = rest
         elif word in ("menu", "sidebar", "buttons", "sheets"):
@@ -285,13 +285,19 @@ def _defaults(s: Screen) -> dict[str, str]:
     return out
 
 
-def grown(s: Screen, pointed: dict[str, str]) -> Screen:
-    """The screen laid out to show whole each value a chapter points at (part -> value, "" for the plan's own)
-    that its field would cut: a field grows to its column's edge, then the value goes on more lines. A screen
-    whose pointed values all fit is the very same screen, so its film is drawn as before."""
+def grown(s: Screen, pointed: dict[str, list[str]]) -> Screen:
+    """The screen laid out to show whole each value the film points at (part -> the values typed into it; the
+    plan's own is one more) that its field would cut, the widest of them by measure: a field grows along its
+    line, then the value goes on more lines. A grid's cell and the toolbar's select are not grown (they cut as
+    before). A screen whose pointed values all fit is the very same screen, so its film is drawn as before."""
     s = dataclasses.replace(s, holds=()) if s.holds else s
     own, lay = _defaults(s), laid(s)
-    cut = {p: v or own.get(p, "") for p, v in pointed.items() if p in lay.slots}
+    fixed = {i.id for _, items in s.columns for i in items if i.kind == "grid"} | ({s.select[0]} if s.select else set())
+    cut = {}
+    for p, vs in pointed.items():
+        if p in lay.slots and p not in fixed:
+            size = lay.slots[p][3]
+            cut[p] = max([own.get(p, ""), *vs], key=lambda v: advance(v, size, family(v)))
     cut = tuple(sorted((p, v) for p, v in cut.items() if v and fits(v, lay.slots[p][3], lay.slots[p][2]) < len(v)))
     return dataclasses.replace(s, holds=cut) if cut else s
 
@@ -312,6 +318,7 @@ class Layout:
     boxes: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     base: list = field(default_factory=list)  # (part or "", svg) back to front; "" draws with the window
     slots: dict[str, tuple] = field(default_factory=dict)  # part -> (x, y, width, size, colour): where a value is set
+    spans: list = field(default_factory=list)  # (x, top, bottom) of each column's title and items: what a line meets
 
 
 def _want(items) -> float:
@@ -438,6 +445,12 @@ def _layout(s: Screen, width: int) -> Layout:
     # The columns: widths from what each holds, scaled to the room there is. A window may have none: a browser
     # whose parts are its address and buttons, a form whose parts are its buttons.
     room = width - x0 - PAD
+    held = dict(s.holds)
+    if held:  # a held field may run along its line up to whatever the columns to its right have beside it
+        plain = _layout(dataclasses.replace(s, holds=()), width)
+        for part, v in held.items():
+            fx, fy, _, fh = plain.boxes[part]
+            held[part] = (v, min([x - 40 for x, a, b in plain.spans if x > fx + 1 and a < fy + fh and b > fy], default=width - PAD))
     wants = [_want(items) for _, items in s.columns]
     gap = 40
     k = (room - gap * (len(wants) - 1)) / sum(wants) if wants else 1.0
@@ -446,13 +459,15 @@ def _layout(s: Screen, width: int) -> Layout:
         cw, cy = want * k, y
         if title:
             add(_text(cx, cy + FONT, title, FONT, p["head"], 600))
+            out.spans.append((cx, cy, cy + FONT + 16))
             cy += FONT + 16
             need(cx + advance(title, FONT))
         labels = max([advance(i.label, FONT) + 2 * GAP for i in items if i.kind == "field"] + [120])
         label_w = min(cw * LABELS, labels)
         need(cx + labels / LABELS)
         for i in items:
-            cy = _item(out, p, s.app, i, cx, cy, cw, label_w, need, dict(s.holds).get(i.id, ""))
+            top, cy = cy, _item(out, p, s.app, i, cx, cy, cw, label_w, need, *held.get(i.id, ("", 0.0)))
+            out.spans.append((cx, top, cy))
         bottom = max(bottom, cy)
         cx += cw + gap
     if s.sheets:  # the workbook's sheet tabs along the bottom
@@ -483,11 +498,12 @@ def _layout(s: Screen, width: int) -> Layout:
     return out
 
 
-def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "") -> float:
+def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "", reach: float = 0.0) -> float:
     """An item laid out from (x, y) in a column w wide, saying through `need` how far right what it draws reaches;
     a value has the room of SCREEN_VALUE characters as wide as capitals are on average: ordinary text that long
     fits whole, and anything wider is cut by its true measure. A value a sentence is about (`held`, see grown)
-    is never cut: a field grows to its column's edge for it, then any part sets it on as many lines as it needs."""
+    is never cut: a field grows along its line for it, up to `reach` (what is beside it to the right, or the
+    window's edge), and only a value no such line holds is set on more lines, by any part."""
     add = lambda svg, part=i.id: out.base.append((part, svg))
     value = story.SCREEN_VALUE * advance("ABCDEFGHIJKLMNOPQRSTUVWXYZ", FONT) / 26
     if i.kind == "section":
@@ -499,7 +515,7 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "") 
         fw = SHORT if "short" in i.flags else w - label_w
         need(x + label_w + (SHORT if "short" in i.flags else max(value, advance(i.value, FONT, family(i.value))) + inset))
         if held:
-            fw = max(fw, min(w - label_w, advance(held, FONT, family(held)) + inset))
+            fw = max(fw, min(reach - x - label_w, advance(held, FONT, family(held)) + inset))
             need(x + label_w + fw)
         more = _more(held, fw - inset, FONT)
         fill = p["readonly"] if "readonly" in i.flags else p["pick"] if "mandatory" in i.flags else p["input"]
@@ -549,7 +565,7 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "") 
     rows = [r for line in i.extra for r in (_wrap(line, w - 50, size) or [""])]
     words = [advance(w_, size) for line in i.extra for w_ in line.split()]  # a word wider than the cap is broken
     need(x + max([advance(i.label, FONT), value] + words) + 50)  # its words, and a value, inside its lines' margins
-    h = 56 + len(rows) * (size + 9) + 12 + _more(held, w - 48, size)
+    h = 56 + len(rows) * (size + 9) + 12 + (_more(held, w - 48, size) + size + LEADING if held else 0)  # its line too
     svg = (_rect(x, y, w, h, p["readonly"] if app != "browser" else "#FAFEFD", p["edge"], 1.2, 4) + _rect(x, y, 5, h, p["accent"])
            + _text(x + 24, y + 36, i.label, FONT, p["accent"], 600))
     svg += "".join(_text(x + 24, y + 70 + r * (size + 9), t, size, p["text"]) for r, t in enumerate(rows))
@@ -650,6 +666,7 @@ def labels(s: Screen) -> tuple[str, ...]:
 
 
 # For the stage ------------------------------------------------------------------------------------
+
 
 _LAID: dict = {}
 

@@ -768,11 +768,44 @@ def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_se
 
 def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
     long = "x" * 150
-    with pytest.raises(story.Refusal, match=r"150 characters, wider than a window shows on one line \(1532 units at 21\); the first \d+ fit"):
+    with pytest.raises(story.Refusal, match=r"150 characters, longer than one line across the window holds: the first 116 of them fit"):
         story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", f" field patron | Patron | | {long}"), 1)
     n = screens.fits(long, screens.FONT, screens.LONGEST)
     assert screens.advance(long[:n], screens.FONT) <= screens.LONGEST < screens.advance(long[:n + 1], screens.FONT)
     assert screens.fits("W" * story.SCREEN_VALUE, screens.FONT, screens.LONGEST) == story.SCREEN_VALUE  # a typed value always fits
+
+
+def test_a_part_is_laid_out_for_its_widest_value_by_measure_the_plans_own_among_them():
+    p = story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", " field patron | Patron | short | " + "red fox " * 6)
+                         .replace(" field due | Due date | readonly\n", " field due | Due date | short\n"), 1)
+    C, d = story.Change, {"desk": screens.drawing(p.screens["desk"])}
+    stage._grow([C("point", "desk", "patron"), C("point", "desk", "patron", "x")], p, d)
+    assert dict(d["desk"].screen.holds) == {"patron": ("red fox " * 6).strip()}
+    d = {"desk": screens.drawing(p.screens["desk"])}
+    stage._grow([C("point", "desk", "due", "i" * 36), C("point", "desk", "due", "W" * 18)], p, d)
+    assert dict(d["desk"].screen.holds) == {"due": "W" * 18}
+
+
+def test_every_line_a_held_part_draws_is_inside_its_own_box_and_the_window():
+    """Long values pointed at in every kind of part, in a narrow column and a wide one: each line of each
+    held part's value lies inside that part's box and inside the window. A grid's cell and the select are not
+    held: they cut as before, inside their own room."""
+    import re
+    from xml.sax.saxutils import unescape
+    p = story.parse_plan(PLAN.replace(" column Notes\n", TALK + " column Notes\n").replace(
+        " field due | Due date | readonly\n", " field due | Due date | short\n prop shelf | Shelf | 005.13\n"), 1)
+    long = {"patron": NAME, "due": "W" * 30, "chat": "note " * 12, "shelf": "a" * 60, "holds": NAME, "branch": NAME}
+    s = screens.grown(p.screens["desk"], {k: [v] for k, v in long.items()})
+    assert set(dict(s.holds)) == {"patron", "due", "chat", "shelf"}
+    lay = screens.laid(s)
+    for part, v in dict(s.holds).items():
+        svg = screens.svg(s, {part: (v, 1.0)})
+        lines = [(float(x), float(y), float(z), unescape(t)) for x, y, z, t in re.findall(
+            r'<text x="([\d.]+)" y="([\d.]+)" font-family="[^"]+" font-size="([\d.]+)" font-weight="500"[^>]*>([^<]*)</text>', svg) if t.replace(" ", "") in v.replace(" ", "")]
+        assert lines and "".join(t for *_, t in lines).replace(" ", "") == v.replace(" ", ""), part
+        for x, y, size, t in lines:
+            box = (x, y - 0.75 * size, screens.advance(t, size, screens.family(t)), size)
+            assert _inside(box, lay.boxes[part]) and _inside(box, (0, 0, lay.width, lay.height)), (part, t, box, lay.boxes[part])
 
 
 @pytest.mark.parametrize("plan_file, chapter_file", [("loan/plan.txt", "loan/ch1.txt"), ("windows/run1-plan.txt", "windows/run1-ch1.txt"),
