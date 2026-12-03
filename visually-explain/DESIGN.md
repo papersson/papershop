@@ -206,9 +206,12 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
 - **Quiet stays readable.** A quiet member's ink keeps 4.5:1 against the paper (`cast.QUIET_INK`) and
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too. A film may give the first up on its own choice:
 - **The ways a film chooses (`E`).** Lighting what the sentence is about is the signaling principle (a cue that
-  points at what matters); keeping the rest visible, pushed back, is focus plus context. `strong` is a hard fade
-  for words only: wherever the stage or a figure holds something back (a quiet member, the rest of a pointed member,
-  a figure's parts outside a `look` or gone `quiet`, the code lines around a marked one, a quiet code panel), its
+  points at what matters); keeping the rest visible, pushed back, is focus plus context. The ways are for the stage:
+  under any E line a drawn figure is drawn exactly as with none, since it leads the eye by its own lighting (the
+  owner, of the DNS film without the ways: "It guided the eye well even without the underlining"); a figure that
+  wants a line under one word draws that line as a part of its own and brings it on with `draw`. `strong` is a hard
+  fade for words only: wherever the stage holds something back (a quiet member, the rest of a pointed member,
+  the code lines around a marked one, a quiet code panel), its
   words (code lines, labels, numbers, values) go to `STRONG_TEXT` (a sixth), still there, while every drawing
   (members, parts, outlines, fills, arrows) is drawn exactly as without the way, at the look's own quiet: in every
   pair of a drawing the owner picked the stage's own way. A window on a dark ground is veiled to a third
@@ -219,9 +222,8 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
   said of a part (its pill or its label), a window's field (a part taller than two lines of its type, a grid, is
   not text), a marked code line's typed text in place of its band (a line is the least of code a sentence can
-  point at; a token inside one is not a direction), a figure's `<text>` looked at (or the one text of a part looked
-  at). Each line is as wide as the words shown at that moment (the value said, "owl" of "owl 7"; a field's value,
-  not its box; a rewritten text as it reads now) and in the accent moved until it keeps 3:1 on what is behind it. A
+  point at; a token inside one is not a direction). Each line is as wide as the words shown at that moment (the
+  value said, "owl" of "owl 7"; a field's value, not its box) and in the accent moved until it keeps 3:1 on what is behind it. A
   block in a window (a grid, a note) keeps its ring too. With either way, a mark ends with its sentence as a point
   does, and pointed text is drawn whole from its pointing's first frame, so its words never dip. Under `strong` a
   member is lit when the sentence names it or it rests in the very part pointed at, not because it rests in a member
