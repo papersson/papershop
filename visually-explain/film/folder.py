@@ -73,7 +73,7 @@ class Folder:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
         plan is read back from its folder."""
         text = (self.root / "plan.txt").read_text()
-        drawings = {p.stem: p.read_text() for p in sorted((self.root / "cast").glob("*.svg"))}
+        drawings = {p.stem: p.read_bytes().decode() for p in sorted((self.root / "cast").glob("*.svg"))}  # CRLF kept, as from_disk
         return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
 
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:

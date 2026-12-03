@@ -13,6 +13,7 @@ below (ALLOWED), and anything else is sent back with what to write instead.
 """
 from __future__ import annotations
 
+import difflib
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -168,6 +169,7 @@ class Figure:
     rings: dict = field(default_factory=dict)  # shape Node -> its outlines, (points, closed), in its own units
     quiet: tuple = ()  # parts that start quiet
     on_paper: frozenset = frozenset()  # texts drawn on no shape: set in the look's colour for their role
+    stand_ins: frozenset = frozenset()  # parts not drawn yet (stubbed): never named to a writer as the figure's
 
     def part_of(self, node: Node) -> str | None:
         """The innermost part a node is in, itself if it is one."""
@@ -836,9 +838,10 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
     def known(p):
         if p in fig.parts:
             return p
-        near = [q for q in fig.parts if q.startswith(p) or p.startswith(q)][:4]
+        old = [q for q in fig.parts if q not in fig.stand_ins]
+        near = [q for q in old if q.startswith(p) or p.startswith(q)][:4]
         fail(f"{fig.id} has no part {p!r}" + (f" (did you mean {', '.join(near)}?)" if near else "") +
-             f"; its parts are {', '.join(list(fig.parts)[:24])}{'…' if len(fig.parts) > 24 else ''}")
+             f"; its parts are {', '.join(old[:24])}{'…' if len(old) > 24 else ''}")
 
     if verb in ("show", "hide", "quiet", "look"):
         ps = [known(p) for p in parts_of(rest)]
@@ -909,7 +912,8 @@ def confused(used: set[str], look: cast.Look) -> list[str]:
 
 # A figure as a chapter's writer is told it, and the parts a note adds to it --------------------------
 
-MOST_NEW = 6  # new parts one note may ask of a figure: a note adds to a picture, it does not draw another
+MOST_NEW = 6  # new parts one note may ask, across the chapter's figures: a note adds to a picture, it does not draw another
+NEAR = 0.85  # a name this close to an old part's (sum_ for sum, to_roots for to_root) is a slip, not a new part
 
 
 def inventory(fig: Figure) -> list[str]:
@@ -959,10 +963,11 @@ def asked(text: str, plan) -> dict[str, dict[str, str]]:
             names = [(mm[1], "part")] + ([(mm[2], "place")] if mm[2] != "home" else [])
         elif verb in ("tint", "write") and (mm := re.match(r"(\w+)", rest)):
             names = [(mm[1], "text" if verb == "write" else "part")]
+        taken = ids(fig) | set(plan.cast) | set(plan.code) | set(plan.figures)
         for name, kind in names:
-            have = fig.places if kind == "place" else fig.parts
-            if name in have or not re.fullmatch(story.NAME, name) or name in VERBS or name in story.RESERVED:
-                continue  # a part it has, or a name the parser refuses with its own reason
+            if (name in taken or not re.fullmatch(story.NAME, name) or name in VERBS or name in story.RESERVED
+                    or difflib.get_close_matches(name, list(fig.parts) + list(fig.places), 1, NEAR)):
+                continue  # a name it has in any role, or an old part's near name: the full parser's to refuse
             got = out.setdefault(fig.id, {})
             if got.get(name, "part") == "part":  # a write or a draw says more than a show
                 got[name] = kind
@@ -977,14 +982,39 @@ STUB = {"line": '<path id="{0}" data-draw="" d="M 4 4 L 44 4" fill="none" stroke
 
 def stubbed(fig: Figure, new: dict[str, str], look: cast.Look | None = None) -> Figure:
     """The figure with an unseen stand-in for each new name: what a chapter that names them is read against
-    before the drawer has drawn them (its state is checked only once they are drawn)."""
-    return parse(fig.id, fig.stands_for, grown(fig.source, "\n".join(STUB[k].format(p) for p, k in new.items())), look)
+    before the drawer has drawn them. What the stand-ins show is excused (story.parse_chapter's `excuse`), and
+    no message lists them among the figure's parts (`stand_ins`)."""
+    got = parse(fig.id, fig.stands_for, grown(fig.source, "\n".join(STUB[k].format(p) for p, k in new.items())), look)
+    return replace(got, stand_ins=frozenset(new))
+
+
+def ids(fig: Figure) -> set[str]:
+    """Every id in a drawing, in any role: a part, a place, a marker or a gradient in its defs."""
+    return {n.get("id") for n in fig.root.walk() if n.get("id")}
+
+
+def end_of(source: str) -> int:
+    """Where the root's end tag begins, read by the XML parser: `</svg >` and a comment after the root alike."""
+    data, p, at, depth = source.encode(), expat.ParserCreate(), [], [0]
+
+    def start(tag, attrs):
+        depth[0] += 1
+
+    def end(tag):
+        depth[0] -= 1
+        if depth[0] == 0:
+            at.append(p.CurrentByteIndex)
+    p.StartElementHandler, p.EndElementHandler = start, end
+    p.Parse(data, True)
+    return len(data[:at[0]].decode())
 
 
 def grown(source: str, added: str) -> str:
-    """The drawing with `added` drawn after everything it had: every element before it stays, byte for byte."""
-    end = source.rindex("</svg>")
-    return source[:end] + "".join(f"  {x.strip()}\n" for x in added.strip().splitlines() if x.strip()) + source[end:]
+    """The drawing with `added` drawn after everything it had: every character before the root's end tag stays
+    as it was, and each added line ends as the drawing's own lines do (CRLF in a CRLF drawing)."""
+    end, nl = end_of(source), "\r\n" if "\r\n" in source else "\n"
+    lead = "" if not source[:end].strip(" \t") or source[:end].rstrip(" \t").endswith("\n") else nl
+    return source[:end] + lead + "".join(f"  {x.strip()}{nl}" for x in added.strip().splitlines() if x.strip()) + source[end:]
 
 
 def additions(answer: str) -> str:
@@ -995,8 +1025,16 @@ def additions(answer: str) -> str:
     return text
 
 
-def check_added(fig: Figure, new: dict[str, str], got: Figure) -> None:
-    """Each new name is in the grown figure, as what its chapter uses it for; or a Refusal saying which is not."""
+def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") -> None:
+    """The drawer added exactly the parts asked for: each new name is in the grown figure, as what its chapter uses
+    it for, unseen until its sentence; every element it added is one of them or inside one; no other id. Or a
+    Refusal saying what is not so."""
+    top = _tree(f'<svg xmlns="http://www.w3.org/2000/svg">{added}</svg>', fig.id).children if added.strip() else []
+    if stray := [n for n in top if n.get("id") not in new]:
+        refuse(fig.id, 0, f"a <{stray[0].tag}>{' id=' + repr(stray[0].get('id')) if stray[0].get('id') else ' with no id'} "
+                          f"was not asked for: add only {', '.join(new)}, each one element (a <g> around several)")
+    if extra := sorted(ids(got) - ids(fig) - set(new)):
+        refuse(fig.id, 0, f"{', '.join(extra)} was not asked for: add only {', '.join(new)}, and no other id")
     for p, kind in new.items():
         if kind == "place" and p not in got.places:
             refuse(fig.id, 0, f"{p} is a place: a <rect id=\"{p}\" data-place=\"\"/> the size a part has there")

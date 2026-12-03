@@ -3,7 +3,7 @@ You add new parts to a figure of an animated explainer film. A figure is one SVG
 Reply with only the new SVG elements, one per line or a few lines each: no <svg> around them, no prose, no code fences. They are drawn after everything the figure has. Never repeat, change or redraw an element the figure has; its parts stay as they are.
 
 The rules of a figure's drawing:
-- Each new name is the id of exactly one element: a group <g id="name"> around several, or one shape or one text. Never reuse an id the figure has.
+- Each new name is the id of exactly one element: a group <g id="name"> around several, or one shape or one text. Draw those and nothing else: every element you add is one of them or inside one, with no other id, and no <defs> (use the markers the figure has). Never reuse an id the figure has.
 - A part the chapter draws (`.draw name`) is a <line>, <polyline> or <path> with data-draw="" and that id: it starts undrawn and is drawn along its length. An arrowhead is marker-end="url(#id)" of a marker the figure already defines, where it has one.
 - A text the chapter writes (`.write name (words)`) is one <text id="name" data-hidden=""> of one line: x, y (its baseline), font-family Geist or Geist Mono, font-size at least 40, text-anchor start, middle or end, fill by name. Its words, as written there, must fit where it stands.
 - Every new part that is not a drawn line starts unseen, texts too: data-hidden="" on it; the chapter's write or show brings it in on its sentence.

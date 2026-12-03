@@ -11,15 +11,18 @@ import pytest
 from film import figure, make, story, words, writers
 from test_figure import CARD, HASH, HASH_PLAN, SVG, swap
 
-NEW = swap(HASH, "> hashing.look sum\n", "> hashing.draw back_arrow\n")  # a sentence draws a part the figure lacks
+NEW = swap(HASH, "> hashing.look sum\n", "> hashing.look sum\n> hashing.draw back_arrow\n")  # a part the figure lacks
 ARROW = '<path id="back_arrow" data-draw="" d="M 1400 1000 L 300 1000" fill="none" stroke="ink" stroke-width="6"/>'
 
 
 class Redo:
-    """A film folder with the hash figure, and fakes for the writer, the drawer and the chapter's making."""
+    """A film folder with the hash figure, and fakes for the writer, the drawer, lint and the chapter's making.
+    The writer gives `chapter` (or, given a list, its first answer and then its repaired one), as writers.write does:
+    a refused answer gets one repair turn, whose message is kept in `repairs`."""
 
-    def __init__(self, monkeypatch, tmp_path, chapter=HASH, drawer=(ARROW,)):
+    def __init__(self, monkeypatch, tmp_path, chapter=HASH, drawer=(ARROW,), lint=None):
         self.root, self.prompts, self.drawn, self.drawer = tmp_path / "film", [], [], list(drawer)
+        self.answers, self.repairs, self.lint = chapter if isinstance(chapter, list) else [chapter], [], lint or {}
         (self.root / "cast").mkdir(parents=True)
         for name, text in {"plan.txt": HASH_PLAN, "ch1.txt": HASH, "cast/hashing.svg": SVG["hashing"],
                            "cast/card.txt": CARD, "request.txt": "where a key goes in a hash table\n"}.items():
@@ -28,10 +31,21 @@ class Redo:
         mp = monkeypatch
         mp.setattr(writers, "warm", lambda *a, **k: None)
         mp.setattr(words, "start", lambda: None)
-        mp.setattr(writers, "write", lambda prompt, check, *a, **k: (self.prompts.append(prompt), (check(chapter), chapter))[1])
+        mp.setattr(writers, "write", self.write)
         mp.setattr(writers, "ask", self.ask)
         mp.setattr(make, "chapter", self.chapter)
         mp.setattr(make, "finish", self.finish)
+        mp.setattr(make, "linted", lambda f, plan, ch: {k: v for k, v in self.lint.items() if k in repr(ch)})
+
+    def write(self, prompt, check, *a, **k):
+        self.prompts.append(prompt)
+        text = self.answers[0]
+        try:
+            return check(text), text
+        except story.Refusal as r:
+            self.repairs.append(str(r))
+            text = self.answers[min(1, len(self.answers) - 1)]
+            return check(text), text
 
     def files(self) -> dict:
         return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}
@@ -129,8 +143,182 @@ def test_a_new_part_starts_unseen_and_a_sentence_brings_it_in():
         writers.growing(only_written, plan, 1)
 
 
-def test_a_note_may_ask_only_so_much_of_a_figure(monkeypatch, tmp_path):
-    many = "".join(f"> hashing.show extra_{k}\n" for k in range(figure.MOST_NEW + 1))
+# Round two: the breakers' probes (break-28, break-29), as what must hold --------------------------------
+
+def stops(r, note="draw the key's way back") -> str:
+    """redo stops with one plain line, and the folder is as it was."""
+    with pytest.raises(SystemExit) as e:
+        r.run(note)
+    line = str(e.value.code)
+    assert "\n" not in line and line.startswith("redo:"), line
+    assert r.files() == r.before
+    return line
+
+
+LOOSE = '<text x="1500" y="1060" font-family="Geist" font-size="48" fill="ink">seen at once</text>'
+EXTRA = '<rect id="extra_box" x="1500" y="700" width="200" height="120" fill="accent"/>'
+MANY = "\n".join(f'<rect id="x{k}" data-hidden="" x="{1450 + 30 * k}" y="700" width="20" height="20" fill="muted"/>'
+                 for k in range(10))
+
+
+@pytest.mark.parametrize("extra,why", [(LOOSE, "a <text> with no id was not asked for"),
+                                       (EXTRA, "id='extra_box' was not asked for"),
+                                       (MANY, "id='x0' was not asked for")])
+def test_a_drawer_adds_only_the_parts_asked_for(monkeypatch, tmp_path, extra, why):
+    """A: an element with no id, with another id, or more of them, is refused, and the retry is told why."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW, drawer=(ARROW + "\n" + extra, ARROW))
+    r.run()
+    assert len(r.drawn) == 2 and why in r.drawn[1].split("The parser refused it:")[1]
+    assert (r.root / "cast/hashing.svg").read_text() == figure.grown(SVG["hashing"], ARROW)
+
+
+TWO_PLAN = HASH_PLAN.replace("F hashing |", "F replication | a log entry copied from the leader to its followers\nF hashing |")
+
+
+def test_the_cap_is_for_one_note_across_its_figures():
+    plan = story.parse_plan(TWO_PLAN, 1, SVG)
+    text = swap(HASH, "> hashing.look sum\n", "> hashing.show extra_0, extra_1, extra_2, extra_3\nB More.\nS The copies "
+                "go out to every follower now.\n> replication.show extra_0, extra_1, extra_2, extra_3\n")
+    with pytest.raises(story.Refusal, match=f"8 new parts .* a note adds at most {figure.MOST_NEW}"):
+        writers.growing(text, plan, 1)
+
+
+DROPPED = swap(swap(NEW, "> hashing.look func, key @fifteen\n", ""), "> hashing.show mod @remainder", "> hashing.show mod @divide")
+
+
+def test_what_the_note_did_not_ask_to_change_goes_back_to_the_writer_once(monkeypatch, tmp_path, capsys):
+    """B: a writer that drops a look and moves an anchor is told so in its one repair turn, with lint's new findings;
+    a second answer that keeps one of them says why, and the film is made with a line naming what was lost."""
+    kept_why = DROPPED + "KEEP > hashing.show mod @divide | the note asks for the division to be heard first\n"
+    r = Redo(monkeypatch, tmp_path, chapter=[DROPPED, kept_why], lint={"twenty-three": "read: a ring lit too briefly"})
+    (r.root / "ch1.txt").write_text(HASH.replace("fifteen, twenty-three", "fifteen, twenty-two"))
+    r.before = r.files()
+    r.run()
+    told = r.repairs[0]
+    assert "`> hashing.look func, key @fifteen` is gone" not in told  # its sentence's words changed: not held to it
+    assert "sentence 8: `> hashing.show mod @remainder` now lands on @divide" in told
+    assert "a sentence may carry three changes" in told.lower() and "KEEP <the line> | <why the note needs it>" in told
+    assert "read: a ring lit too briefly" in told
+    line = capsys.readouterr().out.strip().splitlines()[-1]
+    assert line.startswith("redo: kept ") and "now lands on @divide" in line and "new lint: read: a ring" in line
+    assert "kept by the writer: > hashing.show mod @divide" in line and "KEEP" not in (r.root / "ch1.txt").read_text()
+    assert (r.root / "ch1.txt").read_text().endswith("\n")
+
+
+def test_a_dropped_look_in_a_sentence_left_as_it_was_is_named():
+    gone = swap(HASH, "> hashing.look func, key @fifteen\n", "")
+    kept_, total, lost = make.lost(HASH, gone)
+    assert (kept_, total) == (total - 1, total) and lost == ["sentence 5: `> hashing.look func, key @fifteen` is gone"]
+
+
+def test_a_note_the_film_cannot_hold_is_declined_in_one_line(monkeypatch, tmp_path):
+    """C: the writer may answer that the note asks for what a figure cannot hold; redo stops with its line."""
+    r = Redo(monkeypatch, tmp_path, chapter="CANNOT a photo of a server | a figure holds drawn lines, shapes and texts, no photo\n")
+    line = stops(r, "add a photo of a server")
+    assert line.startswith("redo: the note cannot be met in this film: a photo of a server | a figure holds") and r.drawn == []
+    assert "no photo or image, no second picture" in r.prompts[0] and "CANNOT <what the note asks>" in r.prompts[0]
+
+
+def test_a_note_met_in_part_says_what_was_left_out(monkeypatch, tmp_path, capsys):
+    r = Redo(monkeypatch, tmp_path, chapter=NEW + "LEFT the spinning | a figure's parts do not spin\n")
+    r.run()
+    assert "left out: the spinning | a figure's parts do not spin" in capsys.readouterr().out
+    assert "LEFT" not in (r.root / "ch1.txt").read_text()
+
+
+@pytest.mark.parametrize("who,error", [("drawer", TimeoutError("the drawer took too long")),
+                                       ("drawer", RuntimeError("claude exited before answering (code 1)")),
+                                       ("writer", RuntimeError("claude wrote nothing for 60 s"))])
+def test_a_call_that_raises_is_one_line(monkeypatch, tmp_path, who, error):
+    """D: never a traceback."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+
+    def boom(*a, **k):
+        raise error
+    monkeypatch.setattr(writers, "ask" if who == "drawer" else "write", boom)
+    assert str(error).split(" (")[0] in stops(r)
+
+
+@pytest.mark.parametrize("ending", ["</svg >\n", "</svg>\n<!-- the end, </svg> -->\n", "</svg>"])
+def test_the_root_end_is_found_by_the_parser(monkeypatch, tmp_path, ending):
+    """D: the new part goes before the root's own end tag, however it is written and whatever comes after it."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+    svg = SVG["hashing"].replace("</svg>\n", ending)
+    (r.root / "cast/hashing.svg").write_text(svg)
+    r.run()
+    now = (r.root / "cast/hashing.svg").read_text()
+    cut = svg.index("</svg")
+    assert now.startswith(svg[:cut]) and now.endswith(svg[cut:]) and "back_arrow" in make.Folder(r.root).plan().figures["hashing"].drawn
+
+
+def test_a_crlf_figure_keeps_every_byte_and_its_new_lines_end_in_crlf(monkeypatch, tmp_path):
+    """E."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+    crlf = SVG["hashing"].replace("\n", "\r\n").encode()
+    (r.root / "cast/hashing.svg").write_bytes(crlf)
+    r.run()
+    now = (r.root / "cast/hashing.svg").read_bytes()
+    assert now == crlf[:crlf.rindex(b"</svg>")] + f"  {ARROW}\r\n".encode() + b"</svg>\r\n"
+
+
+LONG = swap(NEW, "> hashing.write title (owl goes to slot 0) @zero",
+            "> hashing.write title (owl goes to slot 0 and then very far along beyond every edge of the frame) @zero")
+
+
+def test_a_fault_that_is_not_about_a_new_part_is_the_writers(monkeypatch, tmp_path):
+    """F: refused to the writer before anything is drawn; the drawer is never asked to mend it."""
+    r = Redo(monkeypatch, tmp_path, chapter=LONG)
+    line = stops(r)
+    assert r.drawn == [] and "runs out of" in r.repairs[0] and "drawer" not in line
+
+
+THROUGH = '<path id="back_arrow" data-draw="" d="M 0 150 L 1920 150" fill="none" stroke="ink" stroke-width="40"/>'
+
+
+def test_what_a_new_part_does_to_the_figure_is_checked_after_drawing(monkeypatch, tmp_path):
+    """G: a drawing that passes the additions' own checks but lies over the title's words, once drawn, is refused to
+    its drawer: a grow that skipped this check would keep it."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW, drawer=(THROUGH, THROUGH))
+    stops(r)
+    assert "back_arrow" in r.drawn[1].split("The parser refused it:")[1] and "title" in r.drawn[1].split("The parser refused it:")[1]
+
+
+REP_ARROW = '<path id="rep_line" data-draw="" d="M 100 1040 L 600 1040" fill="none" stroke="ink" stroke-width="6"/>'
+
+
+def _two(monkeypatch, tmp_path, drawer):
+    text = swap(NEW, "B The remainder picks the slot.\n", "B Copies go out.\nS The copies go out to every follower "
+                "now.\n> replication.draw rep_line\nB The remainder picks the slot.\n")
+    r = Redo(monkeypatch, tmp_path, chapter=text, drawer=drawer)
+    (r.root / "plan.txt").write_text(TWO_PLAN)
+    (r.root / "cast/replication.svg").write_text(SVG["replication"])
+    (r.root / "ch1.txt").write_text(text.replace("> hashing.draw back_arrow\n", "").replace("> replication.draw rep_line",
+                                                                                             "> hold"))
+    r.before = r.files()
+    return r
+
+
+def test_with_two_figures_each_is_checked_after_its_own_drawing(monkeypatch, tmp_path):
+    """F: hashing's fault goes back to hashing's drawer, and replication's drawer is asked once, for its own."""
+    r = _two(monkeypatch, tmp_path, (THROUGH, ARROW, REP_ARROW))
+    r.run()
+    assert ["The figure as it is now:\n<svg" in p for p in r.drawn] == [True] * 3
+    assert "back_arrow" in r.drawn[1] and "rep_line" in r.drawn[2].split("The new parts to draw")[1]
+    figs = make.Folder(r.root).plan().figures
+    assert "back_arrow" in figs["hashing"].drawn and "rep_line" in figs["replication"].drawn
+
+
+@pytest.mark.parametrize("line,said", [
+    ("> hashing.show in_slot0", "hashing has no part 'in_slot0'"),  # a place
+    ("> hashing.show head", "hashing has no part 'head'"),  # a marker in <defs>
+    ("> hashing.show card", "hashing has no part 'card'"),  # another member's id
+    ("> hashing.move key -> sum", "hashing has no place 'sum'"),  # a part used as a place
+    ("> hashing.show sum_", "hashing has no part 'sum_' (did you mean sum?)"),  # an old part's near name
+])
+def test_a_name_in_another_role_is_no_new_part(line, said):
+    """F: refused in the full parser's words, never with a line of the drawing or a stand-in among the parts."""
     plan = story.parse_plan(HASH_PLAN, 1, SVG)
-    with pytest.raises(story.Refusal, match=f"adds at most {figure.MOST_NEW}"):
-        writers.growing(swap(HASH, "> hashing.look sum\n", many), plan, 1)
+    assert figure.asked(line + "\n", plan) == {}
+    with pytest.raises(story.Refusal) as e:
+        writers.growing(swap(NEW, "> hashing.look sum\n", line + "\n"), plan, 1)
+    assert said in str(e.value) and "cast/hashing.svg" not in str(e.value) and "back_arrow" not in str(e.value)

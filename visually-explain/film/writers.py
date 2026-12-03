@@ -257,11 +257,12 @@ def named_look(plan: story.Plan, text: str, minutes: int):
 
 
 def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None,
-            grow: bool = False, previous: str | None = None):
+            grow: bool = False, previous: str | None = None, keep=None):
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
     `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
-    (growing), and is shown the chapter's `previous` version, which the note is on."""
+    (growing), and is shown the chapter's `previous` version, which the note is on; keep(text, chapter, plan)
+    may refuse what the answer lost of it (make.keeper)."""
     last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
     fill = {
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
@@ -302,7 +303,7 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
         if previous:
             prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to change:\n{previous.strip()}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    check = (lambda t: growing(t, plan, n, request)) if grow and plan.figures else (lambda t: kept(t, plan, n, request))
+    check = (lambda t: growing(t, plan, n, request, keep)) if grow and plan.figures else (lambda t: kept(t, plan, n, request))
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
 
 
@@ -316,50 +317,76 @@ def figure_lines(f) -> str:
             "exactly, and nothing else:\n" + "\n".join(f"    {x}" for x in figure.inventory(f)))
 
 
-GROW_LINE = ("\nKeep every line of the last version below that the note does not ask to change, word for word. Use the "
-             "figure's parts as they are: a note about the words needs no new part. Only if the note asks for "
+GROW_LINE = ("\nKeep every line of the last version below that the note does not ask to change, word for word, its "
+             "changes and their @words too. A sentence may carry up to three changes, so keep a look beside a new draw. "
+             "Use the figure's parts as they are: a note about the words needs no new part. Only if the note asks for "
              "something {ids} does not show, name it as a new part in your changes, lower_snake, "
              "and a drawer adds it to the figure after you, leaving every part it has as it is: a new line comes in with "
              "{ids}.draw new_name; anything else new, a text too, starts unseen and comes in with {ids}.show new_name on "
              "the sentence it appears, and a new text's words change later with {ids}.write new_name (new words). Name a "
              "new part only for what the figure does not have, never an old part under a new name, and at most {most} "
-             "new parts.\n")
+             "new parts in all.\n"
+             "A figure holds only lines, shapes and one-line texts in the film's colours, which appear, leave, go quiet, "
+             "are looked at, drawn along their length, moved to a place, tinted or rewritten. It holds no photo or "
+             "image, no second picture or diagram, no motion beyond those (nothing spins, flows or plays), no sound. "
+             "If the note asks only for what it cannot hold, answer with one line and nothing else: CANNOT <what the "
+             "note asks> | <why the film cannot show it>. If part of it is possible, do that part, and after the "
+             "chapter add one line: LEFT <what was left out> | <why>.\n")
+
+ASIDES = ("CANNOT", "LEFT", "KEEP")  # a writer's lines to the caller, after the chapter: never part of it
 
 
-def growing(text: str, plan: story.Plan, n: int, request: str = "") -> story.Chapter:
+class Declined(Exception):
+    """A writer's one line saying the note asks for what the film cannot hold."""
+
+
+def asides(text: str) -> tuple[str, dict[str, list[str]]]:
+    """A writer's answer as its chapter and its lines to the caller (CANNOT, LEFT, KEEP), each kind in order."""
+    said = {k: [] for k in ASIDES}
+    body = []
+    for line in text.splitlines():
+        k = line.split(" ", 1)[0]
+        (said[k].append(line[len(k):].strip()) if k in said else body.append(line))
+    return "\n".join(body).strip("\n") + "\n", said
+
+
+def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None) -> story.Chapter:
     """Chapter n as the parser takes it when the figures may grow: names a figure lacks are read against
-    stand-ins (figure.stubbed), and what the figure shows is checked once the drawer has drawn them
-    (make.grow); a chapter that names nothing new is held to everything, as kept holds it."""
+    stand-ins (figure.stubbed), whose faults wait until the drawer has drawn them (make.grow); every other
+    fault is refused here, to the writer. keep(text, chapter, plan) may refuse what the last version lost."""
+    text, said = asides(text)
+    if said["CANNOT"]:
+        raise Declined(said["CANNOT"][0])
     new = figure.asked(text, plan)
-    if not new:
-        return kept(text, plan, n, request)
+    if (total := sum(len(v) for v in new.values())) > figure.MOST_NEW:
+        raise story.Refusal(len(text.splitlines()), f"{total} new parts ({', '.join(p for v in new.values() for p in v)}); "
+                                                    f"a note adds at most {figure.MOST_NEW}: use the parts there are")
     for fid, names in new.items():
-        if len(names) > figure.MOST_NEW:
-            raise story.Refusal(len(text.splitlines()), f"{len(names)} new parts for {fid} ({', '.join(names)}); a note "
-                                                        f"adds at most {figure.MOST_NEW}: use the parts it has")
         shown = set(re.findall(rf"^> {fid}\.(?:show|draw) ([\w, ]+)", text, re.M))
         shown = {p.split()[0] for s in shown for p in s.split(",") if p.strip()}  # "a, b slowly"
         if unseen := [p for p, k in names.items() if k in ("text", "part") and p not in shown]:
             k = next(i for i, x in enumerate(text.splitlines(), 1) if re.search(rf"\b{unseen[0]}\b", x))
             raise story.Refusal(k, f"{', '.join(unseen)}: new in {fid}, so unseen until a sentence brings it in with "
                                    f"{fid}.show {unseen[0]}; show it on the sentence where it appears")
-    look = cast.look(plan)
-    figs = {**plan.figures, **{fid: figure.stubbed(plan.figures[fid], names, look) for fid, names in new.items()}}
-    stand_in = dataclasses.replace(plan, figures=figs)
-    ch = story.parse_chapter(text, stand_in, n, request, idle=False, states=False)
-    if len(plan.heads) == 1:
-        try:
-            story.trimmed(stand_in, [story.named(ch)])
-        except story.Refusal as r:
-            raise story.Refusal(len(text.splitlines()), r.reason) from None
+    stand_in = stand_ins(plan, new)
+    ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v))
+    if keep:
+        keep(text, ch, stand_in)
     return ch
 
 
-def kept(text: str, plan: story.Plan, n: int, request: str = "") -> story.Chapter:
+def stand_ins(plan: story.Plan, new: dict) -> story.Plan:
+    """The plan with each figure that is to grow given stand-ins for its new parts (figure.stubbed)."""
+    look = cast.look(plan) if new else None
+    return dataclasses.replace(plan, figures={**plan.figures, **{
+        fid: figure.stubbed(plan.figures[fid], names, look) for fid, names in new.items()}})
+
+
+def kept(text: str, plan: story.Plan, n: int, request: str = "", excuse=frozenset()) -> story.Chapter:
     """Chapter n as the parser takes it from a writer. A member of a one-chapter film's plan that the chapter
     does not use is no refusal: the film leaves it out (make.chapter, story.trimmed), unless that leaves
-    too few, and then the writer is told to use it."""
-    ch = story.parse_chapter(text, plan, n, request, idle=False)
+    too few, and then the writer is told to use it. `excuse`: parts not drawn yet (story.parse_chapter)."""
+    ch = story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse)
     if len(plan.heads) == 1:
         try:
             story.trimmed(plan, [story.named(ch)])
