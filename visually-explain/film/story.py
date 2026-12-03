@@ -454,11 +454,13 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True) -> Chapter:
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, excuse=frozenset()) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
-    leaves the idle members out of the plan instead (trimmed)."""
+    leaves the idle members out of the plan instead (trimmed). `excuse`: names of figure parts not drawn yet
+    (figure.stubbed); what a figure shows is checked without the faults that name them, which are checked once
+    they are drawn, and every other fault is the chapter's."""
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -638,7 +640,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                                            "another way, or put the card after that sentence's beat"))
     if any(figs) and not refusals:
         from . import figure
-        refusals += figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
+        refusals += [r for r in figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
+                     if not any(re.search(rf"\b{re.escape(x)}\b", r.reason) for x in excuse)]
     chapter = Chapter(n, tuple(beats), tuple(sentences), figs if any(figs) else (),
                       tuple((b, t) for b, t, _ in cards))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
