@@ -44,11 +44,13 @@ FADE = 0.35         # a value, a point, a mark or a line number comes and goes o
 LINK = 0.6          # a line grows from one member to the other, starting on its word
 FOCUS = 0.35        # light and quiet change over this, ending as the sentence's first change begins
 POINTED = 0.42      # the rest of a member while one of its parts is pointed at: "a little quiet"
-STRONG_TEXT = 0.17  # `strong` (a film's E line): held-back words and thin lines at a sixth. The owner said OK to a list's
-                    # rest at about 15 % and no to 35; at 390 px wide a sixth still shows a line of code is there and
-                    # where its words run, and no word of it pulls the eye from the lit one
-STRONG_FILL = 0.33  # and filled shapes and panels at a third: OK to 35 % on a diagram. A mass at a sixth dissolves into
-                    # the ground on a phone and the picture loses its shape; at a third the shape stays, set back
+STRONG_TEXT = 0.17  # `strong` (a film's E line): held-back words (code lines, labels, numbers, values) at a sixth. The
+                    # owner said OK to a list's text rows at about 15 % and no to 35; at 390 px wide a sixth still shows a
+                    # line of code is there and where its words run, and no word of it pulls the eye from the lit one
+STRONG_FILL = 0.33  # and every drawing at a third, its lines as much as its fills (a card's outline, a panel's border, a
+                    # figure's shapes and arrows): OK to outlined boxes at 35 % on a diagram. Thin outlines at a sixth all
+                    # but vanish on a phone, and the row of cards being explained went with them (he picked the old
+                    # frame over that); at a third the drawing stays the thing it is, set back
 UNDERLINE = 0.35    # `underline`: the line under a pointed text draws itself left to right over this, as the point fades in
 TYPE_PACE = 0.12    # most seconds per character: a person typing code, about 8 characters a second
 TYPE_JITTER = 0.35  # each interval varies by up to this fraction, drawn from the look's seed
@@ -647,7 +649,8 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 me["typed"] = _type(plan.code[c.who], c.what, t0, spans[k][1] - TYPE_SLACK, me["typed"],
                                     random.Random(f"{look.seed}:{c.who}:{k}"), keys)
             elif c.verb == "mark":
-                me["marks"].append((t0, int(c.what) - 1))
+                me["marks"].append((t0, int(c.what) - 1) + ((spans[k][1] + FADE,) if look.ways else ()))  # with the
+                # ways, a mark ends with its sentence, as a point does: what an earlier sentence marked is not lit
             if c.value and c.verb == "pose":  # a value lasts its beat, unless a later one replaces it
                 vs = me["values"]
                 if vs and vs[-1][1] > t0:
@@ -674,6 +677,9 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             landed[k], started[k] = max(landed[k], t0 + MOVE), max(started[k], t0)
         if now:  # this sentence's changes are lit, with whatever rests in them; the rest go quiet
             lit = now | {a for a, p in pos.items() if p[3].split(".")[0] in now}
+            if "strong" in look.ways:  # each member by whether the sentence is about it: named, or resting in the
+                pointed = {f"{c.who}.{c.what}" for c in s.changes if c.verb == "point"}  # very part pointed at
+                lit = now | {a for a, p in pos.items() if p[3] in pointed}
             focus = min(onset[id(c)][0] for c in s.changes)
             begun[k] = min(begun[k], focus - FOCUS)
             for a, ev in lights.items():
@@ -1168,7 +1174,7 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
         poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
         values=tuple((s, never(e), v) for s, e, v in a.values if on(s)),
         points=tuple((s, math.inf if e > b else e, p, v) for s, e, p, v in a.points if on(s)),
-        light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)), marks=tuple(x for x in a.marks if on(x[0])),
+        light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)), marks=tuple(x if len(x) == 2 else (*x[:2], math.inf if x[2] > b else x[2]) for x in a.marks if on(x[0])),
         typed=tuple(tuple(x if x < f else 10 ** 9 for x in r) for r in a.typed),
         fills=tuple(x for x in a.fills if on(x[0])), away=tuple((s, never(u)) for s, u in a.away if on(s)))
         for a in tl.tracks if on(a.enter))
@@ -1236,27 +1242,47 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
             f'<g data-part="{c}"/>' for c in cast.PLACE.findall(f)) for p, f in d.parts.items()})  # its shapes only
         x, y, w, h = _extent(d, part)
         lit_words = words if words and words[0] and d.label[0] in family else None  # the words it covers come with it
-        out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>' + (
-                   _label_line(a, t, d, box, k, look) if under and lit_words else "" if under else
-                   f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
-                   f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
-                   f'stroke="{col["accent"]}" stroke-width="{RING}"/>') + '</g>')
+        # with the ways the part is drawn whole from the first frame of its pointing, so its words never dip
+        # with the rest of the member going quiet under them; without, it eases in as it always did
+        ring = (f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
+                f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
+                f'stroke="{col["accent"]}" stroke-width="{RING}"/>')
+        if not look.ways:
+            out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>{ring}</g>')
+        else:  # the part whole from the first frame of its pointing, so its words never dip with the rest going quiet
+            mark = f"{a.id}.{part}"
+            out.append(f'<g opacity="{op:.3f}" transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>')
+            if not under:
+                out.append(f'<g opacity="{op * u:.3f}">{ring}</g>')
+            elif lit_words:
+                out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, mark)}</g>')
+            else:  # not text: its own outline in the accent, and a value said of it underlined on its pill; each
+                for q in dict.fromkeys(p for s, e, p, _ in a.points if s - FADE < t < e + FADE):  # part pointed at
+                    if q in family and q != part:
+                        continue
+                    fam = {q} | {p for p in d.nesting if _under(d, p, q)}
+                    own = alone if q == part else dataclasses.replace(d, parts={p: f if p in fam else "".join(
+                        f'<g data-part="{c}"/>' for c in cast.PLACE.findall(f)) for p, f in d.parts.items()})
+                    qu = max(_window(t, s, e) for s, e, p, _ in a.points if p == q and s - FADE < t < e + FADE)
+                    out.append(f'<g transform="{at}">{_outline(own, sh, look, op * qu, f"{a.id}.{q}")}</g>')
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
         x, y, w, h = _said(d, part, text, k, any(_overlaps(px(_said(d, part, text, k)), q) for q in taken))
         taken.append(px((x, y, w, h)))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
-        o = rest if "strong" in look.ways and point and point[0] != part else op  # another part's words: held back
+        pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
+        o = rest if "strong" in look.ways and point and pu <= 0 else op  # words of a part not pointed at: held back
         pill = held(_pill(cx, cy, text, o * u, col), o)
-        if under and point and point[0] == part:  # the value said of the part pointed at: underlined
+        if under and pu > 0:  # the value said of a part pointed at: underlined
             tw = len(text) * MONO * VALUE_FONT
-            pill += _underline(cx - tw / 2, cy + VALUE_FONT * 1.25, tw, LINE_MIN * 2, col["accent"], op * point[1],
-                               _drawn(a.points, part, t))
+            pill += _underline(cx - tw / 2, cy + VALUE_FONT * 1.25, tw, LINE_MIN * 2, _seen_accent(look), op * pu,
+                               _drawn(a.points, part, t), f"{a.id}.{part}")
         (out if top is None else top).append(pill)
     numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]  # bucket_3, not line_to_s3
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
-        lit = point is not None and point[0] == p
+        lit = point is not None and (point[0] == p or bool(look.ways) and any(  # with the ways: every part pointed at
+            q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))
         o = rest if "strong" in look.ways and point and not lit else op  # under strong, held back with the other parts
         out.append(held(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
                    f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
@@ -1286,12 +1312,12 @@ def _pointed(look: cast.Look) -> float:
     return STRONG_FILL if "strong" in look.ways else max(POINTED, look.quiet)
 
 
-HELD = re.compile(r'<text\b.*?</text>|<(?:line|polyline|path|rect|ellipse|circle|polygon)\b[^>]*fill="none"[^>]*/>')
+HELD = re.compile(r'<text\b.*?</text>')
 
 
 def _held(svg: str, g: float, look: cast.Look) -> str:
-    """Under `strong`, what is drawn at `g` of its strength (STRONG_FILL when wholly held back): its words and its
-    thin lines (no fill) taken on down to STRONG_TEXT; its masses and panels stay at g. Otherwise as it is."""
+    """Under `strong`, what is drawn at `g` of its strength (STRONG_FILL when wholly held back): its words taken on
+    down to STRONG_TEXT; its drawing, lines and fills alike, stays at g. Otherwise as it is."""
     if "strong" not in look.ways or g >= 0.999 or g <= 0:
         return svg
     b = min(1.0, (1 - g) / (1 - STRONG_FILL))  # how far it is held back
@@ -1304,23 +1330,53 @@ def _drawn(points, part: str, t: float) -> float:
     return max((ease((t - s) / UNDERLINE) for s, _, p, _ in points if p == part and s <= t), default=0.0)
 
 
-def _underline(x: float, y: float, w: float, width: float, colour: str, op: float, u: float) -> str:
-    """`underline`: a thin line in the accent under a text, drawn left to right to u of its length."""
+def _underline(x: float, y: float, w: float, width: float, colour: str, op: float, u: float, mark: str = "") -> str:
+    """`underline`: a thin line in the accent under a text, drawn left to right to u of its length. `mark` names
+    what it marks (`who.part`), so lint can tell the point was really marked."""
     if u <= 0 or op <= 0.002 or w <= 0:
         return ""
     return (f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{x + w * u:.1f}" y2="{y:.1f}" stroke="{colour}" '
-            f'stroke-width="{width:.1f}" stroke-linecap="round" opacity="{op:.3f}"/>')
+            f'stroke-width="{width:.1f}" stroke-linecap="round" opacity="{op:.3f}"' + (f' data-mark="{mark}"' if mark else "") + '/>')
 
 
-def _label_line(a: Actor, t: float, d: cast.Drawing, box, k: float, look: cast.Look) -> str:
-    """The underline under a member's label words, when its pointed part holds the label: under the words as set."""
+@functools.lru_cache(maxsize=256)
+def _accent_on(accent: str, behind: str) -> str:
+    """The accent, its lightness moved away from what it is drawn on until it keeps CODE_SEEN (3:1) there."""
+    if cast._contrast(accent, behind) >= CODE_SEEN:
+        return accent
+    l, c, h = cast._lch(accent)
+    return cast._nudge(l, c, h, lambda x: cast._contrast(x, behind) >= CODE_SEEN, 1 if cast._lch(behind)[0] < 0.5 else -1)
+
+
+def _seen_accent(look: cast.Look, behind: str | None = None) -> str:
+    return _accent_on(look.colours["accent"], behind or look.colours["paper"])
+
+
+def _outline(alone: cast.Drawing, sh, look: cast.Look, op: float, mark: str) -> str:
+    """`underline`, for a pointed part that is not text: the part's own shapes stroked in the accent, nothing filled
+    and nothing drawn round it (the owner's "an accent outline on a part", where every ring round one was no)."""
+    accent = _seen_accent(look)
+    lk = dataclasses.replace(look, colours={k: accent for k in cast.DRAWN if k not in ("paper", "accent2")})
+    shapes = re.sub(r'fill="#[0-9A-Fa-f]{6}"', 'fill="none"', cast.svg(alone, sh, lk)).replace('stroke="none"', f'stroke="{accent}"')
+    return f'<g opacity="{op:.3f}" data-mark="{mark}">{shapes}</g>'
+
+
+def _label_line(a: Actor, t: float, d: cast.Drawing, box, k: float, look: cast.Look, mark: str) -> str:
+    """The underline under a member's label words, when its pointed part holds the label: under the words the
+    sentence said of it where the label shows them ("owl" of "owl 7"), else under all of them, as set."""
     name, value, _ = _label_words(a, t, d)
     _, lx, ly, lw, lh = d.label
     f = _label_font(d.label, name, value)
-    tw = min(cast.FIT * lw, cast.MONO * f * len(f"{name} {value}".strip()))
-    x, y = box[0] + (lx + lw / 2 - tw / 2 - d.box[0]) * k, box[1] + (ly + lh / 2 + 0.55 * f - d.box[1]) * k
-    part = next((p for _, _, p, _ in a.points if _in_label(d, p)), d.label[0])
-    return _underline(x, y, tw * k, LINE_MIN * 2, look.colours["accent"], 1.0, _drawn(a.points, part, t))
+    shown = f"{name} {value}".strip()
+    part, said = next(((p, v) for s, _, p, v in reversed(a.points) if _in_label(d, p) and s <= t), (d.label[0], ""))
+    at = re.search(rf"(?<!\S){re.escape(said)}(?!\S)", shown) if said else None
+    i0, n = (at.start(), len(said)) if at else (0, len(shown))
+    adv = min(cast.MONO * f, cast.FIT * lw / max(1, len(shown)))
+    x = box[0] + (lx + lw / 2 - adv * len(shown) / 2 + adv * i0 - d.box[0]) * k
+    y = box[1] + (ly + lh / 2 + 0.55 * f - d.box[1]) * k
+    behind = re.search(r'fill="(\w+)"', d.parts[d.label[0]])
+    return _underline(x, y, adv * n * k, LINE_MIN * 2, _seen_accent(look, look.colours.get(behind[1]) if behind else None),
+                      1.0, _drawn(a.points, part, t), mark)
 
 
 def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, sight=None) -> str:
@@ -1340,7 +1396,9 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
     if dark(look):  # set back under a veil of the ground, never faded into it
         op, over_rest, over_all = veils(a, t, op, level, look)
-        window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all))
+        patch = tuple((*_extent(d, p), u) for p, u in points.items()) if "strong" in look.ways else ()
+        window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all),
+                             **({"patch": patch} if patch else {}))
     else:
         window = screens.svg(d.screen, values, tuple(points), rest)
     out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']
@@ -1349,11 +1407,16 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
         u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))  # gone over 4 lines' width
-        if "underline" in look.ways:  # under the field, where its text sits, in place of the ring; a part taller
-            if h > 2.5 * screens.FONT * k + 2 * r:  # than two lines of the window's type (a grid) is not text: lit alone
+        if "underline" in look.ways:  # under the words the field shows now, in place of the ring; a part with no
+            ink = _accent_on(look.colours.get("field", look.colours["accent"]), screens.PALETTES[d.screen.app]["body"])
+            said = screens.words_at(d.screen, values, part)
+            if said is None:  # words of its own (a grid) has its own outline in the accent, nothing round it
+                out.append(f'<rect x="{x + r:.1f}" y="{y + r:.1f}" width="{w - 2 * r:.1f}" height="{h - 2 * r:.1f}" fill="none" '
+                           f'stroke="{ink}" stroke-width="{r}" opacity="{op * u:.3f}" data-mark="{a.id}.{part}"/>')
                 continue
-            out.append(_underline(x + r, y + h - r, w - 2 * r, r, look.colours.get("field", look.colours["accent"]), op * u,
-                                  _drawn(a.points, part, t)))
+            wx, wy, ww, size = said
+            out.append(_underline(box[0] + wx * k, box[1] + (wy + 0.22 * size) * k, ww * k, r, ink, op * u,
+                                  _drawn(a.points, part, t), f"{a.id}.{part}"))
             continue
         out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
                    f'stroke="{look.colours.get("field", look.colours["accent"])}" stroke-width="{r}" opacity="{op * u:.3f}"/>')  # on the window, not the ground
@@ -1470,16 +1533,20 @@ def _code(a: Actor, t: float, i: int, box, op: float, col, look: cast.Look | Non
     out = [f'<g opacity="{op:.3f}"><rect x="{x:.1f}" y="{y:.1f}" width="{box[2]:.1f}" height="{box[3]:.1f}" rx="18" '
            f'fill="{col["ink"]}" fill-opacity="0.05" stroke="{col["muted"]}" stroke-opacity="0.6" stroke-width="{LINE_MIN}"/>']
     marked = None
-    for s, r in [m for m in a.marks if m[0] <= t][-1:]:  # the latest mark; a new one replaces it
-        marked = (r, ease((t - s) / FADE))
+    for s, r, *end in [m for m in a.marks if m[0] <= t][-1:]:  # the latest mark; a new one replaces it
+        gone = ease((end[0] - t) / FADE) if end else 1.0  # with the ways, it leaves as its sentence ends
+        marked = (r, ease((t - s) / FADE) * gone)
+        if marked[1] <= 0.001 and end:  # its sentence is over: nothing of it is drawn
+            marked = None
+            continue
         if "underline" in ways:  # under the line's typed text, from its first letter to its last
             text = a.lines[r][:bisect.bisect_right(a.typed[r], i)] if a.typed else a.lines[r]
             lead = len(text) - len(text.lstrip())
             out.append(_underline(x + pad + (CODE_GUTTER + lead) * MONO * fs, y + pad + (r + 1) * lh - 0.12 * lh,
-                                  len(text.strip()) * MONO * fs, LINE_MIN * 2, col["accent"], 1.0, ease((t - s) / UNDERLINE)))
+                                  len(text.strip()) * MONO * fs, LINE_MIN * 2, _seen_accent(look), gone, ease((t - s) / UNDERLINE)))
             continue
         out.append(f'<rect x="{x + 10:.1f}" y="{y + pad + r * lh:.1f}" width="{box[2] - 20:.1f}" height="{lh:.1f}" '
-                   f'rx="8" fill="{col["accent"]}" opacity="{MARK * ease((t - s) / FADE):.3f}"/>')
+                   f'rx="8" fill="{col["accent"]}" opacity="{MARK * marked[1]:.3f}"/>')
     for r, frames_of in enumerate(a.typed):
         n = bisect.bisect_right(frames_of, i)
         if not n:

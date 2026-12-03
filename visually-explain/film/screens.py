@@ -620,8 +620,26 @@ def drawing(s: Screen):
                         {p: "" for p in lay.boxes}, {"shown": {}}, None, s)
 
 
+def words_at(s: Screen, values: dict[str, tuple[str, float]], part: str) -> tuple[float, float, float, float] | None:
+    """Where `svg` sets a part's words as they are shown now (the value typed so far, else the window's own):
+    (x, baseline, width, size) in the window's units; None for a part with no words of its own (a grid)."""
+    lay = laid(s)
+    if part not in lay.slots:
+        return None
+    x, y, w, size, _ = lay.slots[part]
+    defaults = {i.id: i.value for _, items in s.columns for i in items if i.id}
+    if s.address:
+        defaults["url"] = s.url
+    if s.select:
+        defaults[s.select[0]] = s.select[1]
+    text, u = values.get(part, (defaults.get(part, ""), 1.0))
+    whole = fit(text, w, size, family(text)) if text else ""
+    shown = whole[:math.ceil(len(whole) * u)]
+    return (x, y, advance(shown, size, family(shown), 500 if part in values else 400), size) if shown else None
+
+
 def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, ...] | None = None, rest: float = 1.0,
-        veil: tuple[str, float, float] | None = None) -> str:
+        veil: tuple[str, float, float] | None = None, patch: tuple = ()) -> str:
     """The window at its own size. values: part -> (text, how much of it is typed, 0..1); lit: the part
     or parts pointed at, drawn at full strength while the rest of the window is at `rest`. With `veil`
     (colour, over the rest, over it all), nothing is faded: the window is drawn whole, the rest under a
@@ -653,7 +671,9 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
                            f'opacity="{a:.3f}"/>') if a > 0.001 else ""
         if not lit:
             return layer(lambda part: True) + cover(1 - (1 - over_rest) * (1 - over_lit))
-        return layer(lambda part: part not in lit) + cover(over_rest) + layer(lambda part: part in lit) + cover(over_lit)
+        clear = "".join(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="4" fill="{p["body"]}" '
+                        f'opacity="{o:.3f}"/>' for x, y, w, h, o in patch)  # `strong`: what is pointed at, on the body again
+        return layer(lambda part: part not in lit) + cover(over_rest) + clear + layer(lambda part: part in lit) + cover(over_lit)
     if not lit or rest >= 0.999:
         return layer(lambda part: True)
     return (f'<g opacity="{rest:.3f}">{layer(lambda part: part not in lit)}</g>' + layer(lambda part: part in lit))

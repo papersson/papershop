@@ -27,7 +27,6 @@ ch1.txt …         one file per chapter
 cast/<id>.txt     one drawing per cast member
 cast/<id>.svg     a figure's drawing, the whole frame ("Figures")
 audience.txt      who watches, when `make` was told (`--audience`); `redo` writes for them too
-ways.txt          the ways `make` was told to lead the eye (`--ways`); the plan's E line carries them
 request.txt       the request as `make` was given it; `render` holds a one-chapter film to it
 source.txt        the text of `--source`, when `make` was given one, for facts to be checked against
 ch1.mp4 …         each chapter, playable on its own
@@ -114,7 +113,8 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
 - `E strong, underline`: optional, the ways this film leads the eye beyond the stage's own (`story.WAYS`; an unknown
   one is refused with the list). A film's choice, never a default: with no E line every frame is what it was. No
   writer chooses or reads it: `make --ways` writes it after the plan's writer has answered (`writers.no_ways` drops
-  one the writer wrote) and keeps the flag in `ways.txt`, and a chapter writer is given the plan without it.
+  one the writer wrote, a whole line), and plan.txt's E line is the one record of the choice, which `redo` and
+  `render` read back; a chapter writer is given the plan without it. A way named twice is refused.
   What each way does is under "What the stage decides".
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
@@ -209,17 +209,25 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   points at what matters); keeping the rest visible, pushed back, is focus plus context. `strong` pushes it back
   hard wherever the stage or a figure holds something back (a quiet member, the rest of a pointed member and its
   numbers and values, a figure's parts outside a `look` or gone `quiet`, the code lines around a marked one, a
-  quiet code panel, a window under its veil): words and thin lines to `STRONG_TEXT` (a sixth), masses and panels to
-  `STRONG_FILL` (a third), the owner's two answers; the thing the sentence is about stays at full strength, and
-  what is held back stays there, never to nothing. Its words are then seen, not read, and lint does not count a
-  text drawn under `lint.HELD` as one to read. A window on a light ground is held whole at a third, its words with
+  quiet code panel, a window under its veil): words (code lines, labels, numbers, values) to `STRONG_TEXT` (a sixth),
+  every drawing, its lines as much as its fills, to `STRONG_FILL` (a third), the owner's answers (at a sixth a row of
+  outlined cards all but vanished, and he picked the old frame over it); the thing the sentence is about stays at full strength, and
+  what is held back stays there, never to nothing. Its words are then seen, not read: lint's `tiny` does not
+  hold a text drawn under `lint.HELD` to the reading size, and the card still counts it as shown. A window on a light ground is held whole at a third, its words with
   it: `screens.svg` takes one strength. `underline` replaces the ring: a line in the accent under the text pointed
   at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
   said of a part (its pill or its label), a window's field (a part taller than two lines of its type, a grid, is
   not text), a marked code line's typed text in place of its band (a line is the least of code a sentence can
   point at; a token inside one is not a direction), a figure's `<text>` looked at (or the one text of a part looked
-  at). A part that is not text is lit by brightness alone. Lint's `read` takes the underline as the light: the part
-  is read while its point is at full strength where its ring would be, wholly in view.
+  at). Each line is as wide as the words shown at that moment (the value said, "owl" of "owl 7"; a field's value,
+  not its box; a rewritten text as it reads now) and in the accent moved until it keeps 3:1 on what is behind it. A
+  part that is not text gets its own outline in the accent (its own shapes stroked, nothing drawn round it: the owner
+  OK'd an accent outline on a part and said no to every ring). With either way, a mark ends with its sentence as a
+  point does, and a pointed part is drawn whole from its pointing's first frame, so its words never dip. Under
+  `strong` a member is lit when the sentence names it or it rests in the very part pointed at, not because it rests
+  in a member the sentence names; on a dark ground a pointed field is drawn on its window's own body over the veil.
+  Lint's `read` takes the underline as the light: the part is read while its point is at full strength where its
+  ring would be, wholly in view, and its mark (`data-mark`) was drawn. Held-back words still count on the card.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is

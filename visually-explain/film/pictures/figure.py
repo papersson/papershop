@@ -359,10 +359,9 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
         least = lambda n: 0.0
 
     def back(n: notation.Node, b: float) -> float:
-        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: a text or a line with no fill
-        on down to a sixth, a mass to a third."""
-        thin = n.tag == "text" or n.tag in notation.SHAPES and n.inherited("fill", "ink") == "none"
-        return 1 - b * (1 - (stage.STRONG_TEXT if thin else stage.STRONG_FILL))
+        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: words on down to a sixth,
+        a shape (a line as much as a mass) to a third."""
+        return 1 - b * (1 - (stage.STRONG_TEXT if n.tag == "text" else stage.STRONG_FILL))
 
     def ref(v):
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
@@ -388,9 +387,11 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
         if strong and b > 0 and (n.tag == "text" or n.tag in notation.SHAPES):
             op *= back(n, b)
         if shone and n.tag == "text" and "underline" in look.ways and op > 0.002:  # the text the look is at
-            (x, y, w, h), _ = notation.text_box(n, m.get(n, fig.matrix[n]),
-                                                w_ if isinstance(w_ := mo.text.get(pid), str) else None)
-            lines.append(stage._underline(x, y + h, w, stage.LINE_MIN * 2, look.colours["accent"], op, mo.look))
+            frm, to, u = mo.text[pid] if pid in mo.text else (None, None, 1.0)  # a rewritten text: as wide as shown now
+            (x0, y, w0, h), _ = notation.text_box(n, m.get(n, fig.matrix[n]), frm)
+            (x1, _, w1, _), _ = notation.text_box(n, m.get(n, fig.matrix[n]), to)
+            x, w = x0 + (x1 - x0) * u, w0 + (w1 - w0) * u
+            lines.append(stage._underline(x, y + h, w, stage.LINE_MIN * 2, stage._seen_accent(look), op, mo.look, pid))
         if pid in mo.drawn and mo.drawn[pid] <= 0 or op <= 0.002:
             return ""
         at = {k: ref(f"{fig.id}-{v}" if k == "id" else v) for k, v in n.attrs.items()

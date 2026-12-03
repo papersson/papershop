@@ -84,9 +84,9 @@ def _mul(m, n):
 HELD = 0.25  # under `strong`, a text drawn weaker than this is held back (stage.STRONG_TEXT), there to be seen, not read
 
 
-def _walk(svg: str, accent: set | None = None, read: float = 0.05):
-    """(texts, strokes, rings). A text is (words, x, y, w, h, font px), counted when drawn stronger than `read`: its
-    box from Geist Mono's advance, cap height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
+def _walk(svg: str, accent: set | None = None):
+    """(texts, strokes, rings). A text is (words, x, y, w, h, font px, opacity), counted when drawn stronger than 0.05:
+    its box from Geist Mono's advance, cap height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
     colours (`accent`: the look's accent and its `field`) round a part
     pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
     texts, strokes, rings = [], [], []
@@ -110,8 +110,8 @@ def _walk(svg: str, accent: set | None = None, read: float = 0.05):
             x, y = float(el.get("x", 0)), float(el.get("y", 0))
             x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
             w = len(content) * 0.6 * f
-            if op > read:
-                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f))
+            if op > 0.05:
+                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f, op))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
                 and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
@@ -188,8 +188,7 @@ class Seen:
         if i not in self._read:  # the stage's own frame: a figure or card drawn over it has its own rules (others)
             draw = getattr(stage.frame, "__wrapped__", stage.frame)
             col = self.tl.look.colours  # a ring is known by its role: the accent on the ground, `field` on a window
-            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])},
-                                  HELD if "strong" in self.tl.look.ways else 0.05)
+            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])})
         return self._read[i]
 
     def screen(self, who: str) -> bool:
@@ -270,7 +269,8 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
         if "underline" in s.tl.look.ways:  # no ring is drawn: the underline is the light, and the part is read while
             # its point is at full strength with where its ring would be wholly in view
             u = max((stage._window(t, p0, p1) for p0, p1, p, _ in a.points if p == part), default=0.0) * stage.presence(a, t)
-            lit += u >= 0.9 and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
+            drawn = f'data-mark="{a.id}.{part}"' in getattr(stage.frame, "__wrapped__", stage.frame)(s.tl, s.drawings, i)
+            lit += u >= 0.9 and drawn and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
                                            (0.0, 0.0, vw * z, vh * z), 1.0) for (vx, vy, vw, vh), z in views(s.tl, t))
             continue
         rings = s.frame(i)[2]
@@ -522,7 +522,9 @@ def too_small(s: Seen, step: int = 6) -> list[Finding]:
                 seen.add((a.id, "small"))
                 out.append(Finding(s.sentence_at(t), t, "tiny", a.id, f"{a.id} is {max(box[2], box[3]) * z:.0f} px on its "
                                    f"longer side; a member needs {LEAST_MEMBER * HEIGHT:.0f} px"))
-        for x in s.frame(i)[0]:
+        for x in s.frame(i)[0]:  # under `strong`, words held back (under HELD) are there to be seen, not read
+            if "strong" in tl.look.ways and x[6] < HELD:
+                continue
             if x[5] < LEAST_TEXT - 0.5 and (x[0], "words") not in seen and not any(inside(x[1:5], w, 4) for w in windows):
                 seen.add((x[0], "words"))
                 out.append(Finding(s.sentence_at(t), t, "tiny", x[0], f'the words "{x[0]}" are set at {x[5]:.0f} px; '

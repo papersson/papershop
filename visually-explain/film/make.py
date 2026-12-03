@@ -243,6 +243,8 @@ def ways_of(ways: str | None) -> tuple[str, ...]:
     got = tuple(w.strip() for w in (ways or "").split(",") if w.strip())
     if bad := [w for w in got if w not in story.WAYS]:
         raise SystemExit(f"make: {', '.join(bad)}: no such way; the ways are {', '.join(story.WAYS)}")
+    if len(set(got)) < len(got):
+        raise SystemExit("make: a way named twice; name each way once")
     return got
 
 
@@ -272,12 +274,9 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
     film.plan, text = writers.named_look(film.plan, text, minutes)  # as Reading read it: a drawing begun is kept
-    if ways_:  # the user's standing choice, kept as audience.txt is; the E line carries it through redo and render
-        film.f.write("ways.txt", ", ".join(ways_) + "\n")
+    if ways_:  # the user's standing choice: plan.txt's E line is its one record, which redo and render read back
         text = with_ways(text, ways_)
         film.plan = dataclasses.replace(film.plan, ways=ways_)
-    else:
-        (film.f / "ways.txt").unlink(missing_ok=True)
     film.f.write("plan.txt", text)
     for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
         film.f.write(f"cast/{f.id}.svg", f.source)

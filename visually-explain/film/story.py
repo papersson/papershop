@@ -237,6 +237,8 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             one["E"] = _list(body)
             if bad := [w for w in one["E"] if w not in WAYS]:
                 raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}")
+            if twice := sorted({w for w in one["E"] if one["E"].count(w) > 1}):
+                raise Refusal(k, f"{', '.join(map(repr, twice))} named twice; name each way once")
         elif tag in "TRXL":
             if tag in one:
                 raise Refusal(k, f"a second {tag} line; the plan has one")

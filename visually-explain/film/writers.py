@@ -230,7 +230,7 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
 def no_ways(text: str) -> str:
     """A plan as its writer wrote it, less any E line: the ways are the user's standing choice (`make --ways`),
     never the writer's, and no writer is told of them."""
-    return re.sub(r"^E( .*)?\n?", "", text, flags=re.M)
+    return re.sub(r"^E(?:[ \t][^\n]*)?(?:\n|$)", "", text, flags=re.M)  # whole E lines only: `Estrong` is the writer's
 
 
 def look_named(text: str) -> str:
