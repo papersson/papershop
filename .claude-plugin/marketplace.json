@@ -39,8 +39,8 @@
     {
       "name": "walk-me-through",
       "source": "./walk-me-through",
-      "version": "0.5.0",
-      "description": "Explain one mechanism as a click-through HTML page: one change per click on a stage drawn from the real data, one place to look on every click (the subject bright, the rest quiet), one short caption line, a click list approved before building, and a checker that enforces the rules. The same page plays as a video: each line types out beside its subject, then its one change, with one quiet sound per kind of change."
+      "version": "0.6.0",
+      "description": "Explain a mechanism, or a system as a few chapters, as a click-through HTML page: one change per click on a stage drawn from the real data, one thing lit while the rest steps back, and a short caption beside its subject on every click, so each screen is understood with nobody explaining it. A click list approved before building, stills of the cast, and a checker that enforces the rules. The same page plays as a video: each line types out beside its subject, then its one change, with a quiet sound per kind of change."
     },
     {
       "name": "correctness",
