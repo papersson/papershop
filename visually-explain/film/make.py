@@ -382,43 +382,81 @@ def lost(last: str, text: str) -> tuple[int, int, list[str]]:
     return kept_, total, out
 
 
-def linted(f: Folder, plan: story.Plan, ch: story.Chapter) -> dict[str, str] | None:
+def linted(f: Folder, plan: story.Plan, ch: story.Chapter, speak=None) -> dict[str, str] | None:
     """What `film lint` finds in one chapter, staged in memory as it would be made: (rule, sentence's words) -> what
-    it says. None when a drawing it needs is not in the folder yet."""
+    it says. None when a drawing it needs is not in the folder yet. Only what lint reads is made: the timeline, with
+    the voice's word times; no audio file, raster frame or chapter file. speak(text) -> Spoken: the film's own voice,
+    so a sentence the chapter speaks anyway is spoken once."""
     used = sorted(story.named(ch) & set(plan.cast))
     if any(i not in plan.screens and not (f / f"cast/{i}.txt").exists() for i in used):
         return None
     d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
          for i in used}
+    speak = speak or (lambda text: words.speak(text, story.split_words(text), f.cache / "voice"))
     with ThreadPoolExecutor(words.WORKERS) as pool:
-        said = list(pool.map(lambda s: words.speak(s.text, story.split_words(s.text), f.cache / "voice"), ch.sentences))
+        said = list(pool.map(lambda s: speak(s.text), ch.sentences))
     tl = stage.stage(ch, plan, d, said, cast.look(plan))
     return {f"{x.rule}|{ch.sentences[x.sentence].text}": f"sentence {x.sentence + 1}: {x.says}"
             for x in lint.check(lint.Seen(plan, ch, tl, d, 0.0, said))}
 
 
-def was(f: Folder, plan: story.Plan, n: int, last: str) -> dict[str, str]:
-    """What lint finds in the last version of chapter n; nothing when it no longer parses or stages."""
-    try:
-        return linted(f, plan, story.parse_chapter(last, plan, n, idle=False)) or {}
-    except Exception as e:
-        log({"what": "lint of the last version", "failed": _first(e)})
-        return {}
+class Lints:
+    """A redo's lint, each made once: the last version's, started at once beside the writer, and each answer's,
+    kept by its text, so the final line reports the one the check made unless a repair changed the chapter. Each
+    is a step in times.jsonl, held back (`steps`) until the note is met, so a redo that stops changes nothing."""
+
+    def __init__(self, film: Film, plan: story.Plan, n: int, last: str):
+        self.film, self.n, self.steps, self.answers, self.lock = film, n, [], {}, threading.Lock()
+        loop = asyncio.get_running_loop()
+
+        async def said(text):
+            return await film.say(n, text)
+        self.speak = lambda text: asyncio.run_coroutine_threadsafe(said(text), loop).result()
+        self.last = ThreadPoolExecutor(1).submit(self.timed, f"ch{n} lint last", lambda: self._was(plan, last))
+
+    def timed(self, name, work, after=()):
+        t = time.monotonic()
+        try:
+            return work()
+        finally:
+            with self.lock:
+                self.steps.append((name, t, time.monotonic(), list(after)))
+
+    def _was(self, plan, last):
+        try:
+            return linted(self.film.f, plan, story.parse_chapter(last, plan, self.n, idle=False), self.speak) or {}
+        except Exception as e:
+            log({"what": "lint of the last version", "failed": _first(e)})
+            return {}
+
+    def old(self) -> dict[str, str]:
+        return self.last.result()
+
+    def of(self, plan, ch, text) -> dict[str, str]:
+        """What lint finds in an answer and the last version did not."""
+        if text not in self.answers:
+            self.answers[text] = self.timed(f"ch{self.n} lint answer", lambda: linted(self.film.f, plan, ch, self.speak) or {},
+                                            [f"ch{self.n} answer"])
+        return {k: v for k, v in self.answers[text].items() if k not in self.old()}
+
+    def flush(self):
+        with self.lock:
+            for name, a, b, after in self.steps:
+                self.film.f.time(name, a, b, after)
+            self.steps.clear()
 
 
-def keeper(f: Folder, plan: story.Plan, n: int, last: str):
+def keeper(lints: Lints, last: str):
     """The check a redo's writer gets beside the parser, once: what its first answer lost of the last version that
     the note did not ask for, and what lint finds that it did not, go back to it in its one repair turn."""
-    state = {"first": True, "lint": None}
+    state = {"first": True}
 
     def keep(text, ch, used):
         if not state["first"]:
             return
         state["first"] = False
         _, _, gone = lost(last, text)
-        if state["lint"] is None:
-            state["lint"] = was(f, plan, n, last)
-        new = {k: v for k, v in (linted(f, used, ch) or {}).items() if k not in state["lint"]}
+        new = lints.of(used, ch, text)
         if gone or new:
             raise story.Refusal(len(text.splitlines()), "; ".join(
                 ([f"the note did not ask for these: {'; '.join(gone)}. A sentence may carry three changes, so keep "
@@ -464,13 +502,15 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
     write = lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}")
-    said = None
+    said, lints = None, None
     if plan.figures:  # written, and the figure grown, before anything in the folder changes
         last = (film.f / f"ch{n}.txt").read_text() if (film.f / f"ch{n}.txt").exists() else ""
-        keep = keeper(film.f, plan, n, last) if last else None
+        lints = Lints(film, plan, n, last) if last else None  # the last version's lint begins now, beside the writer
+        keep = keeper(lints, last) if last else None
         try:
-            ch, text = await asyncio.to_thread(once_more, lambda: writers.chapter(
+            answer = lambda: once_more(lambda: writers.chapter(
                 noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=keep), f"ch{n}")
+            ch, text = await (asyncio.to_thread(lints.timed, f"ch{n} answer", answer) if lints else asyncio.to_thread(answer))
         except writers.Declined as d:
             raise SystemExit(f"redo: the note cannot be met in this film: {d}; nothing was changed") from None
         except story.Refusal:
@@ -479,11 +519,15 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         except Exception as e:  # a call that timed out or died: one line, as for any note not met
             raise stop(root, f"chapter {n}'s writer could not answer ({_first(e)})", [f"ch{n}.txt"]) from None
         text, said = writers.asides(text)
+        if lints:  # a repaired answer's lint, for the final line, made now beside the drawer (made once: Lints.of)
+            beside = ThreadPoolExecutor(1).submit(lints.of, writers.stand_ins(plan, figure.asked(text, plan)), ch, text)
         if new := figure.asked(text, plan):
             what = "; ".join(f"{', '.join(names)} in the figure {fid}" for fid, names in new.items())
             files = [*(f"cast/{fid}.svg" for fid in new), f"ch{n}.txt"]
             try:
-                film.plan, ch = await asyncio.to_thread(grow, plan, n, text, new)
+                grown_ = lambda: grow(plan, n, text, new)
+                film.plan, ch = await (asyncio.to_thread(lints.timed, f"ch{n} grow", grown_, [f"ch{n} answer"]) if lints
+                                       else asyncio.to_thread(grown_))
             except story.Refusal:
                 raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
                                  "twice", files) from None
@@ -493,14 +537,19 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             for fid in new:
                 film.f.write(f"cast/{fid}.svg", film.plan.figures[fid].source)
             log({"what": "grow", "added": {fid: list(names) for fid, names in new.items()}})
+        if lints:
+            lints.flush()  # the note is met: its steps go to times.jsonl
         draw()
         write = lambda: (ch, text)
+    if lints:  # the final line: the check's own lint, or the repaired answer's, made beside the drawer
+        line = asyncio.ensure_future(asyncio.to_thread(lambda: (beside.exception(), summary(lints, last, film.plan, ch, text, said))[1]))
     final, _ = await chapter(film, n, write, fresh=True)
     film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
     done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
-    if said is not None and last:
-        say(await asyncio.to_thread(summary, film.f, plan, film.plan, n, last, final, text, said))
+    if lints:
+        say(await line)
+        lints.flush()
 
 
 def _first(e: BaseException) -> str:
@@ -508,13 +557,12 @@ def _first(e: BaseException) -> str:
     return (str(e).strip().splitlines() or [type(e).__name__])[0][:160]
 
 
-def summary(f: Folder, before: story.Plan, after: story.Plan, n: int, last: str, ch, text: str, said: dict) -> str:
+def summary(lints: Lints, last: str, after: story.Plan, ch, text: str, said: dict) -> str:
     """One line a caller reads after a redo on a figure: what of the last version was kept, what was removed or
     moved (three named, then a count), what lint finds that it did not, and what of the note was left out."""
     kept_, total, gone = lost(last, text)
     try:
-        old = was(f, before, n, last)
-        new = [v for k, v in (linted(f, after, ch) or {}).items() if k not in old]
+        new = list(lints.of(after, ch, text).values())
     except Exception as e:  # the film is made; the line says lint could not be read rather than failing it
         new = [f"lint could not run ({_first(e)})"]
     parts = [f"redo: kept {kept_} of {total} changes of the last version in sentences whose words stayed"]

@@ -590,6 +590,9 @@ def _band(fig: Figure, s: Node, m: dict, pts: list) -> bool:
                 mk = next((x for x in fig.root.walk() if x.get("id") == ref[1]), None)
                 ends.append((line[0 if k == "marker-start" else -1], float(mk.get("markerWidth", "3") if mk else 3) * 2 * w))
         for (x0, y0), (x1, y1) in zip(line, line[1:]) if w else ():
+            if (max(x0, x1) < box[0] or min(x0, x1) > box[0] + box[2] or max(y0, y1) < box[1]
+                    or min(y0, y1) > box[1] + box[3]):
+                continue  # every point stepped along it lies in its own box, which misses this one: the same answer, at once
             steps = max(1, int(math.hypot(x1 - x0, y1 - y0) / 2))
             if any(box[0] <= x0 + (x1 - x0) * i / steps <= box[0] + box[2] and box[1] <= y0 + (y1 - y0) * i / steps <= box[1] + box[3]
                    for i in range(steps + 1)):

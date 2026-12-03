@@ -442,7 +442,8 @@ the writer's, refused before anything is drawn (stand-ins whose faults are excus
 What the writer's first answer lost of the last version in sentences whose words stayed (a change gone, an
 @word moved), and what lint finds that it did not, go back to it in its one repair turn, where it keeps its
 version only with a `KEEP` line saying why; the redo ends on a line saying what was kept, lost and newly
-found. A note the figure cannot hold is declined with `CANNOT`, a part left out named with `LEFT`. A note
+found. Each lint is made once (`make.Lints`): the last version's beside the writer, a repaired answer's beside
+the drawer, each a step in `times.jsonl`. A note the figure cannot hold is declined with `CANNOT`, a part left out named with `LEFT`. A note
 not met stops with one line, the folder as it was.
 
 **Findings.** What a viewer would see as wrong for a moment (two texts crossing during a move, a shape

@@ -5,6 +5,7 @@ called: the writer's and the drawer's answers are given, and the chapter's film 
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -35,7 +36,9 @@ class Redo:
         mp.setattr(writers, "ask", self.ask)
         mp.setattr(make, "chapter", self.chapter)
         mp.setattr(make, "finish", self.finish)
-        mp.setattr(make, "linted", lambda f, plan, ch: {k: v for k, v in self.lint.items() if k in repr(ch)})
+        self.linted = []  # the chapters lint was made of, in order
+        mp.setattr(make, "linted", lambda f, plan, ch, speak=None: (self.linted.append(ch), {
+            k: v for k, v in self.lint.items() if k in repr(ch)})[1])
 
     def write(self, prompt, check, *a, **k):
         self.prompts.append(prompt)
@@ -203,6 +206,22 @@ def test_what_the_note_did_not_ask_to_change_goes_back_to_the_writer_once(monkey
     assert line.startswith("redo: kept ") and "now lands on @divide" in line and "new lint: read: a ring" in line
     assert "kept by the writer: > hashing.show mod @divide" in line and "KEEP" not in (r.root / "ch1.txt").read_text()
     assert (r.root / "ch1.txt").read_text().endswith("\n")
+
+
+def test_lint_is_made_once_for_the_last_version_and_once_for_the_answer(monkeypatch, tmp_path, capsys):
+    """The answer's lint from the check is the one the final line reports; the last version's is made once, and
+    the new steps are in times.jsonl, where 'the film waited longest on' reads."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+    r.run()
+    assert len(r.linted) == 2 and "no new lint finding" in capsys.readouterr().out
+    steps = [json.loads(x)["step"] for x in (r.root / "times.jsonl").read_text().splitlines()]
+    assert {"ch1 lint last", "ch1 answer", "ch1 lint answer", "ch1 grow"} <= set(steps)
+
+
+def test_a_repaired_answer_is_linted_again_for_the_final_line(monkeypatch, tmp_path, capsys):
+    r = Redo(monkeypatch, tmp_path, chapter=[DROPPED, NEW])
+    r.run()
+    assert len(r.linted) == 3  # the last version, the first answer, the repaired one
 
 
 def test_a_dropped_look_in_a_sentence_left_as_it_was_is_named():
