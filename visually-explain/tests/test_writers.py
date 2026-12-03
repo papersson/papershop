@@ -130,16 +130,23 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert len(ch.sentences) == 16
 
 
-@pytest.mark.parametrize("line, kept", [("night | cool, glassy", "| cool, glassy"), ("cut, bold", "cut | bold"),
-                                        ("paper", "paper |")])
-def test_a_plan_keeps_the_look_its_writer_named(procs, line, kept):
-    """A look the writer named for a request that asked for it is kept in the bar form; night is the one ground,
-    kept as nothing before the bar, so its ground is the same for every title."""
+@pytest.mark.parametrize("request_, line, kept, manner", [
+    ("How does a hash table handle collisions?", "night | cool, glassy", "| cool, glassy", "night"),
+    ("How does a hash table handle collisions? As a cut-out collage", "cut, bold", "cut | bold", "cut"),
+    ("How does a hash table handle collisions, on paper?", "paper", "paper |", "paper"),
+    ("How does a hash table handle collisions? A light film", "paper | calm", "paper | calm", "paper"),
+    # until 3 December this pinned the opposite: `cut | bold` kept for a request with no word about its look
+    ("How does a hash table handle collisions?", "cut, bold", "| bold", "night"),
+    ("How does a hash table handle collisions?", "paper | warm", "| warm", "night"),
+    ("How does a hash table handle collisions?", "words | fire", "| fire", "night")])
+def test_a_plan_keeps_a_look_only_where_the_request_asks_for_it(procs, request_, line, kept, manner):
+    """A ground other than night that the writer named is kept only when the request's own words ask for it (its
+    name, or a word beside it in cast.ASKED); otherwise the film is on the one ground, kept as nothing before the
+    bar, and the writer's mood words stay."""
     scripts, _ = procs
     scripts.append(([HASH_PLAN.replace("L warm, mechanical", f"L {line}")], 0.0))
-    plan, text = writers.plan("How does a hash table handle collisions?", 1, log=lambda e: None)
-    assert plan.look == kept and f"\nL {kept}\n" in text
-    assert film_cast.look(plan).manner == line.split()[0].strip(",")
+    plan, text = writers.plan(request_, 1, log=lambda e: None)
+    assert plan.look == kept and f"\nL {kept}\n" in text and film_cast.look(plan).manner == manner
 
 
 @pytest.mark.parametrize("slip", ["**night** | cool", "night. | cool", "the night | cool", "neon | calm"])
@@ -197,7 +204,7 @@ def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_
     async def run():
         film, loop = make.Film(tmp_path / "film"), asyncio.get_running_loop()
         reading = make.Reading(film)
-        film.plan, _ = await asyncio.to_thread(writers.plan, "hash tables", 1, log=lambda e: None,
+        film.plan, _ = await asyncio.to_thread(writers.plan, "hash tables on paper", 1, log=lambda e: None,
                                                on_line=lambda line: loop.call_soon_threadsafe(reading.line, line))
         for m in film.plan.cast.values():
             film.draw(m, film.plan)

@@ -140,15 +140,15 @@ async def drawing(f: Folder, m: story.Member, plan: story.Plan) -> tuple[str, ca
 class Reading:
     """The plan as it is written: each cast line starts its member's drawing at once."""
 
-    def __init__(self, film: Film):
-        self.film, self.one, self.cast = film, {}, {}
+    def __init__(self, film: Film, request: str | None = None):
+        self.film, self.one, self.cast, self.request = film, {}, {}, request
 
     def line(self, line: str) -> None:
         tag, body = line[:1], line[2:].strip()
         if tag in "TRXL" and line[1:2] == " ":
             self.one[tag] = body
             if tag == "L":  # as writers.plan will keep it (a slip read or replaced, never refused), so a drawing
-                self.one[tag] = cast.look_line(self.one.get("T", ""), body)  # started now is for the film's look
+                self.one[tag] = cast.look_line(self.one.get("T", ""), body, self.request)  # started now: the film's look
         f = [x.strip() for x in body.split("|")]
         if tag != "C" or len(f) != 5 or len(self.one) < 4:
             return  # what the parser would refuse is left to it
@@ -273,12 +273,12 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         film.f.write("audience.txt", audience + "\n")
     else:  # and none kept from an earlier film in this folder
         (film.f / "audience.txt").unlink(missing_ok=True)
-    reading = Reading(film)
+    reading = Reading(film, request)
     on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
     heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
-    film.plan, text = writers.named_look(film.plan, text, minutes)  # as Reading read it: a drawing begun is kept
+    film.plan, text = writers.named_look(film.plan, text, minutes, request)  # as Reading read it: a drawing begun is kept
     if ways_:  # the user's standing choice: plan.txt's E line is its one record, which redo and render read back
         text = with_ways(text, ways_)
         film.plan = dataclasses.replace(film.plan, ways=ways_)

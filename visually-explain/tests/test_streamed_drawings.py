@@ -12,7 +12,7 @@ from test_make import Film, run
 
 @pytest.mark.parametrize("slip, kept", [("**night** | cool", "| cool"), ("night. | cool", "| cool"),
                                         ("night: | cool", "| cool"), ("the night | cool", "| cool"),
-                                        ("neon | calm", "| calm"), ("night | cool", "| cool"), ("**paper** | warm", "paper | warm")])
+                                        ("neon | calm", "| calm"), ("night | cool", "| cool"), ("**paper** | warm", "| warm")])  # paper: not asked
 def test_a_slip_in_the_look_line_is_read_and_costs_nothing(monkeypatch, tmp_path, capsys, slip, kept):
     """Breaker 1, round two, C: a slip was refused, repaired by a second writer turn, and every member drawn twice.
     Now writers.plan reads it (cast.read_head) or, for night or a look that does not exist, keeps the one ground

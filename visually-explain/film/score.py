@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import checked, lint
+from . import checked, lint, story
 from .figure import content, text_box, visible
 from .pictures import figure as runtime
 from .pictures import stage
@@ -69,10 +69,10 @@ STAND_IN = re.compile(  # "item 2", "Doc1", "Item-2", "node_3", "part #3", "item
     r"(?:[\s_-]?#?\d+|[\s_-](?i:one|two|three|four|five|six|seven|eight|nine|ten)|[\s_-]#?[A-H])\b")
 
 
-def _figure_lit(s, t: float, added=frozenset()) -> int:
+def _figure_lit(s, t: float, added=frozenset(), had=frozenset()) -> int:
     """A figure's innermost parts at full strength at t, as `pictures.figure.draw` draws them: shown, not quiet,
     drawn, and lit by a look or under none; a figure counts only while it covers the frame. A part named as added on
-    request (`--added`), or inside one, is left out."""
+    request (`--added`), or inside one and not in `had` (the film before), is left out."""
     figs, tracks, n = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ())), 0
     for o in getattr(s.tl, "overlays", ()):
         if o.kind != "figure" or o.alpha(t) < 0.999:
@@ -82,13 +82,13 @@ def _figure_lit(s, t: float, added=frozenset()) -> int:
         held = 1 - (1 - s.tl.look.quiet) * mo.look if mo.look > 0 and mo.lit else 1.0
         outer = {a.get("id") for node in fig.parts.values() for a in node.ancestors()}
         for p, node in fig.parts.items():
-            if p not in outer and not {p, *(a.get("id") for a in node.ancestors())} & added:
+            if p not in outer and p not in added and (p in had or not {a.get("id") for a in node.ancestors()} & added):
                 v = visible(fig, node, strength) * mo.drawn.get(p, 1.0)
                 n += v * (1.0 if any(a.get("id") in mo.lit for a in [node, *node.ancestors()]) else held) >= checked.FULL
     return n
 
 
-def most_lit(seens, added=frozenset()) -> float:
+def most_lit(seens, added=frozenset(), had=frozenset()) -> float:
     """The most things at full strength at once in any sentence, stage members and a figure's innermost parts
     (`_figure_lit`), as a viewer glancing mid-sentence sees them: the median of five moments from 30 to 90 % of
     it (as `checked.crowded`), so the frames before its light lands on its word do not count. What is named in
@@ -96,7 +96,7 @@ def most_lit(seens, added=frozenset()) -> float:
     def lit(s, t):
         on_stage = 0 if s.covered(t) else sum(op >= checked.FULL for a, _, op in stage.scene(s.tl, t)
                                               if a.kind != "link" and a.member not in added)
-        return on_stage + _figure_lit(s, t, added)
+        return on_stage + _figure_lit(s, t, added, had)
     return max((sorted(lit(s, s0 + u * (s1 - s0)) for u in (0.3, 0.45, 0.6, 0.75, 0.9))[2]
                 for s in seens for s0, s1 in s.tl.sentences), default=0)
 
@@ -129,13 +129,17 @@ def rest_per_minute(seens) -> float:
 
 
 def _only(c, added) -> bool:
-    """A change only about what is named in `added`: to a member named, or a figure's change whose parts are all
-    named (`dns.draw from_root`); one that also lights another part (`dns.look root, from_root`) still counts."""
-    parts = {p.strip() for p in re.split(r"[,>]", c.what or "") if p.strip()}
-    return c.who in added or (c.verb.startswith("f.") and bool(parts) and parts <= added)
+    """A change only about what is named in `added`: every thing it touches is named, the members of a stage change
+    (a link's or a move's other end too) or a figure's parts (`dns.draw from_root`); one that also touches another
+    (`dns.look root, from_root`, `> new -- old`) still counts."""
+    if c.verb.startswith("f."):
+        parts = {p.strip() for p in re.split(r"[,>]", c.what or "") if p.strip()}
+        return c.who in added or (bool(parts) and parts <= added)
+    touched = {w.split(":")[0] for w in story._who(c)}
+    return bool(touched) and touched <= added
 
 
-def busiest_ten(seens, added=frozenset()) -> float:
+def busiest_ten(seens, added=frozenset(), had=frozenset()) -> float:
     """The most changes (`>` lines but holds) that land within any ten seconds, at their words; a change only about
     what is named in `added` (`_only`) is not counted."""
     at = sorted(s.start + a + (s.spoken[k].starts[c.word] if s.spoken and c.word is not None else 0.0)
@@ -233,9 +237,9 @@ def ids(seens) -> list[str]:
                   {p for s in seens for _, fig in getattr(s.tl, "figures", ()) for p in fig.parts})
 
 
-def card(root: Path, only: int | None = None, added=frozenset()) -> dict:
+def card(root: Path, only: int | None = None, added=frozenset(), had=frozenset()) -> dict:
     """The film's card; with `added`, also the ADDED numbers counted without what it names (`"without added"`, which
-    only the comparison reads)."""
+    the comparison reads; `had`, the ids of the film before any addition, are never left out)."""
     seens = lint.seen(root, only)
     found = lint.findings(seens, only)
     unplaced = sorted({f["rule"] for f in found} - set(RULES))
@@ -253,7 +257,7 @@ def card(root: Path, only: int | None = None, added=frozenset()) -> dict:
     c = {"film": film_of(root), "made with": made_with(), "chapter": only, "dimensions": dims, "shown": shown(over),
          "ids": ids(over)}
     if added:
-        c["without added"] = {n: round(float(NUMBERS[n][-1](over, added)), 2) for n in ADDED}
+        c["without added"] = {n: round(float(NUMBERS[n][-1](over, added, had)), 2) for n in ADDED}
     return c
 
 
@@ -362,26 +366,37 @@ def against(c: dict, base: dict, cut: tuple[set, str] | None = None, origin: dic
     return out, failed or bool(loose) or bool(drift and origin is not None) or bool(cut_since)
 
 
-def _without(c: dict, base: dict, new: frozenset, path: Path | None) -> dict:
-    """The card the comparison reads: with `new` (`--added`), the ADDED numbers counted without the parts and
-    members it names, each of which must be in the film and not in the baseline; everything else as counted. The
-    card itself, printed and saved, keeps every count, so the next round compares like with like."""
-    without = c.pop("without added", None)
-    if not new:
+def counted(c: dict | None) -> dict | None:
+    """A card as a comparison reads it: its ADDED numbers counted without what was added on request at any round of
+    its history (`"without added"`, kept beside the full counts in a saved card), everything else as counted."""
+    without = (c or {}).get("without added")
+    if not without:
         return c
+    if not isinstance(without, dict) or set(without) != set(ADDED) or \
+            any(type(v) not in (int, float) or not math.isfinite(v) for v in without.values()):
+        raise SystemExit(f'film: a card\'s "without added" is not the numbers {", ".join(ADDED)}; save a new baseline')
+    out = json.loads(json.dumps(c))
+    for n, v in without.items():
+        out["dimensions"][NUMBERS[n][0]]["numbers"][n] = v
+    return out
+
+
+def _refused(c: dict, base: dict, new: frozenset, path: Path | None) -> None:
+    """Each id named by --added must be in the film and not in the baseline, and the baseline must list its ids."""
+    if not new:
+        return
     if missing := sorted(new - set(c["ids"])):
         raise SystemExit(f"film: --added names {', '.join(missing)}, not in this film; name a member or a figure's part "
                          f"as its lines do, one of: {', '.join(c['ids'])}")
     if not isinstance(base.get("ids"), list):
         raise SystemExit(f"film: the baseline {path} does not list its ids, so an addition cannot be told from it; save "
                          "a new baseline (--save) from the version before the addition")
+    if again := sorted(new & set(base.get("added") or ())):
+        raise SystemExit(f"film: --added names {', '.join(again)}, named at an earlier round: the baseline keeps them "
+                         "left out; drop --added")
     if had := sorted(new & set(base["ids"])):
         raise SystemExit(f"film: --added names {', '.join(had)}, which the baseline already had: it counts as before; "
                          "leave it out of --added")
-    out = json.loads(json.dumps(c))
-    for n, v in without.items():
-        out["dimensions"][NUMBERS[n][0]]["numbers"][n] = v
-    return out
 
 
 def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, base: Path | None = None,
@@ -431,18 +446,22 @@ def main(root: Path, only: int | None, as_json: bool, save: Path | None = None, 
                 raise SystemExit(f"film: the baseline {base} is broken: its history is not a list of cards")
             if history:  # the first card: what every later one is held to, so nothing drifts a little each round
                 check(origin := history[0].get("card"), base, film_of(root), only)
-        c = card(root, only, new)
-        compared = against(_without(c, old, new, base), old, named, origin) if base else None
-        if new:
-            compared[0].insert(0, f"added on request, left out of {' and '.join(ADDED)} here: {', '.join(sorted(new))}")
+        prior = frozenset(old.get("added") or ()) if base else frozenset()  # named at an earlier round
+        first = origin if isinstance((origin or {}).get("ids"), list) else old  # the film before any addition
+        c = card(root, only, new | prior, frozenset((first or {}).get("ids") or ()))
+        _refused(c, old, new, base)
+        compared = against(counted(c), counted(old), named, counted(origin)) if base else None
+        if new | prior:
+            compared[0].insert(0, f"added on request, left out of {' and '.join(ADDED)} here: "
+                                  f"{', '.join(sorted(new | prior))}")
     except SystemExit as e:
         return fail(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged")
     except Exception as e:  # as lint: a text that stages to an error
         return fail(f"film: {root} cannot be staged: {e}")
     if cut:
         c["cut"] = cut.strip()
-    if new:
-        c["added"] = sorted(new)
+    if new | prior:
+        c["added"] = sorted(new | prior)
     failed = bool(compared and compared[1])
     if save and not failed:
         if kept is not None:

@@ -73,7 +73,9 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
 - `L` the film's look: `L paper | warm, calm`, the ground (`paper`, `night`, `cut` or `words`, each described in
   a sentence in `prompts/plan.md`), then mood words that steer the line, the drawers and, in `words`, the colours.
   The ground is night unless the request asks for another look: the owner's rule is one flat, dark ground for all
-  his films. `writers.plan` keeps night, or no look named, as nothing before the bar (`L | quiet, precise`): the
+  his films, held in code: a ground the writer names is kept only when the request's own words ask for it (its
+  name or a word in `cast.ASKED`, like "light" for paper); a plan.txt edited by hand is read as it is.
+  `writers.plan` keeps night, or no look named, as nothing before the bar (`L | quiet, precise`): the
   one ground (`cast.GROUND`), night's own colours for every title, only its accent moving with the title.
   In the bar form with a look named a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
   ground from sand through cream to a yellowed ivory or a warm grey (hue 65 to 97, chroma up to 0.022, a little
@@ -574,8 +576,10 @@ can score better by showing less, so any of these falling is reported as `shows 
 reason is printed and kept in a saved card. `--added "from_root, from_com"` is its other side, for what the user
 asked to be added: a card lists its `ids` (the stage's members, every figure part), and each id named must be in the
 film and not in the baseline's; the comparison then counts `most lit` and `busiest ten seconds` without them (a
-part not lit, a change only about them not counted; `score.ADDED`), says so in one line, and exits on that. The
-card printed and saved keeps every count; hard findings and every other number count as before.
+part not lit, a change that touches nothing else not counted; a named group never hides a part the film before had;
+`score.ADDED`), says so in one line, and exits on that. The card keeps every count, and a saved one also carries
+the ids added at any round (`added`) and the two numbers without them (`without added`): every later comparison,
+the first card's included, leaves them out with no flag. Hard findings and every other number count as before.
 
 The card is printed one line a dimension and `shown`, then the findings by dimension as lint prints them.
 `--save` writes it as JSON, the frozen baseline of a polishing round. An existing card is replaced only by a film

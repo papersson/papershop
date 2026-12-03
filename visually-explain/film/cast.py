@@ -538,10 +538,24 @@ def read_head(head: str) -> str | None:
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
-def look_line(title: str, line: str) -> str:
+# A ground other than GROUND is a writer's to name only when the request asks for it: by the ground's name or one
+# of these words. Otherwise the film is on the one ground, whatever the writer chose.
+ASKED = {"paper": ("light", "white", "textbook", "page", "pale", "bright"),
+         "cut": ("cutout", "cut-out", "collage", "papercut", "poster"),
+         "words": ("colour", "colours", "color", "colors", "colourful", "colorful")}
+
+
+def asked(request: str) -> set[str]:
+    """The grounds other than GROUND a request asks for in its own words."""
+    said = set(re.findall(r"[a-z]+(?:-[a-z]+)?", request.lower()))
+    said |= {w for x in said for w in x.split("-")}
+    return {g for g, words in ASKED.items() if g in said or said & set(words)}
+
+
+def look_line(title: str, line: str, request: str | None = None) -> str:
     """A new plan's look line as it is kept: `<look> | <mood words>` where the writer named paper, cut or words
     (read through a slip: read_head), and `| <mood words>`, the one ground (GROUND), where it named night, none or
-    one that does not exist. Never refused: a slip costs the writer no turn and the drawings no second round. The bar
+    one that does not exist, or, given the `request`, one it does not ask for (`asked`). Never refused: a slip costs the writer no turn and the drawings no second round. The bar
     marks a plan written since looks were named, so a plan from before keeps exactly the look it was made in; a
     `night | ...` line from before keeps its ground varied by its title, as it was made."""
     head, bar, rest = (x.strip() for x in line.partition("|"))
@@ -550,6 +564,8 @@ def look_line(title: str, line: str) -> str:
     elif not bar:
         head, rest = "", line.strip()
     name = read_head(head)
+    if request is not None and name not in asked(request):  # a new film's writer chose a look nobody asked for
+        name = None
     return f"{name if name and name != GROUND else ''} | {rest}".strip()
 
 
