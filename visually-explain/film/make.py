@@ -241,7 +241,24 @@ def warm() -> None:
     threading.Thread(target=words.start, daemon=True).start()
 
 
-async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None) -> None:
+def ways_of(ways: str | None) -> tuple[str, ...]:
+    """`--ways "strong, underline"` as the plan's E line will hold it, or a SystemExit naming the ways there are."""
+    got = tuple(w.strip() for w in (ways or "").split(",") if w.strip())
+    if bad := [w for w in got if w not in story.WAYS]:
+        raise SystemExit(f"make: {', '.join(bad)}: no such way; the ways are {', '.join(story.WAYS)}")
+    if len(set(got)) < len(got):
+        raise SystemExit("make: a way named twice; name each way once")
+    return got
+
+
+def with_ways(text: str, ways: tuple[str, ...]) -> str:
+    """The plan's text with its E line, written by code after the plan's writer has answered (writers.no_ways)."""
+    return re.sub(r"^(L .*)$", lambda m: f"{m[1]}\nE {', '.join(ways)}", text, count=1, flags=re.M) if ways else text
+
+
+async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None,
+               ways: str | None = None) -> None:
+    ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
     warm()
     film, loop = Film(out), asyncio.get_running_loop()
     # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
@@ -260,6 +277,9 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     film.plan, text = await film.step("plan", asyncio.to_thread(
         once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
     film.plan, text = writers.named_look(film.plan, text, minutes)  # as Reading read it: a drawing begun is kept
+    if ways_:  # the user's standing choice: plan.txt's E line is its one record, which redo and render read back
+        text = with_ways(text, ways_)
+        film.plan = dataclasses.replace(film.plan, ways=ways_)
     film.f.write("plan.txt", text)
     for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
         film.f.write(f"cast/{f.id}.svg", f.source)
@@ -495,6 +515,7 @@ def main(argv=None) -> int:
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--source", type=Path)
     m.add_argument("--audience", help="who watches and what they already know, in one sentence")
+    m.add_argument("--ways", help=f"how the film leads the eye, of: {', '.join(story.WAYS)} (\"strong, underline\")")
     r = sub.add_parser("redo")
     r.add_argument("--film", type=Path, required=True)
     r.add_argument("--chapter", type=int, required=True)
@@ -575,7 +596,7 @@ def main(argv=None) -> int:
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
         if a.command == "make":
             source = a.source.read_text(errors="replace") if a.source else None
-            await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience)
+            await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways)
         elif a.command == "render":
             await render(a.film, a.chapter)
         elif a.command == "sheet":

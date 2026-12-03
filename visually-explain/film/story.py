@@ -47,6 +47,7 @@ class Plan:
     heads: tuple[Head, ...]
     screens: dict = field(default_factory=dict)  # id -> screens.Screen; each is also in cast, of size "screen"
     figures: dict = field(default_factory=dict)  # id -> figure.Figure: a drawing that is the whole frame
+    ways: tuple[str, ...] = ()  # the E line: the ways this film leads the eye (WAYS); none is the stage as it always was
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,7 @@ MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s r
                 # written as one beat ran 50 s without one
 WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
                     # film falls short of the length the person asked for, over 185 it overruns by a third
+WAYS = ("strong", "underline")  # a film's choice, never a default: the rest held back hard; a line under the text pointed at
 RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
 NAME = r"[a-z][a-z0-9_]*"
 WHO = rf"{NAME}(?::[\w-]+)?"  # "tag", or "tag:guy" for a second instance
@@ -227,9 +229,17 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
         if not line.strip():
             continue
         tag, body = line[0], line[2:].strip()
-        if line[1:2] != " " or tag not in "TRXLCKWHF" or not body:
-            raise Refusal(k, "every line is a tag (T R X L C K W F H), a space and its content")
-        if tag in "TRXL":
+        if line[1:2] != " " or tag not in "TRXLECKWHF" or not body:
+            raise Refusal(k, "every line is a tag (T R X L E C K W F H), a space and its content")
+        if tag == "E":
+            if "E" in one:
+                raise Refusal(k, "a second E line; the plan has one")
+            one["E"] = _list(body)
+            if bad := [w for w in one["E"] if w not in WAYS]:
+                raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}")
+            if twice := sorted({w for w in one["E"] if one["E"].count(w) > 1}):
+                raise Refusal(k, f"{', '.join(map(repr, twice))} named twice; name each way once")
+        elif tag in "TRXL":
             if tag in one:
                 raise Refusal(k, f"a second {tag} line; the plan has one")
             if tag == "X" and not re.search(r"\d", body):
@@ -344,7 +354,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                                           f"{a!r} too; keep one, or name one another way")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
-    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures)
+    return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures, tuple(one.get("E", ())))
 
 
 def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
@@ -676,7 +686,7 @@ def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
                          f"(the plan's H line names {', '.join(named_there)}, so the film needs it)")
     keep = lambda d: {k: v for k, v in d.items() if k not in idle}
     left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
-                keep(plan.screens), keep(plan.figures))
+                keep(plan.screens), keep(plan.figures), plan.ways)
     try:
         return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()})
     except Refusal:
@@ -693,6 +703,7 @@ def left_out(plan: Plan, left: Plan) -> list[str]:
 def plan_text(plan: Plan) -> str:
     """The plan written back in its own format: what a chapter writer reads."""
     out = [f"T {plan.title}", f"R {plan.rule}", f"X {plan.example}", f"L {plan.look}"]
+    out += [f"E {', '.join(plan.ways)}"] if plan.ways else []
     out += [f"C {m.id} | {m.stands_for} | {', '.join(m.parts)} | {', '.join(m.poses)} | {m.size}"
             for m in plan.cast.values() if m.id not in plan.screens]
     for sc in plan.screens.values():

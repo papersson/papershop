@@ -12,7 +12,7 @@ import hashlib
 import math
 import random
 import re
-from dataclasses import astuple, dataclass, replace
+from dataclasses import astuple, dataclass, field, replace
 
 import numpy as np
 
@@ -32,6 +32,8 @@ class Look:
     tint: float = 0.22  # in the "line" hand, how much of its colour a mass keeps as fill
     manner: str = ""  # how the drawer is told to draw in this look (MANNERS); "" for the plain rules
     quiet: float = 0.38  # opacity of a member the sentence is not about; thin dark line on light paper needs more
+    ways: tuple[str, ...] = field(default=(), repr=False)  # the plan's E line (story.WAYS): how this film leads the eye
+    # beyond the stage's own; out of the repr, so a film without one is what it was, timeline and caches alike
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,9 @@ class Drawing:
 DRAWN = ("ink", "paper", "accent", "accent2", "muted", "warn")  # the colours a drawer writes
 TOKENS = DRAWN + ("red", "orange", "yellow", "green", "blue", "violet")  # and a figure's (HUE_NAMES), the table it reads
 THIN = 0.8  # a thin line's share of the film's line: still a distinct weight, and never under the stage's least line
-QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read
+QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read.
+                 # A film whose E line says `strong` gives this up on its own choice: what is held back goes further
+                 # (stage.STRONG_TEXT, STRONG_FILL), still there to be seen, no longer meant to be read
 CANVAS = {"small": (200, 200), "medium": (200, 200), "wide": (320, 160)}  # wide: a row of slots, 2:1
 EDGE = 4  # a pose's geometry keeps this far inside its canvas
 PAD = 9  # a look's reach past the geometry: half its thickest line (6 x 1.6 x 1.3 / 2), jitter at 3 x 0.8; a shadow's 4 is inside it
@@ -578,7 +582,7 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
         if bar and chosen == direction:
             rnd = random.Random(f"vary\n{plan.title}")
             given["colours"] = vary(direction, rnd.uniform(*VARY[direction]["ground"]), rnd.random(), rnd.random(), rnd.random())
-        return _readable(Look(seed=seed, **given))
+        return _readable(Look(seed=seed, ways=getattr(plan, "ways", ()), **given))
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
     first = lambda table, other: next((v for w in words for stems, v in table if w.startswith(stems)), other)
@@ -596,7 +600,7 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
                "accent": accent, "warn": WORDS_WARN}
     colours["accent2"] = _nudge(0.42, 0.08, hue2, lambda x: _contrast(x, colours["paper"]) >= BODY_SEEN["words"], 1)
     return _readable(Look(colours=colours, stroke=2.2 if has(THIN_WORDS) else 6.0 if has(THICK) else round(rnd.uniform(3.2, 4.6), 1),
-                seed=seed, fill=first(FILL, rnd.choice(("solid", "flat", "line"))),
+                seed=seed, ways=getattr(plan, "ways", ()), fill=first(FILL, rnd.choice(("solid", "flat", "line"))),
                 corner=0.3 if has(SHARP) else 2.2 if has(ROUND) else round(rnd.uniform(0.7, 1.4), 2),
                 wobble=0.0 if has(RULED) else 1.0 if has(HAND) else round(rnd.uniform(0, 0.35), 2),
                 shadow=4.0 if has(PRINT) else (3.0 if rnd.random() < 0.25 else 0.0)))

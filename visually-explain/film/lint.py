@@ -81,9 +81,12 @@ def _mul(m, n):
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
 
 
+HELD = 0.25  # under `strong`, a text drawn weaker than this is held back (stage.STRONG_TEXT), there to be seen, not read
+
+
 def _walk(svg: str, accent: set | None = None):
-    """(texts, strokes, rings). A text is (words, x, y, w, h, font px): its box from Geist Mono's advance, cap
-    height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
+    """(texts, strokes, rings). A text is (words, x, y, w, h, font px, opacity), counted when drawn stronger than 0.05:
+    its box from Geist Mono's advance, cap height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
     colours (`accent`: the look's accent and its `field`) round a part
     pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
     texts, strokes, rings = [], [], []
@@ -108,7 +111,7 @@ def _walk(svg: str, accent: set | None = None):
             x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
             w = len(content) * 0.6 * f
             if op > 0.05:
-                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f))
+                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f, op))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
                 and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
@@ -128,7 +131,8 @@ def _walk(svg: str, accent: set | None = None):
 
 def read(svg: str):
     """(texts, strokes) of a frame's SVG: see `_walk`."""
-    return _walk(svg)[:2]
+    texts, strokes, _ = _walk(svg)
+    return [x[:6] for x in texts], strokes  # as before the ways: words, box and size, not how strongly drawn
 
 
 def views(tl: stage.Timeline, t: float):
@@ -263,6 +267,14 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
         ring = (ox + x * q - pad, oy + y * q - pad, w * q + 2 * pad, h * q + 2 * pad)
         if lit * 2 / FPS >= stage.READ - 1e-9:
             break  # read: how much longer it is lit does not matter
+        if "underline" in s.tl.look.ways and f'data-mark="{a.id}.{part}"' in \
+                getattr(stage.frame, "__wrapped__", stage.frame)(s.tl, s.drawings, i):  # pointed text, underlined: the
+            # underline is the light, read while its point is at full strength with where its ring would be in view;
+            # a part that is not text keeps its ring, and is read as before the ways
+            u = max((stage._window(t, p0, p1) for p0, p1, p, _ in a.points if p == part), default=0.0) * stage.presence(a, t)
+            lit += u >= 0.9 and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
+                                           (0.0, 0.0, vw * z, vh * z), 1.0) for (vx, vy, vw, vh), z in views(s.tl, t))
+            continue
         rings = s.frame(i)[2]
         lit += any(op >= 0.9 and inside(b, v, 1.0) and abs(b[0] - v[0] - want[0]) < 3 and abs(b[1] - v[1] - want[1]) < 3
                    and abs(b[2] - want[2]) < 3
@@ -512,7 +524,9 @@ def too_small(s: Seen, step: int = 6) -> list[Finding]:
                 seen.add((a.id, "small"))
                 out.append(Finding(s.sentence_at(t), t, "tiny", a.id, f"{a.id} is {max(box[2], box[3]) * z:.0f} px on its "
                                    f"longer side; a member needs {LEAST_MEMBER * HEIGHT:.0f} px"))
-        for x in s.frame(i)[0]:
+        for x in s.frame(i)[0]:  # under `strong`, words held back (under HELD) are there to be seen, not read
+            if "strong" in tl.look.ways and x[6] < HELD:
+                continue
             if x[5] < LEAST_TEXT - 0.5 and (x[0], "words") not in seen and not any(inside(x[1:5], w, 4) for w in windows):
                 seen.add((x[0], "words"))
                 out.append(Finding(s.sentence_at(t), t, "tiny", x[0], f'the words "{x[0]}" are set at {x[5]:.0f} px; '
@@ -636,7 +650,30 @@ def manner(s: Seen) -> list[Finding]:
 
 # All of them ---------------------------------------------------------------------------------------------------
 
-RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner)
+def unsaid(s: Seen) -> list[Finding]:
+    """Under `strong` only: a sentence's words name something on screen that is held back while it is spoken (a
+    member by its id or instance name, or a value it shows), so its directions do not say what it is about. Names
+    are matched as whole words, a plural counting, as the story parser matches terms."""
+    if "strong" not in s.tl.look.ways:
+        return []
+    out = []
+    for k, (s0, s1) in enumerate(s.tl.sentences):
+        t, text = s0 + 0.75 * (s1 - s0), s.ch.sentences[k].text
+        for a, _, op in stage.scene(s.tl, t):
+            if a.kind == "link" or stage.presence(a, t) < 0.99 or stage.light(a, t) > 0.99:
+                continue
+            names = {a.id.partition(":")[2] or a.member.replace("_", " ")}
+            shown = [v for s_, e, v in a.values if s_ <= t] + [v for s_, _, _, v in a.points if v and s_ <= t] \
+                if a.kind != "code" else []
+            names |= {v for v in shown} | {w for v in shown for w in v.split() if w.isalpha() and len(w) > 2}
+            said = sorted(n for n in names if n.strip() and story._uses(text, n))
+            if said:
+                out.append(Finding(k, t, "unsaid", a.id, f"the sentence says {', '.join(map(repr, said))}, and {a.id} is held "
+                                   "back while it is spoken", f"name {a.id} in the sentence's changes, or say it another way"))
+    return out
+
+
+RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner, unsaid)
 
 
 def check(s: Seen) -> list[Finding]:

@@ -89,7 +89,7 @@ class Timeline(stage.Timeline):
                          for o in self.overlays if o.t0 < stop - 1e-6)
         quiet = self.look.quiet
         return dataclasses.replace(base, events=events, overlays=overlays,
-                                   tracks_of=tuple((f, tracks(fig, events, quiet)) for f, fig in self.figures))
+                                   tracks_of=tuple((f, tracks(fig, events, quiet, "strong" in self.look.ways)) for f, fig in self.figures))
 
 
 # Time ---------------------------------------------------------------------------------------------
@@ -228,7 +228,7 @@ def _moves(fig: notation.Figure, T: dict, t: float) -> dict:
     return moves
 
 
-def tracks(fig: notation.Figure, events, quiet: float) -> Tracks:
+def tracks(fig: notation.Figure, events, quiet: float, strong: bool = False) -> Tracks:
     init = notation.initial(fig)
     out: dict = {("level", p): [(-1e9, -1e9, quiet, quiet)] for p in fig.quiet}  # drawn quiet (data-quiet)
 
@@ -255,8 +255,10 @@ def tracks(fig: notation.Figure, events, quiet: float) -> Tracks:
             if e.verb == "write":
                 add(("text", p), e.t0, e.t1, e.value, init.text[p])
                 written.add(p)
-        if e.verb == "look":
-            looks.append((e.t0, e.t1, e.parts))
+        if e.verb == "look":  # under `strong`, all the sentence's own directions show, write or move is lit with it
+            also = tuple(p for o in events if strong and o.sentence == e.sentence and o.verb not in ("look", "hide", "quiet")
+                         for p in o.parts if p not in e.parts)
+            looks.append((e.t0, e.t1, e.parts + tuple(dict.fromkeys(also))))
     return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written))
 
 
@@ -354,22 +356,44 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
     hold = 1 - (1 - look.quiet) * mo.look  # what a look leaves at less than full strength is at this
     lit, under = set(mo.lit), _holds(fig)
     least = lambda n: max([needs[x] for x in under[n][1]], default=0.0)  # its words still read, quiet
+    strong, lines = "strong" in look.ways, []
+    if strong:  # words held back hard (stage.STRONG_TEXT): the floor that kept quiet words read is given up
+        least = lambda n: 0.0
+
+    def back(n: notation.Node, b: float) -> float:
+        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: words on down to a sixth, a
+        shape as the figure draws it quiet without the way (a hard fade is for words)."""
+        return 1 - b * (1 - (stage.STRONG_TEXT if n.tag == "text" else look.quiet))
 
     def ref(v):
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
 
-    def node(n: notation.Node, quieted: bool) -> str:
+    def node(n: notation.Node, quieted: bool, b: float = 0.0, shone: bool = False) -> str:
         if "data-place" in n.attrs or n.tag in ("title", "desc"):
             return ""
         pid = n.get("id") if n.get("id") in fig.parts else None
         op = float(n.get("opacity", "1"))
-        if pid:
+        if pid and strong:  # held back by the leaves, each by its kind, not by the group
+            op *= mo.shown[pid]
+            b = max(b, min(1.0, (1 - mo.level[pid]) / (1 - look.quiet)))
+        elif pid:
             op *= mo.shown[pid] * max(mo.level[pid], least(n))
         if not quieted and mo.look > 0 and lit:
-            if pid in lit:
-                quieted = True  # at full strength, and all it holds
+            if pid in lit:  # at full strength, and all it holds; its one text, if it has one, underlined
+                quieted, shone = True, len(under[n][1]) == 1
             elif not (under[n][0] & lit):
-                op, quieted = op * max(hold, least(n)), True
+                if strong:
+                    b, quieted = max(b, mo.look), True
+                else:
+                    op, quieted = op * max(hold, least(n)), True
+        if strong and b > 0 and (n.tag == "text" or n.tag in notation.SHAPES):
+            op *= back(n, b)
+        if shone and n.tag == "text" and "underline" in look.ways and op > 0.002:  # the text the look is at
+            frm, to, u = mo.text[pid] if pid in mo.text else (None, None, 1.0)  # a rewritten text: as wide as shown now
+            (x0, y, w0, h), _ = notation.text_box(n, m.get(n, fig.matrix[n]), frm)
+            (x1, _, w1, _), _ = notation.text_box(n, m.get(n, fig.matrix[n]), to)
+            x, w = x0 + (x1 - x0) * u, w0 + (w1 - w0) * u
+            lines.append(stage._underline(x, y + h, w, stage.LINE_MIN * 2, stage._seen_accent(look), op, mo.look, pid))
         if pid in mo.drawn and mo.drawn[pid] <= 0 or op <= 0.002:
             return ""
         at = {k: ref(f"{fig.id}-{v}" if k == "id" else v) for k, v in n.attrs.items()
@@ -410,13 +434,13 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
                 return _written(n, at, mo.text[pid])
             return f"<text{_attrs(at)}>{escape(notation.content(n))}</text>"
         kids = sorted(n.children, key=lambda c: rank.get(c.get("id"), -1))  # what has gone somewhere is drawn over
-        inner = "".join(node(c, quieted) for c in kids)
+        inner = "".join(node(c, quieted, b, shone) for c in kids)
         return mask + f"<{n.tag}{_attrs(at)}>{inner}</{n.tag}>" if inner or n.tag not in ("g", "defs") else ""
 
     rank = {p: i for i, p in enumerate(mo.order)}
     body = "".join(node(c, False) for c in sorted(fig.root.children, key=lambda c: rank.get(c.get("id"), -1)))
     return (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
+            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>' + "".join(lines))
 
 
 _HOLDS: dict = {}
@@ -553,7 +577,7 @@ def _timeline(base, chapter, plan, plain, kinds, where, spoken, look) -> Timelin
     events = _events(chapter, spans, spoken)
     used = sorted({f for f in (chapter.figures or ()) if f})
     figs = tuple((f, plan.figures[f]) for f in used)
-    trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)
+    trs = tuple((f, tracks(plan.figures[f], events, look.quiet, "strong" in look.ways)) for f in used)
     fields = {f.name: getattr(base, f.name) for f in dataclasses.fields(stage.Timeline)}
     rests = []  # each sentence's, as the stills read them (stage.still), with its figure's changes in them
     for k, j in enumerate(where):
@@ -617,7 +641,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
         if o.kind != "figure":
             continue
         fig = plan.figures[o.what]
-        tr = tracks(fig, events, look.quiet)
+        tr = tracks(fig, events, look.quiet, "strong" in look.ways)
         t = o.t0
         while t < min(o.t1, seconds):
             if o.alpha(t) >= 0.999:

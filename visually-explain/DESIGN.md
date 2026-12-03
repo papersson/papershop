@@ -110,6 +110,12 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   and a role that look alike in the film's look (`cast.CONFUSE`, 0.10 in OKLab) are never both in one figure,
   drawn or tinted. `red` is apart from every look's warn by construction; `orange` is not on night and words, so a
   figure with orange light marks a wrong value some other way there.
+- `E strong, underline`: optional, the ways this film leads the eye beyond the stage's own (`story.WAYS`; an unknown
+  one is refused with the list). A film's choice, never a default: with no E line every frame is what it was. No
+  writer chooses or reads it: `make --ways` writes it after the plan's writer has answered (`writers.no_ways` drops
+  one the writer wrote, a whole line), and plan.txt's E line is the one record of the choice, which `redo` and
+  `render` read back; a chapter writer is given the plan without it. A way named twice is refused.
+  What each way does is under "What the stage decides".
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
   can go.
@@ -198,7 +204,37 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
 - **Close shots.** The camera comes close only for a sentence about one part or one arrival; a sentence
   of poses alone, about two members, or the last of its chapter shows the whole stage.
 - **Quiet stays readable.** A quiet member's ink keeps 4.5:1 against the paper (`cast.QUIET_INK`) and
-  no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
+  no line is under 3 px at 1080p (`LINE_MIN`), a thin one too. A film may give the first up on its own choice:
+- **The ways a film chooses (`E`).** Lighting what the sentence is about is the signaling principle (a cue that
+  points at what matters); keeping the rest visible, pushed back, is focus plus context. `strong` is a hard fade
+  for words only: wherever the stage or a figure holds something back (a quiet member, the rest of a pointed member,
+  a figure's parts outside a `look` or gone `quiet`, the code lines around a marked one, a quiet code panel), its
+  words (code lines, labels, numbers, values) go to `STRONG_TEXT` (a sixth), still there, while every drawing
+  (members, parts, outlines, fills, arrows) is drawn exactly as without the way, at the look's own quiet: in every
+  pair of a drawing the owner picked the stage's own way. A window on a dark ground is veiled to a third
+  (`STRONG_FILL`) with its pointed field on its own body (he picked that); on a light ground its words are not yet
+  held apart from it. Held words are seen, not read: lint's `tiny` does not hold a text drawn under `lint.HELD` to
+  the reading size, and the card still counts it as shown. `underline` puts a line under pointed text in place of
+  the ring; a part that is not text keeps the stage's own close ring, exactly as without the way: a line in the accent under the text pointed
+  at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
+  said of a part (its pill or its label), a window's field (a part taller than two lines of its type, a grid, is
+  not text), a marked code line's typed text in place of its band (a line is the least of code a sentence can
+  point at; a token inside one is not a direction), a figure's `<text>` looked at (or the one text of a part looked
+  at). Each line is as wide as the words shown at that moment (the value said, "owl" of "owl 7"; a field's value,
+  not its box; a rewritten text as it reads now) and in the accent moved until it keeps 3:1 on what is behind it. A
+  block in a window (a grid, a note) keeps its ring too. With either way, a mark ends with its sentence as a point
+  does, and pointed text is drawn whole from its pointing's first frame, so its words never dip. Under `strong` a
+  member is lit when the sentence names it or it rests in the very part pointed at, not because it rests in a member
+  the sentence names; on a dark ground a pointed field is drawn on its window's own body (`PATCH` round it) over the
+  veil. Lint's `read` takes the underline as the light for pointed text (its `data-mark` drawn, its point at full
+  strength where its ring would be, wholly in view); anything else is read by its ring, as before the ways.
+- **What `strong` asks of a film.** It pushes the words of everything a sentence's directions do not name far back,
+  so it asks for directions that name what each sentence is about: everything a sentence poses, points at, moves,
+  types, writes or shows is lit while it is spoken, and a sentence that singles nothing out (a `hold`, a summing-up)
+  holds nothing back. Where the words name something on screen whose words are held back ("owl never moved"), lint says
+  so (`unsaid`, under `strong` only), and the chapter's writer, in a film with `strong`, is told the one line
+  `writers.STRONG_LINE`. A value an earlier sentence wrote on a member the sentence lights stays at that member's
+  strength: not yet held back on its own.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
 - **Close, and whole.** The text a sentence points at or types into a field, row, property or message is never
