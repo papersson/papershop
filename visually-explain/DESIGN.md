@@ -435,10 +435,15 @@ invented figures show 13 at once at the end of a sentence.
 
 **A note on a figure.** `redo` shows the chapter's writer the version the note is on and each part of the
 figure by name, with what it is, the words it holds and what they lie on (`figure.inventory`), and lets it
-name new parts: those are drawn by the drawer
-(opus, `prompts/figure.md`) after every element the figure had, which stay byte for byte, and the grown
-drawing and the chapter must pass the parser, with one retry that is told why (`make.grow`). A note it
-cannot meet stops with one line naming the file to edit by hand, before anything in the folder changes.
+name new parts, at most six a note: the drawer (opus, `prompts/figure.md`) draws exactly those, each unseen
+until its sentence, before the root's end tag, every earlier byte kept (CRLF too). Each figure is checked
+with its own drawing and a fault goes back to its drawer once (`make.grow`); a fault not about a new part is
+the writer's, refused before anything is drawn (stand-ins whose faults are excused, `story.parse_chapter`).
+What the writer's first answer lost of the last version in sentences whose words stayed (a change gone, an
+@word moved), and what lint finds that it did not, go back to it in its one repair turn, where it keeps its
+version only with a `KEEP` line saying why; the redo ends on a line saying what was kept, lost and newly
+found. A note the figure cannot hold is declined with `CANNOT`, a part left out named with `LEFT`. A note
+not met stops with one line, the folder as it was.
 
 **Findings.** What a viewer would see as wrong for a moment (two texts crossing during a move, a shape
 passing over letters, words out of the frame on the way, a part arriving while another leaves; not a part
