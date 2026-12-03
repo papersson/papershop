@@ -48,6 +48,7 @@ class Film:
     def __init__(self, root: Path):
         self.f, self.steps, self.drawings = Folder(root), {}, {}
         self.plan, self.look = None, None
+        self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
@@ -186,7 +187,9 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
-                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})))  # a figure's drawing too
+                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
+                   *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
+                                                       and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []))
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
@@ -198,7 +201,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
 
 async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     """Stage, then the picture and the sound at once, into a cache entry."""
-    tl = await film.step(f"ch{n} stage", asyncio.to_thread(stage.stage, ch, film.plan, drawings, spoken, film.look),
+    tl = await film.step(f"ch{n} stage", asyncio.to_thread(stage.stage, ch, film.plan, drawings, spoken, film.look, *((film.every,) if film.every else ())),
                          [f"ch{n} speak", f"ch{n} cast"])
     work = film.f.begin_chapter(k)
 
@@ -304,10 +307,10 @@ async def redo(root: Path, n: int, note: str | None) -> None:
 
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    done = await asyncio.gather(*(
-        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"))
-                if k == n else kept(k),
-                fresh=k == n) for k in range(1, len(plan.heads) + 1)))
+    await chapter(film, n, lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"),
+                  fresh=True)
+    film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
+    done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
 
 
@@ -369,6 +372,11 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
     return plan, chapters, drawn
 
 
+def _every(chapters: dict) -> tuple:
+    """Every change of every chapter: what the windows are laid out for, once for the whole film."""
+    return tuple(c for ch, _ in chapters.values() for s in ch.sentences for c in s.changes)
+
+
 def refused(what: str, film: bool = True) -> SystemExit:
     """A refusal of render, sheet or still: what, where and why on one line, then, for a film that exists,
     that nothing was changed."""
@@ -396,6 +404,7 @@ async def render(root: Path, only: int | None = None) -> None:
     plan, chapters, drawn = from_disk(folder_of(root), only, held=True)
     film = Film(root)
     film.plan, film.look = plan, cast.look(plan)
+    film.every = _every(from_disk(film.f)[1] if only else chapters)
     for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
         film.draw(plan.cast[i], plan, drawn.get(i))
     done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
@@ -412,7 +421,7 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
     `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = folder_of(root)
     plan, chapters, drawn = from_disk(f)
-    look = cast.look(plan)
+    look, every = cast.look(plan), _every(chapters)
     with ThreadPoolExecutor(words.WORKERS) as pool:
         spoken = {n: [pool.submit(words.speak, s.text, story.split_words(s.text), f.cache / "voice") for s in ch.sentences]
                   for n, (ch, _) in chapters.items()}
@@ -421,7 +430,7 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
             used = sorted(story.named(ch) & set(plan.cast))
             d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
             said = [s.result() for s in spoken[n]]
-            out.append((ch, stage.stage(ch, plan, d, said, look), d) + ((said,) if voices else ()))
+            out.append((ch, stage.stage(ch, plan, d, said, look, *((every,) if every else ())), d) + ((said,) if voices else ()))
     return out
 
 

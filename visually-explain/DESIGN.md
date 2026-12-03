@@ -201,6 +201,31 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
+- **Close, and whole.** The text a sentence points at or types into a field, row, property or message is never
+  cut, by its field or by the frame (a neighbour it is not about may still end in an ellipsis). Each window is
+  laid out once for the whole film (`film render`, stills and sheets read every chapter), for the widest value by
+  measure each pointed part is given, the plan's own among them (`screens.grown`), so it never changes shape at a
+  cut. One line is preferred: a field too narrow grows along its line, across the columns to its right where
+  nothing stands beside it, else to its column's edge, since a wide empty field is an ordinary sight and a tall
+  one is not; only a value no such line holds is set on more lines (`LEADING` 8 units apart), its box taller and
+  the items under it lower, so before the text arrives the field shows as a tall empty box. Rows, properties and
+  messages wrap the same way. The address bar needs neither: it is as wide as the window, as a real one is. A
+  grid's cell and the toolbar's select are not grown: they have no room to give truthfully, and cut a longer
+  value as before. A window whose pointed texts all fit is the very same window, so its film is the same frame
+  for frame. The limit: a value the plan writes into a window is refused, with its line, its length and how many
+  of its characters fit, when one line of it is wider than `LONGEST` (the widest window, 1600 units, less its
+  margins): 125 lowercase characters or 73 capital W in a field, 141 lowercase characters in the address bar.
+  A value a chapter types is held to `SCREEN_VALUE` (40 characters), which always fits. `render`, `redo`, stills
+  and sheets lay windows out for the whole film; the first `make` cannot, since it writes its chapters in
+  parallel and stages each before the others exist, so there a window fits its own chapter until the next render.
+- **No word cut at the frame's edge.** A close shot of a window keeps the pointed parts and their labels whole and
+  every line of text the window draws (`screens.texts`, read off the drawn window: a wrapped value's every line)
+  whole in its view or wholly out of it. It searches from today's closest zoom outward in `SHOT_STEP` (2 %) steps,
+  trying at each the centre on the parts and then `SHOT_TRIES` (9) centres each way as far as the parts and the
+  window's edges allow, and takes the first view that cuts nothing: shifting keeps it close where widening alone
+  would lose type. Where no view down to `NEAR` (and `SCREEN_TYPE`) is clean, it takes the one that cuts fewest
+  words. A half of a split keeps the earlier framing. Known: a close shot the camera must leave before it arrives
+  (the trial's address field: off at 6.27 s, 1.1 s to arrive, called back at 6.87 s) is still started.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's

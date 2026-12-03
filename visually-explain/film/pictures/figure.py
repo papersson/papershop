@@ -499,13 +499,13 @@ def seam(stage_fn, frame_fn, standing_fn):
     """The stage's `stage`, `frame` and `standing`, taught figures and cards. A chapter with neither is the stage's
     alone."""
 
-    def staged(chapter: story.Chapter, plan: story.Plan, drawings, spoken, look) -> stage.Timeline:
+    def staged(chapter: story.Chapter, plan: story.Plan, drawings, spoken, look, film=()) -> stage.Timeline:
         if not chapter.figures and not chapter.cards:
-            return stage_fn(chapter, plan, drawings, spoken, look)
+            return stage_fn(chapter, plan, drawings, spoken, look, film)
         if len(spoken) != len(chapter.sentences):
             raise ValueError(f"stage: {len(chapter.sentences)} sentences but {len(spoken)} spoken")
         plain, kinds, where = _plain(chapter)
-        base = stage_fn(plain, plan, drawings, _said(plain, where, spoken), look)
+        base = stage_fn(plain, plan, drawings, _said(plain, where, spoken), look, film)
         return _timeline(base, chapter, plan, plain, kinds, where, spoken, look)
 
     def framed(timeline: stage.Timeline, drawings, i: int) -> str:

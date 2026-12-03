@@ -732,3 +732,151 @@ def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outlin
     assert "<g opacity" not in quiet and quiet.endswith(f'fill="#010203" opacity="{stage.VEIL_QUIET:.3f}"/>')
     assert quiet.startswith(screens.svg(s, {}))  # the window whole, as the application has it, then the veil
     assert stage.dark(night) and not stage.dark(cast.look(p, "paper"))
+
+
+# Close, and whole: the text a sentence is about is never cut, by its field or by the frame.
+
+TALK = " column Talk\n message chat | Desk | Ask at the counter\n"  # a third column: each field narrower, so a value wraps
+
+
+@pytest.mark.parametrize("value, more", [("12", ""), ("2026-12-15 at noon", ""), (NAME, ""), (NAME, TALK)])
+def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_sentence(value, more):
+    """A short field (room for a day) given a short, a medium and a long value, and a long one in a narrow
+    column: the field grows to it or sets it on more lines, and the still shows every character of it inside
+    the ringed field, inside the view, at no less than the least type, with no ellipsis."""
+    p = story.parse_plan(PLAN.replace(" field due | Due date | readonly\n", " field due | Due date | short\n")
+                         .replace(" column Notes\n", more + " column Notes\n"), 1)
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here.", story.Change("point", "desk", "due", value, word=1)),
+                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+    tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
+    at, i = stage.still(tl, 0)
+    rings, texts = _seen(stage.frame(at, drawings, i), tl.look.colours["accent"])
+    ring, _, view = next(r for r in rings if r[1] > 0.5)
+    lines = [(x, y, px, t) for x, y, px, op, v, t in texts if v == view and _inside((x, y - 1, 1, 1), ring)
+             and t.replace(" ", "") in value.replace(" ", "")]
+    assert "".join(t for *_, t in lines).replace(" ", "") == value.replace(" ", "")
+    for x, y, px, t in lines:
+        box = (x, y - 0.75 * px, screens.advance(t, px, screens.family(t)), px)
+        assert "…" not in t and _inside(box, ring) and _inside(box, view) and px >= stage.SCREEN_TYPE - 0.01, (t, box, ring, px)
+    if more:
+        assert len(lines) > 1  # set on more lines in a narrow column, never cut
+    if value == "12":
+        assert drawings["desk"].screen is p.screens["desk"]  # it fits: the very window it was
+
+
+def test_a_settled_close_shot_cuts_no_word_of_its_window_at_the_frames_edge():
+    """Once the camera has come to rest on a field, every word of the window is wholly in the frame or wholly
+    out of it, the pointed field's own label among those in it."""
+    C = story.Change
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    tl, drawings = _staged(sent("The patron is already filled in here, as it was before the loan was opened.",
+                                C("point", "desk", "patron", word=1)),
+                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+    t, aim = next((t, aim) for t, aim in tl.camera if aim[2] > 1.0)
+    _, texts = _seen(stage.frame(tl, drawings, round((t + stage.CAMERA + 0.1) * stage.FPS)), tl.look.colours["accent"])
+    view = (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT))
+    shown = [(x, y - 0.75 * px, screens.advance(w, px), px, w) for x, y, px, op, v, w in texts if op > 0.05 and w.strip()]
+    assert any(w == "Patron" for *_, w in shown)
+    for x, y, w, h, word in shown:
+        out = x + w <= 0 or x >= view[2] or y + h <= 0 or y >= view[3]
+        assert out or _inside((x, y, w, h), view, tol=2.0), word
+
+
+def _uncut(tl, drawings, t):
+    """The words of a frame the frame's edge cuts, as the frame draws them."""
+    _, texts = _seen(stage.frame(tl, drawings, round(t * stage.FPS)), tl.look.colours["accent"])
+    out = []
+    for x, y, px, op, v, w in texts:
+        b = (x, y - 0.75 * px, screens.advance(w, px), px)
+        if op > 0.05 and w.strip() and not (b[0] + b[2] <= 0 or b[0] >= stage.WIDTH or b[1] + b[3] <= 0 or b[1] >= stage.HEIGHT) \
+                and not _inside(b, (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT)), tol=2.0):
+            out.append(w)
+    return out
+
+
+def test_a_settled_shot_of_a_wrapped_value_cuts_none_of_its_lines():
+    p = story.parse_plan(PLAN.replace(" column Notes\n", TALK + " column Notes\n")
+                         .replace(" field due | Due date | readonly\n", " field due | Due date | short\n"), 1)
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here, all of it, slowly and with care, as said.",
+                                        story.Change("point", "desk", "due", NAME, word=1)),
+                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+    tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
+    assert len(dict(drawings["desk"].screen.holds)) == 1 and drawings["desk"].screen != p.screens["desk"]
+    t, aim = next((t, aim) for t, aim in tl.camera if len(aim) == 3 and aim[2] > 1.0)
+    assert _uncut(tl, drawings, t + stage.CAMERA + 0.05) == []
+
+
+def test_the_closest_clean_view_is_found_by_shifting_where_widening_alone_fails():
+    """A word straddles the left edge of the view centred on the field; at this zoom, the least, a view shifted
+    right still holds the whole field and cuts nothing, and it is the one taken."""
+    hb, core, word = (0.0, 0.0, 4000.0, 2000.0), (1800.0, 900.0, 200.0, 60.0), (1350.0, 900.0, 100.0, 30.0)
+    cx, cy, z = stage._read_close(2.0, 2.0, stage.HEIGHT, hb, core, [word, (1810.0, 910.0, 150.0, 30.0)], [])
+    vx, vy = stage.WIDTH / 4, stage.HEIGHT / 4
+    assert z == 2.0 and not stage._cut(word, cx, cy, vx, vy) and cx - vx <= core[0] and core[0] + core[2] <= cx + vx
+    assert stage._read_close(2.0, 2.0, stage.HEIGHT, hb, (0.0, 0.0, 3000.0, 60.0), [], []) is None  # the field fits no view
+
+
+def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
+    long = "x" * 150
+    with pytest.raises(story.Refusal, match=r"150 characters, longer than one line across the window holds: the first 116 of them fit"):
+        story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", f" field patron | Patron | | {long}"), 1)
+    n = screens.fits(long, screens.FONT, screens.LONGEST)
+    assert screens.advance(long[:n], screens.FONT) <= screens.LONGEST < screens.advance(long[:n + 1], screens.FONT)
+    assert screens.fits("W" * story.SCREEN_VALUE, screens.FONT, screens.LONGEST) == story.SCREEN_VALUE  # a typed value always fits
+
+
+def test_a_part_is_laid_out_for_its_widest_value_by_measure_the_plans_own_among_them():
+    p = story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", " field patron | Patron | short | " + "red fox " * 6)
+                         .replace(" field due | Due date | readonly\n", " field due | Due date | short\n"), 1)
+    C, d = story.Change, {"desk": screens.drawing(p.screens["desk"])}
+    stage._grow([C("point", "desk", "patron"), C("point", "desk", "patron", "x")], p, d)
+    assert dict(d["desk"].screen.holds) == {"patron": ("red fox " * 6).strip()}
+    d = {"desk": screens.drawing(p.screens["desk"])}
+    stage._grow([C("point", "desk", "due", "i" * 36), C("point", "desk", "due", "W" * 18)], p, d)
+    assert dict(d["desk"].screen.holds) == {"due": "W" * 18}
+
+
+def test_every_line_a_held_part_draws_is_inside_its_own_box_and_the_window():
+    """Long values pointed at in every kind of part, in a narrow column and a wide one: each line of each
+    held part's value lies inside that part's box and inside the window. A grid's cell and the select are not
+    held: they cut as before, inside their own room."""
+    import re
+    from xml.sax.saxutils import unescape
+    p = story.parse_plan(PLAN.replace(" column Notes\n", TALK + " column Notes\n").replace(
+        " field due | Due date | readonly\n", " field due | Due date | short\n prop shelf | Shelf | 005.13\n"), 1)
+    long = {"patron": NAME, "due": "W" * 30, "chat": "note " * 12, "shelf": "a" * 60, "holds": NAME, "branch": NAME}
+    s = screens.grown(p.screens["desk"], {k: [v] for k, v in long.items()})
+    assert set(dict(s.holds)) == {"patron", "due", "chat", "shelf"}
+    lay = screens.laid(s)
+    for part, v in dict(s.holds).items():
+        svg = screens.svg(s, {part: (v, 1.0)})
+        lines = [(float(x), float(y), float(z), unescape(t)) for x, y, z, t in re.findall(
+            r'<text x="([\d.]+)" y="([\d.]+)" font-family="[^"]+" font-size="([\d.]+)" font-weight="500"[^>]*>([^<]*)</text>', svg) if t.replace(" ", "") in v.replace(" ", "")]
+        assert lines and "".join(t for *_, t in lines).replace(" ", "") == v.replace(" ", ""), part
+        for x, y, size, t in lines:
+            box = (x, y - 0.75 * size, screens.advance(t, size, screens.family(t)), size)
+            assert _inside(box, lay.boxes[part]) and _inside(box, (0, 0, lay.width, lay.height)), (part, t, box, lay.boxes[part])
+
+
+@pytest.mark.parametrize("plan_file, chapter_file", [("loan/plan.txt", "loan/ch1.txt"), ("windows/run1-plan.txt", "windows/run1-ch1.txt"),
+                                                     ("windows/run3-plan.txt", "windows/run3-ch1.txt")])
+def test_a_fixture_whose_pointed_texts_fit_keeps_the_very_same_windows(plan_file, chapter_file):
+    """Every window in the fixtures shows its pointed texts whole already, so the stage keeps each drawing as
+    it was: the same Screen, laid out the same, so every frame is the same frame."""
+    root = Path(__file__).parent / "fixtures"
+    p = story.parse_plan((root / plan_file).read_text(), 1)
+    changes, words_ = [], ()
+    for line in (root / chapter_file).read_text().splitlines():
+        if line.startswith("S "):
+            words_ = story.split_words(line[2:])
+        elif line.startswith("> "):
+            changes.append(story._change(line[2:], p, words_, lambda why: pytest.fail(why)))
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    kept = dict(drawings)
+    stage._grow(changes, p, drawings)
+    assert any(c.verb == "point" and c.who in p.screens for c in changes)
+    assert all(drawings[i] is kept[i] for i in kept)
