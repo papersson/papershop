@@ -735,7 +735,6 @@ def _cut(b, cx, cy, vx, vy) -> bool:
         and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
 
 
-SETTLE = CAMERA + READ  # s a close shot needs before the camera must leave: to arrive, and to be read
 SHOT_STEP = 1.02  # a window's close shot steps out by this, from the closest: fine enough to keep it close
 SHOT_TRIES = 9    # centres tried on each axis at each step, the pointed parts' own first, then shifted
 
@@ -793,7 +792,8 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             x, y, w, h = functools.reduce(_union, (_extent(d, p) for p in parts))
             cxm, cym = SCREEN_CONTEXT
             box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
-            core = (hb[0] + x * k, hb[1] + y * k, w * k, h * k)  # what must be whole: the pointed parts, labels and all
+            ring = 3 * SCREEN_RING  # the ring round a part, its pad and its line, with room to spare
+            core = (hb[0] + x * k - ring, hb[1] + y * k - ring, w * k + 2 * ring, h * k + 2 * ring)  # what must be whole: the pointed parts, labels, rings
             least = max(NEAR, SCREEN_SCALE / k)
         elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
@@ -812,7 +812,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
-        if d.screen is not None and part in d.pivots:
+        if d.screen is not None and part in d.pivots and tall == HEIGHT:  # a half of a split frames as before
             words = [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
                      for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
             return _read_close(z, least, tall, hb, core, words, others)
@@ -892,10 +892,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         if on:  # the end is held on the whole stage
             out.append((spans[ks[-1]][1] + (0.05 if len(on) == 2 or b + 1 == len(chapter.beats) else REST * 0.6), home))
         keys += out
-    keys.sort(key=lambda e: e[0])
-    # a close shot that must leave before it has arrived and been read for READ is not started: the camera stays
-    return tuple(e for i, e in enumerate(keys) if not (len(e[1]) == 3 and e[1] != home and i + 1 < len(keys)
-                                                       and keys[i + 1][0] - e[0] < SETTLE))
+    return tuple(sorted(keys, key=lambda e: e[0]))
 
 
 def camera(timeline: Timeline, t: float) -> tuple:

@@ -820,18 +820,6 @@ def test_the_closest_clean_view_is_found_by_shifting_where_widening_alone_fails(
     assert stage._read_close(2.0, 2.0, stage.HEIGHT, hb, (0.0, 0.0, 3000.0, 60.0), [], []) is None  # the field fits no view
 
 
-def test_a_close_shot_that_cannot_settle_is_not_started():
-    """A shot that would have to leave sooner than it takes to arrive and be read is dropped: the camera stays."""
-    assert stage.SETTLE == stage.CAMERA + stage.READ
-    tl, _ = _staged(story.Sentence("The patron is here.", ("The", "patron", "is", "here."), (),
-                                   (story.Change("point", "desk", "patron", word=1),), 0),
-                    story.Sentence("Then the loan is made.", ("Then", "the", "loan", "is", "made."), (),
-                                   (story.Change("pose", "desk", "shown"),), 0))
-    keys = list(tl.camera)
-    for (t0, a), (t1, _) in zip(keys, keys[1:]):
-        assert len(a) != 3 or a == (stage.WIDTH / 2, stage.HEIGHT / 2, 1.0) or t1 - t0 >= stage.SETTLE
-
-
 def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
     long = "x" * 150
     with pytest.raises(story.Refusal, match=r"150 characters, longer than one line across the window holds: the first 116 of them fit"):

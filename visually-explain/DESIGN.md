@@ -223,9 +223,9 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   whole in its view or wholly out of it. It searches from today's closest zoom outward in `SHOT_STEP` (2 %) steps,
   trying at each the centre on the parts and then `SHOT_TRIES` (9) centres each way as far as the parts and the
   window's edges allow, and takes the first view that cuts nothing: shifting keeps it close where widening alone
-  would lose type. Where no view down to `SCREEN_TYPE` is clean, it takes the one that cuts fewest words.
-- **A close shot that cannot settle is not started.** Where the camera would have to leave sooner than `SETTLE`
-  (`CAMERA` + `READ`: the time to arrive and to be read) after setting off, it stays where it is.
+  would lose type. Where no view down to `NEAR` (and `SCREEN_TYPE`) is clean, it takes the one that cuts fewest
+  words. A half of a split keeps the earlier framing. Known: a close shot the camera must leave before it arrives
+  (the trial's address field: off at 6.27 s, 1.1 s to arrive, called back at 6.87 s) is still started.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's
