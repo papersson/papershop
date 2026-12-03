@@ -411,27 +411,184 @@ def test_a_drawing_is_drawn_with_the_ways_exactly_as_without():
 
 
 def test_lit_follows_the_sentence():
-    """Under `strong`: a figure's text written in a sentence with a look is lit with it; a sentence that singles
-    nothing out (loan's "both windows now agree", a hold) holds nothing back."""
-    _, ch, d, tl = fixture("HASH", "strong")
+    """Under `strong`: a figure's look lights what it names and nothing more, as without the way (HASH, "Fifty leaves
+    nothing over": the title it writes stays at the quiet a film without the way leaves it at, not raised to full
+    strength); a sentence on the stage that singles nothing out (loan's "both windows now agree", a hold) holds
+    nothing back."""
     from film.pictures import figure as runtime
-    fig_tl = tl
-    tr = dict(fig_tl.tracks_of)["hashing"]
-    for t0, t1, parts in tr.looks:
-        wrote = {p for e in fig_tl.events if e.verb in ("write", "show") and t0 - 0.5 <= e.t0 <= t1 for p in e.parts}
-        assert wrote - set(parts) == set() or True
-    k = next(k for k, x in enumerate(ch.sentences) if any(c.verb == "f.write" for c in x.changes)
-             and any(c.verb == "f.look" for c in x.changes)) if any(
-        any(c.verb == "f.write" for c in x.changes) and any(c.verb == "f.look" for c in x.changes) for x in ch.sentences) else None
-    if k is not None:
+    lit = {}
+    for ways in ("", "strong"):
+        _, ch, d, tl = fixture("HASH", ways)
+        k = next(k for k, x in enumerate(ch.sentences) if x.text.startswith("Fifty leaves nothing"))
         t, i = stage.still(tl, k)
-        mo = runtime.moment(dict(t.figures)["hashing"], dict(t.tracks_of)["hashing"], i / stage.FPS)
-        written = {c.what for c in ch.sentences[k].changes if c.verb == "f.write"}
-        assert written <= set(mo.lit)
+        lit[ways] = runtime.moment(dict(t.figures)["hashing"], dict(t.tracks_of)["hashing"], i / stage.FPS).lit
+    assert lit["strong"] == lit[""] == ("mod",)
     plan, ch, d, tl = fixture("loan", "strong")
     k = next(k for k, x in enumerate(ch.sentences) if x.text.startswith("Both windows"))
     t, i = stage.still(tl, k)
     assert all(stage.light(a, i / stage.FPS) == 1 for a in tl.tracks)
+
+
+# A drawn figure with words in it (the DNS film, 39 s and 52 s) ---------------------------------------
+
+DNS_PLAN = """\
+T How DNS finds the address for a name
+R A resolver starts at the top of the name tree, and each server either points it one level further down or gives the address.
+X name to look up: www.example.com; the resolver has nothing cached. Step 1: it asks a root server, which does not give the address but refers it to the .com servers. Step 2: it asks a .com server, which refers it to the example.com name server, ns. Step 3: it asks the example.com name server, which answers that www.example.com is 192.0.2.7 (an illustrative documentation address). Three questions, two referrals, one answer.
+L night | quiet, precise
+W browser | the web browser where the name is typed | browser
+ title New Tab
+ url
+ field address_bar | Address | |
+F dns | the name typed in the browser, the resolver holding its question, and the name tree from root to example.com
+H 1 A resolver finds www.example.com by following referrals down from the root until one server knows the address. | DNS, resolver, root server, referral, .com server, name server | opens: the address bar with www.example.com, the resolver below it, the name tree quiet on the right | closes: all three questions drawn and 192.0.2.7 written on the resolver
+"""
+
+DNS_SVG = """\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="ink"/>
+    </marker>
+  </defs>
+  <g id="bar">
+    <rect x="140" y="130" width="520" height="110" rx="55" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="400" y="203" font-family="Geist Mono" font-size="48" text-anchor="middle">www.example.com</text>
+  </g>
+  <path id="typed" data-draw="" d="M 400 245 L 400 395" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <g id="resolver">
+    <rect x="140" y="410" width="520" height="270" rx="40" fill="accent2" stroke="ink" stroke-width="5"/>
+    <text x="400" y="515" font-family="Geist Mono" font-size="48" text-anchor="middle">www.example.com?</text>
+  </g>
+  <text id="note" data-hidden="" x="400" y="625" font-family="Geist Mono" font-size="50" text-anchor="middle">ask com</text>
+  <text id="resolver_label" data-hidden="" x="400" y="770" font-family="Geist" font-size="52" text-anchor="middle">resolver</text>
+  <path id="trunk_top" d="M 1250 265 L 1250 465" fill="none" stroke="muted" stroke-width="6" data-quiet=""/>
+  <path id="trunk_low" d="M 1250 615 L 1250 815" fill="none" stroke="muted" stroke-width="6" data-quiet=""/>
+  <g id="root" data-quiet="">
+    <rect x="1040" y="115" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="212" font-family="Geist Mono" font-size="64" text-anchor="middle">root</text>
+  </g>
+  <g id="com" data-quiet="">
+    <rect x="1040" y="465" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="562" font-family="Geist Mono" font-size="64" text-anchor="middle">com</text>
+  </g>
+  <g id="auth" data-quiet="">
+    <rect x="1040" y="815" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="910" font-family="Geist Mono" font-size="54" text-anchor="middle">example.com</text>
+  </g>
+  <text id="root_label" data-hidden="" x="1500" y="208" font-family="Geist" font-size="52">root server</text>
+  <text id="com_label" data-hidden="" x="1500" y="558" font-family="Geist" font-size="52">.com server</text>
+  <text id="auth_label" data-hidden="" x="1500" y="908" font-family="Geist" font-size="52">name server</text>
+  <path id="to_root" data-draw="" d="M 670 470 L 1020 210" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="to_com" data-draw="" d="M 670 545 L 1020 545" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="to_auth" data-draw="" d="M 670 620 L 1020 880" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+</svg>
+"""
+
+DNS = """\
+B A name goes in, and an address has to come out.
+S Say you want to open a page in your browser.
+> browser.shown
+S You type www.example.com, but your computer needs a numeric address before the page can load.
+> browser.address_bar (www.example.com) @type
+
+B Someone has to ask.
+S *DNS* is the internet's system that finds the address for a name.
+> dns.draw typed @DNS
+S The asking is done by a *resolver*, and ours has nothing saved yet.
+> dns.show resolver_label @asking
+> dns.look resolver, resolver_label @asking
+
+B The first question goes to the top.
+S It starts at the top of the name tree, with a *root server*.
+> dns.draw to_root @starts
+> dns.show root_label @top
+> dns.look root, root_label, to_root @top
+S The root gives no address, only a *referral*: ask the servers for com.
+> dns.show note @root
+> dns.look root, note @root
+S So the resolver asks a *.com server*, one that handles names ending in com.
+> dns.draw to_com @So
+> dns.show com_label @asks
+> dns.look com, com_label, to_com @asks
+S That server refers it again, one level lower, to example.com itself.
+> dns.write note (ask example.com) @server
+> dns.look com, note @server
+
+B The last stop knows.
+S Next comes example.com's own *name server*, called ns, which holds that domain's records.
+> dns.draw to_auth @Next
+> dns.show auth_label @comes
+> dns.look auth, auth_label, to_auth @comes
+S It answers: 192 dot 0 dot 2 dot 7.
+> dns.write note (192.0.2.7) @answers
+> dns.look auth, note @answers
+
+T Three questions, one answer
+
+B The whole trip.
+S Three questions went down the tree: two servers pointed lower, and the last one knew.
+> dns.look to_root, to_com, to_auth
+S Now the resolver holds 192 dot 0 dot 2 dot 7, and the page can load.
+> dns.look resolver, note, bar
+S That's the whole trip, start to finish, so thanks for listening, and happy browsing.
+> hold
+"""
+
+
+def dns(ways: str):
+    """The DNS film (a figure with words in its parts, on night) staged with the E line `ways`, without a voice."""
+    import test_figure as F
+    plan = story.parse_plan(with_ways(DNS_PLAN, ways), 1, {"dns": DNS_SVG})
+    ch = story.parse_chapter(DNS, plan, 1)
+    d = {i: screens.drawing(plan.screens[i]) for i in story.named(ch) & set(plan.cast) if i in plan.screens}
+    return ch, d, stage.stage(ch, plan, d, [F.speak(s) for s in ch.sentences], cast.look(plan))
+
+
+def strengths(svg: str) -> dict:
+    """Each text, shape and line of a frame -> how strongly it is drawn: its opacity times all its groups'."""
+    import xml.etree.ElementTree as ET
+    out = {}
+
+    def walk(n, o):
+        o *= float(n.get("opacity", "1"))
+        tag = n.tag.split("}")[-1]
+        if tag in ("text", "rect", "path"):
+            out[(tag, n.get("x"), n.get("y"), n.get("d"), n.text or "")] = round(o, 3)
+        for c in n:
+            walk(c, o)
+    walk(ET.fromstring(svg), 1.0)
+    return out
+
+
+def test_a_figure_with_words_is_drawn_with_the_ways_as_without_and_its_pointed_words_underlined():
+    """The DNS film at 39 s ("That server refers it again", com and the note looked at) and 52 s ("It answers", the
+    name server and the note): under `strong, underline` every part of the figure, its outlines and its words alike,
+    is drawn exactly as with no E line: the parts looked at lit with their own words at their strength, the rest at
+    the stage's own quiet (a part drawn quiet and not looked at quieter still, as without the way). Nothing goes to
+    a sixth, nothing quiet is raised, and the words looked at get the thin line, as strong as they are."""
+    ch, d, tl = dns("strong, underline")
+    _, d0, tl0 = dns("")
+    accent = tl.look.colours["accent"]
+    line = re.compile(rf'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" stroke="{accent}"[^>]*opacity="([\d.]+)"')
+    note = lambda texts: [v for (x, y, w), v in texts.items() if y == "625"]  # the note, written letter by letter
+    for start, word, box in (("That server", "com", (1040, 465)), ("It answers", "example.com", (1040, 815))):
+        k = next(k for k, s in enumerate(ch.sentences) if s.text.startswith(start))
+        (t, i), (t0, i0) = stage.still(tl, k), stage.still(tl0, k)
+        svg, plain = stage.frame(t, d, i), stage.frame(t0, d0, i0)
+        got, want = strengths(svg), strengths(plain)
+        assert got == want, sorted((key, got.get(key), want.get(key)) for key in got.keys() | want.keys()
+                                   if got.get(key) != want.get(key))
+        texts = {(key[4], key[2], key[1]): v for key, v in got.items() if key[0] == "text"}
+        by_word = {w: v for (w, _, _), v in texts.items()}
+        assert all(abs(v - stage.STRONG_TEXT) > 0.05 for v in texts.values()), texts
+        outline = got[("rect", str(box[0]), str(box[1]), None, "")]
+        assert by_word[word] == outline > by_word["root"], (by_word, outline)  # the pointed box's word at its strength
+        assert note(texts) and min(note(texts)) == 1.0  # the note is on the paper, not drawn quiet: at full strength
+        under = [(float(a), float(b), float(c), float(o)) for a, b, c, o in line.findall(svg)]
+        assert any(box[0] < x1 < x2 < box[0] + 420 and box[1] + 80 < y < box[1] + 150 and o == pytest.approx(by_word[word], abs=0.002)
+                   for x1, y, x2, o in under), (word, under)
+        assert any(150 < x1 < x2 < 650 and 625 < y < 660 and o == 1.0 for x1, y, x2, o in under), ("note", under)
 
 
 def test_unsaid_flags_a_sentence_that_names_what_is_held_back():
