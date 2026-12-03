@@ -267,11 +267,12 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
         ring = (ox + x * q - pad, oy + y * q - pad, w * q + 2 * pad, h * q + 2 * pad)
         if lit * 2 / FPS >= stage.READ - 1e-9:
             break  # read: how much longer it is lit does not matter
-        if "underline" in s.tl.look.ways:  # no ring is drawn: the underline is the light, and the part is read while
-            # its point is at full strength with where its ring would be wholly in view
+        if "underline" in s.tl.look.ways and f'data-mark="{a.id}.{part}"' in \
+                getattr(stage.frame, "__wrapped__", stage.frame)(s.tl, s.drawings, i):  # pointed text, underlined: the
+            # underline is the light, read while its point is at full strength with where its ring would be in view;
+            # a part that is not text keeps its ring, and is read as before the ways
             u = max((stage._window(t, p0, p1) for p0, p1, p, _ in a.points if p == part), default=0.0) * stage.presence(a, t)
-            drawn = f'data-mark="{a.id}.{part}"' in getattr(stage.frame, "__wrapped__", stage.frame)(s.tl, s.drawings, i)
-            lit += u >= 0.9 and drawn and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
+            lit += u >= 0.9 and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
                                            (0.0, 0.0, vw * z, vh * z), 1.0) for (vx, vy, vw, vh), z in views(s.tl, t))
             continue
         rings = s.frame(i)[2]
@@ -649,7 +650,30 @@ def manner(s: Seen) -> list[Finding]:
 
 # All of them ---------------------------------------------------------------------------------------------------
 
-RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner)
+def unsaid(s: Seen) -> list[Finding]:
+    """Under `strong` only: a sentence's words name something on screen that is held back while it is spoken (a
+    member by its id or instance name, or a value it shows), so its directions do not say what it is about. Names
+    are matched as whole words, a plural counting, as the story parser matches terms."""
+    if "strong" not in s.tl.look.ways:
+        return []
+    out = []
+    for k, (s0, s1) in enumerate(s.tl.sentences):
+        t, text = s0 + 0.75 * (s1 - s0), s.ch.sentences[k].text
+        for a, _, op in stage.scene(s.tl, t):
+            if a.kind == "link" or stage.presence(a, t) < 0.99 or stage.light(a, t) > 0.99:
+                continue
+            names = {a.id.partition(":")[2] or a.member.replace("_", " ")}
+            shown = [v for s_, e, v in a.values if s_ <= t] + [v for s_, _, _, v in a.points if v and s_ <= t] \
+                if a.kind != "code" else []
+            names |= {v for v in shown} | {w for v in shown for w in v.split() if w.isalpha() and len(w) > 2}
+            said = sorted(n for n in names if n.strip() and story._uses(text, n))
+            if said:
+                out.append(Finding(k, t, "unsaid", a.id, f"the sentence says {', '.join(map(repr, said))}, and {a.id} is held "
+                                   "back while it is spoken", f"name {a.id} in the sentence's changes, or say it another way"))
+    return out
+
+
+RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner, unsaid)
 
 
 def check(s: Seen) -> list[Finding]:

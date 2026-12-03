@@ -227,6 +227,11 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
     return got and got[0]  # the plan and its text with the look named
 
 
+STRONG_LINE = ("\nEvery thing a sentence is about is named in that sentence's changes (a pose, a point, a move, a "
+               "value, or a look in a figure), because whatever a sentence's changes do not name is pushed far back "
+               "while it is spoken.\n")
+
+
 def no_ways(text: str) -> str:
     """A plan as its writer wrote it, less any E line: the ways are the user's standing choice (`make --ways`),
     never the writer's, and no writer is told of them."""
@@ -282,6 +287,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
     prompt = (PROMPTS / "chapter.md").read_text().replace("{audience}", AUDIENCE)
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
+    if "strong" in plan.ways:  # the one thing a chapter's writer is told of the ways: what is not named goes far back
+        prompt += STRONG_LINE
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
     return write(prompt, lambda t: kept(t, plan, n, request), _expect(900), f"ch{n}", log, on_line)
 

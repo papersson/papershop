@@ -89,7 +89,7 @@ class Timeline(stage.Timeline):
                          for o in self.overlays if o.t0 < stop - 1e-6)
         quiet = self.look.quiet
         return dataclasses.replace(base, events=events, overlays=overlays,
-                                   tracks_of=tuple((f, tracks(fig, events, quiet)) for f, fig in self.figures))
+                                   tracks_of=tuple((f, tracks(fig, events, quiet, "strong" in self.look.ways)) for f, fig in self.figures))
 
 
 # Time ---------------------------------------------------------------------------------------------
@@ -228,7 +228,7 @@ def _moves(fig: notation.Figure, T: dict, t: float) -> dict:
     return moves
 
 
-def tracks(fig: notation.Figure, events, quiet: float) -> Tracks:
+def tracks(fig: notation.Figure, events, quiet: float, strong: bool = False) -> Tracks:
     init = notation.initial(fig)
     out: dict = {("level", p): [(-1e9, -1e9, quiet, quiet)] for p in fig.quiet}  # drawn quiet (data-quiet)
 
@@ -255,8 +255,10 @@ def tracks(fig: notation.Figure, events, quiet: float) -> Tracks:
             if e.verb == "write":
                 add(("text", p), e.t0, e.t1, e.value, init.text[p])
                 written.add(p)
-        if e.verb == "look":
-            looks.append((e.t0, e.t1, e.parts))
+        if e.verb == "look":  # under `strong`, all the sentence's own directions show, write or move is lit with it
+            also = tuple(p for o in events if strong and o.sentence == e.sentence and o.verb not in ("look", "hide", "quiet")
+                         for p in o.parts if p not in e.parts)
+            looks.append((e.t0, e.t1, e.parts + tuple(dict.fromkeys(also))))
     return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written))
 
 
@@ -355,13 +357,13 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
     lit, under = set(mo.lit), _holds(fig)
     least = lambda n: max([needs[x] for x in under[n][1]], default=0.0)  # its words still read, quiet
     strong, lines = "strong" in look.ways, []
-    if strong:  # held back hard (stage.STRONG_TEXT, STRONG_FILL): the floor that kept quiet words read is given up
+    if strong:  # words held back hard (stage.STRONG_TEXT): the floor that kept quiet words read is given up
         least = lambda n: 0.0
 
     def back(n: notation.Node, b: float) -> float:
-        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: words on down to a sixth,
-        a shape (a line as much as a mass) to a third."""
-        return 1 - b * (1 - (stage.STRONG_TEXT if n.tag == "text" else stage.STRONG_FILL))
+        """Under `strong`, what a shape or text held back by `b` (0 to 1) is drawn at: words on down to a sixth, a
+        shape as the figure draws it quiet without the way (a hard fade is for words)."""
+        return 1 - b * (1 - (stage.STRONG_TEXT if n.tag == "text" else look.quiet))
 
     def ref(v):
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
@@ -575,7 +577,7 @@ def _timeline(base, chapter, plan, plain, kinds, where, spoken, look) -> Timelin
     events = _events(chapter, spans, spoken)
     used = sorted({f for f in (chapter.figures or ()) if f})
     figs = tuple((f, plan.figures[f]) for f in used)
-    trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)
+    trs = tuple((f, tracks(plan.figures[f], events, look.quiet, "strong" in look.ways)) for f in used)
     fields = {f.name: getattr(base, f.name) for f in dataclasses.fields(stage.Timeline)}
     rests = []  # each sentence's, as the stills read them (stage.still), with its figure's changes in them
     for k, j in enumerate(where):
@@ -639,7 +641,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
         if o.kind != "figure":
             continue
         fig = plan.figures[o.what]
-        tr = tracks(fig, events, look.quiet)
+        tr = tracks(fig, events, look.quiet, "strong" in look.ways)
         t = o.t0
         while t < min(o.t1, seconds):
             if o.alpha(t) >= 0.999:

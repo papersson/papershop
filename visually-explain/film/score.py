@@ -54,6 +54,7 @@ RULES = {  # a finding's rule: (dimension, why there)
     "busy": ("eye", "something moves in too much of the chapter: the eye is pulled around"),
     "length": ("breath", "too short for its minutes: no time to digest"),
     "empty": ("picture", "nothing on screen while the narrator speaks"),
+    "unsaid": ("eye", "under `strong`, the sentence names what is held back: its directions miss what it is about"),
     "crowded": ("clean", "a figure keeps what earlier sentences built at full strength"),
     "small": ("look", "a window's type too small while it is read"),
     "tiny": ("look", "a member or words too small for a phone"),
