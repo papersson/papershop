@@ -403,6 +403,18 @@ def _overlaps(p, q) -> bool:
 
 # Motion: building the tracks ----------------------------------------------------------------------
 
+def _grow(changes, plan: story.Plan, drawings: dict[str, cast.Drawing]) -> None:
+    """Each window laid out to show whole every text a sentence points at or types (screens.grown): its drawing
+    in `drawings` is replaced for this chapter, so the frames drawn from them show it too. Kept when all fit."""
+    for sid in {c.who.split(":")[0] for c in changes if c.verb == "point"} & set(plan.screens) & set(drawings):
+        pointed = {}
+        for c in changes:
+            if c.verb == "point" and c.who.split(":")[0] == sid:
+                pointed[c.what] = max(pointed.get(c.what, ""), c.value, key=len)
+        if (g := screens.grown(plan.screens[sid], pointed)) != drawings[sid].screen:
+            drawings[sid] = screens.drawing(g)
+
+
 def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Drawing],
           spoken: list[words.Spoken], look: cast.Look) -> Timeline:
     if len(spoken) != len(chapter.sentences):
@@ -410,6 +422,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     spans, beat_out, seconds = _times(chapter, spoken)
     order, beats = _beats(chapter)
     changes = [(k, c) for k, s in enumerate(chapter.sentences) for c in s.changes]
+    _grow([c for _, c in changes], plan, drawings)
 
     # When each change begins and lands, and when each actor arrives, leaves, and stops being at home.
     onset, enter, first_move = {}, {}, {}

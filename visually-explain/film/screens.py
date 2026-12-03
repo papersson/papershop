@@ -9,6 +9,7 @@ in at each moment and `svg` sets them in place.
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 import math
 import re
@@ -42,6 +43,8 @@ MONO = 0.6          # Geist Mono's advance, in ems, every character; Geist draws
 ARROW = re.compile(r"<-+>?|-+>")
 FONTS = Path(__file__).resolve().parent / "fonts"  # the fonts the frames are drawn with
 MOST_LINES = 40     # notation lines a screen may have: more is no longer one window to look at
+LEADING = 8         # between the lines of a value set on more than one line
+LONGEST = W - 2 * PAD  # the widest a value may be: one line across the widest window, inside its margins
 
 # Each application in its own colours, close to what a person sees on their own screen.
 PALETTES = {
@@ -91,6 +94,7 @@ class Screen:
     columns: tuple[tuple[str, tuple[Item, ...]], ...] = ()  # (title, items)
     sheets: tuple[str, ...] = ()
     source: tuple[str, ...] = ()  # its lines as the plan wrote them
+    holds: tuple[tuple[str, str], ...] = ()  # (part, value) a chapter points at that its field would cut: see grown
 
     @property
     def address(self) -> bool:
@@ -147,6 +151,12 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
             raise story.Refusal(n, f"screen {sid}: {why}")
         if word not in KEYWORDS:
             fail(f"{word!r} is not a screen line; a line starts with one of {', '.join(KEYWORDS)}")
+        value = rest if word == "url" else f[2] if word == "prop" and len(f) > 2 else \
+            f[3] if word in ("field", "row") and len(f) > 3 else ""
+        size, room = (SMALL, W - 200) if word == "url" else (FONT, LONGEST)  # the address bar's slot at W
+        if (n_ := fits(value, size, room)) < len(value):
+            fail(f"the value {value!r} is {len(value)} characters, wider than a window shows on one line "
+                 f"({room} units at {size}); the first {n_} fit: write a shorter form of it")
         if word in ("title", "url", "banner", "heading", "line", "note"):
             s[word] = rest
         elif word in ("menu", "sidebar", "buttons", "sheets"):
@@ -255,6 +265,42 @@ def fit(text: str, width: float, size: float, font: str = "Geist") -> str:
     while cut and advance(cut.rstrip() + "…", size, font) > width:
         cut = cut[:-1]
     return cut.rstrip() + "…"
+
+
+def fits(text: str, size: float, room: float) -> int:
+    """How many of the text's characters fit on one line of `room` at `size`, in the family it is drawn in."""
+    n, font = len(text), family(text)
+    while n and advance(text[:n], size, font) > room:
+        n -= 1
+    return n
+
+
+def _defaults(s: Screen) -> dict[str, str]:
+    """What each part shows before anything is typed: the values the plan wrote."""
+    out = {i.id: i.value for _, items in s.columns for i in items if i.id}
+    if s.address:
+        out["url"] = s.url
+    if s.select:
+        out[s.select[0]] = s.select[1]
+    return out
+
+
+def grown(s: Screen, pointed: dict[str, str]) -> Screen:
+    """The screen laid out to show whole each value a chapter points at (part -> value, "" for the plan's own)
+    that its field would cut: a field grows to its column's edge, then the value goes on more lines. A screen
+    whose pointed values all fit is the very same screen, so its film is drawn as before."""
+    s = dataclasses.replace(s, holds=()) if s.holds else s
+    own, lay = _defaults(s), laid(s)
+    cut = {p: v or own.get(p, "") for p, v in pointed.items() if p in lay.slots}
+    cut = tuple(sorted((p, v) for p, v in cut.items() if v and fits(v, lay.slots[p][3], lay.slots[p][2]) < len(v)))
+    return dataclasses.replace(s, holds=cut) if cut else s
+
+
+def _more(value: str, width: float, size: float) -> float:
+    """The height a held value needs past its first line: nothing when it fits whole on one."""
+    if not value or fits(value, size, width) == len(value):
+        return 0.0
+    return (len(_wrap(value, width, size, family(value))) - 1) * (size + LEADING)
 
 
 @dataclass
@@ -406,7 +452,7 @@ def _layout(s: Screen, width: int) -> Layout:
         label_w = min(cw * LABELS, labels)
         need(cx + labels / LABELS)
         for i in items:
-            cy = _item(out, p, s.app, i, cx, cy, cw, label_w, need)
+            cy = _item(out, p, s.app, i, cx, cy, cw, label_w, need, dict(s.holds).get(i.id, ""))
         bottom = max(bottom, cy)
         cx += cw + gap
     if s.sheets:  # the workbook's sheet tabs along the bottom
@@ -437,10 +483,11 @@ def _layout(s: Screen, width: int) -> Layout:
     return out
 
 
-def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need) -> float:
+def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "") -> float:
     """An item laid out from (x, y) in a column w wide, saying through `need` how far right what it draws reaches;
     a value has the room of SCREEN_VALUE characters as wide as capitals are on average: ordinary text that long
-    fits whole, and anything wider is cut by its true measure."""
+    fits whole, and anything wider is cut by its true measure. A value a sentence is about (`held`, see grown)
+    is never cut: a field grows to its column's edge for it, then any part sets it on as many lines as it needs."""
     add = lambda svg, part=i.id: out.base.append((part, svg))
     value = story.SCREEN_VALUE * advance("ABCDEFGHIJKLMNOPQRSTUVWXYZ", FONT) / 26
     if i.kind == "section":
@@ -451,32 +498,38 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need) -> float:
         inset = 36 if "list" in i.flags else 18
         fw = SHORT if "short" in i.flags else w - label_w
         need(x + label_w + (SHORT if "short" in i.flags else max(value, advance(i.value, FONT, family(i.value))) + inset))
+        if held:
+            fw = max(fw, min(w - label_w, advance(held, FONT, family(held)) + inset))
+            need(x + label_w + fw)
+        more = _more(held, fw - inset, FONT)
         fill = p["readonly"] if "readonly" in i.flags else p["pick"] if "mandatory" in i.flags else p["input"]
-        svg = _text(x, y + 28, fit(i.label, label_w - GAP, FONT), FONT, p["text"]) + _rect(x + label_w, y + 4, fw, 34, fill, p["edge"], 1.4, 2)
+        svg = _text(x, y + 28, fit(i.label, label_w - GAP, FONT), FONT, p["text"]) + _rect(x + label_w, y + 4, fw, 34 + more, fill, p["edge"], 1.4, 2)
         if "list" in i.flags:
             svg += _caret(x + label_w + fw - 14, y + 20, p["muted"])
         add(svg)
-        out.boxes[i.id] = (x, y, label_w + fw, 42)
+        out.boxes[i.id] = (x, y, label_w + fw, 42 + more)
         out.slots[i.id] = (x + label_w + 10, y + 28, fw - inset, FONT, p["text"])
-        return y + ROW
+        return y + ROW + more
     if i.kind == "row":  # a form in a sheet: the label cell, the input cell, a comment
         lw, iw = w * 0.3, w * 0.28
         fill = "#F4B6C2" if "wrong" in i.flags else p["pick"] if "mandatory" in i.flags else p["input"]
-        svg = (_rect(x, y, lw, 40, p["readonly"]) + _text(x + 10, y + 27, fit(i.label, lw - 20, FONT - 1), FONT - 1, p["text"])
-               + _rect(x + lw, y, iw, 40, fill, p["edge"], 1) + _hline(x, y + 40, w, p["rule"]))
+        more = _more(held, iw - 20, FONT - 1)
+        svg = (_rect(x, y, lw, 40 + more, p["readonly"]) + _text(x + 10, y + 27, fit(i.label, lw - 20, FONT - 1), FONT - 1, p["text"])
+               + _rect(x + lw, y, iw, 40 + more, fill, p["edge"], 1) + _hline(x, y + 40 + more, w, p["rule"]))
         if i.extra:
             svg += _text(x + lw + iw + 14, y + 26, fit(i.extra[0], w - lw - iw - 24, SMALL - 1), SMALL - 1, p["muted"])
         add(svg)
-        out.boxes[i.id] = (x, y, lw + iw, 40)
+        out.boxes[i.id] = (x, y, lw + iw, 40 + more)
         out.slots[i.id] = (x + lw + 10, y + 27, iw - 20, FONT - 1, p["text"])
-        return y + 41
+        return y + 41 + more
     if i.kind == "prop":
         lw = w * PROP
         need(x + max((advance(i.label, FONT - 1) + 10) / PROP, max(value, advance(i.value, FONT - 1, family(i.value))) / (1 - PROP)))
-        add(_text(x, y + 28, fit(i.label, lw - 10, FONT - 1), FONT - 1, p["muted"]) + _hline(x, y + 44, w, p["rule"]))
-        out.boxes[i.id] = (x - 6, y + 2, w + 12, 42)
+        more = _more(held, w - lw, FONT - 1)
+        add(_text(x, y + 28, fit(i.label, lw - 10, FONT - 1), FONT - 1, p["muted"]) + _hline(x, y + 44 + more, w, p["rule"]))
+        out.boxes[i.id] = (x - 6, y + 2, w + 12, 42 + more)
         out.slots[i.id] = (x + lw, y + 28, w - lw, FONT - 1, p["accent"] if "approv" in i.value.lower() else p["text"])
-        return y + 46
+        return y + 46 + more
     if i.kind == "grid":
         gh, cols = 168, max(1, len(i.extra))
         svg = (_text(x, y + FONT + 4, i.label, FONT, p["head"], 600) if i.label else "")
@@ -496,7 +549,7 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need) -> float:
     rows = [r for line in i.extra for r in (_wrap(line, w - 50, size) or [""])]
     words = [advance(w_, size) for line in i.extra for w_ in line.split()]  # a word wider than the cap is broken
     need(x + max([advance(i.label, FONT), value] + words) + 50)  # its words, and a value, inside its lines' margins
-    h = 56 + len(rows) * (size + 9) + 12
+    h = 56 + len(rows) * (size + 9) + 12 + _more(held, w - 48, size)
     svg = (_rect(x, y, w, h, p["readonly"] if app != "browser" else "#FAFEFD", p["edge"], 1.2, 4) + _rect(x, y, 5, h, p["accent"])
            + _text(x + 24, y + 36, i.label, FONT, p["accent"], 600))
     svg += "".join(_text(x + 24, y + 70 + r * (size + 9), t, size, p["text"]) for r, t in enumerate(rows))
@@ -506,21 +559,21 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need) -> float:
     return y + h + 18
 
 
-def _wrap(text: str, width: float, size: float) -> list[str]:
+def _wrap(text: str, width: float, size: float, font: str = "Geist") -> list[str]:
     """Lines of at most `width`, broken between words, and inside a word wider than that."""
     out, cur = [], ""
-    for w_ in (piece for word in text.split() for piece in _pieces(word, width, size)):
-        if cur and advance(f"{cur} {w_}", size) > width:
+    for w_ in (piece for word in text.split() for piece in _pieces(word, width, size, font)):
+        if cur and advance(f"{cur} {w_}", size, font) > width:
             out, cur = out + [cur], w_
         else:
             cur = f"{cur} {w_}".strip()
     return out + [cur] if cur else out
 
 
-def _pieces(word: str, width: float, size: float) -> list[str]:
+def _pieces(word: str, width: float, size: float, font: str = "Geist") -> list[str]:
     out = [""]
     for ch in word:
-        if out[-1] and advance(out[-1] + ch, size) > width:
+        if out[-1] and advance(out[-1] + ch, size, font) > width:
             out.append("")
         out[-1] += ch
     return out
@@ -630,11 +683,7 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
     lit = (lit,) if isinstance(lit, str) else tuple(lit or ())
     lay = laid(s)
     p = PALETTES[s.app]
-    defaults = {i.id: i.value for _, items in s.columns for i in items if i.id}
-    if s.address:
-        defaults["url"] = s.url
-    if s.select:
-        defaults[s.select[0]] = s.select[1]
+    defaults, held = _defaults(s), dict(s.holds)
     words = []
     said = {i.id: " ".join(i.extra) for _, items in s.columns for i in items if i.kind == "message"}
     for part, (x, y, w, size, colour) in lay.slots.items():
@@ -642,9 +691,13 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
         if part in said and text and text in said[part]:
             continue  # a message already saying it: pointing at it is enough, the words are not written twice
         font = family(text)
-        whole = fit(text, w, size, font) if text else ""
-        if shown := whole[:math.ceil(len(whole) * u)]:
-            words.append((part, _text(x, y, shown, size, colour, 500 if part in values else 400, family=font)))
+        lines = _wrap(text, w, size, font) if part in held and fits(text, size, w) < len(text) else \
+            [fit(text, w, size, font)] if text else []
+        n = math.ceil(sum(map(len, lines)) * u)  # typed as it is said, line after line
+        for r, line in enumerate(lines):
+            if shown := line[:max(0, n)]:
+                words.append((part, _text(x, y + r * (size + LEADING), shown, size, colour, 500 if part in values else 400, family=font)))
+            n -= len(line)
     def layer(which) -> str:
         return "".join(g for part, g in lay.base if which(part)) + "".join(g for part, g in words if which(part))
     if veil:

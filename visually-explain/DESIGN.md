@@ -201,6 +201,19 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too.
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
+- **Close, and whole.** The text a sentence points at or types into a field, row, property or message is never
+  cut, by its field or by the frame (a neighbour it is not about may still end in an ellipsis). Before a chapter
+  is staged, each window is laid out for the longest value each pointed part is given (`screens.grown`): a field
+  too narrow for it grows to its column's edge, as a form's field may, and what still does not fit is set on more
+  lines (`LEADING` 8 units apart), its box taller and the items under it lower. The address bar needs neither: it
+  is as wide as the window, as a real one is, and holds 1400 units, about 165 lowercase characters. The camera then frames
+  the grown part with `SCREEN_CONTEXT` round it, as close as `SCREEN_CLOSE` and no closer than the whole of it
+  allows, never under `SCREEN_TYPE`. A window whose pointed texts all fit is the very same window, so its film is
+  the same frame for frame. The limit: a value the plan writes into a window is refused, with its line, its
+  length and how many of its characters fit, when one line of it is wider than `LONGEST` (the widest window, 1600
+  units, less its margins: 1532 units, about 145 characters of lowercase text at body type); more lines than that
+  is no longer a field. A value a chapter types is held to `SCREEN_VALUE` (40 characters), which always fits.
+  Known: a grid's cell and the toolbar's select keep their width and still cut a longer value.
 - **A window on a dark ground** keeps its application's light interior: quiet, or beside a field being read, it is
   drawn whole under a veil of the ground's lightness (`VEIL_QUIET`, `VEIL_POINTED`), never faded into the ground,
   which turned it into a grey slab; on a light ground it fades as before. The ring round its field is the look's

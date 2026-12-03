@@ -732,3 +732,64 @@ def test_a_window_on_a_dark_ground_is_set_back_under_a_veil_and_keeps_its_outlin
     assert "<g opacity" not in quiet and quiet.endswith(f'fill="#010203" opacity="{stage.VEIL_QUIET:.3f}"/>')
     assert quiet.startswith(screens.svg(s, {}))  # the window whole, as the application has it, then the veil
     assert stage.dark(night) and not stage.dark(cast.look(p, "paper"))
+
+
+# Close, and whole: the text a sentence is about is never cut, by its field or by the frame.
+
+TALK = " column Talk\n message chat | Desk | Ask at the counter\n"  # a third column: each field narrower, so a value wraps
+
+
+@pytest.mark.parametrize("value, more", [("12", ""), ("2026-12-15 at noon", ""), (NAME, ""), (NAME, TALK)])
+def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_sentence(value, more):
+    """A short field (room for a day) given a short, a medium and a long value, and a long one in a narrow
+    column: the field grows to it or sets it on more lines, and the still shows every character of it inside
+    the ringed field, inside the view, at no less than the least type, with no ellipsis."""
+    p = story.parse_plan(PLAN.replace(" field due | Due date | readonly\n", " field due | Due date | short\n")
+                         .replace(" column Notes\n", more + " column Notes\n"), 1)
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here.", story.Change("point", "desk", "due", value, word=1)),
+                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+    tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
+    at, i = stage.still(tl, 0)
+    rings, texts = _seen(stage.frame(at, drawings, i), tl.look.colours["accent"])
+    ring, _, view = next(r for r in rings if r[1] > 0.5)
+    lines = [(x, y, px, t) for x, y, px, op, v, t in texts if v == view and _inside((x, y - 1, 1, 1), ring)
+             and t.replace(" ", "") in value.replace(" ", "")]
+    assert "".join(t for *_, t in lines).replace(" ", "") == value.replace(" ", "")
+    for x, y, px, t in lines:
+        box = (x, y - 0.75 * px, screens.advance(t, px, screens.family(t)), px)
+        assert "…" not in t and _inside(box, ring) and _inside(box, view) and px >= stage.SCREEN_TYPE - 0.01, (t, box, ring, px)
+    if more:
+        assert len(lines) > 1  # set on more lines in a narrow column, never cut
+    if value == "12":
+        assert drawings["desk"].screen is p.screens["desk"]  # it fits: the very window it was
+
+
+def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
+    long = "x" * 150
+    with pytest.raises(story.Refusal, match=r"150 characters, wider than a window shows on one line \(1532 units at 21\); the first \d+ fit"):
+        story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", f" field patron | Patron | | {long}"), 1)
+    n = screens.fits(long, screens.FONT, screens.LONGEST)
+    assert screens.advance(long[:n], screens.FONT) <= screens.LONGEST < screens.advance(long[:n + 1], screens.FONT)
+    assert screens.fits("W" * story.SCREEN_VALUE, screens.FONT, screens.LONGEST) == story.SCREEN_VALUE  # a typed value always fits
+
+
+@pytest.mark.parametrize("plan_file, chapter_file", [("loan/plan.txt", "loan/ch1.txt"), ("windows/run1-plan.txt", "windows/run1-ch1.txt"),
+                                                     ("windows/run3-plan.txt", "windows/run3-ch1.txt")])
+def test_a_fixture_whose_pointed_texts_fit_keeps_the_very_same_windows(plan_file, chapter_file):
+    """Every window in the fixtures shows its pointed texts whole already, so the stage keeps each drawing as
+    it was: the same Screen, laid out the same, so every frame is the same frame."""
+    root = Path(__file__).parent / "fixtures"
+    p = story.parse_plan((root / plan_file).read_text(), 1)
+    changes, words_ = [], ()
+    for line in (root / chapter_file).read_text().splitlines():
+        if line.startswith("S "):
+            words_ = story.split_words(line[2:])
+        elif line.startswith("> "):
+            changes.append(story._change(line[2:], p, words_, lambda why: pytest.fail(why)))
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    kept = dict(drawings)
+    stage._grow(changes, p, drawings)
+    assert any(c.verb == "point" and c.who in p.screens for c in changes)
+    assert all(drawings[i] is kept[i] for i in kept)
