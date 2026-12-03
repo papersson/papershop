@@ -206,18 +206,15 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
 - **Quiet stays readable.** A quiet member's ink keeps 4.5:1 against the paper (`cast.QUIET_INK`) and
   no line is under 3 px at 1080p (`LINE_MIN`), a thin one too. A film may give the first up on its own choice:
 - **The ways a film chooses (`E`).** Lighting what the sentence is about is the signaling principle (a cue that
-  points at what matters); keeping the rest visible, pushed back, is focus plus context. `strong` is a hard fade
-  for the words of code and windows: wherever the stage holds something back (a quiet member, the rest of a pointed
-  member, the code lines around a marked one, a quiet code panel), its words (code lines, labels, numbers, values)
-  go to `STRONG_TEXT` (a sixth), still there, while every drawing (members, parts, outlines, fills, arrows) is drawn
-  exactly as without the way, at the look's own quiet: in every pair of a drawing the owner picked the stage's own
-  way. A figure is a drawing with its words in it, and `strong` leaves all of it as without the way: the parts a
-  `look` names kept at their own strength with their words (full for a part drawn at full strength, its drawn
-  quiet for a part drawn quiet: a look does not raise it, it keeps the rest from going quieter round it), the rest
-  quiet to the stage's ordinary level, outlines and words alike (a part drawn quiet and outside the look quieter
-  still, as without), a look singling out what it names and nothing its sentence writes or shows besides. Holding a figure's words to a sixth dimmed the very word looked at in a part
-  drawn quiet, raised the quiet parts' outlines to one strength and sent every side label back (the DNS film; he
-  picked that film without the ways "by a decent margin"). A window on a dark ground is veiled to a third
+  points at what matters); keeping the rest visible, pushed back, is focus plus context. The ways are for the stage:
+  under any E line a drawn figure is drawn exactly as with none, since it leads the eye by its own lighting (the
+  owner, of the DNS film without the ways: "It guided the eye well even without the underlining"); a figure that
+  wants a line under one word draws that line as a part of its own and brings it on with `draw`. `strong` is a hard
+  fade for words only: wherever the stage holds something back (a quiet member, the rest of a pointed member,
+  the code lines around a marked one, a quiet code panel), its
+  words (code lines, labels, numbers, values) go to `STRONG_TEXT` (a sixth), still there, while every drawing
+  (members, parts, outlines, fills, arrows) is drawn exactly as without the way, at the look's own quiet: in every
+  pair of a drawing the owner picked the stage's own way. A window on a dark ground is veiled to a third
   (`STRONG_FILL`) with its pointed field on its own body (he picked that); on a light ground its words are not yet
   held apart from it. Held words are seen, not read: lint's `tiny` does not hold a text drawn under `lint.HELD` to
   the reading size, and the card still counts it as shown. `underline` puts a line under pointed text in place of
@@ -225,12 +222,8 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
   said of a part (its pill or its label), a window's field (a part taller than two lines of its type, a grid, is
   not text), a marked code line's typed text in place of its band (a line is the least of code a sentence can
-  point at; a token inside one is not a direction), a figure's `<text>` looked at (or the one text shown in a part looked
-  at), drawn as strong as the words over it, which stay as without the way; a figure's line runs under exactly the
-  word's ink (Geist's outlines and pair kerning, `screens.ink_span`), `UNDER_GAP` under the deepest tail of the font
-  (`INK_DESCENT`) so it is the same distance under every word and never touches a g or p, goes with the old word and
-  comes with the new while a `write` changes it, and is not drawn under a text turned off the horizontal. Each line is as wide as the words shown at that moment (the value said, "owl" of "owl 7"; a field's value,
-  not its box; a rewritten text as it reads now) and in the accent moved until it keeps 3:1 on what is behind it. A
+  point at; a token inside one is not a direction). Each line is as wide as the words shown at that moment (the
+  value said, "owl" of "owl 7"; a field's value, not its box) and in the accent moved until it keeps 3:1 on what is behind it. A
   block in a window (a grid, a note) keeps its ring too. With either way, a mark ends with its sentence as a point
   does, and pointed text is drawn whole from its pointing's first frame, so its words never dip. Under `strong` a
   member is lit when the sentence names it or it rests in the very part pointed at, not because it rests in a member
@@ -239,7 +232,7 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   strength where its ring would be, wholly in view); anything else is read by its ring, as before the ways.
 - **What `strong` asks of a film.** It pushes the words of everything a sentence's directions do not name far back,
   so it asks for directions that name what each sentence is about: everything a sentence poses, points at, moves,
-  types, writes or shows on the stage is lit while it is spoken (in a figure only what its `look` names), and a sentence that singles nothing out (a `hold`, a summing-up)
+  types, writes or shows is lit while it is spoken, and a sentence that singles nothing out (a `hold`, a summing-up)
   holds nothing back. Where the words name something on screen whose words are held back ("owl never moved"), lint says
   so (`unsaid`, under `strong` only), and the chapter's writer, in a film with `strong`, is told the one line
   `writers.STRONG_LINE`. A value an earlier sentence wrote on a member the sentence lights stays at that member's
