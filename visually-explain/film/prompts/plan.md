@@ -51,7 +51,7 @@ W <id> | <what it stands for> | <windows, browser or excel>
  sheets <the open sheet>, <sheet>      (a workbook's sheet tabs)
 H <n> <the chapter's one point, one sentence> | <the terms it introduces, comma separated> | opens: <the picture it opens on> | closes: <the picture it closes on>
 
-The look: choose the ground for the subject and its mood, so films differ. Each draws everything in a few named colours, and the subject must be drawable in them:
+The look: the ground is night unless the request asks for another look (on paper, a light film, cut paper, its own colours). Each draws everything in a few named colours, and the subject must be drawable in them:
 - paper: ink line on warm paper with a pale wash, like a good textbook; calm and exact, for mechanisms, history, anything a page explains well; it has no strong blue, red or green of its own.
 - night: thin light line on blue-black, like a technical drawing on a dark screen; for software, networks, data and machines.
 - cut: flat shapes cut from coloured paper on a deep ground, cream type, one bright colour; bold and playful, for biology, everyday things and processes with pieces.

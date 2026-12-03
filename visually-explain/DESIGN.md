@@ -70,11 +70,12 @@ say: the X line and the closing picture keep only what the film says and shows (
 to 214 words and were refused), and a chapter introduces at most six terms, the rest staying out of the film.
 
 - `T` title. `R` the mechanism as one rule. `X` the one example with its values worked out.
-- `L` the film's look: `L night | cool, glassy`, the ground the writer chose for the subject (`paper`, `night`,
-  `cut` or `words`, each described in a sentence in `prompts/plan.md`), then mood words that steer the line, the
-  drawers and, in `words`, the colours. Where the writer names none, `writers.plan` writes in the one the title
-  picks (`cast.pick`), so plan.txt always names its film's look and the film keeps it whatever the defaults
-  become. In this bar form a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
+- `L` the film's look: `L paper | warm, calm`, the ground (`paper`, `night`, `cut` or `words`, each described in
+  a sentence in `prompts/plan.md`), then mood words that steer the line, the drawers and, in `words`, the colours.
+  The ground is night unless the request asks for another look: the owner's rule is one flat, dark ground for all
+  his films. `writers.plan` keeps night, or no look named, as nothing before the bar (`L | quiet, precise`): the
+  one ground (`cast.GROUND`), night's own colours for every title, only its accent moving with the title.
+  In the bar form with a look named a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
   ground from sand through cream to a yellowed ivory or a warm grey (hue 65 to 97, chroma up to 0.022, a little
   lighter than the old paper so a window's outline steps 30 grey levels off it); night's from a cool blue-black
   through indigo-black (hue 234 to 284) to a cool charcoal; cut's indigo turned toward teal or plum; each with an
@@ -82,7 +83,7 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   tells. A line without the bar is a plan from before looks were named: it keeps exactly the look it was made in
   (the direction its first word names, else `cast.DIRECTION`, paper), unvaried. Before the bar stands a look, read
   through a writer's slips (`**night**`, `night.`, `the night` are night: `cast.read_head`), or nothing; for a look
-  that does not exist (`neon`) `writers.plan` takes the title's pick: a slip never costs a writer turn or a second
+  that does not exist (`neon`) `writers.plan` takes the one ground: a slip never costs a writer turn or a second
   round of drawings. In a plan.txt edited by hand, a look that does not exist is refused, so the typo is fixed.
 - **Changing a film's look by hand** keeps its drawings, which were drawn in the old look's manner (each says which
   on its first line, `# drawn for: paper`). Between paper and night they stay right; into or out of `cut` (or a

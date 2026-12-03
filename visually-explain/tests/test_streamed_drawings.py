@@ -10,18 +10,17 @@ from film import make, story, writers
 from test_make import Film, run
 
 
-@pytest.mark.parametrize("slip, kept", [("**night** | cool", "night | cool"), ("night. | cool", "night | cool"),
-                                        ("night: | cool", "night | cool"), ("the night | cool", "night | cool"),
-                                        ("neon | calm", "{pick} | calm"), ("night | cool", "night | cool")])
+@pytest.mark.parametrize("slip, kept", [("**night** | cool", "| cool"), ("night. | cool", "| cool"),
+                                        ("night: | cool", "| cool"), ("the night | cool", "| cool"),
+                                        ("neon | calm", "| calm"), ("night | cool", "| cool"), ("**paper** | warm", "paper | warm")])
 def test_a_slip_in_the_look_line_is_read_and_costs_nothing(monkeypatch, tmp_path, capsys, slip, kept):
     """Breaker 1, round two, C: a slip was refused, repaired by a second writer turn, and every member drawn twice.
-    Now writers.plan reads it (cast.read_head) or, for a look that does not exist, takes the title's pick, before the
-    plan is parsed: no refusal, and the drawings started while the slip streamed are for the line the film keeps."""
-    from film import cast
+    Now writers.plan reads it (cast.read_head) or, for night or a look that does not exist, keeps the one ground
+    (nothing before the bar), before the plan is parsed: no refusal, and the drawings started while the slip
+    streamed are for the line the film keeps."""
     f = Film(monkeypatch, tmp_path)
     old = next(x for x in f.plan_text.splitlines() if x.startswith("L "))
     f.plan_text = f.plan_text.replace(old, f"L {slip}", 1)
-    title = next(x[2:] for x in f.plan_text.splitlines() if x.startswith("T "))
 
     def plan(request, minutes, source=None, log=print, on_line=None, audience=None):
         for line in f.plan_text.splitlines():  # streams the slipped lines, as the writer wrote them
@@ -33,7 +32,7 @@ def test_a_slip_in_the_look_line_is_read_and_costs_nothing(monkeypatch, tmp_path
     run(make.make("hash collisions", 1, tmp_path / "film"), capsys)
     starts = [e for _, e in f.events if e.startswith("draw ")]
     assert len(starts) == len(set(starts)), f"L {slip!r}: {starts}"
-    assert f"\nL {kept.format(pick=cast.pick(title))}\n" in (tmp_path / "film" / "plan.txt").read_text()
+    assert f"\nL {kept}\n" in (tmp_path / "film" / "plan.txt").read_text()
 
 
 @pytest.mark.parametrize("line", ["warm, mechanical", "night | cool", "Night | cool", "night, cool", " | calm"])
