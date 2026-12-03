@@ -1252,13 +1252,12 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
         ring = (f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
                 f'width="{w * k + 4 * RING:.1f}" height="{h * k + 4 * RING:.1f}" rx="{2.5 * RING}" fill="none" '
                 f'stroke="{col["accent"]}" stroke-width="{RING}"/>')
-        said = any(p == part and v for s, _, p, v in a.points if s <= t)
-        if not (under and (lit_words or said)):  # not text: the stage's own close ring, as a film without the ways
+        if not (under and lit_words):  # not the label's words: the stage's own close ring, as without the ways (a
+            # value said of the part is underlined on its pill, below, as well)
             out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>{ring}</g>')
         else:  # text: the part whole from the first frame of its pointing, so its words never dip, and underlined
             out.append(f'<g opacity="{op:.3f}" transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>')
-            if lit_words:  # (a value said of it is underlined on its pill, below)
-                out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
+            out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
         x, y, w, h = _said(d, part, text, k, any(_overlaps(px(_said(d, part, text, k)), q) for q in taken))
