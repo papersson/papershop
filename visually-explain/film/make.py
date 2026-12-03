@@ -307,10 +307,10 @@ async def redo(root: Path, n: int, note: str | None) -> None:
 
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    done = await asyncio.gather(*(
-        chapter(film, k, (lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"))
-                if k == n else kept(k),
-                fresh=k == n) for k in range(1, len(plan.heads) + 1)))
+    await chapter(film, n, lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}"),
+                  fresh=True)
+    film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
+    done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
 
 

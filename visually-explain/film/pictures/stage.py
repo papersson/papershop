@@ -729,6 +729,46 @@ def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
     return box
 
 
+def _cut(b, cx, cy, vx, vy) -> bool:
+    """True where the view centred at (cx, cy), vx by vy each side, takes some of box b and not all of it."""
+    return not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
+        and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
+
+
+SETTLE = CAMERA + READ  # s a close shot needs before the camera must leave: to arrive, and to be read
+SHOT_STEP = 1.02  # a window's close shot steps out by this, from the closest: fine enough to keep it close
+SHOT_TRIES = 9    # centres tried on each axis at each step, the pointed parts' own first, then shifted
+
+
+def _read_close(z, least, tall, hb, core, words, others):
+    """The closest view of a window read close, from zoom z down to `least`, that keeps `core` (the pointed parts and
+    their labels) whole, every other member wholly in or out, and cuts none of the window's `words`: at each step the
+    centre on the parts first, then shifted as far as the parts and the window's edges allow. Where none cuts no word,
+    the view that cuts the fewest (never the parts' own); None where the parts fit no view."""
+    def spots(c, size, half, lo, span):
+        if 2 * half >= span:
+            return [lo + span / 2]
+        a, b = max(c + size - half, lo + half), min(c + half, lo + span - half)
+        if a > b + 1e-6:
+            return []
+        mid = min(max(c + size / 2, a), b)
+        return [mid] + [a + (b - a) * i / (SHOT_TRIES - 1) for i in range(SHOT_TRIES)]
+    best = None
+    while z >= least:
+        vx, vy = WIDTH / (2 * z), tall / (2 * z)
+        xs, ys = spots(core[0], core[2], vx, hb[0], hb[2]), spots(core[1], core[3], vy, hb[1], hb[3])
+        for cx, cy in sorted(((x, y) for x in xs for y in ys), key=lambda p: abs(p[0] - xs[0]) / vx + abs(p[1] - ys[0]) / vy):
+            if any(_cut(o, cx, cy, vx, vy) for o in others):
+                continue
+            n = sum(_cut(w, cx, cy, vx, vy) for w in words)
+            if n == 0:
+                return cx, cy, z
+            if best is None or n < best[0]:
+                best = (n, (cx, cy, z))
+        z /= SHOT_STEP
+    return best[1] if best else None
+
+
 def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
     """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
     something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
@@ -753,6 +793,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             x, y, w, h = functools.reduce(_union, (_extent(d, p) for p in parts))
             cxm, cym = SCREEN_CONTEXT
             box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
+            core = (hb[0] + x * k, hb[1] + y * k, w * k, h * k)  # what must be whole: the pointed parts, labels and all
             least = max(NEAR, SCREEN_SCALE / k)
         elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
@@ -765,26 +806,24 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             dock = docked(o, t)
             if dock.split(".")[0] == host and (host not in wide or dock == f"{host}.{part}"):
                 box, _ = _union(box, _reach(o, t, ob, drawings[o.member], boxes)), inside.add(i)
+                core = _union(core, _reach(o, t, ob, drawings[o.member], boxes)) if d.screen is not None and part in d.pivots else None
         if host not in wide and d.screen is None:
             box = _union(box, _reach(a, t, hb, d, boxes))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
-        # a window's every text, the values typed so far and those this shot is for: each whole in the view or out
-        words = [] if d.screen is None else [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
-                                             for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
-        first = None
+        others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
+        if d.screen is not None and part in d.pivots:
+            words = [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
+                     for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
+            return _read_close(z, least, tall, hb, core, words, others)
         while z >= least:
             vx, vy = WIDTH / (2 * z), tall / (2 * z)
             if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
                 cx, cy = within(cx, vx, hb[0], hb[2]), within(cy, vy, hb[1], hb[3])
-            cut = lambda b: not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
-                and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
-            if not any(cut(ob) for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"):
-                first = first or (cx, cy, z)
-                if not any(cut(b) for b in words):
-                    return cx, cy, z
-            z /= 1.04  # a wider view, until whoever or whatever words were cut are wholly in it
-        return first  # no view at the least type cuts no word: the part and its label whole, a neighbour cut
+            if not any(_cut(ob, cx, cy, vx, vy) for ob in others):
+                return cx, cy, z
+            z /= 1.04  # a wider view, until whoever was cut is wholly in it
+        return None
 
     screen = lambda h: getattr(drawings.get(h.split(":")[0]), "screen", None) is not None
 
@@ -853,7 +892,10 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         if on:  # the end is held on the whole stage
             out.append((spans[ks[-1]][1] + (0.05 if len(on) == 2 or b + 1 == len(chapter.beats) else REST * 0.6), home))
         keys += out
-    return tuple(sorted(keys, key=lambda e: e[0]))
+    keys.sort(key=lambda e: e[0])
+    # a close shot that must leave before it has arrived and been read for READ is not started: the camera stays
+    return tuple(e for i, e in enumerate(keys) if not (len(e[1]) == 3 and e[1] != home and i + 1 < len(keys)
+                                                       and keys[i + 1][0] - e[0] < SETTLE))
 
 
 def camera(timeline: Timeline, t: float) -> tuple:

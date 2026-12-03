@@ -184,6 +184,26 @@ def test_redo_writes_one_chapter_again_and_reuses_the_others(monkeypatch, tmp_pa
     assert "slot" in m["sentences"][0]["text"] and "chain" in m["sentences"][15]["text"]
 
 
+def test_redo_lays_its_chapters_out_for_the_whole_film_as_render_does(monkeypatch, tmp_path, capsys):
+    """Every chapter redo makes after writing its one is staged with every chapter's changes, as render stages
+    them: so a window is laid out the same by both, and never changes shape between chapters."""
+    Film(monkeypatch, tmp_path, chapters=2)
+    film = tmp_path / "film"
+    run(make.make("hash collisions", 2, film), capsys)
+    seen, chapter = {}, make.chapter
+
+    async def spy(f, n, text, fresh=False):
+        seen.setdefault(fresh, []).append(f.every)
+        return await chapter(f, n, text, fresh)
+    monkeypatch.setattr(make, "chapter", spy)
+    run(make.redo(film, 1, "slower, please"), capsys)
+    whole = make._every(make.from_disk(make.Folder(film))[1])
+    assert whole and seen[False] == [whole, whole]
+    seen.clear()
+    run(make.render(film), capsys)
+    assert seen[False] == [whole, whole]
+
+
 def test_a_new_film_starts_from_its_request(monkeypatch, tmp_path, capsys):
     """The same request again, in another folder: nothing is taken from the first film."""
     f = Film(monkeypatch, tmp_path)

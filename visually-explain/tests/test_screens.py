@@ -784,6 +784,54 @@ def test_a_settled_close_shot_cuts_no_word_of_its_window_at_the_frames_edge():
         assert out or _inside((x, y, w, h), view, tol=2.0), word
 
 
+def _uncut(tl, drawings, t):
+    """The words of a frame the frame's edge cuts, as the frame draws them."""
+    _, texts = _seen(stage.frame(tl, drawings, round(t * stage.FPS)), tl.look.colours["accent"])
+    out = []
+    for x, y, px, op, v, w in texts:
+        b = (x, y - 0.75 * px, screens.advance(w, px), px)
+        if op > 0.05 and w.strip() and not (b[0] + b[2] <= 0 or b[0] >= stage.WIDTH or b[1] + b[3] <= 0 or b[1] >= stage.HEIGHT) \
+                and not _inside(b, (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT)), tol=2.0):
+            out.append(w)
+    return out
+
+
+def test_a_settled_shot_of_a_wrapped_value_cuts_none_of_its_lines():
+    p = story.parse_plan(PLAN.replace(" column Notes\n", TALK + " column Notes\n")
+                         .replace(" field due | Due date | readonly\n", " field due | Due date | short\n"), 1)
+    drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
+    sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
+    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here, all of it, slowly and with care, as said.",
+                                        story.Change("point", "desk", "due", NAME, word=1)),
+                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+    tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
+    assert len(dict(drawings["desk"].screen.holds)) == 1 and drawings["desk"].screen != p.screens["desk"]
+    t, aim = next((t, aim) for t, aim in tl.camera if len(aim) == 3 and aim[2] > 1.0)
+    assert _uncut(tl, drawings, t + stage.CAMERA + 0.05) == []
+
+
+def test_the_closest_clean_view_is_found_by_shifting_where_widening_alone_fails():
+    """A word straddles the left edge of the view centred on the field; at this zoom, the least, a view shifted
+    right still holds the whole field and cuts nothing, and it is the one taken."""
+    hb, core, word = (0.0, 0.0, 4000.0, 2000.0), (1800.0, 900.0, 200.0, 60.0), (1350.0, 900.0, 100.0, 30.0)
+    cx, cy, z = stage._read_close(2.0, 2.0, stage.HEIGHT, hb, core, [word, (1810.0, 910.0, 150.0, 30.0)], [])
+    vx, vy = stage.WIDTH / 4, stage.HEIGHT / 4
+    assert z == 2.0 and not stage._cut(word, cx, cy, vx, vy) and cx - vx <= core[0] and core[0] + core[2] <= cx + vx
+    assert stage._read_close(2.0, 2.0, stage.HEIGHT, hb, (0.0, 0.0, 3000.0, 60.0), [], []) is None  # the field fits no view
+
+
+def test_a_close_shot_that_cannot_settle_is_not_started():
+    """A shot that would have to leave sooner than it takes to arrive and be read is dropped: the camera stays."""
+    assert stage.SETTLE == stage.CAMERA + stage.READ
+    tl, _ = _staged(story.Sentence("The patron is here.", ("The", "patron", "is", "here."), (),
+                                   (story.Change("point", "desk", "patron", word=1),), 0),
+                    story.Sentence("Then the loan is made.", ("Then", "the", "loan", "is", "made."), (),
+                                   (story.Change("pose", "desk", "shown"),), 0))
+    keys = list(tl.camera)
+    for (t0, a), (t1, _) in zip(keys, keys[1:]):
+        assert len(a) != 3 or a == (stage.WIDTH / 2, stage.HEIGHT / 2, 1.0) or t1 - t0 >= stage.SETTLE
+
+
 def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits():
     long = "x" * 150
     with pytest.raises(story.Refusal, match=r"150 characters, longer than one line across the window holds: the first 116 of them fit"):
