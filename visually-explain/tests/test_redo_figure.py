@@ -16,6 +16,21 @@ NEW = swap(HASH, "> hashing.look sum\n", "> hashing.look sum\n> hashing.draw bac
 ARROW = '<path id="back_arrow" data-draw="" d="M 1400 1000 L 300 1000" fill="none" stroke="ink" stroke-width="6"/>'
 
 
+class Staged:
+    """A chapter as lint.seen stages it, faked: the folder's chapter as parsed, and its text and figure for repr."""
+
+    def __init__(self, root):
+        self.text = (root / "ch1.txt").read_text() + (root / "cast/hashing.svg").read_text()
+        self.ch = story.parse_chapter((root / "ch1.txt").read_text(), make.Folder(root).plan(), 1, idle=False)
+
+    def __repr__(self):
+        return self.text
+
+
+def parsed(text: str) -> story.Chapter:
+    return story.parse_chapter(text, story.parse_plan(HASH_PLAN, 1, SVG), 1)
+
+
 class Redo:
     """A film folder with the hash figure, and fakes for the writer, the drawer, lint and the chapter's making.
     The writer gives `chapter` (or, given a list, its first answer and then its repaired one), as writers.write does:
@@ -42,12 +57,12 @@ class Redo:
 
         def seen(root, only=None):
             self.lints.append("film" if self.lints else "last")
-            return [(root / "ch1.txt").read_text() + (root / "cast/hashing.svg").read_text()]
+            return [Staged(root)]
         mp.setattr(make.lint, "seen", seen)
         mp.setattr(make, "findings_of", lambda seens: [((k, i), v) for k, v in self.lint.items()
                                                        for i in range(repr(seens).count(k))])
         mp.setattr(make.Lints, "answer", lambda me, plan, ch: (self.lints.append("answer"), make.fresh(
-            make.findings_of(me.was()), make.findings_of([repr(ch)])))[1])
+            make.findings_of(me.seens), make.findings_of([repr(ch)])))[1])
 
     def write(self, prompt, check, *a, **k):
         self.prompts.append(prompt)
@@ -206,9 +221,10 @@ def test_what_the_note_did_not_ask_to_change_goes_back_to_the_writer_once(monkey
     r.before = r.files()
     r.run()
     told = r.repairs[0]
-    assert "`> hashing.look func, key @fifteen` is gone" not in told  # its sentence's words changed: not held to it
-    assert "sentence 8: `> hashing.show mod @remainder` now lands on @divide" in told
+    assert "hashing.look func,key" not in told  # its sentence's words changed: not held to it
+    assert "sentence 8: `hashing.show mod` moved from @remainder to @divide" in told
     assert "a sentence may carry three changes" in told.lower() and "read: a ring lit too briefly" in told
+    assert "Keep as you have it any change the note itself asks to remove or move; restore only the others" in told
     line = capsys.readouterr().out.strip().splitlines()[-1]
     assert line.startswith("redo: kept ") and "gone or moved: sentence 8" in line and "new lint: read: a ring" in line
     assert (r.root / "ch1.txt").read_text() == DROPPED
@@ -234,10 +250,85 @@ def test_two_findings_of_one_rule_in_one_sentence_are_two():
 def test_a_sentence_said_twice_pairs_in_order_and_commas_do_not_count():
     twice = swap(HASH, "> card.matched @there\n", "> card.matched @there\nS Fifty leaves remainder zero again, so we look "
                  "in slot zero first.\n> card.in_hand (slot 1) @zero\n")
-    assert make.lost(twice, twice)[2] == []
+    assert make.lost(parsed(twice), parsed(twice))[2] == []
     comma = swap(swap(HASH, "Added up, those three make fifty.", "Added up those  three, make fifty."),
-                 "> hashing.write sum (50) @fifty\n", "")
-    assert make.lost(HASH, comma)[2] == ["sentence 6: `> hashing.write sum (50) @fifty` is gone"]
+                 "> hashing.write sum (50) @fifty\n", "> hold\n")
+    assert make.lost(parsed(HASH), parsed(comma))[2] == ["sentence 6: `hashing.write sum (50)` is gone"]
+
+
+def test_an_inserted_copy_of_a_sentence_shifts_nothing():
+    """Breaker 32, finding 2: a copy of one sentence inserted before it; every change of the last version is kept."""
+    x = "S Fifty leaves remainder zero again, so we look in slot zero first.\n"
+    twice = swap(HASH, "> card.matched @there\n", "> card.matched @there\n" + x + "> card.in_hand (slot 1) @zero\n")
+    ins = swap(twice, "S To find owl later", x.rstrip("\n") + "\n> hold\nS To find owl later")
+    kept_, total, gone = make.lost(parsed(twice), parsed(ins))
+    assert gone == [] and kept_ == total
+
+
+@pytest.mark.parametrize("old,new", [
+    ("> hashing.look func, key @fifteen", "> hashing.look key, func @fifteen"),  # the parts in another order
+    ("> hashing.look func, key @fifteen", "> hashing.look func,key @fifteen"),  # spacing
+    ("> hashing.write sum (50) @fifty", "> hashing.write sum (50) @Fifty"),  # case of the anchor
+    ("> hashing.write title (owl goes to slot 0) @zero", "> hashing.write title (owl goes to slot 0) @zero#1")])
+def test_the_same_change_as_parsed_is_kept(old, new):
+    """Breaker 32, finding 3."""
+    kept_, total, gone = make.lost(parsed(HASH), parsed(swap(HASH, old, new)))
+    assert gone == [] and kept_ == total
+
+
+def test_one_of_two_identical_changes_removed_is_one_gone():
+    """Breaker 32, finding 4."""
+    dup = swap(HASH, "> hashing.look func, key @fifteen\n", "> hashing.look func, key @fifteen\n> hashing.look func, key @fifteen\n")
+    one = swap(dup, "> hashing.look func, key @fifteen\n> hashing.look func, key @fifteen\n", "> hashing.look func, key @fifteen\n")
+    kept_, total, gone = make.lost(parsed(dup), parsed(one))
+    assert (kept_, total) == (total - 1, total) and gone == ["sentence 5: `hashing.look func,key` is gone"]
+
+
+def test_a_value_with_an_at_sign_does_not_garble_a_move():
+    """Breaker 32, finding 9: the move names the words, whatever the value holds."""
+    at = swap(HASH, "> hashing.write title (owl goes to slot 0) @zero", "> hashing.write title (owl @ slot 0) @zero")
+    moved = swap(at, "(owl @ slot 0) @zero", "(owl @ slot 0) @Fifty")
+    assert make.lost(parsed(at), parsed(moved))[2] == ["sentence 9: `hashing.write title (owl @ slot 0)` moved from @zero to @Fifty"]
+
+
+def test_sentences_are_numbered_as_film_lint_numbers_them():
+    gone = swap(HASH, "> hashing.look func, key @fifteen\n", "")
+    assert make.lost(parsed(HASH), parsed(gone), first=12)[2] == ["sentence 17: `hashing.look func,key` is gone"]
+
+
+def test_a_film_wide_finding_is_not_new_when_a_sentence_is_reworded(monkeypatch):
+    """Breaker 32, finding 6: `length` is about the film, whichever sentence it is put on."""
+    class S:
+        def __init__(self, text):
+            self.ch = parsed(text)
+    reworded = swap(HASH, "Here is a card with one key on it, the word owl.", "Here is one card, and the key on it is owl.")
+    f = {"sentence": 1, "seconds": 0.0, "chapter": 1, "rule": "length", "who": "film", "says": "the film runs 70.0 s of the 60 s asked", "fix": ""}
+    monkeypatch.setattr(make.lint, "findings", lambda seens, only=None: [f])
+    assert make.fresh(make.findings_of([S(HASH)]), make.findings_of([S(reworded)])) == []
+    assert make.findings_of([]) == []
+
+
+def test_a_last_version_that_does_not_stage_stops_before_anything(monkeypatch, tmp_path):
+    """Breaker 32, finding 1: one line, the writer never asked, the folder as it was."""
+    r = Redo(monkeypatch, tmp_path, chapter=NEW)
+
+    def seen(root, only=None):
+        raise make.refused(f"{root / 'ch1.txt'} line 17: func is not a <text>")
+    monkeypatch.setattr(make.lint, "seen", seen)
+    line = stops(r)
+    assert line.startswith("redo: the last version does not stage") and "func is not a <text>" in line
+    assert r.prompts == [] and r.drawn == []
+
+
+@pytest.mark.parametrize("change", ['stroke-opacity="0"', 'fill-opacity="0" stroke-opacity="0"', 'stroke="none"',
+                                    'stroke-width="0"'])
+def test_an_added_line_that_draws_nothing_is_refused(monkeypatch, tmp_path, change):
+    """Breaker 32, finding 7."""
+    ghost = (ARROW.replace('stroke="ink"', change) if change == 'stroke="none"' else
+             ARROW.replace('stroke-width="6"', change) if change == 'stroke-width="0"' else ARROW.replace("/>", f" {change}/>"))
+    r = Redo(monkeypatch, tmp_path, chapter=NEW, drawer=(ghost, ARROW))
+    r.run()
+    assert "back_arrow draws nothing" in r.drawn[1] and ghost not in (r.root / "cast/hashing.svg").read_text()
 
 
 def test_a_bare_left_is_dropped_and_keep_is_no_aside():
@@ -254,8 +345,8 @@ def test_an_added_part_hidden_for_good_is_refused(monkeypatch, tmp_path):
 
 def test_a_dropped_look_in_a_sentence_left_as_it_was_is_named():
     gone = swap(HASH, "> hashing.look func, key @fifteen\n", "")
-    kept_, total, lost = make.lost(HASH, gone)
-    assert (kept_, total) == (total - 1, total) and lost == ["sentence 5: `> hashing.look func, key @fifteen` is gone"]
+    kept_, total, lost = make.lost(parsed(HASH), parsed(gone))
+    assert (kept_, total) == (total - 1, total) and lost == ["sentence 5: `hashing.look func,key` is gone"]
 
 
 def test_a_note_the_film_cannot_hold_is_declined_in_one_line(monkeypatch, tmp_path):

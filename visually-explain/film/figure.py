@@ -1028,6 +1028,17 @@ def additions(answer: str) -> str:
     return text
 
 
+def _paints(n: Node) -> bool:
+    """A text, or a shape whose fill or stroke is drawn: as `paint`, `filled` and `_band` read them."""
+    num = lambda k, d: float(n.inherited(k, d).strip().removesuffix("px"))
+    if float(n.get("opacity", "1")) <= 0:
+        return False
+    if n.tag == "text":
+        return True
+    stroke = n.inherited("stroke", "none") != "none" and num("stroke-opacity", "1") > 0 and num("stroke-width", "1") > 0
+    return n.tag in SHAPES and (stroke or filled(n))
+
+
 def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") -> None:
     """The drawer added exactly the parts asked for: each new name is in the grown figure, as what its chapter uses
     it for, unseen until its sentence; every element it added is one of them or inside one; no other id. Or a
@@ -1049,6 +1060,9 @@ def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") 
             refuse(fig.id, got.parts[p].line, f"{p} is written: a <text id=\"{p}\">")
         if kind != "place" and float(got.parts[p].get("opacity", "1")) < 1:
             refuse(fig.id, got.parts[p].line, f"{p} has opacity under 1, so shown it is never seen whole: drop the opacity")
+        if kind != "place" and not any(_paints(x) for x in got.parts[p].walk()):
+            refuse(fig.id, got.parts[p].line, f"{p} draws nothing: no fill or stroke is seen (none, an opacity of 0 or a "
+                                              "width of 0); give it the film's ink")
         if kind != "place" and p not in got.hidden and p not in got.drawn:
             refuse(fig.id, got.parts[p].line, f"{p} would be seen before its sentence: mark it data-hidden=\"\"")
 

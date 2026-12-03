@@ -439,8 +439,10 @@ name new parts, at most six a note: the drawer (opus, `prompts/figure.md`) draws
 until its sentence, before the root's end tag, every earlier byte kept (CRLF too). Each figure is checked
 with its own drawing and a fault goes back to its drawer once (`make.grow`); a fault not about a new part is
 the writer's, refused before anything is drawn (stand-ins whose faults are excused, `story.parse_chapter`).
-Sentences pair by their words, the k-th with the k-th (`make.lost`); what the writer's first answer lost of
-the last version (a change gone, an @word moved) and what `film lint` finds that the last version did not (same
+Both versions are read by the chapter parser and their sentences aligned by spoken words (`make.lost`,
+difflib), the changes of each pair compared as multisets; what the writer's first answer lost of the last
+version (a change gone, the same change on another word moved), a last version that does not stage stopping
+the redo before the writer is asked, and what `film lint` finds that the last version did not (same
 rule, sentence and subject; two are two) go back to it in its one repair turn, and its repair is taken. The one
 lint is `film lint`'s, made three times (`make.Lints`): of the last version beside the writer, of the first
 answer against stand-ins, of the film as written; the redo's last line says what is gone or moved and what that
