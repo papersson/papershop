@@ -11,7 +11,7 @@ With this folder's absolute path as SKILL_ROOT, one command makes the film:
 SKILL_ROOT/../../bin/film make --request "<their sentence>" --minutes 1 --out <new empty folder>
 ```
 
-Pass their sentence as written. `--minutes` is the length asked for (1 if unsaid). Add `--source <absolute path>` for a page or code file they gave, and `--audience "<who watches and what they know>"` when they said who it is for. Add `--ways "strong, underline"` (either or both) when the user, or their taste file, chose how a film leads the eye: `strong` holds everything the sentence is not about far back, `underline` draws a thin accent line under the text pointed at instead of a ring.
+Pass their sentence as written. `--minutes` is the length asked for (1 if unsaid). Add `--source <absolute path>` for a page or code file they gave, and `--audience "<who watches and what they know>"` when they said who it is for. Add `--ways "strong, underline"` (either or both) when the user, or their taste file, chose how a film leads the eye: `strong` holds the words of code and windows the sentence is not about far back (a drawn figure stays as it is), `underline` draws a thin accent line under the text pointed at instead of a ring, and under the text a figure's look is at.
 
 Run it in the background. `first PATH` means the first chapter plays: send that file at once. `film PATH` means the whole film is ready: send it. Meanwhile, say in one sentence that it is being written, drawn and voiced, about a minute for one minute.
 

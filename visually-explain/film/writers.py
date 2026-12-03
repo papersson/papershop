@@ -228,8 +228,8 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
 
 
 STRONG_LINE = ("\nEvery thing a sentence is about is named in that sentence's changes (a pose, a point, a move, a "
-               "value, or a look in a figure), because whatever a sentence's changes do not name is pushed far back "
-               "while it is spoken.\n")
+               "value, a typed or marked line), because on the stage the words of whatever a sentence's changes do not "
+               "name are pushed far back while it is spoken; a figure is drawn as always, its look lighting what it names.\n")
 
 
 def no_ways(text: str) -> str:
