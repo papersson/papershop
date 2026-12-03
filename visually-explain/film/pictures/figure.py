@@ -349,19 +349,17 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
     """The figure at t as SVG elements for a 1920x1080 frame, its ground included."""
     mo = moment(fig, tr, t)
     m = notation.matrices(fig, mo.moves)
-    shows = {n: notation.visible(fig, n, {p: mo.shown[p] * mo.level[p] for p in fig.parts}) for n in fig.painted}
-    paints, ink, needs = colours(fig, mo, look, m, shows)
+    seen = {n: notation.visible(fig, n, {p: mo.shown[p] * mo.level[p] for p in fig.parts}) for n in fig.painted}
+    paints, ink, needs = colours(fig, mo, look, m, seen)
     hold = 1 - (1 - look.quiet) * mo.look  # what a look leaves at less than full strength is at this
     lit, under = set(mo.lit), _holds(fig)
     least = lambda n: max([needs[x] for x in under[n][1]], default=0.0)  # its words still read, quiet
-    lines = []  # a figure is drawn exactly as without the ways (`strong` holds back nothing in it): `underline` only
-    # adds a line under the text looked at
+    # A figure is drawn exactly as without the ways: they are for the text of windows and code (DESIGN, the ways).
 
     def ref(v):
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
 
-    def node(n: notation.Node, quieted: bool, shone: bool = False, around: float = 1.0) -> str:
-        """`around`: how strongly the groups round n are drawn, for an underline as strong as the words over it."""
+    def node(n: notation.Node, quieted: bool) -> str:
         if "data-place" in n.attrs or n.tag in ("title", "desc"):
             return ""
         pid = n.get("id") if n.get("id") in fig.parts else None
@@ -369,12 +367,10 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
         if pid:
             op *= mo.shown[pid] * max(mo.level[pid], least(n))
         if not quieted and mo.look > 0 and lit:
-            if pid in lit:  # at full strength, and all it holds; its one text shown, if it has one, underlined
-                quieted, shone = True, len([x for x in under[n][1] if notation.visible(fig, x, mo.shown) > 0.002]) == 1
+            if pid in lit:  # at full strength, and all it holds
+                quieted = True
             elif not (under[n][0] & lit):
                 op, quieted = op * max(hold, least(n)), True
-        if shone and n.tag == "text" and "underline" in look.ways and op * around > 0.002:  # the text the look is at
-            lines.extend(_underlines(n, m.get(n, fig.matrix[n]), mo.text.get(pid), op * around, mo.look, pid, look))
         if pid in mo.drawn and mo.drawn[pid] <= 0 or op <= 0.002:
             return ""
         at = {k: ref(f"{fig.id}-{v}" if k == "id" else v) for k, v in n.attrs.items()
@@ -415,50 +411,13 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
                 return _written(n, at, mo.text[pid])
             return f"<text{_attrs(at)}>{escape(notation.content(n))}</text>"
         kids = sorted(n.children, key=lambda c: rank.get(c.get("id"), -1))  # what has gone somewhere is drawn over
-        inner = "".join(node(c, quieted, shone, around * op) for c in kids)
+        inner = "".join(node(c, quieted) for c in kids)
         return mask + f"<{n.tag}{_attrs(at)}>{inner}</{n.tag}>" if inner or n.tag not in ("g", "defs") else ""
 
     rank = {p: i for i, p in enumerate(mo.order)}
     body = "".join(node(c, False) for c in sorted(fig.root.children, key=lambda c: rank.get(c.get("id"), -1)))
     return (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>' + "".join(lines))
-
-
-INK_DESCENT = 0.17  # of a font's size: how far Geist's and Geist Mono's deepest tails (g, j, p, q, y) reach under
-                    # the baseline, as the frames draw them
-UNDER_GAP = 4       # px between those tails and an underline's top edge: clear of them, still the word's own line
-
-
-def _underlines(n: notation.Node, m, written, strength: float, drawn: float, mark, look: cast.Look) -> list[str]:
-    """`underline` under a figure's text looked at: under exactly its ink (pair kerned, as the frames set a whole
-    text; a text written letter by letter, unkerned, as `_written` sets it), the same distance under every word, as
-    strong as the words. While a write changes it, the line goes with the old word and comes with the new one, at
-    each one's width, as their letters do. None under a text turned off the horizontal."""
-    family, size, weight, anchor = notation.font_of(n)
-    x, y = float(n.get("x", "0").removesuffix("px")), float(n.get("y", "0").removesuffix("px"))
-    if abs(m[1]) > 1e-6 or abs(m[2]) > 1e-6 or m[0] <= 0 or m[3] <= 0:
-        return []
-    if written is None:
-        words = [(notation.content(n), 1.0, True)]
-    else:
-        frm, to, u = written
-        words = [(to, 1.0, False)] if u >= 1 or frm == to else [
-            (frm, 1 - stage.ease(u / (1 - GONE)), False), (to, stage.ease((u - GONE) / (1 - GONE)), False)]
-    out = []
-    for text, f, kerned in words:
-        if not text.strip() or strength * f <= 0.002:
-            continue
-        x0 = x - notation.ANCHOR.get(anchor, 0.0) * screens.advance(text, size, family, weight)
-        lead = len(text) - len(text.lstrip())
-        left, right = screens.ink_span(text, size, family, weight, kerned)
-        left += screens.advance(text[:lead], size, family, weight)
-        right += screens.advance(text[:lead], size, family, weight)
-        (ax, ay), (bx, _) = notation.at(m, x0 + left, y), notation.at(m, x0 + right, y)
-        k = notation.scale_of(m)
-        width = stage.LINE_MIN * 2
-        out.append(stage._underline(ax, ay + INK_DESCENT * size * k + UNDER_GAP + width / 2, bx - ax, width,
-                                    stage._seen_accent(look), strength * f, drawn, mark))
-    return out
+            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
 
 
 _HOLDS: dict = {}

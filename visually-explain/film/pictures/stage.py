@@ -49,8 +49,8 @@ STRONG_TEXT = 0.17  # `strong` (a film's E line): held-back words (code lines, l
                     # line of code is there and where its words run, and no word of it pulls the eye from the lit one
 STRONG_FILL = 0.33  # a window on a dark ground under `strong`: its body veiled to a third, its pointed field on its own
                     # body (he picked that). Drawings are not held back by `strong` at all: in every pair of a drawing he
-                    # picked the stage's own way (its quiet and its close ring), so a hard fade is for words only, and
-                    # not a figure's: a figure is a drawing with its words in it, drawn under `strong` as without
+                    # picked the stage's own way (its quiet and its close ring), so a hard fade is for words only; a
+                    # figure, a drawing with its words in it, is drawn under every way as without
 UNDERLINE = 0.35    # `underline`: the line under a pointed text draws itself left to right over this, as the point fades in
 TYPE_PACE = 0.12    # most seconds per character: a person typing code, about 8 characters a second
 TYPE_JITTER = 0.35  # each interval varies by up to this fraction, drawn from the look's seed

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import math
 import re
 import subprocess
 from pathlib import Path
@@ -147,21 +146,6 @@ def test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere():
     k = next(k for k, x in enumerate(ch.sentences) if any(c.verb == "point" and c.value for c in x.changes))
     t, i = stage.still(tl, k)
     assert ink.search(stage.frame(t, d, i)), "the value said of the pointed part is underlined"
-    from film import figure as notation
-    from film.pictures import figure as runtime
-    plan, ch, d, tl = fixture("TCP", "underline")  # a figure's text looked at: underlined from its first ink to its last
-    k = next(k for k, x in enumerate(ch.sentences) if any(c.verb == "f.look" and c.what == "synack_label" for c in x.changes))
-    t, i = stage.still(tl, k)
-    fig = plan.figures["handshake"]
-    n = fig.parts["synack_label"]
-    family, size, weight, anchor = notation.font_of(n)
-    text = notation.content(n)
-    x0 = float(n.get("x")) - notation.ANCHOR[anchor] * screens.advance(text, size, family, weight)
-    left, right = screens.ink_span(text, size, family, weight)
-    y = float(n.get("y")) + runtime.INK_DESCENT * size + runtime.UNDER_GAP + stage.LINE_MIN
-    ink = re.compile(rf'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" stroke="{tl.look.colours["accent"]}"')
-    lines = ink.findall(stage.frame(t, d, i))
-    assert [(float(a), float(b), float(c)) for a, b, c in lines] == [pytest.approx((x0 + left, y, x0 + right), abs=0.1)]
 
 
 @pytest.mark.parametrize("name", ["hash", "closure", "loan", "HASH"])
@@ -292,8 +276,7 @@ def test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_r
 
 
 def test_an_underline_is_as_wide_as_the_words_shown_now():
-    """"owl" of the label "owl 7"; the value of a window's field, not the field's box; a figure text rewritten to
-    "50", not the wider text it was."""
+    """"owl" of the label "owl 7"; the value of a window's field, not the field's box."""
     _, ch, d, tl, i = still("hash", "underline", 3)
     svg = stage.frame(tl, d, i)
     x1, x2 = map(float, re.search(r'<line x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)"[^>]*data-mark="card.key_word"', svg).groups())
@@ -306,16 +289,6 @@ def test_an_underline_is_as_wide_as_the_words_shown_now():
     x1, x2 = map(float, re.search(r'<line x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)"[^>]*data-mark="catalogue.status"',
                                   stage.frame(tl, d, i)).groups())
     assert x2 - x1 == pytest.approx(screens.words_at(plan.screens["catalogue"], {}, "status")[2] * k, abs=1)
-    from film import figure as notation
-    plan, ch, d, tl = fixture("HASH", "underline")
-    k = next(k for k, x in enumerate(ch.sentences) if any(c.verb == "f.look" and c.what == "sum" for c in x.changes))
-    t, i = stage.still(tl, k)
-    fig = plan.figures["hashing"]
-    family, size, weight, _ = notation.font_of(fig.parts["sum"])  # written letter by letter: unkerned, its ink
-    left, right = screens.ink_span("50", size, family, weight, kerned=False)
-    w = right - left
-    x1, x2 = map(float, re.search(r'<line x1="([\d.]+)" y1="[\d.]+" x2="([\d.]+)"[^>]*data-mark="sum"', stage.frame(t, d, i)).groups())
-    assert x2 - x1 == pytest.approx(w, abs=1)
 
 
 @pytest.mark.parametrize("look", ["night | calm", "paper | calm", "cut | calm", "words | ice"])
@@ -438,7 +411,7 @@ def test_lit_follows_the_sentence():
     assert all(stage.light(a, i / stage.FPS) == 1 for a in tl.tracks)
 
 
-# A drawn figure with words in it (the DNS film, 39 s and 52 s) ---------------------------------------
+# A drawn figure with words in it: the DNS film ---------------------------------------------------------
 
 DNS_PLAN = """\
 T How DNS finds the address for a name
@@ -554,9 +527,6 @@ def dns(ways: str):
     return ch, d, stage.stage(ch, plan, d, [F.speak(s) for s in ch.sentences], cast.look(plan))
 
 
-LINE = re.compile(r'<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="[\d.]+" [^>]*opacity="([\d.]+)"[^>]*/>')
-
-
 def drawn_figure(tl, t: float) -> str:
     """Every figure of a timeline as `figure.draw` draws it at t (the paper over the stage is the same either way)."""
     from film.pictures import figure as runtime
@@ -564,157 +534,17 @@ def drawn_figure(tl, t: float) -> str:
     return "".join(runtime.draw(fig, tracks[f], tl.look, t) for f, fig in tl.figures)
 
 
-def texts_of(svg: str) -> list:
-    """Each <text> of a drawn figure: (x, y, its words, how strongly it is drawn, every opacity on and over it)."""
-    import xml.etree.ElementTree as ET
-    out = []
-
-    def walk(n, o):
-        o *= float(n.get("opacity", "1")) * float(n.get("fill-opacity", "1"))
-        if n.tag.split("}")[-1] == "text":
-            out.append((float(n.get("x")), float(n.get("y")), n.text or "", o))
-        for c in n:
-            walk(c, o)
-    walk(ET.fromstring(f'<svg xmlns="http://www.w3.org/2000/svg">{svg}</svg>'), 1.0)
-    return out
-
-
-def test_a_figure_is_drawn_under_the_ways_byte_for_byte_as_without_but_for_its_underlines():
-    """The DNS film, every second frame: each figure as drawn under `strong` is the SVG with no E line, byte for byte;
-    under `strong, underline` and `underline` too, once the underline elements are taken out."""
-    _, _, tl0 = dns("")
-    for ways in ("strong", "strong, underline", "underline"):
-        _, _, tl = dns(ways)
+@pytest.mark.parametrize("name", ["DNS", *FIGURE_FILMS])
+def test_a_figure_is_drawn_under_every_way_byte_for_byte_as_without(name):
+    """The DNS film and the HASH and TCP fixtures, every second frame: each figure as drawn under `strong`,
+    `underline` and both is the SVG with no E line, byte for byte. The ways are for windows and code; a figure leads
+    the eye by its own lighting, and draws a line under a word, if it wants one, as a part of its own."""
+    staged = (lambda ways: dns(ways)[2]) if name == "DNS" else (lambda ways: fixture(name, ways)[3])
+    tl0 = staged("")
+    for ways in ("strong", "underline", "strong, underline"):
+        tl = staged(ways)
         for i in range(0, frames.frame_count(tl0), 2):
-            got, want = drawn_figure(tl, i / stage.FPS), drawn_figure(tl0, i / stage.FPS)
-            assert (re.sub(r"<line [^>]*/>", "", got) if "underline" in ways else got) == want, (ways, i)
-
-
-def test_a_figure_underlines_exactly_its_pointed_texts_under_their_ink_as_strong_as_they_are():
-    """The DNS film under `strong, underline`, every second frame: one line under each text a look points at (a
-    text part looked at, or the one text shown in a part looked at), none under any other; each under the words
-    drawn over it, as strong as they are, at one distance under the baseline for every word, inside the word's
-    advance box. While a write changes the note, no line is drawn stronger than the letters over it (frame 1517:
-    a full line under one fading dot)."""
-    from film import figure as notation
-    from film.pictures import figure as runtime
-    ch, d, tl = dns("strong, underline")
-    fig, tr = dict(tl.figures)["dns"], dict(tl.tracks_of)["dns"]
-    width = stage.LINE_MIN * 2
-    checked = 0
-    for i in range(0, frames.frame_count(tl), 2):
-        t = i / stage.FPS
-        svg = drawn_figure(tl, t)
-        lines = [tuple(map(float, x)) for x in LINE.findall(svg)]
-        drawn = texts_of(re.sub(r"<line [^>]*/>", "", svg))
-        mo = runtime.moment(fig, tr, t)
-        pointed = []
-        for p in mo.lit:
-            shown = [x for x in fig.parts[p].walk() if x.tag == "text" and notation.visible(fig, x, mo.shown) > 0.002]
-            pointed += shown if len(shown) == 1 else []
-        for x1, y, x2, o in lines:  # each line under a pointed text, the words drawn over it at least as strong
-            under = [n for n in pointed
-                     if abs(y - (float(n.get("y")) + runtime.INK_DESCENT * notation.font_of(n)[1] + runtime.UNDER_GAP + width / 2)) < 0.6]
-            assert len(under) == 1, (i, (x1, y, x2), [notation.content(n) for n in under])
-            n = under[0]
-            family, size, weight, anchor = notation.font_of(n)
-            box = [(tx, ty, w, s) for tx, ty, w, s in drawn if ty == float(n.get("y")) and x1 - size <= tx <= x1 + 1000]
-            assert box and max(s for *_, s in box) >= o - 0.002, (i, notation.content(n), o, box)
-            checked += 1
-        for n in pointed:  # each pointed text, drawn and the look in, has its line
-            family, size, weight, anchor = notation.font_of(n)
-            words = [(tx, s) for tx, ty, w, s in drawn if ty == float(n.get("y"))]
-            p = next(q for q in fig.parts if n in list(fig.parts[q].walk()))
-            whole = p not in tr.written and max((s for _, s in words), default=0) > 0.01 and mo.look > 0.01
-            if whole:
-                mine = [ln for ln in lines if abs(ln[1] - (float(n.get("y")) + runtime.INK_DESCENT * size + runtime.UNDER_GAP + width / 2)) < 0.6]
-                assert len(mine) == 1 and mine[0][3] == pytest.approx(max(s for _, s in words), abs=0.002), (i, notation.content(n), mine)
-                w = screens.advance(notation.content(n), size, family, weight)
-                x0 = float(n.get("x")) - notation.ANCHOR[anchor] * w
-                assert x0 - 0.5 <= mine[0][0] < mine[0][2] <= x0 + w + 0.5
-    assert checked > 300
-
-
-def test_while_a_write_changes_a_pointed_text_its_line_goes_with_the_old_word_and_comes_with_the_new():
-    """The DNS film, "It answers": the note goes from "ask example.com" to "192.0.2.7" while it is looked at. At
-    frame 1517 (the old word gone, the new not yet in: one dot drawn) no line is under the note; through the whole
-    write a line under it is never stronger than the letters only one of the two words has, and is as wide as the
-    ink of the word it belongs to (the old one going, the new one coming)."""
-    from film import figure as notation
-    from film.pictures import figure as runtime
-    ch, d, tl = dns("strong, underline")
-    fig, tr = dict(tl.figures)["dns"], dict(tl.tracks_of)["dns"]
-    n = fig.parts["note"]
-    family, size, weight, _ = notation.font_of(n)
-    base = float(n.get("y")) + runtime.INK_DESCENT * size + runtime.UNDER_GAP + stage.LINE_MIN
-    span = lambda w: screens.ink_span(w, size, family, weight, kerned=False)
-    write = next(e for e in tl.events if e.verb == "write" and e.value == "192.0.2.7")
-    seen = 0
-    for i in range(math.floor(write.t0 * stage.FPS), math.ceil(write.t1 * stage.FPS) + 1):
-        svg = drawn_figure(tl, i / stage.FPS)
-        mine = [tuple(map(float, x)) for x in LINE.findall(svg) if abs(float(x[1]) - base) < 0.6]
-        frm, to, u = runtime.moment(fig, tr, i / stage.FPS).text["note"]
-        own = set(frm) ^ set(to)  # the letters only one word has: they alone go or come
-        letters = [s for tx, ty, w, s in texts_of(re.sub(r"<line [^>]*/>", "", svg)) if ty == float(n.get("y")) and w in own]
-        if i == 1517:
-            assert not mine, mine
-            assert sum(s > 0.1 for s in letters) == 0
-        for x1, _, x2, o in mine:
-            seen += 1
-            assert o <= max(letters, default=0.0) + 0.002, (i, o, letters)
-            word = frm if u < 1 - runtime.GONE else to  # the old word while it goes, the new once it comes
-            assert u <= 1 - runtime.GONE or u >= runtime.GONE, (i, u)  # between the two, no line
-            x0 = float(n.get("x")) - notation.ANCHOR[n.get("text-anchor")] * screens.advance(word, size, family, weight)
-            left, right = span(word)
-            assert abs(x1 - (x0 + left)) < 1 and x2 <= x0 + right + 1, (i, word, x1, x2, x0 + left, x0 + right)
-    assert seen > 5
-
-
-@pytest.mark.parametrize("start, word", [("The asking", "www.example.com?"), ("The asking", "resolver"),
-                                         ("It starts", "root server"), ("That server", "com"), ("It answers", "192.0.2.7")])
-def test_a_figure_underline_spans_its_ink_and_clears_its_tails(start, word, tmp_path):
-    """Measured from the pixels of the frame with no E line: the line runs from the word's first ink to its last
-    within 4 px each side, in Geist and in Geist Mono, and no ink of the word (the p of www.example.com?) reaches the
-    line's rows; its top is within a fifth of the font's size and 4 px under the baseline."""
-    from film import figure as notation
-    ch, d, tl = dns("strong, underline")
-    _, d0, tl0 = dns("")
-    k = next(k for k, s in enumerate(ch.sentences) if s.text.startswith(start))
-    (t, i), (t0, i0) = stage.still(tl, k), stage.still(tl0, k)
-    fig = dict(tl.figures)["dns"]
-    n = fig.parts["note"] if word == "192.0.2.7" else next(x for x in fig.texts if notation.content(x) == word)
-    size, base = notation.font_of(n)[1], float(n.get("y"))
-    lines = [tuple(map(float, x)) for x in LINE.findall(stage.frame(t, d, i))]
-    x1, y, x2, _ = next(ln for ln in lines if base < ln[1] < base + size * 0.5 and
-                        abs((ln[0] + ln[2]) / 2 - float(n.get("x")) - (0 if n.get("text-anchor") == "middle" else (ln[2] - ln[0]) / 2)) < 60)
-    px = luma(pixels(t0, d0, i0, tmp_path))
-    band = px[round(base - 0.8 * size):round(base + 0.3 * size), round(x1) - 12:round(x2) + 12]
-    ink = np.abs(band - np.median(band)) > 40
-    cols = np.where(ink.any(0))[0] + round(x1) - 12
-    assert abs(cols.min() - x1) <= 4 and abs(cols.max() + 1 - x2) <= 4, (word, cols.min(), cols.max() + 1, x1, x2)
-    rows = px[round(y - stage.LINE_MIN) - 1:round(y + stage.LINE_MIN) + 1, round(x1):round(x2)]
-    assert not (np.abs(rows - np.median(band)) > 40).any(), f"{word}: its ink reaches the line's rows"
-    assert y - stage.LINE_MIN <= base + 0.2 * size + 4, "the line stays the word's: within its descent and a small gap"
-
-
-def test_a_turned_text_and_a_part_with_one_text_shown_of_two():
-    """A text turned a quarter gets no line (not a stub at its foot); a part looked at with one text shown and one
-    still hidden underlines the one shown."""
-    import test_figure as F
-    from film import figure as notation
-    from film.pictures import figure as runtime
-    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
-           '<g id="pair"><text x="300" y="300" font-size="52">shown</text>'
-           '<text id="later" data-hidden="" x="300" y="420" font-size="52">later</text></g>'
-           '<text id="tilted" x="1500" y="700" font-size="52" transform="rotate(90 1500 700)">turned</text></svg>')
-    plan = F.plan_of(F.HASH_PLAN, hashing=svg)
-    fig = plan.figures["hashing"]
-    look = dataclasses.replace(cast.look(plan), ways=("underline",))
-    tr = runtime.Tracks({}, ((0.0, 9.0, ("pair", "tilted")),), frozenset())
-    out = runtime.draw(fig, tr, look, 2.0)
-    lines = [tuple(map(float, x)) for x in LINE.findall(out)]
-    (x0, y, w, h), _ = notation.text_box(next(x for x in fig.texts if notation.content(x) == "shown"), fig.matrix[fig.texts[0]])
-    assert len(lines) == 1 and x0 - 1 < lines[0][0] < lines[0][2] < x0 + w + 1 and 300 < lines[0][1] < 330, lines
+            assert drawn_figure(tl, i / stage.FPS) == drawn_figure(tl0, i / stage.FPS), (ways, i)
 
 
 def test_unsaid_flags_a_sentence_that_names_what_is_held_back():
