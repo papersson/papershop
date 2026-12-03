@@ -523,9 +523,9 @@ def named(line: str) -> str | None:
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
-def pick(title: str) -> str:
-    """The look of a film whose writer named none: one of LOOKS by its title, the same every time."""
-    return LOOKS[int(hashlib.sha256(f"look\n{title}".encode()).hexdigest()[:8], 16) % len(LOOKS)]
+GROUND = "night"  # the one ground of a film whose request asks for no look: his rule "one ground for all your films:
+                  # flat, dark and neutral". Kept as a bar line with nothing before the bar (`L | quiet, precise`): its
+                  # ground is night's own for every title, and only its accent moves with the title (vary, ground=False).
 
 
 FILLER = ("the", "a", "an", "look", "ground")  # words a writer may set before the look's name
@@ -538,18 +538,35 @@ def read_head(head: str) -> str | None:
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
-def look_line(title: str, line: str) -> str:
-    """A new plan's look line as it is kept: `<look> | <mood words>`, the look the writer named (read through a
-    slip: read_head), or, where it named none or one that does not exist, the one picked by the title. Never refused:
-    a slip costs the writer no turn and the drawings no second round. The bar marks a plan written since looks were
-    named and varied, so a plan from before keeps exactly the look it was made in."""
+# A ground other than GROUND is a writer's to name only when the request asks for it: by the ground's name or one
+# of these words. Otherwise the film is on the one ground, whatever the writer chose.
+ASKED = {"paper": ("light", "white", "textbook", "page", "pale", "bright"),
+         "cut": ("cutout", "cut-out", "collage", "papercut", "poster"),
+         "words": ("colour", "colours", "color", "colors", "colourful", "colorful")}
+
+
+def asked(request: str) -> set[str]:
+    """The grounds other than GROUND a request asks for in its own words."""
+    said = set(re.findall(r"[a-z]+(?:-[a-z]+)?", request.lower()))
+    said |= {w for x in said for w in x.split("-")}
+    return {g for g, words in ASKED.items() if g in said or said & set(words)}
+
+
+def look_line(title: str, line: str, request: str | None = None) -> str:
+    """A new plan's look line as it is kept: `<look> | <mood words>` where the writer named paper, cut or words
+    (read through a slip: read_head), and `| <mood words>`, the one ground (GROUND), where it named night, none or
+    one that does not exist, or, given the `request`, one it does not ask for (`asked`). Never refused: a slip costs the writer no turn and the drawings no second round. The bar
+    marks a plan written since looks were named, so a plan from before keeps exactly the look it was made in; a
+    `night | ...` line from before keeps its ground varied by its title, as it was made."""
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    if bar:
-        return f"{read_head(head) or pick(title)} | {rest}".strip()
-    if name := named(line):  # a look named first, in the old form: kept in the new
-        rest = re.sub(rf"^\W*{name}\W*", "", line.strip(), flags=re.I)
-        return f"{name} | {rest}".strip()
-    return f"{pick(title)} | {line.strip()}".strip()
+    if not bar and (name := named(line)):  # a look named first, in the old form: kept in the new
+        head, rest = name, re.sub(rf"^\W*{name}\W*", "", line.strip(), flags=re.I)
+    elif not bar:
+        head, rest = "", line.strip()
+    name = read_head(head)
+    if request is not None and name not in asked(request):  # a new film's writer chose a look nobody asked for
+        name = None
+    return f"{name if name and name != GROUND else ''} | {rest}".strip()
 
 
 def unknown(line: str) -> str:
@@ -559,20 +576,22 @@ def unknown(line: str) -> str:
     if not bar or not re.search(r"[a-z]", head.lower()) or read_head(head):  # nothing before the bar: the title picks
         return ""
     return (f"the look line names {head!r} before its bar; name one of {', '.join(LOOKS)} there, as in "
-            "L night | cool, glassy, or nothing, and the film's title picks one")
+            f"L paper | warm, calm, or nothing, and the film is on the one ground, {GROUND}")
 
 
 def look(plan: story.Plan, direction: str | None = None) -> Look:
     """The film's palette and hand: the direction given, else the one the plan's look line starts with,
     else DIRECTION. A line in the form `<look> | <mood words>` (every plan written since looks were named,
-    look_line) moves its look a little by the film's title (`vary`); a plan from before keeps its look as it
+    look_line) moves its look a little by the film's title (`vary`); one with nothing named before its bar is on
+    GROUND, its ground the same for every title and only its accent moved; a plan from before keeps its look as it
     was. "words" steers it by the look words, with a seed from the title for what they leave
     open: ground, ink and muted keep the old Studio's calm dark theme (#0F1318, #E6EBF0), tinted toward
     the film's hue; the two accents and the hand are the film's own."""
     line = plan.look
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    if bar:  # read as look_line keeps it: `| calm` is the look the title picks, `**Night** | cool` is night
-        line = look_line(plan.title, line)
+    one = bool(bar) and not read_head(head)  # nothing named before the bar: the one ground, GROUND
+    if bar:  # `**Night** | cool` is night, varied as it was made; `| calm` (or a name that is none) the one ground
+        line = f"{read_head(head) or GROUND} | {rest}".strip()
     words = re.findall(r"[a-z]+", line.lower())
     seed = int(hashlib.sha256(f"{plan.title}\n{line}".encode()).hexdigest()[:8], 16)
     chosen = named(line) if bar else None
@@ -581,7 +600,8 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
         given = dict(DIRECTIONS[direction])
         if bar and chosen == direction:
             rnd = random.Random(f"vary\n{plan.title}")
-            given["colours"] = vary(direction, rnd.uniform(*VARY[direction]["ground"]), rnd.random(), rnd.random(), rnd.random())
+            given["colours"] = vary(direction, rnd.uniform(*VARY[direction]["ground"]), rnd.random(), rnd.random(),
+                                    rnd.random(), ground=not one)
         return _readable(Look(seed=seed, ways=getattr(plan, "ways", ()), **given))
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
@@ -630,13 +650,14 @@ def distance(a: str, b: str) -> float:
     return math.dist(_lab(a), _lab(b))
 
 
-def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float = 0.5) -> dict[str, str]:
+def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float = 0.5, ground: bool = True) -> dict[str, str]:
     """A look's colours moved for one film (VARY): its ground's hue turned by `turn` degrees and, in paper and night,
     its chroma and lightness set by `tint` and `light` (0..1 across VARY's ranges), taking accent2 and muted with it
     (their chroma in proportion, each nudged to keep its contrast with the ink and BODY_SEEN); its accent the hue
     `which` (0..1) picks among the look's accents that keep ACCENT_APART from a hued ground and WARN_APART from the
     warn, at the old accent's chroma and lightness, that lightness moved away from the paper until the accent keeps
-    VARIED_SEEN on the paper and on the code panel. Ink and warn stay."""
+    VARIED_SEEN on the paper and on the code panel. Ink and warn stay. With `ground` False the ground, accent2 and
+    muted stay the look's own (the one ground, GROUND) and only the accent moves."""
     base, v = DIRECTIONS[name]["colours"], VARY[name]
     out, dark = dict(base), _lch(base["paper"])[0] < 0.5
     l, c, h = _lch(base["paper"])
@@ -645,8 +666,8 @@ def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float =
         c2 = v["chroma"][0] + tint * (v["chroma"][1] - v["chroma"][0])
         grown, c = c2 / c, c2
     l += v["light"][0] + light * (v["light"][1] - v["light"][0])
-    out["paper"] = _oklch(l, c, h + turn)
-    for k in ("muted", "accent2"):  # each keeps the contrast with the ink it had, so words set on it read as well
+    out["paper"] = _oklch(l, c, h + turn) if ground else base["paper"]
+    for k in ("muted", "accent2") if ground else ():  # each keeps the contrast with the ink it had, so words set on it read as well
         l, c, h = _lch(base[k])
         least = _contrast(base[k], base["ink"]) - 0.005
         body = BODY_SEEN[name] if k == "accent2" else 1.0

@@ -117,8 +117,8 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     cast = []
     plan, text = writers.plan("How does a hash table handle collisions?", 1, "def f(): pass",
                               log=lambda e: None, on_line=lambda l: cast.append(l) if l.startswith("C ") else None)
-    named = HASH_PLAN.replace("L warm, mechanical", f"L {film_cast.pick(plan.title)} | warm, mechanical")
-    assert text == named and plan.look == named.split("\nL ")[1].split("\n")[0]  # the look its title picks, named
+    named = HASH_PLAN.replace("L warm, mechanical", "L | warm, mechanical")
+    assert text == named and plan.look == "| warm, mechanical"  # no look named: the one ground, nothing before the bar
     assert len(cast) == 4 and plan.heads[0].terms[0] == "hash function"
     prompt = started[0].prompts[0]
     assert "How does a hash table handle collisions?" in prompt and "def f(): pass" in prompt and "{" not in prompt
@@ -130,25 +130,33 @@ def test_plan_and_chapter_put_everything_the_writer_needs_in_the_prompt(procs):
     assert len(ch.sentences) == 16
 
 
-@pytest.mark.parametrize("line, kept", [("night | cool, glassy", "night | cool, glassy"), ("cut, bold", "cut | bold"),
-                                        ("paper", "paper |")])
-def test_a_plan_keeps_the_look_its_writer_named(procs, line, kept):
-    """The look the writer named is kept in the bar form, which is what makes a new film vary within its look."""
+@pytest.mark.parametrize("request_, line, kept, manner", [
+    ("How does a hash table handle collisions?", "night | cool, glassy", "| cool, glassy", "night"),
+    ("How does a hash table handle collisions? As a cut-out collage", "cut, bold", "cut | bold", "cut"),
+    ("How does a hash table handle collisions, on paper?", "paper", "paper |", "paper"),
+    ("How does a hash table handle collisions? A light film", "paper | calm", "paper | calm", "paper"),
+    # until 3 December this pinned the opposite: `cut | bold` kept for a request with no word about its look
+    ("How does a hash table handle collisions?", "cut, bold", "| bold", "night"),
+    ("How does a hash table handle collisions?", "paper | warm", "| warm", "night"),
+    ("How does a hash table handle collisions?", "words | fire", "| fire", "night")])
+def test_a_plan_keeps_a_look_only_where_the_request_asks_for_it(procs, request_, line, kept, manner):
+    """A ground other than night that the writer named is kept only when the request's own words ask for it (its
+    name, or a word beside it in cast.ASKED); otherwise the film is on the one ground, kept as nothing before the
+    bar, and the writer's mood words stay."""
     scripts, _ = procs
     scripts.append(([HASH_PLAN.replace("L warm, mechanical", f"L {line}")], 0.0))
-    plan, text = writers.plan("How does a hash table handle collisions?", 1, log=lambda e: None)
-    assert plan.look == kept and f"\nL {kept}\n" in text and film_cast.named(plan.look) == line.split()[0].strip(",")
+    plan, text = writers.plan(request_, 1, log=lambda e: None)
+    assert plan.look == kept and f"\nL {kept}\n" in text and film_cast.look(plan).manner == manner
 
 
 @pytest.mark.parametrize("slip", ["**night** | cool", "night. | cool", "the night | cool", "neon | calm"])
 def test_a_slip_in_the_look_line_costs_no_writer_turn(procs, slip):
-    """A slip is read (`**night**` is night) or, for a look that does not exist, replaced by the title's pick; the
-    writer is asked once, never for a repair."""
+    """A slip is read (`**night**` is night) or, for a look that does not exist, replaced by the one ground; either
+    way night, kept as nothing before the bar; the writer is asked once, never for a repair."""
     scripts, started = procs
     scripts.append(([HASH_PLAN.replace("L warm, mechanical", f"L {slip}")], 0.0))
     plan, text = writers.plan("How does a hash table handle collisions?", 1, log=lambda e: None)
-    want = "night" if "night" in slip else film_cast.pick(plan.title)
-    assert plan.look.startswith(f"{want} | ") and len(started[0].prompts) == 1
+    assert plan.look.startswith("| ") and film_cast.look(plan).manner == "night" and len(started[0].prompts) == 1
 
 
 def test_the_chapter_writer_hears_the_request_and_the_parser_holds_it_to_it(procs):
@@ -196,7 +204,7 @@ def test_a_drawing_is_kept_only_from_the_cast_and_look_finally_taken(procs, tmp_
     async def run():
         film, loop = make.Film(tmp_path / "film"), asyncio.get_running_loop()
         reading = make.Reading(film)
-        film.plan, _ = await asyncio.to_thread(writers.plan, "hash tables", 1, log=lambda e: None,
+        film.plan, _ = await asyncio.to_thread(writers.plan, "hash tables on paper", 1, log=lambda e: None,
                                                on_line=lambda line: loop.call_soon_threadsafe(reading.line, line))
         for m in film.plan.cast.values():
             film.draw(m, film.plan)

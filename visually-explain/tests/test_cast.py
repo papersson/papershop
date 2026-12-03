@@ -317,6 +317,9 @@ def every_look(words=None):
         out += [(name, cast._readable(cast.Look(seed=0, **{**cast.DIRECTIONS[n], "colours": c}))) for name, c in extremes(n)]
     pairs = zip(TITLES, WORDS_LINES) if words == "paired" else ((t, w) for t in TITLES for w in WORDS_LINES)
     out += [(f"{t[:12]} {w}", cast.look(plan(w, t))) for t, w in pairs]
+    v = cast.VARY["night"]["accents"]  # the one ground (nothing before the bar): night's own, every accent it allows
+    out += [(f"night one #{k}", cast._readable(cast.Look(seed=0, **{**cast.DIRECTIONS["night"], "colours": cast.vary(
+        "night", 0, (k + 0.5) / len(v), ground=False)}))) for k in range(len(v))]
     return out
 
 
@@ -396,13 +399,14 @@ def test_a_varied_look_is_still_that_look_and_films_on_one_ground_are_told_apart
     assert all(len(s) >= 3 for s in seen.values()), seen  # films in one look differ
 
 
-@pytest.mark.parametrize("line, kept", [("| calm", "{pick} | calm"), ("|", "{pick} |"), ("Night | cool", "night | cool"),
-                                        ("night, cool", "night | cool"), ("warm, mechanical", "{pick} | warm, mechanical")])
-def test_a_look_line_becomes_one_that_names_a_look(line, kept):
+@pytest.mark.parametrize("line, kept", [("| calm", "| calm"), ("|", "|"), ("Night | cool", "| cool"),
+                                        ("night, cool", "| cool"), ("warm, mechanical", "| warm, mechanical"),
+                                        ("Paper | warm", "paper | warm"), ("cut, bold", "cut | bold")])
+def test_a_look_line_becomes_one_that_names_a_look_or_the_one_ground(line, kept):
     t = "How a hash table handles collisions"
-    assert cast.look_line(t, line) == kept.format(pick=cast.pick(t))
-    if "|" in line:  # a line in the bar form reads as what it becomes (one without is a plan from before, unvaried)
-        assert cast.look(plan(line, t)) == cast.look(plan(cast.look_line(t, line), t))
+    assert cast.look_line(t, line) == kept
+    if "|" in line and "ight" not in line:  # a line in the bar form reads as what it becomes (one without is a plan
+        assert cast.look(plan(line, t)) == cast.look(plan(cast.look_line(t, line), t))  # from before, unvaried)
 
 
 PLAN_WITH = "T t\nR r\nX 1\nL {}\nC a | a | p | q | small\nC b | b | p | q | small\nH 1 p | x | opens: a | closes: b\n"
@@ -412,14 +416,15 @@ PLAN_WITH = "T t\nR r\nX 1\nL {}\nC a | a | p | q | small\nC b | b | p | q | sma
                                         ("the night | cool", "night"), ("`night` | cool", "night"), ("night-time | cool", "night"),
                                         ("paper/night | warm", "paper")])
 def test_a_slip_before_the_bar_is_read_as_the_look_it_names(line, read):
-    assert cast.read_head(line.partition("|")[0]) == read and cast.look_line("t", line).startswith(f"{read} | ")
+    kept = "" if read == "night" else f"{read} "  # night, from a writer, is the one ground: nothing before the bar
+    assert cast.read_head(line.partition("|")[0]) == read and cast.look_line("t", line).startswith(f"{kept}| ")
     assert story.parse_plan(PLAN_WITH.format(line), 1).look == line  # the parser takes it as written
-    assert cast.look(plan(line, "t")) == cast.look(plan(cast.look_line("t", line), "t"))
+    assert cast.look(plan(line, "t")).manner == cast.look(plan(cast.look_line("t", line), "t")).manner == read
 
 
 @pytest.mark.parametrize("line", ["neon | calm", "nigth | cool"])
-def test_a_look_that_does_not_exist_is_the_titles_pick_for_a_writer_and_refused_in_a_plan_edited_by_hand(line):
-    assert cast.look_line("t", line) == f"{cast.pick('t')} | {line.partition('|')[2].strip()}"  # never refused in make
+def test_a_look_that_does_not_exist_is_the_one_ground_for_a_writer_and_refused_in_a_plan_edited_by_hand(line):
+    assert cast.look_line("t", line) == f"| {line.partition('|')[2].strip()}"  # never refused in make
     with pytest.raises(story.Refusal, match="before its bar; name one of paper, night, cut, words"):
         story.parse_plan(PLAN_WITH.format(line), 1)  # a polisher's typo in plan.txt is named
 
@@ -427,12 +432,34 @@ def test_a_look_that_does_not_exist_is_the_titles_pick_for_a_writer_and_refused_
 def test_a_plan_from_before_keeps_its_look_and_a_new_one_names_its_own():
     """A plan whose look line has no bar was made before looks were named and varied: it keeps exactly the look
     it had (DIRECTION, or the direction it named). A new plan's line names its look, `<look> | <mood>`, the
-    writer's or the one picked by the title, and only such a line varies."""
+    writer's, or nothing before the bar for the one ground, and only such a line varies."""
     for t in TITLES:
         assert cast.look(plan("warm, paper-and-brass", t)).colours == cast.look(plan(), "paper").colours
         assert cast.look(plan("night, glassy", t)).colours == cast.look(plan(), "night").colours
-        assert cast.look_line(t, "warm, mechanical") == f"{cast.pick(t)} | warm, mechanical"
-    assert cast.look_line("x", "night, glassy") == "night | glassy" and cast.look_line("x", "cut | bold") == "cut | bold"
+        assert cast.look_line(t, "warm, mechanical") == "| warm, mechanical"
+    assert cast.look_line("x", "night, glassy") == "| glassy" and cast.look_line("x", "cut | bold") == "cut | bold"
     assert cast.look_line("x", "paper") == "paper |"
-    assert {cast.pick(t) for t in TITLES} == set(cast.LOOKS)  # titles spread over every look
-    assert cast.pick("Why ice floats") == cast.pick("Why ice floats")
+
+
+def test_a_film_with_no_word_about_its_look_is_on_night_the_same_ground_for_every_title():
+    """His rule: one ground for all his films, flat, dark and neutral. A plan whose look line names nothing before its
+    bar (what writers.plan keeps for night, for none and for a look that does not exist) is on night's own ground,
+    accent2 and muted for every title; only its accent moves with the title, as before."""
+    night = cast.DIRECTIONS["night"]["colours"]
+    looks = [cast.look(plan("| quiet, precise", t)) for t in TITLES]
+    assert {lk.manner for lk in looks} == {"night"} and cast.GROUND == "night"
+    for k in ("paper", "accent2", "muted", "ink", "warn"):
+        assert {lk.colours[k] for lk in looks} == {night[k]}, k
+    assert len({lk.colours["accent"] for lk in looks}) >= 3  # the accent still varies by title
+    for line in ("|", "neon | calm", "| warm, mechanical"):
+        assert cast.look(plan(line, TITLES[0])).colours["paper"] == night["paper"]
+
+
+def test_a_request_for_another_look_still_gets_it_and_an_old_night_line_keeps_its_varied_ground():
+    """`L paper | ...` is paper, varied by its title as before; a `night | ...` line in a plan from before today
+    stages exactly as it was made, its ground moved by its title."""
+    for t in TITLES[:3]:
+        lk = cast.look(plan("paper | warm, calm", t))
+        assert lk.manner == "paper" and cast._lch(lk.colours["paper"])[0] > 0.9
+    old = {cast.look(plan("night | quiet, precise", t)).colours["paper"] for t in TITLES}
+    assert len(old) > 1 and cast.DIRECTIONS["night"]["colours"]["paper"] not in old

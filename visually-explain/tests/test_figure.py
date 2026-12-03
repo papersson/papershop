@@ -653,7 +653,7 @@ def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
     monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: CARD)
     monkeypatch.setattr(words, "speak", lambda text, ws, keep: speak(story.Sentence(text, tuple(ws), (), (), 0)))
     film = tmp_path / "film"
-    asyncio.run(make.make("where a key goes in a hash table", 1, film))
+    asyncio.run(make.make("where a key goes in a hash table, on paper", 1, film))  # paper asked for, so kept
     assert (film / "cast" / "hashing.svg").read_text() == SVG["hashing"]
     kept = (film / "plan.txt").read_text()  # the plan as make keeps it: its look named (writers.named_look)
     assert "\nL paper |" in kept

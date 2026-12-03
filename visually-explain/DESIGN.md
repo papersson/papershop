@@ -70,11 +70,14 @@ say: the X line and the closing picture keep only what the film says and shows (
 to 214 words and were refused), and a chapter introduces at most six terms, the rest staying out of the film.
 
 - `T` title. `R` the mechanism as one rule. `X` the one example with its values worked out.
-- `L` the film's look: `L night | cool, glassy`, the ground the writer chose for the subject (`paper`, `night`,
-  `cut` or `words`, each described in a sentence in `prompts/plan.md`), then mood words that steer the line, the
-  drawers and, in `words`, the colours. Where the writer names none, `writers.plan` writes in the one the title
-  picks (`cast.pick`), so plan.txt always names its film's look and the film keeps it whatever the defaults
-  become. In this bar form a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
+- `L` the film's look: `L paper | warm, calm`, the ground (`paper`, `night`, `cut` or `words`, each described in
+  a sentence in `prompts/plan.md`), then mood words that steer the line, the drawers and, in `words`, the colours.
+  The ground is night unless the request asks for another look: the owner's rule is one flat, dark ground for all
+  his films, held in code: a ground the writer names is kept only when the request's own words ask for it (its
+  name or a word in `cast.ASKED`, like "light" for paper); a plan.txt edited by hand is read as it is.
+  `writers.plan` keeps night, or no look named, as nothing before the bar (`L | quiet, precise`): the
+  one ground (`cast.GROUND`), night's own colours for every title, only its accent moving with the title.
+  In the bar form with a look named a look moves with the title inside its own family (`cast.vary`, `cast.VARY`): paper's
   ground from sand through cream to a yellowed ivory or a warm grey (hue 65 to 97, chroma up to 0.022, a little
   lighter than the old paper so a window's outline steps 30 grey levels off it); night's from a cool blue-black
   through indigo-black (hue 234 to 284) to a cool charcoal; cut's indigo turned toward teal or plum; each with an
@@ -82,7 +85,7 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   tells. A line without the bar is a plan from before looks were named: it keeps exactly the look it was made in
   (the direction its first word names, else `cast.DIRECTION`, paper), unvaried. Before the bar stands a look, read
   through a writer's slips (`**night**`, `night.`, `the night` are night: `cast.read_head`), or nothing; for a look
-  that does not exist (`neon`) `writers.plan` takes the title's pick: a slip never costs a writer turn or a second
+  that does not exist (`neon`) `writers.plan` takes the one ground: a slip never costs a writer turn or a second
   round of drawings. In a plan.txt edited by hand, a look that does not exist is refused, so the typo is fixed.
 - **Changing a film's look by hand** keeps its drawings, which were drawn in the old look's manner (each says which
   on its first line, `# drawn for: paper`). Between paper and night they stay right; into or out of `cut` (or a
@@ -545,7 +548,7 @@ which calls a writer or a drawer:
 
 ## The scorecard
 
-`bin/film score DIR [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT]]` (`score.py`)
+`bin/film score DIR [--chapter N] [--json] [--save FILE [--why TEXT]] [--against FILE [--cut TEXT] [--added IDS]]` (`score.py`)
 sorts lint's findings, and a
 few numbers counted from the texts and the timeline, into eight dimensions in the owner's order of importance:
 `eye` (the eye knows where to go), `sync` (words and picture in step), `voice` (a person talking, no term before
@@ -570,7 +573,13 @@ the numbers, the counts are held to the first card too: cut a little each round,
 card: shows less` unless the cut names them. A worse film
 can score better by showing less, so any of these falling is reported as `shows less` and fails the round unless
 `--cut "changes, values: what and why"` names each count that fell, with a reason of three words or more; the
-reason is printed and kept in a saved card.
+reason is printed and kept in a saved card. `--added "from_root, from_com"` is its other side, for what the user
+asked to be added: a card lists its `ids` (the stage's members, every figure part), and each id named must be in the
+film and not in the baseline's; the comparison then counts `most lit` and `busiest ten seconds` without them (a
+part not lit, a change that touches nothing else not counted; a named group never hides a part the film before had;
+`score.ADDED`), says so in one line, and exits on that. The card keeps every count, and a saved one also carries
+the ids added at any round (`added`) and the two numbers without them (`without added`): every later comparison,
+the first card's included, leaves them out with no flag. Hard findings and every other number count as before.
 
 The card is printed one line a dimension and `shown`, then the findings by dimension as lint prints them.
 `--save` writes it as JSON, the frozen baseline of a polishing round. An existing card is replaced only by a film

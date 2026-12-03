@@ -222,7 +222,7 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
         AUDIENCE, watching(audience, "\n"))
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
-    got = write(prompt, lambda t: (story.parse_plan(look_named(no_ways(t)), minutes), look_named(no_ways(t))), _expect(450 + 70 * minutes),
+    got = write(prompt, lambda t: (story.parse_plan(look_named(no_ways(t), request), minutes), look_named(no_ways(t), request)), _expect(450 + 70 * minutes),
                 "plan", log, on_line)
     return got and got[0]  # the plan and its text with the look named
 
@@ -238,18 +238,19 @@ def no_ways(text: str) -> str:
     return re.sub(r"^E(?:[ \t][^\n]*)?(?:\n|$)", "", text, flags=re.M)  # whole E lines only: `Estrong` is the writer's
 
 
-def look_named(text: str) -> str:
+def look_named(text: str, request: str | None = None) -> str:
     """A plan's text with its look line as it is kept (cast.look_line), read before the plan is parsed: a slip in it
-    (`**night** | cool`, `neon | calm`) is read or replaced, never refused, so it costs the writer no turn."""
+    (`**night** | cool`, `neon | calm`) is read or replaced, never refused, so it costs the writer no turn; with the
+    request, a ground it does not ask for is the one ground."""
     title = next((x[2:].strip() for x in text.splitlines() if x.startswith("T ")), "")
-    return re.sub(r"^L (.*)$", lambda m: f"L {cast.look_line(title, m[1].strip())}", text, count=1, flags=re.M)
+    return re.sub(r"^L (.*)$", lambda m: f"L {cast.look_line(title, m[1].strip(), request)}", text, count=1, flags=re.M)
 
 
-def named_look(plan: story.Plan, text: str, minutes: int):
+def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = None):
     """The plan with its look line as it is kept (cast.look_line): the look the writer named, or the one its title
     picks where it named none. plan.txt then names the film's look, and the film keeps it whatever the defaults
     become."""
-    line = cast.look_line(plan.title, plan.look)
+    line = cast.look_line(plan.title, plan.look, request)
     if line == plan.look:
         return plan, text
     text = re.sub(r"^L .*$", lambda _: f"L {line}", text, count=1, flags=re.M)

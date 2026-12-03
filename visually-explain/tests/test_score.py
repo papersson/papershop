@@ -292,3 +292,107 @@ def test_a_baseline_is_not_replaced_quietly(tmp_path, voice, capsys):
     assert code == 2 and "is a folder" in err
     code, _, err = cli([film, "--save", base / "card.json"], capsys)  # under a file: cannot be written
     assert code == 2 and "cannot be saved" in err
+
+
+def test_a_part_added_on_request_is_left_out_of_the_counts_it_only_grows_by_being_there(tmp_path, voice, capsys):
+    """The owner asked for three reply arrows; drawn, they made "most lit" and "busiest ten seconds" grow and the
+    card called the film worse. With --added naming them the comparison counts the film without them in those two
+    numbers, says so in one line, and exits on that; the card as saved keeps every count. A baseline standing for the
+    film before has the members as they were: here the closure film's card with one member taken out of its ids and
+    its two numbers as counted without it."""
+    film = copy(tmp_path, "closure")
+    seens = lint.seen(film)
+    member = next(m for m in score.ids(seens) if score.most_lit(seens, {m}) < score.most_lit(seens)
+                  or score.busiest_ten(seens, {m}) < score.busiest_ten(seens))
+
+    def before(c):  # the film before the member was added on request
+        c["ids"].remove(member)
+        c["dimensions"]["eye"]["numbers"]["most lit"] = score.most_lit(seens, {member})
+        c["dimensions"]["breath"]["numbers"]["busiest ten seconds"] = score.busiest_ten(seens, {member})
+    base = _base(tmp_path, film, capsys, before)
+    code, out, _ = cli([film, "--against", base], capsys)
+    assert code == 1 and "worse" in out.split("\nagainst ")[1]
+    saved = tmp_path / "added.json"
+    code, out, _ = cli([film, "--against", base, "--added", f" {member} ", "--save", saved], capsys)
+    assert code == 0 and f"added on request, left out of most lit and busiest ten seconds here: {member}" in out
+    assert " worse" not in out.split("\nagainst ")[1]
+    kept = json.loads(saved.read_text())  # the card keeps every count, so the next round compares like with like
+    assert kept["added"] == [member] and member in kept["ids"]
+    assert kept["without added"] == {"most lit": score.most_lit(seens, {member}),
+                                     "busiest ten seconds": score.busiest_ten(seens, {member})}
+    assert kept["dimensions"]["eye"]["numbers"]["most lit"] == score.most_lit(seens)
+    other = next(m for m in score.ids(seens) if m != member and m in json.loads(base.read_text())["ids"])
+    code, _, err = cli([film, "--against", base, "--added", other], capsys)  # the base had it: refused
+    assert code == 2 and "already had" in err and other in err
+    code, _, err = cli([film, "--against", base, "--added", "no_such_part"], capsys)
+    assert code == 2 and "not in this film" in err
+    for wrong in ([film, "--added", member], [film, "--against", base, "--added", " , "]):
+        assert cli(wrong, capsys)[0] == 2
+    old = json.loads(base.read_text())
+    del old["ids"]
+    (tmp_path / "old.json").write_text(json.dumps(old))
+    code, _, err = cli([film, "--against", tmp_path / "old.json", "--added", member], capsys)
+    assert code == 2 and "does not list its ids" in err
+
+
+def test_an_addition_saved_into_the_baseline_stays_left_out_in_every_later_round(tmp_path, voice, capsys):
+    """Breaker 33, F1: the polisher names the addition and raises the bar in one call (polish.md); the next plain
+    score of the unchanged film was held to the first card with full counts and failed, and naming the additions
+    again was refused. The saved card carries what was added on request, and every comparison along its history,
+    the first card included, leaves it out of the two numbers."""
+    film = copy(tmp_path, "closure")
+    seens = lint.seen(film)
+    member = next(m for m in score.ids(seens) if score.most_lit(seens, {m}) < score.most_lit(seens)
+                  or score.busiest_ten(seens, {m}) < score.busiest_ten(seens))
+
+    def before(c):
+        c["ids"].remove(member)
+        c["dimensions"]["eye"]["numbers"]["most lit"] = score.most_lit(seens, {member})
+        c["dimensions"]["breath"]["numbers"]["busiest ten seconds"] = score.busiest_ten(seens, {member})
+    chain = _base(tmp_path, film, capsys, before)
+    why = "the member added on request"
+    assert cli([film, "--against", chain, "--added", member, "--save", chain, "--why", why], capsys)[0] == 0
+    assert json.loads(chain.read_text())["history"][0]["card"].get("added") is None
+    code, out, _ = cli([film, "--against", chain], capsys)  # the same film, no flag
+    assert code == 0 and "since the first card" not in out and f"left out of most lit and busiest ten seconds here: {member}" in out
+    assert " worse" not in out.split("\nagainst ", 1)[1]
+    code, _, err = cli([film, "--against", chain, "--added", member], capsys)  # named again: no flag needed
+    assert code == 2 and "earlier round" in err
+    assert cli([film, "--against", chain, "--save", chain, "--why", "the same film saved again"], capsys)[0] == 0
+    assert json.loads(chain.read_text())["added"] == [member]  # carried on, round after round
+    assert cli([film, "--against", chain], capsys)[0] == 0
+
+
+def test_a_change_is_only_about_an_addition_when_everything_it_touches_is_named():
+    """Breaker 33, F2: a link or a move from a named member to an old one touches the old one: it counts."""
+    from film.story import Change
+    assert score._only(Change("pose", "new", "up"), {"new"}) and score._only(Change("point", "new", "slot"), {"new"})
+    assert not score._only(Change("link", "new", "old"), {"new"}) and score._only(Change("link", "new", "old"), {"new", "old"})
+    assert not score._only(Change("move", "new", "old.slot"), {"new"}) and score._only(Change("move", "new", "home"), {"new"})
+    assert not score._only(Change("f.look", "fig", "a, b"), {"a"}) and score._only(Change("f.draw", "fig", "a"), {"a"})
+
+
+def test_a_new_group_named_as_added_never_hides_a_part_the_film_had(tmp_path, voice):
+    """Breaker 33, F3: a group wrapped round old parts and named as added hid the old parts from "most lit". A
+    part inside a named group is left out only when the film before (`had`) did not have it."""
+    film = _figure_film(tmp_path)
+    seens = lint.seen(film)
+    fig = next(f for _, f in seens[0].tl.figures)
+    group = next(g for g, node in fig.parts.items() if any(g in {a.get("id") for a in n.ancestors()} for n in fig.parts.values()))
+    inside = {p for p, n in fig.parts.items() if group in {a.get("id") for a in n.ancestors()}}
+    had = set(score.ids(seens)) - {group}
+    assert score.most_lit(seens, {group}, had) == score.most_lit(seens)  # the old parts in it still count
+    assert score.most_lit(seens, {group}, had - inside) <= score.most_lit(seens)  # new parts inside it: left out
+
+
+def test_a_figures_part_named_as_added_is_not_lit_and_its_own_changes_are_not_counted(tmp_path, voice):
+    film = _figure_film(tmp_path)
+    seens = lint.seen(film)
+    s = seens[0]
+    parts = {p for _, fig in s.tl.figures for p in fig.parts}
+    assert parts <= set(score.ids(seens))
+    assert score.most_lit(seens, parts) < score.most_lit(seens)
+    only = {c.what.strip() for x in s.ch.sentences for c in x.changes if c.verb == "f.draw" and "," not in c.what}
+    assert only and score.busiest_ten(seens, only) < score.busiest_ten(seens)
+    mixed = next(c for x in s.ch.sentences for c in x.changes if c.verb == "f.look" and "," in c.what)
+    assert not score._only(mixed, {mixed.what.split(",")[0].strip()})  # a look at another part as well still counts
