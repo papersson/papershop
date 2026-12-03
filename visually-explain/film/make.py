@@ -159,13 +159,28 @@ class Reading:
         self.film.draw(m, story.Plan(self.one["T"], self.one["R"], self.one["X"], self.one["L"], dict(self.cast), {}, ()))
 
 
+WRITERS = 3  # fresh writers, each with its repair turn, before a plan or a chapter is given up
+
+
+def warning(r: story.Refusal) -> str:
+    """The one sentence the last fresh writer is told: what the writer before it was refused for, in the parser's
+    words (at most their first two lines)."""
+    said = " ".join(x.strip() for x in str(r).strip().splitlines()[:2])
+    return f"A writer before you was refused for this, after its repair, so do not write it that way: {said}"
+
+
 def once_more(call, what: str):
-    """A refused repair gets one fresh writer: a film is not lost to one bad answer."""
-    try:
-        return call()
-    except story.Refusal as r:
-        log({"what": what, "refused after repair": str(r)})
-        return call()
+    """A refused repair gets a fresh writer, and that one's refused repair one more: a film is not lost to two bad
+    answers. call(**k) writes; the last writer is called with warn=, the sentence naming what the one before it was
+    refused for. Refused three times, the last Refusal is raised."""
+    last = None
+    for k in range(1, WRITERS + 1):
+        try:
+            return call(**({"warn": warning(last)} if k == WRITERS else {}))
+        except story.Refusal as e:
+            last = e
+            log({"what": what, "writer": k, "refused after repair": str(e)})
+    raise last
 
 
 async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter:
@@ -258,6 +273,12 @@ def with_ways(text: str, ways: tuple[str, ...]) -> str:
     return re.sub(r"^(L .*)$", lambda m: f"{m[1]}\nE {', '.join(ways)}", text, count=1, flags=re.M) if ways else text
 
 
+def given_up(whose: str, r: story.Refusal) -> SystemExit:
+    """A film given up after three writers were refused: two plain lines, what was refused and what to do."""
+    return SystemExit(f"make: {whose} {WRITERS} writers each wrote lines the parser refused, even after a repair "
+                      f"(the last: {_first(r)}); no film was made.\nRun the same command again for a new attempt.")
+
+
 async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None,
                ways: str | None = None) -> None:
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
@@ -276,8 +297,11 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     reading = Reading(film, request)
     on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
     heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    film.plan, text = await film.step("plan", asyncio.to_thread(
-        once_more, lambda: writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience), "plan"))
+    try:
+        film.plan, text = await film.step("plan", asyncio.to_thread(once_more, lambda **k: writers.plan(
+            request, minutes, source, log=log, on_line=on_line, audience=audience, **k), "plan"))
+    except story.Refusal as r:
+        raise given_up("the plan's", r) from None
     film.plan, text = writers.named_look(film.plan, text, minutes, request)  # as Reading read it: a drawing begun is kept
     if ways_:  # the user's standing choice: plan.txt's E line is its one record, which redo and render read back
         text = with_ways(text, ways_)
@@ -288,9 +312,15 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
-    write = lambda n: lambda: once_more(
-        lambda: writers.chapter(film.plan, n, log=log, on_line=heard(n), request=request, audience=audience), f"ch{n}")
-    tasks = [asyncio.ensure_future(chapter(film, n, write(n))) for n in range(1, len(film.plan.heads) + 1)]
+    write = lambda n: lambda: once_more(lambda **k: writers.chapter(
+        film.plan, n, log=log, on_line=heard(n), request=request, audience=audience, **k), f"ch{n}")
+
+    async def written(n):
+        try:
+            return await chapter(film, n, write(n))
+        except story.Refusal as r:
+            raise given_up(f"chapter {n}'s", r) from None
+    tasks = [asyncio.ensure_future(written(n)) for n in range(1, len(film.plan.heads) + 1)]
     await tasks[0]
     say(f"first {film.f / 'ch1.mp4'}")
     done = await asyncio.gather(*tasks)
@@ -384,7 +414,24 @@ def lost(last: story.Chapter, now: story.Chapter, first: int = 0) -> tuple[int, 
     after `first` in earlier chapters. (kept, of how many, what was lost)."""
     said = lambda ch: [tuple(w.lower() for w in s.words) for s in ch.sentences]
     kept_, total, out = 0, 0, []
-    for tag, i0, i1, j0, _ in difflib.SequenceMatcher(None, said(last), said(now), autojunk=False).get_opcodes():
+    ops = difflib.SequenceMatcher(None, said(last), said(now), autojunk=False).get_opcodes()
+    pair = {i0 + d: j0 + d for tag, i0, i1, j0, _ in ops if tag == "equal" for d in range(i1 - i0)}
+    # A card (T line) stands at a slot: before the i-th sentence, len(sentences) at the end. One of the last version
+    # whose sentences round it are kept, side by side, is kept only as the card at the same slot with the same words.
+    slot = lambda ch, b: next((i for i, s in enumerate(ch.sentences) if s.beat >= b), len(ch.sentences))
+    cards_now = {slot(now, b): t for b, t in now.cards}
+    for b, t in last.cards:
+        i, n_ = slot(last, b), len(last.sentences)
+        j = pair.get(i - 1, -2) + 1 if i else (0 if pair.get(0) == 0 else None)
+        if i and i < n_ and pair.get(i) != j or j is None or j < 0 or (i == n_ and j != len(now.sentences)):
+            continue  # the sentences round it changed: a card there is the note's to move or drop
+        total += 1
+        if cards_now.get(j) == t:
+            kept_ += 1
+        else:
+            where = f"before sentence {first + i + 1}" if i < n_ else f"after sentence {first + n_}"
+            out.append(f"the card {where}: `T {t}` " + (f"became `T {cards_now[j]}`" if j in cards_now else "is gone"))
+    for tag, i0, i1, j0, _ in ops:
         for k, a, b in ((i0 + d + 1, last.sentences[i0 + d], now.sentences[j0 + d]) for d in range(i1 - i0) if tag == "equal"):
             old = collections.Counter((change_of(c), c.word) for c in a.changes if c.verb != "hold")
             new = collections.Counter((change_of(c), c.word) for c in b.changes if c.verb != "hold")
@@ -491,6 +538,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     """Chapter n written again (with the note to its writer), and every other chapter reused as it is. In a
     film with a figure, the writer is told the figure's parts and may name new ones, which the drawer adds
     (grow) before anything is written; a note it cannot meet stops with one line (stop) and changes nothing."""
+    folder_of(root)  # no folder: one line, before a writer is started
     warm()
     film = Film(root)
     plan = film.plan = film.f.plan()
@@ -515,7 +563,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
 
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    write = lambda: once_more(lambda: writers.chapter(noted, n, log=log, on_line=heard, audience=audience), f"ch{n}")
+    write = lambda: once_more(lambda **k: writers.chapter(noted, n, log=log, on_line=heard, audience=audience, **k), f"ch{n}")
     lints = None
     if plan.figures:  # written, and the figure grown, before anything in the folder changes
         last = (film.f / f"ch{n}.txt").read_text()
@@ -526,12 +574,13 @@ async def redo(root: Path, n: int, note: str | None) -> None:
                              f"({_first(e).removeprefix('film: ')})",
                        [f"ch{n}.txt"]) from None
         try:
-            ch, text = await asyncio.to_thread(lints.timed, f"ch{n} answer", lambda: once_more(lambda: writers.chapter(
-                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=lints.keep), f"ch{n}"))
+            ch, text = await asyncio.to_thread(lints.timed, f"ch{n} answer", lambda: once_more(lambda **k: writers.chapter(
+                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=lints.keep, **k),
+                f"ch{n}"))
         except writers.Declined as d:
             raise SystemExit(f"redo: the note cannot be met in this film: {d}; nothing was changed") from None
         except story.Refusal:
-            raise stop(root, f"chapter {n}'s writer twice wrote lines the parser refused, so the note was not met "
+            raise stop(root, f"chapter {n}'s {WRITERS} writers each wrote lines the parser refused, so the note was not met "
                              f"(\"{ask}\")", [f"ch{n}.txt"]) from None
         except Exception as e:  # a call that timed out or died: one line, as for any note not met
             raise stop(root, f"chapter {n}'s writer could not answer ({_first(e)})", [f"ch{n}.txt"]) from None

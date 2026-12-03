@@ -256,11 +256,58 @@ def test_a_film_that_cannot_be_made_fails_with_the_reason(monkeypatch, tmp_path,
         monkeypatch.setattr(writers, "ask", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("claude: usage limit")))
         with pytest.raises(RuntimeError, match="no drawing of"):
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
-    else:
+    else:  # three writers refused: two plain lines, no traceback (main prints a SystemExit's words alone)
         monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no")))
-        with pytest.raises(story.Refusal):
+        with pytest.raises(SystemExit) as e:
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
+        assert e.value.code == ("make: chapter 1's 3 writers each wrote lines the parser refused, even after a repair "
+                                "(the last: line 1: no); no film was made.\nRun the same command again for a new attempt.")
     assert not (tmp_path / "film" / "film.mp4").exists()
+
+
+@pytest.mark.parametrize("which", ["plan", "chapter"])
+def test_a_film_is_given_up_only_after_three_writers_and_the_third_is_told_why(monkeypatch, tmp_path, capsys, which):
+    """Audit 4, item 1: a refused repair gets a fresh writer, and its refused repair one more; the third writer is
+    told, in one sentence, what the second was refused for (the parser's first two lines)."""
+    f = Film(monkeypatch, tmp_path)
+    good, warned = getattr(f, which), []
+
+    def writer(*a, warn="", **k):
+        warned.append(warn)
+        if len(warned) < 3:
+            raise story.Refusal(len(warned), f"refusal {len(warned)}\n  the line itself\n  a third line")
+        return good(*a, **k)
+
+    monkeypatch.setattr(writers, which, writer)
+    err = run(make.make("hash collisions", 1, tmp_path / "film"), capsys).err
+    assert (tmp_path / "film" / "film.mp4").exists() and err.count("refused after repair") == 2
+    assert warned[:2] == ["", ""] and warned[2] == ("A writer before you was refused for this, after its repair, so do "
+                                                    "not write it that way: line 2: refusal 2 the line itself")
+    assert len(warned) == 3
+
+
+@pytest.mark.parametrize("argv", [["redo", "--film", "{}", "--chapter", "1", "--note", "x"], ["render", "{}"],
+                                  ["sheet", "{}"], ["still", "{}", "--sentence", "1"], ["lint", "{}"], ["score", "{}"]])
+def test_a_missing_folder_is_one_line_and_no_traceback(monkeypatch, tmp_path, capfd, argv):
+    """Audit 4, finding 3: `film redo --film <none>` printed a traceback before its one line."""
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: pytest.fail("a writer started for a missing folder"))
+    monkeypatch.setattr(make.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)  # pytest's own are not run mid-test
+    with pytest.raises(SystemExit) as e:
+        make.main([a.format(tmp_path / "none") for a in argv])
+    err = capfd.readouterr().err
+    assert e.value.code in (1, 2) and "Traceback" not in err and len(err.strip().splitlines()) == 1, err
+    assert not (tmp_path / "none").exists()
+
+
+def test_the_warning_reaches_the_writers_prompt(monkeypatch):
+    seen = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: seen.append(prompt))
+    plan = story.parse_plan(ONE_PLAN, 1)
+    writers.chapter(plan, 1, warn="A writer before you was refused for this: x")
+    writers.plan("hash collisions", 1, warn="A writer before you was refused for this: y")
+    assert seen[0].endswith("\nA writer before you was refused for this: x\n")
+    assert seen[1].endswith("\nA writer before you was refused for this: y\n")
 
 
 def test_an_earlier_chapter_is_spoken_before_a_later_one_waiting_with_it(monkeypatch, tmp_path, capsys):

@@ -463,3 +463,26 @@ def test_a_request_for_another_look_still_gets_it_and_an_old_night_line_keeps_it
         assert lk.manner == "paper" and cast._lch(lk.colours["paper"])[0] > 0.9
     old = {cast.look(plan("night | quiet, precise", t)).colours["paper"] for t in TITLES}
     assert len(old) > 1 and cast.DIRECTIONS["night"]["colours"]["paper"] not in old
+
+
+@pytest.mark.parametrize("request_", ["Why does light bend in water?", "How do white blood cells find a germ?",
+                                      "I'm stuck on this page: how does Raft elect a leader?", "how to cut a mango",
+                                      "Why do leaves change colour?", "How are words stored in a trie?"])
+def test_an_ordinary_word_in_a_request_is_no_ask_for_another_ground(request_):
+    """Audit 4, finding 6: `light`, `white`, `page`, `cut`, `colour` and `words` alone say nothing about the look."""
+    assert cast.asked(request_) == set()
+    for line in ("paper | calm", "cut | bold", "words | fire"):
+        assert cast.look_line("t", line, request_) == f"| {line.partition('|')[2].strip()}"
+
+
+@pytest.mark.parametrize("request_, ground", [
+    ("How a hash table works, on paper", "paper"), ("a light background, please: how DNS works", "paper"),
+    ("How DNS works, as a light film", "paper"), ("TCP on a white background", "paper"),
+    ("A paper look for how Raft works", "paper"), ("Raft in a paper-style film", "paper"),
+    ("How a CPU cache works, as a cut-out collage", "cut"), ("Paxos in cutout shapes", "cut"),
+    ("A sorting network, in colour", "words"), ("Merge sort in color", "words"),
+    ("A colourful look for how GC works", "words"), ("A colorful style for TLS", "words")])
+def test_a_phrase_about_the_look_still_asks_for_its_ground(request_, ground):
+    assert ground in cast.asked(request_)
+    line = {"paper": "paper | calm", "cut": "cut | bold", "words": "words | fire"}[ground]
+    assert cast.look_line("t", line, request_) == line
