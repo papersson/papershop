@@ -218,6 +218,123 @@ def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
     """Each character's advance in Geist SemiBold, in ems, read from the font file the frames are drawn with
     (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight.
     Another weight's file when one is named: where each letter of a line set in it stands."""
+    return _metrics(name)[0]
+
+
+MONO_WEIGHTS = {400: "GeistMono-Regular.otf", 500: "GeistMono-Medium.otf"}
+
+
+def ink(ch: str, size: float, font: str = "Geist", weight: int | None = None) -> tuple[float, float]:
+    """Where a letter's ink runs, left and right, in px at `size` from where the letter stands: its outline's
+    extent in the font file the frames draw it with (control points, so a curve's ink is at most a pixel or so
+    inside). A character the font does not have: its whole advance."""
+    files = MONO_WEIGHTS if font != "Geist" else WEIGHTS
+    name = files[min(files, key=lambda w: abs(w - (weight or (600 if font == "Geist" else 400))))]
+    box = _metrics(name)[1].get(ord(ch))
+    return (box[0] * size, box[1] * size) if box else (0.0, advance(ch, size, font, weight))
+
+
+def ink_span(text: str, size: float, font: str = "Geist", weight: int | None = None, kerned: bool = True) -> tuple[float, float]:
+    """Where a line of text's ink runs, left and right, in px from where it starts: its first letter's ink to its
+    last's, the letters set at their advances and, `kerned`, moved by the font's pair kerning as the frames set a
+    whole text (a text drawn letter by letter is not kerned)."""
+    text = text.strip()
+    if not text:
+        return 0.0, 0.0
+    files = MONO_WEIGHTS if font != "Geist" else WEIGHTS
+    name = files[min(files, key=lambda w: abs(w - (weight or (600 if font == "Geist" else 400))))]
+    pairs = sum(_kern(name, a, b) for a, b in zip(text, text[1:])) * size if kerned else 0.0
+    return ink(text[0], size, font, weight)[0], advance(text[:-1], size, font, weight) + pairs + ink(text[-1], size, font, weight)[1]
+
+
+@functools.cache
+def _kern(name: str, a: str, b: str) -> float:
+    """The font's pair kerning between two letters, in ems (GPOS `kern`, pair adjustment, either format)."""
+    gids, subtables, upm = _gpos(name)
+    g1, g2 = gids.get(ord(a)), gids.get(ord(b))
+    if g1 is None or g2 is None:
+        return 0.0
+    for find in subtables:
+        v = find(g1, g2)
+        if v is not None:
+            return v / upm
+    return 0.0
+
+
+@functools.cache
+def _gpos(name: str):
+    """(each character's glyph, the `kern` pair subtables as lookups (g1, g2) -> x advance or None, units per em)."""
+    b = (FONTS / name).read_bytes()
+    u16 = lambda o: int.from_bytes(b[o:o + 2], "big")
+    s16 = lambda o: int.from_bytes(b[o:o + 2], "big", signed=True)
+    at = {b[12 + 16 * i:16 + 16 * i]: int.from_bytes(b[20 + 16 * i:24 + 16 * i], "big") for i in range(u16(4))}
+    gids = _metrics(name)[2]
+    upm = u16(at[b"head"] + 18)
+    if b"GPOS" not in at:
+        return gids, [], upm
+    g = at[b"GPOS"]
+    fl, ll = g + u16(g + 6), g + u16(g + 8)
+    lookups = sorted({u16(fl + u16(fl + 2 + 6 * i + 4) + 4 + 2 * j) for i in range(u16(fl))
+                      if b[fl + 2 + 6 * i:fl + 6 + 6 * i] == b"kern" for j in range(u16(fl + u16(fl + 2 + 6 * i + 4) + 2))})
+
+    def coverage(o):
+        if u16(o) == 1:
+            return {u16(o + 4 + 2 * i): i for i in range(u16(o + 2))}
+        out = {}
+        for r in range(u16(o + 2)):
+            s, e, k = u16(o + 4 + 6 * r), u16(o + 6 + 6 * r), u16(o + 8 + 6 * r)
+            out.update({gl: k + gl - s for gl in range(s, e + 1)})
+        return out
+
+    def classes(o):
+        if u16(o) == 1:
+            return {u16(o + 2) + i: u16(o + 6 + 2 * i) for i in range(u16(o + 4))}
+        return {gl: u16(o + 8 + 6 * r) for r in range(u16(o + 2)) for gl in range(u16(o + 4 + 6 * r), u16(o + 6 + 6 * r) + 1)}
+
+    def x_advance(vf, o):
+        """The x advance in a value record of format vf at o, or 0."""
+        return s16(o + 2 * bin(vf & 3).count("1")) if vf & 4 else 0
+
+    subtables = []
+    for li in lookups:
+        lk = ll + u16(ll + 2 + 2 * li)
+        kind = u16(lk)
+        for si in range(u16(lk + 4)):
+            st = lk + u16(lk + 6 + 2 * si)
+            if kind == 9:
+                kind_, st = u16(st + 2), st + int.from_bytes(b[st + 4:st + 8], "big")
+            else:
+                kind_ = kind
+            if kind_ != 2:
+                continue
+            fmt, cov, vf1, vf2 = u16(st), coverage(st + u16(st + 2)), u16(st + 4), u16(st + 6)
+            size1, size2 = 2 * bin(vf1).count("1"), 2 * bin(vf2).count("1")
+            if fmt == 1:
+                def find(g1, g2, st=st, cov=cov, vf1=vf1, size1=size1, size2=size2):
+                    if g1 not in cov:
+                        return None
+                    ps = st + u16(st + 10 + 2 * cov[g1])
+                    for r in range(u16(ps)):
+                        o = ps + 2 + r * (2 + size1 + size2)
+                        if u16(o) == g2:
+                            return x_advance(vf1, o + 2)
+                    return None
+            else:
+                c1, c2, n2 = classes(st + u16(st + 8)), classes(st + u16(st + 10)), u16(st + 14)
+
+                def find(g1, g2, st=st, cov=cov, vf1=vf1, size1=size1, size2=size2, c1=c1, c2=c2, n2=n2):
+                    if g1 not in cov:
+                        return None
+                    o = st + 16 + (c1.get(g1, 0) * n2 + c2.get(g2, 0)) * (size1 + size2)
+                    return x_advance(vf1, o)
+            subtables.append(find)
+    return gids, subtables, upm
+
+
+@functools.cache
+def _metrics(name: str) -> tuple[dict[int, float], dict[int, tuple[float, float]], dict[int, int]]:
+    """Each character's advance, and its outline's left and right x, in ems, from the named Geist file's cmap,
+    hmtx and CFF outlines."""
     path = FONTS / name
     b = path.read_bytes()
     u16 = lambda o: int.from_bytes(b[o:o + 2], "big")
@@ -229,14 +346,178 @@ def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
         raise ValueError(f"screens: {path} has no Unicode cmap of format 4 with its head, hhea and hmtx tables: "
                          "a screen's text cannot be measured; put the Geist font back")
     upm, n = u16(at[b"head"] + 18), u16(at[b"hhea"] + 34)
-    seg, out = u16(s + 6) // 2, {}
+    seg, out, boxes, gids = u16(s + 6) // 2, {}, {}, {}
+    xs = _cff_extents(b, at[b"CFF "]) if b"CFF " in at else {}
     for i in range(seg):
         end, start, delta, ro = (u16(s + 14 + 2 * seg * j + (2 if j else 0) + 2 * i) for j in range(4))
         for ch in range(start, min(end, 0xFFFE) + 1):
             g = u16(s + 16 + 6 * seg + 2 * i + ro + 2 * (ch - start)) if ro else ch
             if g and (g := (g + delta) & 0xFFFF):
-                out[ch] = u16(at[b"hmtx"] + 4 * min(g, n - 1)) / upm
-    return out
+                out[ch], gids[ch] = u16(at[b"hmtx"] + 4 * min(g, n - 1)) / upm, g
+                if xs.get(g):
+                    boxes[ch] = (xs[g][0] / upm, xs[g][1] / upm)
+    return out, boxes, gids
+
+
+def _cff_extents(b: bytes, base: int) -> dict[int, tuple[float, float] | None]:
+    """Each glyph's outline extent in x (font units), from a CFF table's Type 2 charstrings: the least and most x of
+    every point and control point its outline passes; None for a glyph with no outline (a space)."""
+    def index(o):
+        count = int.from_bytes(b[o:o + 2], "big")
+        if not count:
+            return [], o + 2
+        size = b[o + 2]
+        offs = [int.from_bytes(b[o + 3 + size * i:o + 3 + size * (i + 1)], "big") for i in range(count + 1)]
+        data = o + 3 + size * (count + 1) - 1
+        return [b[data + offs[i]:data + offs[i + 1]] for i in range(count)], data + offs[-1]
+
+    def dict_(d):
+        ops, args, i = {}, [], 0
+        while i < len(d):
+            v = d[i]
+            if v <= 21:
+                op = (1200 + d[i + 1]) if v == 12 else v
+                i += 2 if v == 12 else 1
+                ops[op], args = args, []
+            elif v == 28:
+                args.append(int.from_bytes(d[i + 1:i + 3], "big", signed=True)); i += 3
+            elif v == 29:
+                args.append(int.from_bytes(d[i + 1:i + 5], "big", signed=True)); i += 5
+            elif v == 30:  # a real: its nibbles, read as text
+                i += 1
+                text = ""
+                while True:
+                    hi, lo = d[i] >> 4, d[i] & 15
+                    i += 1
+                    stop = False
+                    for nb in (hi, lo):
+                        if nb == 15:
+                            stop = True
+                            break
+                        text += "0123456789.EE?-"[nb] + ("-" if nb == 12 else "")
+                    if stop:
+                        break
+                args.append(float(text.replace("E-", "e-").replace("E", "e")))
+            elif 32 <= v <= 246:
+                args.append(v - 139); i += 1
+            elif v <= 250:
+                args.append((v - 247) * 256 + d[i + 1] + 108); i += 2
+            else:
+                args.append(-(v - 251) * 256 - d[i + 1] - 108); i += 2
+        return ops
+
+    o = base + b[base + 2]
+    _, o = index(o)  # names
+    tops, o = index(o)
+    _, o = index(o)  # strings
+    gsubrs, _ = index(o)
+    top = dict_(tops[0])
+    glyphs, _ = index(base + top[17][0])
+    psize, poff = top[18]
+    private = dict_(b[base + poff:base + poff + psize])
+    subrs = index(base + poff + private[19][0])[0] if 19 in private else []
+    bias = lambda subs: 107 if len(subs) < 1240 else 1131 if len(subs) < 33900 else 32768
+
+    def extent(cs):
+        st, xs, pos, stems = [], [], [0.0, 0.0], [0]
+
+        def to(dx, dy):
+            pos[0] += dx; pos[1] += dy
+            xs.append(pos[0])
+
+        def run(code):
+            i = 0
+            while i < len(code):
+                v = code[i]
+                if v == 28:
+                    st.append(int.from_bytes(code[i + 1:i + 3], "big", signed=True)); i += 3; continue
+                if v >= 32:
+                    if v <= 246:
+                        st.append(v - 139); i += 1
+                    elif v <= 250:
+                        st.append((v - 247) * 256 + code[i + 1] + 108); i += 2
+                    elif v <= 254:
+                        st.append(-(v - 251) * 256 - code[i + 1] - 108); i += 2
+                    else:
+                        st.append(int.from_bytes(code[i + 1:i + 5], "big", signed=True) / 65536); i += 5
+                    continue
+                i += 1
+                if v in (1, 3, 18, 23):  # stems; a leftover odd argument is the width
+                    stems[0] += len(st) // 2; st.clear()
+                elif v in (19, 20):  # hintmask, cntrmask: stems given before it as well
+                    stems[0] += len(st) // 2; st.clear()
+                    i += (stems[0] + 7) // 8
+                elif v == 21:  # a move starts a contour on its first point (a leading width is left off)
+                    to(st[-2], st[-1]); st.clear()
+                elif v == 22:
+                    to(st[-1], 0); st.clear()
+                elif v == 4:
+                    to(0, st[-1]); st.clear()
+                elif v == 5:
+                    for k in range(0, len(st) - 1, 2):
+                        to(st[k], st[k + 1])
+                    st.clear()
+                elif v in (6, 7):
+                    h = v == 6
+                    for a in st:
+                        to(a, 0) if h else to(0, a)
+                        h = not h
+                    st.clear()
+                elif v == 8:
+                    for k in range(0, len(st) - 5, 6):
+                        to(st[k], st[k + 1]); to(st[k + 2], st[k + 3]); to(st[k + 4], st[k + 5])
+                    st.clear()
+                elif v in (24, 25):  # rcurveline, rlinecurve
+                    if v == 24:
+                        k = 0
+                        while k + 6 <= len(st) - 2:
+                            to(st[k], st[k + 1]); to(st[k + 2], st[k + 3]); to(st[k + 4], st[k + 5]); k += 6
+                        to(st[k], st[k + 1])
+                    else:
+                        k = 0
+                        while k + 2 <= len(st) - 6:
+                            to(st[k], st[k + 1]); k += 2
+                        to(st[k], st[k + 1]); to(st[k + 2], st[k + 3]); to(st[k + 4], st[k + 5])
+                    st.clear()
+                elif v in (26, 27):  # vvcurveto, hhcurveto
+                    k = 0
+                    first = st[0] if len(st) % 4 else 0
+                    k = 1 if len(st) % 4 else 0
+                    while k + 4 <= len(st):
+                        if v == 26:
+                            to(first, st[k]); to(st[k + 1], st[k + 2]); to(0, st[k + 3])
+                        else:
+                            to(st[k], first); to(st[k + 1], st[k + 2]); to(st[k + 3], 0)
+                        first, k = 0, k + 4
+                    st.clear()
+                elif v in (30, 31):  # vhcurveto, hvcurveto
+                    h, k = v == 31, 0
+                    while k + 4 <= len(st):
+                        last = st[k + 4] if k + 5 == len(st) else 0
+                        if h:
+                            to(st[k], 0); to(st[k + 1], st[k + 2]); to(last, st[k + 3])
+                        else:
+                            to(0, st[k]); to(st[k + 1], st[k + 2]); to(st[k + 3], last)
+                        h, k = not h, k + 4
+                    st.clear()
+                elif v in (10, 29):
+                    subs = subrs if v == 10 else gsubrs
+                    if run(subs[int(st.pop()) + bias(subs)]):
+                        return True
+                elif v == 11:
+                    return
+                elif v == 14:
+                    st.clear()
+                    return True
+                elif v == 12:
+                    i += 1
+                    st.clear()
+            return None
+
+        run(cs)
+        return (min(xs), max(xs)) if xs else None
+
+    return {g: extent(cs) for g, cs in enumerate(glyphs)}
 
 
 def family(value: str) -> str:
