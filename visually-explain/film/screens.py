@@ -218,7 +218,7 @@ def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
     """Each character's advance in Geist SemiBold, in ems, read from the font file the frames are drawn with
     (its cmap, format 4, and hmtx): the widest weight a screen sets, so text measured by it fits at any weight.
     Another weight's file when one is named: where each letter of a line set in it stands."""
-    return _metrics(name)[0]
+    return _metrics.__wrapped__(name)[0]  # read afresh, so clearing this cache reads the file again
 
 
 MONO_WEIGHTS = {400: "GeistMono-Regular.otf", 500: "GeistMono-Medium.otf"}
