@@ -173,10 +173,11 @@ class Seen:
     """A chapter's timeline with its frames read at most once each."""
 
     def __init__(self, plan: story.Plan, chapter: story.Chapter, timeline: stage.Timeline, drawings: dict,
-                 start: float = 0.0, spoken: list | None = None):
+                 start: float = 0.0, spoken: list | None = None, voice=None):
         self.plan, self.ch, self.tl, self.drawings = plan, chapter, timeline, drawings
         self.start = start  # where the chapter begins in the film: times in what a finding says are the film's
         self.spoken = spoken  # the sentences as voiced, for word times; None: guessed where needed
+        self.voice = voice  # the film's VoiceConfig when read from disk; None for synthetic unit scenes
         self.byid = {a.id: a for a in timeline.tracks}
         self.keys = list(timeline.camera)
         self._read = {}
@@ -676,11 +677,25 @@ def unsaid(s: Seen) -> list[Finding]:
 RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner, unsaid)
 
 
+def chapter_words(s: Seen) -> list[Finding]:
+    """A chapter whose spoken words lie outside the range of the film's own voice (after switching voices or a hand edit)."""
+    if s.voice is None:
+        return []
+    (lo, hi), _, _ = story.word_limits(s.voice.pace)
+    count = sum(len(x.words) for x in s.ch.sentences)
+    if lo <= count <= hi:
+        return []
+    way, verb = ("short", "add") if count < lo else ("long", "cut")
+    return [Finding(0, 0.0, "words", f"chapter {s.ch.n}",
+                    f"chapter {s.ch.n} has {count} spoken words; this voice holds {lo} to {hi}, so it will run {way} of its minute",
+                    f"{verb} a sentence or two (aim for {lo} to {hi} words)")]
+
+
 def check(s: Seen) -> list[Finding]:
     """Every rule on one chapter, in the order a viewer meets them. What the stage's rules find while a figure or
-    a card covers the frame is not seen, and is not said; `overrun` is about the figure too, and always said."""
+    a card covers the frame is not seen, and is not said; `overrun` and `words` are always said."""
     found = [f for rule in RULES for f in rule(s) if not s.covered(f.t)]
-    found += late(s) + others(s)
+    found += late(s) + others(s) + chapter_words(s)
     return sorted(set(found))
 
 
@@ -706,12 +721,13 @@ def seen(root: Path, only: int | None = None) -> list[Seen]:
     from . import make
     if not (root / "plan.txt").is_file():
         raise SystemExit(f"film: {root / 'plan.txt'} is missing")
+    voice = make.folder_voice(root)
     plan, _, _ = make.from_disk(make.Folder(root))
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
     seens, start = [], 0.0
     for ch, tl, d, spoken in make.staged(root, voices=True):
-        seens.append(Seen(plan, ch, tl, d, start, spoken))
+        seens.append(Seen(plan, ch, tl, d, start, spoken, voice))
         start += tl.seconds
     return seens
 

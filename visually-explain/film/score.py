@@ -53,6 +53,7 @@ RULES = {  # a finding's rule: (dimension, why there)
     "dead": ("breath", "a rest too long, with nothing said or moving"),
     "busy": ("eye", "something moves in too much of the chapter: the eye is pulled around"),
     "length": ("breath", "too short for its minutes: no time to digest"),
+    "words": ("breath", "chapter word count outside the voice's minute range"),
     "empty": ("picture", "nothing on screen while the narrator speaks"),
     "unsaid": ("eye", "under `strong`, the sentence names what is held back: its directions miss what it is about"),
     "crowded": ("clean", "a figure keeps what earlier sentences built at full strength"),

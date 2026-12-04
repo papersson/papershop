@@ -260,14 +260,17 @@ def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = 
 
 
 def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None,
-            grow: bool = False, previous: str | None = None, keep=None, warn: str = ""):
+            grow: bool = False, previous: str | None = None, keep=None, warn: str = "", pace: float = 1.0):
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
     `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
     (growing), and is shown the chapter's `previous` version, which the note is on; keep(text, chapter, plan)
-    may refuse what the answer lost of it (make.keeper)."""
+    may refuse what the answer lost of it (make.keeper). `pace` scales the target word counts to the film's voice."""
     last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
+    _, (prompt_lo, prompt_hi), beat_limit = story.word_limits(pace)
     fill = {
+        "{words}": f"{prompt_lo} to {prompt_hi}",
+        "{beat_words}": str(beat_limit),
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
         "{opening}": "Your first sentence shows one concrete thing on a nearly empty screen and says one plain "
                      "thing about it; the thing moves on the word that names it. Do not open with \"Here's\", "
@@ -308,7 +311,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
     if warn:  # the last fresh writer: what the one before it was refused for (make.once_more)
         prompt += f"\n{warn}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    check = (lambda t: growing(t, plan, n, request, keep)) if grow and plan.figures else (lambda t: kept(t, plan, n, request))
+    check = ((lambda t: growing(t, plan, n, request, keep, pace=pace)) if grow and plan.figures
+             else (lambda t: kept(t, plan, n, request, pace=pace)))
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
 
 
@@ -359,7 +363,7 @@ def asides(text: str) -> tuple[str, dict[str, list[str]]]:
     return "\n".join(body).strip("\n") + "\n", said
 
 
-def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None) -> story.Chapter:
+def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None, pace: float = 1.0) -> story.Chapter:
     """Chapter n as the parser takes it when the figures may grow: names a figure lacks are read against
     stand-ins (figure.stubbed), whose faults wait until the drawer has drawn them (make.grow); every other
     fault is refused here, to the writer. keep(text, chapter, plan) may refuse what the last version lost."""
@@ -378,7 +382,7 @@ def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None) -
             raise story.Refusal(k, f"{', '.join(unseen)}: new in {fid}, so unseen until a sentence brings it in with "
                                    f"{fid}.show {unseen[0]}; show it on the sentence where it appears")
     stand_in = stand_ins(plan, new)
-    ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v))
+    ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v), pace=pace)
     if keep:
         keep(text, ch, stand_in)
     return ch
@@ -391,11 +395,12 @@ def stand_ins(plan: story.Plan, new: dict) -> story.Plan:
         fid: figure.stubbed(plan.figures[fid], names, look) for fid, names in new.items()}})
 
 
-def kept(text: str, plan: story.Plan, n: int, request: str = "", excuse=frozenset()) -> story.Chapter:
+def kept(text: str, plan: story.Plan, n: int, request: str = "", excuse=frozenset(), pace: float = 1.0) -> story.Chapter:
     """Chapter n as the parser takes it from a writer. A member of a one-chapter film's plan that the chapter
     does not use is no refusal: the film leaves it out (make.chapter, story.trimmed), unless that leaves
     too few, and then the writer is told to use it. `excuse`: parts not drawn yet (story.parse_chapter)."""
-    ch = story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse)
+    ch = story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse,
+                             **({} if pace == 1.0 else {"pace": pace}))
     if len(plan.heads) == 1:
         try:
             story.trimmed(plan, [story.named(ch)])
