@@ -277,6 +277,7 @@ _ELEVEN_META_LOCK = threading.Lock()
 _VOICE_LOCKS: dict[str, threading.Lock] = {}
 _VOICE_WARMED: set[str] = set()
 _CACHE_LOCKS: dict[Path, threading.Lock] = {}
+_RETRY_409 = object()
 
 
 def _lock_for(table: dict, key) -> threading.Lock:
@@ -305,9 +306,12 @@ def _eleven_post(url: str, key: str, body: dict) -> dict:
             raise VoiceError("request to api.elevenlabs.io timed out") from None
         raise VoiceError("could not reach api.elevenlabs.io" if isinstance(e, urllib.error.URLError) else "ElevenLabs request failed") from None
     try:
-        return json.loads(raw)
+        data = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         raise VoiceError("ElevenLabs returned a response that is not JSON") from None
+    if not isinstance(data, dict):
+        raise VoiceError("ElevenLabs returned a response that is not a JSON object")
+    return data
 
 
 def _stopped(stop) -> None:
@@ -374,13 +378,18 @@ def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None, cons
                         if stop is not None:
                             stop(e)
                         raise
-                    resp = None
+                    resp = _RETRY_409
                 except Exception as e:
                     err = VoiceError(f"ElevenLabs voice failed ({type(e).__name__})")
                     if stop is not None:
                         stop(err)
                     raise err from None
-                if resp is not None:
+                if resp is not _RETRY_409:
+                    if not isinstance(resp, dict):
+                        err = VoiceError("ElevenLabs returned a response that is not a JSON object")
+                        if stop is not None:
+                            stop(err)
+                        raise err
                     if consume is None:
                         return resp
                     try:

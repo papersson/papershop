@@ -736,6 +736,59 @@ def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypa
     assert not list(ec2.glob("*.json")) and not list(keep2.glob("*.npz"))
 
 
+def test_http_200_null_or_non_object_is_refused_without_retry_or_cache(monkeypatch, tmp_path):
+    """HTTP 200 JSON null (or any non-object JSON) is refused in one line with no second request and nothing cached."""
+    v = words.parse_voice("elevenlabs")
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    sent = "Null answer must not retry."
+    ws = story.split_words(sent)
+
+    class FakeResp:
+        def __init__(self, data: bytes):
+            self._data = data
+        def read(self):
+            return self._data
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    # 1. Through urllib.request.urlopen: first answer is JSON null (and other non-objects), second is valid
+    for label, raw in (("null", b"null"), ("list", b"[]"), ("string", b'"ok"')):
+        calls, paid = [], []
+
+        def fake_urlopen(req, timeout=60, context=None, _raw=raw, _calls=calls):
+            _calls.append(req.full_url)
+            if len(_calls) == 1:
+                return FakeResp(_raw)
+            return FakeResp(json.dumps(eleven_reply(json.loads(req.data)["text"])).encode())
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        sub = tmp_path / f"http_{label}"
+        keep, ec = sub / ".cache" / "voice", sub / "elevenlabs_cache"
+        with pytest.raises(words.VoiceError, match="not a JSON object") as exc:
+            words.speak(sent, ws, keep, voice=v, eleven_cache=ec, on_paid=paid.append)
+        assert len(calls) == 1 and paid == [] and len(str(exc.value).splitlines()) == 1
+        assert not list(ec.glob("*.json")) if ec.exists() else True
+        assert not list(keep.glob("*.npz")) if keep.exists() else True
+
+    # 2. Directly through _eleven_post returning None first and valid second: sentinel separates None from 409 retry
+    post_calls, paid2 = [], []
+
+    def null_then_valid(url, key, body):
+        post_calls.append(url)
+        return None if len(post_calls) == 1 else eleven_reply(body["text"])
+
+    monkeypatch.setattr(words, "_eleven_post", null_then_valid)
+    sub2 = tmp_path / "post_null"
+    keep2, ec2 = sub2 / ".cache" / "voice", sub2 / "elevenlabs_cache"
+    with pytest.raises(words.VoiceError, match="not a JSON object") as exc:
+        words.speak(sent, ws, keep2, voice=v, eleven_cache=ec2, on_paid=paid2.append)
+    assert len(post_calls) == 1 and paid2 == [] and len(str(exc.value).splitlines()) == 1
+    assert not list(ec2.glob("*.json")) if ec2.exists() else True
+    assert not list(keep2.glob("*.npz")) if keep2.exists() else True
+
+
 def test_same_uncached_sentence_paid_once_across_threads_and_processes(monkeypatch, tmp_path):
     v = words.parse_voice("elevenlabs")
     sent = "Same sentence asked twice at once."
