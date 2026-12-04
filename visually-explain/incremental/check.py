@@ -223,6 +223,11 @@ class ToolRunner:
         if not self.bin_film.is_file():
             raise FileNotFoundError(f"no film binary at {self.bin_film}")
         self.env_override = dict(env_override or {})
+        own_venv = self.checkout / "visually-explain" / ".venv"
+        fallback_venv = DEFAULT_TOOL / "visually-explain" / ".venv"
+        if not own_venv.exists() and fallback_venv.exists() and "UV_PROJECT_ENVIRONMENT" not in self.env_override:
+            self.env_override["UV_PROJECT_ENVIRONMENT"] = str(fallback_venv.resolve())
+            self.env_override.setdefault("UV_OFFLINE", "1")
         self.env_unset = set(env_unset or ())
         self._ffmpeg = self._find_tool("ffmpeg")
         self._inspect_ok: bool | None = None
@@ -1405,6 +1410,23 @@ def _format_table(results: list[ScenarioResult]) -> str:
     return "\n".join(lines)
 
 
+def _format_against_table(pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]]) -> str:
+    header = (
+        f"{'id':<3} {'scenario':<30} "
+        f"{'tool(m/c/s)':<17} {'against(m/c/s)':<17} {'equal':<6} {'detail'}"
+    )
+    lines = [header, "-" * len(header)]
+    for ra, rb, eq, diff, insp_both in pairs:
+        ta = f"{'P' if ra.chapter_minimal else 'F'}/{'P' if ra.consistent else 'F'}/{ra.wall_seconds:>6.2f}s"
+        tb = f"{'P' if rb.chapter_minimal else 'F'}/{'P' if rb.consistent else 'F'}/{rb.wall_seconds:>6.2f}s"
+        mode = "svg+mp4" if insp_both else "framemd5+md5"
+        detail = f"{mode}" if eq else f"{mode}; diff={diff}"
+        lines.append(
+            f"{ra.id:<3} {ra.name:<30} {ta:<17} {tb:<17} {'YES' if eq else 'NO':<6} {detail}"
+        )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Check incremental computation in visually-explain.")
     p.add_argument("--tool", type=Path, default=DEFAULT_TOOL, help="Checkout containing visually-explain/bin/film")
@@ -1426,43 +1448,89 @@ def main(argv: list[str] | None = None) -> int:
             print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
             return 2
 
-    runner = ToolRunner(args.tool)
+    runner_a = ToolRunner(args.tool)
+    runner_b = ToolRunner(args.against) if args.against else None
     results: list[ScenarioResult] = []
+    against_pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]] = []
+
     with tempfile.TemporaryDirectory(prefix="ve-inc-check-") as td:
         work_root = Path(td)
-        base_cache: dict[tuple, Path] = {}
+        base_cache_a: dict[tuple, Path] = {}
+        base_cache_b: dict[tuple, Path] = {}
         for sc in scenarios:
-            res, _ = _run_scenario(sc, runner, base_cache, work_root, max(1, args.repeat))
-            results.append(res)
-            print(
-                f"[{res.id}] {res.name}: ch-min={res.chapter_minimal} consist={res.consistent} "
-                f"wall={res.wall_seconds:.2f}s",
-                file=sys.stderr,
-                flush=True,
-            )
+            res_a, inc_a = _run_scenario(sc, runner_a, base_cache_a, work_root / "tool_a", max(1, args.repeat))
+            results.append(res_a)
+            if runner_b is not None:
+                res_b, inc_b = _run_scenario(sc, runner_b, base_cache_b, work_root / "tool_b", max(1, args.repeat))
+                meta = _parse_plan_meta(sc["fixture"].resolve())
+                extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
+                unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
+                eq, diff, insp_both = _compare_outputs(
+                    runner_a, inc_a, runner_b, inc_b, meta["chapters"],
+                    same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
+                    inspect_chapter=sc.get("inspect_chapter"),
+                )
+                against_pairs.append((res_a, res_b, eq, diff, insp_both))
+                print(
+                    f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
+                    f"against={res_b.wall_seconds:.2f}s equal={eq}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} consist={res_a.consistent} "
+                    f"wall={res_a.wall_seconds:.2f}s",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
-    print(_format_table(results))
+    if runner_b is not None:
+        print(_format_against_table(against_pairs))
+    else:
+        print(_format_table(results))
+
     n_min = sum(1 for r in results if r.chapter_minimal)
     n_cons = sum(1 for r in results if r.consistent)
     n_tot = len(results)
     one_word = next((f"{r.wall_seconds:.2f}" for r in results if r.id == "a"), "n/a")
     summary = f"incremental: {n_min} of {n_tot} scenarios minimal, {n_cons} of {n_tot} consistent, one word changed: {one_word} s"
+    if runner_b is not None:
+        n_eq = sum(1 for _, _, eq, _, _ in against_pairs if eq)
+        summary += f", against equal: {n_eq} of {n_tot}"
     print(summary)
 
     if args.json_out:
+        def _serialize(r: ScenarioResult) -> dict:
+            d = dataclasses.asdict(r)
+            d["expectation"]["chapter_steps"] = sorted(d["expectation"]["chapter_steps"])
+            return d
+
         payload = {
             "tool": str(args.tool.resolve()),
+            "against": str(args.against.resolve()) if args.against else None,
             "seed": args.seed,
             "repeat": args.repeat,
             "summary": summary,
-            "scenarios": [dataclasses.asdict(r) for r in results],
+            "scenarios": [_serialize(r) for r in results],
         }
-        for s in payload["scenarios"]:
-            s["expectation"]["chapter_steps"] = sorted(s["expectation"]["chapter_steps"])
+        if runner_b is not None:
+            payload["against_comparison"] = [
+                {
+                    "id": ra.id,
+                    "outputs_equal": eq,
+                    "diff": diff,
+                    "inspect_both": insp_both,
+                    "tool": _serialize(ra),
+                    "against": _serialize(rb),
+                }
+                for ra, rb, eq, diff, insp_both in against_pairs
+            ]
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n")
 
-    return 0 if (n_min == n_tot and n_cons == n_tot) else 1
+    all_eq = all(eq for _, _, eq, _, _ in against_pairs)
+    return 0 if (n_min == n_tot and n_cons == n_tot and all_eq) else 1
 
 
 if __name__ == "__main__":
