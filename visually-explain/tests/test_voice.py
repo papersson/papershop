@@ -1068,6 +1068,46 @@ make.main(cfg["argv"])
         assert len(calls) == 2, (name, calls)  # no 3rd request started
 
 
+def test_cli_local_exit_path_runs_atexit_hooks(tmp_path):
+    """Subprocess leaving through make.main's exit path with the local voice runs registered atexit hooks."""
+    d = _make_disk_film(tmp_path / "local_exit", {1: _sized_chapter(15, 10)})
+    marker = tmp_path / "atexit_marker.txt"
+    ve_root = Path(words.__file__).parent.parent
+    env = {**os.environ, "PYTHONPATH": f"{ve_root}:{ve_root / 'tests'}"}
+    child = f"""
+import atexit, sys
+from pathlib import Path
+import numpy as np
+from film import cast, folder, make, sound, story, words, writers
+from film.pictures import frames, stage
+from test_voice import _local_ask
+
+marker = Path({str(marker)!r})
+atexit.register(lambda: marker.write_text("ran"))
+
+writers.warm = lambda *a, **k: None
+words.start = lambda: None
+words._ask = _local_ask
+folder.Folder.drawing = lambda self, text, m: f"drawing of {{m.id}}"
+cast.look = lambda plan: cast.Look(
+    {{"paper": "#f6f3ec", "ink": "#1d2433", "accent": "#e4572e", "field": "#e4572e", "accent2": "#e8e3d9", "muted": "#6e7681"}},
+    3.0, 0)
+stage.stage = lambda ch, plan, drawings, spoken, look, *a: stage.Timeline(
+    seconds=62.0, sentences=tuple((1.0 + 3.0 * k, 3.0 + 3.0 * k) for k in range(len(ch.sentences))),
+    keys=(), look=look, tracks=())
+frames.render = lambda tl, drawings, out: out.write_bytes(b"pic")
+frames.encode_audio = lambda samples, out: out.write_bytes(b"aac")
+frames.join = lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics))
+sound.track = lambda tl, spoken: (
+    np.zeros(frames.frame_count(tl) * 800, np.float32), np.zeros(frames.frame_count(tl) * 800, np.float32))
+
+make.main(["render", {str(d)!r}])
+"""
+    r = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, env=env, timeout=15.0)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert marker.is_file() and marker.read_text() == "ran"
+
+
 # --- Decisions 3 & 4: switching both ways, lint/score words rule, writer limits & prompt ------------------
 
 def test_switching_spuds_and_local_both_ways_with_lint_and_score(monkeypatch, tmp_path, capsys):

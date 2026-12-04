@@ -980,10 +980,10 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
 
 
 def _leave(code: int) -> None:
-    """Flush output, stop any owned writer processes, and exit without waiting on stalled threads."""
+    """Flush output, run exit hooks, and exit without waiting on stalled threads."""
     sys.stdout.flush()
     sys.stderr.flush()
-    writers._close()
+    atexit._run_exitfuncs()
     os._exit(code)
 
 
