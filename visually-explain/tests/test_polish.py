@@ -763,3 +763,40 @@ def test_window_sizes_cut_off_fitting_edits_and_rebuild_chapters_when_window_gro
     run(make.render(film), capsys)
     assert len(renders) == 2
     assert (film / ".cache" / "ch1.from").read_text() != ch1_from_before
+
+
+def test_visual_edits_keep_sound_cached_and_frames_and_audio_do_not_block_each_other(tmp_path, voice, quick, monkeypatch, capsys):
+    """Step 4: pictures and sound are separate kept results; visual edits skip sound, and frames/audio run concurrently."""
+    import threading
+
+    film = copy(tmp_path, "raft")
+    renders, encodes = [], []
+    orig_render = frames.render
+    orig_encode = frames.encode_audio
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: renders.append(out) or orig_render(tl, d, out))
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out: encodes.append(out) or orig_encode(s, out))
+
+    run(make.render(film), capsys)
+    assert len(renders) == 5 and len(encodes) == 5
+    renders.clear()
+    encodes.clear()
+
+    # Pose edit in ch2: only ch2 frames rebuild; 0 audio encodes
+    edit(film / "ch2.txt", "> s1.crown\n", "> s1.crown @leader\n")
+    run(make.render(film), capsys)
+    assert len(renders) == 1 and encodes == []
+    renders.clear()
+
+    # Look edit across whole film: all 5 frames rebuild; 0 audio encodes
+    plan_path = film / "plan.txt"
+    plan_lines = ["L paper | warm, calm" if ln.startswith("L ") else ln for ln in plan_path.read_text().splitlines()]
+    plan_path.write_text("\n".join(plan_lines) + "\n")
+    run(make.render(film), capsys)
+    assert len(renders) == 5 and encodes == []
+
+    # Concurrency proof: frames and audio overlap (neither waits for the other to finish)
+    both_started = threading.Barrier(2, timeout=5.0)
+    hash_film = copy(tmp_path, "hash")
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: (both_started.wait(), orig_render(tl, d, out)))
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out: (both_started.wait(), orig_encode(s, out)))
+    run(make.render(hash_film), capsys)

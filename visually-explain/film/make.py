@@ -15,6 +15,7 @@ import contextlib
 import difflib
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -360,27 +361,138 @@ def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spok
     ]
 
 
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def sound_key(seconds: float, sentences, keys, spoken: list[words.Spoken]) -> str:
+    """Cache key for a chapter's sound (sound.aac + fx.npy): depends only on sound code, ffmpeg,
+    timeline length, sentence positions, key clicks, and spoken sample digests — nothing about look,
+    drawings, windows, or fonts."""
+    return folder.key(
+        folder.code_for(*folder.SOUND_CODE),
+        folder.tool_id("ffmpeg"),
+        seconds,
+        [[a, b] for a, b in sentences],
+        list(keys),
+        [words.spoken_audio_digest(s) for s in spoken],
+    )
+
+
+def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spoken], k_snd: str) -> Path:
+    """Mix, encode in parallel silence-cut ADTS pieces, and commit a sound cache entry."""
+    work = film.f.begin_sound(k_snd)
+    mix, fx = sound.track(tl, spoken)
+    if tl.keys:
+        np.save(work / "fx.npy", fx)
+    cuts = frames.audio_cuts(tl.sentences, tl.keys, len(mix))
+    if _accepts_kw(frames.encode_audio, "cuts"):
+        frames.encode_audio(mix, work / "sound.aac", cuts=cuts)
+    else:
+        frames.encode_audio(mix, work / "sound.aac")
+    return film.f.commit_sound(work, k_snd, {"chapter": n, "samples": len(mix), "keys": len(tl.keys)})
+
+
+async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict, k_pic: str) -> Path:
+    """Render pic.mp4 and commit a picture cache entry with its chapter metadata."""
+    work = film.f.begin_frames(k_pic)
+    async with film.cores:
+        await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+    meta = {
+        "frames": frames.frame_count(tl),
+        "seconds": tl.seconds,
+        "keys": list(tl.keys),
+        "chapter": n,
+        "sentences": [
+            {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
+            for s, (a, b) in zip(ch.sentences, tl.sentences)
+        ],
+        "screens": [
+            {
+                "start": a,
+                "end": b,
+                "box": list(box),
+                "labels": list(labels),
+                "window": who,
+                **({"view": list(view)} if view else {}),
+                **({"to": list(to)} if to else {}),
+            }
+            for who, a, b, box, view, to in stage.standing(tl, drawings)
+            if (labels := screens.labels(drawings[who.split(":")[0]].screen))
+        ],
+    }
+    return film.f.commit_frames(work, k_pic, meta)
+
+
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
-                           sizes: dict[str, tuple[tuple[str, str], ...]], fresh: bool) -> Path:
-    """Build or reuse chapter `n`'s cache entry and deliverable chN.mp4 for the given window `sizes`."""
+                           sizes: dict[str, tuple[tuple[str, str], ...]], fresh: bool) -> folder.ChapterRef:
+    """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     film.chapter_sizes[n] = sizes
-    k = folder.key(
-        folder.code_for(*folder.FRAMES_CODE, *folder.SOUND_CODE),
+    k_pic = folder.key(
+        folder.code_for(*folder.FRAMES_CODE),
         folder.fonts_digest(),
         folder.tool_id("film-raster"),
         folder.tool_id("ffmpeg"),
         *_chapter_inputs(film.plan, n, ch, got, spoken, film.look, sizes),
     )
-    entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
-    if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
+    pic_entry = film.f.cached_frames(k_pic)
+    if pic_entry is not None:
+        meta = json.loads((pic_entry / "meta.json").read_text())
+        seconds = meta.get("seconds", meta["frames"] / frames.FPS)
+        sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
+        keys = tuple(meta["keys"])
+        k_snd = sound_key(seconds, sentences, keys, spoken)
+        sound_entry = film.f.cached_sound(k_snd)
+        if sound_entry is None:
+            tl_sound = stage.Timeline(seconds=seconds, sentences=sentences, keys=keys, look=film.look, tracks=())
+            sound_entry = await film.step(
+                f"ch{n} audio",
+                asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd),
+                [f"ch{n} speak"],
+            )
+    else:
+        drawings = {i: d for i, (_, d) in got.items()}
+        tl = await film.step(
+            f"ch{n} stage",
+            asyncio.to_thread(
+                stage.stage,
+                ch,
+                film.plan,
+                drawings,
+                spoken,
+                film.look,
+                *((film.every,) if (film.every and film.plan.screens) else ()),
+            ),
+            [f"ch{n} speak", f"ch{n} cast"],
+        )
+        k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
+        sound_entry = film.f.cached_sound(k_snd)
+        pic_coro = film.step(f"ch{n} frames", _build_frames(film, n, ch, tl, drawings, k_pic), [f"ch{n} stage"])
+        if sound_entry is None:
+            snd_coro = film.step(
+                f"ch{n} audio",
+                asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd),
+                [f"ch{n} stage"],
+            )
+            pic_entry, sound_entry = await asyncio.gather(pic_coro, snd_coro)
+        else:
+            pic_entry = await pic_coro
+    ref = folder.ChapterRef(pic_entry, sound_entry)
+    if fresh or ref != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
-        await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
-                                                         film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
-        film.f.made(n, entry)
-    return entry
+        await film.step(
+            f"ch{n} file",
+            asyncio.to_thread(frames.join, [pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4"),
+            [f"ch{n} frames", f"ch{n} audio"],
+        )
+        film.f.made(n, ref)
+    return ref
 
 
-async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, Path]:
+async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, folder.ChapterRef]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
     ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
     if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
@@ -397,49 +509,11 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     film.chapter_ready[n] = (got, spoken)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
-    entry = await _produce_chapter(film, n, ch, got, spoken, sizes, fresh)
-    return ch, entry
+    ref = await _produce_chapter(film, n, ch, got, spoken, sizes, fresh)
+    return ch, ref
 
 
-async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
-    """Stage, then the picture and the sound at once, into a cache entry."""
-    tl = await film.step(
-        f"ch{n} stage",
-        asyncio.to_thread(
-            stage.stage,
-            ch,
-            film.plan,
-            drawings,
-            spoken,
-            film.look,
-            *((film.every,) if (film.every and film.plan.screens) else ()),
-        ),
-        [f"ch{n} speak", f"ch{n} cast"],
-    )
-    work = film.f.begin_chapter(k)
-
-    async def picture():
-        async with film.cores:
-            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
-
-    def audio():
-        mix, fx = sound.track(tl, spoken)
-        np.save(work / "fx.npy", fx)
-        frames.encode_audio(mix, work / "sound.m4a")
-
-    await asyncio.gather(film.step(f"ch{n} frames", picture(), [f"ch{n} stage"]),
-                         film.step(f"ch{n} audio", asyncio.to_thread(audio), [f"ch{n} stage"]))
-    return film.f.commit_chapter(work, k, {
-        "frames": frames.frame_count(tl), "keys": list(tl.keys), "chapter": n,  # chapter: for Folder.tidy
-        "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
-                      for s, (a, b) in zip(ch.sentences, tl.sentences)],
-        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(labels),
-                     "window": who, **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
-                    for who, a, b, box, view, to in stage.standing(tl, drawings)
-                    if (labels := screens.labels(drawings[who.split(":")[0]].screen))]})  # a window of no labels excuses none
-
-
-async def finish(film: Film, entries: list[Path]) -> None:
+async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
     path = await film.step("film", asyncio.to_thread(folder.deliver, film.f, entries, [h.point for h in film.plan.heads]),
                            [f"ch{k} file" for k in range(1, len(entries) + 1)])
     say(f"film {path}")

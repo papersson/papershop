@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from multiprocessing.connection import wait
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,6 +34,7 @@ SR = 24000  # the voice's sample rate; chapter audio is encoded at it
 AAC = 1024  # samples in an AAC packet, and the encoder's priming at the start of every file
 SAMPLES_PER_FRAME = SR // FPS
 ALIGN = AAC // math.gcd(AAC, SAMPLES_PER_FRAME)  # 32 frames: the shortest chapter whose audio fills whole packets
+KEY_SAMPLES = int(0.08 * SR)  # length of one key click in sound.py (80 ms)
 
 FFMPEG = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
 RAW = ["-f", "rawvideo", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS)]
@@ -96,8 +98,86 @@ def _png(svg: str, out: Path) -> None:
         os.replace(work / "still", out)
 
 
-def encode_audio(samples: np.ndarray, out: Path) -> None:
-    """A chapter's audio (float32, mono, 24 kHz, as long as the chapter) to AAC in an .m4a."""
+def audio_cuts(sentences: tuple[tuple[float, float], ...], keys: tuple[float, ...],
+               n_samples: int) -> list[tuple[int, int]]:
+    """Content-determined parallel audio encode pieces cut in silence between sentences on the
+    AAC (1,024-sample) grid, ensuring at least AAC samples of silence from both adjacent sentences
+    and that no key click lies within AAC samples of any cut."""
+    if n_samples <= 0:
+        return []
+    key_spans = [(round(t * SR), round(t * SR) + KEY_SAMPLES) for t in keys]
+
+    def clear_of_keys(c: int) -> bool:
+        return all(c <= a - AAC or c >= b + AAC for a, b in key_spans)
+
+    cuts = [0]
+    for i in range(len(sentences) - 1):
+        gap_lo = round(sentences[i][1] * SR) + AAC
+        gap_hi = round(sentences[i + 1][0] * SR) - AAC
+        lo = max(cuts[-1] + AAC, math.ceil(gap_lo / AAC) * AAC)
+        hi = min(n_samples - AAC, (gap_hi // AAC) * AAC)
+        if lo > hi:
+            continue
+        mid = round(((sentences[i][1] + sentences[i + 1][0]) / 2.0) * SR)
+        candidates = range(lo, hi + 1, AAC)
+        picked = min((c for c in candidates if clear_of_keys(c)), key=lambda c: (abs(c - mid), c), default=None)
+        if picked is not None:
+            cuts.append(picked)
+    cuts.append(n_samples)
+    return list(zip(cuts[:-1], cuts[1:]))
+
+
+def _parse_adts(data: bytes) -> list[bytes]:
+    """Split a raw ADTS byte stream into individual AAC packets."""
+    packets, at = [], 0
+    while at < len(data):
+        if at + 7 > len(data):
+            raise ValueError("truncated ADTS header")
+        size = ((data[at + 3] & 3) << 11) | (data[at + 4] << 3) | (data[at + 5] >> 5)
+        if size < 7 or at + size > len(data):
+            raise ValueError("corrupt ADTS packet length")
+        packets.append(data[at:at + size])
+        at += size
+    return packets
+
+
+def _encode_adts_chunk(samples: np.ndarray) -> bytes:
+    """Encode one mono 24 kHz float32 audio chunk into priming-stripped raw ADTS bytes."""
+    need = math.ceil(len(samples) / AAC)
+    if need == 0:
+        return b""
+    pad = need * AAC - len(samples) + AAC  # whole packets + 1 trailing zero packet to flush AAC MDCT
+    padded = np.concatenate([np.ascontiguousarray(samples, dtype="<f4"), np.zeros(pad, dtype="<f4")])
+    r = subprocess.run(
+        [*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
+         "-f", "adts", "-"],
+        input=padded.tobytes(),
+        capture_output=True,
+        check=True,
+    )
+    packets = _parse_adts(r.stdout)
+    if len(packets) < 1 + need:
+        raise RuntimeError(f"frames: expected at least {1 + need} AAC packets, got {len(packets)}")
+    return b"".join(packets[1 : 1 + need])
+
+
+def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | None = None) -> None:
+    """A chapter's audio (float32, mono, 24 kHz, as long as the chapter) to AAC.
+    Writes priming-stripped raw ADTS when `out` ends in `.aac` (encoding `cuts` in parallel),
+    otherwise writes an `.m4a` container."""
+    if out.suffix == ".aac":
+        pieces = cuts if cuts else [(0, len(samples))]
+        if len(pieces) <= 1:
+            a, b = pieces[0] if pieces else (0, 0)
+            adts = _encode_adts_chunk(samples[a:b])
+        else:
+            with ThreadPoolExecutor(max_workers=min(16, len(pieces))) as ex:
+                chunks = list(ex.map(lambda ab: _encode_adts_chunk(samples[ab[0]:ab[1]]), pieces))
+            adts = b"".join(chunks)
+        with _work(out) as work:
+            (work / "audio.aac").write_bytes(adts)
+            os.replace(work / "audio.aac", out)
+        return
     pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
     with _work(out) as work:
         subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
@@ -105,26 +185,37 @@ def encode_audio(samples: np.ndarray, out: Path) -> None:
         os.replace(work / "audio", out)
 
 
-def join(chapters: list[Path], audio: list[Path], out: Path) -> None:
+def join(chapters: list[Path], audio: list[Path], out: Path, frame_counts: list[int] | None = None) -> None:
     """The chapters end to end with their audio, as one mp4 with one video and one audio stream,
     nothing re-encoded.
 
     Every AAC file starts with one packet of encoder priming, and audio can only be cut between
-    packets. So each chapter's priming packet is dropped, and each chapter but the last must be a
-    whole number of ALIGN frames; then every chapter's sound starts on the sample its picture does."""
+    packets. Kept `.aac` files are already priming-stripped ADTS; `.m4a` inputs have their priming
+    packet dropped here. Each chapter but the last must be a whole number of ALIGN frames so every
+    chapter's sound starts on the sample its picture does."""
     if len(chapters) != len(audio) or not chapters:
         raise ValueError(f"join needs one audio file per chapter: {len(chapters)} chapters, {len(audio)} audio")
+    if frame_counts is not None and len(frame_counts) != len(chapters):
+        raise ValueError(f"join needs one frame count per chapter: {len(chapters)} chapters, {len(frame_counts)} counts")
     packets = []
     for k, (video, sound) in enumerate(zip(chapters, audio)):
-        frames, last = _frames_in(video), k == len(chapters) - 1
-        if not last and frames % ALIGN:
-            raise ValueError(f"{video.name} is {frames} frames; every chapter but the last must be a multiple of "
+        n_frames = frame_counts[k] if frame_counts is not None else _frames_in(video)
+        last = k == len(chapters) - 1
+        if not last and n_frames % ALIGN:
+            raise ValueError(f"{video.name} is {n_frames} frames; every chapter but the last must be a multiple of "
                              f"{ALIGN} frames, or its audio cannot join on the right sample")
-        need = math.ceil(frames * SAMPLES_PER_FRAME / AAC)
-        have = _adts(sound)[1:]
-        if len(have) < need:
-            raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {frames / FPS:.2f} s of picture")
-        packets += have[:need]
+        need = math.ceil(n_frames * SAMPLES_PER_FRAME / AAC)
+        if sound.suffix == ".aac":
+            raw = sound.read_bytes()
+            have = _parse_adts(raw)
+            if len(have) < need:
+                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / FPS:.2f} s of picture")
+            packets.append(raw if len(have) == need else b"".join(have[:need]))
+        else:
+            have = _adts(sound)[1:]
+            if len(have) < need:
+                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / FPS:.2f} s of picture")
+            packets.append(b"".join(have[:need]))
     with _work(out) as work:
         (work / "audio.aac").write_bytes(b"".join(packets))
         # The concat list quotes each path; a quote inside one closes, escapes and reopens it.

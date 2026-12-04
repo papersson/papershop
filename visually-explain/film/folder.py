@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import time
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -96,6 +97,25 @@ def put(path: Path, data: bytes | str) -> Path:
     return path
 
 
+@dataclass(frozen=True)
+class ChapterRef:
+    """Separate kept picture and sound cache entries for one chapter."""
+    pic: Path
+    sound: Path
+
+    @property
+    def name(self) -> str:
+        return json.dumps({"pic": self.pic.name, "sound": self.sound.name}, sort_keys=True)
+
+
+def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
+    """Return (meta_path, pic_path, audio_path, fx_path) for either a ChapterRef or a legacy chapter Path."""
+    if isinstance(e, ChapterRef):
+        return e.pic / "meta.json", e.pic / "pic.mp4", e.sound / "sound.aac", e.sound / "fx.npy"
+    audio = e / "sound.aac" if (e / "sound.aac").exists() else e / "sound.m4a"
+    return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -139,70 +159,119 @@ class Folder:
         put(path, pickle.dumps(d))
         return d
 
-    def made(self, n: int, entry: Path | None) -> None:
+    def made(self, n: int, entry: Path | ChapterRef | None) -> None:
         """Record the entry chN.mp4 is made from; None, before it is replaced, so that a run killed while
         replacing it leaves no record, and the next run makes it again."""
         put(self.cache / f"ch{n}.from", entry.name if entry else "")
 
-    def made_from(self, n: int) -> Path | None:
+    def made_from(self, n: int) -> Path | ChapterRef | None:
         """The cache entry chN.mp4 was last made from, if the file is there and was made whole."""
         p = self.cache / f"ch{n}.from"
         name = p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else ""
-        return self.cache / "chapters" / name if name else None
+        if not name:
+            return None
+        if name.startswith("{"):
+            try:
+                data = json.loads(name)
+                return ChapterRef(self.cache / "frames" / data["pic"], self.cache / "sound" / data["sound"])
+            except (ValueError, KeyError, TypeError):
+                return None
+        return self.cache / "chapters" / name
 
-    def cached_chapter(self, k: str) -> Path | None:
-        entry = self.cache / "chapters" / k
+    def _cached_entry(self, bucket: str, k: str, required: tuple[str, ...]) -> Path | None:
+        entry = self.cache / bucket / k
         try:
             os.utime(entry)  # in use: the newest are what `tidy` keeps
         except FileNotFoundError:  # never made, or removed by another run meanwhile: made (again) here
             return None
-        return entry if (entry / "meta.json").exists() else None
+        return entry if all((entry / name).exists() for name in required) else None
+
+    def _begin_entry(self, bucket: str, k: str) -> Path:
+        (self.cache / bucket).mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
+
+    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
+        put(work / "meta.json", json.dumps(meta))
+        final = self.cache / bucket / k
+        try:
+            os.rename(work, final)
+        except OSError:  # a second run on this folder made the same entry first; it is the same
+            shutil.rmtree(work)
+        return final
+
+    def cached_frames(self, k: str) -> Path | None:
+        return self._cached_entry("frames", k, ("meta.json", "pic.mp4"))
+
+    def begin_frames(self, k: str) -> Path:
+        return self._begin_entry("frames", k)
+
+    def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
+        return self._commit_entry("frames", work, k, meta)
+
+    def cached_sound(self, k: str) -> Path | None:
+        return self._cached_entry("sound", k, ("meta.json", "sound.aac"))
+
+    def begin_sound(self, k: str) -> Path:
+        return self._begin_entry("sound", k)
+
+    def commit_sound(self, work: Path, k: str, meta: dict) -> Path:
+        return self._commit_entry("sound", work, k, meta)
+
+    def cached_chapter(self, k: str) -> Path | None:
+        return self._cached_entry("chapters", k, ("meta.json",))
 
     def begin_chapter(self, k: str) -> Path:
         """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
         it the cache entry in one rename."""
-        (self.cache / "chapters").mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / "chapters"))
+        return self._begin_entry("chapters", k)
 
     def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
-        """What runs leave behind in the chapter cache: a killed run's work folders, and entries no chapter
+        """What runs leave behind in the caches: a killed run's work folders, and entries no chapter
         file is made from, beyond the `keep` newest of each chapter (an edit is often taken back). Only what
         has not been touched for `old` seconds, so a run beside this one keeps what it is making or using; a
         folder another run removes meanwhile is passed over."""
-        root, cut = self.cache / "chapters", time.time() - old
-        used = {self.made_from(n) for n in range(1, chapters + 1)}
+        cut = time.time() - old
+        used: set[Path] = set()
+        for n in range(1, chapters + 1):
+            ref = self.made_from(n)
+            if isinstance(ref, ChapterRef):
+                used.add(ref.pic)
+                used.add(ref.sound)
+            elif ref is not None:
+                used.add(ref)
 
         def seen(p):  # (when last touched, its chapter), or None for a folder gone meanwhile
             try:
                 when = p.stat().st_mtime
             except OSError:
                 return None
-            try:  # an entry says its chapter (make.assemble); one from before that is counted on its own
+            try:
                 return when, None if p.name.startswith(".") else json.loads((p / "meta.json").read_text()).get("chapter")
             except (OSError, ValueError):
                 return when, None
 
-        spare = sorted(((p, s) for p in (root.iterdir() if root.is_dir() else ()) if p not in used and (s := seen(p))),
-                       key=lambda e: -e[1][0])
-        count = {}
-        for p, (when, n) in spare:
-            count[n] = count.get(n, 0) + (not p.name.startswith("."))
-            if (p.name.startswith(".") or count[n] > keep) and when < cut:
-                shutil.rmtree(p, ignore_errors=True)
+        for bucket in ("chapters", "frames", "sound"):
+            root = self.cache / bucket
+            if not root.is_dir():
+                continue
+            spare = sorted(
+                ((p, s) for p in root.iterdir() if p not in used and (s := seen(p))),
+                key=lambda e: -e[1][0],
+            )
+            count = {}
+            for p, (when, n) in spare:
+                count[n] = count.get(n, 0) + (not p.name.startswith("."))
+                if (p.name.startswith(".") or count[n] > keep) and when < cut:
+                    shutil.rmtree(p, ignore_errors=True)
 
     def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
-        put(work / "meta.json", json.dumps(meta))
-        final = self.cache / "chapters" / k
-        try:
-            os.rename(work, final)
-        except OSError:  # a second run on this folder made the same chapter first; it is the same
-            shutil.rmtree(work)
-        return final
+        return self._commit_entry("chapters", work, k, meta)
 
 
-def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
+def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str]) -> Path:
     """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first."""
-    metas = [json.loads((e / "meta.json").read_text()) for e in entries]
+    parts = [_entry_paths(e) for e in entries]
+    metas = [json.loads(meta_p.read_text()) for meta_p, _, _, _ in parts]
     chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
         chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
@@ -212,8 +281,11 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
         shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
         # them on whole frames
         t += m["frames"] / frames.FPS
-    fx = np.concatenate([_fit(np.load(e / "fx.npy"), m["frames"]) for e, m in zip(entries, metas)])
     if sounds:
+        fx = np.concatenate([
+            _fit(np.load(fx_p) if fx_p.exists() else np.zeros(0, np.float32), m["frames"])
+            for (_, _, _, fx_p), m in zip(parts, metas)
+        ])
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
         tmp = folder / ".sfx.wav.tmp"
         with wave.open(str(tmp), "wb") as w:
@@ -223,7 +295,7 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
     if shown := windows(shown):  # a film without a window writes exactly what it did before
         manifest["screens"] = shown
     folder.write("film.json", json.dumps(manifest, indent=1))
-    frames.join([e / "pic.mp4" for e in entries], [e / "sound.m4a" for e in entries], folder / "film.mp4")
+    frames.join([pic_p for _, pic_p, _, _ in parts], [aud_p for _, _, aud_p, _ in parts], folder / "film.mp4")
     return folder / "film.mp4"
 
 
