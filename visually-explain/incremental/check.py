@@ -236,6 +236,59 @@ class ScenarioResult:
     notes: list[str] = field(default_factory=list)
 
 
+class _KeyedLock:
+    """Per-key lock map so parallel scenario workers build each fixture base cache at most once."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[tuple, threading.Lock] = {}
+
+    def for_key(self, key: tuple) -> threading.Lock:
+        with self._guard:
+            lk = self._locks.get(key)
+            if lk is None:
+                lk = threading.Lock()
+                self._locks[key] = lk
+            return lk
+
+
+def _communicate_with_rusage(p: subprocess.Popen, timeout: float) -> tuple[str, str, float]:
+    """Read stdout/stderr without deadlock and reap `p` with os.wait4 for isolated per-child CPU seconds."""
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+
+    def _drain(stream, dest: list[str]) -> None:
+        if stream is None:
+            return
+        try:
+            dest.append(stream.read())
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(p.stdout, out_buf), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(p.stderr, err_buf), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    deadline = time.monotonic() + timeout
+    while True:
+        pid, wstatus, rusage = os.wait4(p.pid, os.WNOHANG)
+        if pid == p.pid:
+            break
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(p.args, timeout)
+        time.sleep(0.002)
+
+    p.returncode = os.waitstatus_to_exitcode(wstatus)
+    t_out.join(timeout=10.0)
+    t_err.join(timeout=10.0)
+    cpu_secs = max(0.0, float(rusage.ru_utime + rusage.ru_stime))
+    return ("".join(out_buf), "".join(err_buf), cpu_secs)
+
+
 def _loadavg() -> tuple[float, float, float]:
     return tuple(round(x, 2) for x in os.getloadavg())
 
@@ -1430,8 +1483,6 @@ class ToolRunner:
             cmd = _wrap_cmd_netns_proxy(cmd, netns_proxy_log)
         try:
             start_load1 = os.getloadavg()[0]
-            ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-            cpu0 = ru0.ru_utime + ru0.ru_stime
             t0 = time.monotonic()
             p = subprocess.Popen(
                 cmd,
@@ -1444,7 +1495,7 @@ class ToolRunner:
             )
             pgid = p.pid
             try:
-                stdout, stderr = p.communicate(timeout=timeout)
+                stdout, stderr, cpu_secs = _communicate_with_rusage(p, timeout=timeout)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(pgid, signal.SIGKILL)
@@ -1453,8 +1504,6 @@ class ToolRunner:
                 p.communicate()
                 raise
             elapsed = time.monotonic() - t0
-            ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-            cpu_secs = max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0)
             proc = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
             # Snapshot delivered outputs immediately on exit & check for surviving processes in pgid
             immediate_out_snap = _delivered_outputs_snapshot(film_dir)
@@ -1510,8 +1559,6 @@ class ToolRunner:
             env1 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog1)}, unset_env, use_wrappers=True)
             env2 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog2)}, unset_env, use_wrappers=True)
             start_load1 = os.getloadavg()[0]
-            ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-            cpu0 = ru0.ru_utime + ru0.ru_stime
             t0 = time.monotonic()
             p1 = subprocess.Popen(
                 cmd, cwd=str(self.checkout), env=env1,
@@ -1522,16 +1569,17 @@ class ToolRunner:
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
             )
             out1 = err1 = out2 = err2 = ""
+            cpu1 = cpu2 = 0.0
             t_err: list[BaseException] = []
 
             def _comm(proc_obj: subprocess.Popen, slot: int) -> None:
-                nonlocal out1, err1, out2, err2
+                nonlocal out1, err1, out2, err2, cpu1, cpu2
                 try:
-                    o, e = proc_obj.communicate(timeout=timeout)
+                    o, e, c = _communicate_with_rusage(proc_obj, timeout=timeout)
                     if slot == 1:
-                        out1, err1 = o, e
+                        out1, err1, cpu1 = o, e, c
                     else:
-                        out2, err2 = o, e
+                        out2, err2, cpu2 = o, e, c
                 except BaseException as exc:
                     t_err.append(exc)
 
@@ -1553,8 +1601,7 @@ class ToolRunner:
                     raise t_err[0]
                 raise subprocess.TimeoutExpired(cmd, timeout)
             elapsed = time.monotonic() - t0
-            ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-            cpu_secs = max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0)
+            cpu_secs = cpu1 + cpu2
             immediate_out_snap = _delivered_outputs_snapshot(film_dir)
             strays = _stray_pgrp_processes(p1.pid) + _stray_pgrp_processes(p2.pid)
             times_ok, new_records = _check_times_append_only(film_dir, before_size, before_sha)
@@ -4046,6 +4093,28 @@ def _empty_derived() -> DerivedPermission:
     )
 
 
+def _partition_scenarios_by_phase(
+    scenarios: list[dict],
+    phase: str,
+) -> tuple[list[dict], list[dict]]:
+    """Return (correctness_parallel_scenarios, time_serial_scenarios) for `--phase`.
+
+    - correctness: all scenarios run 3-way parallel, untimed.
+    - time: only budgeted scenarios run serially under load gate.
+    - all: non-budgeted scenarios run first (3-way parallel, untimed), then budgeted
+      scenarios run serially under load gate (checking both correctness and time).
+    """
+    if phase == "correctness":
+        return list(scenarios), []
+    if phase == "time":
+        return [], [sc for sc in scenarios if sc["id"] in BUDGETED_SCENARIO_IDS]
+    if phase == "all":
+        corr = [sc for sc in scenarios if sc["id"] not in BUDGETED_SCENARIO_IDS]
+        timed = [sc for sc in scenarios if sc["id"] in BUDGETED_SCENARIO_IDS]
+        return corr, timed
+    raise ValueError(f"unknown phase {phase!r}: expected 'correctness', 'time', or 'all'")
+
+
 def _run_scenario(
     sc: dict,
     inc_runner: ToolRunner,
@@ -4058,6 +4127,9 @@ def _run_scenario(
     reverse_order: bool = False,
     budget: dict[str, float] | None = None,
     load_gate: float = LOAD_GATE,
+    check_time: bool = True,
+    base_cache_locks: _KeyedLock | None = None,
+    clean_base_cache_locks: _KeyedLock | None = None,
 ) -> tuple[ScenarioResult, Path | None]:
     fixture = sc["fixture"].resolve()
     exp: Expectation = sc["expectation"]
@@ -4137,21 +4209,28 @@ def _run_scenario(
         def _build_clean(c_runner: ToolRunner) -> tuple[Path, dict | None, list[str], dict, list[str]]:
             if sc["id"] in ("l", "m") and not tool_mutated:
                 ckey = (fixture, sc.get("base_key") or (sc["id"] if "setup_base" in sc else "plain"))
-                if ckey not in clean_base_cache:
-                    cd = _opaque_dir(work_root)
-                    shutil.copytree(fixture, cd)
-                    if "setup_base" in sc:
-                        sc["setup_base"](cd)
-                    c_runner.render(cd, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
-                    ci, cie = c_runner.inspect_verified(
-                        cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
-                        netns_proxy_log=netns_proxy_log,
-                    )
-                    cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
-                    clean_base_cache[ckey] = {
-                        "dir": cd, "inspect": ci, "inspect_errs": cie, "decoded": cdec, "decoded_errs": cdece,
-                    }
-                cb = clean_base_cache[ckey]
+                lk = clean_base_cache_locks.for_key(ckey) if clean_base_cache_locks is not None else None
+                if lk is not None:
+                    lk.acquire()
+                try:
+                    if ckey not in clean_base_cache:
+                        cd = _opaque_dir(work_root)
+                        shutil.copytree(fixture, cd)
+                        if "setup_base" in sc:
+                            sc["setup_base"](cd)
+                        c_runner.render(cd, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
+                        ci, cie = c_runner.inspect_verified(
+                            cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                            netns_proxy_log=netns_proxy_log,
+                        )
+                        cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
+                        clean_base_cache[ckey] = {
+                            "dir": cd, "inspect": ci, "inspect_errs": cie, "decoded": cdec, "decoded_errs": cdece,
+                        }
+                    cb = clean_base_cache[ckey]
+                finally:
+                    if lk is not None:
+                        lk.release()
                 return cb["dir"], cb["inspect"], cb["inspect_errs"], cb["decoded"], cb["decoded_errs"]
             cd = _opaque_dir(work_root)
             shutil.copytree(fixture, cd)
@@ -4262,28 +4341,35 @@ def _run_scenario(
             active_inc_runner = inc_runner
             active_clean_runner = clean_runner
             cache_key = (fixture, sc.get("base_key") or (sc["id"] if "setup_base" in sc else "plain"))
-            if cache_key not in base_cache:
-                base_dir = _opaque_dir(work_root)
-                shutil.copytree(fixture, base_dir)
-                if "setup_base" in sc:
-                    sc["setup_base"](base_dir)
-                active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
-                base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
-                    base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
-                    netns_proxy_log=netns_proxy_log,
-                )
-                base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
-                base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
-                base_cache[cache_key] = {
-                    "dir": base_dir,
-                    "inspect": base_inspect,
-                    "inspect_errs": base_insp_errs,
-                    "decoded": base_decoded,
-                    "decoded_errs": base_dec_errs,
-                    "noop_cpu": base_noop_cpu,
-                    "noop_wall": base_noop_wall,
-                }
-            bc = base_cache[cache_key]
+            blk = base_cache_locks.for_key(cache_key) if base_cache_locks is not None else None
+            if blk is not None:
+                blk.acquire()
+            try:
+                if cache_key not in base_cache:
+                    base_dir = _opaque_dir(work_root)
+                    shutil.copytree(fixture, base_dir)
+                    if "setup_base" in sc:
+                        sc["setup_base"](base_dir)
+                    active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
+                    base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
+                        base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                        netns_proxy_log=netns_proxy_log,
+                    )
+                    base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
+                    base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
+                    base_cache[cache_key] = {
+                        "dir": base_dir,
+                        "inspect": base_inspect,
+                        "inspect_errs": base_insp_errs,
+                        "decoded": base_decoded,
+                        "decoded_errs": base_dec_errs,
+                        "noop_cpu": base_noop_cpu,
+                        "noop_wall": base_noop_wall,
+                    }
+                bc = base_cache[cache_key]
+            finally:
+                if blk is not None:
+                    blk.release()
             base_dir = bc["dir"]
             base_inspect = bc["inspect"]
             base_insp_errs = bc["inspect_errs"]
@@ -4426,10 +4512,13 @@ def _run_scenario(
                         sent_reasons.append(f"{rep_tag}{'; '.join(bits)}")
 
             wall_med = round(statistics.median(wall_times), 3)
-            time_ok, time_status, budget_secs = _evaluate_time_budget(
-                sc["id"], chapters, der_ref, wall_med, start_loads,
-                base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate, expect_refusal=True,
-            )
+            if check_time:
+                time_ok, time_status, budget_secs = _evaluate_time_budget(
+                    sc["id"], chapters, der_ref, wall_med, start_loads,
+                    base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate, expect_refusal=True,
+                )
+            else:
+                time_ok, time_status, budget_secs = True, "untimed", None
             res = ScenarioResult(
                 id=sc["id"],
                 name=sc["name"],
@@ -4642,10 +4731,13 @@ def _run_scenario(
                         sent_reasons.append(f"{rep_tag}{'; '.join(bits)}")
 
             wall_med = round(statistics.median(wall_times), 3)
-            time_ok, time_status, budget_secs = _evaluate_time_budget(
-                sc["id"], chapters, derived, wall_med, start_loads,
-                base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
-            )
+            if check_time:
+                time_ok, time_status, budget_secs = _evaluate_time_budget(
+                    sc["id"], chapters, derived, wall_med, start_loads,
+                    base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
+                )
+            else:
+                time_ok, time_status, budget_secs = True, "untimed", None
             res = ScenarioResult(
                 id=sc["id"],
                 name=sc["name"],
@@ -4985,10 +5077,13 @@ def _run_scenario(
         cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
         start_loads = [round(ev.start_load1, 2) for _, ev, _, _ in rep_runs]
         wall_med = round(statistics.median(wall_times), 3)
-        time_ok, time_status, budget_secs = _evaluate_time_budget(
-            sc["id"], chapters, derived, wall_med, start_loads,
-            base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
-        )
+        if check_time:
+            time_ok, time_status, budget_secs = _evaluate_time_budget(
+                sc["id"], chapters, derived, wall_med, start_loads,
+                base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
+            )
+        else:
+            time_ok, time_status, budget_secs = True, "untimed", None
         last_inc_dir, last_ev, _, _ = rep_runs[-1]
 
         res = ScenarioResult(
@@ -5197,7 +5292,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Path to kept ElevenLabs answers folder (default: ~/drafts/.../eleven/dns/elevenlabs_cache)")
     p.add_argument("--json", type=Path, dest="json_out", help="Write full structured report as JSON")
     p.add_argument("--repeat", type=int, default=None,
-                   help="Repeats of incremental render for median wall time (default: 5 for budgeted scenarios, 3 for others)")
+                   help="Repeats of incremental render (default: 1 in correctness phase, 5 in time phase)")
+    p.add_argument("--phase", choices=("correctness", "time", "all"), default="all",
+                   help="Run correctness (3-way parallel, untimed), time (budgeted scenarios serially under load gate), or all (default: all)")
     p.add_argument("--skip-make-check", action="store_true",
                    help="Skip make_check (by default runs on full suite when --only is not set)")
     p.add_argument("--with-make-check", action="store_true",
@@ -5211,11 +5308,18 @@ def main(argv: list[str] | None = None) -> int:
     screen_fixture = (FIXTURES / "five-chapter-screen").resolve()
     figure_fixture = (FIXTURES / "figure").resolve()
     wanted = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
-    scenarios = _build_scenarios(
+    all_scenarios = _build_scenarios(
         primary_fixture, screen_fixture, figure_fixture, args.eleven_cache, args.seed, only=wanted,
     )
-    if not scenarios:
+    if not all_scenarios:
         print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
+        return 2
+
+    corr_scenarios, timed_scenarios = _partition_scenarios_by_phase(all_scenarios, args.phase)
+    active_ids = {sc["id"] for sc in corr_scenarios} | {sc["id"] for sc in timed_scenarios}
+    scenarios = [sc for sc in all_scenarios if sc["id"] in active_ids]
+    if not scenarios:
+        print(f"check.py: no scenarios match --phase {args.phase!r} and --only {args.only!r}", file=sys.stderr)
         return 2
 
     # Pick one eligible scenario to run in reversed build order (clean-first)
@@ -5233,8 +5337,10 @@ def main(argv: list[str] | None = None) -> int:
         None,
     )
 
-    results: list[ScenarioResult] = []
-    against_pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]] = []
+    results_by_id: dict[str, ScenarioResult] = {}
+    against_by_id: dict[str, tuple[ScenarioResult, ScenarioResult, bool, str, bool]] = {}
+    phase_timings: dict[str, float] = {}
+    t_total0 = time.monotonic()
 
     with tempfile.TemporaryDirectory(prefix="ve-inc-") as td:
         work_root = Path(td)
@@ -5276,33 +5382,35 @@ def main(argv: list[str] | None = None) -> int:
 
             base_cache_a: dict[tuple, dict] = {}
             clean_base_cache_a: dict[tuple, dict] = {}
+            base_locks_a = _KeyedLock()
+            clean_locks_a = _KeyedLock()
             base_cache_b: dict[tuple, dict] = {}
             clean_base_cache_b: dict[tuple, dict] = {}
+            base_locks_b = _KeyedLock()
+            clean_locks_b = _KeyedLock()
+            print_lock = threading.Lock()
 
-            for sc in scenarios:
+            def _exec_one(sc: dict, sc_rep: int, check_time: bool) -> tuple[str, ScenarioResult, tuple | None]:
                 rev = (sc["id"] == reversed_id)
-                sc_meta = _parse_plan_meta(sc["fixture"].resolve())
-                if args.repeat is not None:
-                    sc_rep = max(1, args.repeat)
-                else:
-                    sc_rep = 5 if sc["id"] in BUDGETED_SCENARIO_IDS else 3
                 res_a, inc_a = _run_scenario(
                     sc, runner_inc_a, runner_cln_a, base_cache_a, clean_base_cache_a,
                     work_root / "tool_a", sc_rep, require_inspect=True, reverse_order=rev,
-                    budget=budget, load_gate=args.load_gate,
+                    budget=budget, load_gate=args.load_gate, check_time=check_time,
+                    base_cache_locks=base_locks_a, clean_base_cache_locks=clean_locks_a,
                 )
-                results.append(res_a)
+                pair_out = None
                 if runner_inc_b is not None and runner_cln_b is not None:
                     res_b, inc_b = _run_scenario(
                         sc, runner_inc_b, runner_cln_b, base_cache_b, clean_base_cache_b,
                         work_root / "tool_b", sc_rep, require_inspect=False, reverse_order=rev,
-                        budget=budget, load_gate=args.load_gate,
+                        budget=budget, load_gate=args.load_gate, check_time=check_time,
+                        base_cache_locks=base_locks_b, clean_base_cache_locks=clean_locks_b,
                     )
                     if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
-                        against_pairs.append((res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False))
+                        pair_out = (res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False)
                     elif sc.get("expect_refusal"):
                         eq_ref = (res_a.consistent and res_b.consistent)
-                        against_pairs.append((res_a, res_b, eq_ref, "none" if eq_ref else "refusal mismatch", True))
+                        pair_out = (res_a, res_b, eq_ref, "none" if eq_ref else "refusal mismatch", True)
                     else:
                         meta = _parse_plan_meta(sc["fixture"].resolve())
                         extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
@@ -5312,32 +5420,69 @@ def main(argv: list[str] | None = None) -> int:
                             same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
                             require_inspect_a=True, require_inspect_b=False,
                         )
-                        against_pairs.append((res_a, res_b, eq, diff, insp_both))
-                        print(
-                            f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
-                            f"against={res_b.wall_seconds:.2f}s equal={eq}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                        pair_out = (res_a, res_b, eq, diff, insp_both)
+                        with print_lock:
+                            print(
+                                f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
+                                f"against={res_b.wall_seconds:.2f}s equal={eq}",
+                                file=sys.stderr, flush=True,
+                            )
                 else:
-                    if res_a.unavailable:
-                        print(
-                            f"[{res_a.id}] {res_a.name}: unavailable: {res_a.unavailable}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                    else:
-                        print(
-                            f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
-                            f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s "
-                            f"order={res_a.build_order}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                    with print_lock:
+                        if res_a.unavailable:
+                            print(
+                                f"[{res_a.id}] {res_a.name}: unavailable: {res_a.unavailable}",
+                                file=sys.stderr, flush=True,
+                            )
+                        else:
+                            print(
+                                f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
+                                f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s "
+                                f"order={res_a.build_order}",
+                                file=sys.stderr, flush=True,
+                            )
+                return sc["id"], res_a, pair_out
+
+            # Phase 1: correctness scenarios, 3 at a time, untimed
+            if corr_scenarios:
+                t_c0 = time.monotonic()
+                corr_rep = max(1, args.repeat) if args.repeat is not None else 1
+                with ThreadPoolExecutor(max_workers=min(3, len(corr_scenarios))) as ex:
+                    futs = [ex.submit(_exec_one, sc, corr_rep, False) for sc in corr_scenarios]
+                    for fut in futs:
+                        sid, res_a, pair_out = fut.result()
+                        results_by_id[sid] = res_a
+                        if pair_out is not None:
+                            against_by_id[sid] = pair_out
+                phase_timings["correctness_scenarios_seconds"] = round(time.monotonic() - t_c0, 2)
+                print(
+                    f"[phase correctness] {len(corr_scenarios)} scenarios in "
+                    f"{phase_timings['correctness_scenarios_seconds']:.2f}s (loadavg={_loadavg()})",
+                    file=sys.stderr, flush=True,
+                )
+
+            # Phase 2: budgeted scenarios, serially, under load gate
+            if timed_scenarios:
+                t_t0 = time.monotonic()
+                time_rep = max(1, args.repeat) if args.repeat is not None else 5
+                for sc in timed_scenarios:
+                    sid, res_a, pair_out = _exec_one(sc, time_rep, True)
+                    results_by_id[sid] = res_a
+                    if pair_out is not None:
+                        against_by_id[sid] = pair_out
+                phase_timings["time_scenarios_seconds"] = round(time.monotonic() - t_t0, 2)
+                print(
+                    f"[phase time] {len(timed_scenarios)} budgeted scenarios in "
+                    f"{phase_timings['time_scenarios_seconds']:.2f}s (loadavg={_loadavg()})",
+                    file=sys.stderr, flush=True,
+                )
         finally:
             signal.signal(signal.SIGTERM, prev_sigterm)
             for er in env_roots:
                 _cleanup_isolated_env(er)
+
+    results = [results_by_id[sc["id"]] for sc in scenarios if sc["id"] in results_by_id]
+    against_pairs = [against_by_id[sc["id"]] for sc in scenarios if sc["id"] in against_by_id]
 
     make_report = None
     run_mc = (not args.skip_make_check) and (args.with_make_check or args.only is None)
@@ -5345,13 +5490,18 @@ def main(argv: list[str] | None = None) -> int:
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         import make_check  # noqa: E402
+        t_m0 = time.monotonic()
         make_report = make_check.run_make_check(
             tool=args.tool,
             against=args.against,
             load_gate=args.load_gate,
+            phase=args.phase,
         )
+        phase_timings["make_check_seconds"] = round(time.monotonic() - t_m0, 2)
         print()
         print(make_check._format_report(make_report))
+
+    phase_timings["total_seconds"] = round(time.monotonic() - t_total0, 2)
 
     if args.against is not None:
         print(_format_against_table(against_pairs))
@@ -5366,6 +5516,8 @@ def main(argv: list[str] | None = None) -> int:
         make_check_passed=make_report.passed if make_report is not None else None,
     )
     print(summary)
+    timing_bits = ", ".join(f"{k}={v:.2f}s" for k, v in phase_timings.items())
+    print(f"phase timings ({args.phase}): {timing_bits} (loadavg={_loadavg()})")
 
     if args.json_out:
         def _serialize(r: ScenarioResult) -> dict:
@@ -5384,6 +5536,8 @@ def main(argv: list[str] | None = None) -> int:
             "tool": str(args.tool.resolve()),
             "against": str(args.against.resolve()) if args.against else None,
             "unit": args.unit,
+            "phase": args.phase,
+            "phase_timings": phase_timings,
             "budget": budget,
             "load_gate": args.load_gate,
             "seed": args.seed,

@@ -1300,6 +1300,41 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             logged = plog.read_text()
             self.assertIn("api.elevenlabs.io", logged)
 
+    def test_phase_partitioning_and_isolated_wait4_cpu(self) -> None:
+        import subprocess
+        from concurrent.futures import ThreadPoolExecutor
+
+        scs = [{"id": x} for x in ("a", "b", "d", "f", "g", "i", "l", "r", "w", "x")]
+        c_only, t_only = check._partition_scenarios_by_phase(scs, "correctness")
+        self.assertEqual([s["id"] for s in c_only], ["a", "b", "d", "f", "g", "i", "l", "r", "w", "x"])
+        self.assertEqual(t_only, [])
+
+        c_t, t_t = check._partition_scenarios_by_phase(scs, "time")
+        self.assertEqual(c_t, [])
+        self.assertEqual([s["id"] for s in t_t], ["a", "d", "g", "i", "l", "r", "w"])
+
+        c_all, t_all = check._partition_scenarios_by_phase(scs, "all")
+        self.assertEqual([s["id"] for s in c_all], ["b", "f", "x"])
+        self.assertEqual([s["id"] for s in t_all], ["a", "d", "g", "i", "l", "r", "w"])
+
+        # Per-child wait4 CPU accounting isolates a light process from a heavy concurrent sibling
+        def _run_py(code: str) -> float:
+            p = subprocess.Popen(
+                [sys.executable, "-c", code],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            _, _, cpu = check._communicate_with_rusage(p, timeout=30)
+            self.assertEqual(p.returncode, 0)
+            return cpu
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            f_heavy = ex.submit(_run_py, "sum(i*i for i in range(4_000_000))")
+            f_light = ex.submit(_run_py, "import time; time.sleep(0.1)")
+            cpu_heavy = f_heavy.result()
+            cpu_light = f_light.result()
+        self.assertGreater(cpu_heavy, 0.05)
+        self.assertLess(cpu_light, 0.15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
