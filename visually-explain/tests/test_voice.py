@@ -876,6 +876,69 @@ def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch,
     assert stdout == [f"film {out / 'film.mp4'}"]
 
 
+def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_pool_waits(monkeypatch, tmp_path, capsys):
+    """Fix A: local synthesis failure belongs to that sentence alone, and local pool shuts down by waiting."""
+    bad_sent = "Discarded draft line that cannot be spoken."
+    bad_failed = threading.Event()
+    spoken_ok = []
+
+    def ask_local(text: str):
+        if text == bad_sent:
+            bad_failed.set()
+            raise RuntimeError("nothing to say")
+        spoken_ok.append(text)
+        return _local_ask(text)
+
+    attempts = [0]
+
+    def chapter_with_failed_draft(plan, n, log=print, on_line=None, request="", audience=None, warn="", pace=1.0, **k):
+        attempts[0] += 1
+        if attempts[0] == 1:
+            if on_line:
+                on_line(f"S {bad_sent}")
+            assert bad_failed.wait(timeout=5.0), "streamed bad draft sentence never reached local voice"
+            time.sleep(0.05)  # allow exception propagation into Speaker before repaired draft runs
+            raise story.Refusal(1, "bad draft")
+        text = chapter_text("table")
+        if on_line:
+            for line in text.splitlines():
+                on_line(line)
+        return story.parse_chapter(text, plan, n, pace=pace), text
+
+    _stub_film_pipeline(monkeypatch, chapter_fn=chapter_with_failed_draft)
+    monkeypatch.setattr(words, "_ask", ask_local)
+    out = tmp_path / "local_recover"
+    asyncio.run(make.make("tag table", 1, out))
+    capsys.readouterr()
+    assert attempts[0] == 2
+    assert (out / "film.mp4").is_file()
+    assert len(spoken_ok) >= 10
+
+    # Local pool shuts down by waiting for already-running local sentences on exception (as at 3a2289d)
+    f = folder.Folder(tmp_path / "local_pool_wait")
+    finished = threading.Event()
+    started = threading.Event()
+
+    def slow_or_fail(text: str):
+        if text == "fail":
+            started.wait(timeout=5.0)
+            raise RuntimeError("boom")
+        started.set()
+        time.sleep(0.15)
+        finished.set()
+        return _local_ask(text)
+
+    monkeypatch.setattr(words, "_ask", slow_or_fail)
+    sp = make.Speaker(f, words.LOCAL)
+    with pytest.raises(RuntimeError, match="boom"):
+        with sp.pool() as submit:
+            f_slow = submit("slow")
+            f_fail = submit("fail")
+            f_fail.result()
+            f_slow.result()
+    assert finished.is_set(), "local pool returned without waiting for in-flight local worker"
+
+
 # --- previous_text across chapters, repeated sentences, term marks, all paths, and rewrites ---------------
 
 def test_previous_text_chapters_repeats_terms_and_all_speaking_paths(monkeypatch, tmp_path, capsys):

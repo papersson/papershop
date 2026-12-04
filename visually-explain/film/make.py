@@ -72,12 +72,13 @@ class Speaker:
         return [(s.text, None if self.voice.is_local or not i else sentences[i - 1].text) for i, s in enumerate(sentences)]
 
     def speak(self, text: str, previous_text: str | None = None) -> words.Spoken:
+        if self.voice.is_local:
+            return words.speak(text, story.split_words(text), self.f.cache / "voice")
         with self._lock:
-            if self._error is not None: raise self._error
+            if self._error is not None:
+                raise self._error
             self._active += 1
         try:
-            if self.voice.is_local:
-                return words.speak(text, story.split_words(text), self.f.cache / "voice")
             return words.speak(text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
                                previous_text=previous_text, eleven_cache=self.f.root / "elevenlabs_cache",
                                on_paid=self._on_paid, key_fn=self._get_key, stop=self._fail)
@@ -87,24 +88,30 @@ class Speaker:
         finally:
             with self._lock:
                 self._active -= 1
-                if self._active == 0: self._idle.notify_all()
+                if self._active == 0:
+                    self._idle.notify_all()
 
     def drain(self, timeout: float = 60.0) -> None:
         """Stop starting new requests and wait up to `timeout` s for already-sent requests to finish and cache."""
         deadline = time.monotonic() + timeout
         with self._lock:
-            if self._error is None: self._error = words.VoiceError("speaking stopped after an earlier error")
+            if self._error is None:
+                self._error = words.VoiceError("speaking stopped after an earlier error")
             while self._active > 0 and (left := deadline - time.monotonic()) > 0:
                 self._idle.wait(timeout=left)
 
     @contextlib.contextmanager
     def pool(self):
+        if self.voice.is_local:
+            with ThreadPoolExecutor(words.WORKERS) as ex:
+                yield lambda text, prev=None: ex.submit(self.speak, text, prev)
+            return
         ex = ThreadPoolExecutor(words.WORKERS)
         try:
             yield lambda text, prev=None: ex.submit(self.speak, text, prev)
         except BaseException:
             ex.shutdown(wait=False, cancel_futures=True)
-            if not self.voice.is_local: self.drain()
+            self.drain()
             raise
         else:
             ex.shutdown(wait=True)
@@ -125,8 +132,11 @@ class Film:
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
 
     def close(self) -> None:
-        for v in self.voices: v.cancel()
-        if not self.voice.is_local: self.speaker.drain()
+        if self.voice.is_local:
+            return
+        for v in self.voices:
+            v.cancel()
+        self.speaker.drain()
 
     async def step(self, name: str, work, after=()):
         start = time.monotonic()
