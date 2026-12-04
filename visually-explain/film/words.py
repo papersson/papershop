@@ -594,18 +594,11 @@ def _source_digest(*objs) -> str:
 
 
 def local_synth_code() -> str:
-    """Fingerprint of local raw synthesis: model/timing constants and Voice implementation."""
+    """Fingerprint of local raw synthesis: everything in _pool_code() plus client transport (_ask)."""
     return hashlib.sha256(
         json.dumps([
-            RATE,
-            VOICE,
-            SPEED,
-            ONNX_REPO,
-            ONNX_REV,
-            KOKORO_REPO,
-            KOKORO_REV,
-            STEP,
-            _source_digest(Voice),
+            _pool_digest(),
+            _source_digest(_LOCAL_ASK),
         ]).encode()
     ).hexdigest()[:16]
 
@@ -919,15 +912,22 @@ def serve():
     pool.terminate()
 
 
-def _pool_code() -> str:
-    """Fingerprint of what the voice pool runs: model constants, Voice, worker entrypoints, and server protocol."""
+_POOL_OBJS = (Voice, _warm, _say, serve)
+
+
+def _pool_digest() -> str:
+    """Full SHA-256 fingerprint of what the voice pool runs: model constants, Voice, worker entrypoints, and server."""
     h = hashlib.sha256()
     h.update(json.dumps([
         RATE, VOICE, SPEED, ONNX_REPO, ONNX_REV, KOKORO_REPO, KOKORO_REV, STEP, THREADS, IDLE,
     ]).encode())
-    for obj in (Voice, _warm, _say, serve):
-        h.update(inspect.getsource(obj).encode())
-    return h.hexdigest()[:10]
+    h.update(_source_digest(*_POOL_OBJS).encode())
+    return h.hexdigest()
+
+
+def _pool_code() -> str:
+    """Fingerprint of what the voice pool runs: model constants, Voice, worker entrypoints, and server protocol."""
+    return _pool_digest()[:10]
 
 
 # A server started from older pool code would answer with older audio, so the socket is named by what the pool runs.
@@ -955,6 +955,9 @@ def _ask(text: str) -> tuple[np.ndarray, list]:
         if isinstance(tokens, str):
             raise RuntimeError(tokens)
         return np.frombuffer(read(m), np.float32).copy(), [tuple(t) for t in tokens]
+
+
+_LOCAL_ASK = _ask
 
 
 def _connect() -> socket.socket:

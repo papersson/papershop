@@ -302,15 +302,87 @@ def test_local_raw_key_tracks_synth_constants_and_voice_source_only(monkeypatch,
     orig = words.Path(words.__file__).read_text()
     assert eval_mod(orig, "words_rk_base", lambda m: m.raw_key(text)) == base_key
 
-    # Unrelated edits to words.py (ElevenLabs constants, IDLE, LAG) do not change local raw_key
+    # Unrelated edits to words.py (ElevenLabs constants, LAG) do not change local raw_key
     unrelated = orig.replace('ELEVEN_DEFAULT = "spuds"', 'ELEVEN_DEFAULT = "spuds"  # comment', 1)
-    unrelated = unrelated.replace("IDLE = 1800", "IDLE = 1801", 1)
     unrelated = unrelated.replace("LAG = 0.040", "LAG = 0.055", 1)
     assert eval_mod(unrelated, "words_rk_unrelated", lambda m: m.raw_key(text)) == base_key
 
     # Editing Voice.__call__ changes local raw_key
     edited_voice = orig.replace("edge = np.cumsum(", "edge = np.cumsum(  # changed\n            ", 1)
     assert eval_mod(edited_voice, "words_rk_voice", lambda m: m.raw_key(text)) != base_key
+
+
+def test_local_raw_key_covers_worker_and_transport_code(tmp_path):
+    """Brief 12 #1 (review 1): local raw_key includes everything _pool_code() includes (including _say, _warm, serve)
+    plus client transport (_ask), so changing _say() invalidates cached .npz entries."""
+    import importlib.util
+
+    def load_mod(src_text: str, name: str):
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    orig = words.Path(words.__file__).read_text()
+    text = "Two keys share one slot."
+    ws = tuple(text.split())
+    base_mod = load_mod(orig, "words_r1_base")
+    try:
+        base_key = base_mod.raw_key(text)
+
+        # Reviewer's reproduction: shift token timestamps in _say() by +100 ms
+        edited_say = orig.replace(
+            "return audio.tobytes(), tokens",
+            "return audio.tobytes(), [(t, s + 0.1, e + 0.1) for t, s, e in tokens]",
+            1,
+        )
+        assert edited_say != orig
+        say_mod = load_mod(edited_say, "words_r1_say")
+        try:
+            assert say_mod.CODE != base_mod.CODE
+            assert say_mod.raw_key(text) != base_key
+
+            # End-to-end cache check with real _say() driving _ask() into a shared .cache/voice
+            def fake_voice_fn(s):
+                return burst(1.0), [(w, 0.35 + 0.1 * i, 0.45 + 0.1 * i) for i, w in enumerate(s.split())]
+
+            for mod in (base_mod, say_mod):
+                mod._voice = fake_voice_fn
+
+                def wire(s, m=mod):
+                    raw_audio, toks = m._say(s)
+                    return np.frombuffer(raw_audio, np.float32).copy(), [tuple(t) for t in toks]
+
+                mod._ask = wire
+
+            shared = tmp_path / "shared_cache"
+            clean = tmp_path / "clean_cache"
+            s_orig = base_mod.speak(text, ws, shared)
+            s_after = say_mod.speak(text, ws, shared)
+            s_clean = say_mod.speak(text, ws, clean)
+            assert s_after.starts == s_clean.starts and s_after.ends == s_clean.ends
+            assert s_after.starts != s_orig.starts
+        finally:
+            sys.modules.pop("words_r1_say", None)
+
+        # Editing _warm, serve, or _ask also changes local raw_key
+        for tag, old, new in (
+            ("warm", 'global _voice', 'global _voice  # changed'),
+            ("serve", 'seen = [time.monotonic()]', 'seen = [time.monotonic()]  # changed'),
+            ("ask", 'n, m = struct.unpack("<II", read(8))', 'n, m = struct.unpack("<II", read(8))  # changed'),
+        ):
+            edited = orig.replace(old, new, 1)
+            assert edited != orig
+            mod = load_mod(edited, f"words_r1_{tag}")
+            try:
+                assert mod.raw_key(text) != base_key, tag
+            finally:
+                sys.modules.pop(f"words_r1_{tag}", None)
+    finally:
+        sys.modules.pop("words_r1_base", None)
 
 
 def test_eleven_paid_key_matches_kept_dns_cache_and_npz_tracks_decoder(monkeypatch, tmp_path):
