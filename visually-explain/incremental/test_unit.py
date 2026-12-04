@@ -379,6 +379,112 @@ class TestDerivedMinimalityRules(unittest.TestCase):
         self.assertFalse(s_min)
         self.assertIn("cached=true", reason)
 
+    def test_no_slack_rule_rejects_empty_range_and_over_120_and_breaker_counterexample(self) -> None:
+        # Breaker finding 10 counterexample: 1 necessary frame at 100, reporting [0, 221)
+        derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
+        errs = check._check_frame_ranges_against_derived(1, [(0, 221)], derived)
+        self.assertTrue(any("of length 221 > max 120" in e for e in errs), errs)
+        self.assertTrue(any("drew 221 frames > permitted 120" in e for e in errs), errs)
+
+        # Range containing no necessary frame is rejected
+        errs2 = check._check_frame_ranges_against_derived(1, [(0, 60), (60, 120)], derived)
+        self.assertTrue(any("containing no necessary frame" in e for e in errs2), errs2)
+
+        # Valid single <=120-frame range containing frame 100 passes
+        errs3 = check._check_frame_ranges_against_derived(1, [(60, 120)], derived)
+        self.assertEqual(errs3, [])
+
+        # Exactly 120-frame range containing frame 100 passes (1 + 119 = 120)
+        errs4 = check._check_frame_ranges_against_derived(1, [(0, 120)], derived)
+        self.assertEqual(errs4, [])
+
+        # Disjoint 60-frame segments covering two necessary frames pass
+        derived2 = _make_derived(nec_frames={1: [10, 250]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
+        self.assertEqual(check._check_frame_ranges_against_derived(1, [(0, 60), (240, 300)], derived2), [])
+
+
+class TestSequenceAlignmentAndCrossCheck(unittest.TestCase):
+    def test_sequence_alignment_ignores_shifted_and_removed_frames(self) -> None:
+        base = [f"f{i}" for i in range(100)]
+        # Insert 5 new frames at index 10; remaining 90 frames merely shift in time
+        clean_ins = base[:10] + [f"new{i}" for i in range(5)] + base[10:]
+        self.assertEqual(check._align_necessary_frames(base, clean_ins), [10, 11, 12, 13, 14])
+
+        # Pure truncation/removal permits 0 frames
+        clean_del = base[:80]
+        self.assertEqual(check._align_necessary_frames(base, clean_del), [])
+
+        # Middle deletion permits 0 frames
+        clean_mid_del = base[:30] + base[50:]
+        self.assertEqual(check._align_necessary_frames(base, clean_mid_del), [])
+
+        # Replacement permits only replaced indices
+        clean_rep = base[:20] + ["x0", "x1"] + base[22:]
+        self.assertEqual(check._align_necessary_frames(base, clean_rep), [20, 21])
+
+    def test_cross_check_rejects_inflated_sound_and_over_10pct_identical_frames(self) -> None:
+        base_insp = {
+            "chapters": [{
+                "chapter": 1,
+                "frames": 100,
+                "svg_hashes": [f"h{i:08d}" for i in range(100)],
+                "sound_samples": 80000,
+                "sound_sha256": "a" * 64,
+                "fx_sha256": "b" * 64,
+            }]
+        }
+        # Dishonest inspect claims sound changed while decoded audio md5 is identical
+        clean_insp_bad_snd = {
+            "chapters": [{
+                "chapter": 1,
+                "frames": 100,
+                "svg_hashes": [f"h{i:08d}" for i in range(100)],
+                "sound_samples": 80000,
+                "sound_sha256": "c" * 64,
+                "fx_sha256": "b" * 64,
+            }]
+        }
+        base_dec = {"ch1.mp4": ([(str(i), f"p{i}") for i in range(100)], "MD5=sameaudio")}
+        clean_dec = {"ch1.mp4": ([(str(i), f"p{i}") for i in range(100)], "MD5=sameaudio")}
+        errs = check._cross_check_inspect_against_decoded(1, base_insp, clean_insp_bad_snd, base_dec, clean_dec)
+        self.assertTrue(any("claimed sound changed" in e for e in errs), errs)
+
+        # Dishonest inspect claims 20 frames changed, but 15 of them decode identically (75% > 10%)
+        clean_svg_inflated = [f"h{i:08d}" for i in range(100)]
+        for i in range(20):
+            clean_svg_inflated[i] = f"fake{i:04d}"
+        clean_insp_bad_vid = {
+            "chapters": [{
+                "chapter": 1,
+                "frames": 100,
+                "svg_hashes": clean_svg_inflated,
+                "sound_samples": 80000,
+                "sound_sha256": "a" * 64,
+                "fx_sha256": "b" * 64,
+            }]
+        }
+        clean_pix_5 = [(str(i), f"newp{i}" if i < 5 else f"p{i}") for i in range(100)]
+        clean_dec_5 = {"ch1.mp4": (clean_pix_5, "MD5=sameaudio")}
+        errs2 = check._cross_check_inspect_against_decoded(1, base_insp, clean_insp_bad_vid, base_dec, clean_dec_5)
+        self.assertTrue(any("decode identically (>10%)" in e for e in errs2), errs2)
+
+        # Honest inspect: 20 frames claimed changed, 18 decode differently, 2 decode identically (10% <= 10%): PASS
+        clean_pix_18 = [(str(i), f"newp{i}" if i < 18 else f"p{i}") for i in range(100)]
+        clean_dec_18 = {"ch1.mp4": (clean_pix_18, "MD5=sameaudio")}
+        errs3 = check._cross_check_inspect_against_decoded(1, base_insp, clean_insp_bad_vid, base_dec, clean_dec_18)
+        self.assertEqual(errs3, [])
+
+    def test_invalid_base_evidence_is_error_not_default(self) -> None:
+        errs = check._validate_base_clean_evidence(
+            None, ["inspect failed"], [], {"chapters": []}, [], [], require_inspect=True,
+        )
+        self.assertTrue(any("base inspect failed" in e for e in errs), errs)
+        errs2 = check._validate_base_clean_evidence(
+            None, [], ["ch1.mp4: decode failed"], {"chapters": []}, [], [], require_inspect=True,
+        )
+        self.assertTrue(any("base inspect missing" in e for e in errs2), errs2)
+        self.assertTrue(any("base ch1.mp4: decode failed" in e for e in errs2), errs2)
+
 
 class TestExternalEvidence(unittest.TestCase):
     def test_times_append_only_detects_truncation_and_rewrite(self) -> None:

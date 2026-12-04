@@ -361,21 +361,15 @@ def main() -> int:
         old_hashes = state["inspect"]["chapters"][0]["svg_hashes"]
         new_hashes = new_insp["chapters"][0]["svg_hashes"]
         total_f = len(new_hashes)
-        diffs = [i for i in range(min(len(old_hashes), total_f)) if old_hashes[i] != new_hashes[i]]
-        if len(old_hashes) != total_f:
-            first_d = diffs[0] if diffs else min(len(old_hashes), total_f)
-            nec = list(range(first_d, total_f))
-        else:
-            nec = diffs
-        runs = contiguous_runs(nec)
-        # Round outward to 60-frame segment boundaries (merging overlapping segments)
+        import difflib
+        sm = difflib.SequenceMatcher(None, old_hashes, new_hashes, autojunk=False)
+        nec = [j for tag, _i1, _i2, j1, j2 in sm.get_opcodes() if tag in ("insert", "replace") for j in range(j1, j2)]
+        # Emit disjoint 60-frame segments that each contain at least one necessary frame
         segs: list[tuple[int, int]] = []
-        for lo, hi in runs:
-            slo = (lo // 60) * 60
-            shi = min(total_f, ((hi + 59) // 60) * 60)
-            if segs and slo <= segs[-1][1]:
-                segs[-1] = (segs[-1][0], max(segs[-1][1], shi))
-            else:
+        nec_set = set(nec)
+        for slo in range(0, total_f, 60):
+            shi = min(total_f, slo + 60)
+            if any(f in nec_set for f in range(slo, shi)):
                 segs.append((slo, shi))
 
         # Copy updated outputs & permitted cache entries into film_dir (unless fault keeps MP4 stale)
@@ -623,7 +617,7 @@ class TestRewriteProofFaults(unittest.TestCase):
         self.assertTrue(sc["chapter_minimal"], "chapter-level checks should still pass")
         self.assertFalse(sc["sentence_minimal"])
         self.assertTrue(
-            "outside permitted windows" in sc["sentence_reason"] or "drew " in sc["sentence_reason"],
+            "of length " in sc["sentence_reason"] or "drew " in sc["sentence_reason"],
             sc["sentence_reason"],
         )
 

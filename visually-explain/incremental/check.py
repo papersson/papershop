@@ -8,7 +8,9 @@ tool and compare two checkouts via `--against`.
 from __future__ import annotations
 
 import argparse
+import bisect
 import dataclasses
+import difflib
 import hashlib
 import json
 import math
@@ -660,7 +662,7 @@ def _check_wrapper_evidence(
         if (ws.raster_invocations > 0 or ws.video_encode_invocations > 0) and not has_frames_step:
             ch_errs.append("hidden frame raster/encode occurred without non-cached chN frames record")
         # Compute chapter-level max (sum of full total frames of chapters with changed frames)
-        # and sentence-level max (sum of necessary + 2*unit*runs per changed chapter).
+        # and sentence-level max (sum of necessary + 119 per reported range, with each range <= 120).
         ch_max_frames = sum(derived.chapter_total_frames.get(n, 0) for n in derived.necessary_frames)
         sent_max_frames = 0
         reported_frames = 0
@@ -668,21 +670,18 @@ def _check_wrapper_evidence(
         by_step = {r.get("step", ""): r for r in records if r.get("step") and r.get("cached") is not True}
         for n, nec in derived.necessary_frames.items():
             rec = by_step.get(f"ch{n} frames")
-            u = DEFAULT_UNIT_FRAMES
+            n_ranges = len(derived.frame_runs.get(n, []))
             if rec is not None:
-                ru = rec.get("unit_frames", DEFAULT_UNIT_FRAMES)
-                if isinstance(ru, int) and not isinstance(ru, bool) and 1 <= ru <= MAX_UNIT_FRAMES:
-                    u = ru
                 raw_r = rec.get("frame_ranges")
                 if raw_r is None:
                     raw_r = rec.get("segments")
                 parsed_r, err = _validate_frame_ranges_record(raw_r, derived.chapter_total_frames.get(n, 0))
                 if err is None and parsed_r is not None:
                     reported_frames += sum(hi - lo for lo, hi in parsed_r)
+                    n_ranges = len(parsed_r)
                     have_reported = True
             total = derived.chapter_total_frames.get(n, 0)
-            runs = derived.frame_runs.get(n, [])
-            sent_max_frames += min(total, len(nec) + 2 * u * len(runs))
+            sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * max(1, n_ranges))
         if ws.video_encoded_frames > ch_max_frames:
             ch_errs.append(
                 f"ffmpeg encoded {ws.video_encoded_frames} frames > chapter max {ch_max_frames}"
@@ -1517,6 +1516,114 @@ def _plan_cast_lines(film_dir: Path) -> dict[str, str]:
     return out
 
 
+def _align_necessary_frames(base_seq: list, clean_seq: list) -> list[int]:
+    """Align base and clean frame sequences and return indices inserted or replaced in clean.
+
+    Uses difflib.SequenceMatcher with autojunk=False after stripping exact common prefix/suffix
+    (which preserves exact alignment while avoiding quadratic cost on long identical runs).
+    Content that only moved in time is matched as equal; removed frames permit nothing.
+    """
+    na, nb = len(base_seq), len(clean_seq)
+    prefix = 0
+    limit = min(na, nb)
+    while prefix < limit and base_seq[prefix] == clean_seq[prefix]:
+        prefix += 1
+    suffix = 0
+    rem = min(na - prefix, nb - prefix)
+    while suffix < rem and base_seq[na - 1 - suffix] == clean_seq[nb - 1 - suffix]:
+        suffix += 1
+    a_mid = base_seq[prefix : na - suffix]
+    b_mid = clean_seq[prefix : nb - suffix]
+    if not b_mid:
+        return []
+    if not a_mid:
+        return list(range(prefix, nb - suffix))
+    sm = difflib.SequenceMatcher(None, a_mid, b_mid, autojunk=False)
+    nec: list[int] = []
+    for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+        if tag in ("insert", "replace"):
+            nec.extend(range(prefix + j1, prefix + j2))
+    return nec
+
+
+def _cross_check_inspect_against_decoded(
+    chapters: int,
+    base_inspect: dict | None,
+    clean_inspect: dict | None,
+    base_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None,
+    clean_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None,
+    clean_is_already_cached: bool = False,
+) -> list[str]:
+    """Reject inflated inspect claims by cross-checking against independently decoded media.
+
+    Fails if:
+      - inspect claims a chapter's sound changed while decoded base and clean audio are identical;
+      - more than 10 percent of the frames inspect claims changed decode identically.
+    """
+    if (
+        clean_is_already_cached
+        or base_inspect is None
+        or clean_inspect is None
+        or base_decoded is None
+        or clean_decoded is None
+    ):
+        return []
+    base_by_ch = {c["chapter"]: c for c in base_inspect.get("chapters", [])}
+    clean_by_ch = {c["chapter"]: c for c in clean_inspect.get("chapters", [])}
+    errs: list[str] = []
+    for n in range(1, chapters + 1):
+        b_ch = base_by_ch.get(n)
+        c_ch = clean_by_ch.get(n)
+        b_dec = base_decoded.get(f"ch{n}.mp4")
+        c_dec = clean_decoded.get(f"ch{n}.mp4")
+        if b_ch is None or c_ch is None or b_dec is None or c_dec is None:
+            continue
+        snd_claimed = (
+            b_ch["sound_sha256"] != c_ch["sound_sha256"]
+            or b_ch["fx_sha256"] != c_ch["fx_sha256"]
+            or b_ch["sound_samples"] != c_ch["sound_samples"]
+        )
+        if snd_claimed and b_dec[1] == c_dec[1]:
+            errs.append(
+                f"ch{n}: inspect claimed sound changed while decoded base and clean audio are identical"
+            )
+        svg_nec = _align_necessary_frames(b_ch["svg_hashes"], c_ch["svg_hashes"])
+        if svg_nec:
+            b_pix = [h for _, h in b_dec[0]]
+            c_pix = [h for _, h in c_dec[0]]
+            pix_nec_set = set(_align_necessary_frames(b_pix, c_pix))
+            identical_count = sum(1 for j in svg_nec if j not in pix_nec_set)
+            if identical_count * 10 > len(svg_nec):
+                pct = 100.0 * identical_count / len(svg_nec)
+                errs.append(
+                    f"ch{n}: {identical_count}/{len(svg_nec)} ({pct:.1f}%) frames claimed changed "
+                    f"by inspect decode identically (>10%)"
+                )
+    return errs
+
+
+def _validate_base_clean_evidence(
+    base_inspect: dict | None,
+    base_insp_errs: list[str],
+    base_dec_errs: list[str],
+    clean_inspect: dict | None,
+    clean_insp_errs: list[str],
+    clean_dec_errs: list[str],
+    require_inspect: bool = True,
+) -> list[str]:
+    """Return errors for any invalid or missing base/clean evidence (never fall back silently)."""
+    errs: list[str] = []
+    if require_inspect and base_inspect is None and not base_insp_errs:
+        errs.append("base inspect missing")
+    errs.extend(f"base {e}" for e in base_insp_errs)
+    errs.extend(f"base {e}" for e in base_dec_errs)
+    if require_inspect and clean_inspect is None and not clean_insp_errs:
+        errs.append("clean inspect missing")
+    errs.extend(f"clean {e}" for e in clean_insp_errs)
+    errs.extend(f"clean {e}" for e in clean_dec_errs)
+    return errs
+
+
 def _derive_permission(
     base_dir: Path,
     start_from: Path,
@@ -1527,6 +1634,8 @@ def _derive_permission(
     clean_inspect: dict | None,
     runner: ToolRunner,
     tool_mutated: bool = False,
+    base_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None = None,
+    clean_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None = None,
 ) -> DerivedPermission:
     """Derive permitted costly and cheap work strictly from base vs clean outputs and prior cached states."""
     meta = _parse_plan_meta(clean_dir)
@@ -1560,10 +1669,21 @@ def _derive_permission(
 
     clean_is_already_cached = (clean_dir == base_dir)
 
+    def _ch_decoded(dec_map: dict | None, mp4: Path, ch_name: str) -> tuple[list[str], str]:
+        if dec_map is not None and ch_name in dec_map:
+            vf, am = dec_map[ch_name]
+            return [h for _, h in vf], am
+        if not mp4.is_file():
+            return [], ""
+        vf = runner.framemd5(mp4, "v")
+        am = runner.audio_md5(mp4)
+        return [h for _, h in vf], am
+
     for n in range(1, chapters + 1):
-        base_mp4 = base_dir / f"ch{n}.mp4"
-        start_mp4 = start_from / f"ch{n}.mp4"
-        clean_mp4 = clean_dir / f"ch{n}.mp4"
+        ch_name = f"ch{n}.mp4"
+        base_mp4 = base_dir / ch_name
+        start_mp4 = start_from / ch_name
+        clean_mp4 = clean_dir / ch_name
 
         b_ch = base_by_ch.get(n)
         c_ch = clean_by_ch.get(n)
@@ -1582,6 +1702,8 @@ def _derive_permission(
         if clean_is_already_cached:
             if c_ch is not None:
                 chapter_total_frames[n] = int(c_ch["frames"])
+            elif clean_decoded is not None and ch_name in clean_decoded:
+                chapter_total_frames[n] = len(clean_decoded[ch_name][0])
             elif clean_mp4.is_file():
                 chapter_total_frames[n] = len(runner.framemd5(clean_mp4, "v"))
             else:
@@ -1593,14 +1715,7 @@ def _derive_permission(
             bh = b_ch["svg_hashes"]
             ch_h = c_ch["svg_hashes"]
             chapter_total_frames[n] = len(ch_h)
-            diffs = [i for i in range(min(len(bh), len(ch_h))) if bh[i] != ch_h[i]]
-            if len(bh) != len(ch_h):
-                first_d = diffs[0] if diffs else min(len(bh), len(ch_h))
-                nec = list(range(first_d, len(ch_h)))
-                if not nec and len(ch_h) > 0:
-                    nec = [len(ch_h) - 1]
-            else:
-                nec = diffs
+            nec = _align_necessary_frames(bh, ch_h)
             src = "svg"
             snd_diff = (
                 b_ch["sound_sha256"] != c_ch["sound_sha256"]
@@ -1610,36 +1725,28 @@ def _derive_permission(
             # If SVGs/sound samples match but rendered MP4 media differs (e.g. font/raster change), use decoded media
             if not nec and base_mp4.is_file() and clean_mp4.is_file():
                 if _sha256_file(base_mp4) != _sha256_file(clean_mp4):
-                    va = runner.framemd5(base_mp4, "v")
-                    vb = runner.framemd5(clean_mp4, "v")
-                    v_diffs = [i for i in range(min(len(va), len(vb))) if va[i] != vb[i]]
-                    if len(va) != len(vb):
-                        first_v = v_diffs[0] if v_diffs else min(len(va), len(vb))
-                        nec = list(range(first_v, len(vb)))
-                    else:
-                        nec = v_diffs
+                    b_pix, _ = _ch_decoded(base_decoded, base_mp4, ch_name)
+                    c_pix, _ = _ch_decoded(clean_decoded, clean_mp4, ch_name)
+                    nec = _align_necessary_frames(b_pix, c_pix)
                     if nec:
                         src = "framemd5"
             if not snd_diff and base_mp4.is_file() and clean_mp4.is_file():
                 if _sha256_file(base_mp4) != _sha256_file(clean_mp4):
-                    if runner.audio_md5(base_mp4) != runner.audio_md5(clean_mp4):
+                    _, b_am = _ch_decoded(base_decoded, base_mp4, ch_name)
+                    _, c_am = _ch_decoded(clean_decoded, clean_mp4, ch_name)
+                    if b_am != c_am:
                         snd_diff = True
         else:
-            # Fallback when inspect is not available (e.g. --against an older checkout)
-            va = runner.framemd5(base_mp4, "v") if base_mp4.is_file() else []
-            vb = runner.framemd5(clean_mp4, "v") if clean_mp4.is_file() else []
-            chapter_total_frames[n] = len(vb)
-            v_diffs = [i for i in range(min(len(va), len(vb))) if va[i] != vb[i]]
-            if len(va) != len(vb):
-                first_v = v_diffs[0] if v_diffs else min(len(va), len(vb))
-                nec = list(range(first_v, len(vb)))
-            else:
-                nec = v_diffs
+            # Fallback when inspect is not required (e.g. --against an older checkout)
+            b_pix, b_am = _ch_decoded(base_decoded, base_mp4, ch_name)
+            c_pix, c_am = _ch_decoded(clean_decoded, clean_mp4, ch_name)
+            chapter_total_frames[n] = len(c_pix)
+            nec = _align_necessary_frames(b_pix, c_pix)
             src = "framemd5"
             snd_diff = (
                 (not base_mp4.is_file())
                 or (not clean_mp4.is_file())
-                or (runner.audio_md5(base_mp4) != runner.audio_md5(clean_mp4))
+                or (b_am != c_am)
             )
 
         if nec:
@@ -1777,35 +1884,37 @@ def _check_frame_ranges_against_derived(
     ch_n: int,
     ranges: list[tuple[int, int]],
     derived: DerivedPermission,
-    unit_frames: int,
+    unit_frames: int = MAX_UNIT_FRAMES,
 ) -> list[str]:
-    """Check drawn half-open frame ranges [lo, hi) against derived necessary runs + 2*unit per run."""
+    """No-slack frame-range check: each range <= 120 frames, disjoint, contains >= 1 necessary frame,
+    and total drawn frames <= len(necessary) + 119 * len(ranges).
+    """
+    del unit_frames
     errs: list[str] = []
     nec = derived.necessary_frames.get(ch_n, [])
-    runs = derived.frame_runs.get(ch_n, [])
     total = derived.chapter_total_frames.get(ch_n, 0)
     if not nec:
         if ranges:
             errs.append(f"ch{ch_n} drew frames {ranges} when 0 frames changed")
         return errs
+    for lo, hi in ranges:
+        length = hi - lo
+        if length > MAX_UNIT_FRAMES:
+            errs.append(
+                f"ch{ch_n} drew range [{lo}, {hi}) of length {length} > max {MAX_UNIT_FRAMES}"
+            )
+        idx = bisect.bisect_left(nec, lo)
+        if idx >= len(nec) or nec[idx] >= hi:
+            errs.append(
+                f"ch{ch_n} drew range [{lo}, {hi}) containing no necessary frame"
+            )
     drawn_count = sum(hi - lo for lo, hi in ranges)
-    max_allowed = min(total, len(nec) + 2 * unit_frames * len(runs))
+    max_allowed = min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * len(ranges))
     if drawn_count > max_allowed:
         errs.append(
             f"ch{ch_n} drew {drawn_count} frames > permitted {max_allowed} "
-            f"(necessary={len(nec)}, runs={len(runs)}, unit={unit_frames})"
+            f"(necessary={len(nec)}, ranges={len(ranges)})"
         )
-    allowed_windows = [(max(0, lo - unit_frames), min(total, hi + unit_frames)) for lo, hi in runs]
-    for lo, hi in ranges:
-        # Every drawn frame must lie inside at least one expanded run window
-        for f in range(lo, hi):
-            if not any(wlo <= f < whi for wlo, whi in allowed_windows):
-                errs.append(
-                    f"ch{ch_n} drew frame {f} outside permitted windows {allowed_windows}"
-                )
-                break
-        if errs:
-            break
     return errs
 
 
@@ -3544,6 +3653,19 @@ def _run_scenario(
             clean_inspect=clean_inspect,
             runner=active_clean_runner,
             tool_mutated=tool_mutated,
+            base_decoded=base_decoded,
+            clean_decoded=clean_decoded,
+        )
+
+        # Validate base/clean evidence and cross-check inspect against decoded media
+        base_clean_errs = _validate_base_clean_evidence(
+            base_inspect, base_insp_errs, base_dec_errs,
+            clean_inspect, clean_insp_errs, clean_dec_errs,
+            require_inspect=require_inspect,
+        )
+        cross_check_errs = _cross_check_inspect_against_decoded(
+            chapters, base_inspect, clean_inspect, base_decoded, clean_decoded,
+            clean_is_already_cached=(derived_clean_ref == base_dir),
         )
 
         # Note any disagreement between legacy hand-written expectations and derived permission
@@ -3571,6 +3693,15 @@ def _run_scenario(
         all_dups: set[str] = set()
         all_unexp: set[str] = set()
         all_unobs: set[str] = set()
+
+        for msg in (*base_clean_errs, *cross_check_errs):
+            all_consistent = False
+            all_ch_min = False
+            all_sent_min = False
+            evidence_failures.append(msg)
+            sent_reasons.append(msg)
+            if first_diff == "none":
+                first_diff = msg
 
         if proxy is not None and proxy.calls:
             all_consistent = False
