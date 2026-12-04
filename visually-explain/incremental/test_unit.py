@@ -131,6 +131,14 @@ class TestExitVerdict(unittest.TestCase):
         code, _ = check.exit_verdict([], unit="sentence")
         self.assertEqual(code, 1)
 
+    def test_unavailable_counts_as_not_passed(self) -> None:
+        r_ok = _make_result(sc_id="a", chapter_minimal=True, sentence_minimal=True, consistent=True)
+        r_unavail = _make_result(sc_id="k", chapter_minimal=False, sentence_minimal=False, consistent=False)
+        r_unavail.unavailable = "missing elevenlabs cache"
+        code, line = check.exit_verdict([r_ok, r_unavail], unit="sentence")
+        self.assertEqual(code, 1)
+        self.assertIn("unavailable: 1", line)
+
 
 class TestRecordSchemaValidation(unittest.TestCase):
     def test_sentences_valid(self) -> None:

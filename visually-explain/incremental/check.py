@@ -213,6 +213,8 @@ class ScenarioResult:
     all_cpu_seconds: list[float] = field(default_factory=list)
     wrapper_summary: dict = field(default_factory=dict)
     evidence_failures: list[str] = field(default_factory=list)
+    unavailable: str | None = None
+    build_order: str = "inc-first"
     notes: list[str] = field(default_factory=list)
 
 
@@ -595,25 +597,86 @@ def _first_byte_diff(a: Path, b: Path) -> str | None:
     return f"length mismatch: inc={len(ba)} != clean={len(bb)}"
 
 
+KOKORO_MODEL_DIRS = (
+    "models--hexgrad--Kokoro-82M",
+    "models--onnx-community--Kokoro-82M-v1.0-ONNX-timestamped",
+)
+
+
+def _host_hf_hub_dir() -> Path:
+    """Locate the host's HuggingFace hub cache containing read-only Kokoro model weights."""
+    if raw := os.environ.get("HF_HUB_CACHE"):
+        return Path(raw)
+    if raw := os.environ.get("HF_HOME"):
+        return Path(raw) / "hub"
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".cache")
+    return base / "huggingface" / "hub"
+
+
+def _make_isolated_env(env_root: Path) -> dict[str, str]:
+    """Create isolated HOME and XDG directories with only read-only Kokoro weights symlinked.
+
+    Uses short directory names so AF_UNIX voice-pool socket paths stay well under 108 bytes.
+    """
+    home = env_root / "h"
+    cache = env_root / "c"
+    config = env_root / "g"
+    data = env_root / "d"
+    state = env_root / "s"
+    hf_hub = cache / "huggingface" / "hub"
+    for d in (home, cache, config, data, state, hf_hub):
+        d.mkdir(parents=True, exist_ok=True)
+    host_hub = _host_hf_hub_dir()
+    for name in KOKORO_MODEL_DIRS:
+        src = host_hub / name
+        dst = hf_hub / name
+        if src.exists() and not dst.exists():
+            os.symlink(src.resolve(), dst)
+    env = {
+        "HOME": str(home),
+        "XDG_CACHE_HOME": str(cache),
+        "XDG_CONFIG_HOME": str(config),
+        "XDG_DATA_HOME": str(data),
+        "XDG_STATE_HOME": str(state),
+        "HF_HUB_CACHE": str(hf_hub),
+        "HF_HUB_OFFLINE": "1",
+        "UV_OFFLINE": "1",
+    }
+    return env
+
+
+def _cleanup_isolated_env(env_root: Path) -> None:
+    """Signal any isolated voice pool started under env_root to exit by unlinking its Unix socket."""
+    voice_dir = env_root / "c" / "visually-explain" / "voice"
+    if voice_dir.is_dir():
+        for sock in voice_dir.glob("pool-*.sock"):
+            try:
+                sock.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _copy_tool_checkout(src_checkout: Path, dst_checkout: Path) -> Path:
-    """Create a throwaway copy of the tool checkout without touching the original."""
-    src_ve = src_checkout / "visually-explain"
-    dst_ve = dst_checkout / "visually-explain"
-    dst_checkout.mkdir(parents=True, exist_ok=True)
-    for top_file in ("flake.nix", "flake.lock"):
-        p = src_checkout / top_file
-        if p.is_file():
-            shutil.copy2(p, dst_checkout / top_file)
-    shutil.copytree(
-        src_ve,
-        dst_ve,
-        ignore=shutil.ignore_patterns(".venv", ".cache", "__pycache__", "*.pyc", "incremental"),
-    )
-    orig_venv = src_ve / ".venv"
-    if orig_venv.exists():
-        os.symlink(orig_venv.resolve(), dst_ve / ".venv")
-    # Intentionally do NOT link .cache/tools: bin/film:11 prepends $root/.cache/tools ahead of PATH,
-    # which would bypass verifier-owned ffmpeg/film-raster PATH wrappers.
+    """Create a complete git-worktree-style snapshot of the tool checkout without touching the original.
+
+    Copies the entire repository tree (excluding .git, .cache, .venv, __pycache__, *.pyc, and
+    visually-explain/incremental) so flake/script/helper files outside visually-explain/ are intact.
+    Intentionally does NOT link .cache/tools so bin/film:11 does not shadow PATH wrappers.
+    """
+    src_checkout = src_checkout.resolve()
+    dst_checkout = dst_checkout.resolve()
+    if dst_checkout.exists():
+        shutil.rmtree(dst_checkout)
+
+    def _ignore(dirpath: str, names: list[str]) -> set[str]:
+        p = Path(dirpath)
+        ignored = {n for n in names if n in (".git", ".cache", ".venv", "__pycache__") or n.endswith(".pyc")}
+        if p == src_checkout / "visually-explain" and "incremental" in names:
+            ignored.add("incremental")
+        return ignored
+
+    shutil.copytree(src_checkout, dst_checkout, ignore=_ignore, symlinks=True)
     return dst_checkout
 
 
@@ -2245,14 +2308,18 @@ def _build_scenarios(
         reverse_k = bool(rng is not None and rng.randint(0, 1) == 1)
 
         def setup_k(d: Path, rev: bool = reverse_k, src: Path = eleven_cache_src) -> None:
-            if not src.is_dir():
-                raise RuntimeError(f"kept ElevenLabs cache not found at {src}")
             shutil.copytree(src, d / "elevenlabs_cache")
             if rev:
                 (d / "voice.txt").write_text(eleven_line)
 
         def apply_k(d: Path, rev: bool = reverse_k) -> None:
             (d / "voice.txt").write_text("local\n" if rev else eleven_line)
+
+        unavail_k = (
+            f"kept ElevenLabs cache not found at {eleven_cache_src}"
+            if not eleven_cache_src.is_dir()
+            else None
+        )
 
         scenarios.append({
             "id": "k",
@@ -2263,6 +2330,7 @@ def _build_scenarios(
             "setup_base": setup_k,
             "apply": apply_k,
             "offline_eleven": True,
+            "unavailable": unavail_k,
             "expectation": Expectation(
                 chapter_words=(
                     "speak: ch1 from kept cache (0 paid, no network); drawings: none; "
@@ -2337,18 +2405,70 @@ def _build_scenarios(
     return scenarios
 
 
+def _empty_derived() -> DerivedPermission:
+    return DerivedPermission(
+        spoken_sentences={},
+        chapter_sentence_counts={},
+        necessary_frames={},
+        frame_runs={},
+        chapter_total_frames={},
+        frame_diff_source={},
+        sound_changed=[],
+        file_changed=[],
+        film_changed=False,
+        permitted_costly=frozenset(),
+        permitted_cheap=frozenset(),
+        summary="unavailable",
+    )
+
+
 def _run_scenario(
     sc: dict,
-    runner: ToolRunner,
+    inc_runner: ToolRunner,
+    clean_runner: ToolRunner,
     base_cache: dict[tuple, dict],
+    clean_base_cache: dict[tuple, dict],
     work_root: Path,
     repeat: int,
     require_inspect: bool = True,
-) -> tuple[ScenarioResult, Path]:
+    reverse_order: bool = False,
+) -> tuple[ScenarioResult, Path | None]:
     fixture = sc["fixture"].resolve()
+    exp: Expectation = sc["expectation"]
+
+    if sc.get("unavailable"):
+        res = ScenarioResult(
+            id=sc["id"],
+            name=sc["name"],
+            fixture=fixture.name,
+            variant=sc["variant"],
+            expectation=exp,
+            derived=_empty_derived(),
+            ran_steps=[],
+            ran_build_steps=[],
+            duplicate_steps=[],
+            unexpected_steps=[],
+            missing_steps=[],
+            unobservable=[],
+            chapter_minimal=False,
+            sentence_minimal=False,
+            sentence_reason=f"unavailable: {sc['unavailable']}",
+            consistent=False,
+            first_diff=f"unavailable: {sc['unavailable']}",
+            mp4_untouched=None,
+            differs_from_base=None,
+            inspect_supported=False,
+            wall_seconds=0.0,
+            all_wall_seconds=[],
+            loadavg=_loadavg(),
+            critical_path="(unavailable)",
+            unavailable=sc["unavailable"],
+            build_order="n/a",
+        )
+        return res, None
+
     meta = _parse_plan_meta(fixture)
     chapters = meta["chapters"]
-    exp: Expectation = sc["expectation"]
 
     extra_env: dict[str, str] | None = None
     unset_env: set[str] | None = None
@@ -2365,36 +2485,78 @@ def _run_scenario(
         shutil.rmtree(nd, ignore_errors=True)
         return ev.cpu_seconds
 
-    # Scenarios i and j mutate a throwaway copy of the tool checkout, never the real checkout
     tool_mutated = "mutate_tool" in sc
+    build_order = "clean-first" if (reverse_order and not tool_mutated and sc["id"] not in ("l", "m")) else "inc-first"
+
+    def _build_clean(c_runner: ToolRunner) -> tuple[Path, dict | None, list[str], dict, list[str]]:
+        if sc["id"] in ("l", "m") and not tool_mutated:
+            ckey = (fixture, sc["id"] if "setup_base" in sc else "plain")
+            if ckey not in clean_base_cache:
+                cd = work_root / f"clean_base_{fixture.name}_{ckey[1]}"
+                shutil.copytree(fixture, cd)
+                if "setup_base" in sc:
+                    sc["setup_base"](cd)
+                c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+                ci, cie = c_runner.inspect_verified(
+                    cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                )
+                cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
+                clean_base_cache[ckey] = {
+                    "dir": cd, "inspect": ci, "inspect_errs": cie, "decoded": cdec, "decoded_errs": cdece,
+                }
+            cb = clean_base_cache[ckey]
+            return cb["dir"], cb["inspect"], cb["inspect_errs"], cb["decoded"], cb["decoded_errs"]
+        cd = work_root / f"sc_{sc['id']}_clean"
+        shutil.copytree(fixture, cd)
+        if "setup_base" in sc:
+            sc["setup_base"](cd)
+        if not sc.get("undo_revert"):
+            sc["apply"](cd)
+        c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+        ci, cie = c_runner.inspect_verified(
+            cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+        )
+        cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
+        return cd, ci, cie, cdec, cdece
+
+    # When build_order == "clean-first", run the isolated clean build BEFORE base and incremental
+    clean_built = None
+    if build_order == "clean-first":
+        clean_built = _build_clean(clean_runner)
+
+    # Scenarios i and j mutate a complete git-worktree-style copy of the tool checkout
     if tool_mutated:
-        tool_copy = _copy_tool_checkout(runner.checkout, work_root / f"tool_{sc['id']}")
-        active_runner = ToolRunner(
-            tool_copy, runner.env_override, runner.env_unset, wrapper_dir=work_root / f"wrap_{sc['id']}",
+        tool_copy = _copy_tool_checkout(inc_runner.checkout, work_root / f"tool_{sc['id']}")
+        active_inc_runner = ToolRunner(
+            tool_copy, inc_runner.env_override, inc_runner.env_unset, wrapper_dir=work_root / f"wrap_i_{sc['id']}",
+        )
+        active_clean_runner = ToolRunner(
+            tool_copy, clean_runner.env_override, clean_runner.env_unset, wrapper_dir=work_root / f"wrap_c_{sc['id']}",
         )
         base_dir = work_root / f"sc_{sc['id']}_base"
         shutil.copytree(fixture, base_dir)
-        active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-        base_inspect, base_insp_errs = active_runner.inspect_verified(
+        active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
+        base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
             base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
         )
-        base_decoded, base_dec_errs = _decode_all_mp4s(active_runner, base_dir, chapters)
-        base_noop_cpu = _measure_noop_cpu(active_runner, base_dir, f"mut_{sc['id']}")
+        base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
+        base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir, f"mut_{sc['id']}")
         sc["mutate_tool"](tool_copy)
     else:
-        active_runner = runner
+        active_inc_runner = inc_runner
+        active_clean_runner = clean_runner
         cache_key = (fixture, sc["id"] if "setup_base" in sc else "plain")
         if cache_key not in base_cache:
             base_dir = work_root / f"base_{fixture.name}_{cache_key[1]}"
             shutil.copytree(fixture, base_dir)
             if "setup_base" in sc:
                 sc["setup_base"](base_dir)
-            active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-            base_inspect, base_insp_errs = active_runner.inspect_verified(
+            active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
+            base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
                 base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
             )
-            base_decoded, base_dec_errs = _decode_all_mp4s(active_runner, base_dir, chapters)
-            base_noop_cpu = _measure_noop_cpu(active_runner, base_dir, f"{fixture.name}_{cache_key[1]}")
+            base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
+            base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir, f"{fixture.name}_{cache_key[1]}")
             base_cache[cache_key] = {
                 "dir": base_dir,
                 "inspect": base_inspect,
@@ -2419,7 +2581,7 @@ def _run_scenario(
         mid_dir = work_root / f"sc_{sc['id']}_mid"
         shutil.copytree(base_dir, mid_dir)
         sc["apply"](mid_dir)
-        active_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
+        active_inc_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
         start_from = mid_dir
         prior_dirs.append(mid_dir)
     else:
@@ -2441,38 +2603,26 @@ def _run_scenario(
         else:
             sc["apply"](inc_dir)
         wlog = work_root / f"wlog_{sc['id']}_{rep}.log"
-        ev = active_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
+        ev = active_inc_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
         after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
         rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
 
-    # Clean build of changed text in a brand-new empty-cache folder
-    if sc["id"] in ("l", "m"):
-        clean_dir = base_dir
-        clean_inspect = base_inspect
-        clean_insp_errs = base_insp_errs
-        clean_decoded = base_decoded
-        clean_dec_errs = base_dec_errs
-    else:
-        clean_dir = work_root / f"sc_{sc['id']}_clean"
-        shutil.copytree(fixture, clean_dir)
-        if "setup_base" in sc:
-            sc["setup_base"](clean_dir)
-        sc["apply"](clean_dir)
-        active_runner.render(clean_dir, extra_env=extra_env, unset_env=unset_env)
-        clean_inspect, clean_insp_errs = active_runner.inspect_verified(
-            clean_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
-        )
-        clean_decoded, clean_dec_errs = _decode_all_mp4s(active_runner, clean_dir, chapters)
+    # Isolated clean build (in its own HOME/XDG/voice pool) if not already built first
+    if clean_built is None:
+        clean_built = _build_clean(active_clean_runner)
+    clean_dir, clean_inspect, clean_insp_errs, clean_decoded, clean_dec_errs = clean_built
 
+    # For l/m, clean was built in clean_runner from identical base text, so clean_is_already_cached holds
+    derived_clean_ref = base_dir if sc["id"] in ("l", "m") else clean_dir
     derived = _derive_permission(
         base_dir=base_dir,
         start_from=start_from,
-        clean_dir=clean_dir,
+        clean_dir=derived_clean_ref,
         prior_dirs=prior_dirs,
         chapters=chapters,
         base_inspect=base_inspect,
         clean_inspect=clean_inspect,
-        runner=active_runner,
+        runner=active_clean_runner,
         tool_mutated=tool_mutated,
     )
 
@@ -2508,7 +2658,7 @@ def _run_scenario(
             all_mp4_untouched = False
 
         rep_cons, rep_diff, rep_insp_ok, inc_decoded = _compare_outputs(
-            active_runner, inc_dir, active_runner, clean_dir, chapters,
+            active_inc_runner, inc_dir, active_clean_runner, clean_dir, chapters,
             same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
             require_inspect_a=require_inspect, require_inspect_b=require_inspect,
             insp_b_cached=(clean_inspect, clean_insp_errs),
@@ -2636,6 +2786,7 @@ def _run_scenario(
         all_cpu_seconds=[round(t, 3) for t in cpu_times],
         wrapper_summary=dataclasses.asdict(last_ev.wrapper),
         evidence_failures=list(dict.fromkeys(evidence_failures)),
+        build_order=build_order,
         loadavg=_loadavg(),
         critical_path=_critical_path(last_ev.proc.stderr),
         notes=notes,
@@ -2650,8 +2801,16 @@ def _format_table(results: list[ScenarioResult]) -> str:
     )
     lines = [header, "-" * len(header)]
     for r in results:
+        if r.unavailable:
+            lines.append(
+                f"{r.id:<3} {r.name:<30} {'UNAV':<6} {'UNAV':<6} {'UNAV':<7} "
+                f"{'-':>7} {'-':>7} {'-':<15} unavailable: {r.unavailable}"
+            )
+            continue
         load_str = f"{r.loadavg[0]:.2f}/{r.loadavg[1]:.2f}/{r.loadavg[2]:.2f}"
         detail_parts = []
+        if r.build_order == "clean-first":
+            detail_parts.append("order=clean-first")
         if not r.consistent:
             detail_parts.append(f"diff={r.first_diff}")
         if r.unexpected_steps:
@@ -2675,9 +2834,13 @@ def _format_table(results: list[ScenarioResult]) -> str:
     lines.append("")
     lines.append("derived necessary sets:")
     for r in results:
+        if r.unavailable:
+            lines.append(f"  {r.id:<3} [{r.fixture}] unavailable: {r.unavailable}")
+            continue
         extra_notes = [n for n in r.notes if n.startswith("note:")]
+        order_tag = " [clean-first]" if r.build_order == "clean-first" else ""
         suffix = f" | {'; '.join(extra_notes)}" if extra_notes else ""
-        lines.append(f"  {r.id:<3} [{r.fixture}] {r.derived.summary}{suffix}")
+        lines.append(f"  {r.id:<3} [{r.fixture}]{order_tag} {r.derived.summary}{suffix}")
     return "\n".join(lines)
 
 
@@ -2688,6 +2851,10 @@ def _format_against_table(pairs: list[tuple[ScenarioResult, ScenarioResult, bool
     )
     lines = [header, "-" * len(header)]
     for ra, rb, eq, diff, insp_both in pairs:
+        if ra.unavailable or rb.unavailable:
+            why = ra.unavailable or rb.unavailable
+            lines.append(f"{ra.id:<3} {ra.name:<30} {'UNAV':<21} {'UNAV':<21} {'UNAV':<6} unavailable: {why}")
+            continue
         ta = (
             f"{'P' if ra.chapter_minimal else 'F'}/{'P' if ra.sentence_minimal else 'F'}/"
             f"{'P' if ra.consistent else 'F'}/{ra.wall_seconds:>6.2f}s"
@@ -2711,29 +2878,38 @@ def exit_verdict(
     make_check_summary: str | None = None,
     make_check_passed: bool | None = None,
 ) -> tuple[int, str]:
-    """Compute final exit code (0/1) and summary line strictly following the chosen unit."""
+    """Compute final exit code (0/1) and summary line strictly following the chosen unit.
+
+    Unavailable scenarios count as not passed without being labelled tool failures.
+    """
     if unit not in ("sentence", "chapter"):
         raise ValueError(f"unknown unit {unit!r}: expected 'sentence' or 'chapter'")
     n_tot = len(results)
+    n_unavail = sum(1 for r in results if r.unavailable)
+    avail = [r for r in results if not r.unavailable]
     if unit == "sentence":
-        n_min = sum(1 for r in results if r.sentence_minimal)
+        n_min = sum(1 for r in avail if r.sentence_minimal)
     else:
-        n_min = sum(1 for r in results if r.chapter_minimal)
-    n_cons = sum(1 for r in results if r.consistent)
-    one_word = next((f"{r.wall_seconds:.2f}" for r in results if r.id == "a"), "n/a")
+        n_min = sum(1 for r in avail if r.chapter_minimal)
+    n_cons = sum(1 for r in avail if r.consistent)
+    one_word = next((f"{r.wall_seconds:.2f}" for r in avail if r.id == "a"), "n/a")
     summary = (
         f"incremental ({unit}): {n_min} of {n_tot} scenarios minimal, "
         f"{n_cons} of {n_tot} consistent, one word changed: {one_word} s"
     )
+    if n_unavail:
+        summary += f", unavailable: {n_unavail}"
     all_eq = True
     if against_pairs:
-        n_eq = sum(1 for _, _, eq, _, _ in against_pairs if eq)
+        avail_pairs = [p for p in against_pairs if not (p[0].unavailable or p[1].unavailable)]
+        n_eq = sum(1 for _, _, eq, _, _ in avail_pairs if eq)
         all_eq = (n_eq == len(against_pairs))
         summary += f", against equal: {n_eq} of {len(against_pairs)}"
     if make_check_summary is not None:
         summary += f", make_check: {make_check_summary}"
     ok = (
         n_tot > 0
+        and n_unavail == 0
         and n_min == n_tot
         and n_cons == n_tot
         and all_eq
@@ -2751,6 +2927,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=None, help="Random seed for picking chapter/sentence/word variants")
     p.add_argument("--only", help="Comma-separated scenario IDs to run (e.g. a,g,l)")
     p.add_argument("--film", type=Path, help="Override primary film folder (defaults to fixtures/five-chapter)")
+    p.add_argument("--eleven-cache", type=Path, default=DEFAULT_ELEVEN_CACHE,
+                   help="Path to kept ElevenLabs answers folder (default: ~/drafts/.../eleven/dns/elevenlabs_cache)")
     p.add_argument("--json", type=Path, dest="json_out", help="Write full structured report as JSON")
     p.add_argument("--repeat", type=int, default=3, help="Repeats of incremental render for median wall time (default: 3)")
     args = p.parse_args(argv)
@@ -2758,58 +2936,98 @@ def main(argv: list[str] | None = None) -> int:
     primary_fixture = (args.film or (FIXTURES / "five-chapter")).resolve()
     figure_fixture = (FIXTURES / "figure").resolve()
     wanted = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
-    scenarios = _build_scenarios(primary_fixture, figure_fixture, DEFAULT_ELEVEN_CACHE, args.seed, only=wanted)
+    scenarios = _build_scenarios(primary_fixture, figure_fixture, args.eleven_cache, args.seed, only=wanted)
     if not scenarios:
         print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
         return 2
 
+    # Pick one eligible scenario to run in reversed build order (clean-first)
+    reversed_id = next(
+        (sc["id"] for sc in scenarios if not sc.get("unavailable") and "mutate_tool" not in sc and sc["id"] not in ("l", "m")),
+        None,
+    )
+
     results: list[ScenarioResult] = []
     against_pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]] = []
 
-    with tempfile.TemporaryDirectory(prefix="ve-inc-check-") as td:
+    with tempfile.TemporaryDirectory(prefix="ve-inc-") as td:
         work_root = Path(td)
-        runner_a = ToolRunner(args.tool, wrapper_dir=work_root / "wrappers_a")
-        runner_b = ToolRunner(args.against, wrapper_dir=work_root / "wrappers_b") if args.against else None
-        base_cache_a: dict[tuple, dict] = {}
-        base_cache_b: dict[tuple, dict] = {}
-        for sc in scenarios:
-            res_a, inc_a = _run_scenario(
-                sc, runner_a, base_cache_a, work_root / "tool_a", max(1, args.repeat), require_inspect=True,
-            )
-            results.append(res_a)
-            if runner_b is not None:
-                res_b, inc_b = _run_scenario(
-                    sc, runner_b, base_cache_b, work_root / "tool_b", max(1, args.repeat), require_inspect=False,
-                )
-                meta = _parse_plan_meta(sc["fixture"].resolve())
-                extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
-                unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
-                eq, diff, insp_both, _ = _compare_outputs(
-                    runner_a, inc_a, runner_b, inc_b, meta["chapters"],
-                    same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
-                    require_inspect_a=True, require_inspect_b=False,
-                )
-                against_pairs.append((res_a, res_b, eq, diff, insp_both))
-                print(
-                    f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
-                    f"against={res_b.wall_seconds:.2f}s equal={eq}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            else:
-                print(
-                    f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
-                    f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s",
-                    file=sys.stderr,
-                    flush=True,
-                )
+        env_roots: list[Path] = []
+        try:
+            env_inc_a = work_root / "ei_a"
+            env_cln_a = work_root / "ec_a"
+            env_roots.extend([env_inc_a, env_cln_a])
+            runner_inc_a = ToolRunner(args.tool, env_override=_make_isolated_env(env_inc_a), wrapper_dir=work_root / "w_ia")
+            runner_cln_a = ToolRunner(args.tool, env_override=_make_isolated_env(env_cln_a), wrapper_dir=work_root / "w_ca")
 
-    if runner_b is not None:
+            runner_inc_b = runner_cln_b = None
+            if args.against:
+                env_inc_b = work_root / "ei_b"
+                env_cln_b = work_root / "ec_b"
+                env_roots.extend([env_inc_b, env_cln_b])
+                runner_inc_b = ToolRunner(args.against, env_override=_make_isolated_env(env_inc_b), wrapper_dir=work_root / "w_ib")
+                runner_cln_b = ToolRunner(args.against, env_override=_make_isolated_env(env_cln_b), wrapper_dir=work_root / "w_cb")
+
+            base_cache_a: dict[tuple, dict] = {}
+            clean_base_cache_a: dict[tuple, dict] = {}
+            base_cache_b: dict[tuple, dict] = {}
+            clean_base_cache_b: dict[tuple, dict] = {}
+
+            for sc in scenarios:
+                rev = (sc["id"] == reversed_id)
+                res_a, inc_a = _run_scenario(
+                    sc, runner_inc_a, runner_cln_a, base_cache_a, clean_base_cache_a,
+                    work_root / "tool_a", max(1, args.repeat), require_inspect=True, reverse_order=rev,
+                )
+                results.append(res_a)
+                if runner_inc_b is not None and runner_cln_b is not None:
+                    res_b, inc_b = _run_scenario(
+                        sc, runner_inc_b, runner_cln_b, base_cache_b, clean_base_cache_b,
+                        work_root / "tool_b", max(1, args.repeat), require_inspect=False, reverse_order=rev,
+                    )
+                    if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
+                        against_pairs.append((res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False))
+                    else:
+                        meta = _parse_plan_meta(sc["fixture"].resolve())
+                        extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
+                        unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
+                        eq, diff, insp_both, _ = _compare_outputs(
+                            runner_inc_a, inc_a, runner_inc_b, inc_b, meta["chapters"],
+                            same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
+                            require_inspect_a=True, require_inspect_b=False,
+                        )
+                        against_pairs.append((res_a, res_b, eq, diff, insp_both))
+                        print(
+                            f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
+                            f"against={res_b.wall_seconds:.2f}s equal={eq}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                else:
+                    if res_a.unavailable:
+                        print(
+                            f"[{res_a.id}] {res_a.name}: unavailable: {res_a.unavailable}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                    else:
+                        print(
+                            f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
+                            f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s "
+                            f"order={res_a.build_order}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+        finally:
+            for er in env_roots:
+                _cleanup_isolated_env(er)
+
+    if args.against is not None:
         print(_format_against_table(against_pairs))
     else:
         print(_format_table(results))
 
-    code, summary = exit_verdict(results, unit=args.unit, against_pairs=against_pairs if runner_b is not None else None)
+    code, summary = exit_verdict(results, unit=args.unit, against_pairs=against_pairs if args.against is not None else None)
     print(summary)
 
     if args.json_out:
@@ -2831,11 +3049,12 @@ def main(argv: list[str] | None = None) -> int:
             "unit": args.unit,
             "seed": args.seed,
             "repeat": args.repeat,
+            "eleven_cache": str(args.eleven_cache),
             "summary": summary,
             "exit_code": code,
             "scenarios": [_serialize(r) for r in results],
         }
-        if runner_b is not None:
+        if args.against is not None:
             payload["against_comparison"] = [
                 {
                     "id": ra.id,
