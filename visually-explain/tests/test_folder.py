@@ -557,3 +557,44 @@ def test_tidy_respects_flock_not_age_for_live_and_killed_work(tmp_path):
     assert dead_work.is_dir()
     f.tidy(chapters=1, old=600)
     assert not dead_work.exists()
+
+
+def test_tidy_never_removes_work_dir_between_create_and_flock(monkeypatch, tmp_path):
+    """Brief 12 #3 (review 7): if tidy() runs between creating .lock and calling flock(),
+    the work directory is under a name tidy ignores and survives until locked, renamed, and committed."""
+    import fcntl
+
+    root = tmp_path / "film"
+    fa = folder.Folder(root)
+    fb = folder.Folder(root)
+    orig_flock = fcntl.flock
+    ran_tidy = []
+
+    def interleaved_flock(fd, op):
+        if not ran_tidy:
+            ran_tidy.append(True)
+            # Render B runs tidy() while render A has opened .lock but has not acquired flock() yet
+            fb.tidy(chapters=1, old=600)
+            fb.tidy(chapters=1, old=0)
+        return orig_flock(fd, op)
+
+    monkeypatch.setattr(folder.fcntl, "flock", interleaved_flock)
+
+    work = fa.begin_frames("race_k")
+    assert ran_tidy == [True]
+    assert work.is_dir()
+
+    # Still protected after begin_frames returns (now renamed into tidy's work namespace and locked)
+    fb.tidy(chapters=1, old=0)
+    assert work.is_dir()
+
+    (work / "pic.mp4").write_bytes(b"pic")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    committed = fa.commit_frames(work, "race_k", pic_meta)
+    assert fa.cached_frames("race_k") == committed

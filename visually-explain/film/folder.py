@@ -176,6 +176,10 @@ def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
     return False, False
 
 
+_INIT_PREFIX = ".init-"
+_WORK_PREFIX = ".work-"
+
+
 def _try_remove_work(p: Path, when: float, cut: float) -> None:
     """Remove an abandoned work directory iff no live process holds its flock.
     Age alone never marks a locked work directory as abandoned."""
@@ -329,10 +333,23 @@ class Folder:
         return entry if self._entry_complete(entry, bucket) else None
 
     def _begin_entry(self, bucket: str, k: str) -> Path:
-        (self.cache / bucket).mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
-        lf = open(work / ".lock", "wb")
-        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        bucket_dir = self.cache / bucket
+        bucket_dir.mkdir(parents=True, exist_ok=True)
+        init_work = Path(tempfile.mkdtemp(prefix=f"{_INIT_PREFIX}{k}.", dir=bucket_dir))
+        lf = None
+        try:
+            lf = open(init_work / ".lock", "wb")
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            work = init_work.with_name(f"{_WORK_PREFIX}{init_work.name.removeprefix(_INIT_PREFIX)}")
+            os.rename(init_work, work)
+        except BaseException:
+            if lf is not None:
+                try:
+                    lf.close()
+                except OSError:
+                    pass
+            shutil.rmtree(init_work, ignore_errors=True)
+            raise
         with self._work_lock_guard:
             self._work_locks[work] = lf
         return work
@@ -430,7 +447,11 @@ class Folder:
             if not root.is_dir():
                 continue
             spare = sorted(
-                ((p, s) for p in root.iterdir() if p not in used and (s := seen(p))),
+                (
+                    (p, s)
+                    for p in root.iterdir()
+                    if p not in used and not p.name.startswith(_INIT_PREFIX) and (s := seen(p))
+                ),
                 key=lambda e: -e[1][0],
             )
             count = {}
