@@ -1,0 +1,43 @@
+{"step": "plan", "start": 0.001, "end": 41.82, "after": []}
+{"step": "draw map", "start": 41.829, "end": 41.841, "after": []}
+{"step": "draw reel", "start": 34.902, "end": 47.068, "after": []}
+{"step": "draw sheet", "start": 34.036, "end": 49.101, "after": []}
+{"step": "ch1 write", "start": 41.829, "end": 49.347, "after": ["plan"]}
+{"step": "ch2 write", "start": 41.83, "end": 50.677, "after": ["plan"]}
+{"step": "draw gate", "start": 34.351, "end": 51.262, "after": []}
+{"step": "draw stage", "start": 34.748, "end": 52.989, "after": []}
+{"step": "ch5 write", "start": 41.837, "end": 53.894, "after": ["plan"]}
+{"step": "ch4 write", "start": 41.837, "end": 53.987, "after": ["plan"]}
+{"step": "draw model", "start": 33.682, "end": 54.029, "after": []}
+{"step": "ch1 cast", "start": 49.348, "end": 54.03, "after": ["draw map", "draw model", "draw sheet"]}
+{"step": "ch2 cast", "start": 50.678, "end": 54.031, "after": ["draw gate", "draw map", "draw model", "draw sheet"]}
+{"step": "ch5 cast", "start": 53.894, "end": 54.033, "after": ["draw gate", "draw map", "draw model", "draw reel", "draw sheet", "draw stage"]}
+{"step": "ch4 cast", "start": 53.988, "end": 54.033, "after": ["draw map", "draw model", "draw sheet", "draw stage"]}
+{"step": "ch3 write", "start": 41.831, "end": 54.238, "after": ["plan"]}
+{"step": "ch3 cast", "start": 54.238, "end": 54.239, "after": ["draw map", "draw model", "draw sheet"]}
+{"step": "ch1 speak", "start": 49.348, "end": 57.119, "after": ["ch1 write"]}
+{"step": "ch1 stage", "start": 57.119, "end": 57.14, "after": ["ch1 speak", "ch1 cast"]}
+{"step": "ch1 frames", "start": 57.141, "end": 61.553, "after": ["ch1 stage"]}
+{"step": "ch1 audio", "start": 57.142, "end": 61.969, "after": ["ch1 stage"]}
+{"step": "ch1 file", "start": 62.635, "end": 63.108, "after": ["ch1 frames", "ch1 audio"]}
+{"step": "ch2 speak", "start": 50.678, "end": 72.348, "after": ["ch2 write"]}
+{"step": "ch2 stage", "start": 72.349, "end": 72.366, "after": ["ch2 speak", "ch2 cast"]}
+{"step": "ch2 frames", "start": 72.367, "end": 78.325, "after": ["ch2 stage"]}
+{"step": "ch2 audio", "start": 72.367, "end": 79.927, "after": ["ch2 stage"]}
+{"step": "ch2 file", "start": 80.503, "end": 80.954, "after": ["ch2 frames", "ch2 audio"]}
+{"step": "ch3 speak", "start": 54.238, "end": 82.172, "after": ["ch3 write"]}
+{"step": "ch3 stage", "start": 82.173, "end": 82.19, "after": ["ch3 speak", "ch3 cast"]}
+{"step": "ch3 audio", "start": 82.191, "end": 88.774, "after": ["ch3 stage"]}
+{"step": "ch3 frames", "start": 82.19, "end": 88.873, "after": ["ch3 stage"]}
+{"step": "ch3 file", "start": 89.824, "end": 90.564, "after": ["ch3 frames", "ch3 audio"]}
+{"step": "ch4 speak", "start": 53.988, "end": 94.26, "after": ["ch4 write"]}
+{"step": "ch4 stage", "start": 94.261, "end": 94.283, "after": ["ch4 speak", "ch4 cast"]}
+{"step": "ch4 frames", "start": 94.284, "end": 99.971, "after": ["ch4 stage"]}
+{"step": "ch4 audio", "start": 94.285, "end": 101.332, "after": ["ch4 stage"]}
+{"step": "ch4 file", "start": 102.107, "end": 102.621, "after": ["ch4 frames", "ch4 audio"]}
+{"step": "ch5 speak", "start": 53.894, "end": 112.122, "after": ["ch5 write"]}
+{"step": "ch5 stage", "start": 112.123, "end": 112.21, "after": ["ch5 speak", "ch5 cast"]}
+{"step": "ch5 frames", "start": 112.211, "end": 120.589, "after": ["ch5 stage"]}
+{"step": "ch5 audio", "start": 112.211, "end": 122.364, "after": ["ch5 stage"]}
+{"step": "ch5 file", "start": 123.666, "end": 124.211, "after": ["ch5 frames", "ch5 audio"]}
+{"step": "film", "start": 124.213, "end": 126.8, "after": ["ch1 file", "ch2 file", "ch3 file", "ch4 file", "ch5 file"]}

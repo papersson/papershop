@@ -3866,6 +3866,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", type=Path, dest="json_out", help="Write full structured report as JSON")
     p.add_argument("--repeat", type=int, default=None,
                    help="Repeats of incremental render for median wall time (default: 5 for 5-chapter scenario a, 3 for others)")
+    p.add_argument("--skip-make-check", action="store_true",
+                   help="Skip make_check (by default runs on full suite when --only is not set)")
+    p.add_argument("--with-make-check", action="store_true",
+                   help="Force running make_check even when --only is set")
     args = p.parse_args(argv)
 
     budget = _parse_budget(args.budget)
@@ -4002,12 +4006,28 @@ def main(argv: list[str] | None = None) -> int:
             for er in env_roots:
                 _cleanup_isolated_env(er)
 
+    make_report = None
+    run_mc = (not args.skip_make_check) and (args.with_make_check or args.only is None)
+    if run_mc:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        import make_check  # noqa: E402
+        make_report = make_check.run_make_check(tool=args.tool, against=args.against)
+        print()
+        print(make_check._format_report(make_report))
+
     if args.against is not None:
         print(_format_against_table(against_pairs))
     else:
         print(_format_table(results))
 
-    code, summary = exit_verdict(results, unit=args.unit, against_pairs=against_pairs if args.against is not None else None)
+    code, summary = exit_verdict(
+        results,
+        unit=args.unit,
+        against_pairs=against_pairs if args.against is not None else None,
+        make_check_summary=make_report.summary if make_report is not None else None,
+        make_check_passed=make_report.passed if make_report is not None else None,
+    )
     print(summary)
 
     if args.json_out:
@@ -4027,11 +4047,14 @@ def main(argv: list[str] | None = None) -> int:
             "tool": str(args.tool.resolve()),
             "against": str(args.against.resolve()) if args.against else None,
             "unit": args.unit,
+            "budget": budget,
+            "load_gate": args.load_gate,
             "seed": args.seed,
             "repeat": args.repeat,
             "eleven_cache": str(args.eleven_cache),
             "summary": summary,
             "exit_code": code,
+            "make_check": dataclasses.asdict(make_report) if make_report is not None else None,
             "scenarios": [_serialize(r) for r in results],
         }
         if args.against is not None:

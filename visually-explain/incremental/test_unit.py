@@ -199,6 +199,33 @@ class TestTimeBudgetAndProcessGroup(unittest.TestCase):
             p.wait(timeout=5)
 
 
+class TestMakeCheckHelpers(unittest.TestCase):
+    def test_load_delays_from_real_times_jsonl(self) -> None:
+        import make_check
+        delays = make_check.load_delays_from_times_jsonl(make_check.DEFAULT_DELAYS)
+        self.assertIn("plan", delays)
+        self.assertIn("ch1 write", delays)
+        self.assertIn("draw model", delays)
+        self.assertGreater(delays["plan"][1] - delays["plan"][0], 30.0)
+
+    def test_timing_regression_threshold(self) -> None:
+        import make_check
+        # Within 5% (slower by 0.6s on 60s = +1.0%): PASS
+        ok, _ = make_check.check_timing_regression(60.6, 120.0, 60.0, 120.0)
+        self.assertTrue(ok)
+        # Within 0.5s (slower by 0.4s on 5s = +8.0%): PASS
+        ok2, _ = make_check.check_timing_regression(5.4, 120.0, 5.0, 120.0)
+        self.assertTrue(ok2)
+        # Both >5% AND >0.5s slower on ch1_file: FAIL
+        ok3, msg3 = make_check.check_timing_regression(64.0, 120.0, 60.0, 120.0)
+        self.assertFalse(ok3)
+        self.assertIn("ch1_file slower", msg3)
+        # Both >5% AND >0.5s slower on film: FAIL
+        ok4, msg4 = make_check.check_timing_regression(60.0, 130.0, 60.0, 120.0)
+        self.assertFalse(ok4)
+        self.assertIn("film slower", msg4)
+
+
 class TestRecordSchemaValidation(unittest.TestCase):
     def test_sentences_valid(self) -> None:
         vals, err = check._validate_sentences_record([0, 3, 9], 10)
