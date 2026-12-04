@@ -673,6 +673,54 @@ def spoken_digest(spoken: Spoken) -> list:
     return [float(spoken.seconds), list(spoken.starts), list(spoken.ends)]
 
 
+def _read_voice_cache_readonly(path: Path) -> tuple[np.ndarray, list] | None:
+    """Read and validate a `.cache/voice/*.npz` entry without ever writing or unlinking."""
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path) as z:
+            audio = np.array(z["audio"], copy=True)
+            raw_tokens = json.loads(str(z["tokens"]))
+        if (
+            audio.ndim != 1
+            or len(audio) == 0
+            or not np.issubdtype(audio.dtype, np.floating)
+            or not bool(np.all(np.isfinite(audio)))
+            or not isinstance(raw_tokens, list)
+        ):
+            return None
+        dur = len(audio) / RATE
+        tokens = []
+        for item in raw_tokens:
+            if not isinstance(item, (list, tuple)) or len(item) != 3:
+                return None
+            tok, s, e = item
+            if not isinstance(tok, str) or isinstance(s, bool) or isinstance(e, bool):
+                return None
+            sf, ef = float(s), float(e)
+            if not (math.isfinite(sf) and math.isfinite(ef) and 0.0 <= sf <= ef <= dur + 1.0):
+                return None
+            tokens.append((tok, sf, ef))
+        return audio, tokens
+    except Exception:
+        return None
+
+
+def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
+                       voice: VoiceConfig | None = None, previous_text: str | None = None) -> Spoken | None:
+    """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
+    key = raw_key(text, voice=voice, previous_text=previous_text)
+    cached = _read_voice_cache_readonly(keep / f"{key[:40]}.npz")
+    if cached is None:
+        return None
+    try:
+        samples, tokens = finish(*cached)
+        starts, ends = align(text, words, tokens)
+        return Spoken(samples, starts, ends)
+    except Exception:
+        return None
+
+
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
           previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None,
           stop=None, on_miss=None) -> Spoken:

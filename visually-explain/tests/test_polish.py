@@ -1176,3 +1176,59 @@ def test_window_geometry_cuts_off_40_W_to_40_M_across_chapters(tmp_path, voice, 
     run(make.render(clean), capsys)
     for name in ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json"):
         assert (film / name).read_bytes() == (clean / name).read_bytes(), name
+
+
+def test_inspect_is_strictly_readonly_applies_chapter_first_and_refuses_unbuilt(tmp_path, voice, quick, monkeypatch, capsys):
+    """Brief 8 #9: inspect never speaks, compiles drawings, writes files, or calls paid APIs;
+    applies --chapter first; exits non-zero with plain message when film is not built for current text."""
+    # 1. Cold folder (never rendered): must refuse without writing .cache or calling voice/cast
+    cold = copy(tmp_path / "cold", "raft")
+    cold_before = {p.relative_to(cold): p.read_bytes() for p in sorted(cold.rglob("*")) if p.is_file()}
+    with monkeypatch.context() as m:
+        m.setattr(words, "_ask", lambda *a, **k: pytest.fail("inspect must never speak"))
+        m.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("inspect must never call ElevenLabs"))
+        m.setattr(cast, "parse_drawing", lambda *a, **k: pytest.fail("inspect must never compile drawings"))
+        with pytest.raises(SystemExit) as exc:
+            make.inspect_film(cold)
+        assert exc.value.code not in (0, None)
+        with pytest.raises(SystemExit) as exc2:
+            make.inspect_film(cold, only=99)
+        assert "1 to 5" in str(exc2.value.code)
+    assert not (cold / ".cache").exists()
+    cold_after = {p.relative_to(cold): p.read_bytes() for p in sorted(cold.rglob("*")) if p.is_file()}
+    assert cold_after == cold_before
+
+    # 2. Build film, then edit chapter 2's sentence to an uncached text
+    warm = copy(tmp_path / "warm", "raft")
+    run(make.render(warm), capsys)
+    line = next(x for x in (warm / "ch2.txt").read_text().splitlines() if x.startswith("S "))
+    edit(warm / "ch2.txt", line, line.rstrip(".") + ", unbuilt.")
+    warm_before = {p.relative_to(warm): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(warm.rglob("*")) if p.is_file()}
+
+    with monkeypatch.context() as m:
+        m.setattr(words, "_ask", lambda *a, **k: pytest.fail("inspect must never speak"))
+        m.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("inspect must never call ElevenLabs"))
+        m.setattr(cast, "parse_drawing", lambda *a, **k: pytest.fail("inspect must never compile drawings"))
+        # --chapter 1 is applied first: chapter 1 is built and succeeds without touching chapter 2
+        make.inspect_film(warm, only=1)
+        data = json.loads(capsys.readouterr().out)
+        assert len(data["chapters"]) == 1 and data["chapters"][0]["chapter"] == 1
+        # --chapter 2 and whole-film inspect must refuse plainly
+        with pytest.raises(SystemExit) as exc3:
+            make.inspect_film(warm, only=2)
+        assert "speech" in str(exc3.value.code).lower() or "missing" in str(exc3.value.code).lower()
+        with pytest.raises(SystemExit):
+            make.inspect_film(warm)
+
+    warm_after = {p.relative_to(warm): (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(warm.rglob("*")) if p.is_file()}
+    assert warm_after == warm_before
+
+    # 3. Pose-only edit in chapter 2 (speech & drawings still cached, but ch2 not rebuilt): must refuse
+    pose_film = copy(tmp_path / "pose", "raft")
+    run(make.render(pose_film), capsys)
+    edit(pose_film / "ch2.txt", "> s1.crown\n", "> s1.crown @leader\n")
+    with monkeypatch.context() as m:
+        m.setattr(words, "_ask", lambda *a, **k: pytest.fail("inspect must never speak"))
+        with pytest.raises(SystemExit) as exc4:
+            make.inspect_film(pose_film, only=2)
+        assert "not built" in str(exc4.value.code).lower()

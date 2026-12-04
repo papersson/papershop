@@ -1247,7 +1247,7 @@ def summary(lints: Lints, ch: story.Chapter, said: dict) -> str:
     return " | ".join(parts).replace("\n", " ")
 
 
-def from_disk(f: Folder, only: int | None = None, held: bool = False):
+def from_disk(f: Folder, only: int | None = None, held: bool = False, compile_drawings: bool = True):
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
     with the parser's message and its line, before anything is written. `held` (render) holds the film to
@@ -1301,7 +1301,10 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
             except story.Refusal as r:
                 log(f"film: note: {r.reason}")
     used = set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)
-    drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+    if compile_drawings:
+        drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+    else:
+        drawn = {i: read(f"cast/{i}.txt") for i in sorted(used - set(plan.screens))}
     return plan, chapters, drawn
 
 
@@ -1443,22 +1446,107 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     say(f"still {out}")
 
 
+def _built_chapter_ref(f: Folder, n: int) -> folder.ChapterRef | None:
+    """Read-only lookup of the ChapterRef chN.mp4 was built from, without mutating mtimes or requiring matching tool wrappers."""
+    p = f.cache / f"ch{n}.from"
+    if not (p.is_file() and (f.root / f"ch{n}.mp4").is_file()):
+        return None
+    try:
+        data = json.loads(p.read_text())
+        if not isinstance(data, dict) or "pic" not in data or "sound" not in data:
+            return None
+        pic = f.cache / "frames" / data["pic"]
+        snd = f.cache / "sound" / data["sound"]
+    except (OSError, ValueError, TypeError):
+        return None
+    if not (f._entry_complete(pic, "frames") and f._entry_complete(snd, "sound")):
+        return None
+    return folder.ChapterRef(pic, snd)
+
+
+def _cached_drawing_readonly(f: Folder, text: str, member: story.Member) -> cast.Drawing | None:
+    """Read a compiled drawing from .cache/drawings without ever compiling or writing."""
+    path = f.cache / "drawings" / f"{f.drawing_key(text, member)}.pickle"
+    if not path.is_file():
+        return None
+    try:
+        return pickle.loads(path.read_bytes())
+    except (OSError, pickle.UnpicklingError, EOFError):
+        return None
+
+
+def _input_diff(recorded: object, current: dict[str, str], ignore: set[str]) -> list[str]:
+    if not isinstance(recorded, dict):
+        return ["metadata"]
+    return [k for k, v in current.items() if k not in ignore and recorded.get(k) != v]
+
+
 def inspect_film(root: Path, only: int | None = None) -> None:
-    """Read-only JSON dump of per-frame SVG digests and sound sample digests for each chapter."""
-    films = staged(root, voices=True)
-    if only is not None and not 1 <= only <= len(films):
-        raise refused(f"the film has chapters 1 to {len(films)}, not {only}")
-    chapters = []
-    for ch, tl, d, said in films:
-        if only is not None and ch.n != only:
-            continue
+    """Strictly read-only JSON dump of per-frame SVG digests and sound sample digests for built chapters.
+    Speaks nothing, compiles nothing into .cache, writes nothing, and refuses plainly if not built for current text."""
+    f = folder_of(root)
+    voice = folder_voice(root)
+    plan, chapters, drawn = from_disk(f, only, compile_drawings=False)
+    if only is not None and plan.screens:
+        all_chapters = from_disk(f, None, compile_drawings=False)[1]
+    else:
+        all_chapters = chapters
+    look = cast.look(plan)
+    every = _every(all_chapters) if plan.screens else ()
+    sizes = window_sizes(plan, every) if plan.screens else {}
+    speaker = Speaker(f, voice)
+
+    out_chapters, refs = [], []
+    for n, (ch, _) in chapters.items():
+        used = sorted(story.named(ch) & set(plan.cast))
+        d: dict[str, cast.Drawing] = {}
+        got: dict[str, tuple[str, cast.Drawing]] = {}
+        for i in used:
+            if i in plan.screens:
+                sc_d = screens.drawing(plan.screens[i])
+                d[i], got[i] = sc_d, ("\n".join(plan.screens[i].source) + "\n", sc_d)
+            else:
+                compiled = _cached_drawing_readonly(f, drawn[i], plan.cast[i])
+                if compiled is None:
+                    raise refused(f"chapter {n} is missing cached drawing for {i}; run: film render {root}")
+                d[i], got[i] = compiled, (drawn[i], compiled)
+
+        said: list[words.Spoken] = []
+        for idx, (text, prev) in enumerate(speaker.pairs(ch.sentences)):
+            sp = words.load_cached_speech(
+                text, story.split_words(text), f.cache / "voice", voice=voice, previous_text=prev,
+            )
+            if sp is None:
+                raise refused(f"chapter {n} sentence {idx + 1} has no cached speech; run: film render {root}")
+            said.append(sp)
+
+        ref = _built_chapter_ref(f, n)
+        if ref is None:
+            raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
+
+        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes)
+        pic_meta = json.loads((ref.pic / "meta.json").read_text())
+        if diff := _input_diff(pic_meta.get("inputs"), pic_inputs, {"film-raster", "ffmpeg"}):
+            raise refused(
+                f"chapter {n} is not built for the current text ({', '.join(diff)} changed); run: film render {root}"
+            )
+
+        stage_drawings = dict(d)
+        tl = stage.stage(ch, plan, stage_drawings, said, look, *((every,) if (every and plan.screens) else ()))
+        snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, said)
+        snd_meta = json.loads((ref.sound / "meta.json").read_text())
+        if diff := _input_diff(snd_meta.get("inputs"), snd_inputs, {"ffmpeg"}):
+            raise refused(
+                f"chapter {n} sound is not built for the current text ({', '.join(diff)} changed); run: film render {root}"
+            )
+
         count = frames.frame_count(tl)
         svg_hashes = [
-            hashlib.sha256(stage.frame(tl, d, i).encode()).hexdigest()[:16]
+            hashlib.sha256(stage.frame(tl, stage_drawings, i).encode()).hexdigest()[:16]
             for i in range(count)
         ]
         mix, fx = sound.track(tl, said)
-        chapters.append({
+        out_chapters.append({
             "chapter": ch.n,
             "frames": count,
             "svg_hashes": svg_hashes,
@@ -1466,7 +1554,16 @@ def inspect_film(root: Path, only: int | None = None) -> None:
             "sound_sha256": hashlib.sha256(mix.tobytes()).hexdigest(),
             "fx_sha256": hashlib.sha256(fx.tobytes()).hexdigest(),
         })
-    say(json.dumps({"chapters": chapters}))
+        refs.append(ref)
+
+    if only is None:
+        titles = [h.point for h in plan.heads]
+        want = folder.film_inputs(refs, titles)
+        prev = f.film_made_from()
+        if prev is None or prev.get("manifest") != want["manifest"] or prev.get("has_sfx") != want["has_sfx"]:
+            raise refused(f"film is not built for the current text (film.mp4/film.json missing or stale); run: film render {root}")
+
+    say(json.dumps({"chapters": out_chapters}))
 
 
 def _leave(code: int) -> None:
