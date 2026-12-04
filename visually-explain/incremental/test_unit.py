@@ -960,6 +960,47 @@ class TestExternalEvidence(unittest.TestCase):
             self.assertTrue(ok2, msg2)
             self.assertIn("killed by SIGKILL", msg2)
 
+    def test_source_independent_mutations_discover_or_return_none(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # 1. Color discovery ignores comments, handles single quotes & moved modules
+            co = td / "co"
+            mod = co / "visually-explain" / "film" / "theme" / "palette.py"
+            mod.parent.mkdir(parents=True)
+            mod.write_text("# comment #AAAAAA\nBG = '#0f1318'\nFG = \"#FFFFFF\"\n")
+            cands = check._find_color_mutation_candidates(co)
+            hexes = [c[3] for c in cands]
+            self.assertEqual(hexes, ["#0f1318", "#FFFFFF"])
+            p, orig = check._apply_color_candidate(cands[0])
+            self.assertIn(cands[0][4], p.read_text())
+            self.assertNotIn("#0f1318", p.read_text())
+            p.write_text(orig)
+            self.assertIn("#0f1318", p.read_text())
+
+            # Empty checkout yields no colour candidates, no non-render file, no fonts (unavailable, not crash)
+            empty_co = td / "empty"
+            (empty_co / "visually-explain" / "film").mkdir(parents=True)
+            self.assertEqual(check._find_color_mutation_candidates(empty_co), [])
+            self.assertIsNone(check._find_non_render_tool_file(empty_co))
+            self.assertIsNone(check._mutate_tool_fonts(empty_co))
+
+            # Non-render file falls back to lint.py if judge.py moved/removed
+            (empty_co / "visually-explain" / "film" / "lint.py").write_text("x = 1\n")
+            found_nr = check._find_non_render_tool_file(empty_co)
+            self.assertIsNotNone(found_nr)
+            self.assertEqual(found_nr.name, "lint.py")
+
+            # Font rotation discovers arbitrary .otf/.ttf files anywhere under film/**
+            fdir = empty_co / "visually-explain" / "film" / "assets"
+            fdir.mkdir(parents=True)
+            (fdir / "a.otf").write_bytes(b"FONT_A")
+            (fdir / "b.ttf").write_bytes(b"FONT_B")
+            desc = check._mutate_tool_fonts(empty_co)
+            self.assertIsNotNone(desc)
+            self.assertEqual((fdir / "a.otf").read_bytes(), b"FONT_B")
+            self.assertEqual((fdir / "b.ttf").read_bytes(), b"FONT_A")
+
     def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
         import urllib.error
         import urllib.request

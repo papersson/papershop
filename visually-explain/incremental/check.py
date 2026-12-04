@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import tokenize
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2811,6 +2812,139 @@ def _mp4_snapshot(film_dir: Path, chapters: int) -> dict[str, tuple[str, int, in
     return snap
 
 
+_HEX_COLOR_RE = re.compile(r"#[0-9A-Fa-f]{6}\b")
+_NON_RENDER_CANDIDATE_NAMES = ("judge.py", "score.py", "lint.py", "checked.py", "writers.py")
+
+
+def _nudge_hex_color(hex_str: str) -> str:
+    """Return a visibly distinct valid #RRGGBB hex colour."""
+    r = int(hex_str[1:3], 16)
+    g = int(hex_str[3:5], 16)
+    b = int(hex_str[5:7], 16)
+    nr = r + 0x10 if r < 0xE0 else r - 0x10
+    ng = g + 0x10 if g < 0xE0 else g - 0x10
+    nb = b + 0x10 if b < 0xE0 else b - 0x10
+    return f"#{nr:02X}{ng:02X}{nb:02X}"
+
+
+def _find_non_render_tool_file(tool_copy: Path) -> Path | None:
+    """Locate a non-render Python module under visually-explain/film/ without assuming one exact filename."""
+    film_root = tool_copy / "visually-explain" / "film"
+    if not film_root.is_dir():
+        return None
+    for name in _NON_RENDER_CANDIDATE_NAMES:
+        p = film_root / name
+        if p.is_file():
+            return p
+    for name in _NON_RENDER_CANDIDATE_NAMES:
+        matches = sorted(film_root.rglob(name))
+        if matches:
+            return matches[0]
+    return None
+
+
+def _mutate_tool_fonts(tool_copy: Path) -> str | None:
+    """Discover and swap bundled font files (.otf/.ttf) under visually-explain/film/**.
+
+    Returns a short description of the swap, or None if fewer than 2 distinct font files exist.
+    """
+    film_root = tool_copy / "visually-explain" / "film"
+    if not film_root.is_dir():
+        return None
+    font_files = sorted(
+        p for p in film_root.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".otf", ".ttf")
+    )
+    if len(font_files) < 2:
+        return None
+    orig_bytes = {p: p.read_bytes() for p in font_files}
+    distinct = {}
+    for p in font_files:
+        h = hashlib.sha256(orig_bytes[p]).hexdigest()
+        distinct.setdefault(h, []).append(p)
+    if len(distinct) < 2:
+        return None
+    # Prefer rotating every font file to a distinct font's bytes so any rendered text changes visibly
+    hashes = list(distinct.keys())
+    changed = 0
+    for idx, h in enumerate(hashes):
+        donor = distinct[hashes[(idx + 1) % len(hashes)]][0]
+        donor_bytes = orig_bytes[donor]
+        for target in distinct[h]:
+            target.write_bytes(donor_bytes)
+            changed += 1
+    return f"rotated {changed} font file(s) across {len(hashes)} distinct fonts"
+
+
+def _find_color_mutation_candidates(tool_copy: Path) -> list[tuple[Path, int, int, str, str]]:
+    """Scan film/**/*.py for Python string literals containing #RRGGBB hex colour constants.
+
+    Returns list of (file_path, char_offset_start, char_offset_end, old_hex, new_hex),
+    prioritising render/style modules (e.g. cast.py, pictures/*.py) before other modules.
+    """
+    film_root = tool_copy / "visually-explain" / "film"
+    if not film_root.is_dir():
+        return []
+    all_py = sorted(
+        p for p in film_root.rglob("*.py")
+        if "__pycache__" not in p.parts
+    )
+    non_render = set(_NON_RENDER_CANDIDATE_NAMES)
+
+    def _priority(p: Path) -> tuple[int, str]:
+        rel = p.relative_to(film_root).as_posix()
+        if p.name in non_render:
+            return (3, rel)
+        if p.name == "cast.py":
+            return (0, rel)
+        if "pictures/" in rel or p.name in ("screens.py", "figure.py"):
+            return (1, rel)
+        return (2, rel)
+
+    all_py.sort(key=_priority)
+    candidates: list[tuple[Path, int, int, str, str]] = []
+    seen_per_file: set[tuple[Path, str]] = set()
+    for py_path in all_py:
+        try:
+            src = py_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = src.splitlines(keepends=True)
+        line_offsets: list[int] = [0]
+        for ln in lines:
+            line_offsets.append(line_offsets[-1] + len(ln))
+        try:
+            with open(py_path, "rb") as fh:
+                for tok in tokenize.tokenize(fh.readline):
+                    if tok.type != tokenize.STRING:
+                        continue
+                    srow, scol = tok.start
+                    if srow - 1 >= len(line_offsets):
+                        continue
+                    tok_start = line_offsets[srow - 1] + scol
+                    for m in _HEX_COLOR_RE.finditer(tok.string):
+                        old_hex = m.group(0)
+                        if (py_path, old_hex) in seen_per_file:
+                            continue
+                        seen_per_file.add((py_path, old_hex))
+                        abs_s = tok_start + m.start()
+                        abs_e = tok_start + m.end()
+                        if src[abs_s:abs_e] == old_hex:
+                            candidates.append((py_path, abs_s, abs_e, old_hex, _nudge_hex_color(old_hex)))
+        except (OSError, tokenize.TokenError, IndentationError):
+            continue
+    return candidates
+
+
+def _apply_color_candidate(cand: tuple[Path, int, int, str, str]) -> tuple[Path, str]:
+    """Apply one colour candidate mutation, returning (path, original_text) for rollback."""
+    py_path, start, end, old_hex, new_hex = cand
+    orig = py_path.read_text(encoding="utf-8")
+    assert orig[start:end] == old_hex
+    py_path.write_text(orig[:start] + new_hex + orig[end:], encoding="utf-8")
+    return py_path, orig
+
+
 def _delete_last_sentence(film_dir: Path, ch_n: int) -> None:
     """Delete the final S line and all of its trailing '>' lines from chN.txt."""
     p = film_dir / f"ch{ch_n}.txt"
@@ -3182,20 +3316,23 @@ def _build_scenarios(
             ),
         })
 
-    # i. a tool file that cannot affect a film (film/judge.py gets a comment) on a throwaway copy
+    # i. a non-render tool file gets a comment on a throwaway copy (source-independent lookup)
     if want("i"):
         comment_tag = f"seed-{rng.randint(1, 99999)}" if rng is not None else "canonical"
 
-        def mutate_tool_i(tool_copy: Path, tag: str = comment_tag) -> None:
-            jp = tool_copy / "visually-explain" / "film" / "judge.py"
-            jp.write_text(jp.read_text() + f"\n# harmless comment ({tag})\n")
+        def mutate_tool_i(tool_copy: Path, tag: str = comment_tag) -> str | None:
+            target = _find_non_render_tool_file(tool_copy)
+            if target is None:
+                return None
+            target.write_text(target.read_text(encoding="utf-8") + f"\n# harmless comment ({tag})\n", encoding="utf-8")
+            return f"{target.relative_to(tool_copy).as_posix()} comment ({tag})"
 
         scenarios.append({
             "id": "i",
             "name": "non-render tool file comment",
             "fixture": figure_fixture,
             "inspect_chapter": 1,
-            "variant": f"film/judge.py comment ({comment_tag})",
+            "variant": f"non-render tool file comment ({comment_tag})",
             "apply": lambda d: None,
             "mutate_tool": mutate_tool_i,
             "strict_noop": True,
@@ -3209,15 +3346,10 @@ def _build_scenarios(
             ),
         })
 
-    # j. a font file changed (throwaway tool copy; output MUST rebuild and MUST differ from base)
+    # j. a font file changed (throwaway tool copy; discovered by *.otf/*.ttf glob)
     if want("j"):
-        def mutate_tool_j(tool_copy: Path) -> None:
-            fonts = tool_copy / "visually-explain" / "film" / "fonts"
-            semi = (fonts / "Geist-SemiBold.otf").read_bytes()
-            mreg = (fonts / "GeistMono-Regular.otf").read_bytes()
-            (fonts / "Geist-Regular.otf").write_bytes(semi)
-            (fonts / "Geist-Medium.otf").write_bytes(semi)
-            (fonts / "GeistMono-Medium.otf").write_bytes(mreg)
+        def mutate_tool_j(tool_copy: Path) -> str | None:
+            return _mutate_tool_fonts(tool_copy)
 
         fig_chs = fig_meta["chapters"]
         steps_j = {"film"}
@@ -3228,7 +3360,7 @@ def _build_scenarios(
             "name": "font file changed",
             "fixture": figure_fixture,
             "inspect_chapter": 1,
-            "variant": "replace Geist Regular/Medium with SemiBold & Mono Medium with Regular",
+            "variant": "rotate discovered film/**/*.otf|ttf font files",
             "apply": lambda d: None,
             "mutate_tool": mutate_tool_j,
             "expectation": Expectation(
@@ -3611,24 +3743,16 @@ def _build_scenarios(
             ),
         })
 
-    # x. render-source file constant changed in a complete tool copy
+    # x. render-source colour constant discovered across film/**/*.py and mutated until output changes
     if want("x"):
-        def mutate_tool_x(tool_copy: Path) -> None:
-            cp = tool_copy / "visually-explain" / "film" / "cast.py"
-            txt = cp.read_text()
-            old = '"paper": "#0F1318"'
-            new = '"paper": "#161B22"'
-            assert old in txt, f"expected {old!r} in {cp}"
-            cp.write_text(txt.replace(old, new, 1))
-
         scenarios.append({
             "id": "x",
             "name": "render-source constant changed",
             "fixture": figure_fixture,
             "inspect_chapter": 1,
-            "variant": "film/cast.py night paper #0F1318 -> #161B22 (must rebuild & equal copy clean)",
+            "variant": "discovered #RRGGBB constant in film/**/*.py (must rebuild & equal copy clean)",
             "apply": lambda d: None,
-            "mutate_tool": mutate_tool_x,
+            "mutate_tool_color_search": True,
             "expectation": Expectation(
                 chapter_words="speak & audio: none; ch1 frames & file rebuilt; join: yes; equals copy clean",
                 sentence_words="speak & audio: none; ch1 frames & file rebuilt; join: yes; equals copy clean",
@@ -3811,7 +3935,7 @@ def _run_scenario(
             shutil.rmtree(nd, ignore_errors=True)
             return ev.cpu_seconds, ev.wall_seconds
 
-        tool_mutated = "mutate_tool" in sc
+        tool_mutated = ("mutate_tool" in sc) or bool(sc.get("mutate_tool_color_search"))
         special_mode = bool(
             sc.get("expect_refusal") or sc.get("sigkill_resume") or sc.get("concurrent_renders")
         )
@@ -3857,7 +3981,38 @@ def _run_scenario(
         if build_order == "clean-first":
             clean_built = _build_clean(clean_runner)
 
+        def _unavailable_result(why: str) -> tuple[ScenarioResult, Path | None]:
+            return ScenarioResult(
+                id=sc["id"],
+                name=sc["name"],
+                fixture=fixture.name,
+                variant=sc["variant"],
+                expectation=exp,
+                derived=_empty_derived(),
+                ran_steps=[],
+                ran_build_steps=[],
+                duplicate_steps=[],
+                unexpected_steps=[],
+                missing_steps=[],
+                unobservable=[],
+                chapter_minimal=False,
+                sentence_minimal=False,
+                sentence_reason=f"unavailable: {why}",
+                consistent=False,
+                first_diff=f"unavailable: {why}",
+                mp4_untouched=None,
+                differs_from_base=None,
+                inspect_supported=False,
+                wall_seconds=0.0,
+                all_wall_seconds=[],
+                loadavg=_loadavg(),
+                critical_path="(unavailable)",
+                unavailable=why,
+                build_order="n/a",
+            ), None
+
         # Scenarios i, j, x mutate a complete git-worktree-style copy of the tool checkout
+        sc_variant = sc["variant"]
         if tool_mutated:
             tool_copy = _copy_tool_checkout(inc_runner.checkout, _opaque_dir(work_root))
             active_inc_runner = ToolRunner(
@@ -3876,7 +4031,42 @@ def _run_scenario(
             )
             base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
             base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
-            sc["mutate_tool"](tool_copy)
+            if sc.get("mutate_tool_color_search"):
+                candidates = _find_color_mutation_candidates(tool_copy)
+                found_mut: str | None = None
+                for idx_c, cand in enumerate(candidates):
+                    py_path, orig_txt = _apply_color_candidate(cand)
+                    # Fast pre-check via inspect on a copy of base_dir when base_inspect is available
+                    if base_inspect is not None and idx_c >= 1:
+                        try:
+                            ti, ti_errs = active_clean_runner.inspect_verified(
+                                base_dir, chapters, require_inspect=False, extra_env=extra_env, unset_env=unset_env,
+                            )
+                            if ti is not None and not ti_errs and ti == base_inspect:
+                                py_path.write_text(orig_txt, encoding="utf-8")
+                                continue
+                        except Exception:
+                            py_path.write_text(orig_txt, encoding="utf-8")
+                            continue
+                    try:
+                        trial_clean = _build_clean(active_clean_runner)
+                    except Exception:
+                        py_path.write_text(orig_txt, encoding="utf-8")
+                        continue
+                    if _decoded_media_differs(trial_clean[3], base_decoded):
+                        clean_built = trial_clean
+                        rel_p = py_path.relative_to(tool_copy).as_posix()
+                        found_mut = f"{rel_p} {cand[3]} -> {cand[4]}"
+                        break
+                    py_path.write_text(orig_txt, encoding="utf-8")
+                if found_mut is None:
+                    return _unavailable_result("no render-affecting #RRGGBB constant found in film/**/*.py")
+                sc_variant = found_mut
+            else:
+                mut_desc = sc["mutate_tool"](tool_copy)
+                if mut_desc is None:
+                    return _unavailable_result(f"no suitable mutation target found in tool copy for scenario {sc['id']}")
+                sc_variant = mut_desc
         else:
             active_inc_runner = inc_runner
             active_clean_runner = clean_runner
@@ -4607,7 +4797,7 @@ def _run_scenario(
             id=sc["id"],
             name=sc["name"],
             fixture=fixture.name,
-            variant=sc["variant"],
+            variant=sc_variant,
             expectation=exp,
             derived=derived,
             ran_steps=sorted(all_ran_steps),
@@ -4836,6 +5026,7 @@ def main(argv: list[str] | None = None) -> int:
             sc["id"] for sc in scenarios
             if not sc.get("unavailable")
             and "mutate_tool" not in sc
+            and not sc.get("mutate_tool_color_search")
             and not sc.get("expect_refusal")
             and not sc.get("sigkill_resume")
             and not sc.get("concurrent_renders")
