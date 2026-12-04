@@ -207,6 +207,30 @@ def test_voice_flag_and_voice_txt_roundtrip_and_bad_files(monkeypatch, tmp_path,
         code, out, err = _run_cli(monkeypatch, ["render", d], capfd)
         assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
         assert "voice.txt" in err and "expected 'local' or 'elevenlabs" in err, (name, err)
+        assert f"film render {d} --voice" in err, (name, err)
+
+
+def test_broken_voice_txt_refusal_names_repair_command_and_full_render_replaces_it(monkeypatch, tmp_path, capfd):
+    """Fix F: broken voice.txt refusal names `film render FOLDER --voice ...`, and running it without --chapter repairs the file."""
+    _stub_film_pipeline(monkeypatch)
+    monkeypatch.setattr(words, "_ask", _local_ask)
+    for name, setup in (
+        ("empty", lambda d: (d / "voice.txt").write_text("")),
+        ("bogus", lambda d: (d / "voice.txt").write_text("whisper bad\n")),
+        ("dangling", lambda d: os.symlink(d / "missing-target", d / "voice.txt")),
+    ):
+        d = _make_disk_film(tmp_path / f"repair_{name}", {1: _sized_chapter(15, 10)})
+        setup(d)
+        code, out, err = _run_cli(monkeypatch, ["render", d], capfd)
+        assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+        assert f"film render {d} --voice" in err, (name, err)
+
+        # Full render with explicit --voice (without --chapter) repairs and replaces voice.txt
+        code, out, err = _run_cli(monkeypatch, ["render", d, "--voice", "local"], capfd)
+        assert code == 0 and f"film {d / 'film.mp4'}" in out, (name, out, err)
+        assert not (d / "voice.txt").is_symlink()
+        assert (d / "voice.txt").read_text() == "local\n"
+        assert words.read_voice(d) == words.LOCAL
 
 
 # --- Cache keys & separation -------------------------------------------------------------------------------

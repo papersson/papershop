@@ -146,14 +146,20 @@ def parse_voice_file(text: str) -> VoiceConfig:
 def read_voice(root: Path) -> VoiceConfig:
     """The film's voice from `<root>/voice.txt`, or LOCAL only when the file is absent."""
     p = root / "voice.txt"
-    if not os.path.lexists(p): return LOCAL
-    if p.is_dir(): raise VoiceError(f"{p} is a directory, not a voice file; {VOICE_LINE}")
-    if p.is_symlink() and not p.exists(): raise VoiceError(f"{p} is a dangling link; {VOICE_LINE}")
-    try: return parse_voice_file(p.read_text())
+    if not os.path.lexists(p):
+        return LOCAL
+    fix = f"to replace it, run: film render {root} --voice <local|elevenlabs>"
+    if p.is_dir():
+        raise VoiceError(f"{p} is a directory, not a voice file; {VOICE_LINE}; {fix}")
+    if p.is_symlink() and not p.exists():
+        raise VoiceError(f"{p} is a dangling link; {VOICE_LINE}; {fix}")
+    try:
+        return parse_voice_file(p.read_text())
     except VoiceError as e:
-        raise VoiceError(f"{p}: {e}" if VOICE_LINE in str(e) else f"{p}: {e}; {VOICE_LINE}") from None
+        base = f"{p}: {e}" if VOICE_LINE in str(e) else f"{p}: {e}; {VOICE_LINE}"
+        raise VoiceError(f"{base}; {fix}") from None
     except (OSError, UnicodeDecodeError):
-        raise VoiceError(f"{p} cannot be read as text; {VOICE_LINE}") from None
+        raise VoiceError(f"{p} cannot be read as text; {VOICE_LINE}; {fix}") from None
 
 
 @dataclass(frozen=True)
