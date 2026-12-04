@@ -164,10 +164,10 @@ def test_voice_flag_and_voice_txt_roundtrip_and_bad_files(monkeypatch, tmp_path,
     )
     jon = words.parse_voice("elevenlabs:jon")
     mx = words.parse_voice("elevenlabs:max")
-    custom = words.parse_voice("elevenlabs:CustomId_99")
+    custom = words.parse_voice("elevenlabs:CustomVoiceId1234567")
     assert (jon.preset, jon.voice_id, jon.wpm) == ("jon", "MFZUKuGQUsGJPQjTS4wC", 144)
     assert (mx.preset, mx.voice_id, mx.wpm) == ("max", "Gfpl8Yo74Is0W6cPUWWT", 133)
-    assert (custom.preset, custom.voice_id, custom.wpm) == (None, "CustomId_99", 123)
+    assert (custom.preset, custom.voice_id, custom.wpm) == (None, "CustomVoiceId1234567", 123)
 
     for v in (words.LOCAL, spuds, jon, mx, custom):
         folder.put(tmp_path / "voice.txt", v.format() + "\n")
@@ -231,6 +231,52 @@ def test_broken_voice_txt_refusal_names_repair_command_and_full_render_replaces_
         assert not (d / "voice.txt").is_symlink()
         assert (d / "voice.txt").read_text() == "local\n"
         assert words.read_voice(d) == words.LOCAL
+
+
+def test_bad_elevenlabs_voice_name_refused_before_any_request(monkeypatch, tmp_path, capfd):
+    """A voice neither a preset nor a 20-character alphanumeric id is refused in one line before any request."""
+    _stub_film_pipeline(monkeypatch)
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not send any request"))
+    monkeypatch.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("must not send any request"))
+
+    def assert_refusal(err: str):
+        assert "Traceback" not in err and len(err.strip().splitlines()) == 1, err
+        for needle in ("spuds", "jon", "max", "20"):
+            assert needle in err, (needle, err)
+
+    # 1. `elevenlabs nobody` in voice.txt with `film lint` and `film render`
+    d_nobody = _make_disk_film(tmp_path / "nobody_film", {1: _sized_chapter(12, 10)})
+    (d_nobody / "voice.txt").write_text("elevenlabs nobody\n")
+
+    code, out, err = _run_cli(monkeypatch, ["lint", d_nobody], capfd)
+    assert code == 2 and out == ""
+    assert_refusal(err)
+
+    code, out, err = _run_cli(monkeypatch, ["render", d_nobody], capfd)
+    assert code == 1 and out == ""
+    assert_refusal(err)
+
+    # 2. `--voice elevenlabs:spud` on render (leaves existing voice.txt untouched) and make (writes no voice.txt)
+    d_ok = _make_disk_film(tmp_path / "spud_render", {1: _sized_chapter(15, 10)}, voice=words.LOCAL)
+    code, out, err = _run_cli(monkeypatch, ["render", d_ok, "--voice", "elevenlabs:spud"], capfd)
+    assert code == 1 and out == ""
+    assert_refusal(err)
+    assert (d_ok / "voice.txt").read_text() == "local\n"
+
+    d_make = tmp_path / "spud_make"
+    code, out, err = _run_cli(monkeypatch, ["make", "--request", "tag table", "--minutes", "1", "--out", d_make, "--voice", "elevenlabs:spud"], capfd)
+    assert code == 1 and out == ""
+    assert_refusal(err)
+    assert not (d_make / "voice.txt").exists()
+
+    # 3. Shape boundaries: 19 chars, 21 chars, and 20 chars with non-alnum are refused; 20 alnum accepted
+    for bad in ("nobody", "spud", "a" * 19, "a" * 21, "a" * 19 + "_", "a" * 19 + "-"):
+        with pytest.raises(words.VoiceError) as exc:
+            words.parse_voice(f"elevenlabs:{bad}")
+        assert_refusal(str(exc.value))
+    ok = words.parse_voice("elevenlabs:AbCdEfGhIj0123456789")
+    assert ok.voice_id == "AbCdEfGhIj0123456789" and ok.preset is None
 
 
 # --- Cache keys & separation -------------------------------------------------------------------------------
@@ -637,7 +683,7 @@ def test_secrecy_sentinel_echoed_error_unusable_key_and_failing_sops(monkeypatch
 # --- Concurrency, barriers, 409 retry & refusal, recovery, multiprocess lock (Decision 5) -----------------
 
 def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypatch, tmp_path):
-    v = words.parse_voice("elevenlabs:FreshVoiceBarrier")
+    v = words.parse_voice("elevenlabs:FreshVoiceBarrier001")
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
     start_barrier = threading.Barrier(5)
     pair_barrier = threading.Barrier(2)
@@ -689,7 +735,7 @@ def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypa
     assert state["saw_concurrent"] and state["peak"] == 2
 
     # First-request failure releases lock and does NOT mark voice warmed; next succeeds and warms it
-    v2 = words.parse_voice("elevenlabs:RecoverVoice")
+    v2 = words.parse_voice("elevenlabs:RecoverVoiceId000001")
     n_try = [0]
 
     def fail_then_ok(url, key, body):
@@ -1241,7 +1287,7 @@ def test_writer_limits_spuds_prompt_and_checked_length_agreement(monkeypatch, tm
     assert "max_words" not in sig and "max_beat" not in sig
 
     spuds, mx, jon = (words.parse_voice(f"elevenlabs:{k}") for k in ("spuds", "max", "jon"))
-    custom = words.parse_voice("elevenlabs:UnknownVoice42")
+    custom = words.parse_voice("elevenlabs:UnknownVoiceId000042")
     assert story.word_limits(words.LOCAL.pace) == ((140, 185), (150, 165), 70)
     assert story.word_limits(spuds.pace) == ((115, 140), (118, 128), 53)
     assert story.word_limits(mx.pace) == ((115, 152), (123, 135), 57)

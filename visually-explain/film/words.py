@@ -133,10 +133,10 @@ def _resolve_eleven(who: str, model: str = ELEVEN_MODEL, stability: float = ELEV
     low = who.lower()
     if low in ELEVEN_PRESETS:
         vid, wpm, preset = *ELEVEN_PRESETS[low], low
-    elif re.fullmatch(r"[A-Za-z0-9_-]+", who):
+    elif re.fullmatch(r"[A-Za-z0-9]{20}", who):
         vid, wpm, preset = who, ELEVEN_DEFAULT_WPM, None
     else:
-        raise VoiceError(f"invalid ElevenLabs voice {who!r}; use {', '.join(ELEVEN_PRESETS)} or a voice id")
+        raise VoiceError(f"invalid ElevenLabs voice {who!r}; use {', '.join(ELEVEN_PRESETS)} or a 20-character voice id of letters and digits")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", model):
         raise VoiceError(f"invalid ElevenLabs model {model!r}")
     for name, val in (("stability", stability), ("similarity_boost", similarity_boost)):
