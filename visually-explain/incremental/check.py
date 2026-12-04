@@ -732,494 +732,513 @@ def _build_scenarios(
     figure_fixture: Path,
     eleven_cache_src: Path,
     seed: int | None,
+    only: set[str] | None = None,
 ) -> list[dict]:
     meta = _parse_plan_meta(primary_fixture)
     fig_meta = _parse_plan_meta(figure_fixture)
     rng = random.Random(seed) if seed is not None else None
     n_ch = meta["chapters"]
+    want = lambda sid: (only is None) or (sid in only)
     scenarios = []
 
+    edits_a = _find_safe_word_edits(primary_fixture, meta, SAME_LENGTH_SWAPS) if any(want(x) for x in ("a", "h", "m")) else []
+
     # a. one word in one sentence, same length
-    edits_a = _find_safe_word_edits(primary_fixture, meta, SAME_LENGTH_SWAPS)
-    if not edits_a:
-        raise RuntimeError(f"no safe same-length word edit found in {primary_fixture}")
-    if rng is not None:
-        ch_a, line_a, old_a, new_a = rng.choice(edits_a)
-    else:
-        ch3_edits = [e for e in edits_a if e[0] == min(3, n_ch)]
-        ch_a, line_a, old_a, new_a = (ch3_edits or edits_a)[0]
-    sent_a = _chapter_sentence_index(primary_fixture, ch_a, line_a)
-    scenarios.append({
-        "id": "a",
-        "name": "one word changed, same length",
-        "fixture": primary_fixture,
-        "inspect_chapter": ch_a,
-        "variant": f"ch{ch_a} s{sent_a}: {old_a!r} -> {new_a!r}",
-        "apply": lambda d, c=ch_a, li=line_a, o=old_a, nw=new_a: _apply_word_swap(d, c, li, o, nw),
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: ch{ch_a} changed sentence only; stage, frames, audio, file: ch{ch_a} only; "
-                f"drawings and other chapters: none; join: yes"
+    if want("a"):
+        if not edits_a:
+            raise RuntimeError(f"no safe same-length word edit found in {primary_fixture}")
+        if rng is not None:
+            ch_a, line_a, old_a, new_a = rng.choice(edits_a)
+        else:
+            ch3_edits = [e for e in edits_a if e[0] == min(3, n_ch)]
+            ch_a, line_a, old_a, new_a = (ch3_edits or edits_a)[0]
+        sent_a = _chapter_sentence_index(primary_fixture, ch_a, line_a)
+        scenarios.append({
+            "id": "a",
+            "name": "one word changed, same length",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_a,
+            "variant": f"ch{ch_a} s{sent_a}: {old_a!r} -> {new_a!r}",
+            "apply": lambda d, c=ch_a, li=line_a, o=old_a, nw=new_a: _apply_word_swap(d, c, li, o, nw),
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: ch{ch_a} changed sentence only; stage, frames, audio, file: ch{ch_a} only; "
+                    f"drawings and other chapters: none; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: ch{ch_a} sentence {sent_a} only; stage, audio, file: ch{ch_a} only; "
+                    f"frames: only ch{ch_a} sentence {sent_a} if timing unchanged else from sentence {sent_a} on; join: yes"
+                ),
+                chapter_steps=frozenset({
+                    f"ch{ch_a} speak", f"ch{ch_a} stage", f"ch{ch_a} frames",
+                    f"ch{ch_a} audio", f"ch{ch_a} file", "film",
+                }),
+                sentence_checks={
+                    "spoken_sentences": (ch_a, [sent_a]),
+                    "frame_scope": (ch_a, f"sentence {sent_a} (or from {sent_a} on if duration changed)"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: ch{ch_a} sentence {sent_a} only; stage, audio, file: ch{ch_a} only; "
-                f"frames: only ch{ch_a} sentence {sent_a} if timing unchanged else from sentence {sent_a} on; join: yes"
-            ),
-            chapter_steps=frozenset({
-                f"ch{ch_a} speak", f"ch{ch_a} stage", f"ch{ch_a} frames",
-                f"ch{ch_a} audio", f"ch{ch_a} file", "film",
-            }),
-            sentence_checks={
-                "spoken_sentences": (ch_a, [sent_a]),
-                "frame_scope": (ch_a, f"sentence {sent_a} (or from {sent_a} on if duration changed)"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # b. one word, longer sentence (timing moves)
-    edits_b = _find_safe_word_edits(
-        primary_fixture, meta, LONGER_EXPANSIONS, require_not_last=True, max_added_words=4,
-    )
-    if not edits_b:
-        raise RuntimeError(f"no safe timing-shift edit found in {primary_fixture}")
-    if rng is not None:
-        ch_b, line_b, old_b, new_b = rng.choice(edits_b)
-    else:
-        ch2_edits = [e for e in edits_b if e[0] == min(2, n_ch)]
-        ch_b, line_b, old_b, new_b = (ch2_edits or edits_b)[0]
-    sent_b = _chapter_sentence_index(primary_fixture, ch_b, line_b)
-    scenarios.append({
-        "id": "b",
-        "name": "one word, longer sentence",
-        "fixture": primary_fixture,
-        "inspect_chapter": ch_b,
-        "variant": f"ch{ch_b} s{sent_b}: {old_b!r} -> {new_b!r}",
-        "apply": lambda d, c=ch_b, li=line_b, o=old_b, nw=new_b: _apply_word_swap(d, c, li, o, nw),
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: ch{ch_b} changed sentence only; stage, frames, audio, file: ch{ch_b} only; "
-                f"drawings and other chapters: none; join: yes"
+    if want("b"):
+        edits_b = _find_safe_word_edits(
+            primary_fixture, meta, LONGER_EXPANSIONS, require_not_last=True, max_added_words=4,
+        )
+        if not edits_b:
+            raise RuntimeError(f"no safe timing-shift edit found in {primary_fixture}")
+        if rng is not None:
+            ch_b, line_b, old_b, new_b = rng.choice(edits_b)
+        else:
+            ch2_edits = [e for e in edits_b if e[0] == min(2, n_ch)]
+            ch_b, line_b, old_b, new_b = (ch2_edits or edits_b)[0]
+        sent_b = _chapter_sentence_index(primary_fixture, ch_b, line_b)
+        scenarios.append({
+            "id": "b",
+            "name": "one word, longer sentence",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_b,
+            "variant": f"ch{ch_b} s{sent_b}: {old_b!r} -> {new_b!r}",
+            "apply": lambda d, c=ch_b, li=line_b, o=old_b, nw=new_b: _apply_word_swap(d, c, li, o, nw),
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: ch{ch_b} changed sentence only; stage, frames, audio, file: ch{ch_b} only; "
+                    f"drawings and other chapters: none; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: ch{ch_b} sentence {sent_b} only; stage, audio, file: ch{ch_b} only; "
+                    f"frames: ch{ch_b} from sentence {sent_b} to end (timing moved); join: yes"
+                ),
+                chapter_steps=frozenset({
+                    f"ch{ch_b} speak", f"ch{ch_b} stage", f"ch{ch_b} frames",
+                    f"ch{ch_b} audio", f"ch{ch_b} file", "film",
+                }),
+                sentence_checks={
+                    "spoken_sentences": (ch_b, [sent_b]),
+                    "frame_scope": (ch_b, f"from sentence {sent_b} onward"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: ch{ch_b} sentence {sent_b} only; stage, audio, file: ch{ch_b} only; "
-                f"frames: ch{ch_b} from sentence {sent_b} to end (timing moved); join: yes"
-            ),
-            chapter_steps=frozenset({
-                f"ch{ch_b} speak", f"ch{ch_b} stage", f"ch{ch_b} frames",
-                f"ch{ch_b} audio", f"ch{ch_b} file", "film",
-            }),
-            sentence_checks={
-                "spoken_sentences": (ch_b, [sent_b]),
-                "frame_scope": (ch_b, f"from sentence {sent_b} onward"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # c. a sentence added at a chapter's end
-    extra_sentences = [
-        "That simple habit keeps every later decision clear.",
-        "This calm check keeps every later result steady.",
-        "That plain rule keeps every next decision honest.",
-    ]
-    qualifying_c = [
-        n for n in range(1, n_ch + 1)
-        if meta["chapter_word_counts"][n] <= 175 and meta["chapter_last_beat_words"][n] <= 60
-    ]
-    if not qualifying_c:
-        raise RuntimeError(f"no chapter with word headroom for scenario c in {primary_fixture}")
-    if rng is not None:
-        ch_c = rng.choice(qualifying_c)
-        added_c = rng.choice(extra_sentences)
-    else:
-        ch_c = 4 if 4 in qualifying_c else qualifying_c[0]
-        added_c = extra_sentences[0]
-    new_sent_idx = _chapter_sentence_count(primary_fixture, ch_c)
+    if want("c"):
+        extra_sentences = [
+            "That simple habit keeps every later decision clear.",
+            "This calm check keeps every later result steady.",
+            "That plain rule keeps every next decision honest.",
+        ]
+        qualifying_c = [
+            n for n in range(1, n_ch + 1)
+            if meta["chapter_word_counts"][n] <= 175 and meta["chapter_last_beat_words"][n] <= 60
+        ]
+        if not qualifying_c:
+            raise RuntimeError(f"no chapter with word headroom for scenario c in {primary_fixture}")
+        if rng is not None:
+            ch_c = rng.choice(qualifying_c)
+            added_c = rng.choice(extra_sentences)
+        else:
+            ch_c = 4 if 4 in qualifying_c else qualifying_c[0]
+            added_c = extra_sentences[0]
+        new_sent_idx = _chapter_sentence_count(primary_fixture, ch_c)
 
-    def apply_c(d: Path, c: int = ch_c, text: str = added_c) -> None:
-        p = d / f"ch{c}.txt"
-        body = p.read_text().rstrip("\n")
-        p.write_text(f"{body}\nS {text}\n> hold\n")
+        def apply_c(d: Path, c: int = ch_c, text: str = added_c) -> None:
+            p = d / f"ch{c}.txt"
+            body = p.read_text().rstrip("\n")
+            p.write_text(f"{body}\nS {text}\n> hold\n")
 
-    scenarios.append({
-        "id": "c",
-        "name": "sentence added at chapter end",
-        "fixture": primary_fixture,
-        "inspect_chapter": ch_c,
-        "variant": f"ch{ch_c} append s{new_sent_idx}",
-        "apply": apply_c,
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: ch{ch_c} added sentence only; stage, frames, audio, file: ch{ch_c} only; "
-                f"drawings and other chapters: none; join: yes"
+        scenarios.append({
+            "id": "c",
+            "name": "sentence added at chapter end",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_c,
+            "variant": f"ch{ch_c} append s{new_sent_idx}",
+            "apply": apply_c,
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: ch{ch_c} added sentence only; stage, frames, audio, file: ch{ch_c} only; "
+                    f"drawings and other chapters: none; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: ch{ch_c} sentence {new_sent_idx} only; stage, audio, file: ch{ch_c} only; "
+                    f"frames: ch{ch_c} added tail only; join: yes"
+                ),
+                chapter_steps=frozenset({
+                    f"ch{ch_c} speak", f"ch{ch_c} stage", f"ch{ch_c} frames",
+                    f"ch{ch_c} audio", f"ch{ch_c} file", "film",
+                }),
+                sentence_checks={
+                    "spoken_sentences": (ch_c, [new_sent_idx]),
+                    "frame_scope": (ch_c, f"tail from sentence {new_sent_idx}"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: ch{ch_c} sentence {new_sent_idx} only; stage, audio, file: ch{ch_c} only; "
-                f"frames: ch{ch_c} added tail only; join: yes"
-            ),
-            chapter_steps=frozenset({
-                f"ch{ch_c} speak", f"ch{ch_c} stage", f"ch{ch_c} frames",
-                f"ch{ch_c} audio", f"ch{ch_c} file", "film",
-            }),
-            sentence_checks={
-                "spoken_sentences": (ch_c, [new_sent_idx]),
-                "frame_scope": (ch_c, f"tail from sentence {new_sent_idx}"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # d. one change line (a pose, a `>` line) in one chapter
-    pose_edits = _find_pose_edits(primary_fixture, meta)
-    if not pose_edits:
-        raise RuntimeError(f"no safe pose edit found in {primary_fixture}")
-    if rng is not None:
-        ch_d, line_d, cid_d, old_p, new_p = rng.choice(pose_edits)
-    else:
-        ch3_poses = [e for e in pose_edits if e[0] == min(3, n_ch)]
-        ch_d, line_d, cid_d, old_p, new_p = (ch3_poses or pose_edits)[0]
-    scenarios.append({
-        "id": "d",
-        "name": "one pose change line",
-        "fixture": primary_fixture,
-        "inspect_chapter": ch_d,
-        "variant": f"ch{ch_d} L{line_d + 1}: {cid_d}.{old_p} -> {cid_d}.{new_p}",
-        "apply": lambda d, c=ch_d, li=line_d, o=old_p, nw=new_p: _apply_pose_swap(d, c, li, o, nw),
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: none; drawings: none; audio: none; stage, frames, file: ch{ch_d} only; "
-                f"other chapters: none; join: yes"
+    if want("d"):
+        pose_edits = _find_pose_edits(primary_fixture, meta)
+        if not pose_edits:
+            raise RuntimeError(f"no safe pose edit found in {primary_fixture}")
+        if rng is not None:
+            ch_d, line_d, cid_d, old_p, new_p = rng.choice(pose_edits)
+        else:
+            ch3_poses = [e for e in pose_edits if e[0] == min(3, n_ch)]
+            ch_d, line_d, cid_d, old_p, new_p = (ch3_poses or pose_edits)[0]
+        scenarios.append({
+            "id": "d",
+            "name": "one pose change line",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_d,
+            "variant": f"ch{ch_d} L{line_d + 1}: {cid_d}.{old_p} -> {cid_d}.{new_p}",
+            "apply": lambda d, c=ch_d, li=line_d, o=old_p, nw=new_p: _apply_pose_swap(d, c, li, o, nw),
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: none; drawings: none; audio: none; stage, frames, file: ch{ch_d} only; "
+                    f"other chapters: none; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: none; drawings: none; audio: none; stage, file: ch{ch_d} only; "
+                    f"frames: ch{ch_d} segments affected by {cid_d} pose change only; join: yes"
+                ),
+                chapter_steps=frozenset({
+                    f"ch{ch_d} stage", f"ch{ch_d} frames", f"ch{ch_d} file", "film",
+                }),
+                sentence_checks={
+                    "frame_scope": (ch_d, f"frames where {cid_d} pose differs"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: none; drawings: none; audio: none; stage, file: ch{ch_d} only; "
-                f"frames: ch{ch_d} segments affected by {cid_d} pose change only; join: yes"
-            ),
-            chapter_steps=frozenset({
-                f"ch{ch_d} stage", f"ch{ch_d} frames", f"ch{ch_d} file", "film",
-            }),
-            sentence_checks={
-                "frame_scope": (ch_d, f"frames where {cid_d} pose differs"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # e. one drawing in cast/
-    drawn_members = [
-        cid for cid, chs in sorted(meta["member_chapters"].items())
-        if cid not in meta["screens"] and (primary_fixture / "cast" / f"{cid}.txt").is_file()
-    ]
-    if not drawn_members:
-        raise RuntimeError(f"no cast/*.txt drawing found in {primary_fixture}")
-    if rng is not None:
-        cid_e = rng.choice(drawn_members)
-    else:
-        cid_e = min(drawn_members, key=lambda c: (len(meta["member_chapters"][c]), c))
-    chs_e = sorted(meta["member_chapters"][cid_e])
+    if want("e"):
+        drawn_members = [
+            cid for cid, chs in sorted(meta["member_chapters"].items())
+            if cid not in meta["screens"] and (primary_fixture / "cast" / f"{cid}.txt").is_file()
+        ]
+        if not drawn_members:
+            raise RuntimeError(f"no cast/*.txt drawing found in {primary_fixture}")
+        if rng is not None:
+            cid_e = rng.choice(drawn_members)
+        else:
+            cid_e = min(drawn_members, key=lambda c: (len(meta["member_chapters"][c]), c))
+        chs_e = sorted(meta["member_chapters"][cid_e])
 
-    def apply_e(d: Path, cid: str = cid_e) -> None:
-        p = d / "cast" / f"{cid}.txt"
-        lines = p.read_text().splitlines()
-        insert_at = next((i for i, l in enumerate(lines) if l.startswith("pose ")), len(lines))
-        lines.insert(insert_at, "circle 96 96 8 f=accent")
-        p.write_text("\n".join(lines) + "\n")
+        def apply_e(d: Path, cid: str = cid_e) -> None:
+            p = d / "cast" / f"{cid}.txt"
+            lines = p.read_text().splitlines()
+            insert_at = next((i for i, l in enumerate(lines) if l.startswith("pose ")), len(lines))
+            lines.insert(insert_at, "circle 96 96 8 f=accent")
+            p.write_text("\n".join(lines) + "\n")
 
-    steps_e = {f"draw {cid_e}", "film"}
-    for k in chs_e:
-        steps_e |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
-    scenarios.append({
-        "id": "e",
-        "name": "one drawing in cast/",
-        "fixture": primary_fixture,
-        "inspect_chapter": chs_e[0],
-        "variant": f"cast/{cid_e}.txt (used in ch {','.join(map(str, chs_e))})",
-        "apply": apply_e,
-        "expectation": Expectation(
-            chapter_words=(
-                f"draw: {cid_e} only; speak: none; audio: none; "
-                f"stage, frames, file: chapters {chs_e} only; join: yes"
+        steps_e = {f"draw {cid_e}", "film"}
+        for k in chs_e:
+            steps_e |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
+        scenarios.append({
+            "id": "e",
+            "name": "one drawing in cast/",
+            "fixture": primary_fixture,
+            "inspect_chapter": chs_e[0],
+            "variant": f"cast/{cid_e}.txt (used in ch {','.join(map(str, chs_e))})",
+            "apply": apply_e,
+            "expectation": Expectation(
+                chapter_words=(
+                    f"draw: {cid_e} only; speak: none; audio: none; "
+                    f"stage, frames, file: chapters {chs_e} only; join: yes"
+                ),
+                sentence_words=(
+                    f"draw: {cid_e} only; speak: none; audio: none; "
+                    f"frames: only frames showing {cid_e} in chapters {chs_e}; join: yes"
+                ),
+                chapter_steps=frozenset(steps_e),
+                sentence_checks={
+                    "frame_scope": (chs_e[0], f"frames where {cid_e} appears"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"draw: {cid_e} only; speak: none; audio: none; "
-                f"frames: only frames showing {cid_e} in chapters {chs_e}; join: yes"
-            ),
-            chapter_steps=frozenset(steps_e),
-            sentence_checks={
-                "frame_scope": (chs_e[0], f"frames where {cid_e} appears"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # f. the look or the ground in the plan
     old_look = meta["look"]
-    paper_looks = ["paper | warm, calm", "paper | crisp, clear", "paper | steady, light"]
-    night_looks = ["| precise, calm", "| quiet, steady"]
-    look_choices = night_looks if old_look.lower().startswith("paper") else paper_looks
-    new_look = rng.choice(look_choices) if rng is not None else look_choices[0]
+    if want("f"):
+        paper_looks = ["paper | warm, calm", "paper | crisp, clear", "paper | steady, light"]
+        night_looks = ["| precise, calm", "| quiet, steady"]
+        look_choices = night_looks if old_look.lower().startswith("paper") else paper_looks
+        new_look = rng.choice(look_choices) if rng is not None else look_choices[0]
 
-    def apply_f(d: Path, lk: str = new_look) -> None:
-        p = d / "plan.txt"
-        lines = p.read_text().splitlines()
-        out = [f"L {lk}" if l.startswith("L ") else l for l in lines]
-        p.write_text("\n".join(out) + "\n")
+        def apply_f(d: Path, lk: str = new_look) -> None:
+            p = d / "plan.txt"
+            lines = p.read_text().splitlines()
+            out = [f"L {lk}" if l.startswith("L ") else l for l in lines]
+            p.write_text("\n".join(out) + "\n")
 
-    steps_f = {"film"}
-    for k in range(1, n_ch + 1):
-        steps_f |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
-    scenarios.append({
-        "id": "f",
-        "name": "plan look or ground",
-        "fixture": primary_fixture,
-        "inspect_chapter": 1,
-        "variant": f"L {old_look!r} -> {new_look!r}",
-        "apply": apply_f,
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: none; drawings: none; audio: none; "
-                f"stage, frames, file: all chapters 1..{n_ch}; join: yes"
+        steps_f = {"film"}
+        for k in range(1, n_ch + 1):
+            steps_f |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
+        scenarios.append({
+            "id": "f",
+            "name": "plan look or ground",
+            "fixture": primary_fixture,
+            "inspect_chapter": 1,
+            "variant": f"L {old_look!r} -> {new_look!r}",
+            "apply": apply_f,
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: none; drawings: none; audio: none; "
+                    f"stage, frames, file: all chapters 1..{n_ch}; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: none; drawings: none; audio: none; "
+                    f"stage, frames, file: all frames of chapters 1..{n_ch}; join: yes"
+                ),
+                chapter_steps=frozenset(steps_f),
+                sentence_checks={},
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: none; drawings: none; audio: none; "
-                f"stage, frames, file: all frames of chapters 1..{n_ch}; join: yes"
-            ),
-            chapter_steps=frozenset(steps_f),
-            sentence_checks={},
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # g. the plan's title alone (early cutoff when cast.look palette is unchanged)
-    old_title = meta["title"]
-    has_bar = "|" in old_look
-    head_before_bar = old_look.partition("|")[0].strip() if has_bar else ""
-    new_title = f"{old_title} (revised)"
-    if has_bar and not head_before_bar:
-        want_bucket = _night_accent_bucket(old_title)
-        start_k = rng.randint(1, 200) if rng is not None else 1
-        for k in range(start_k, start_k + 500):
-            cand = f"{old_title} — draft {k}"
-            if _night_accent_bucket(cand) == want_bucket:
-                new_title = cand
-                break
-    elif rng is not None:
-        new_title = f"{old_title} — draft {rng.randint(1, 999)}"
+    if want("g"):
+        old_title = meta["title"]
+        has_bar = "|" in old_look
+        head_before_bar = old_look.partition("|")[0].strip() if has_bar else ""
+        new_title = f"{old_title} (revised)"
+        if has_bar and not head_before_bar:
+            want_bucket = _night_accent_bucket(old_title)
+            start_k = rng.randint(1, 200) if rng is not None else 1
+            for k in range(start_k, start_k + 500):
+                cand = f"{old_title} — draft {k}"
+                if _night_accent_bucket(cand) == want_bucket:
+                    new_title = cand
+                    break
+        elif rng is not None:
+            new_title = f"{old_title} — draft {rng.randint(1, 999)}"
 
-    def apply_g(d: Path, title: str = new_title) -> None:
-        p = d / "plan.txt"
-        lines = p.read_text().splitlines()
-        assert lines[0].startswith("T "), "expected T line first in plan.txt"
-        lines[0] = f"T {title}"
-        p.write_text("\n".join(lines) + "\n")
+        def apply_g(d: Path, title: str = new_title) -> None:
+            p = d / "plan.txt"
+            lines = p.read_text().splitlines()
+            assert lines[0].startswith("T "), "expected T line first in plan.txt"
+            lines[0] = f"T {title}"
+            p.write_text("\n".join(lines) + "\n")
 
-    scenarios.append({
-        "id": "g",
-        "name": "plan title alone",
-        "fixture": primary_fixture,
-        "inspect_chapter": 1,
-        "variant": f"T -> {new_title!r}",
-        "apply": apply_g,
-        "expectation": Expectation(
-            chapter_words="nothing visual rebuilds, nothing spoken, no mp4 rewritten (early cutoff after look)",
-            sentence_words="nothing visual rebuilds, nothing spoken, no mp4 rewritten (early cutoff after look)",
-            chapter_steps=frozenset(),
-            sentence_checks={},
-            expect_mp4_untouched=True,
-            expect_differs_from_base=False,
-        ),
-    })
+        scenarios.append({
+            "id": "g",
+            "name": "plan title alone",
+            "fixture": primary_fixture,
+            "inspect_chapter": 1,
+            "variant": f"T -> {new_title!r}",
+            "apply": apply_g,
+            "expectation": Expectation(
+                chapter_words="nothing visual rebuilds, nothing spoken, no mp4 rewritten (early cutoff after look)",
+                sentence_words="nothing visual rebuilds, nothing spoken, no mp4 rewritten (early cutoff after look)",
+                chapter_steps=frozenset(),
+                sentence_checks={},
+                expect_mp4_untouched=True,
+                expect_differs_from_base=False,
+            ),
+        })
 
     # h. chapter 1 of five changed (others untouched unless stage._grow makes them depend on it)
-    ch1_edits = [e for e in edits_a if e[0] == 1]
-    if not ch1_edits:
-        raise RuntimeError(f"no safe word edit found in ch1 of {primary_fixture}")
-    ch_h, line_h, old_h, new_h = rng.choice(ch1_edits) if rng is not None else ch1_edits[0]
-    sent_h = _chapter_sentence_index(primary_fixture, ch_h, line_h)
-    scenarios.append({
-        "id": "h",
-        "name": "chapter 1 of five changed",
-        "fixture": primary_fixture,
-        "inspect_chapter": 1,
-        "variant": f"ch1 s{sent_h}: {old_h!r} -> {new_h!r} (screens={len(meta['screens'])})",
-        "apply": lambda d, c=ch_h, li=line_h, o=old_h, nw=new_h: _apply_word_swap(d, c, li, o, nw),
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: ch1 changed sentence only; stage, frames, audio, file: ch1 only; "
-                f"ch2..ch{n_ch} untouched (no stage._grow change); drawings: none; join: yes"
+    if want("h"):
+        ch1_edits = [e for e in edits_a if e[0] == 1]
+        if not ch1_edits:
+            raise RuntimeError(f"no safe word edit found in ch1 of {primary_fixture}")
+        ch_h, line_h, old_h, new_h = rng.choice(ch1_edits) if rng is not None else ch1_edits[0]
+        sent_h = _chapter_sentence_index(primary_fixture, ch_h, line_h)
+        scenarios.append({
+            "id": "h",
+            "name": "chapter 1 of five changed",
+            "fixture": primary_fixture,
+            "inspect_chapter": 1,
+            "variant": f"ch1 s{sent_h}: {old_h!r} -> {new_h!r} (screens={len(meta['screens'])})",
+            "apply": lambda d, c=ch_h, li=line_h, o=old_h, nw=new_h: _apply_word_swap(d, c, li, o, nw),
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: ch1 changed sentence only; stage, frames, audio, file: ch1 only; "
+                    f"ch2..ch{n_ch} untouched (no stage._grow change); drawings: none; join: yes"
+                ),
+                sentence_words=(
+                    f"speak: ch1 sentence {sent_h} only; stage, audio, file: ch1 only; "
+                    f"frames: ch1 sentence {sent_h} (or onward if timing moved); ch2..ch{n_ch} untouched; join: yes"
+                ),
+                chapter_steps=frozenset({
+                    "ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film",
+                }),
+                sentence_checks={
+                    "spoken_sentences": (1, [sent_h]),
+                    "frame_scope": (1, f"sentence {sent_h} (or onward if timing moved)"),
+                },
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                f"speak: ch1 sentence {sent_h} only; stage, audio, file: ch1 only; "
-                f"frames: ch1 sentence {sent_h} (or onward if timing moved); ch2..ch{n_ch} untouched; join: yes"
-            ),
-            chapter_steps=frozenset({
-                "ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film",
-            }),
-            sentence_checks={
-                "spoken_sentences": (1, [sent_h]),
-                "frame_scope": (1, f"sentence {sent_h} (or onward if timing moved)"),
-            },
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # i. a tool file that cannot affect a film (film/judge.py gets a comment) on a throwaway copy
-    comment_tag = f"seed-{rng.randint(1, 99999)}" if rng is not None else "canonical"
+    if want("i"):
+        comment_tag = f"seed-{rng.randint(1, 99999)}" if rng is not None else "canonical"
 
-    def mutate_tool_i(tool_copy: Path, tag: str = comment_tag) -> None:
-        jp = tool_copy / "visually-explain" / "film" / "judge.py"
-        jp.write_text(jp.read_text() + f"\n# harmless comment ({tag})\n")
+        def mutate_tool_i(tool_copy: Path, tag: str = comment_tag) -> None:
+            jp = tool_copy / "visually-explain" / "film" / "judge.py"
+            jp.write_text(jp.read_text() + f"\n# harmless comment ({tag})\n")
 
-    scenarios.append({
-        "id": "i",
-        "name": "non-render tool file comment",
-        "fixture": figure_fixture,
-        "inspect_chapter": 1,
-        "variant": f"film/judge.py comment ({comment_tag})",
-        "apply": lambda d: None,
-        "mutate_tool": mutate_tool_i,
-        "expectation": Expectation(
-            chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
-            sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
-            chapter_steps=frozenset(),
-            sentence_checks={},
-            expect_mp4_untouched=True,
-            expect_differs_from_base=False,
-        ),
-    })
+        scenarios.append({
+            "id": "i",
+            "name": "non-render tool file comment",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": f"film/judge.py comment ({comment_tag})",
+            "apply": lambda d: None,
+            "mutate_tool": mutate_tool_i,
+            "expectation": Expectation(
+                chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
+                sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
+                chapter_steps=frozenset(),
+                sentence_checks={},
+                expect_mp4_untouched=True,
+                expect_differs_from_base=False,
+            ),
+        })
 
     # j. a font file changed (throwaway tool copy; output MUST rebuild and MUST differ from base)
-    def mutate_tool_j(tool_copy: Path) -> None:
-        fonts = tool_copy / "visually-explain" / "film" / "fonts"
-        semi = (fonts / "Geist-SemiBold.otf").read_bytes()
-        mreg = (fonts / "GeistMono-Regular.otf").read_bytes()
-        (fonts / "Geist-Regular.otf").write_bytes(semi)
-        (fonts / "Geist-Medium.otf").write_bytes(semi)
-        (fonts / "GeistMono-Medium.otf").write_bytes(mreg)
+    if want("j"):
+        def mutate_tool_j(tool_copy: Path) -> None:
+            fonts = tool_copy / "visually-explain" / "film" / "fonts"
+            semi = (fonts / "Geist-SemiBold.otf").read_bytes()
+            mreg = (fonts / "GeistMono-Regular.otf").read_bytes()
+            (fonts / "Geist-Regular.otf").write_bytes(semi)
+            (fonts / "Geist-Medium.otf").write_bytes(semi)
+            (fonts / "GeistMono-Medium.otf").write_bytes(mreg)
 
-    fig_chs = fig_meta["chapters"]
-    steps_j = {"film"}
-    for k in range(1, fig_chs + 1):
-        steps_j |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
-    scenarios.append({
-        "id": "j",
-        "name": "font file changed",
-        "fixture": figure_fixture,
-        "inspect_chapter": 1,
-        "variant": "replace Geist Regular/Medium with SemiBold & Mono Medium with Regular",
-        "apply": lambda d: None,
-        "mutate_tool": mutate_tool_j,
-        "expectation": Expectation(
-            chapter_words=(
-                "speak: none; drawings: none; audio: none; "
-                "stage, frames, file: rebuilt for chapters set in font; join: yes; output differs from base"
+        fig_chs = fig_meta["chapters"]
+        steps_j = {"film"}
+        for k in range(1, fig_chs + 1):
+            steps_j |= {f"ch{k} stage", f"ch{k} frames", f"ch{k} file"}
+        scenarios.append({
+            "id": "j",
+            "name": "font file changed",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "replace Geist Regular/Medium with SemiBold & Mono Medium with Regular",
+            "apply": lambda d: None,
+            "mutate_tool": mutate_tool_j,
+            "expectation": Expectation(
+                chapter_words=(
+                    "speak: none; drawings: none; audio: none; "
+                    "stage, frames, file: rebuilt for chapters set in font; join: yes; output differs from base"
+                ),
+                sentence_words=(
+                    "speak: none; drawings: none; audio: none; "
+                    "all frames set in changed font rebuilt; join: yes; output differs from base"
+                ),
+                chapter_steps=frozenset(steps_j),
+                sentence_checks={},
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                "speak: none; drawings: none; audio: none; "
-                "all frames set in changed font rebuilt; join: yes; output differs from base"
-            ),
-            chapter_steps=frozenset(steps_j),
-            sentence_checks={},
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # k. switch of voice in voice.txt between local and kept ElevenLabs answers (offline, no key)
-    eleven_line = "elevenlabs spuds eleven_v4 stability=0.5 similarity_boost=0.75\n"
-    reverse_k = bool(rng is not None and rng.randint(0, 1) == 1)
+    if want("k"):
+        eleven_line = "elevenlabs spuds eleven_v4 stability=0.5 similarity_boost=0.75\n"
+        reverse_k = bool(rng is not None and rng.randint(0, 1) == 1)
 
-    def setup_k(d: Path, rev: bool = reverse_k, src: Path = eleven_cache_src) -> None:
-        if not src.is_dir():
-            raise RuntimeError(f"kept ElevenLabs cache not found at {src}")
-        shutil.copytree(src, d / "elevenlabs_cache")
-        if rev:
-            (d / "voice.txt").write_text(eleven_line)
+        def setup_k(d: Path, rev: bool = reverse_k, src: Path = eleven_cache_src) -> None:
+            if not src.is_dir():
+                raise RuntimeError(f"kept ElevenLabs cache not found at {src}")
+            shutil.copytree(src, d / "elevenlabs_cache")
+            if rev:
+                (d / "voice.txt").write_text(eleven_line)
 
-    def apply_k(d: Path, rev: bool = reverse_k) -> None:
-        (d / "voice.txt").write_text("local\n" if rev else eleven_line)
+        def apply_k(d: Path, rev: bool = reverse_k) -> None:
+            (d / "voice.txt").write_text("local\n" if rev else eleven_line)
 
-    scenarios.append({
-        "id": "k",
-        "name": "voice.txt switch (offline)",
-        "fixture": figure_fixture,
-        "inspect_chapter": 1,
-        "variant": "elevenlabs -> local" if reverse_k else "local -> elevenlabs (kept cache)",
-        "setup_base": setup_k,
-        "apply": apply_k,
-        "offline_eleven": True,
-        "expectation": Expectation(
-            chapter_words=(
-                "speak: ch1 from kept cache (0 paid, no network); drawings: none; "
-                "stage, frames, audio, file: ch1; join: yes"
+        scenarios.append({
+            "id": "k",
+            "name": "voice.txt switch (offline)",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "elevenlabs -> local" if reverse_k else "local -> elevenlabs (kept cache)",
+            "setup_base": setup_k,
+            "apply": apply_k,
+            "offline_eleven": True,
+            "expectation": Expectation(
+                chapter_words=(
+                    "speak: ch1 from kept cache (0 paid, no network); drawings: none; "
+                    "stage, frames, audio, file: ch1; join: yes"
+                ),
+                sentence_words=(
+                    "speak: ch1 all sentences under new voice (0 paid); drawings: none; "
+                    "stage, frames, audio, file: ch1; join: yes"
+                ),
+                chapter_steps=frozenset({
+                    "ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film",
+                }),
+                sentence_checks={},
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
             ),
-            sentence_words=(
-                "speak: ch1 all sentences under new voice (0 paid); drawings: none; "
-                "stage, frames, audio, file: ch1; join: yes"
-            ),
-            chapter_steps=frozenset({
-                "ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film",
-            }),
-            sentence_checks={},
-            expect_mp4_untouched=False,
-            expect_differs_from_base=True,
-        ),
-    })
+        })
 
     # l. render twice with no change
-    scenarios.append({
-        "id": "l",
-        "name": "no-op second render",
-        "fixture": primary_fixture,
-        "inspect_chapter": 1,
-        "variant": "unchanged",
-        "apply": lambda d: None,
-        "expectation": Expectation(
-            chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
-            sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
-            chapter_steps=frozenset(),
-            sentence_checks={},
-            expect_mp4_untouched=True,
-            expect_differs_from_base=False,
-        ),
-    })
+    if want("l"):
+        scenarios.append({
+            "id": "l",
+            "name": "no-op second render",
+            "fixture": primary_fixture,
+            "inspect_chapter": 1,
+            "variant": "unchanged",
+            "apply": lambda d: None,
+            "expectation": Expectation(
+                chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
+                sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
+                chapter_steps=frozenset(),
+                sentence_checks={},
+                expect_mp4_untouched=True,
+                expect_differs_from_base=False,
+            ),
+        })
 
     # m. undo: apply a change, render, revert it, render
-    if rng is not None:
-        ch_m, line_m, old_m, new_m = rng.choice(edits_a)
-    else:
-        ch_m, line_m, old_m, new_m = ch_a, line_a, old_a, new_a
-    sent_m = _chapter_sentence_index(primary_fixture, ch_m, line_m)
-    scenarios.append({
-        "id": "m",
-        "name": "undo change and revert",
-        "fixture": primary_fixture,
-        "inspect_chapter": ch_m,
-        "variant": f"ch{ch_m} s{sent_m}: {old_m!r} -> {new_m!r} -> {old_m!r}",
-        "apply": lambda d, c=ch_m, li=line_m, o=old_m, nw=new_m: _apply_word_swap(d, c, li, o, nw),
-        "undo_revert": True,
-        "expectation": Expectation(
-            chapter_words=(
-                f"speak: none; drawings: none; stage, frames, audio: none (base ch{ch_m} kept in cache); "
-                f"file: ch{ch_m} restored from cache; join: yes; output equals base byte for byte"
+    if want("m"):
+        if not edits_a:
+            raise RuntimeError(f"no safe same-length word edit found in {primary_fixture}")
+        if rng is not None:
+            ch_m, line_m, old_m, new_m = rng.choice(edits_a)
+        else:
+            ch3_edits = [e for e in edits_a if e[0] == min(3, n_ch)]
+            ch_m, line_m, old_m, new_m = (ch3_edits or edits_a)[0]
+        sent_m = _chapter_sentence_index(primary_fixture, ch_m, line_m)
+        scenarios.append({
+            "id": "m",
+            "name": "undo change and revert",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_m,
+            "variant": f"ch{ch_m} s{sent_m}: {old_m!r} -> {new_m!r} -> {old_m!r}",
+            "apply": lambda d, c=ch_m, li=line_m, o=old_m, nw=new_m: _apply_word_swap(d, c, li, o, nw),
+            "undo_revert": True,
+            "expectation": Expectation(
+                chapter_words=(
+                    f"speak: none; drawings: none; stage, frames, audio: none (base ch{ch_m} kept in cache); "
+                    f"file: ch{ch_m} restored from cache; join: yes; output equals base byte for byte"
+                ),
+                sentence_words=(
+                    f"speak: none; drawings: none; stage, frames, audio: none (base ch{ch_m} kept in cache); "
+                    f"file: ch{ch_m} restored from cache; join: yes; output equals base byte for byte"
+                ),
+                chapter_steps=frozenset({f"ch{ch_m} file", "film"}),
+                sentence_checks={},
+                expect_mp4_untouched=False,
+                expect_differs_from_base=False,
             ),
-            sentence_words=(
-                f"speak: none; drawings: none; stage, frames, audio: none (base ch{ch_m} kept in cache); "
-                f"file: ch{ch_m} restored from cache; join: yes; output equals base byte for byte"
-            ),
-            chapter_steps=frozenset({f"ch{ch_m} file", "film"}),
-            sentence_checks={},
-            expect_mp4_untouched=False,
-            expect_differs_from_base=False,
-        ),
-    })
+        })
 
     return scenarios
 
@@ -1440,13 +1459,11 @@ def main(argv: list[str] | None = None) -> int:
 
     primary_fixture = (args.film or (FIXTURES / "five-chapter")).resolve()
     figure_fixture = (FIXTURES / "figure").resolve()
-    scenarios = _build_scenarios(primary_fixture, figure_fixture, DEFAULT_ELEVEN_CACHE, args.seed)
-    if args.only:
-        wanted = {s.strip() for s in args.only.split(",") if s.strip()}
-        scenarios = [s for s in scenarios if s["id"] in wanted]
-        if not scenarios:
-            print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
-            return 2
+    wanted = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
+    scenarios = _build_scenarios(primary_fixture, figure_fixture, DEFAULT_ELEVEN_CACHE, args.seed, only=wanted)
+    if not scenarios:
+        print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
+        return 2
 
     runner_a = ToolRunner(args.tool)
     runner_b = ToolRunner(args.against) if args.against else None
