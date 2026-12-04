@@ -268,6 +268,72 @@ class TestMakeCheckHelpers(unittest.TestCase):
         self.assertFalse(ok4)
         self.assertIn("film slower", msg4)
 
+    def test_fake_claude_streams_plan_chapter_and_drawing(self) -> None:
+        import json
+        import os
+        import subprocess
+        import tempfile
+        import make_check
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            fbin = td / "bin"
+            cpath = make_check._create_fake_claude(fbin)
+            cfg = td / "cfg.json"
+            cfg.write_text(json.dumps({
+                "src": str(make_check.SCREEN_FIXTURE),
+                "delays": make_check.load_delays_from_times_jsonl(make_check.DEFAULT_DELAYS),
+                "delay_scale": 0.0,
+            }))
+            env = dict(os.environ, VE_FAKE_CLAUDE_CFG=str(cfg))
+            prompts = [
+                "You write the plan for a narrated explainer film of 5 minute(s)...",
+                "You write chapter 1 of a narrated explainer film in 5 chapter(s)...",
+                "Draw this cast member.\nBrief: model: a language model.",
+            ]
+            stdin_data = "".join(
+                json.dumps({"type": "user", "message": {"role": "user", "content": p}}) + "\n"
+                for p in prompts
+            )
+            proc = subprocess.run(
+                [str(cpath), "-p", "--input-format", "stream-json", "--output-format", "stream-json"],
+                input=stdin_data, env=env, capture_output=True, text=True, check=True, timeout=15,
+            )
+            events = [json.loads(ln) for ln in proc.stdout.splitlines() if ln.strip()]
+            results = [e for e in events if e.get("type") == "result"]
+            self.assertEqual(len(results), 3)
+            self.assertTrue(all(r.get("is_error") is False for r in results))
+            deltas = "".join(
+                e["event"]["delta"]["text"]
+                for e in events
+                if e.get("type") == "stream_event"
+            )
+            self.assertIn("T How the visually-explain codebase works", deltas)
+            self.assertIn("B ", deltas)
+            self.assertNotIn("# drawn for: ", deltas)
+
+    def test_missing_baseline_resolves_none_and_fails(self) -> None:
+        import tempfile
+        import make_check
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            bad_against = td / "no_such_checkout"
+            bpath, _, note = make_check._resolve_baseline(check.DEFAULT_TOOL, bad_against, td)
+            self.assertIsNone(bpath)
+            self.assertIn("missing bin/film", note)
+
+    def test_probe_usable_chapter_rejects_missing_and_corrupt(self) -> None:
+        import tempfile
+        import make_check
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            self.assertFalse(make_check._probe_usable_chapter(["ffprobe"], td / "ch1.mp4"))
+            bad = td / "bad.mp4"
+            bad.write_bytes(b"not an mp4")
+            self.assertFalse(make_check._probe_usable_chapter(["ffprobe"], bad))
+
 
 class TestRecordSchemaValidation(unittest.TestCase):
     def test_sentences_valid(self) -> None:

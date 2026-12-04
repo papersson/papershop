@@ -4956,7 +4956,11 @@ def main(argv: list[str] | None = None) -> int:
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         import make_check  # noqa: E402
-        make_report = make_check.run_make_check(tool=args.tool, against=args.against)
+        make_report = make_check.run_make_check(
+            tool=args.tool,
+            against=args.against,
+            load_gate=args.load_gate,
+        )
         print()
         print(make_check._format_report(make_report))
 
