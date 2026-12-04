@@ -532,7 +532,7 @@ def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
     monkeypatch.setattr(make.os, "_exit", lambda code: seen.setdefault("code", code))
     monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
     make.main(["make", "--request", "r", "--minutes", "1", "--out", str(tmp_path / "f"), "--audience", "Nurses."])
-    assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses.", None), "code": 0}  # last: no --ways
+    assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses.", None, None), "code": 0}  # last: no --ways, no --voice
 
 
 # A film with a figure and a card ------------------------------------------------------------------
