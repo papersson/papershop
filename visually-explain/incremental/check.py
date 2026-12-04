@@ -2489,6 +2489,54 @@ def _validate_frame_ranges_record(raw, total_frames: int) -> tuple[list[tuple[in
     return out, None
 
 
+def _find_duplicate_steps(counts: dict[str, int], max_multiplier: int = 1) -> list[str]:
+    """Return sorted steps that ran (non-cached) more than `max_multiplier` times."""
+    return sorted(s for s, c in counts.items() if c > max_multiplier)
+
+
+def _check_unchanged_mp4s(
+    derived: DerivedPermission,
+    before_mp4_snap: dict[str, tuple[str, int, int]],
+    after_mp4_snap: dict[str, tuple[str, int, int]],
+    chapters: int,
+) -> list[str]:
+    """Return names of unchanged MP4 outputs whose bytes/mtime/inode changed during render."""
+    touched: list[str] = []
+    for n in range(1, chapters + 1):
+        name = f"ch{n}.mp4"
+        if n not in derived.file_changed and name in before_mp4_snap:
+            if before_mp4_snap.get(name) != after_mp4_snap.get(name):
+                touched.append(name)
+    if not derived.film_mp4_changed and "film.mp4" in before_mp4_snap:
+        if before_mp4_snap.get("film.mp4") != after_mp4_snap.get("film.mp4"):
+            touched.append("film.mp4")
+    return touched
+
+
+def _check_spoken_sentences_record(ch_n: int, rec: dict, derived: DerivedPermission) -> list[str]:
+    """Validate a single non-cached `chN speak` record against derived permitted sentences."""
+    step_name = f"ch{ch_n} speak"
+    raw_sents = rec.get("sentences")
+    sent_count = derived.chapter_sentence_counts.get(ch_n, 0)
+    parsed_sents, err = _validate_sentences_record(raw_sents, sent_count)
+    if err is not None:
+        return [f"{step_name}: {err}"]
+    allowed = set(derived.spoken_sentences.get(ch_n, []))
+    extra_s = sorted(set(parsed_sents) - allowed)
+    if extra_s:
+        return [f"{step_name}: spoke unpermitted sentences {extra_s} (permitted {sorted(allowed)})"]
+    return []
+
+
+def _check_raw_mp4_bytes(pa: Path, pb: Path, name: str) -> str | None:
+    """Return a diff description if raw MP4 bytes differ under the same toolchain."""
+    if _sha256_file(pa) != _sha256_file(pb):
+        d = _first_byte_diff(pa, pb)
+        if d:
+            return f"{name} raw mp4 {d}"
+    return None
+
+
 def _evaluate_minimality(
     records: list[dict],
     derived: DerivedPermission,
@@ -2517,7 +2565,7 @@ def _evaluate_minimality(
 
     ran_steps = sorted(counts)
     ran_build_steps = sorted(s for s in counts if BUILD_STEP.match(s))
-    duplicates = sorted(s for s, c in counts.items() if c > max_multiplier)
+    duplicates = _find_duplicate_steps(counts, max_multiplier=max_multiplier)
     permitted_all = derived.permitted_costly | derived.permitted_cheap
     unexpected = sorted(set(ran_steps) - permitted_all)
     # Nothing is mandatory except that outputs are right
@@ -2536,15 +2584,7 @@ def _evaluate_minimality(
         unobservable.append("why each step ran")
 
     # Check that unchanged MP4 files were not rewritten
-    touched_unchanged_mp4s: list[str] = []
-    for n in range(1, chapters + 1):
-        name = f"ch{n}.mp4"
-        if n not in derived.file_changed and name in before_mp4_snap:
-            if before_mp4_snap.get(name) != after_mp4_snap.get(name):
-                touched_unchanged_mp4s.append(name)
-    if not derived.film_mp4_changed and "film.mp4" in before_mp4_snap:
-        if before_mp4_snap.get("film.mp4") != after_mp4_snap.get("film.mp4"):
-            touched_unchanged_mp4s.append("film.mp4")
+    touched_unchanged_mp4s = _check_unchanged_mp4s(derived, before_mp4_snap, after_mp4_snap, chapters)
 
     mp4_ok = not touched_unchanged_mp4s
     chapter_minimal = (not unexpected) and (not duplicates) and mp4_ok and (not malformed_cached)
@@ -2567,18 +2607,7 @@ def _evaluate_minimality(
         for n in range(1, chapters + 1):
             step_name = f"ch{n} speak"
             for rec in by_step.get(step_name, []):
-                raw_sents = rec.get("sentences")
-                sent_count = derived.chapter_sentence_counts.get(n, 0)
-                parsed_sents, err = _validate_sentences_record(raw_sents, sent_count)
-                if err is not None:
-                    reasons.append(f"{step_name}: {err}")
-                else:
-                    allowed = set(derived.spoken_sentences.get(n, []))
-                    extra_s = sorted(set(parsed_sents) - allowed)
-                    if extra_s:
-                        reasons.append(
-                            f"{step_name}: spoke unpermitted sentences {extra_s} (permitted {sorted(allowed)})"
-                        )
+                reasons.extend(_check_spoken_sentences_record(n, rec, derived))
         # Check every chapter that ran frames
         for n in range(1, chapters + 1):
             step_name = f"ch{n} frames"
@@ -2781,10 +2810,10 @@ def _compare_outputs(
                     first_pkt = f"audio packet {idx} (pts={xa[0]}): {xa[1][:12]} != {xb[1][:12]}"
                     break
             diffs.append(f"{name} {first_pkt}")
-        if same_toolchain and _sha256_file(pa) != _sha256_file(pb):
-            d = _first_byte_diff(pa, pb)
-            if d:
-                diffs.append(f"{name} raw mp4 {d}")
+        if same_toolchain:
+            raw_diff = _check_raw_mp4_bytes(pa, pb, name)
+            if raw_diff:
+                diffs.append(raw_diff)
 
     return (not diffs), (diffs[0] if diffs else "none"), inspect_supported, dec_a
 

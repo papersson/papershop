@@ -1001,6 +1001,266 @@ class TestExternalEvidence(unittest.TestCase):
             self.assertEqual((fdir / "a.otf").read_bytes(), b"FONT_B")
             self.assertEqual((fdir / "b.ttf").read_bytes(), b"FONT_A")
 
+
+class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
+    """Dedicated synthetic-evidence fault tests for every check and real predicate-level mutation table."""
+
+    def _fault_unpermitted_sentence_spoken(self) -> bool:
+        derived = _make_derived(spoken={1: [2]}, sent_counts={1: 10})
+        recs = [{"step": "ch1 speak", "sentences": [2, 3]}]
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        return ch_min and s_min
+
+    def _fault_costly_step_run_twice(self) -> bool:
+        derived = _make_derived(spoken={1: [2]}, sent_counts={1: 10})
+        recs = [
+            {"step": "ch1 speak", "sentences": [2]},
+            {"step": "ch1 speak", "sentences": [2]},
+        ]
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        return ch_min and s_min
+
+    def _fault_raw_mp4_bytes_differ_decoded_match(self) -> bool:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            da = Path(td) / "a"
+            db = Path(td) / "b"
+            da.mkdir()
+            db.mkdir()
+            for name in ("film.json", "sfx.wav"):
+                (da / name).write_bytes(b"same")
+                (db / name).write_bytes(b"same")
+            (da / "ch1.mp4").write_bytes(b"MP4_BYTES_VERSION_A")
+            (db / "ch1.mp4").write_bytes(b"MP4_BYTES_VERSION_B")
+            (da / "film.mp4").write_bytes(b"FILM_SAME")
+            (db / "film.mp4").write_bytes(b"FILM_SAME")
+            insp = {
+                "chapters": [{
+                    "chapter": 1, "frames": 2, "svg_hashes": ["a" * 16, "b" * 16],
+                    "sound_samples": 1600, "sound_sha256": "0" * 64, "fx_sha256": "1" * 64,
+                }]
+            }
+            dec = {
+                "ch1.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+                "film.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+            }
+            eq, _, _, _ = check._compare_outputs(
+                None, da, None, db, 1, same_toolchain=True,
+                insp_a_cached=(insp, []), decoded_a_cached=(dec, []),
+                insp_b_cached=(insp, []), decoded_b_cached=(dec, []),
+            )
+            return eq
+
+    def _fault_unchanged_output_rewritten(self) -> bool:
+        derived = _make_derived()
+        before = {"ch1.mp4": ("sha1", 100, 1), "film.mp4": ("sha2", 100, 2)}
+        after = {"ch1.mp4": ("sha1", 200, 1), "film.mp4": ("sha2", 100, 2)}
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality([], derived, before, after, 1)
+        return ch_min and s_min
+
+    def _fault_kept_elevenlabs_answer_changed(self) -> bool:
+        derived = _make_derived(spoken={1: [0]})
+        before = {"elevenlabs_cache/s0.mp3": ("sha_old", 1, 100, 500)}
+        after = {"elevenlabs_cache/s0.mp3": ("sha_new", 1, 200, 500)}
+        return not check._check_folder_mutations(before, after, derived, 1, offline_eleven=True)
+
+    def _fault_drawn_range_no_necessary_frame(self) -> bool:
+        derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600})
+        recs = [{"step": "ch1 frames", "frame_ranges": [[0, 60], [60, 120]]}]
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        return ch_min and s_min
+
+    def _fault_malformed_frame_ranges(self) -> bool:
+        derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600})
+        recs = [{"step": "ch1 frames", "frame_ranges": [[0, 70], [60, 120]]}]
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        return ch_min and s_min
+
+    def _fault_unsorted_sentences(self) -> bool:
+        derived = _make_derived(spoken={1: [2, 5]}, sent_counts={1: 10})
+        recs = [{"step": "ch1 speak", "sentences": [5, 2]}]
+        _, _, _, _, _, _, ch_min, s_min, _ = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        return ch_min and s_min
+
+    def _fault_inflated_inspect_hashes(self) -> bool:
+        base_insp = {
+            "chapters": [{
+                "chapter": 1, "frames": 100,
+                "svg_hashes": [f"h{i:08d}" for i in range(100)],
+                "sound_samples": 80000, "sound_sha256": "a" * 64, "fx_sha256": "b" * 64,
+            }]
+        }
+        clean_insp = {
+            "chapters": [{
+                "chapter": 1, "frames": 100,
+                "svg_hashes": [f"x{i:08d}" for i in range(100)],
+                "sound_samples": 80000, "sound_sha256": "a" * 64, "fx_sha256": "b" * 64,
+            }]
+        }
+        base_dec = {"ch1.mp4": ([(str(i), f"p{i}") for i in range(100)], "MD5=same")}
+        clean_dec = {"ch1.mp4": ([(str(i), f"q{i}" if i < 2 else f"p{i}") for i in range(100)], "MD5=same")}
+        return not check._cross_check_inspect_against_decoded(1, base_insp, clean_insp, base_dec, clean_dec)
+
+    def _fault_invalid_base_evidence(self) -> bool:
+        return not check._validate_base_clean_evidence(
+            None, ["inspect failed"], [], {"chapters": []}, [], [], require_inspect=True,
+        )
+
+    def _fault_unclassifiable_ffmpeg_call(self) -> bool:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "w.log"
+            log.write_text("1.0\tffmpeg\t-\t-\t-i\x1fa.mp4\x1f-vf\x1fscale=1:1\x1fb.mp4\n")
+            ws = check._parse_wrapper_log(log)
+            derived = _make_derived(file_changed=[1], film_changed=True)
+            ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+            return not (ch_e or s_e)
+
+    def _fault_wrapper_raster_overflow(self) -> bool:
+        derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600})
+        ws = check.WrapperSummary(raster_invocations=500, video_encode_invocations=1, video_encoded_frames=60)
+        ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}])
+        return not (ch_e or s_e)
+
+    def _fault_strict_noop_bytes_differ(self) -> bool:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "b"
+            cur = Path(td) / "c"
+            base.mkdir()
+            cur.mkdir()
+            (base / "film.json").write_bytes(b'{"a":1}')
+            (cur / "film.json").write_bytes(b'{"a":2}')
+            return not check._compare_bytes_to_base(cur, base, 0)
+
+    def _fault_over_budget(self) -> bool:
+        b = check._parse_budget(None, unit="sentence")
+        ok, _, _ = check._evaluate_time_budget("l", 5, _make_derived(), 2.5, [1.0], 0.5, b)
+        return ok
+
+    def _fault_make_timing_regression(self) -> bool:
+        import make_check
+        ok, _ = make_check.check_timing_regression(70.0, 120.0, 60.0, 120.0)
+        return ok
+
+    def test_all_eight_new_faults_are_rejected(self) -> None:
+        self.assertFalse(self._fault_unpermitted_sentence_spoken())
+        self.assertFalse(self._fault_costly_step_run_twice())
+        self.assertFalse(self._fault_raw_mp4_bytes_differ_decoded_match())
+        self.assertFalse(self._fault_unchanged_output_rewritten())
+        self.assertFalse(self._fault_kept_elevenlabs_answer_changed())
+        self.assertFalse(self._fault_drawn_range_no_necessary_frame())
+        self.assertFalse(self._fault_inflated_inspect_hashes())
+        self.assertFalse(self._fault_unclassifiable_ffmpeg_call())
+
+    def test_real_predicate_mutation_table_flips_every_fault(self) -> None:
+        from unittest import mock
+        import make_check
+
+        table = [
+            (
+                "sentence subset enforcement",
+                check, "_check_spoken_sentences_record",
+                lambda *a, **kw: [],
+                self._fault_unpermitted_sentence_spoken,
+            ),
+            (
+                "duplicate costly step rejection",
+                check, "_find_duplicate_steps",
+                lambda *a, **kw: [],
+                self._fault_costly_step_run_twice,
+            ),
+            (
+                "raw mp4 byte comparison",
+                check, "_check_raw_mp4_bytes",
+                lambda *a, **kw: None,
+                self._fault_raw_mp4_bytes_differ_decoded_match,
+            ),
+            (
+                "unchanged mp4 rewrite rejection",
+                check, "_check_unchanged_mp4s",
+                lambda *a, **kw: [],
+                self._fault_unchanged_output_rewritten,
+            ),
+            (
+                "folder/elevenlabs mutation rejection",
+                check, "_check_folder_mutations",
+                lambda *a, **kw: [],
+                self._fault_kept_elevenlabs_answer_changed,
+            ),
+            (
+                "no-slack frame-range necessity check",
+                check, "_check_frame_ranges_against_derived",
+                lambda *a, **kw: [],
+                self._fault_drawn_range_no_necessary_frame,
+            ),
+            (
+                "frame-range schema validator",
+                check, "_validate_frame_ranges_record",
+                lambda raw, total: ([(60, 120)], None),
+                self._fault_malformed_frame_ranges,
+            ),
+            (
+                "sentence schema validator",
+                check, "_validate_sentences_record",
+                lambda raw, cnt: ([2, 5], None),
+                self._fault_unsorted_sentences,
+            ),
+            (
+                "inspect vs decoded media cross-check",
+                check, "_cross_check_inspect_against_decoded",
+                lambda *a, **kw: [],
+                self._fault_inflated_inspect_hashes,
+            ),
+            (
+                "invalid base/clean evidence rejection",
+                check, "_validate_base_clean_evidence",
+                lambda *a, **kw: [],
+                self._fault_invalid_base_evidence,
+            ),
+            (
+                "ffmpeg argv classifier fail-closed",
+                check, "_classify_ffmpeg_argv",
+                lambda argv: {"kind": "file_join", "is_v": False, "is_a": False, "out_is_adts": False, "reason": "ok"},
+                self._fault_unclassifiable_ffmpeg_call,
+            ),
+            (
+                "wrapper evidence raster/encode bounds",
+                check, "_check_wrapper_evidence",
+                lambda *a, **kw: ([], []),
+                self._fault_wrapper_raster_overflow,
+            ),
+            (
+                "strict no-op byte equality to base",
+                check, "_compare_bytes_to_base",
+                lambda *a, **kw: [],
+                self._fault_strict_noop_bytes_differ,
+            ),
+            (
+                "wall-time budget evaluator",
+                check, "_evaluate_time_budget",
+                lambda *a, **kw: (True, "ok", 1.0),
+                self._fault_over_budget,
+            ),
+            (
+                "make_check baseline timing regression check",
+                make_check, "check_timing_regression",
+                lambda *a, **kw: (True, "ok"),
+                self._fault_make_timing_regression,
+            ),
+        ]
+        for label, mod, attr, accept_all, run_fault in table:
+            with self.subTest(predicate=f"{mod.__name__}.{attr}", check=label):
+                self.assertFalse(
+                    run_fault(),
+                    f"expected real predicate {attr} to REJECT fault ({label})",
+                )
+                with mock.patch.object(mod, attr, accept_all):
+                    self.assertTrue(
+                        run_fault(),
+                        f"replacing {attr} with accept-all did NOT flip fault ({label}) from rejected to accepted",
+                    )
+
     def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
         import urllib.error
         import urllib.request

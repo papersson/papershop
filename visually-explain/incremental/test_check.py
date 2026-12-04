@@ -627,7 +627,7 @@ class TestRewriteProofFaults(unittest.TestCase):
         sc = data["scenarios"][0]
         self.assertNotEqual(rc, 0)
         self.assertFalse(sc["consistent"])
-        self.assertTrue(sc["chapter_minimal"])
+        self.assertFalse(sc["chapter_minimal"])
         self.assertIn("inspect returned 0 chapters", sc["first_diff"])
 
     def test_fault_06_inspect_right_but_mp4_stale(self) -> None:
@@ -693,12 +693,15 @@ class TestRewriteProofFaults(unittest.TestCase):
         self.assertTrue(sc["time_status"].startswith("not timed: load "), sc["time_status"])
 
     def test_12_mutation_table_references_valid_tests(self) -> None:
-        """Every entry in MUTATION_TABLE names an actual fault test method on this class."""
+        """Every entry in MUTATION_TABLE names an actual fault test method and all unit predicates flip on mutation."""
         for check_name, test_name, location in MUTATION_TABLE:
             self.assertTrue(
                 hasattr(self, test_name),
                 f"mutation table check {check_name!r} ({location}) references missing test {test_name!r}",
             )
+        import test_unit
+        t = test_unit.TestDedicatedFaultsAndMutationTable("test_real_predicate_mutation_table_flips_every_fault")
+        t.test_real_predicate_mutation_table_flips_every_fault()
 
 
 if __name__ == "__main__":
