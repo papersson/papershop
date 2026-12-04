@@ -585,11 +585,49 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
             return _eleven_request(voice, body, key_fn=key_fn, stop=stop, consume=consume)
 
 
+@functools.cache
+def _source_digest(*objs) -> str:
+    h = hashlib.sha256()
+    for obj in objs:
+        h.update(inspect.getsource(obj).encode())
+    return h.hexdigest()[:16]
+
+
+def local_synth_code() -> str:
+    """Fingerprint of local raw synthesis: model/timing constants and Voice implementation."""
+    return hashlib.sha256(
+        json.dumps([
+            RATE,
+            VOICE,
+            SPEED,
+            ONNX_REPO,
+            ONNX_REV,
+            KOKORO_REPO,
+            KOKORO_REV,
+            STEP,
+            _source_digest(Voice),
+        ]).encode()
+    ).hexdigest()[:16]
+
+
+def eleven_decode_code() -> str:
+    """Fingerprint of ElevenLabs JSON->(audio, tokens) decoding: decoder constants (including LAG) and source."""
+    return hashlib.sha256(
+        json.dumps([
+            RATE,
+            ELEVEN_END_SLACK,
+            LAG,
+            _source_digest(_decode_eleven),
+        ]).encode()
+    ).hexdigest()[:16]
+
+
 def raw_key(text: str, *, voice: VoiceConfig | None = None, previous_text: str | None = None) -> str:
-    """Cache key for raw voice output (audio + raw tokens): depends only on synthesis inputs, never finish/align."""
+    """Cache key for raw voice output (audio + raw tokens): depends on synthesis inputs and code
+    (or for ElevenLabs, request parameters plus decoder constants/code), never finish/align for local."""
     is_local = voice is None or voice.is_local
     if is_local:
-        payload = [text, VOICE, SPEED, ONNX_REV, KOKORO_REV]
+        payload = [text, local_synth_code()]
     else:
         payload = [
             "elevenlabs",
@@ -599,6 +637,7 @@ def raw_key(text: str, *, voice: VoiceConfig | None = None, previous_text: str |
             voice.similarity_boost,
             text,
             previous_text,
+            eleven_decode_code(),
         ]
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
 
