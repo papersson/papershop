@@ -551,48 +551,56 @@ def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spok
                  snd_inputs: dict[str, str]) -> Path:
     """Mix, encode in parallel silence-cut ADTS pieces, and commit a sound cache entry."""
     work = film.f.begin_sound(k_snd)
-    mix, fx = sound.track(tl, spoken)
-    if tl.keys:
-        np.save(work / "fx.npy", fx)
-    cuts = frames.audio_cuts(tl.sentences, tl.keys, len(mix))
-    if _accepts_kw(frames.encode_audio, "cuts"):
-        frames.encode_audio(mix, work / "sound.aac", cuts=cuts)
-    else:
-        frames.encode_audio(mix, work / "sound.aac")
-    return film.f.commit_sound(work, k_snd, {"chapter": n, "samples": len(mix), "keys": len(tl.keys), "inputs": snd_inputs})
+    try:
+        mix, fx = sound.track(tl, spoken)
+        if tl.keys:
+            np.save(work / "fx.npy", fx)
+        cuts = frames.audio_cuts(tl.sentences, tl.keys, len(mix))
+        if _accepts_kw(frames.encode_audio, "cuts"):
+            frames.encode_audio(mix, work / "sound.aac", cuts=cuts)
+        else:
+            frames.encode_audio(mix, work / "sound.aac")
+        return film.f.commit_sound(work, k_snd, {"chapter": n, "samples": len(mix), "keys": len(tl.keys), "inputs": snd_inputs})
+    except BaseException:
+        film.f.discard_work(work)
+        raise
 
 
 async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict, k_pic: str,
                         pic_inputs: dict[str, str]) -> Path:
     """Render pic.mp4 and commit a picture cache entry with its chapter metadata."""
     work = film.f.begin_frames(k_pic)
-    async with film.cores:
-        await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
-    meta = {
-        "frames": frames.frame_count(tl),
-        "seconds": tl.seconds,
-        "keys": list(tl.keys),
-        "chapter": n,
-        "inputs": pic_inputs,
-        "sentences": [
-            {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
-            for s, (a, b) in zip(ch.sentences, tl.sentences)
-        ],
-        "screens": [
-            {
-                "start": a,
-                "end": b,
-                "box": list(box),
-                "labels": list(labels),
-                "window": who,
-                **({"view": list(view)} if view else {}),
-                **({"to": list(to)} if to else {}),
-            }
-            for who, a, b, box, view, to in stage.standing(tl, drawings)
-            if (labels := screens.labels(drawings[who.split(":")[0]].screen))
-        ],
-    }
-    return film.f.commit_frames(work, k_pic, meta)
+    try:
+        async with film.cores:
+            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+        meta = {
+            "frames": frames.frame_count(tl),
+            "seconds": tl.seconds,
+            "keys": list(tl.keys),
+            "chapter": n,
+            "inputs": pic_inputs,
+            "sentences": [
+                {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
+                for s, (a, b) in zip(ch.sentences, tl.sentences)
+            ],
+            "screens": [
+                {
+                    "start": a,
+                    "end": b,
+                    "box": list(box),
+                    "labels": list(labels),
+                    "window": who,
+                    **({"view": list(view)} if view else {}),
+                    **({"to": list(to)} if to else {}),
+                }
+                for who, a, b, box, view, to in stage.standing(tl, drawings)
+                if (labels := screens.labels(drawings[who.split(":")[0]].screen))
+            ],
+        }
+        return film.f.commit_frames(work, k_pic, meta)
+    except BaseException:
+        film.f.discard_work(work)
+        raise
 
 
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,

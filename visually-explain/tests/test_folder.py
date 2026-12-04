@@ -383,3 +383,89 @@ def test_entries_require_media_valid_metadata_and_fx_for_keys(film):
     np.save(w5 / "fx.npy", np.zeros(800, np.float32))
     e5 = film.commit_sound(w5, "s_withkeys", snd_meta)
     assert film.cached_sound("s_withkeys") == e5
+
+
+def test_tidy_respects_flock_not_age_for_live_and_killed_work(tmp_path):
+    """Brief 8 #7: tidy never deletes a live process's work dir even when aged past `old`,
+    and deletes a killed process's abandoned work dir even when brand new."""
+    import signal
+    import subprocess
+    import sys
+
+    root = tmp_path / "film"
+    f = folder.Folder(root)
+    pkg_root = str(folder._CODE.parent)
+    env = {**os.environ, "PYTHONPATH": pkg_root}
+
+    # 1. Live subprocess creates a work dir, ages it to year 2001 (far older than old=600), and waits
+    ready_file = tmp_path / "live_work.txt"
+    go_file = tmp_path / "go.txt"
+    live_script = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "from film import folder\n"
+        "from film.pictures import frames\n"
+        f"f = folder.Folder(Path({str(root)!r}))\n"
+        "w = f.begin_frames('live_k')\n"
+        "(w / 'pic.mp4').write_bytes(b'pic')\n"
+        "os.utime(w, (1e9, 1e9))\n"
+        f"Path({str(ready_file)!r}).write_text(str(w))\n"
+        f"while not Path({str(go_file)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+        "f.commit_frames(w, 'live_k', {'frames': 32, 'seconds': 32 / frames.FPS, 'keys': [], 'chapter': 1, "
+        "'sentences': [{'text': 'Hi.', 'start': 0.6, 'end': 1.0, 'introduces': []}]})\n"
+    )
+    proc_live = subprocess.Popen([sys.executable, "-c", live_script], cwd=pkg_root, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        while not ready_file.exists():
+            assert proc_live.poll() is None, proc_live.communicate()
+            import time
+            time.sleep(0.02)
+        live_work = folder.Path(ready_file.read_text())
+        assert live_work.is_dir()
+
+        # Run tidy with both default old=600 and old=0: live work must survive despite ancient mtime
+        f.tidy(chapters=1, old=600)
+        assert live_work.is_dir()
+        f.tidy(chapters=1, old=0)
+        assert live_work.is_dir()
+
+        # Release subprocess to finish committing
+        go_file.write_text("go")
+        out, err = proc_live.communicate(timeout=30)
+        assert proc_live.returncode == 0, err
+        assert f.cached_frames("live_k") is not None
+    finally:
+        if proc_live.poll() is None:
+            proc_live.kill()
+            proc_live.wait(timeout=10)
+
+    # 2. Subprocess creates a work dir and is SIGKILLed while brand new; tidy must clean it without waiting for age
+    dead_file = tmp_path / "dead_work.txt"
+    dead_script = (
+        "import time\n"
+        "from pathlib import Path\n"
+        "from film import folder\n"
+        f"f = folder.Folder(Path({str(root)!r}))\n"
+        "w = f.begin_frames('dead_k')\n"
+        f"Path({str(dead_file)!r}).write_text(str(w))\n"
+        "time.sleep(60)\n"
+    )
+    proc_dead = subprocess.Popen([sys.executable, "-c", dead_script], cwd=pkg_root, env=env)
+    try:
+        while not dead_file.exists():
+            assert proc_dead.poll() is None
+            import time
+            time.sleep(0.02)
+        dead_work = folder.Path(dead_file.read_text())
+        os.kill(proc_dead.pid, signal.SIGKILL)
+        proc_dead.wait(timeout=10)
+    finally:
+        if proc_dead.poll() is None:
+            proc_dead.kill()
+            proc_dead.wait(timeout=10)
+
+    assert dead_work.is_dir()
+    f.tidy(chapters=1, old=600)
+    assert not dead_work.exists()

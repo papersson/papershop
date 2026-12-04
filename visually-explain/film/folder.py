@@ -9,6 +9,7 @@ keyed by the text they were made from and the code that made them. It lives in t
 from __future__ import annotations
 
 import errno
+import fcntl
 import functools
 import hashlib
 import inspect
@@ -175,6 +176,31 @@ def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
     return False, False
 
 
+def _try_remove_work(p: Path, when: float, cut: float) -> None:
+    """Remove an abandoned work directory iff no live process holds its flock.
+    Age alone never marks a locked work directory as abandoned."""
+    lock_path = p / ".lock"
+    try:
+        lf = open(lock_path, "r+b")
+    except FileNotFoundError:
+        if when < cut:
+            shutil.rmtree(p, ignore_errors=True)
+        return
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        shutil.rmtree(p, ignore_errors=True)
+    finally:
+        try:
+            lf.close()
+        except OSError:
+            pass
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -182,6 +208,8 @@ class Folder:
         self.cache = self.root / ".cache"
         self.t0 = time.monotonic()
         self.compiled_drawings: set[str] = set()
+        self._work_locks: dict[Path, object] = {}
+        self._work_lock_guard = threading.Lock()
 
     def __truediv__(self, name: str) -> Path:
         return self.root / name
@@ -302,24 +330,53 @@ class Folder:
 
     def _begin_entry(self, bucket: str, k: str) -> Path:
         (self.cache / bucket).mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
+        work = Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
+        lf = open(work / ".lock", "wb")
+        fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with self._work_lock_guard:
+            self._work_locks[work] = lf
+        return work
+
+    def _release_work_lock(self, work: Path, unlink_under: Path | None = None) -> None:
+        with self._work_lock_guard:
+            lf = self._work_locks.pop(work, None)
+        if unlink_under is not None:
+            try:
+                (unlink_under / ".lock").unlink(missing_ok=True)
+            except OSError:
+                pass
+        if lf is not None:
+            try:
+                lf.close()
+            except OSError:
+                pass
+
+    def discard_work(self, work: Path) -> None:
+        """Delete an uncommitted work directory while still holding its lock, then release the lock."""
+        shutil.rmtree(work, ignore_errors=True)
+        self._release_work_lock(work)
 
     def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
-        put(work / "meta.json", json.dumps(meta))
-        if not self._entry_complete(work, bucket):
-            shutil.rmtree(work, ignore_errors=True)
-            raise ValueError(f"cannot commit incomplete {bucket} cache entry {k}")
-        final = self.cache / bucket / k
         try:
-            os.rename(work, final)
-        except OSError as e:
-            shutil.rmtree(work, ignore_errors=True)
-            if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                raise
-            # A second run on this folder may have won the rename; accept it only if it is complete.
-            if not self._entry_complete(final, bucket):
-                raise RuntimeError(f"cache entry {final} already exists but is incomplete") from e
-        return final
+            put(work / "meta.json", json.dumps(meta))
+            if not self._entry_complete(work, bucket):
+                shutil.rmtree(work, ignore_errors=True)
+                raise ValueError(f"cannot commit incomplete {bucket} cache entry {k}")
+            final = self.cache / bucket / k
+            try:
+                os.rename(work, final)
+            except OSError as e:
+                shutil.rmtree(work, ignore_errors=True)
+                if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+                # A second run on this folder may have won the rename; accept it only if it is complete.
+                if not self._entry_complete(final, bucket):
+                    raise RuntimeError(f"cache entry {final} already exists but is incomplete") from e
+                return final
+            self._release_work_lock(work, unlink_under=final)
+            return final
+        finally:
+            self._release_work_lock(work)
 
     def cached_frames(self, k: str) -> Path | None:
         return self._cached_entry("frames", k)
@@ -374,8 +431,11 @@ class Folder:
             )
             count = {}
             for p, (when, n) in spare:
-                count[n] = count.get(n, 0) + (not p.name.startswith("."))
-                if (p.name.startswith(".") or count[n] > keep) and when < cut:
+                if p.name.startswith("."):
+                    _try_remove_work(p, when, cut)
+                    continue
+                count[n] = count.get(n, 0) + 1
+                if count[n] > keep and when < cut:
                     shutil.rmtree(p, ignore_errors=True)
 
 

@@ -258,15 +258,17 @@ def test_the_cache_keeps_what_is_used_and_the_newest_and_drops_a_killed_runs_wor
     f = make.Folder(tmp_path / "film")  # entries 0 to 6 are chapter 1's, 7 chapter 2's
     entries = [_pic_entry(f, f"k{i}", 1 + (i == 7)) for i in range(8)]
     snd0 = _snd_entry(f, "s0", 1)
-    work, fresh = f.begin_frames("k9"), f.begin_frames("k10")
+    abandoned, live = f.begin_frames("k9"), f.begin_frames("k10")
+    f._release_work_lock(abandoned)  # simulate a killed run whose flock was released by the OS
     (f / "ch1.mp4").write_bytes(b"")
     f.made(1, folder_mod.ChapterRef(entries[0], snd0))
-    for age, p in enumerate([*entries, work]):  # entries[0] the oldest of all; work as old as the rest
+    for age, p in enumerate([*entries, live]):  # entries[0] the oldest; live work aged too, yet still locked
         os.utime(p, (1e9 + age, 1e9 + age))
     f.tidy(chapters=2)
     left = sorted(p.name for p in (f.cache / "frames").iterdir())
-    # the one in use, chapter 1's three newest spare ones, chapter 2's one, and a run's work still going
-    assert left == sorted(e.name for e in [entries[0], *entries[4:8], fresh])
+    # the one in use, chapter 1's three newest spare ones, chapter 2's one, and the locked live run's work
+    assert left == sorted(e.name for e in [entries[0], *entries[4:8], live])
+    f.discard_work(live)
 
 
 def test_two_tidies_at_once_pass_over_what_the_other_removes(tmp_path):
