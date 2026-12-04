@@ -494,7 +494,7 @@ def _run_check(
     repeat: int = 1,
     unit: str = "sentence",
     load_gate: float = 999.0,
-    budget: str = "one_word=2.0,no_change=1.5,margin=0.3",
+    budget: str = "nothing=1.0,one_word=4.0,pose=3.0",
 ) -> tuple[int, dict, str, str]:
     cmd = [
         sys.executable,
@@ -678,7 +678,7 @@ class TestRewriteProofFaults(unittest.TestCase):
 
     def test_fault_10_over_budget_sleeps(self) -> None:
         tool = self._checkout("f10", fault="over_budget_sleeps")
-        rc, data, _, _ = _run_check(tool, "l", self.work / "f10.json", budget="one_word=2.0,no_change=1.5,margin=0.3")
+        rc, data, _, _ = _run_check(tool, "l", self.work / "f10.json", budget="nothing=1.0,one_word=4.0,pose=3.0")
         sc = data["scenarios"][0]
         self.assertNotEqual(rc, 0)
         self.assertTrue(sc["consistent"])

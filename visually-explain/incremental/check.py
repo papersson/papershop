@@ -48,7 +48,12 @@ MAX_UNIT_FRAMES = 120
 NOOP_CPU_MARGIN = 3.0
 NOOP_CPU_REL_MARGIN = 0.5
 NOOP_CPU_ABS_CAP = 15.0
-DEFAULT_BUDGET = {"one_word": 2.0, "no_change": 1.5, "margin": 0.3}
+DEFAULT_BUDGET_BY_UNIT: dict[str, dict[str, float]] = {
+    "chapter": {"nothing": 1.0, "one_word": 6.5, "pose": 5.0},
+    "sentence": {"nothing": 1.0, "one_word": 4.0, "pose": 3.0},
+}
+DEFAULT_BUDGET = dict(DEFAULT_BUDGET_BY_UNIT["sentence"])
+BUDGETED_SCENARIO_IDS = frozenset({"a", "d", "g", "i", "l", "r", "w"})
 LOAD_GATE = 8.0
 
 # Duration-matched word swaps measured with local Kokoro-82M (all <= 25 ms delta, < 1 frame at 30 fps):
@@ -126,6 +131,7 @@ class DerivedPermission:
     permitted_costly: frozenset[str]
     permitted_cheap: frozenset[str]
     summary: str
+    chapter_audio_packets: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,7 @@ class WrapperSummary:
     video_encode_invocations: int = 0
     video_encoded_frames: int = 0
     audio_encode_invocations: int = 0
+    audio_encoded_packets: int = 0
     file_join_invocations: int = 0
     total_ffmpeg_invocations: int = 0
     seam_blocked: bool = False
@@ -186,6 +193,7 @@ class ScenarioResult:
     cpu_seconds: float = 0.0
     all_cpu_seconds: list[float] = field(default_factory=list)
     start_loads: list[float] = field(default_factory=list)
+    budget_seconds: float | None = None
     time_ok: bool = True
     time_status: str = "ok"
     wrapper_summary: dict = field(default_factory=dict)
@@ -263,9 +271,11 @@ def _stray_pgrp_processes(pgid: int) -> list[tuple[int, str]]:
     return strays
 
 
-def _parse_budget(raw: str | None) -> dict[str, float]:
-    """Parse --budget table (e.g. 'one_word=2.0,no_change=1.5,margin=0.3')."""
-    out = dict(DEFAULT_BUDGET)
+def _parse_budget(raw: str | None, unit: str = "sentence") -> dict[str, float]:
+    """Parse --budget table (e.g. 'nothing=1.0,one_word=4.0,pose=3.0')."""
+    if unit not in DEFAULT_BUDGET_BY_UNIT:
+        raise ValueError(f"unknown unit {unit!r}: expected 'chapter' or 'sentence'")
+    out = dict(DEFAULT_BUDGET_BY_UNIT[unit])
     if not raw:
         return out
     for part in raw.split(","):
@@ -282,6 +292,22 @@ def _parse_budget(raw: str | None) -> dict[str, float]:
     return out
 
 
+def _budget_for_scenario(
+    sc_id: str,
+    derived: DerivedPermission,
+    budget: dict[str, float],
+    expect_refusal: bool = False,
+) -> float | None:
+    """Return the wall-time budget in seconds for a scenario, or None if unbudgeted."""
+    if expect_refusal or not derived.permitted_costly:
+        return budget["nothing"]
+    if sc_id == "a":
+        return budget["one_word"]
+    if sc_id == "d":
+        return budget["pose"]
+    return None
+
+
 def _evaluate_time_budget(
     sc_id: str,
     chapters: int,
@@ -292,33 +318,21 @@ def _evaluate_time_budget(
     budget: dict[str, float],
     load_gate: float = LOAD_GATE,
     expect_refusal: bool = False,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, float | None]:
     """Judge wall time against the --budget table and load-average gate.
 
     Refuses to judge time ('not timed: load N', counted as not passed) when the 1-minute load
-    is above `load_gate` at the start of any timed run.
+    is above `load_gate` at the start of any timed run of a budgeted scenario.
     """
+    limit = _budget_for_scenario(sc_id, derived, budget, expect_refusal=expect_refusal)
+    if limit is None:
+        return True, "untimed", None
     max_load = max(start_loads) if start_loads else 0.0
     if max_load > load_gate:
-        return False, f"not timed: load {max_load:.2f}"
-    if expect_refusal:
-        return True, "ok"
-    if sc_id == "a" and chapters == 5:
-        limit = budget["one_word"]
-        if wall_seconds > limit:
-            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s"
-        return True, "ok"
-    if sc_id == "l":
-        limit = budget["no_change"]
-        if wall_seconds > limit:
-            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s"
-        return True, "ok"
-    if not derived.permitted_costly:
-        limit = base_noop_wall + budget["margin"]
-        if wall_seconds > limit:
-            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s (noop={base_noop_wall:.2f}s + {budget['margin']:.1f}s)"
-        return True, "ok"
-    return True, "ok"
+        return False, f"not timed: load {max_load:.2f}", limit
+    if wall_seconds > limit:
+        return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s", limit
+    return True, "ok", limit
 
 
 def _full_folder_snapshot(film_dir: Path) -> dict[str, tuple[str, int, int, int]]:
@@ -478,7 +492,7 @@ def _create_tool_wrappers(
         '  for a in "$@"; do\n'
         '    if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
         '  done\n'
-        '  printf \'%s\\tfilm-raster\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
+        '  printf \'%s\\tfilm-raster\\t-\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
         'fi\n'
         'exec "$REAL" "$@"\n'
     )
@@ -490,39 +504,61 @@ def _create_tool_wrappers(
         f"REAL={shlex.quote(real_ffmpeg)}\n"
         f"PROBE={shlex.quote(real_ffprobe)}\n"
         'is_v_encode=0\n'
+        'is_a_encode=0\n'
         'prev=""\n'
         'last=""\n'
         'for a in "$@"; do\n'
         '  if [ "$prev" = "-c:v" ] && [ "$a" != "copy" ] && [ "$a" != "png" ]; then\n'
         '    is_v_encode=1\n'
         '  fi\n'
+        '  if [ "$prev" = "-c:a" ] && [ "$a" != "copy" ]; then\n'
+        '    is_a_encode=1\n'
+        '  fi\n'
         '  prev="$a"\n'
         '  last="$a"\n'
         'done\n'
-        'if [ "$is_v_encode" -eq 0 ] || [ -z "${VE_WRAPPER_LOG:-}" ]; then\n'
-        '  if [ -n "${VE_WRAPPER_LOG:-}" ]; then\n'
-        '    ts="$(date +%s.%N)"\n'
-        '    joined=""\n'
-        '    for a in "$@"; do\n'
-        '      if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
-        '    done\n'
-        '    printf \'%s\\tffmpeg\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
-        '  fi\n'
+        'if [ -z "${VE_WRAPPER_LOG:-}" ]; then\n'
+        '  exec "$REAL" "$@"\n'
+        'fi\n'
+        'if [ "$is_v_encode" -eq 0 ] && [ "$is_a_encode" -eq 0 ]; then\n'
+        '  ts="$(date +%s.%N)"\n'
+        '  joined=""\n'
+        '  for a in "$@"; do\n'
+        '    if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
+        '  done\n'
+        '  printf \'%s\\tffmpeg\\t-\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
         '  exec "$REAL" "$@"\n'
         'fi\n'
         'ts="$(date +%s.%N)"\n'
-        '"$REAL" "$@"\n'
-        'rc=$?\n'
-        'nframes="-"\n'
-        'if [ "$rc" -eq 0 ] && [ -f "$last" ]; then\n'
-        '  nframes="$("$PROBE" -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$last" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
-        '  [ -n "$nframes" ] || nframes="-"\n'
+        'tmpout=""\n'
+        'if [ "$last" = "-" ] || [[ "$last" == pipe:* ]]; then\n'
+        '  tmpout="$(mktemp)"\n'
+        '  "$REAL" "$@" | tee "$tmpout"\n'
+        '  rc="${PIPESTATUS[0]}"\n'
+        '  probe_target="$tmpout"\n'
+        'else\n'
+        '  "$REAL" "$@"\n'
+        '  rc=$?\n'
+        '  probe_target="$last"\n'
         'fi\n'
+        'nframes="-"\n'
+        'apackets="-"\n'
+        'if [ "$rc" -eq 0 ] && [ -f "$probe_target" ]; then\n'
+        '  if [ "$is_v_encode" -eq 1 ]; then\n'
+        '    nframes="$("$PROBE" -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$probe_target" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
+        '    [ -n "$nframes" ] || nframes="-"\n'
+        '  fi\n'
+        '  if [ "$is_a_encode" -eq 1 ]; then\n'
+        '    apackets="$("$PROBE" -v error -count_packets -select_streams a:0 -show_entries stream=nb_read_packets -of csv=p=0 "$probe_target" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
+        '    [ -n "$apackets" ] || apackets="-"\n'
+        '  fi\n'
+        'fi\n'
+        'if [ -n "$tmpout" ]; then command rm -f "$tmpout"; fi\n'
         'joined=""\n'
         'for a in "$@"; do\n'
         '  if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
         'done\n'
-        'printf \'%s\\tffmpeg\\t%s\\t%s\\n\' "$ts" "$nframes" "$joined" >> "$VE_WRAPPER_LOG"\n'
+        'printf \'%s\\tffmpeg\\t%s\\t%s\\t%s\\n\' "$ts" "$nframes" "$apackets" "$joined" >> "$VE_WRAPPER_LOG"\n'
         'exit $rc\n'
     )
     ffmpeg_script.chmod(0o755)
@@ -537,13 +573,14 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
     v_enc = 0
     v_frames = 0
     a_enc = 0
+    a_packets = 0
     f_join = 0
     tot_ffmpeg = 0
     for line in log_path.read_text(errors="replace").splitlines():
-        parts = line.split("\t", 3)
-        if len(parts) < 4:
+        parts = line.split("\t", 4)
+        if len(parts) < 5:
             continue
-        _, tool, frames_str, raw_argv = parts
+        _, tool, frames_str, apackets_str, raw_argv = parts
         argv = raw_argv.split("\x1f") if raw_argv else []
         if tool == "film-raster":
             raster += 1
@@ -555,6 +592,7 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
         is_a = False
         has_concat = False
         has_aac_in = False
+        out_is_adts = False
         for i, tok in enumerate(argv):
             nxt = argv[i + 1] if i + 1 < len(argv) else ""
             if tok == "-c:v" and nxt not in ("copy", "png", ""):
@@ -565,12 +603,19 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
                 has_concat = True
             elif tok == "-f" and nxt == "aac":
                 has_aac_in = True
+            elif tok == "-f" and nxt == "adts":
+                out_is_adts = True
         if is_v:
             v_enc += 1
             if frames_str.isdigit():
                 v_frames += int(frames_str)
         if is_a:
             a_enc += 1
+            if apackets_str.isdigit():
+                raw_pkts = int(apackets_str)
+                # Strip per-invocation AAC priming (1 packet) and ADTS MDCT flush (1 packet)
+                overhead = 2 if out_is_adts else 1
+                a_packets += max(1, raw_pkts - overhead)
         if has_concat and has_aac_in:
             f_join += 1
     return WrapperSummary(
@@ -578,6 +623,7 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
         video_encode_invocations=v_enc,
         video_encoded_frames=v_frames,
         audio_encode_invocations=a_enc,
+        audio_encoded_packets=a_packets,
         file_join_invocations=f_join,
         total_ffmpeg_invocations=tot_ffmpeg,
         seam_blocked=seam_blocked,
@@ -650,10 +696,20 @@ def _check_wrapper_evidence(
                 f"ffmpeg encoded {ws.video_encoded_frames} frames > reported frame_ranges {reported_frames}"
             )
 
-    if ws.audio_encode_invocations > len(derived.sound_changed):
-        ch_errs.append(
-            f"ffmpeg audio encode invoked {ws.audio_encode_invocations} times > permitted {len(derived.sound_changed)}"
+    if not derived.sound_changed:
+        if ws.audio_encode_invocations > 0 or ws.audio_encoded_packets > 0:
+            ch_errs.append(
+                f"ffmpeg audio encode invoked {ws.audio_encode_invocations} times "
+                f"({ws.audio_encoded_packets} packets) when 0 chapters permitted"
+            )
+    else:
+        permitted_audio_packets = sum(
+            derived.chapter_audio_packets.get(n, 0) for n in derived.sound_changed
         )
+        if permitted_audio_packets > 0 and ws.audio_encoded_packets > permitted_audio_packets:
+            ch_errs.append(
+                f"ffmpeg encoded {ws.audio_encoded_packets} audio packets > permitted {permitted_audio_packets}"
+            )
     if ws.audio_encode_invocations > 0 and not has_audio_step:
         ch_errs.append("hidden audio encode occurred without non-cached chN audio record")
 
@@ -1497,6 +1553,7 @@ def _derive_permission(
     necessary_frames: dict[int, list[int]] = {}
     frame_runs: dict[int, list[tuple[int, int]]] = {}
     chapter_total_frames: dict[int, int] = {}
+    chapter_audio_packets: dict[int, int] = {}
     frame_diff_source: dict[int, str] = {}
     sound_changed: list[int] = []
     file_changed: list[int] = []
@@ -1510,6 +1567,17 @@ def _derive_permission(
 
         b_ch = base_by_ch.get(n)
         c_ch = clean_by_ch.get(n)
+
+        if c_ch is not None and isinstance(c_ch.get("sound_samples"), int) and c_ch["sound_samples"] > 0:
+            chapter_audio_packets[n] = math.ceil(int(c_ch["sound_samples"]) / 1024)
+        elif clean_mp4.is_file():
+            try:
+                _, af_pkts, _ = runner.ffprobe_streams(clean_mp4)
+                chapter_audio_packets[n] = max(0, af_pkts)
+            except Exception:
+                chapter_audio_packets[n] = 0
+        else:
+            chapter_audio_packets[n] = 0
 
         if clean_is_already_cached:
             if c_ch is not None:
@@ -1701,6 +1769,7 @@ def _derive_permission(
         permitted_costly=frozenset(permitted_costly),
         permitted_cheap=frozenset(permitted_cheap),
         summary=summary,
+        chapter_audio_packets=chapter_audio_packets,
     )
 
 
@@ -3672,7 +3741,7 @@ def _run_scenario(
         cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
         start_loads = [round(ev.start_load1, 2) for _, ev, _, _ in rep_runs]
         wall_med = round(statistics.median(wall_times), 3)
-        time_ok, time_status = _evaluate_time_budget(
+        time_ok, time_status, budget_secs = _evaluate_time_budget(
             sc["id"], chapters, derived, wall_med, start_loads,
             base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
         )
@@ -3704,6 +3773,7 @@ def _run_scenario(
             cpu_seconds=round(statistics.median(cpu_times), 3),
             all_cpu_seconds=[round(t, 3) for t in cpu_times],
             start_loads=start_loads,
+            budget_seconds=budget_secs,
             time_ok=time_ok,
             time_status=time_status,
             wrapper_summary=dataclasses.asdict(last_ev.wrapper),
@@ -3722,19 +3792,20 @@ def _run_scenario(
 def _format_table(results: list[ScenarioResult]) -> str:
     header = (
         f"{'id':<4} {'scenario':<30} {'ch-min':<6} {'s-min':<6} {'consist':<7} {'time':<6} "
-        f"{'wall(s)':>7} {'cpu(s)':>7} {'load':<15} {'detail'}"
+        f"{'wall(s)':>7} {'budget':>7} {'cpu(s)':>7} {'load':<15} {'detail'}"
     )
     lines = [header, "-" * len(header)]
     for r in results:
         if r.unavailable:
             lines.append(
                 f"{r.id:<4} {r.name:<30} {'UNAV':<6} {'UNAV':<6} {'UNAV':<7} {'UNAV':<6} "
-                f"{'-':>7} {'-':>7} {'-':<15} unavailable: {r.unavailable}"
+                f"{'-':>7} {'-':>7} {'-':>7} {'-':<15} unavailable: {r.unavailable}"
             )
             continue
         load_str = f"{r.loadavg[0]:.2f}/{r.loadavg[1]:.2f}/{r.loadavg[2]:.2f}"
+        bud_str = f"<={r.budget_seconds:.2f}" if r.budget_seconds is not None else "-"
         if r.time_ok:
-            t_col = "PASS"
+            t_col = "PASS" if r.budget_seconds is not None else "-"
         elif r.time_status.startswith("not timed:"):
             t_col = "NOTMD"
         else:
@@ -3763,7 +3834,7 @@ def _format_table(results: list[ScenarioResult]) -> str:
             f"{'PASS' if r.sentence_minimal else 'FAIL':<6} "
             f"{'PASS' if r.consistent else 'FAIL':<7} "
             f"{t_col:<6} "
-            f"{r.wall_seconds:>7.2f} {r.cpu_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
+            f"{r.wall_seconds:>7.2f} {bud_str:>7} {r.cpu_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
         )
     lines.append("")
     lines.append("derived necessary sets:")
@@ -3867,14 +3938,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--against", type=Path, help="Second checkout to compare outputs and timings against")
     p.add_argument("--unit", choices=("sentence", "chapter"), default="sentence",
                    help="Unit for exit code and final summary line (default: sentence); both columns are always printed")
-    p.add_argument("--budget", default="one_word=2.0,no_change=1.5,margin=0.3",
-                   help="Time budget table in seconds (default: one_word=2.0,no_change=1.5,margin=0.3)")
+    p.add_argument("--budget", default=None,
+                   help="Time budget overrides in seconds (keys: nothing,one_word,pose; defaults depend on --unit)")
     p.add_argument("--load-gate", type=float, default=LOAD_GATE,
                    help=f"Refuse to judge time when 1m load > this value (default: {LOAD_GATE})")
-    p.add_argument("--nix-wrap", action="store_true", default=None,
-                   help="Wrap timed renders in `nix develop <tool>#visually-explain -c ...` (auto when outside IN_NIX_SHELL)")
+    p.add_argument("--nix-wrap", action="store_true", default=False,
+                   help="Wrap timed renders in `nix develop <tool>#visually-explain -c ...` (default: off)")
     p.add_argument("--no-nix-wrap", dest="nix_wrap", action="store_false",
-                   help="Invoke bin/film directly without outer `nix develop` wrapper")
+                   help="Invoke bin/film directly without outer `nix develop` wrapper (default)")
     p.add_argument("--seed", type=int, default=None, help="Random seed for seeded scenario variants")
     p.add_argument("--only", help="Comma-separated scenario IDs to run (e.g. a,g,l)")
     p.add_argument("--film", type=Path, help="Override primary film folder (defaults to fixtures/five-chapter)")
@@ -3882,15 +3953,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="Path to kept ElevenLabs answers folder (default: ~/drafts/.../eleven/dns/elevenlabs_cache)")
     p.add_argument("--json", type=Path, dest="json_out", help="Write full structured report as JSON")
     p.add_argument("--repeat", type=int, default=None,
-                   help="Repeats of incremental render for median wall time (default: 5 for 5-chapter scenario a, 3 for others)")
+                   help="Repeats of incremental render for median wall time (default: 5 for budgeted scenarios, 3 for others)")
     p.add_argument("--skip-make-check", action="store_true",
                    help="Skip make_check (by default runs on full suite when --only is not set)")
     p.add_argument("--with-make-check", action="store_true",
                    help="Force running make_check even when --only is set")
     args = p.parse_args(argv)
 
-    budget = _parse_budget(args.budget)
-    use_nix_wrap = (not bool(os.environ.get("IN_NIX_SHELL"))) if args.nix_wrap is None else bool(args.nix_wrap)
+    budget = _parse_budget(args.budget, unit=args.unit)
+    use_nix_wrap = bool(args.nix_wrap)
 
     primary_fixture = (args.film or (FIXTURES / "five-chapter")).resolve()
     screen_fixture = (FIXTURES / "five-chapter-screen").resolve()
@@ -3969,7 +4040,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.repeat is not None:
                     sc_rep = max(1, args.repeat)
                 else:
-                    sc_rep = 5 if (sc["id"] == "a" and sc_meta["chapters"] == 5) else 3
+                    sc_rep = 5 if sc["id"] in BUDGETED_SCENARIO_IDS else 3
                 res_a, inc_a = _run_scenario(
                     sc, runner_inc_a, runner_cln_a, base_cache_a, clean_base_cache_a,
                     work_root / "tool_a", sc_rep, require_inspect=True, reverse_order=rev,

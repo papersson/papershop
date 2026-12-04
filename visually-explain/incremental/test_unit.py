@@ -18,6 +18,7 @@ def _make_derived(
     nec_frames: dict[int, list[int]] | None = None,
     total_frames: dict[int, int] | None = None,
     sound_changed: list[int] | None = None,
+    audio_packets: dict[int, int] | None = None,
     file_changed: list[int] | None = None,
     film_changed: bool = False,
     cheap: frozenset[str] = frozenset(),
@@ -52,6 +53,7 @@ def _make_derived(
         permitted_costly=frozenset(costly),
         permitted_cheap=cheap,
         summary="test",
+        chapter_audio_packets=audio_packets if audio_packets is not None else {n: 100 for n in sound_changed},
     )
 
 
@@ -157,31 +159,60 @@ class TestExitVerdict(unittest.TestCase):
 
 class TestTimeBudgetAndProcessGroup(unittest.TestCase):
     def test_budget_rules_and_load_gate(self) -> None:
-        budget = check._parse_budget("one_word=2.0,no_change=1.5,margin=0.3")
+        b_ch = check._parse_budget(None, unit="chapter")
+        b_sent = check._parse_budget(None, unit="sentence")
+        self.assertEqual(b_ch, {"nothing": 1.0, "one_word": 6.5, "pose": 5.0})
+        self.assertEqual(b_sent, {"nothing": 1.0, "one_word": 4.0, "pose": 3.0})
+
         d_one = _make_derived(spoken={3: [0]}, file_changed=[3], film_changed=True)
+        d_pose = _make_derived(nec_frames={3: [10]}, file_changed=[3], film_changed=True)
         d_none = _make_derived()
 
-        ok, st = check._evaluate_time_budget("a", 5, d_one, 1.95, [2.0, 3.0], 0.5, budget)
+        ok, st, lim = check._evaluate_time_budget("a", 5, d_one, 6.4, [2.0], 0.5, b_ch)
         self.assertTrue(ok, st)
-        ok, st = check._evaluate_time_budget("a", 5, d_one, 2.05, [2.0, 3.0], 0.5, budget)
+        self.assertEqual(lim, 6.5)
+        ok, st, lim = check._evaluate_time_budget("a", 5, d_one, 6.6, [2.0], 0.5, b_ch)
         self.assertFalse(ok)
         self.assertIn("over budget", st)
 
-        ok, st = check._evaluate_time_budget("l", 5, d_none, 1.49, [1.0], 1.49, budget)
+        ok, st, lim = check._evaluate_time_budget("a", 5, d_one, 3.9, [2.0], 0.5, b_sent)
         self.assertTrue(ok, st)
-        ok, st = check._evaluate_time_budget("l", 5, d_none, 1.55, [1.0], 1.55, budget)
+        self.assertEqual(lim, 4.0)
+        ok, st, lim = check._evaluate_time_budget("a", 5, d_one, 4.1, [2.0], 0.5, b_sent)
         self.assertFalse(ok)
         self.assertIn("over budget", st)
 
-        ok, st = check._evaluate_time_budget("g", 5, d_none, 0.85, [1.0], 0.6, budget)
+        ok, st, lim = check._evaluate_time_budget("d", 5, d_pose, 4.9, [1.0], 0.5, b_ch)
         self.assertTrue(ok, st)
-        ok, st = check._evaluate_time_budget("g", 5, d_none, 0.95, [1.0], 0.6, budget)
+        self.assertEqual(lim, 5.0)
+        ok, st, lim = check._evaluate_time_budget("d", 5, d_pose, 3.1, [1.0], 0.5, b_sent)
         self.assertFalse(ok)
+        self.assertEqual(lim, 3.0)
+
+        ok, st, lim = check._evaluate_time_budget("l", 5, d_none, 0.99, [1.0], 0.99, b_sent)
+        self.assertTrue(ok, st)
+        self.assertEqual(lim, 1.0)
+        ok, st, lim = check._evaluate_time_budget("g", 5, d_none, 1.05, [1.0], 0.6, b_sent)
+        self.assertFalse(ok)
+        self.assertEqual(lim, 1.0)
         self.assertIn("over budget", st)
 
-        ok, st = check._evaluate_time_budget("l", 5, d_none, 0.5, [8.5], 0.5, budget)
+        # Unbudgeted scenario
+        ok, st, lim = check._evaluate_time_budget("f", 5, d_pose, 25.0, [1.0], 0.5, b_ch)
+        self.assertTrue(ok, st)
+        self.assertIsNone(lim)
+
+        # Load gate refuses high load on budgeted scenarios
+        ok, st, lim = check._evaluate_time_budget("l", 5, d_none, 0.5, [8.5], 0.5, b_sent)
         self.assertFalse(ok)
         self.assertEqual(st, "not timed: load 8.50")
+        self.assertEqual(lim, 1.0)
+
+        # Table prints budget beside wall time
+        r = _make_result(sc_id="a", wall_seconds=3.5)
+        r.budget_seconds = 6.5
+        tbl = check._format_table([r])
+        self.assertIn("<=6.50", tbl)
 
     def test_stray_pgrp_detects_surviving_child(self) -> None:
         import os
@@ -405,6 +436,39 @@ class TestExternalEvidence(unittest.TestCase):
         _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
         self.assertTrue(any("encoded 600 frames > permitted" in e for e in s_errs), s_errs)
         self.assertTrue(any("encoded 600 frames > reported" in e for e in s_errs), s_errs)
+
+    def test_parallel_audio_packets_bounded_by_amount_not_starts(self) -> None:
+        import tempfile
+        derived_aud = _make_derived(sound_changed=[1], audio_packets={1: 1400})
+        recs = [{"step": "ch1 audio"}]
+        # 17 parallel ADTS pieces totalling 1400 net packets: PASS
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "w.log"
+            lines = []
+            # 16 pieces of 80 packets (raw=82) + 1 piece of 120 packets (raw=122) = 1400 net
+            for _ in range(16):
+                lines.append("1.0\tffmpeg\t-\t82\t-f\x1ff32le\x1f-i\x1f-\x1f-c:a\x1faac\x1f-f\x1fadts\x1f-")
+            lines.append("1.0\tffmpeg\t-\t122\t-f\x1ff32le\x1f-i\x1f-\x1f-c:a\x1faac\x1f-f\x1fadts\x1f-")
+            log.write_text("\n".join(lines) + "\n")
+            ws = check._parse_wrapper_log(log)
+            self.assertEqual(ws.audio_encode_invocations, 17)
+            self.assertEqual(ws.audio_encoded_packets, 1400)
+            ch_errs, _ = check._check_wrapper_evidence(ws, derived_aud, recs)
+            self.assertEqual(ch_errs, [])
+
+            # Encoding an extra piece (+80 packets -> 1480 > 1400): FAIL
+            lines.append("1.0\tffmpeg\t-\t82\t-f\x1ff32le\x1f-i\x1f-\x1f-c:a\x1faac\x1f-f\x1fadts\x1f-")
+            log.write_text("\n".join(lines) + "\n")
+            ws_over = check._parse_wrapper_log(log)
+            self.assertEqual(ws_over.audio_encoded_packets, 1480)
+            ch_errs2, _ = check._check_wrapper_evidence(ws_over, derived_aud, recs)
+            self.assertTrue(any("audio packets > permitted 1400" in e for e in ch_errs2), ch_errs2)
+
+        # When 0 chapters changed sound, even 1 audio encode fails
+        derived_none = _make_derived()
+        ws_sneak = check.WrapperSummary(audio_encode_invocations=1, audio_encoded_packets=1)
+        ch_errs3, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
+        self.assertTrue(any("ffmpeg audio encode invoked 1 times" in e for e in ch_errs3), ch_errs3)
 
     def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
         import urllib.error
