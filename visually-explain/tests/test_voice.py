@@ -1,11 +1,19 @@
-"""ElevenLabs voice integration: --voice, voice.txt, caches, concurrency, key/TLS errors, and no-network stubs."""
+"""ElevenLabs voice integration: --voice, voice.txt, caches, locks, secrecy, drain, pace, lint/score, no-network."""
 from __future__ import annotations
 
 import asyncio
 import base64
 import hashlib
+import inspect
+import io
 import json
+import math
+import os
+import socket
 import ssl
+import stat
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -15,9 +23,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from film import cast, folder, make, sound, story, words, writers
+from film import cast, checked, folder, lint, make, score, sound, story, words, writers
 from film.pictures import frames, stage
-from test_make import ONE_PLAN, chapter_text
+from test_make import ONE_PLAN, TWO_PLAN, chapter_text
+import test_ways
 
 
 def pcm_tone(seconds: float = 0.6, freq: float = 220.0) -> str:
@@ -31,7 +40,8 @@ def pcm_tone(seconds: float = 0.6, freq: float = 220.0) -> str:
     return base64.b64encode(pcm).decode("ascii")
 
 
-def eleven_reply(text: str, *, freq: float = 220.0, align_text: str | None = None) -> dict:
+def eleven_reply(text: str, *, freq: float = 220.0, align_text: str | None = None,
+                 extra_end_punct: float = 0.0) -> dict:
     """Build a synthetic ElevenLabs /with-timestamps JSON response for `text`."""
     shown = text if align_text is None else align_text
     chars = list(shown)
@@ -39,6 +49,8 @@ def eleven_reply(text: str, *, freq: float = 220.0, align_text: str | None = Non
     step = dur / max(1, len(chars))
     starts = [round(0.05 + i * step, 4) for i in range(len(chars))]
     ends = [round(0.05 + (i + 1) * step, 4) for i in range(len(chars))]
+    if extra_end_punct and ends:
+        ends[-1] = round(dur + 0.1 + extra_end_punct, 4)
     return {
         "audio_base64": pcm_tone(dur, freq=freq),
         "alignment": {
@@ -47,6 +59,86 @@ def eleven_reply(text: str, *, freq: float = 220.0, align_text: str | None = Non
             "character_end_times_seconds": ends,
         },
     }
+
+
+def _local_ask(text: str, freq: float = 180.0):
+    ws = story.split_words(text)
+    audio = np.frombuffer(base64.b64decode(pcm_tone(0.4, freq=freq)), "<i2").astype(np.float32) / 32768.0
+    return audio, [(w, 0.05 + 0.03 * i, 0.07 + 0.03 * i) for i, w in enumerate(ws)]
+
+
+def _sized_chapter(n_sentences: int, words_per_sentence: int = 10, beats: int = 3, *,
+                   prefix: str = "s", extra_words: int = 0) -> str:
+    """Build a valid chapter with `n_sentences * words_per_sentence + extra_words` spoken words."""
+    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+    per = max(1, (n_sentences + beats - 1) // beats)
+    filler = " ".join(f"w{k}" for k in range(max(0, words_per_sentence - 3)))
+    lines = []
+    for i in range(n_sentences):
+        if i % per == 0 and i // per < beats:
+            lines.append(f"B Beat {i // per + 1}.")
+        tail = " ".join(f"x{k}" for k in range(extra_words)) if i == n_sentences - 1 and extra_words else ""
+        sent = " ".join(p for p in ("Tag", "table", filler, f"{prefix}{i}", tail) if p) + "."
+        lines.append(f"S {sent}")
+        lines.append(used[i % 4])
+    return "\n".join(lines) + "\n"
+
+
+def _stub_film_pipeline(monkeypatch, *, chapter_fn=None, plan_text: str = ONE_PLAN, chapters_n: int = 1):
+    """Stub writers, drawings, stage, frames, sound so make/render/redo run fast with real words.speak."""
+    starts = []
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: starts.append("local"))
+    monkeypatch.setattr(writers, "plan", lambda req, mins, src=None, log=print, on_line=None, audience=None, warn="": (
+        story.parse_plan(plan_text, chapters_n), plan_text))
+
+    def default_chapter(plan, n, log=print, on_line=None, request="", audience=None, warn="", pace=1.0, **k):
+        text = chapter_text("slot" if "note" in plan.heads[n - 1].point else "table")
+        if pace != 1.0:
+            text = _sized_chapter(12, 10, beats=3, prefix=f"c{n}s")
+        if on_line:
+            for line in text.splitlines():
+                on_line(line)
+        return story.parse_chapter(text, plan, n, pace=pace), text
+
+    monkeypatch.setattr(writers, "chapter", chapter_fn or default_chapter)
+    monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: "circle 0 0 10")
+    monkeypatch.setattr(folder.Folder, "drawing", lambda self, text, m: f"drawing of {m.id}")
+    monkeypatch.setattr(cast, "look", lambda plan: cast.Look(
+        {"paper": "#f6f3ec", "ink": "#1d2433", "accent": "#e4572e", "field": "#e4572e", "accent2": "#e8e3d9", "muted": "#6e7681"},
+        3.0, 0))
+    monkeypatch.setattr(stage, "stage", lambda ch, plan, drawings, spoken, look, *a: stage.Timeline(
+        seconds=62.0, sentences=tuple((1.0 + 3.0 * k, 3.0 + 3.0 * k) for k in range(len(ch.sentences))),
+        keys=(), look=look, tracks=()))
+    monkeypatch.setattr(frames, "render", lambda tl, drawings, out: out.write_bytes(b"pic"))
+    monkeypatch.setattr(frames, "encode_audio", lambda samples, out: out.write_bytes(b"aac"))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+    monkeypatch.setattr(sound, "track", lambda tl, spoken: (
+        np.zeros(frames.frame_count(tl) * 800, np.float32), np.zeros(frames.frame_count(tl) * 800, np.float32)))
+    return starts
+
+
+def _run_cli(monkeypatch, argv, capfd):
+    monkeypatch.setattr(make.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
+    with pytest.raises(SystemExit) as exc:
+        make.main(list(map(str, argv)))
+    io_out = capfd.readouterr()
+    return exc.value.code, io_out.out, io_out.err
+
+
+def _make_disk_film(root: Path, ch_texts: dict[int, str], plan_text: str = ONE_PLAN,
+                    voice: words.VoiceConfig | None = None) -> Path:
+    (root / "cast").mkdir(parents=True, exist_ok=True)
+    (root / "plan.txt").write_text(plan_text)
+    (root / "request.txt").write_text("tag table\n")
+    for m in ("tag", "hasher", "table", "chain"):
+        (root / "cast" / f"{m}.txt").write_text("circle 0 0 10\n")
+    for n, text in ch_texts.items():
+        (root / f"ch{n}.txt").write_text(text)
+    if voice is not None:
+        folder.put(root / "voice.txt", voice.format() + "\n")
+    return root
 
 
 @pytest.fixture(autouse=True)
@@ -58,9 +150,12 @@ def clean_eleven_state(monkeypatch):
     monkeypatch.setattr(words, "ELEVEN_RETRY_409", 0.0)
 
 
-def test_voice_flag_and_voice_txt_roundtrip(tmp_path):
+# --- Decision 8: voice flags & bad voice.txt ---------------------------------------------------------------
+
+def test_voice_flag_and_voice_txt_roundtrip_and_bad_files(monkeypatch, tmp_path, capfd):
     assert words.parse_voice(None) == words.LOCAL
     assert words.parse_voice("local") == words.LOCAL
+    assert words.read_voice(tmp_path) == words.LOCAL  # absent file means local
 
     spuds = words.parse_voice("elevenlabs")
     assert spuds == words.parse_voice("elevenlabs:spuds")
@@ -68,35 +163,53 @@ def test_voice_flag_and_voice_txt_roundtrip(tmp_path):
         "elevenlabs", "spuds", "NOpBlnGInO9m6vDvFkFC", "eleven_v4", 0.5, 0.75, 123
     )
     jon = words.parse_voice("elevenlabs:jon")
-    assert (jon.preset, jon.voice_id, jon.wpm) == ("jon", "MFZUKuGQUsGJPQjTS4wC", 144)
     mx = words.parse_voice("elevenlabs:max")
-    assert (mx.preset, mx.voice_id, mx.wpm) == ("max", "Gfpl8Yo74Is0W6cPUWWT", 133)
     custom = words.parse_voice("elevenlabs:CustomId_99")
+    assert (jon.preset, jon.voice_id, jon.wpm) == ("jon", "MFZUKuGQUsGJPQjTS4wC", 144)
+    assert (mx.preset, mx.voice_id, mx.wpm) == ("max", "Gfpl8Yo74Is0W6cPUWWT", 133)
     assert (custom.preset, custom.voice_id, custom.wpm) == (None, "CustomId_99", 123)
 
     for v in (words.LOCAL, spuds, jon, mx, custom):
-        words.write_voice(tmp_path, v)
+        folder.put(tmp_path / "voice.txt", v.format() + "\n")
         assert words.read_voice(tmp_path) == v
-        text = (tmp_path / "voice.txt").read_text()
-        assert len(text.splitlines()) == 1
+        assert len((tmp_path / "voice.txt").read_text().splitlines()) == 1
 
-    # Editable settings in voice.txt
     edited = words.parse_voice_file("elevenlabs jon eleven_v4 stability=0.4 similarity_boost=0.8\n")
     assert edited.preset == "jon" and edited.stability == 0.4 and edited.similarity_boost == 0.8
 
     for bad in ("bogus", "elevenlabs:", "elevenlabs:../bad", "elevenlabs:a/b"):
         with pytest.raises(words.VoiceError):
             words.parse_voice(bad)
-    for bad_file in (
-        "elevenlabs spuds eleven_v4 speed=1.2\n",
-        "elevenlabs spuds eleven_v4 stability=1.5\n",
-        "elevenlabs spuds eleven_v4 unknown=0.5\n",
-        "local extra\n",
-        "elevenlabs spuds\nelevenlabs jon\n",
-    ):
-        with pytest.raises(words.VoiceError):
-            words.parse_voice_file(bad_file)
 
+    # Every kind of bad voice.txt on disk: directory, dangling link, empty, whitespace, unknown words, bad bytes
+    cases = [
+        ("dir", lambda d: (d / "voice.txt").mkdir()),
+        ("dangling", lambda d: os.symlink(d / "no-such-target", d / "voice.txt")),
+        ("empty", lambda d: (d / "voice.txt").write_text("")),
+        ("blank", lambda d: (d / "voice.txt").write_text("   \n\t\n")),
+        ("unknown_engine", lambda d: (d / "voice.txt").write_text("whisper spuds\n")),
+        ("local_extra", lambda d: (d / "voice.txt").write_text("local extra\n")),
+        ("unknown_tok", lambda d: (d / "voice.txt").write_text("elevenlabs spuds eleven_v4 bogus\n")),
+        ("speed", lambda d: (d / "voice.txt").write_text("elevenlabs spuds eleven_v4 speed=1.2\n")),
+        ("bad_num", lambda d: (d / "voice.txt").write_text("elevenlabs spuds eleven_v4 stability=1.5\n")),
+        ("multiline", lambda d: (d / "voice.txt").write_text("elevenlabs spuds\nelevenlabs jon\n")),
+        ("non_utf8", lambda d: (d / "voice.txt").write_bytes(b"\xff\xfe\x00")),
+    ]
+    _stub_film_pipeline(monkeypatch)
+    for name, setup in cases:
+        d = _make_disk_film(tmp_path / f"bad_{name}", {1: _sized_chapter(15, 10)})
+        setup(d)
+        with pytest.raises(words.VoiceError) as exc:
+            words.read_voice(d)
+        msg = str(exc.value)
+        assert len(msg.splitlines()) == 1 and "voice.txt" in msg and "expected 'local' or 'elevenlabs" in msg, (name, msg)
+
+        code, out, err = _run_cli(monkeypatch, ["render", d], capfd)
+        assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+        assert "voice.txt" in err and "expected 'local' or 'elevenlabs" in err, (name, err)
+
+
+# --- Cache keys & separation -------------------------------------------------------------------------------
 
 def test_eleven_cache_key_matches_spec_and_has_no_next_text_or_speed():
     v = words.parse_voice("elevenlabs")
@@ -114,37 +227,24 @@ def test_eleven_cache_key_matches_spec_and_has_no_next_text_or_speed():
     assert words.eleven_cache_key(v.voice_id, b1) == expected
 
 
-def test_eleven_speak_decodes_pcm_and_alignment_and_caches_once(monkeypatch, tmp_path):
+def test_eleven_speak_caches_once_and_reuses_raw_cache_without_key(monkeypatch, tmp_path):
     v = words.parse_voice("elevenlabs")
     sent = "You type www.example.com and wait."
-    calls = []
-
-    def fake_post(url, key, body):
-        calls.append((url, body))
-        return eleven_reply(body["text"])
-
-    monkeypatch.setattr(words, "_eleven_post", fake_post)
+    calls, paid = [], []
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: (calls.append((url, body)), eleven_reply(body["text"]))[1])
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
 
-    keep = tmp_path / ".cache" / "voice"
-    ecache = tmp_path / "elevenlabs_cache"
-    paid = []
+    keep, ecache = tmp_path / ".cache" / "voice", tmp_path / "elevenlabs_cache"
     s1 = words.speak(sent, story.split_words(sent), keep, voice=v, eleven_cache=ecache, on_paid=paid.append)
-    assert len(calls) == 1
+    assert len(calls) == 1 and paid == [len(sent)]
     assert calls[0][0] == f"https://api.elevenlabs.io/v1/text-to-speech/{v.voice_id}/with-timestamps?output_format=pcm_24000"
-    assert paid == [len(sent)]
-    assert len(s1.starts) == len(s1.ends) == len(story.split_words(sent))
-    assert s1.starts[0] == 0.0 and all(a <= b for a, b in zip(s1.starts, s1.ends))
-    assert all(a <= b for a, b in zip(s1.starts, s1.starts[1:]))
 
-    # Second call hits .cache/voice: 0 network calls, 0 paid
     s2 = words.speak(sent, story.split_words(sent), keep, voice=v, eleven_cache=ecache, on_paid=paid.append)
     assert len(calls) == 1 and paid == [len(sent)]
     assert np.array_equal(s1.samples, s2.samples) and s1.starts == s2.starts and s1.ends == s2.ends
 
-    # Clearing .cache/voice still hits elevenlabs_cache: 0 network calls, 0 paid, key never needed
-    for f in keep.iterdir():
-        f.unlink()
+    for p in keep.iterdir():
+        p.unlink()
     monkeypatch.setattr(words, "eleven_key", lambda: None)
     s3 = words.speak(sent, story.split_words(sent), keep, voice=v, eleven_cache=ecache, on_paid=paid.append)
     assert len(calls) == 1 and paid == [len(sent)]
@@ -152,14 +252,9 @@ def test_eleven_speak_decodes_pcm_and_alignment_and_caches_once(monkeypatch, tmp
 
 
 def test_voice_cache_tells_local_and_elevenlabs_and_presets_apart(monkeypatch, tmp_path):
-    sent = "Two keys share one slot."
-    ws = story.split_words(sent)
-    keep = tmp_path / ".cache" / "voice"
-    ecache = tmp_path / "elevenlabs_cache"
-
-    local_audio = np.frombuffer(base64.b64decode(pcm_tone(0.5, freq=180.0)), "<i2").astype(np.float32) / 32768.0
-    local_toks = [(w, 0.05 + 0.08 * i, 0.12 + 0.08 * i) for i, w in enumerate(ws)]
-    monkeypatch.setattr(words, "_ask", lambda text: (local_audio.copy(), list(local_toks)))
+    sent, ws = "Two keys share one slot.", story.split_words("Two keys share one slot.")
+    keep, ecache = tmp_path / ".cache" / "voice", tmp_path / "elevenlabs_cache"
+    monkeypatch.setattr(words, "_ask", lambda text: _local_ask(text, 180.0))
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
     monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(
         body["text"], freq=440.0 if "NOpBlnGInO9m6vDvFkFC" in url else 660.0))
@@ -169,346 +264,721 @@ def test_voice_cache_tells_local_and_elevenlabs_and_presets_apart(monkeypatch, t
     s_jon = words.speak(sent, ws, keep, voice=words.parse_voice("elevenlabs:jon"), eleven_cache=ecache)
     assert not np.array_equal(s_local.samples, s_spuds.samples)
     assert not np.array_equal(s_spuds.samples, s_jon.samples)
-    assert not np.array_equal(s_local.samples, s_jon.samples)
     assert len(list(keep.glob("*.npz"))) == 3
 
-    # Re-reading local never returns ElevenLabs audio and vice versa
     monkeypatch.setattr(words, "_ask", lambda text: pytest.fail("should hit local cache"))
     monkeypatch.setattr(words, "_eleven_post", lambda *a: pytest.fail("should hit elevenlabs cache"))
     assert np.array_equal(words.speak(sent, ws, keep).samples, s_local.samples)
     assert np.array_equal(words.speak(sent, ws, keep, voice=words.parse_voice("elevenlabs:spuds"), eleven_cache=ecache).samples, s_spuds.samples)
 
 
-def test_mismatched_alignment_is_refused_in_one_line_and_not_cached(monkeypatch, tmp_path):
+# --- Alignment edge cases & validation (Decisions 2 & 5) ---------------------------------------------------
+
+@pytest.mark.parametrize("sent", [
+    "Visit 192.0.2.7 and 3.14 on www.example.com.",
+    "It doesn't stop and we’re fine.",
+    "A three-way SYN-ACK handshake.",
+    'She said "hello," then “bye.”',
+    "One key—two slots—one chain.",
+    "Привет мир and café naïve 東京.",
+    "Status ok 🚀 done.",
+])
+def test_alignment_handles_punctuation_digits_contractions_dashes_unicode_and_emoji(monkeypatch, tmp_path, sent):
+    v = words.parse_voice("elevenlabs")
+    ws = story.split_words(sent)
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(body["text"], extra_end_punct=0.08))
+    sp = words.speak(sent, ws, tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
+    assert len(sp.starts) == len(sp.ends) == len(ws)
+    assert all(math.isfinite(a) and math.isfinite(b) and 0.0 <= a <= b <= sp.seconds + 1e-6 for a, b in zip(sp.starts, sp.ends))
+    assert all(a <= b for a, b in zip(sp.starts, sp.starts[1:]))
+
+
+def test_invalid_audio_and_alignment_refused_in_one_line_and_never_cached(monkeypatch, tmp_path):
     v = words.parse_voice("elevenlabs")
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
-    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(body["text"], align_text="completely different"))
-    keep, ecache = tmp_path / ".cache" / "voice", tmp_path / "elevenlabs_cache"
-    with pytest.raises(words.VoiceError) as exc:
-        words.speak("Original sentence.", ("Original", "sentence"), keep, voice=v, eleven_cache=ecache)
-    assert len(str(exc.value).splitlines()) == 1
-    assert not ecache.exists() or not list(ecache.iterdir())
-    assert not keep.exists() or not list(keep.iterdir())
+    sent = "Hello world."
+
+    def mutated(fn):
+        r = eleven_reply(sent)
+        fn(r)
+        return r
+
+    bad_replies = [
+        ("mismatched_with_conflicting_normalized", mutated(lambda r: (
+            r["alignment"].__setitem__("characters", list("Other words.")),
+            r.__setitem__("normalized_alignment", eleven_reply(sent)["alignment"]),
+        ))),
+        ("empty_audio", mutated(lambda r: r.__setitem__("audio_base64", ""))),
+        ("odd_pcm", mutated(lambda r: r.__setitem__("audio_base64", base64.b64encode(b"\x01\x02\x03").decode()))),
+        ("nan_time", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, float("nan")))),
+        ("inf_time", mutated(lambda r: r["alignment"]["character_end_times_seconds"].__setitem__(0, float("inf")))),
+        ("neg_inf_time", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, float("-inf")))),
+        ("none_time", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, None))),
+        ("str_time", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, "0.1"))),
+        ("bool_time", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, True))),
+        ("reversed_char", mutated(lambda r: (
+            r["alignment"]["character_start_times_seconds"].__setitem__(1, 0.2),
+            r["alignment"]["character_end_times_seconds"].__setitem__(1, 0.1),
+        ))),
+        ("out_of_order", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(2, 0.01))),
+        ("negative_start", mutated(lambda r: r["alignment"]["character_start_times_seconds"].__setitem__(0, -0.05))),
+        ("past_audio_end", mutated(lambda r: r["alignment"]["character_end_times_seconds"].__setitem__(-1, 99.0))),
+        ("word_past_audio", mutated(lambda r: r["alignment"]["character_end_times_seconds"].__setitem__(10, 5.0))),
+        ("alignment_list", {"audio_base64": pcm_tone(0.4), "alignment": []}),
+        ("alignment_none", {"audio_base64": pcm_tone(0.4), "alignment": None}),
+        ("chars_non_str", mutated(lambda r: r["alignment"].__setitem__("characters", [1] * len(sent)))),
+        ("len_mismatch", mutated(lambda r: r["alignment"]["character_end_times_seconds"].pop())),
+        ("not_dict", ["oops"]),
+    ]
+    for name, reply in bad_replies:
+        sub = tmp_path / name
+        keep, ecache = sub / ".cache" / "voice", sub / "elevenlabs_cache"
+        monkeypatch.setattr(words, "_eleven_post", lambda url, key, body, rep=reply: rep)
+        with pytest.raises(words.VoiceError) as exc:
+            words.speak(sent, story.split_words(sent), keep, voice=v, eleven_cache=ecache)
+        assert len(str(exc.value).splitlines()) == 1, name
+        assert not list(ecache.glob("*.json")) if ecache.exists() else True, name
+        assert not list(keep.glob("*.npz")) if keep.exists() else True, name
 
 
-def test_no_key_stops_in_one_line_and_key_never_leaks(monkeypatch, tmp_path):
-    v = words.parse_voice("elevenlabs")
+# --- Decision 2: every failure ends in one plain line, never a traceback ----------------------------------
+
+def test_decision2_failures_all_end_in_one_line_through_cli(monkeypatch, tmp_path, capfd):
+    _stub_film_pipeline(monkeypatch)
+    spuds = words.parse_voice("elevenlabs")
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key-valid")
+
+    class FakeResp:
+        def __init__(self, data=b"", err=None):
+            self._data, self._err = data, err
+        def read(self):
+            if self._err: raise self._err
+            return self._data
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def check_cli(name, setup):
+        d = _make_disk_film(tmp_path / f"d2_{name}", {1: _sized_chapter(12, 10)}, voice=spuds)
+        setup(d)
+        code, out, err = _run_cli(monkeypatch, ["render", d], capfd)
+        assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1, (name, err)
+
+    check_cli("read_timeout", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: FakeResp(err=TimeoutError("timed out"))))
+    check_cli("socket_timeout", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: FakeResp(err=socket.timeout("timed out"))))
+    check_cli("not_json", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: FakeResp(b"<html>502 Bad Gateway</html>")))
+    check_cli("bad_alignment_shape", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps({"audio_base64": pcm_tone(0.4), "alignment": "bad"}).encode())))
+    check_cli("null_time", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps({
+            "audio_base64": pcm_tone(0.4),
+            "alignment": {"characters": list("Tag table w0 w1 w2 w3 w4 w5 w6 s0."),
+                          "character_start_times_seconds": [None] + [0.05] * 33,
+                          "character_end_times_seconds": [0.1] * 34},
+        }).encode())))
+    check_cli("unwritable_eleven_cache", lambda d: (
+        (d / "elevenlabs_cache").write_text("file blocking dir"),
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps(eleven_reply(
+            json.loads(a[0].data)["text"])).encode())),
+    ))
+    check_cli("unwritable_voice_cache", lambda d: (
+        (d / ".cache").mkdir(parents=True, exist_ok=True),
+        (d / ".cache" / "voice").write_text("file blocking dir"),
+        monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps(eleven_reply(
+            json.loads(a[0].data)["text"])).encode())),
+    ))
+    check_cli("tls_error", lambda d: monkeypatch.setattr(
+        urllib.request, "urlopen",
+        lambda *a, **k: (_ for _ in ()).throw(urllib.error.URLError(ssl.SSLCertVerificationError("bad cert")))))
+    # Interrupted write during atomic cache publish leaves no .tmp or target file and ends in one line
+    d_iw = _make_disk_film(tmp_path / "d2_interrupted_write", {1: _sized_chapter(12, 10)}, voice=spuds)
+    with monkeypatch.context() as mp:
+        mp.setattr(urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps(eleven_reply(
+            json.loads(a[0].data)["text"])).encode()))
+        mp.setattr(words.os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError(5, "I/O error")))
+        code, out, err = _run_cli(mp, ["render", d_iw], capfd)
+    assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert not list((d_iw / "elevenlabs_cache").glob("*.json")) and not list((d_iw / "elevenlabs_cache").glob("*.tmp"))
+
+
+# --- Decision 1: secrecy with sentinel, echoed server error, bad key, failing sops ------------------------
+
+def _assert_sentinel_absent(sentinel: str, out: str, err: str, film_dir: Path):
+    assert sentinel not in out and sentinel not in err
+    for sub in (film_dir / ".cache" / "voice", film_dir / "elevenlabs_cache"):
+        if sub.is_dir():
+            for p in sub.rglob("*"):
+                if p.is_file():
+                    assert sentinel.encode() not in p.read_bytes(), p
+    times = film_dir / "times.jsonl"
+    if times.is_file():
+        assert sentinel not in times.read_text()
+
+
+def test_secrecy_sentinel_echoed_error_unusable_key_and_failing_sops(monkeypatch, tmp_path, capfd):
+    _stub_film_pipeline(monkeypatch)
+    spuds = words.parse_voice("elevenlabs")
+    sentinel = "sk_SENTINEL_NEVER_LEAK_778899"
+
+    # 1. Missing key on empty cache stops in one line naming the fix
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
-    monkeypatch.setenv("PAPERSHOP_SECRETS", str(tmp_path / "missing-secrets.json"))
-    with pytest.raises(words.VoiceError) as exc:
-        words.speak("Hello world.", ("Hello", "world"), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
-    msg = str(exc.value)
-    assert len(msg.splitlines()) == 1 and "ELEVENLABS_API_KEY" in msg and "script/secrets" in msg
+    monkeypatch.setenv("PAPERSHOP_SECRETS", str(tmp_path / "missing.json"))
+    d0 = _make_disk_film(tmp_path / "nokey", {1: _sized_chapter(12, 10)}, voice=spuds)
+    code, out, err = _run_cli(monkeypatch, ["render", d0], capfd)
+    assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert "ELEVENLABS_API_KEY" in err and "script/secrets" in err
 
-    # Even when a key IS set and HTTP fails, the key value appears nowhere in the error
-    secret = "SECRET-SENTINEL-DO-NOT-PRINT-999"
-    monkeypatch.setenv("ELEVENLABS_API_KEY", secret)
+    # 2. Fake server echoes sentinel inside detail.message (multiline + >200 chars) and HTTP reason
+    d1 = _make_disk_film(tmp_path / "echo", {1: _sized_chapter(12, 10)}, voice=spuds)
+    monkeypatch.setenv("ELEVENLABS_API_KEY", sentinel)
+    long_msg = f"Invalid key {sentinel}\nrejected with {sentinel} " + ("x" * 300)
+    payload = json.dumps({"detail": {"message": long_msg}}).encode()
 
-    def boom(req, timeout=300, context=None):
-        assert req.get_header("Xi-api-key") == secret
-        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+    def echo_boom(req, timeout=300, context=None):
+        assert req.get_header("Xi-api-key") == sentinel
+        raise urllib.error.HTTPError(req.full_url, 401, f"Unauthorized {sentinel}", {}, io.BytesIO(payload))
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
-    with pytest.raises(words.VoiceError) as exc2:
-        words.speak("Hello world.", ("Hello", "world"), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
-    assert len(str(exc2.value).splitlines()) == 1 and secret not in str(exc2.value)
+    monkeypatch.setattr(urllib.request, "urlopen", echo_boom)
+    code, out, err = _run_cli(monkeypatch, ["render", d1], capfd)
+    assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert "401" in err and "[redacted]" in err
+    # Message portion after "(401): " cut to <= 200 chars
+    assert len(err.strip().split("(401): ", 1)[1]) <= 200
+    _assert_sentinel_absent(sentinel, out, err, d1)
+
+    # 3. Unusable keys (line breaks, NUL, space, non-ASCII) refused BEFORE any HTTP request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not send request with bad key"))
+    for idx, bad_key in enumerate((f"{sentinel}\nX-Evil: 1", f"{sentinel}\r\n", f"{sentinel} extra", f"{sentinel}\u00e9")):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", bad_key)
+        db = _make_disk_film(tmp_path / f"badkey_{idx}", {1: _sized_chapter(12, 10)}, voice=spuds)
+        code, out, err = _run_cli(monkeypatch, ["render", db], capfd)
+        assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+        _assert_sentinel_absent(sentinel, out, err, db)
+    # Key with embedded NUL byte (cannot live in os.environ, e.g. from sops/key_fn) also refused before request
+    with monkeypatch.context() as mp:
+        mp.setattr(words, "eleven_key", lambda: f"{sentinel}\x00x")
+        db_nul = _make_disk_film(tmp_path / "badkey_nul", {1: _sized_chapter(12, 10)}, voice=spuds)
+        code, out, err = _run_cli(mp, ["render", db_nul], capfd)
+        assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+        _assert_sentinel_absent(sentinel, out, err, db_nul)
+
+    # 4. Failing sops reported by exit status only, NEVER its stdout/stderr
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_sops = fake_bin / "sops"
+    fake_sops.write_text(f"#!/bin/sh\necho 'STDOUT {sentinel}'\necho 'STDERR {sentinel}' >&2\nexit 42\n")
+    fake_sops.chmod(fake_sops.stat().st_mode | stat.S_IXUSR)
+    fake_sec = tmp_path / "secrets.json"
+    fake_sec.write_text("{}")
+    monkeypatch.setenv("PAPERSHOP_SECRETS", str(fake_sec))
+    monkeypatch.setattr(words.shutil, "which", lambda name: str(fake_sops) if name == "sops" else None)
+    ds = _make_disk_film(tmp_path / "sops_fail", {1: _sized_chapter(12, 10)}, voice=spuds)
+    code, out, err = _run_cli(monkeypatch, ["render", ds], capfd)
+    assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert "42" in err and "STDOUT" not in err and "STDERR" not in err
+    _assert_sentinel_absent(sentinel, out, err, ds)
+
+    # 5. Successful render with sentinel key leaves sentinel absent from stdout, stderr, both caches, and times.jsonl
+    monkeypatch.setenv("ELEVENLABS_API_KEY", sentinel)
+    class OkResp:
+        def __init__(self, body): self._b = body
+        def read(self): return json.dumps(eleven_reply(json.loads(self._b)["text"])).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=300, context=None: OkResp(req.data))
+    d_ok = _make_disk_film(tmp_path / "ok_secret", {1: _sized_chapter(12, 10)}, voice=spuds)
+    code, out, err = _run_cli(monkeypatch, ["render", d_ok], capfd)
+    assert code == 0 and (d_ok / "times.jsonl").is_file() and list((d_ok / "elevenlabs_cache").glob("*.json"))
+    _assert_sentinel_absent(sentinel, out, err, d_ok)
 
 
-def test_concurrency_at_most_two_first_call_alone_and_409_retry(monkeypatch, tmp_path):
-    v = words.parse_voice("elevenlabs:FreshVoice99")
+# --- Concurrency, barriers, 409 retry & refusal, recovery, multiprocess lock (Decision 5) -----------------
+
+def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypatch, tmp_path):
+    v = words.parse_voice("elevenlabs:FreshVoiceBarrier")
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
-    active, peak, seen_first, lock = [0], [0], [], threading.Lock()
+    start_barrier = threading.Barrier(5)
+    pair_barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0, "calls": 0, "first_done": False, "first_was_alone": False, "saw_concurrent": False}
 
-    def slow_post(url, key, body):
+    def post(url, key, body):
         with lock:
-            active[0] += 1
-            peak[0] = max(peak[0], active[0])
-            seen_first.append(active[0])
-        time.sleep(0.05)
+            state["calls"] += 1
+            cid = state["calls"]
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            if cid > 1:
+                assert state["first_done"], "second request started before first completed"
+        if cid == 1:
+            time.sleep(0.08)
+            with lock:
+                state["first_was_alone"] = (state["active"] == 1)
+                state["active"] -= 1
+                state["first_done"] = True
+            return eleven_reply(body["text"])
+        if cid in (2, 3):
+            pair_barrier.wait(timeout=5.0)
+            with lock:
+                if state["active"] == 2:
+                    state["saw_concurrent"] = True
+        else:
+            time.sleep(0.02)
         with lock:
-            active[0] -= 1
+            state["active"] -= 1
         return eleven_reply(body["text"])
 
-    monkeypatch.setattr(words, "_eleven_post", slow_post)
-    sents = [f"Sentence number {i} here." for i in range(6)]
+    monkeypatch.setattr(words, "_eleven_post", post)
     errs = []
-    threads = [threading.Thread(target=lambda s=s: words.speak(
-        s, story.split_words(s), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")) for s in sents]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    assert not errs
-    assert seen_first[0] == 1  # first request for this voice ran alone
-    assert peak[0] <= 2  # at most two requests at a time
 
-    # 409 retried once
+    def worker(i):
+        try:
+            s = f"Barrier sentence number {i}."
+            start_barrier.wait(timeout=5.0)
+            words.speak(s, story.split_words(s), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
+        except BaseException as e:
+            errs.append(e)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+    [t.start() for t in threads]
+    [t.join(timeout=10.0) for t in threads]
+    assert not errs
+    assert state["first_was_alone"] and state["first_done"]
+    assert state["saw_concurrent"] and state["peak"] == 2
+
+    # First-request failure releases lock and does NOT mark voice warmed; next succeeds and warms it
+    v2 = words.parse_voice("elevenlabs:RecoverVoice")
+    n_try = [0]
+
+    def fail_then_ok(url, key, body):
+        n_try[0] += 1
+        if n_try[0] == 1:
+            raise words.VoiceError("ElevenLabs refused the request (503)")
+        return eleven_reply(body["text"])
+
+    monkeypatch.setattr(words, "_eleven_post", fail_then_ok)
+    with pytest.raises(words.VoiceError):
+        words.speak("Recover one.", ("Recover", "one"), tmp_path / ".cache" / "voice", voice=v2, eleven_cache=tmp_path / "ec")
+    assert v2.voice_id not in words._VOICE_WARMED
+    words.speak("Recover one.", ("Recover", "one"), tmp_path / ".cache" / "voice", voice=v2, eleven_cache=tmp_path / "ec")
+    assert v2.voice_id in words._VOICE_WARMED
+
+    # 409 retried once -> succeeds; a SECOND 409 is refused in one line and not cached
     attempts = [0]
 
-    def flakey_post(url, key, body):
+    def one_409(url, key, body):
         attempts[0] += 1
         if attempts[0] == 1:
-            e = words.VoiceError("ElevenLabs refused the request (409): Multiple voice additions")
+            e = words.VoiceError("ElevenLabs refused the request (409): busy")
             e.code = 409
             raise e
         return eleven_reply(body["text"])
 
-    monkeypatch.setattr(words, "_eleven_post", flakey_post)
-    s = words.speak("Retry sentence.", ("Retry", "sentence"), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
+    monkeypatch.setattr(words, "_eleven_post", one_409)
+    s = words.speak("Retry once.", ("Retry", "once"), tmp_path / ".cache" / "voice", voice=v2, eleven_cache=tmp_path / "ec")
     assert attempts[0] == 2 and len(s.starts) == 2
 
+    attempts2 = [0]
 
-def test_tls_error_gives_one_line_naming_ssl_cert_file(monkeypatch, tmp_path):
-    v = words.parse_voice("elevenlabs")
-    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
-    monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda req, timeout=300, context=None: (_ for _ in ()).throw(
-                            urllib.error.URLError(ssl.SSLCertVerificationError("certificate verify failed"))))
+    def always_409(url, key, body):
+        attempts2[0] += 1
+        e = words.VoiceError("ElevenLabs refused the request (409): still busy")
+        e.code = 409
+        raise e
+
+    monkeypatch.setattr(words, "_eleven_post", always_409)
+    ec2, keep2 = tmp_path / "ec409", tmp_path / "keep409"
     with pytest.raises(words.VoiceError) as exc:
-        words.speak("TLS check.", ("TLS", "check"), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
-    msg = str(exc.value)
-    assert len(msg.splitlines()) == 1 and "SSL_CERT_FILE" in msg
+        words.speak("Double 409.", ("Double", "409"), keep2, voice=v2, eleven_cache=ec2)
+    assert attempts2[0] == 2 and len(str(exc.value).splitlines()) == 1
+    assert not list(ec2.glob("*.json")) and not list(keep2.glob("*.npz"))
 
 
-def _stub_film_pipeline(monkeypatch):
-    """Stub writers, drawings, stage, frames, sound so make/render/redo run fast with real words.speak."""
-    starts = []
-    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
-    monkeypatch.setattr(words, "start", lambda: starts.append("local"))
-    monkeypatch.setattr(writers, "plan", lambda req, mins, src=None, log=print, on_line=None, audience=None, warn="": (
-        story.parse_plan(ONE_PLAN, 1), ONE_PLAN))
-
-    def fake_chapter(plan, n, log=print, on_line=None, request="", audience=None, warn="", **k):
-        text = chapter_text("slot" if "note" in plan.heads[n - 1].point else "table")
-        if on_line:
-            for line in text.splitlines():
-                on_line(line)
-        return story.parse_chapter(text, plan, n), text
-
-    monkeypatch.setattr(writers, "chapter", fake_chapter)
-    monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: "circle 0 0 10")
-    monkeypatch.setattr(folder.Folder, "drawing", lambda self, text, m: f"drawing of {m.id}")
-    monkeypatch.setattr(cast, "look", lambda plan: cast.Look({}, 3.0, 0))
-    monkeypatch.setattr(stage, "stage", lambda ch, plan, drawings, spoken, look, *a: stage.Timeline(
-        seconds=32.0, sentences=tuple((1.0 + 2 * k, 2.5 + 2 * k) for k in range(len(ch.sentences))),
-        keys=(), look=look, tracks=()))
-    monkeypatch.setattr(frames, "render", lambda tl, drawings, out: out.write_bytes(b"pic"))
-    monkeypatch.setattr(frames, "encode_audio", lambda samples, out: out.write_bytes(b"aac"))
-    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
-    monkeypatch.setattr(sound, "track", lambda tl, spoken: (
-        np.zeros(frames.frame_count(tl) * 800, np.float32), np.zeros(frames.frame_count(tl) * 800, np.float32)))
-    return starts
-
-
-def test_make_render_redo_and_staged_remember_voice_and_render_reports_paid(monkeypatch, tmp_path, capsys):
-    starts = _stub_film_pipeline(monkeypatch)
-    local_calls, eleven_calls = [], []
-
-    def fake_local(text):
-        local_calls.append(text)
-        ws = text.split()
-        audio = np.frombuffer(base64.b64decode(pcm_tone(0.4, freq=180.0)), "<i2").astype(np.float32) / 32768.0
-        return audio, [(w, 0.05 + 0.03 * i, 0.07 + 0.03 * i) for i, w in enumerate(ws)]
-
-    def fake_post(url, key, body):
-        eleven_calls.append((url, body))
-        return eleven_reply(body["text"], freq=440.0 if "NOpBlnGInO9m6vDvFkFC" in url else 580.0)
-
-    monkeypatch.setattr(words, "_ask", fake_local)
-    monkeypatch.setattr(words, "_eleven_post", fake_post)
+def test_same_uncached_sentence_paid_once_across_threads_and_processes(monkeypatch, tmp_path):
+    v = words.parse_voice("elevenlabs")
+    sent = "Same sentence asked twice at once."
+    ws = story.split_words(sent)
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
 
-    # 1. make --voice elevenlabs: writes voice.txt, never starts local pool, populates elevenlabs_cache with previous_text
-    out = tmp_path / "film"
-    asyncio.run(make.make("tag table", 1, out, voice="elevenlabs"))
-    capsys.readouterr()
-    assert starts == [] and local_calls == []
-    assert (out / "voice.txt").read_text().strip() == "elevenlabs spuds eleven_v4 stability=0.5 similarity_boost=0.75"
-    assert len(eleven_calls) == 15
-    by_text = {b["text"]: b for _, b in eleven_calls}
-    s0 = "The tag and the table rest here for sentence number 0."
-    s1 = "The tag and the table rest here for sentence number 1."
-    assert "previous_text" not in by_text[s0]
-    assert by_text[s1]["previous_text"] == s0
-    assert all("next_text" not in b for _, b in eleven_calls)
+    # 1. Two threads racing on same uncached sentence
+    b = threading.Barrier(2)
+    calls, paid, results, errs = [], [], [], []
 
-    # 2. render (no --voice) reads voice.txt and pays 0
-    eleven_calls.clear()
-    asyncio.run(make.render(out))
-    stdout = capsys.readouterr().out.splitlines()
-    assert eleven_calls == [] and local_calls == []
-    assert "elevenlabs characters newly paid for: 0" in stdout
+    def slow_post(url, key, body):
+        calls.append(body["text"])
+        time.sleep(0.08)
+        return eleven_reply(body["text"])
 
-    # 3. staged() reads voice.txt and uses ElevenLabs cache without touching local
-    staged = make.staged(out, voices=True)
-    assert len(staged) == 1 and local_calls == [] and eleven_calls == []
+    monkeypatch.setattr(words, "_eleven_post", slow_post)
 
-    # 4. render --voice local updates voice.txt, uses local voice, makes a fresh chapter cache entry, prints no paid line
-    chapters_before = set((out / ".cache" / "chapters").iterdir())
-    asyncio.run(make.render(out, voice="local"))
-    stdout = capsys.readouterr().out.splitlines()
-    assert (out / "voice.txt").read_text().strip() == "local"
-    assert len(local_calls) == 15 and not any("elevenlabs characters" in l for l in stdout)
-    assert len(set((out / ".cache" / "chapters").iterdir()) - chapters_before) == 1
+    def th_run():
+        try:
+            b.wait(timeout=5.0)
+            results.append(words.speak(sent, ws, tmp_path / "t_keep", voice=v, eleven_cache=tmp_path / "t_ec", on_paid=paid.append))
+        except BaseException as e:
+            errs.append(e)
 
-    # 5. render --voice elevenlabs:jon updates voice.txt, calls Jon, pays > 0 then 0 on second render
-    asyncio.run(make.render(out, voice="elevenlabs:jon"))
-    stdout = capsys.readouterr().out.splitlines()
-    assert (out / "voice.txt").read_text().strip() == "elevenlabs jon eleven_v4 stability=0.5 similarity_boost=0.75"
-    assert len(eleven_calls) == 15 and all("MFZUKuGQUsGJPQjTS4wC" in u for u, _ in eleven_calls)
-    paid_line = [l for l in stdout if l.startswith("elevenlabs characters newly paid for:")][0]
-    assert int(paid_line.split(": ")[1]) > 0
+    ts = [threading.Thread(target=th_run) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join(timeout=10.0) for t in ts]
+    assert not errs and len(calls) == 1 and paid == [len(sent)]
+    assert len(results) == 2 and np.array_equal(results[0].samples, results[1].samples)
 
-    eleven_calls.clear()
-    asyncio.run(make.render(out))
-    stdout = capsys.readouterr().out.splitlines()
-    assert eleven_calls == [] and "elevenlabs characters newly paid for: 0" in stdout
+    # 2. Two OS processes racing on the same uncached sentence in the same elevenlabs_cache (fcntl.flock)
+    p_ec = tmp_path / "p_ec"
+    calls_log = tmp_path / "calls.log"
+    go_file = tmp_path / "go"
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
+    child = f"""
+import base64, json, os, sys, time
+from pathlib import Path
+import numpy as np
+from film import story, words
 
-    # 6. redo reads voice.txt (jon) and does not start local pool
-    local_calls.clear()
-    asyncio.run(make.redo(out, 1, "note"))
-    capsys.readouterr()
-    assert starts == [] and local_calls == [] and len(eleven_calls) == 15
-    assert all("MFZUKuGQUsGJPQjTS4wC" in u for u, _ in eleven_calls)
+idx = sys.argv[1]
+ec = Path({str(p_ec)!r})
+keep = Path({str(tmp_path)!r}) / f"p_keep_{{idx}}"
+calls_log = Path({str(calls_log)!r})
+(Path({str(ready_dir)!r}) / idx).write_text("ok")
+while not Path({str(go_file)!r}).exists():
+    time.sleep(0.01)
+
+words.eleven_key = lambda: "test-key"
+def fake_post(url, key, body):
+    with open(calls_log, "a") as f:
+        f.write(idx + "\\n")
+    time.sleep(0.2)
+    t = body["text"]
+    chars = list(t)
+    dur = max(0.4, 0.04 * len(chars))
+    step = dur / len(chars)
+    n = int(dur * words.RATE)
+    lead = np.zeros(int(0.05 * words.RATE), np.float32)
+    tone = 0.25 * np.sin(2 * np.pi * 220.0 * np.arange(n, dtype=np.float32) / words.RATE)
+    pcm = (np.concatenate([lead, tone, lead]) * 32767).astype("<i2").tobytes()
+    return {{
+        "audio_base64": base64.b64encode(pcm).decode("ascii"),
+        "alignment": {{
+            "characters": chars,
+            "character_start_times_seconds": [round(0.05 + i * step, 4) for i in range(len(chars))],
+            "character_end_times_seconds": [round(0.05 + (i + 1) * step, 4) for i in range(len(chars))],
+        }},
+    }}
+words._eleven_post = fake_post
+paid = []
+sp = words.speak({sent!r}, story.split_words({sent!r}), keep, voice=words.parse_voice("elevenlabs"),
+                 eleven_cache=ec, on_paid=paid.append)
+print(json.dumps({{"paid": sum(paid), "len": len(sp.samples)}}))
+"""
+    env = {**os.environ, "PYTHONPATH": str(Path(words.__file__).parent.parent)}
+    procs = [subprocess.Popen([sys.executable, "-c", child, str(i)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env) for i in range(2)]
+    deadline = time.monotonic() + 10.0
+    while len(list(ready_dir.iterdir())) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    go_file.write_text("go")
+    outs = [p.communicate(timeout=15.0) for p in procs]
+    assert all(p.returncode == 0 for p in procs), outs
+    assert len(calls_log.read_text().splitlines()) == 1  # paid ONCE across processes
+    parsed = [json.loads(o[0]) for o in outs]
+    assert sorted(x["paid"] for x in parsed) == [0, len(sent)]
+    assert parsed[0]["len"] == parsed[1]["len"] > 0
 
 
-def test_without_voice_flag_no_voice_txt_and_local_unchanged(monkeypatch, tmp_path, capsys):
-    starts = _stub_film_pipeline(monkeypatch)
-    monkeypatch.setattr(words, "_ask", lambda text: (
-        np.frombuffer(base64.b64decode(pcm_tone(0.3)), "<i2").astype(np.float32) / 32768.0,
-        [(w, 0.05 + 0.02 * i, 0.06 + 0.02 * i) for i, w in enumerate(text.split())]))
-    out = tmp_path / "local_film"
-    asyncio.run(make.make("tag table", 1, out))
-    capsys.readouterr()
-    assert not (out / "voice.txt").exists()
-    assert starts == ["local"]
+# --- Decision 6: a paid answer is not thrown away when another sentence fails -----------------------------
 
-
-def test_cli_render_no_key_stops_in_one_line_without_writing_voice_txt(monkeypatch, tmp_path, capfd):
+def test_paid_answer_is_drained_and_cached_when_another_sentence_fails(monkeypatch, tmp_path):
     _stub_film_pipeline(monkeypatch)
-    monkeypatch.setattr(words, "_ask", lambda text: (
-        np.frombuffer(base64.b64decode(pcm_tone(0.3)), "<i2").astype(np.float32) / 32768.0,
-        [(w, 0.05 + 0.02 * i, 0.06 + 0.02 * i) for i, w in enumerate(text.split())]))
-    out = tmp_path / "film"
-    asyncio.run(make.make("tag table", 1, out))
-    capfd.readouterr()
+    spuds = words.parse_voice("elevenlabs")
+    words._VOICE_WARMED.add(spuds.voice_id)  # allow 2 concurrent requests immediately
+    d = _make_disk_film(tmp_path / "drain_film", {1: _sized_chapter(12, 10)}, voice=spuds)
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
 
-    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
-    monkeypatch.setenv("PAPERSHOP_SECRETS", str(tmp_path / "none.json"))
-    monkeypatch.setattr(make.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
-    monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
-    with pytest.raises(SystemExit) as exc:
-        make.main(["render", str(out), "--voice", "elevenlabs"])
-    err = capfd.readouterr().err
-    assert exc.value.code == 1
-    assert "Traceback" not in err and len(err.strip().splitlines()) == 1
-    assert "ELEVENLABS_API_KEY" in err
-    assert not (out / "voice.txt").exists()
+    both_in = threading.Barrier(2)
+    lock = threading.Lock()
+    seen = []
+
+    def post(url, key, body):
+        with lock:
+            idx = len(seen)
+            seen.append(body["text"])
+        if idx < 2:
+            both_in.wait(timeout=5.0)
+        if idx == 0:
+            raise words.VoiceError("ElevenLabs refused the request (500)")
+        if idx == 1:
+            time.sleep(0.15)  # already sent: must be allowed to finish and cache before render stops
+            return eleven_reply(body["text"])
+        return eleven_reply(body["text"])  # must never be reached; asserted via len(seen) == 2 below
+
+    monkeypatch.setattr(words, "_eleven_post", post)
+    with pytest.raises(words.VoiceError, match="500"):
+        asyncio.run(make.render(d))
+    # Only the two already-sent requests ever ran; no queued worker sent a third paid request after the failure
+    assert len(seen) == 2
+    # Sentence 1's paid answer must have been written to both elevenlabs_cache/ and .cache/voice/
+    cached_jsons = list((d / "elevenlabs_cache").glob("*.json"))
+    assert len(cached_jsons) == 1
+    assert "".join(json.loads(cached_jsons[0].read_text())["alignment"]["characters"]) == seen[1]
+    assert len(list((d / ".cache" / "voice").glob("*.npz"))) == 1
 
 
-def _sized_chapter(n_sentences: int, words_per_sentence: int = 10, beats: int = 3) -> str:
-    """Build a valid chapter with `n_sentences * words_per_sentence` spoken words spread across `beats` beats."""
-    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
-    per = max(1, (n_sentences + beats - 1) // beats)
-    filler = " ".join(f"w{k}" for k in range(max(0, words_per_sentence - 3)))
-    lines = []
-    for i in range(n_sentences):
-        if i % per == 0 and i // per < beats:
-            lines.append(f"B Beat {i // per + 1}.")
-        lines.append(f"S Tag table {filler} s{i}.".replace("  ", " "))
-        lines.append(used[i % 4])
-    return "\n".join(lines) + "\n"
+# --- Decisions 3 & 4: switching both ways, lint/score words rule, writer limits & prompt ------------------
 
-
-def test_preset_paces_and_scaled_word_limits():
-    assert words.LOCAL.wpm == 162 and words.LOCAL.pace == 1.0
-    assert story.word_limits(words.LOCAL.pace) == ((140, 185), (150, 165), 70)
-
+def test_switching_spuds_and_local_both_ways_with_lint_and_score(monkeypatch, tmp_path, capsys):
+    _stub_film_pipeline(monkeypatch)
     spuds = words.parse_voice("elevenlabs:spuds")
-    mx = words.parse_voice("elevenlabs:max")
-    jon = words.parse_voice("elevenlabs:jon")
+    monkeypatch.setattr(words, "_ask", _local_ask)
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(body["text"]))
+    # Stub checked.film so synthetic timelines don't add unrelated visual findings
+    monkeypatch.setattr(checked, "film", lambda seens: [])
+
+    # 1. 120-word Spuds film -> local -> Spuds
+    f_spuds = _make_disk_film(tmp_path / "spuds120", {1: _sized_chapter(12, 10)}, voice=spuds)
+    asyncio.run(make.render(f_spuds))
+    capsys.readouterr()
+    assert [f for f in lint.lint(f_spuds) if f["rule"] == "words"] == []
+
+    asyncio.run(make.render(f_spuds, voice="local"))
+    capsys.readouterr()
+    assert (f_spuds / "voice.txt").read_text().strip() == "local"
+    found = [f for f in lint.lint(f_spuds) if f["rule"] == "words"]
+    assert len(found) == 1 and "120 spoken words" in found[0]["says"] and "140 to 185" in found[0]["says"] and "short" in found[0]["says"]
+    c = score.card(f_spuds)
+    assert any(f["rule"] == "words" for f in c["dimensions"]["breath"]["findings"])
+
+    asyncio.run(make.render(f_spuds, voice="elevenlabs"))
+    capsys.readouterr()
+    assert [f for f in lint.lint(f_spuds) if f["rule"] == "words"] == []
+
+    # 2. 168-word local film -> Spuds -> local
+    f_local = _make_disk_film(tmp_path / "local168", {1: _sized_chapter(14, 12)})
+    asyncio.run(make.render(f_local))
+    capsys.readouterr()
+    assert [f for f in lint.lint(f_local) if f["rule"] == "words"] == []
+
+    asyncio.run(make.render(f_local, voice="elevenlabs"))
+    capsys.readouterr()
+    found = [f for f in lint.lint(f_local) if f["rule"] == "words"]
+    assert len(found) == 1 and "168 spoken words" in found[0]["says"] and "115 to 140" in found[0]["says"] and "long" in found[0]["says"]
+    c2 = score.card(f_local)
+    assert any(f["rule"] == "words" for f in c2["dimensions"]["breath"]["findings"])
+
+    asyncio.run(make.render(f_local, voice="local"))
+    capsys.readouterr()
+    assert [f for f in lint.lint(f_local) if f["rule"] == "words"] == []
+
+
+def test_writer_limits_spuds_prompt_and_checked_length_agreement(monkeypatch, tmp_path, capsys):
+    # max_words and max_beat removed from parse_chapter (Decision 3)
+    sig = inspect.signature(story.parse_chapter).parameters
+    assert "max_words" not in sig and "max_beat" not in sig
+
+    spuds, mx, jon = (words.parse_voice(f"elevenlabs:{k}") for k in ("spuds", "max", "jon"))
     custom = words.parse_voice("elevenlabs:UnknownVoice42")
-    assert (spuds.wpm, mx.wpm, jon.wpm, custom.wpm) == (123, 133, 144, 123)
-    assert story.word_limits(spuds.pace) == ((106, 140), (114, 125), 53)
+    assert story.word_limits(words.LOCAL.pace) == ((140, 185), (150, 165), 70)
+    assert story.word_limits(spuds.pace) == ((115, 140), (118, 128), 53)
     assert story.word_limits(mx.pace) == ((115, 152), (123, 135), 57)
     assert story.word_limits(jon.pace) == ((124, 164), (133, 147), 62)
     assert story.word_limits(custom.pace) == story.word_limits(spuds.pace)
 
-
-def test_parse_chapter_and_writer_prompt_follow_voice_pace(monkeypatch):
     plan = story.parse_plan(ONE_PLAN, 1)
-    spuds = words.parse_voice("elevenlabs:spuds")
-    ch_120 = _sized_chapter(12, 10, beats=3)  # 120 words, 40 per beat
-    ch_150 = _sized_chapter(15, 10, beats=3)  # 150 words, 50 per beat
+    # Writer path refuses 105, 114, 141 for Spuds and accepts 115 and 140
+    for n_words in (105, 114, 141):
+        ch = _sized_chapter(12, n_words // 12, beats=4, extra_words=n_words % 12)
+        with pytest.raises(story.Refusal, match=f"{n_words} spoken words"):
+            writers.kept(ch, plan, 1, pace=spuds.pace)
+    for n_words in (115, 140):
+        ch = _sized_chapter(12, n_words // 12, beats=4, extra_words=n_words % 12)
+        writers.kept(ch, plan, 1, pace=spuds.pace)
 
-    # 120 words: accepted for Spuds, refused for local
-    story.parse_chapter(ch_120, plan, 1, pace=spuds.pace)
-    with pytest.raises(story.Refusal, match="120 spoken words; a chapter is a minute, 150 to 165 words"):
-        story.parse_chapter(ch_120, plan, 1)
-
-    # 150 words: accepted for local, refused for Spuds (strict writing limits)
-    story.parse_chapter(ch_150, plan, 1)
-    with pytest.raises(story.Refusal, match="150 spoken words; a chapter is a minute, 114 to 125 words"):
-        story.parse_chapter(ch_150, plan, 1, pace=spuds.pace)
-
-    # A 60-word beat is accepted for local (<=70) but refused for Spuds (<=53)
-    ch_big_beat = _sized_chapter(12, 10, beats=3)
-    # Put 6 sentences (60 words) in beat 1, 3 in beat 2, 3 in beat 3 -> 120 words total
-    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
-    big_beat_lines = ["B Beat one."] + [x for i in range(6) for x in (f"S Tag table a b c d e f g s{i}.", used[i % 4])]
-    big_beat_lines += ["B Beat two."] + [x for i in range(3) for x in (f"S Tag table a b c d e f g t{i}.", used[i % 4])]
-    big_beat_lines += ["B Beat three."] + [x for i in range(3) for x in (f"S Tag table a b c d e f g u{i}.", used[i % 4])]
-    with pytest.raises(story.Refusal, match="this beat says 60 words; a beat has at most 53"):
-        story.parse_chapter("\n".join(big_beat_lines) + "\n", plan, 1, pace=spuds.pace)
-
-    # Writer prompt reflects voice pace, and local prompt keeps exact 150 to 165 / 70
+    # Writer prompt names 118 to 128 and 53 for Spuds
     prompts = []
     monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
-    writers.chapter(plan, 1)
     writers.chapter(plan, 1, pace=spuds.pace)
-    assert "one minute, 150 to 165 spoken words." in prompts[0] and "at most 70 spoken words" in prompts[0] and "{" not in prompts[0]
-    assert "one minute, 114 to 125 spoken words." in prompts[1] and "at most 53 spoken words" in prompts[1] and "{" not in prompts[1]
+    assert "one minute, 118 to 128 spoken words." in prompts[0] and "at most 53 spoken words" in prompts[0] and "{" not in prompts[0]
+
+    # End-to-end agreement: a 118-word Spuds chapter accepted by writers.kept also passes checked.length
+    ch118 = writers.kept(_sized_chapter(11, 10, extra_words=8), plan, 1, pace=spuds.pace)
+    spoken = [words.Spoken(np.full(int(4.5 * words.RATE), 0.1, np.float32),
+                           tuple(0.2 * j for j in range(len(s.words))),
+                           tuple(0.2 * j + 0.15 for j in range(len(s.words)))) for s in ch118.sentences]
+    tl = stage.Timeline(seconds=60.0, sentences=tuple((5.0 * k, 5.0 * k + 4.5) for k in range(len(ch118.sentences))),
+                        keys=(), look=cast.Look({}, 3.0, 0), tracks=())
+    assert checked.length([lint.Seen(plan, ch118, tl, {}, 0.0, spoken, spuds)]) == []
 
 
-def test_from_disk_accepts_spuds_chapter_and_existing_local_chapter_switched_to_spuds(monkeypatch, tmp_path):
-    monkeypatch.setattr(folder.Folder, "drawing", lambda self, text, m: f"drawing of {m.id}")
-    spuds = words.parse_voice("elevenlabs:spuds")
-    film = tmp_path / "film"
-    (film / "cast").mkdir(parents=True)
-    (film / "plan.txt").write_text(ONE_PLAN)
-    for m in ("tag", "hasher", "table", "chain"):
-        (film / "cast" / f"{m}.txt").write_text("circle 0 0 10\n")
+# --- Decision 7: --chapter with voice change refused ------------------------------------------------------
 
-    # 1. A 120-word chapter made for Spuds parses cleanly when voice.txt names Spuds, refused for local
-    (film / "ch1.txt").write_text(_sized_chapter(12, 10, beats=3))
-    with pytest.raises(SystemExit, match="120 spoken words"):
-        make.from_disk(make.Folder(film))
-    words.write_voice(film, spuds)
-    plan, chapters, _ = make.from_disk(make.Folder(film))
-    assert len(chapters[1][0].sentences) == 12
-
-    # 2. An existing 168-word local chapter switched to Spuds also parses cleanly for render/lint
-    (film / "ch1.txt").write_text(_sized_chapter(14, 12, beats=3))  # 168 words
-    plan, chapters, _ = make.from_disk(make.Folder(film), voice=spuds)
-    assert sum(len(s.words) for s in chapters[1][0].sentences) == 168
-
-    # 3. Too short even for Spuds (90 words) is still refused
-    (film / "ch1.txt").write_text(_sized_chapter(9, 10, beats=3))
-    with pytest.raises(SystemExit, match="90 spoken words"):
-        make.from_disk(make.Folder(film), voice=spuds)
-
-
-def test_make_with_elevenlabs_passes_voice_pace_to_chapter_writer(monkeypatch, tmp_path, capsys):
-    _stub_film_pipeline(monkeypatch)
-    seen_paces = []
-    good = writers.chapter
-
-    def spy_chapter(plan, n, **k):
-        seen_paces.append(k.get("pace", 1.0))
-        return good(plan, n, **k)
-
-    monkeypatch.setattr(writers, "chapter", spy_chapter)
+def test_render_chapter_with_voice_change_is_refused(monkeypatch, tmp_path, capfd):
+    _stub_film_pipeline(monkeypatch, plan_text=TWO_PLAN, chapters_n=2)
+    monkeypatch.setattr(words, "_ask", _local_ask)
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
     monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(body["text"]))
-    asyncio.run(make.make("tag table", 1, tmp_path / "f", voice="elevenlabs:max"))
-    capsys.readouterr()
-    assert seen_paces == [pytest.approx(133 / 162)]
 
+    d = _make_disk_film(tmp_path / "two", {1: _sized_chapter(15, 10, prefix="a"),
+                                           2: _sized_chapter(15, 10, prefix="b")}, plan_text=TWO_PLAN)
+    code, out, err = _run_cli(monkeypatch, ["render", d, "--chapter", 1, "--voice", "elevenlabs"], capfd)
+    assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert "whole film" in err and not (d / "voice.txt").exists()
+
+    # Switch whole film to Spuds, then changing to local or jon with --chapter is refused; same voice is allowed
+    asyncio.run(make.render(d, voice="elevenlabs"))
+    capfd.readouterr()
+    for target in ("local", "elevenlabs:jon"):
+        code, out, err = _run_cli(monkeypatch, ["render", d, "--chapter", 1, "--voice", target], capfd)
+        assert code == 1 and len(err.strip().splitlines()) == 1 and "whole film" in err
+        assert (d / "voice.txt").read_text().strip().startswith("elevenlabs spuds")
+
+    code, out, err = _run_cli(monkeypatch, ["render", d, "--chapter", 1, "--voice", "elevenlabs"], capfd)
+    assert code == 0 and f"ch1.mp4" in out
+
+
+# --- Decision 10: without --voice, prompt byte-identical to 3a2289d, fixture pins & sound unchanged -------
+
+def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch, tmp_path, capsys):
+    # 1. Writer's WHOLE chapter prompt is byte-for-byte identical to 3a2289d
+    plan = story.parse_plan(ONE_PLAN, 1)
+    prompts = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
+    writers.chapter(plan, 1, request="tag table")
+    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "586c38ea282668b216b02313a3bc6e87bf80bb605707a109b99e26f9248615fb"
+
+    # 2. Fixture films' pinned frames match suite's existing pins (test_ways.BEFORE)
+    for name in ("hash", "closure", "loan"):
+        assert test_ways.digest(name) == test_ways.BEFORE[name]
+
+    # 3. Fixture sound.track deterministic, local sentence-audio cache key & render stdout unchanged, no voice.txt
+    _, ch, _, tl = test_ways.fixture("hash")
+    spoken = [words.Spoken(np.full(int(0.5 * words.RATE), 0.1, np.float32), (0.0,), (0.5,)) for _ in ch.sentences]
+    mix1, fx1 = sound.track(tl, spoken)
+    mix2, fx2 = sound.track(tl, spoken)
+    assert np.array_equal(mix1, mix2) and np.array_equal(fx1, fx2)
+
+    starts = _stub_film_pipeline(monkeypatch)
+    monkeypatch.setattr(words, "_ask", _local_ask)
+    out = tmp_path / "local_film"
+    asyncio.run(make.make("tag table", 1, out))
+    capsys.readouterr()
+    assert starts == ["local"] and not (out / "voice.txt").exists()
+    s0 = "The tag and the table rest here for sentence number 0."
+    expected_key = hashlib.sha256(json.dumps([s0, words.VOICE, words.SPEED, words.ONNX_REV, words.KOKORO_REV]).encode()).hexdigest()[:40]
+    assert (out / ".cache" / "voice" / f"{expected_key}.npz").is_file()
+
+    asyncio.run(make.render(out))
+    stdout = capsys.readouterr().out.splitlines()
+    assert stdout == [f"film {out / 'film.mp4'}"]
+
+
+# --- previous_text across chapters, repeated sentences, term marks, all paths, and rewrites ---------------
+
+def test_previous_text_chapters_repeats_terms_and_all_speaking_paths(monkeypatch, tmp_path, capsys):
+    plan_2 = TWO_PLAN.replace("| | opens:", "| collision | opens:", 1)
+    ch1 = (
+        "B Beat one.\n"
+        "S Tag table shows a *collision* right here today.\n> tag.rest\n"
+        "S The slot stays open now for us.\n> hasher.idle\n"
+        "S Hasher turns the key slowly around here.\n> table.empty\n"
+        "S The slot stays open now for us.\n> chain.single\n"
+        + "\n".join(f"{'B Beat two.\n' if i == 4 else 'B Beat three.\n' if i == 8 else 'B Beat four.\n' if i == 12 else ''}"
+                    f"S Tag table extra words fill line {i} well.\n{['> tag.rest', '> hasher.idle', '> table.empty', '> chain.single'][i % 4]}"
+                    for i in range(4, 16))
+        + "\n"
+    )
+    ch2 = _sized_chapter(14, 9, beats=3, prefix="two")
+
+    def fake_chapter(plan, n, log=print, on_line=None, request="", audience=None, warn="", pace=1.0, **k):
+        text = ch1 if n == 1 else ch2
+        if "note" in plan.heads[n - 1].point:
+            text = text.replace("Hasher turns the key slowly around here.", "Hasher spins the key quickly around here.")
+        return story.parse_chapter(text, plan, n, pace=pace), text
+
+    _stub_film_pipeline(monkeypatch, chapter_fn=fake_chapter, plan_text=plan_2, chapters_n=2)
+    monkeypatch.setattr(checked, "film", lambda seens: [])
+    calls = []
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: (calls.append(body), eleven_reply(body["text"]))[1])
+
+    out = tmp_path / "prev_film"
+    asyncio.run(make.make("tag table", 2, out, voice="elevenlabs"))
+    capsys.readouterr()
+
+    # Term marks stripped from text and previous_text
+    assert all("*" not in b["text"] and "*" not in b.get("previous_text", "") for b in calls)
+    # Same sentence after two different predecessors -> two distinct requests & keys in both caches
+    rep = [b for b in calls if b["text"] == "The slot stays open now for us."]
+    assert len(rep) == 2
+    assert {b["previous_text"] for b in rep} == {
+        "Tag table shows a collision right here today.",
+        "Hasher turns the key slowly around here.",
+    }
+    spuds = words.parse_voice("elevenlabs")
+    assert len({words.eleven_cache_key(spuds.voice_id, b) for b in rep}) == 2
+    # Chapter 2 sentence 0 has NO previous_text (reset at chapter boundary)
+    ch2_first = [b for b in calls if b["text"].startswith("Tag table w0 w1 w2 w3 w4 w5 two0.")]
+    assert len(ch2_first) == 1 and "previous_text" not in ch2_first[0]
+
+    # render, lint (staged), and redo's kept chapter 2 all reuse the exact same keys at 0 cost
+    calls.clear()
+    asyncio.run(make.render(out))
+    assert "elevenlabs characters newly paid for: 0" in capsys.readouterr().out
+    assert calls == []
+
+    lint.lint(out)
+    assert calls == []
+
+    # Rewrite sentence 2 of ch1 via redo -> ch2 pays 0, unchanged ch1 sentences pay 0, obsolete raw JSON stays!
+    before_files = set((out / "elevenlabs_cache").glob("*.json"))
+    asyncio.run(make.redo(out, 1, "spin faster"))
+    capsys.readouterr()
+    assert before_files <= set((out / "elevenlabs_cache").glob("*.json"))  # obsolete answers remain
+    # Only the edited sentence and the sentence immediately after it (new previous_text) were newly paid
+    assert {b["text"] for b in calls} == {
+        "Hasher spins the key quickly around here.",
+        "The slot stays open now for us.",
+    }
+    # Subsequent render pays 0
+    calls.clear()
+    asyncio.run(make.render(out))
+    assert "elevenlabs characters newly paid for: 0" in capsys.readouterr().out and calls == []
+
+
+def test_figure_redo_lints_answer_uses_same_previous_text_keys(monkeypatch, tmp_path):
+    """Lints.answer (figure redo) speaks through Film.speaker with the same previous_text keys."""
+    import test_figure as F
+    film_dir = tmp_path / "tcp_fig"
+    (film_dir / "cast").mkdir(parents=True)
+    (film_dir / "plan.txt").write_text(F.TCP_PLAN)
+    (film_dir / "ch1.txt").write_text(F.TCP)
+    (film_dir / "cast" / "handshake.svg").write_text(F.SVG["handshake"])
+    (film_dir / "cast" / "card.txt").write_text(F.CARD)
+    spuds = words.parse_voice("elevenlabs")
+    folder.put(film_dir / "voice.txt", spuds.format() + "\n")
+
+    calls = []
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: (calls.append(body), eleven_reply(body["text"]))[1])
+
+    async def run_check():
+        film = make.Film(film_dir, spuds)
+        try:
+            lints = make.Lints(film, 1)  # calls lint.seen -> make.staged
+            assert len(calls) == len(lints.lastCh.sentences)
+            by_text = {b["text"]: b for b in calls}
+            assert "previous_text" not in by_text[lints.lastCh.sentences[0].text]
+            assert by_text[lints.lastCh.sentences[1].text]["previous_text"] == lints.lastCh.sentences[0].text
+            # Lints.answer on the same chapter hits cache with 0 new calls (same keys!)
+            calls.clear()
+            plan = film.f.plan()
+            lints.answer(plan, lints.lastCh)
+            assert calls == []
+        finally:
+            film.close()
+
+    asyncio.run(run_check())

@@ -107,6 +107,8 @@ MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s r
 WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
                     # film falls short of the length the person asked for, over 185 it overruns by a third
 PROMPT_WORDS = (150, 165)  # the target range written in prompts/chapter.md for the local voice
+MIN_WORDS = 115  # never under checked.WORDS_PER_MINUTE (115 words a planned minute)
+DISK_WORDS = (MIN_WORDS, WORDS[1])  # voice-independent range accepted when reading chapters from disk
 
 
 def word_limits(pace: float = 1.0) -> tuple[tuple[int, int], tuple[int, int], int]:
@@ -114,9 +116,11 @@ def word_limits(pace: float = 1.0) -> tuple[tuple[int, int], tuple[int, int], in
     At pace 1.0 (the local voice), returns the exact unmodified defaults."""
     if pace == 1.0:
         return WORDS, PROMPT_WORDS, MOST_BEAT
-    return ((round(WORDS[0] * pace), round(WORDS[1] * pace)),
-            (round(PROMPT_WORDS[0] * pace), round(PROMPT_WORDS[1] * pace)),
-            round(MOST_BEAT * pace))
+    lo = max(MIN_WORDS, round(WORDS[0] * pace))
+    hi = max(lo, round(WORDS[1] * pace))
+    p_lo = max(lo + 3, round(PROMPT_WORDS[0] * pace))
+    p_hi = min(hi, max(round(PROMPT_WORDS[1] * pace), p_lo + 10))
+    return (lo, hi), (p_lo, p_hi), round(MOST_BEAT * pace)
 WAYS = ("strong", "underline")  # a film's choice, never a default: the rest held back hard; a line under the text pointed at
 RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
 NAME = r"[a-z][a-z0-9_]*"
@@ -466,19 +470,17 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
 
 
 def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, excuse=frozenset(),
-                  pace: float = 1.0, max_words: int | None = None, max_beat: int | None = None) -> Chapter:
+                  pace: float = 1.0, on_disk: bool = False) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
     leaves the idle members out of the plan instead (trimmed). `excuse`: names of figure parts not drawn yet
     (figure.stubbed); what a figure shows is checked without the faults that name them, which are checked once
     they are drawn, and every other fault is the chapter's. `pace`: voice speed relative to the local voice
-    (scales chapter and beat word limits so a one-minute chapter stays about a minute)."""
-    (lo_words, hi_words), (prompt_lo, prompt_hi), beat_limit = word_limits(pace)
-    if max_words is not None:
-        hi_words = max(hi_words, max_words)
-    if max_beat is not None:
-        beat_limit = max(beat_limit, max_beat)
+    when writing; `on_disk`: accept the fixed voice-independent disk range (DISK_WORDS, MOST_BEAT)."""
+    (lo_words, hi_words), (prompt_lo, prompt_hi), beat_limit = (
+        (DISK_WORDS, DISK_WORDS, MOST_BEAT) if on_disk else word_limits(pace)
+    )
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}

@@ -192,7 +192,7 @@ def test_render_holds_a_film_to_what_make_holds_it_to(tmp_path, voice, quick, mo
     """A one-chapter film's chapter is checked against what was asked, as the title says it; a longer film's
     idle member and unnamed request are noted, as make notes them."""
     asked, parse = [], story.parse_chapter
-    monkeypatch.setattr(story, "parse_chapter", lambda t, plan, n, request="": asked.append(request) or parse(t, plan, n, request))
+    monkeypatch.setattr(story, "parse_chapter", lambda t, plan, n, request="", **k: asked.append(request) or parse(t, plan, n, request, **k))
     film = copy(tmp_path, "hash")
     run(make.render(film), capsys)
     assert asked == ["How does a hash table handle collisions?"]
