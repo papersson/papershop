@@ -4151,6 +4151,7 @@ def _run_scenario(
     check_time: bool = True,
     base_cache_locks: _KeyedLock | None = None,
     clean_base_cache_locks: _KeyedLock | None = None,
+    keep_inc_dir: bool = True,
 ) -> tuple[ScenarioResult, Path | None]:
     fixture = sc["fixture"].resolve()
     exp: Expectation = sc["expectation"]
@@ -4189,10 +4190,14 @@ def _run_scenario(
     meta = _parse_plan_meta(fixture)
     chapters = meta["chapters"]
 
+    sc_ephemeral: list[Path] = []
+    kept_return_dir: Path | None = None
     use_netns = bool(sc.get("offline_eleven") and _unshare_net_available())
     netns_proxy_log: Path | None = None
     if use_netns:
-        netns_proxy_log = _opaque_dir(work_root) / "netns_proxy.log"
+        netns_dir = _opaque_dir(work_root)
+        sc_ephemeral.append(netns_dir)
+        netns_proxy_log = netns_dir / "netns_proxy.log"
         netns_proxy_log.parent.mkdir(parents=True, exist_ok=True)
         netns_proxy_log.write_text("")
     proxy_ctx = _RefusingProxy() if (sc.get("offline_eleven") and not use_netns) else None
@@ -4254,6 +4259,7 @@ def _run_scenario(
                         lk.release()
                 return cb["dir"], cb["inspect"], cb["inspect_errs"], cb["decoded"], cb["decoded_errs"]
             cd = _opaque_dir(work_root)
+            sc_ephemeral.append(cd)
             shutil.copytree(fixture, cd)
             if "setup_base" in sc:
                 sc["setup_base"](cd)
@@ -4305,16 +4311,22 @@ def _run_scenario(
         # Scenarios i, j, x mutate a complete git-worktree-style copy of the tool checkout
         sc_variant = sc["variant"]
         if tool_mutated:
-            tool_copy = _copy_tool_checkout(inc_runner.checkout, _opaque_dir(work_root))
+            tool_copy_dst = _opaque_dir(work_root)
+            sc_ephemeral.append(tool_copy_dst)
+            tool_copy = _copy_tool_checkout(inc_runner.checkout, tool_copy_dst)
+            w_inc = _opaque_dir(work_root)
+            w_cln = _opaque_dir(work_root)
+            sc_ephemeral.extend([w_inc, w_cln])
             active_inc_runner = ToolRunner(
                 tool_copy, inc_runner.env_override, inc_runner.env_unset,
-                wrapper_dir=_opaque_dir(work_root), nix_wrap=inc_runner.nix_wrap,
+                wrapper_dir=w_inc, nix_wrap=inc_runner.nix_wrap,
             )
             active_clean_runner = ToolRunner(
                 tool_copy, clean_runner.env_override, clean_runner.env_unset,
-                wrapper_dir=_opaque_dir(work_root), nix_wrap=clean_runner.nix_wrap,
+                wrapper_dir=w_cln, nix_wrap=clean_runner.nix_wrap,
             )
             base_dir = _opaque_dir(work_root)
+            sc_ephemeral.append(base_dir)
             shutil.copytree(fixture, base_dir)
             active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
             base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
@@ -4456,10 +4468,13 @@ def _run_scenario(
             for rep in range(repeat):
                 rep_tag = f"rep{rep}: " if repeat > 1 else ""
                 inc_dir = _opaque_dir(work_root)
+                sc_ephemeral.append(inc_dir)
                 shutil.copytree(base_dir, inc_dir)
                 sc["apply"](inc_dir)
                 before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
-                wlog = _opaque_dir(work_root) / "w.log"
+                wlog_dir = _opaque_dir(work_root)
+                sc_ephemeral.append(wlog_dir)
+                wlog = wlog_dir / "w.log"
                 ev = active_inc_runner.render_observed(
                     inc_dir, extra_env=extra_env, unset_env=unset_env,
                     wrapper_log=wlog, allow_nonzero=True,
@@ -4576,7 +4591,9 @@ def _run_scenario(
                 critical_path="(refused)",
                 notes=notes,
             )
-            return res, last_inc_dir
+            if keep_inc_dir:
+                kept_return_dir = last_inc_dir
+            return res, (last_inc_dir if keep_inc_dir else None)
 
         # Special mode 2: concurrent renders (2x render simultaneously through common observer, <= 2x permission)
         if sc.get("concurrent_renders"):
@@ -4636,6 +4653,7 @@ def _run_scenario(
             for rep in range(repeat):
                 rep_tag = f"rep{rep}: " if repeat > 1 else ""
                 inc_dir = _opaque_dir(work_root)
+                sc_ephemeral.append(inc_dir)
                 shutil.copytree(base_dir, inc_dir)
                 sc["apply"](inc_dir)
                 before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
@@ -4795,12 +4813,15 @@ def _run_scenario(
                 critical_path=_critical_path(last_ev.proc.stderr) if last_ev is not None else "(concurrent)",
                 notes=notes,
             )
-            return res, last_inc_dir
+            if keep_inc_dir:
+                kept_return_dir = last_inc_dir
+            return res, (last_inc_dir if keep_inc_dir else None)
 
         # Undo scenario m: first render the changed state once, then time reverting to base
         prior_dirs = [base_dir]
         if sc.get("undo_revert"):
             mid_dir = _opaque_dir(work_root)
+            sc_ephemeral.append(mid_dir)
             shutil.copytree(base_dir, mid_dir)
             sc["apply"](mid_dir)
             active_inc_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
@@ -4817,6 +4838,7 @@ def _run_scenario(
         for rep in range(repeat):
             rep_tag = f"rep{rep}: " if repeat > 1 else ""
             inc_dir = _opaque_dir(work_root)
+            sc_ephemeral.append(inc_dir)
             shutil.copytree(start_from, inc_dir)
             if sc.get("undo_revert"):
                 for p in fixture.rglob("*"):
@@ -4835,7 +4857,9 @@ def _run_scenario(
                     kill_failures.append(f"{rep_tag}{kill_msg}")
 
             before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
-            wlog = _opaque_dir(work_root) / "w.log"
+            wlog_dir = _opaque_dir(work_root)
+            sc_ephemeral.append(wlog_dir)
+            wlog = wlog_dir / "w.log"
             ev = active_inc_runner.render_observed(
                 inc_dir, extra_env=extra_env, unset_env=unset_env,
                 wrapper_log=wlog, netns_proxy_log=netns_proxy_log,
@@ -5143,10 +5167,16 @@ def _run_scenario(
             critical_path=_critical_path(last_ev.proc.stderr),
             notes=notes,
         )
-        return res, last_inc_dir
+        if keep_inc_dir:
+            kept_return_dir = last_inc_dir
+        return res, (last_inc_dir if keep_inc_dir else None)
     finally:
         if proxy_ctx is not None:
             proxy_ctx.__exit__(None, None, None)
+        for ep in sc_ephemeral:
+            if kept_return_dir is not None and ep == kept_return_dir:
+                continue
+            shutil.rmtree(ep, ignore_errors=True)
 
 
 def _format_table(results: list[ScenarioResult]) -> str:
@@ -5413,55 +5443,65 @@ def main(argv: list[str] | None = None) -> int:
 
             def _exec_one(sc: dict, sc_rep: int, check_time: bool) -> tuple[str, ScenarioResult, tuple | None]:
                 rev = (sc["id"] == reversed_id)
+                keep_dirs = (runner_inc_b is not None and runner_cln_b is not None)
                 res_a, inc_a = _run_scenario(
                     sc, runner_inc_a, runner_cln_a, base_cache_a, clean_base_cache_a,
                     work_root / "tool_a", sc_rep, require_inspect=True, reverse_order=rev,
                     budget=budget, load_gate=args.load_gate, check_time=check_time,
                     base_cache_locks=base_locks_a, clean_base_cache_locks=clean_locks_a,
+                    keep_inc_dir=keep_dirs,
                 )
                 pair_out = None
-                if runner_inc_b is not None and runner_cln_b is not None:
-                    res_b, inc_b = _run_scenario(
-                        sc, runner_inc_b, runner_cln_b, base_cache_b, clean_base_cache_b,
-                        work_root / "tool_b", sc_rep, require_inspect=False, reverse_order=rev,
-                        budget=budget, load_gate=args.load_gate, check_time=check_time,
-                        base_cache_locks=base_locks_b, clean_base_cache_locks=clean_locks_b,
-                    )
-                    if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
-                        pair_out = (res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False)
-                    elif sc.get("expect_refusal"):
-                        eq_ref = (res_a.consistent and res_b.consistent)
-                        pair_out = (res_a, res_b, eq_ref, "none" if eq_ref else "refusal mismatch", True)
-                    else:
-                        meta = _parse_plan_meta(sc["fixture"].resolve())
-                        extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
-                        unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
-                        eq, diff, insp_both, _ = _compare_outputs(
-                            runner_inc_a, inc_a, runner_inc_b, inc_b, meta["chapters"],
-                            same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
-                            require_inspect_a=True, require_inspect_b=False,
+                inc_b = None
+                try:
+                    if runner_inc_b is not None and runner_cln_b is not None:
+                        res_b, inc_b = _run_scenario(
+                            sc, runner_inc_b, runner_cln_b, base_cache_b, clean_base_cache_b,
+                            work_root / "tool_b", sc_rep, require_inspect=False, reverse_order=rev,
+                            budget=budget, load_gate=args.load_gate, check_time=check_time,
+                            base_cache_locks=base_locks_b, clean_base_cache_locks=clean_locks_b,
+                            keep_inc_dir=True,
                         )
-                        pair_out = (res_a, res_b, eq, diff, insp_both)
-                        with print_lock:
-                            print(
-                                f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
-                                f"against={res_b.wall_seconds:.2f}s equal={eq}",
-                                file=sys.stderr, flush=True,
-                            )
-                else:
-                    with print_lock:
-                        if res_a.unavailable:
-                            print(
-                                f"[{res_a.id}] {res_a.name}: unavailable: {res_a.unavailable}",
-                                file=sys.stderr, flush=True,
-                            )
+                        if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
+                            pair_out = (res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False)
+                        elif sc.get("expect_refusal"):
+                            eq_ref = (res_a.consistent and res_b.consistent)
+                            pair_out = (res_a, res_b, eq_ref, "none" if eq_ref else "refusal mismatch", True)
                         else:
-                            print(
-                                f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
-                                f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s "
-                                f"order={res_a.build_order}",
-                                file=sys.stderr, flush=True,
+                            meta = _parse_plan_meta(sc["fixture"].resolve())
+                            extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
+                            unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
+                            eq, diff, insp_both, _ = _compare_outputs(
+                                runner_inc_a, inc_a, runner_inc_b, inc_b, meta["chapters"],
+                                same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
+                                require_inspect_a=True, require_inspect_b=False,
                             )
+                            pair_out = (res_a, res_b, eq, diff, insp_both)
+                            with print_lock:
+                                print(
+                                    f"[{res_a.id}] {res_a.name}: tool={res_a.wall_seconds:.2f}s "
+                                    f"against={res_b.wall_seconds:.2f}s equal={eq}",
+                                    file=sys.stderr, flush=True,
+                                )
+                    else:
+                        with print_lock:
+                            if res_a.unavailable:
+                                print(
+                                    f"[{res_a.id}] {res_a.name}: unavailable: {res_a.unavailable}",
+                                    file=sys.stderr, flush=True,
+                                )
+                            else:
+                                print(
+                                    f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
+                                    f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s "
+                                    f"order={res_a.build_order}",
+                                    file=sys.stderr, flush=True,
+                                )
+                finally:
+                    if inc_a is not None:
+                        shutil.rmtree(inc_a, ignore_errors=True)
+                    if inc_b is not None:
+                        shutil.rmtree(inc_b, ignore_errors=True)
                 return sc["id"], res_a, pair_out
 
             # Phase 1: correctness scenarios, 3 at a time, untimed

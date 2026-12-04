@@ -503,29 +503,33 @@ def _run_correctness_case(
     chapters = meta["chapters"]
 
     made_dir = check._opaque_dir(work_root)
-    ch1_secs, film_secs, start_l1, make_strays = _run_offline_make(
-        inc_runner, src_fixture, made_dir, delays, delay_scale, work_root,
-    )
-    la = check._loadavg()
-
-    # Check (b) FIRST: immediate `render` in the SAME folder right after `make` (ordinary no-op rules)
-    render_after_ok, render_after_reason = _evaluate_render_after_make_noop(
-        inc_runner, made_dir, chapters, work_root,
-    )
-    if make_strays:
-        render_after_ok = False
-        msg = f"stray process(es) left by make: {make_strays[:3]}"
-        render_after_reason = msg if render_after_reason == "ok" else f"{msg}; {render_after_reason}"
-
-    # Check (a): copy saved texts into a brand-new folder, run isolated clean render, compare
     clean_dir = check._opaque_dir(work_root)
-    _copy_saved_texts_only(made_dir, clean_dir)
-    clean_runner.render(clean_dir)
+    try:
+        ch1_secs, film_secs, start_l1, make_strays = _run_offline_make(
+            inc_runner, src_fixture, made_dir, delays, delay_scale, work_root,
+        )
+        la = check._loadavg()
 
-    eq_clean, diff_clean, _insp_ok, _ = check._compare_outputs(
-        inc_runner, made_dir, clean_runner, clean_dir, chapters,
-        same_toolchain=True, require_inspect_a=require_inspect, require_inspect_b=require_inspect,
-    )
+        # Check (b) FIRST: immediate `render` in the SAME folder right after `make` (ordinary no-op rules)
+        render_after_ok, render_after_reason = _evaluate_render_after_make_noop(
+            inc_runner, made_dir, chapters, work_root,
+        )
+        if make_strays:
+            render_after_ok = False
+            msg = f"stray process(es) left by make: {make_strays[:3]}"
+            render_after_reason = msg if render_after_reason == "ok" else f"{msg}; {render_after_reason}"
+
+        # Check (a): copy saved texts into a brand-new folder, run isolated clean render, compare
+        _copy_saved_texts_only(made_dir, clean_dir)
+        clean_runner.render(clean_dir)
+
+        eq_clean, diff_clean, _insp_ok, _ = check._compare_outputs(
+            inc_runner, made_dir, clean_runner, clean_dir, chapters,
+            same_toolchain=True, require_inspect_a=require_inspect, require_inspect_b=require_inspect,
+        )
+    finally:
+        shutil.rmtree(made_dir, ignore_errors=True)
+        shutil.rmtree(clean_dir, ignore_errors=True)
 
     return MakeCaseResult(
         name=case_name,
@@ -621,10 +625,14 @@ def run_make_check(
                         a_films.append(ra0.film_seconds)
                         a_loads.extend(ra0.start_loads)
                     else:
-                        md_a = check._opaque_dir(work_root / f"ta_{idx}")
-                        c1, fm, l1, st_a = _run_offline_make(
-                            inc_a, SCREEN_FIXTURE, md_a, delays, delay_scale, work_root / f"ta_{idx}",
-                        )
+                        ta_root = work_root / f"ta_{idx}"
+                        md_a = check._opaque_dir(ta_root)
+                        try:
+                            c1, fm, l1, st_a = _run_offline_make(
+                                inc_a, SCREEN_FIXTURE, md_a, delays, delay_scale, ta_root,
+                            )
+                        finally:
+                            shutil.rmtree(ta_root, ignore_errors=True)
                         a_ch1s.append(c1)
                         a_films.append(fm)
                         a_loads.append(l1)
@@ -633,10 +641,14 @@ def run_make_check(
                             first_unmod_res.render_after_make_reason += f"; run{idx} stray procs"
 
                     check._wait_for_self_cooldown(load_gate, max_wait=90.0)
-                    md_b = check._opaque_dir(work_root / f"tb_{idx}")
-                    bc1, bfm, bl1, _ = _run_offline_make(
-                        inc_b, SCREEN_FIXTURE, md_b, delays, delay_scale, work_root / f"tb_{idx}",
-                    )
+                    tb_root = work_root / f"tb_{idx}"
+                    md_b = check._opaque_dir(tb_root)
+                    try:
+                        bc1, bfm, bl1, _ = _run_offline_make(
+                            inc_b, SCREEN_FIXTURE, md_b, delays, delay_scale, tb_root,
+                        )
+                    finally:
+                        shutil.rmtree(tb_root, ignore_errors=True)
                     b_ch1s.append(bc1)
                     b_films.append(bfm)
                     b_loads.append(bl1)
