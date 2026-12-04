@@ -605,7 +605,7 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
 
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
                            t_speak: asyncio.Future, t_cast: asyncio.Future,
-                           sizes: dict[str, dict], fresh: bool) -> folder.ChapterRef:
+                           sizes: dict[str, dict]) -> folder.ChapterRef:
     """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     film.chapter_sizes[n] = sizes
     prev_ref = film.f.made_from(n)
@@ -677,7 +677,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             t_audio = film.note_cached(f"ch{n} audio", [t_stage])
             pic_entry = await t_frames
     ref = folder.ChapterRef(pic_entry, sound_entry)
-    if fresh or ref != prev_ref:  # a chapter whose text was edited is made again, even when kept
+    if ref != prev_ref:
         if not isinstance(prev_ref, folder.ChapterRef):
             file_reason = "missing"
         else:
@@ -686,7 +686,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
                 file_parts.append("frames")
             if prev_ref.sound != sound_entry:
                 file_parts.append("audio")
-            file_reason = (", ".join(file_parts) + " changed") if file_parts else ("rebuilt" if fresh else "mux changed")
+            file_reason = (", ".join(file_parts) + " changed") if file_parts else "mux changed"
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
         n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
         join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
@@ -719,7 +719,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         log({"what": "cast", "left out": story.left_out(film.plan, left)})
         film.plan = left
         film.f.write("plan.txt", story.plan_text(left))
-    if fresh:
+    if fresh and (not (film.f / f"ch{n}.txt").exists() or (film.f / f"ch{n}.txt").read_text() != text):
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
     ids = sorted(story.named(ch) & set(film.plan.cast))
@@ -749,7 +749,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     spoken, got = await asyncio.gather(t_speak, t_cast)
     film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
-    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes, fresh)
+    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes)
     return ch, ref
 
 
@@ -910,7 +910,7 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
             ]
             if stale:
                 refreshed = await asyncio.gather(*(
-                    _produce_chapter(film, n, ch, *film.chapter_ready[n], film.window_sizes, fresh=False)
+                    _produce_chapter(film, n, ch, *film.chapter_ready[n], film.window_sizes)
                     for n, ch in stale
                 ))
                 for (n, ch), entry in zip(stale, refreshed):

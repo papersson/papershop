@@ -505,3 +505,58 @@ def test_film_step_schedules_by_after_and_derives_recorded_deps(tmp_path):
     assert recs["step_a"]["after"] == []
     assert recs["step_b"]["after"] == ["step_a"]
     assert recs["step_b"]["start"] >= recs["step_a"]["end"]
+
+
+def test_unchanged_redo_rewrites_no_output_file(monkeypatch, tmp_path, capsys):
+    """Brief 8 #8: redo whose writer returns the same chapter (or only parser-ignored whitespace changes)
+    rewrites no chapter or film file (same bytes, inode, mtime; zero joins)."""
+    f = Film(monkeypatch, tmp_path, chapters=2)
+    film = tmp_path / "film"
+    run(make.make("hash collisions", 2, film), capsys)
+
+    joins = []
+    orig_join = frames.join
+
+    def spy_join(pics, audio, out, *a, **k):
+        joins.append(out.name)
+        return orig_join(pics, audio, out)
+
+    monkeypatch.setattr(frames, "join", spy_join)
+    ch1_orig = (film / "ch1.txt").read_text()
+
+    def snap(names):
+        return {
+            name: ((film / name).read_bytes(), (film / name).stat().st_ino, (film / name).stat().st_mtime_ns)
+            for name in names
+        }
+
+    media_files = ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json")
+    before = snap(("ch1.txt", *media_files))
+
+    # 1. Writer returns the exact same chapter text: not even ch1.txt or ch1.mp4 is rewritten
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ch1_orig, plan, n, on_disk=True),
+            ch1_orig,
+        ),
+    )
+    f.renders.clear()
+    run(make.redo(film, 1, "keep it as is"), capsys)
+    assert joins == [] and f.renders == []
+    assert snap(("ch1.txt", *media_files)) == before
+
+    # 2. Writer returns text differing only in parser-ignored blank lines / trailing spaces: no output file rewritten
+    ws_only = "\n\n" + ch1_orig.replace("\n", "   \n") + "\n\n"
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ws_only, plan, n, on_disk=True),
+            ws_only,
+        ),
+    )
+    run(make.redo(film, 1, "whitespace only"), capsys)
+    assert joins == [] and f.renders == []
+    assert snap(media_files) == {k: before[k] for k in media_files}
