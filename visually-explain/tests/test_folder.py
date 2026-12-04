@@ -109,3 +109,84 @@ def test_a_film_without_sounds_has_no_effects_track(monkeypatch, tmp_path):
     folder.deliver(f, [entry(f, "c", 32, [], [("Quiet.", 0.6, 1.0, [])])], ["One"])
     assert not (tmp_path / "sfx.wav").exists()
     assert json.loads((tmp_path / "film.json").read_text())["sounds"] == []
+
+
+def test_render_keys_use_narrow_sources_and_exclude_non_render_files(monkeypatch, tmp_path):
+    import shutil
+
+    non_render = {"judge.py", "score.py", "lint.py", "checked.py", "writers.py"}
+    all_sets = (folder.DRAWING_CODE, folder.FRAMES_CODE, folder.SOUND_CODE, folder.JOIN_CODE, folder.FILM_CODE)
+    for code_set in all_sets:
+        assert non_render.isdisjoint(code_set)
+        assert not any(rel.startswith("prompts/") for rel in code_set)
+
+    src_copy = tmp_path / "film_copy"
+    shutil.copytree(folder._CODE, src_copy, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(folder, "_CODE", src_copy)
+    folder.code_for.cache_clear()
+    folder.fonts_digest.cache_clear()
+    folder.code.cache_clear()
+    try:
+        base_draw = folder.code_for(*folder.DRAWING_CODE)
+        base_frames = folder.code_for(*folder.FRAMES_CODE)
+        base_sound = folder.code_for(*folder.SOUND_CODE)
+        base_code = folder.code()
+        base_fonts = folder.fonts_digest()
+
+        # Non-render edits change no key
+        for name in ("judge.py", "score.py", "lint.py", "checked.py", "writers.py"):
+            p = src_copy / name
+            p.write_text(p.read_text() + "\n# harmless comment\n")
+        prompt = src_copy / "prompts" / "plan.md"
+        prompt.write_text(prompt.read_text() + "\n# comment\n")
+        folder.code_for.cache_clear()
+        folder.code.cache_clear()
+        assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+        assert folder.code_for(*folder.SOUND_CODE) == base_sound
+        assert folder.code() == base_code
+
+        # Editing sound.py changes only SOUND_CODE
+        (src_copy / "sound.py").write_text((src_copy / "sound.py").read_text() + "\n# sound edit\n")
+        folder.code_for.cache_clear()
+        assert folder.code_for(*folder.SOUND_CODE) != base_sound
+        assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+
+        # Editing cast.py changes DRAWING_CODE and FRAMES_CODE, not SOUND_CODE
+        sound_after = folder.code_for(*folder.SOUND_CODE)
+        (src_copy / "cast.py").write_text((src_copy / "cast.py").read_text() + "\n# cast edit\n")
+        folder.code_for.cache_clear()
+        assert folder.code_for(*folder.DRAWING_CODE) != base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) != base_frames
+        assert folder.code_for(*folder.SOUND_CODE) == sound_after
+
+        # Editing a font file changes fonts_digest
+        font = src_copy / "fonts" / "Geist-Regular.otf"
+        font.write_bytes(font.read_bytes() + b"\x00")
+        folder.fonts_digest.cache_clear()
+        assert folder.fonts_digest() != base_fonts
+    finally:
+        folder.code_for.cache_clear()
+        folder.fonts_digest.cache_clear()
+        folder.code.cache_clear()
+
+
+def test_tool_id_tracks_binary_without_invoking_it(monkeypatch, tmp_path):
+    import shutil
+
+    marker = tmp_path / "invoked"
+    tool = tmp_path / "fake-raster"
+    tool.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    tool.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(tool) if name == "film-raster" else None)
+    folder.tool_id.cache_clear()
+    try:
+        id1 = folder.tool_id("film-raster")
+        assert not marker.exists()
+        tool.write_text(f"#!/bin/sh\ntouch {marker}\n# v2\n")
+        folder.tool_id.cache_clear()
+        id2 = folder.tool_id("film-raster")
+        assert id2 != id1 and not marker.exists()
+    finally:
+        folder.tool_id.cache_clear()

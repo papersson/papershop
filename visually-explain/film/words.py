@@ -11,8 +11,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import fcntl
+import functools
 import hashlib
 import http.client
+import inspect
 import json
 import math
 import os
@@ -78,9 +80,6 @@ WORKERS = max(1, len(os.sched_getaffinity(0)) // THREADS)
 IDLE = 1800  # s; a pool nobody has asked for in half an hour gives its memory back
 # The pool's socket, start lock and log; never audio, which belongs to the film it was spoken for.
 HOME = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "visually-explain" / "voice"
-# A server started from older code would answer with older audio, so the socket is named by the code.
-CODE = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:10]
-SOCKET = HOME / f"pool-{CODE}.sock"
 QUIET = 10 ** (-50 / 20)  # the edges of a sentence: where the voice first and last rises above -50 dBFS
 # Word starts from the durations come late against where the sound rises in the waveform: 36 ms on
 # average, median 40, over 60 words that follow a silence in 24 sentences (~/drafts/studio-rewrite/
@@ -586,6 +585,45 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
             return _eleven_request(voice, body, key_fn=key_fn, stop=stop, consume=consume)
 
 
+def raw_key(text: str, *, voice: VoiceConfig | None = None, previous_text: str | None = None) -> str:
+    """Cache key for raw voice output (audio + raw tokens): depends only on synthesis inputs, never finish/align."""
+    is_local = voice is None or voice.is_local
+    if is_local:
+        payload = [text, VOICE, SPEED, ONNX_REV, KOKORO_REV]
+    else:
+        payload = [
+            "elevenlabs",
+            voice.voice_id,
+            voice.model,
+            voice.stability,
+            voice.similarity_boost,
+            text,
+            previous_text,
+        ]
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
+@functools.cache
+def process_code() -> str:
+    """Fingerprint of speech post-processing (finish + align + constants): changes processed speech, not raw cache."""
+    h = hashlib.sha256()
+    h.update(json.dumps([RATE, QUIET, LAG, FALL, HOP]).encode())
+    for fn in (finish, spans, align):
+        h.update(inspect.getsource(fn).encode())
+    return h.hexdigest()[:16]
+
+
+def processed_key(text: str, *, voice: VoiceConfig | None = None, previous_text: str | None = None) -> str:
+    """Cache key for processed Spoken output: raw speech key plus finish/align code."""
+    return hashlib.sha256(json.dumps([raw_key(text, voice=voice, previous_text=previous_text), process_code()]).encode()).hexdigest()
+
+
+def spoken_digest(spoken: Spoken) -> list:
+    """Content digest of a processed Spoken sentence for downstream stage/sound keys (early cutoff)."""
+    pcm = np.ascontiguousarray(spoken.samples, dtype="<f4").tobytes()
+    return [hashlib.sha256(pcm).hexdigest(), list(spoken.starts), list(spoken.ends)]
+
+
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
           previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None,
           stop=None) -> Spoken:
@@ -594,12 +632,7 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     cache) under a key made from the engine, text, voice and settings (or model revisions for local),
     so a redo speaks only the sentences that changed and local/ElevenLabs caches never collide."""
     is_local = voice is None or voice.is_local
-    if is_local:
-        key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
-    else:
-        key = hashlib.sha256(json.dumps([
-            "elevenlabs", voice.voice_id, voice.model, voice.stability, voice.similarity_boost, text, previous_text,
-        ]).encode()).hexdigest()
+    key = raw_key(text, voice=voice, previous_text=previous_text)
     path = keep / f"{key[:40]}.npz"
 
     def run_speak() -> Spoken:
@@ -785,6 +818,22 @@ def serve():
     server.shutdown()
     server.server_close()
     pool.terminate()
+
+
+def _pool_code() -> str:
+    """Fingerprint of what the voice pool runs: model constants, Voice, worker entrypoints, and server protocol."""
+    h = hashlib.sha256()
+    h.update(json.dumps([
+        RATE, VOICE, SPEED, ONNX_REPO, ONNX_REV, KOKORO_REPO, KOKORO_REV, STEP, THREADS, IDLE,
+    ]).encode())
+    for obj in (Voice, _warm, _say, serve):
+        h.update(inspect.getsource(obj).encode())
+    return h.hexdigest()[:10]
+
+
+# A server started from older pool code would answer with older audio, so the socket is named by what the pool runs.
+CODE = _pool_code()
+SOCKET = HOME / f"pool-{CODE}.sock"
 
 
 def start() -> None:

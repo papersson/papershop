@@ -217,3 +217,56 @@ def test_a_pool_whose_voice_cannot_start_says_so(monkeypatch):
         words.SOCKET.unlink(missing_ok=True)
         pool.kill()
         shutil.rmtree(tmp_path)
+
+
+def test_pool_socket_depends_only_on_pool_code(tmp_path):
+    """Editing finish/align or ElevenLabs helpers keeps the pool socket name; editing pool code changes it."""
+    import importlib.util
+
+    def load_code(src_text: str, name: str) -> str:
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            return mod.CODE
+        finally:
+            sys.modules.pop(name, None)
+
+    orig = words.Path(words.__file__).read_text()
+    base = load_code(orig, "words_base")
+    assert base == words.CODE
+
+    # Changing non-pool code (finish/align / ElevenLabs) leaves CODE unchanged
+    edited_non_pool = orig.replace("ELEVEN_DEFAULT = \"spuds\"", "ELEVEN_DEFAULT = \"spuds\"  # edited", 1)
+    edited_non_pool = edited_non_pool.replace("LAG = 0.040", "LAG = 0.045", 1)
+    assert load_code(edited_non_pool, "words_non_pool") == base
+
+    # Changing pool code (SPEED or Voice) changes CODE
+    edited_pool = orig.replace("SPEED = 0.95", "SPEED = 0.96", 1)
+    assert load_code(edited_pool, "words_pool") != base
+
+
+def test_raw_speech_ignores_finish_align_while_processed_speech_follows_it(monkeypatch, tmp_path):
+    """Raw speech cache key stays fixed when finish/align changes; processed key and spoken digest change."""
+    calls = fake_voice(monkeypatch, tmp_path / "pool")
+    keep = tmp_path / "film" / ".cache" / "voice"
+    text, ws = "one two three", ("one", "two", "three")
+    raw_before = words.raw_key(text)
+    proc_before = words.processed_key(text)
+    s1 = words.speak(text, ws, keep)
+    d1 = words.spoken_digest(s1)
+    assert calls == [text]
+
+    monkeypatch.setattr(words, "LAG", words.LAG + 0.015)
+    words.process_code.cache_clear()
+    try:
+        assert words.raw_key(text) == raw_before
+        assert words.processed_key(text) != proc_before
+        s2 = words.speak(text, ws, keep)
+        assert calls == [text]  # raw audio reused without calling the voice pool
+        assert words.spoken_digest(s2) != d1
+    finally:
+        words.process_code.cache_clear()

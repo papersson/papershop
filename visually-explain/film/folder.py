@@ -28,18 +28,64 @@ from .pictures import frames
 HELPERS = ["voice pool (film.words) kept warm between films, idle for at most 30 minutes"]
 _CODE = Path(__file__).parent
 
+DRAWING_CODE = ("cast.py", "story.py")
+FRAMES_CODE = (
+    "cast.py",
+    "figure.py",
+    "pictures/figure.py",
+    "pictures/frames.py",
+    "pictures/raster.c",
+    "pictures/stage.py",
+    "screens.py",
+    "story.py",
+)
+SOUND_CODE = ("pictures/frames.py", "sound.py")
+JOIN_CODE = ("pictures/frames.py",)
+FILM_CODE = ("folder.py", "pictures/frames.py")
+
 
 @functools.cache
-def code() -> str:
-    """What the pictures and sound are made by: a cached chapter from older code is not reused."""
+def code_for(*relpaths: str) -> str:
+    """SHA-256[:16] of the named source files under film/: each result hashes only what it runs."""
     h = hashlib.sha256()
-    for p in sorted([*_CODE.rglob("*.py"), _CODE / "pictures" / "raster.c"]):
-        h.update(p.name.encode() + p.read_bytes())
+    for rel in sorted(set(relpaths)):
+        p = _CODE / rel
+        h.update(rel.encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()[:16]
 
 
-def key(*texts: str) -> str:
-    return hashlib.sha256(json.dumps([code(), *texts]).encode()).hexdigest()[:32]
+@functools.cache
+def fonts_digest(names: tuple[str, ...] | None = None) -> str:
+    """SHA-256[:16] of the film's font bytes (all .otf under film/fonts/ unless named)."""
+    fonts_dir = _CODE / "fonts"
+    paths = [fonts_dir / n for n in sorted(names)] if names is not None else sorted(fonts_dir.glob("*.otf"))
+    h = hashlib.sha256()
+    for p in paths:
+        h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+@functools.cache
+def tool_id(name: str) -> str:
+    """Cheap stable identity of an external binary (film-raster, ffmpeg): resolved Nix store path
+    when under /nix/store, else SHA-256[:32] of the executable bytes. Never invokes the binary."""
+    found = shutil.which(name)
+    if not found:
+        return f"missing:{name}"
+    resolved = Path(found).resolve()
+    if str(resolved).startswith("/nix/store/"):
+        return str(resolved)
+    return hashlib.sha256(resolved.read_bytes()).hexdigest()[:32]
+
+
+@functools.cache
+def code() -> str:
+    """Render-path code fingerprint (excludes judge, score, lint, checked, writers, prompts)."""
+    return code_for(*FRAMES_CODE, *SOUND_CODE, "folder.py")
+
+
+def key(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(list(parts)).encode()).hexdigest()[:32]
 
 
 def put(path: Path, data: bytes | str) -> Path:
@@ -79,7 +125,7 @@ class Folder:
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
         is accepted here: the drawing works, and nobody waits for a better one."""
-        path = self.cache / "drawings" / f"{key(text, repr(member))}.pickle"
+        path = self.cache / "drawings" / f"{key(code_for(*DRAWING_CODE), text, repr(member))}.pickle"
         try:
             return pickle.loads(path.read_bytes())
         except (OSError, pickle.UnpicklingError, EOFError):

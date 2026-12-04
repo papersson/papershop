@@ -312,11 +312,21 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     said = asyncio.gather(*(film.say(n, t, p) for t, p in film.speaker.pairs(ch.sentences)))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
-    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
-                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
-                   *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
-                                                       and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []),
-                   *(() if film.voice.is_local else (film.voice.cache_id(),)))
+    k = folder.key(
+        folder.code_for(*folder.FRAMES_CODE, *folder.SOUND_CODE),
+        folder.fonts_digest(),
+        folder.tool_id("film-raster"),
+        folder.tool_id("ffmpeg"),
+        story.plan_text(film.plan),
+        str(n),
+        text,
+        *(got[i][0] for i in ids),
+        *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
+        *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
+                                            and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []),
+        [words.spoken_digest(s) for s in spoken],
+        *(() if film.voice.is_local else (film.voice.cache_id(),)),
+    )
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
