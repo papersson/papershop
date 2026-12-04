@@ -991,7 +991,7 @@ class TestExternalEvidence(unittest.TestCase):
             self.assertIsNotNone(found_nr)
             self.assertEqual(found_nr.name, "lint.py")
 
-            # Font rotation discovers arbitrary .otf/.ttf files anywhere under film/**
+            # Font collapse discovers arbitrary .otf/.ttf files anywhere under film/** and eliminates other faces
             fdir = empty_co / "visually-explain" / "film" / "assets"
             fdir.mkdir(parents=True)
             (fdir / "a.otf").write_bytes(b"FONT_A")
@@ -999,7 +999,7 @@ class TestExternalEvidence(unittest.TestCase):
             desc = check._mutate_tool_fonts(empty_co)
             self.assertIsNotNone(desc)
             self.assertEqual((fdir / "a.otf").read_bytes(), b"FONT_B")
-            self.assertEqual((fdir / "b.ttf").read_bytes(), b"FONT_A")
+            self.assertEqual((fdir / "b.ttf").read_bytes(), b"FONT_B")
 
 
 class TestDedicatedFaultsAndMutationTable(unittest.TestCase):

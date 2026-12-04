@@ -3074,9 +3074,11 @@ def _find_non_render_tool_file(tool_copy: Path) -> Path | None:
 
 
 def _mutate_tool_fonts(tool_copy: Path) -> str | None:
-    """Discover and swap bundled font files (.otf/.ttf) under visually-explain/film/**.
+    """Discover bundled font files (.otf/.ttf) under visually-explain/film/** and collapse them to one donor font.
 
-    Returns a short description of the swap, or None if fewer than 2 distinct font files exist.
+    Collapsing (rather than rotating filenames) ensures font loaders that match by internal OpenType
+    family/weight metadata rather than filename actually lose the replaced faces and render visibly
+    different pixels. Returns a short description, or None if fewer than 2 distinct font files exist.
     """
     film_root = tool_copy / "visually-explain" / "film"
     if not film_root.is_dir():
@@ -3094,16 +3096,26 @@ def _mutate_tool_fonts(tool_copy: Path) -> str | None:
         distinct.setdefault(h, []).append(p)
     if len(distinct) < 2:
         return None
-    # Prefer rotating every font file to a distinct font's bytes so any rendered text changes visibly
-    hashes = list(distinct.keys())
+    # Prefer a bold/heavy/italic/mono face as the sole surviving donor so regular body/label text changes
+    def _donor_rank(p: Path) -> tuple[int, str]:
+        lo = p.stem.lower()
+        if any(k in lo for k in ("semibold", "bold", "heavy", "black")):
+            return (0, p.name)
+        if any(k in lo for k in ("italic", "oblique")):
+            return (1, p.name)
+        if "mono" in lo:
+            return (2, p.name)
+        return (3, p.name)
+
+    ranked = sorted(font_files, key=_donor_rank)
+    donor = ranked[0] if _donor_rank(ranked[0])[0] < 3 else font_files[-1]
+    donor_bytes = orig_bytes[donor]
     changed = 0
-    for idx, h in enumerate(hashes):
-        donor = distinct[hashes[(idx + 1) % len(hashes)]][0]
-        donor_bytes = orig_bytes[donor]
-        for target in distinct[h]:
+    for target in font_files:
+        if orig_bytes[target] != donor_bytes:
             target.write_bytes(donor_bytes)
             changed += 1
-    return f"rotated {changed} font file(s) across {len(hashes)} distinct fonts"
+    return f"collapsed {changed} font file(s) to {donor.name}"
 
 
 def _find_color_mutation_candidates(tool_copy: Path) -> list[tuple[Path, int, int, str, str]]:
@@ -4316,7 +4328,7 @@ def _run_scenario(
                 for idx_c, cand in enumerate(candidates):
                     py_path, orig_txt = _apply_color_candidate(cand)
                     # Fast pre-check via inspect on a copy of base_dir when base_inspect is available
-                    if base_inspect is not None and idx_c >= 1:
+                    if base_inspect is not None:
                         try:
                             ti, ti_errs = active_clean_runner.inspect_verified(
                                 base_dir, chapters, require_inspect=False, extra_env=extra_env, unset_env=unset_env,
