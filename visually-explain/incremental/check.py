@@ -11,10 +11,14 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import math
 import os
 import random
 import re
+import resource
+import shlex
 import shutil
+import stat
 import statistics
 import subprocess
 import sys
@@ -34,6 +38,11 @@ COSTLY_STEP = re.compile(r"^(?:ch\d+ (?:speak|frames|audio|file)|film)$")
 CHEAP_STEP = re.compile(r"^(?:ch\d+ stage|draw [a-z][a-z0-9_]*|plan|look|parse)$")
 DEFAULT_UNIT_FRAMES = 60
 MAX_UNIT_FRAMES = 120
+# CPU upper bound for scenarios where nothing costly is permitted:
+# noop_cpu_ref + max(NOOP_CPU_MARGIN, noop_cpu_ref * NOOP_CPU_REL_MARGIN), capped by NOOP_CPU_ABS_CAP
+NOOP_CPU_MARGIN = 3.0
+NOOP_CPU_REL_MARGIN = 0.5
+NOOP_CPU_ABS_CAP = 15.0
 
 SAME_LENGTH_SWAPS = {
     "small": "brief",
@@ -149,6 +158,31 @@ class DerivedPermission:
     summary: str
 
 
+@dataclass(frozen=True)
+class WrapperSummary:
+    """Observed invocations of verifier-owned ffmpeg and film-raster PATH wrappers."""
+    raster_invocations: int = 0
+    video_encode_invocations: int = 0
+    video_encoded_frames: int = 0
+    audio_encode_invocations: int = 0
+    file_join_invocations: int = 0
+    total_ffmpeg_invocations: int = 0
+    seam_blocked: bool = False
+
+
+@dataclass
+class RenderEvidence:
+    """All verifier-collected evidence from one render subprocess execution."""
+    wall_seconds: float
+    cpu_seconds: float
+    proc: subprocess.CompletedProcess
+    records: list[dict]
+    times_append_ok: bool
+    before_full_snap: dict[str, tuple[str, int, int, int]]
+    after_full_snap: dict[str, tuple[str, int, int, int]]
+    wrapper: WrapperSummary
+
+
 @dataclass
 class ScenarioResult:
     id: str
@@ -175,6 +209,10 @@ class ScenarioResult:
     all_wall_seconds: list[float]
     loadavg: tuple[float, float, float]
     critical_path: str
+    cpu_seconds: float = 0.0
+    all_cpu_seconds: list[float] = field(default_factory=list)
+    wrapper_summary: dict = field(default_factory=dict)
+    evidence_failures: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
@@ -198,6 +236,352 @@ def _dir_manifest(path: Path) -> dict[str, str]:
         for p in sorted(path.rglob("*"))
         if p.is_file()
     }
+
+
+def _full_folder_snapshot(film_dir: Path) -> dict[str, tuple[str, int, int, int]]:
+    """Snapshot every regular file under film_dir (including .cache): rel -> (sha256, ino, mtime_ns, size)."""
+    if not film_dir.is_dir():
+        return {}
+    snap: dict[str, tuple[str, int, int, int]] = {}
+    for p in sorted(film_dir.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            st = p.stat()
+            snap[p.relative_to(film_dir).as_posix()] = (_sha256_file(p), st.st_ino, st.st_mtime_ns, st.st_size)
+    return snap
+
+
+def _times_jsonl_prefix(film_dir: Path) -> tuple[int, str]:
+    """Return (byte_size, sha256) of times.jsonl before a render run."""
+    p = film_dir / "times.jsonl"
+    if not p.is_file():
+        return 0, ""
+    data = p.read_bytes()
+    return len(data), hashlib.sha256(data).hexdigest()
+
+
+def _check_times_append_only(film_dir: Path, before_size: int, before_sha: str) -> tuple[bool, list[dict]]:
+    """Verify times.jsonl was strictly appended-only and parse newly appended JSON lines."""
+    p = film_dir / "times.jsonl"
+    if before_size == 0:
+        if not p.is_file():
+            return True, []
+        data = p.read_bytes()
+        tail = data.decode("utf-8", errors="replace")
+        return True, _parse_jsonl_lines(tail)
+    if not p.is_file():
+        return False, []
+    data = p.read_bytes()
+    if len(data) < before_size:
+        return False, []
+    if hashlib.sha256(data[:before_size]).hexdigest() != before_sha:
+        return False, []
+    tail = data[before_size:].decode("utf-8", errors="replace")
+    return True, _parse_jsonl_lines(tail)
+
+
+def _parse_jsonl_lines(text: str) -> list[dict]:
+    records = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            records.append(json.loads(line))
+    return records
+
+
+def _check_folder_mutations(
+    before_snap: dict[str, tuple[str, int, int, int]],
+    after_snap: dict[str, tuple[str, int, int, int]],
+    derived: DerivedPermission,
+    chapters: int,
+    offline_eleven: bool = False,
+) -> list[str]:
+    """Verify every new, modified, or deleted file under film_dir (including .cache) is explained by permitted work."""
+    errs: list[str] = []
+    changed_paths = sorted(
+        k for k in (set(before_snap) | set(after_snap))
+        if before_snap.get(k) != after_snap.get(k)
+    )
+    voice_writes: list[str] = []
+    permitted_voice_count = sum(len(v) for v in derived.spoken_sentences.values())
+    has_draw_perm = any(s.startswith("draw ") for s in derived.permitted_cheap)
+    has_any_perm = bool(derived.permitted_costly or derived.permitted_cheap)
+
+    for rel in changed_paths:
+        if rel == "times.jsonl":
+            continue
+        if rel.startswith("elevenlabs_cache/"):
+            errs.append(f"modified kept ElevenLabs cache: {rel}")
+            continue
+        m_ch_mp4 = re.fullmatch(r"ch(\d+)\.mp4", rel)
+        if m_ch_mp4:
+            cn = int(m_ch_mp4.group(1))
+            if cn not in derived.file_changed:
+                errs.append(f"rewrote unchanged output {rel}")
+            continue
+        if rel in ("film.mp4", "film.json", "sfx.wav"):
+            if not derived.film_changed:
+                errs.append(f"rewrote unchanged output {rel}")
+            continue
+        if rel.startswith(".cache/"):
+            if rel.startswith(".cache/voice/"):
+                voice_writes.append(rel)
+                continue
+            if rel.startswith(".cache/drawings/"):
+                if not has_draw_perm:
+                    errs.append(f"unpermitted drawing cache mutation: {rel}")
+                continue
+            m_from = re.fullmatch(r"\.cache/ch(\d+)\.from", rel)
+            if m_from:
+                cn = int(m_from.group(1))
+                if cn not in derived.file_changed and cn not in derived.necessary_frames and cn not in derived.sound_changed:
+                    errs.append(f"unpermitted chapter pointer mutation: {rel}")
+                continue
+            if rel.startswith(".cache/chapters/") or rel.endswith((".mp4", ".ts", ".m4a", ".npy", ".aac")):
+                if not derived.necessary_frames and not derived.sound_changed:
+                    errs.append(f"unpermitted chapter/media cache mutation: {rel}")
+                continue
+            if rel.startswith((".cache/segments/", ".cache/frames/")):
+                if not derived.necessary_frames:
+                    errs.append(f"unpermitted frame cache mutation: {rel}")
+                continue
+            if rel.startswith((".cache/audio/", ".cache/sound/")):
+                if not derived.sound_changed:
+                    errs.append(f"unpermitted audio cache mutation: {rel}")
+                continue
+            if rel.startswith(".cache/film/"):
+                if not derived.film_changed:
+                    errs.append(f"unpermitted film cache mutation: {rel}")
+                continue
+            if not has_any_perm:
+                errs.append(f"unpermitted cache mutation on no-op: {rel}")
+            continue
+        # Any other file mutation outside .cache and outputs (e.g. source texts, unexpected files)
+        if offline_eleven or True:
+            errs.append(f"unexpected file mutation: {rel}")
+
+    if voice_writes:
+        if permitted_voice_count == 0:
+            errs.append(f"unpermitted voice cache write(s): {voice_writes[:4]}")
+        elif len(voice_writes) > permitted_voice_count:
+            errs.append(
+                f"voice cache wrote {len(voice_writes)} entries > permitted {permitted_voice_count} spoken sentences"
+            )
+    return errs
+
+
+def _create_tool_wrappers(
+    wrapper_dir: Path,
+    real_ffmpeg: str,
+    real_ffprobe: str,
+    real_raster: str,
+    real_uv: str | None = None,
+) -> Path:
+    """Create verifier-owned PATH wrappers for ffmpeg and film-raster that log argv/time/frames and exec the real binary."""
+    wrapper_dir.mkdir(parents=True, exist_ok=True)
+    # Symlink ffprobe and uv so bin/film's `command -v` checks pass without invoking nix develop
+    for name, target in (("ffprobe", real_ffprobe), ("uv", real_uv)):
+        if target:
+            link = wrapper_dir / name
+            if not link.exists():
+                os.symlink(target, link)
+
+    raster_script = wrapper_dir / "film-raster"
+    raster_script.write_text(
+        "#!/usr/bin/env bash\n"
+        f"REAL={shlex.quote(real_raster)}\n"
+        'if [ -n "${VE_WRAPPER_LOG:-}" ]; then\n'
+        '  ts="$(date +%s.%N)"\n'
+        '  joined=""\n'
+        '  for a in "$@"; do\n'
+        '    if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
+        '  done\n'
+        '  printf \'%s\\tfilm-raster\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
+        'fi\n'
+        'exec "$REAL" "$@"\n'
+    )
+    raster_script.chmod(0o755)
+
+    ffmpeg_script = wrapper_dir / "ffmpeg"
+    ffmpeg_script.write_text(
+        "#!/usr/bin/env bash\n"
+        f"REAL={shlex.quote(real_ffmpeg)}\n"
+        f"PROBE={shlex.quote(real_ffprobe)}\n"
+        'is_v_encode=0\n'
+        'prev=""\n'
+        'last=""\n'
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "-c:v" ] && [ "$a" != "copy" ] && [ "$a" != "png" ]; then\n'
+        '    is_v_encode=1\n'
+        '  fi\n'
+        '  prev="$a"\n'
+        '  last="$a"\n'
+        'done\n'
+        'if [ "$is_v_encode" -eq 0 ] || [ -z "${VE_WRAPPER_LOG:-}" ]; then\n'
+        '  if [ -n "${VE_WRAPPER_LOG:-}" ]; then\n'
+        '    ts="$(date +%s.%N)"\n'
+        '    joined=""\n'
+        '    for a in "$@"; do\n'
+        '      if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
+        '    done\n'
+        '    printf \'%s\\tffmpeg\\t-\\t%s\\n\' "$ts" "$joined" >> "$VE_WRAPPER_LOG"\n'
+        '  fi\n'
+        '  exec "$REAL" "$@"\n'
+        'fi\n'
+        'ts="$(date +%s.%N)"\n'
+        '"$REAL" "$@"\n'
+        'rc=$?\n'
+        'nframes="-"\n'
+        'if [ "$rc" -eq 0 ] && [ -f "$last" ]; then\n'
+        '  nframes="$("$PROBE" -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$last" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
+        '  [ -n "$nframes" ] || nframes="-"\n'
+        'fi\n'
+        'joined=""\n'
+        'for a in "$@"; do\n'
+        '  if [ -n "$joined" ]; then joined="${joined}\x1f${a}"; else joined="$a"; fi\n'
+        'done\n'
+        'printf \'%s\\tffmpeg\\t%s\\t%s\\n\' "$ts" "$nframes" "$joined" >> "$VE_WRAPPER_LOG"\n'
+        'exit $rc\n'
+    )
+    ffmpeg_script.chmod(0o755)
+    return wrapper_dir
+
+
+def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSummary:
+    """Summarize logged invocations from verifier-owned ffmpeg and film-raster wrappers."""
+    if not log_path.is_file():
+        return WrapperSummary(seam_blocked=seam_blocked)
+    raster = 0
+    v_enc = 0
+    v_frames = 0
+    a_enc = 0
+    f_join = 0
+    tot_ffmpeg = 0
+    for line in log_path.read_text(errors="replace").splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) < 4:
+            continue
+        _, tool, frames_str, raw_argv = parts
+        argv = raw_argv.split("\x1f") if raw_argv else []
+        if tool == "film-raster":
+            raster += 1
+            continue
+        if tool != "ffmpeg":
+            continue
+        tot_ffmpeg += 1
+        is_v = False
+        is_a = False
+        has_concat = False
+        has_aac_in = False
+        for i, tok in enumerate(argv):
+            nxt = argv[i + 1] if i + 1 < len(argv) else ""
+            if tok == "-c:v" and nxt not in ("copy", "png", ""):
+                is_v = True
+            elif tok == "-c:a" and nxt not in ("copy", ""):
+                is_a = True
+            elif tok == "-f" and nxt == "concat":
+                has_concat = True
+            elif tok == "-f" and nxt == "aac":
+                has_aac_in = True
+        if is_v:
+            v_enc += 1
+            if frames_str.isdigit():
+                v_frames += int(frames_str)
+        if is_a:
+            a_enc += 1
+        if has_concat and has_aac_in:
+            f_join += 1
+    return WrapperSummary(
+        raster_invocations=raster,
+        video_encode_invocations=v_enc,
+        video_encoded_frames=v_frames,
+        audio_encode_invocations=a_enc,
+        file_join_invocations=f_join,
+        total_ffmpeg_invocations=tot_ffmpeg,
+        seam_blocked=seam_blocked,
+    )
+
+
+def _check_wrapper_evidence(
+    ws: WrapperSummary,
+    derived: DerivedPermission,
+    records: list[dict],
+) -> tuple[list[str], list[str]]:
+    """Compare observed ffmpeg/film-raster wrapper counts against derived permission and logged steps.
+
+    Returns (chapter_errs, sentence_errs).
+    """
+    ch_errs: list[str] = []
+    s_errs: list[str] = []
+    if ws.seam_blocked:
+        ch_errs.append("checkout .cache/tools shadows PATH wrappers (bin/film:11 seam)")
+    non_cached_steps = {
+        r.get("step", "") for r in records
+        if r.get("step") and r.get("cached") is not True
+    }
+    has_frames_step = any(s.endswith(" frames") for s in non_cached_steps)
+    has_audio_step = any(s.endswith(" audio") for s in non_cached_steps)
+    has_join_step = any(s.endswith(" file") or s == "film" for s in non_cached_steps)
+
+    if not derived.necessary_frames:
+        if ws.raster_invocations > 0:
+            ch_errs.append(f"film-raster invoked {ws.raster_invocations} times when 0 frames permitted")
+        if ws.video_encode_invocations > 0:
+            ch_errs.append(f"ffmpeg video encode invoked {ws.video_encode_invocations} times when 0 frames permitted")
+    else:
+        if (ws.raster_invocations > 0 or ws.video_encode_invocations > 0) and not has_frames_step:
+            ch_errs.append("hidden frame raster/encode occurred without non-cached chN frames record")
+        # Compute chapter-level max (sum of full total frames of chapters with changed frames)
+        # and sentence-level max (sum of necessary + 2*unit*runs per changed chapter).
+        ch_max_frames = sum(derived.chapter_total_frames.get(n, 0) for n in derived.necessary_frames)
+        sent_max_frames = 0
+        reported_frames = 0
+        have_reported = False
+        by_step = {r.get("step", ""): r for r in records if r.get("step") and r.get("cached") is not True}
+        for n, nec in derived.necessary_frames.items():
+            rec = by_step.get(f"ch{n} frames")
+            u = DEFAULT_UNIT_FRAMES
+            if rec is not None:
+                ru = rec.get("unit_frames", DEFAULT_UNIT_FRAMES)
+                if isinstance(ru, int) and not isinstance(ru, bool) and 1 <= ru <= MAX_UNIT_FRAMES:
+                    u = ru
+                raw_r = rec.get("frame_ranges")
+                if raw_r is None:
+                    raw_r = rec.get("segments")
+                parsed_r, err = _validate_frame_ranges_record(raw_r, derived.chapter_total_frames.get(n, 0))
+                if err is None and parsed_r is not None:
+                    reported_frames += sum(hi - lo for lo, hi in parsed_r)
+                    have_reported = True
+            total = derived.chapter_total_frames.get(n, 0)
+            runs = derived.frame_runs.get(n, [])
+            sent_max_frames += min(total, len(nec) + 2 * u * len(runs))
+        if ws.video_encoded_frames > ch_max_frames:
+            ch_errs.append(
+                f"ffmpeg encoded {ws.video_encoded_frames} frames > chapter max {ch_max_frames}"
+            )
+        if ws.video_encoded_frames > sent_max_frames:
+            s_errs.append(
+                f"ffmpeg encoded {ws.video_encoded_frames} frames > permitted {sent_max_frames}"
+            )
+        if have_reported and ws.video_encoded_frames > reported_frames:
+            s_errs.append(
+                f"ffmpeg encoded {ws.video_encoded_frames} frames > reported frame_ranges {reported_frames}"
+            )
+
+    if ws.audio_encode_invocations > len(derived.sound_changed):
+        ch_errs.append(
+            f"ffmpeg audio encode invoked {ws.audio_encode_invocations} times > permitted {len(derived.sound_changed)}"
+        )
+    if ws.audio_encode_invocations > 0 and not has_audio_step:
+        ch_errs.append("hidden audio encode occurred without non-cached chN audio record")
+
+    max_joins = len(derived.file_changed) + (1 if derived.film_changed else 0)
+    if ws.file_join_invocations > max_joins:
+        ch_errs.append(
+            f"ffmpeg join invoked {ws.file_join_invocations} times > permitted {max_joins}"
+        )
+    if ws.file_join_invocations > 0 and not has_join_step:
+        ch_errs.append("hidden mp4 join occurred without non-cached chN file/film record")
+    return ch_errs, s_errs
 
 
 def _first_byte_diff(a: Path, b: Path) -> str | None:
@@ -228,18 +612,16 @@ def _copy_tool_checkout(src_checkout: Path, dst_checkout: Path) -> Path:
     orig_venv = src_ve / ".venv"
     if orig_venv.exists():
         os.symlink(orig_venv.resolve(), dst_ve / ".venv")
-    orig_tools = src_checkout / ".cache" / "tools"
-    if orig_tools.exists():
-        (dst_checkout / ".cache").mkdir(parents=True, exist_ok=True)
-        os.symlink(orig_tools.resolve(), dst_checkout / ".cache" / "tools")
+    # Intentionally do NOT link .cache/tools: bin/film:11 prepends $root/.cache/tools ahead of PATH,
+    # which would bypass verifier-owned ffmpeg/film-raster PATH wrappers.
     return dst_checkout
 
 
 class ToolRunner:
-    """Invokes `visually-explain/bin/film` and `ffmpeg` for a given checkout."""
+    """Invokes `visually-explain/bin/film`, `ffmpeg`, and `ffprobe` for a given checkout."""
 
     def __init__(self, checkout: Path, env_override: dict[str, str] | None = None,
-                 env_unset: set[str] | None = None):
+                 env_unset: set[str] | None = None, wrapper_dir: Path | None = None):
         self.checkout = checkout.resolve()
         self.bin_film = self.checkout / "visually-explain" / "bin" / "film"
         if not self.bin_film.is_file():
@@ -252,65 +634,228 @@ class ToolRunner:
             self.env_override.setdefault("UV_OFFLINE", "1")
         self.env_unset = set(env_unset or ())
         self._ffmpeg = self._find_tool("ffmpeg")
+        self._ffprobe = self._find_tool("ffprobe")
+        self._raster = self._find_tool("film-raster")
+        self._uv = shutil.which("uv")
         self._inspect_ok: bool | None = None
+        self.wrapper_seam_blocked = (
+            (self.checkout / ".cache" / "tools" / "film-raster" / "bin" / "film-raster").is_file()
+            or (self.checkout / ".cache" / "tools" / "ffmpeg-bin" / "bin" / "ffmpeg").is_file()
+        )
+        self._wrapper_dir: Path | None = None
+        if wrapper_dir is not None and len(self._ffmpeg) == 1 and len(self._ffprobe) == 1 and len(self._raster) == 1:
+            self._wrapper_dir = _create_tool_wrappers(
+                wrapper_dir, self._ffmpeg[0], self._ffprobe[0], self._raster[0], self._uv,
+            )
 
     def _find_tool(self, name: str) -> list[str]:
         found = shutil.which(name)
         if found:
             return [found]
-        local = self.checkout / ".cache" / "tools" / f"{name}-bin" / "bin" / name
+        sub = "film-raster" if name == "film-raster" else "ffmpeg-bin"
+        local = self.checkout / ".cache" / "tools" / sub / "bin" / name
         if local.is_file():
             return [str(local)]
         return ["nix", "--extra-experimental-features", "nix-command flakes",
                 "develop", f"{self.checkout}#visually-explain", "-c", name]
 
     def _env(self, extra: dict[str, str] | None = None,
-             unset: set[str] | None = None) -> dict[str, str]:
+             unset: set[str] | None = None, use_wrappers: bool = False) -> dict[str, str]:
         env = dict(os.environ)
         for k in self.env_unset | set(unset or ()):
             env.pop(k, None)
         env.update(self.env_override)
         if extra:
             env.update(extra)
+        if use_wrappers and self._wrapper_dir is not None:
+            env["PATH"] = f"{self._wrapper_dir}:{env.get('PATH', '')}"
         return env
+
+    def render_observed(
+        self,
+        film_dir: Path,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
+        unset_env: set[str] | None = None,
+        timeout: int = 600,
+        wrapper_log: Path | None = None,
+    ) -> RenderEvidence:
+        """Run `bin/film render` with full folder snapshot, append-only times check, PATH wrappers, and CPU delta."""
+        before_snap = _full_folder_snapshot(film_dir)
+        before_size, before_sha = _times_jsonl_prefix(film_dir)
+        run_env_extra = dict(extra_env or {})
+        tmp_log_ctx = None
+        if wrapper_log is None:
+            tmp_log_ctx = tempfile.TemporaryDirectory(prefix="ve-wlog-")
+            wrapper_log = Path(tmp_log_ctx.name) / "wrapper.log"
+        else:
+            wrapper_log.parent.mkdir(parents=True, exist_ok=True)
+            if wrapper_log.exists():
+                wrapper_log.unlink()
+        run_env_extra["VE_WRAPPER_LOG"] = str(wrapper_log)
+        cmd = [str(self.bin_film), "render", str(film_dir), *(extra_args or [])]
+        try:
+            ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu0 = ru0.ru_utime + ru0.ru_stime
+            t0 = time.monotonic()
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.checkout),
+                env=self._env(run_env_extra, unset_env, use_wrappers=True),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            elapsed = time.monotonic() - t0
+            ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu_secs = max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0)
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"render failed ({proc.returncode}) for {film_dir}:\n"
+                    f"stdout: {proc.stdout[-800:]}\nstderr: {proc.stderr[-800:]}"
+                )
+            times_ok, new_records = _check_times_append_only(film_dir, before_size, before_sha)
+            after_snap = _full_folder_snapshot(film_dir)
+            ws = _parse_wrapper_log(wrapper_log, seam_blocked=self.wrapper_seam_blocked)
+        finally:
+            if tmp_log_ctx is not None:
+                tmp_log_ctx.cleanup()
+        return RenderEvidence(
+            wall_seconds=elapsed,
+            cpu_seconds=cpu_secs,
+            proc=proc,
+            records=new_records,
+            times_append_ok=times_ok,
+            before_full_snap=before_snap,
+            after_full_snap=after_snap,
+            wrapper=ws,
+        )
 
     def render(self, film_dir: Path, extra_args: list[str] | None = None,
                extra_env: dict[str, str] | None = None,
                unset_env: set[str] | None = None,
                timeout: int = 600) -> tuple[float, subprocess.CompletedProcess, list[dict]]:
-        times_path = film_dir / "times.jsonl"
-        before_size = times_path.stat().st_size if times_path.is_file() else 0
-        cmd = [str(self.bin_film), "render", str(film_dir), *(extra_args or [])]
-        t0 = time.monotonic()
-        proc = subprocess.run(
-            cmd,
-            cwd=str(self.checkout),
-            env=self._env(extra_env, unset_env),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        elapsed = time.monotonic() - t0
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"render failed ({proc.returncode}) for {film_dir}:\n"
-                f"stdout: {proc.stdout[-800:]}\nstderr: {proc.stderr[-800:]}"
+        ev = self.render_observed(film_dir, extra_args=extra_args, extra_env=extra_env, unset_env=unset_env, timeout=timeout)
+        return ev.wall_seconds, ev.proc, ev.records
+
+    def ffprobe_streams(self, mp4: Path) -> tuple[int, int, int]:
+        """Return (video_nb_frames, audio_nb_frames, audio_sample_rate) from ffprobe."""
+        cmd = [*self._ffprobe, "-v", "error", "-show_streams", "-of", "json", str(mp4)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
+        data = json.loads(proc.stdout)
+        v_frames = a_frames = a_rate = -1
+        for st in data.get("streams", []):
+            ctype = st.get("codec_type")
+            if ctype == "video" and v_frames < 0:
+                nf = st.get("nb_frames")
+                if nf is not None and str(nf).isdigit():
+                    v_frames = int(nf)
+            elif ctype == "audio" and a_frames < 0:
+                nf = st.get("nb_frames")
+                sr = st.get("sample_rate")
+                if nf is not None and str(nf).isdigit():
+                    a_frames = int(nf)
+                if sr is not None and str(sr).isdigit():
+                    a_rate = int(sr)
+        return v_frames, a_frames, a_rate
+
+    def inspect_verified(
+        self,
+        film_dir: Path,
+        chapters: int,
+        require_inspect: bool = True,
+        extra_env: dict[str, str] | None = None,
+        unset_env: set[str] | None = None,
+        timeout: int = 300,
+    ) -> tuple[dict | None, list[str]]:
+        """Run `bin/film inspect` on a copy of film_dir, verify original unchanged, validate schema and ffprobe counts."""
+        if self._inspect_ok is False and not require_inspect:
+            return None, []
+        orig_before = _full_folder_snapshot(film_dir)
+        errs: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="ve-inspect-copy-") as td:
+            copy_dir = Path(td) / film_dir.name
+            shutil.copytree(film_dir, copy_dir)
+            cmd = [str(self.bin_film), "inspect", str(copy_dir)]
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.checkout),
+                env=self._env(extra_env, unset_env, use_wrappers=False),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
             )
-        new_records = []
-        if times_path.is_file():
-            with open(times_path, "rb") as f:
-                f.seek(before_size)
-                tail = f.read().decode("utf-8", errors="replace")
-            for line in tail.splitlines():
-                line = line.strip()
-                if line:
-                    new_records.append(json.loads(line))
-        return elapsed, proc, new_records
+        orig_after = _full_folder_snapshot(film_dir)
+        if orig_before != orig_after:
+            errs.append("inspect mutated original film folder")
+        if proc.returncode != 0:
+            if not require_inspect and (
+                "invalid choice: 'inspect'" in proc.stderr or 'invalid choice: "inspect"' in proc.stderr
+            ):
+                self._inspect_ok = False
+                return None, errs
+            errs.append(f"inspect failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}")
+            return None, errs
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError as e:
+            errs.append(f"inspect returned invalid JSON: {e}")
+            return None, errs
+        self._inspect_ok = True
+        if not isinstance(data, dict) or not isinstance(data.get("chapters"), list):
+            errs.append("inspect JSON missing 'chapters' list")
+            return None, errs
+        ch_list = data["chapters"]
+        if len(ch_list) != chapters:
+            errs.append(f"inspect returned {len(ch_list)} chapters, expected {chapters}")
+            return data, errs
+        seen_nums = [c.get("chapter") if isinstance(c, dict) else None for c in ch_list]
+        if seen_nums != list(range(1, chapters + 1)):
+            errs.append(f"inspect chapter ids {seen_nums} != {list(range(1, chapters + 1))}")
+            return data, errs
+        hex64 = re.compile(r"^[0-9a-f]{64}$")
+        for c in ch_list:
+            cn = c["chapter"]
+            n_frames = c.get("frames")
+            hashes = c.get("svg_hashes")
+            s_samples = c.get("sound_samples")
+            s_sha = c.get("sound_sha256")
+            fx_sha = c.get("fx_sha256")
+            if not isinstance(n_frames, int) or isinstance(n_frames, bool) or n_frames <= 0:
+                errs.append(f"inspect ch{cn}: invalid frames {n_frames!r}")
+                continue
+            if not isinstance(hashes, list) or len(hashes) != n_frames or not all(isinstance(h, str) and len(h) >= 8 for h in hashes):
+                errs.append(f"inspect ch{cn}: svg_hashes length/type mismatch (expected {n_frames})")
+            if not isinstance(s_samples, int) or isinstance(s_samples, bool) or s_samples <= 0:
+                errs.append(f"inspect ch{cn}: invalid sound_samples {s_samples!r}")
+            elif abs(s_samples - n_frames * 800) > 1:
+                errs.append(f"inspect ch{cn}: sound_samples {s_samples} != frames*800 ({n_frames * 800})")
+            if not isinstance(s_sha, str) or not hex64.match(s_sha):
+                errs.append(f"inspect ch{cn}: invalid sound_sha256")
+            if not isinstance(fx_sha, str) or not hex64.match(fx_sha):
+                errs.append(f"inspect ch{cn}: invalid fx_sha256")
+            mp4 = film_dir / f"ch{cn}.mp4"
+            if mp4.is_file():
+                try:
+                    vf, af, ar = self.ffprobe_streams(mp4)
+                except Exception as e:
+                    errs.append(f"ffprobe ch{cn}.mp4 failed: {e}")
+                    continue
+                if vf != n_frames:
+                    errs.append(f"inspect ch{cn} frames {n_frames} != ch{cn}.mp4 ffprobe nb_frames {vf}")
+                if ar != 24000:
+                    errs.append(f"ch{cn}.mp4 audio sample_rate {ar} != 24000")
+                if isinstance(s_samples, int) and not isinstance(s_samples, bool) and s_samples > 0:
+                    want_pkts = math.ceil(s_samples / 1024)
+                    if af != want_pkts:
+                        errs.append(f"inspect ch{cn} sound packets {want_pkts} != ch{cn}.mp4 ffprobe nb_frames {af}")
+        return data, errs
 
     def inspect(self, film_dir: Path, chapter: int | None = None,
                 extra_env: dict[str, str] | None = None,
                 unset_env: set[str] | None = None,
                 timeout: int = 300) -> dict | None:
+        """Backwards-compatible inspect helper (used only when chapter count isn't known)."""
         if self._inspect_ok is False:
             return None
         cmd = [str(self.bin_film), "inspect", str(film_dir)]
@@ -319,13 +864,13 @@ class ToolRunner:
         proc = subprocess.run(
             cmd,
             cwd=str(self.checkout),
-            env=self._env(extra_env, unset_env),
+            env=self._env(extra_env, unset_env, use_wrappers=False),
             capture_output=True,
             text=True,
             timeout=timeout,
         )
         if proc.returncode != 0:
-            if "invalid choice: 'inspect'" in proc.stderr or "invalid choice: \"inspect\"" in proc.stderr:
+            if "invalid choice: 'inspect'" in proc.stderr or 'invalid choice: "inspect"' in proc.stderr:
                 self._inspect_ok = False
                 return None
             raise RuntimeError(f"inspect failed ({proc.returncode}): {proc.stderr[-500:]}")
@@ -1124,6 +1669,30 @@ def _outputs_byte_equal(dir_a: Path, dir_b: Path, chapters: int) -> bool:
     return True
 
 
+def _decode_all_mp4s(runner: ToolRunner, film_dir: Path, chapters: int) -> tuple[dict[str, tuple[list[tuple[str, str]], str]], list[str]]:
+    """Always decode every delivered MP4 (ch1..chN.mp4 and film.mp4) via framemd5 (video) and md5 (audio)."""
+    mp4s = [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"]
+    decoded: dict[str, tuple[list[tuple[str, str]], str]] = {}
+    errs: list[str] = []
+    for name in mp4s:
+        p = film_dir / name
+        if not p.is_file():
+            errs.append(f"{name}: missing")
+            continue
+        try:
+            vf = runner.framemd5(p, "v")
+            am = runner.audio_md5(p)
+        except Exception as e:
+            errs.append(f"{name}: decode failed ({e})")
+            continue
+        if not vf:
+            errs.append(f"{name}: decoded 0 video frames")
+        if not am:
+            errs.append(f"{name}: empty audio md5")
+        decoded[name] = (vf, am)
+    return decoded, errs
+
+
 def _compare_outputs(
     runner_a: ToolRunner,
     dir_a: Path,
@@ -1133,11 +1702,17 @@ def _compare_outputs(
     same_toolchain: bool,
     extra_env: dict[str, str] | None = None,
     unset_env: set[str] | None = None,
-    inspect_chapter: int | None = None,
-) -> tuple[bool, str, bool]:
-    """Compare rendered outputs of dir_a (incremental) vs dir_b (clean or --against)."""
-    diffs = []
-    differing_mp4s = []
+    require_inspect_a: bool = True,
+    require_inspect_b: bool = True,
+    insp_b_cached: tuple[dict | None, list[str]] | None = None,
+    decoded_b_cached: tuple[dict[str, tuple[list[tuple[str, str]], str]], list[str]] | None = None,
+) -> tuple[bool, str, bool, dict[str, tuple[list[tuple[str, str]], str]]]:
+    """Compare rendered outputs of dir_a (incremental) vs dir_b (clean or --against).
+
+    Always decodes every delivered MP4 (framemd5 + audio md5) for both dir_a and dir_b,
+    and runs inspect on copies with full schema + ffprobe validation.
+    """
+    diffs: list[str] = []
 
     for name in ("film.json", "sfx.wav"):
         pa, pb = dir_a / name, dir_b / name
@@ -1148,45 +1723,57 @@ def _compare_outputs(
             if d:
                 diffs.append(f"{name} {d}")
 
-    mp4s = [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"]
-    for name in mp4s:
-        pa, pb = dir_a / name, dir_b / name
-        if not pa.is_file() or not pb.is_file():
-            diffs.append(f"{name}: missing ({pa.is_file()} vs {pb.is_file()})")
-            continue
-        if _sha256_file(pa) != _sha256_file(pb):
-            differing_mp4s.append(name)
+    # Always run verified inspect on copies of dir_a and dir_b (every chapter, ffprobe-checked)
+    insp_a, errs_a = runner_a.inspect_verified(
+        dir_a, chapters, require_inspect=require_inspect_a, extra_env=extra_env, unset_env=unset_env,
+    )
+    if insp_b_cached is not None:
+        insp_b, errs_b = insp_b_cached
+    else:
+        insp_b, errs_b = runner_b.inspect_verified(
+            dir_b, chapters, require_inspect=require_inspect_b, extra_env=extra_env, unset_env=unset_env,
+        )
+    diffs.extend(f"inc {e}" for e in errs_a)
+    diffs.extend(f"clean {e}" for e in errs_b)
 
-    ch_arg = None if (differing_mp4s or not same_toolchain) else (inspect_chapter or 1)
-    insp_a = runner_a.inspect(dir_a, chapter=ch_arg, extra_env=extra_env, unset_env=unset_env)
-    insp_b = runner_b.inspect(dir_b, chapter=ch_arg, extra_env=extra_env, unset_env=unset_env)
     inspect_supported = (insp_a is not None) and (insp_b is not None)
-    if inspect_supported:
+    if inspect_supported and not errs_a and not errs_b:
         chs_a = insp_a["chapters"]
         chs_b = insp_b["chapters"]
-        if len(chs_a) != len(chs_b):
-            diffs.append(f"inspect chapter count: {len(chs_a)} != {len(chs_b)}")
-        else:
-            for ca, cb in zip(chs_a, chs_b):
-                cn = ca["chapter"]
-                if ca["frames"] != cb["frames"]:
-                    diffs.append(f"ch{cn} SVG frame count: {ca['frames']} != {cb['frames']}")
-                else:
-                    for idx, (ha, hb) in enumerate(zip(ca["svg_hashes"], cb["svg_hashes"])):
-                        if ha != hb:
-                            diffs.append(f"ch{cn} SVG frame {idx}: {ha} != {hb}")
-                            break
-                if ca["sound_sha256"] != cb["sound_sha256"]:
-                    diffs.append(
-                        f"ch{cn} sound samples: {ca['sound_sha256'][:12]} != {cb['sound_sha256'][:12]}"
-                    )
-                if ca["fx_sha256"] != cb["fx_sha256"]:
-                    diffs.append(f"ch{cn} fx samples: {ca['fx_sha256'][:12]} != {cb['fx_sha256'][:12]}")
+        for ca, cb in zip(chs_a, chs_b):
+            cn = ca["chapter"]
+            if ca["frames"] != cb["frames"]:
+                diffs.append(f"ch{cn} SVG frame count: {ca['frames']} != {cb['frames']}")
+            else:
+                for idx, (ha, hb) in enumerate(zip(ca["svg_hashes"], cb["svg_hashes"])):
+                    if ha != hb:
+                        diffs.append(f"ch{cn} SVG frame {idx}: {ha} != {hb}")
+                        break
+            if ca["sound_samples"] != cb["sound_samples"]:
+                diffs.append(f"ch{cn} sound samples count: {ca['sound_samples']} != {cb['sound_samples']}")
+            if ca["sound_sha256"] != cb["sound_sha256"]:
+                diffs.append(
+                    f"ch{cn} sound samples: {ca['sound_sha256'][:12]} != {cb['sound_sha256'][:12]}"
+                )
+            if ca["fx_sha256"] != cb["fx_sha256"]:
+                diffs.append(f"ch{cn} fx samples: {ca['fx_sha256'][:12]} != {cb['fx_sha256'][:12]}")
 
-    for name in differing_mp4s:
+    # Always decode every delivered MP4 for BOTH dir_a and dir_b
+    dec_a, dec_errs_a = _decode_all_mp4s(runner_a, dir_a, chapters)
+    if decoded_b_cached is not None:
+        dec_b, dec_errs_b = decoded_b_cached
+    else:
+        dec_b, dec_errs_b = _decode_all_mp4s(runner_b, dir_b, chapters)
+    diffs.extend(f"inc {e}" for e in dec_errs_a)
+    diffs.extend(f"clean {e}" for e in dec_errs_b)
+
+    mp4s = [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"]
+    for name in mp4s:
+        if name not in dec_a or name not in dec_b:
+            continue
         pa, pb = dir_a / name, dir_b / name
-        va = runner_a.framemd5(pa, "v")
-        vb = runner_b.framemd5(pb, "v")
+        va, aa = dec_a[name]
+        vb, ab = dec_b[name]
         if len(va) != len(vb):
             diffs.append(f"{name} video frame count: {len(va)} != {len(vb)}")
         else:
@@ -1194,8 +1781,6 @@ def _compare_outputs(
                 if fa != fb:
                     diffs.append(f"{name} video frame {idx} (pts={fa[0]}): {fa[1][:12]} != {fb[1][:12]}")
                     break
-        aa = runner_a.audio_md5(pa)
-        ab = runner_b.audio_md5(pb)
         if aa != ab:
             pa_pkts = runner_a.framemd5(pa, "a")
             pb_pkts = runner_b.framemd5(pb, "a")
@@ -1205,12 +1790,25 @@ def _compare_outputs(
                     first_pkt = f"audio packet {idx} (pts={xa[0]}): {xa[1][:12]} != {xb[1][:12]}"
                     break
             diffs.append(f"{name} {first_pkt}")
-        if same_toolchain:
+        if same_toolchain and _sha256_file(pa) != _sha256_file(pb):
             d = _first_byte_diff(pa, pb)
             if d:
                 diffs.append(f"{name} raw mp4 {d}")
 
-    return (not diffs), (diffs[0] if diffs else "none"), inspect_supported
+    return (not diffs), (diffs[0] if diffs else "none"), inspect_supported, dec_a
+
+
+def _decoded_media_differs(
+    dec_a: dict[str, tuple[list[tuple[str, str]], str]],
+    dec_b: dict[str, tuple[list[tuple[str, str]], str]],
+) -> bool:
+    """Return True iff decoded video frames or decoded audio MD5 differ on any MP4."""
+    if set(dec_a) != set(dec_b):
+        return True
+    for name in dec_a:
+        if dec_a[name] != dec_b[name]:
+            return True
+    return False
 
 
 def _mp4_snapshot(film_dir: Path, chapters: int) -> dict[str, tuple[str, int, int]]:
@@ -1742,9 +2340,10 @@ def _build_scenarios(
 def _run_scenario(
     sc: dict,
     runner: ToolRunner,
-    base_cache: dict[tuple, tuple[Path, dict | None]],
+    base_cache: dict[tuple, dict],
     work_root: Path,
     repeat: int,
+    require_inspect: bool = True,
 ) -> tuple[ScenarioResult, Path]:
     fixture = sc["fixture"].resolve()
     meta = _parse_plan_meta(fixture)
@@ -1757,15 +2356,30 @@ def _run_scenario(
         extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"}
         unset_env = {"ELEVENLABS_API_KEY"}
 
+    def _measure_noop_cpu(rnr: ToolRunner, bdir: Path, tag: str) -> float:
+        nd = work_root / f"noop_ref_{tag}"
+        if nd.exists():
+            shutil.rmtree(nd)
+        shutil.copytree(bdir, nd)
+        ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env)
+        shutil.rmtree(nd, ignore_errors=True)
+        return ev.cpu_seconds
+
     # Scenarios i and j mutate a throwaway copy of the tool checkout, never the real checkout
     tool_mutated = "mutate_tool" in sc
     if tool_mutated:
         tool_copy = _copy_tool_checkout(runner.checkout, work_root / f"tool_{sc['id']}")
-        active_runner = ToolRunner(tool_copy, runner.env_override, runner.env_unset)
+        active_runner = ToolRunner(
+            tool_copy, runner.env_override, runner.env_unset, wrapper_dir=work_root / f"wrap_{sc['id']}",
+        )
         base_dir = work_root / f"sc_{sc['id']}_base"
         shutil.copytree(fixture, base_dir)
         active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-        base_inspect = active_runner.inspect(base_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
+        base_inspect, base_insp_errs = active_runner.inspect_verified(
+            base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+        )
+        base_decoded, base_dec_errs = _decode_all_mp4s(active_runner, base_dir, chapters)
+        base_noop_cpu = _measure_noop_cpu(active_runner, base_dir, f"mut_{sc['id']}")
         sc["mutate_tool"](tool_copy)
     else:
         active_runner = runner
@@ -1776,9 +2390,26 @@ def _run_scenario(
             if "setup_base" in sc:
                 sc["setup_base"](base_dir)
             active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-            base_inspect = active_runner.inspect(base_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
-            base_cache[cache_key] = (base_dir, base_inspect)
-        base_dir, base_inspect = base_cache[cache_key]
+            base_inspect, base_insp_errs = active_runner.inspect_verified(
+                base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+            )
+            base_decoded, base_dec_errs = _decode_all_mp4s(active_runner, base_dir, chapters)
+            base_noop_cpu = _measure_noop_cpu(active_runner, base_dir, f"{fixture.name}_{cache_key[1]}")
+            base_cache[cache_key] = {
+                "dir": base_dir,
+                "inspect": base_inspect,
+                "inspect_errs": base_insp_errs,
+                "decoded": base_decoded,
+                "decoded_errs": base_dec_errs,
+                "noop_cpu": base_noop_cpu,
+            }
+        bc = base_cache[cache_key]
+        base_dir = bc["dir"]
+        base_inspect = bc["inspect"]
+        base_insp_errs = bc["inspect_errs"]
+        base_decoded = bc["decoded"]
+        base_dec_errs = bc["decoded_errs"]
+        base_noop_cpu = bc["noop_cpu"]
 
     notes: list[str] = []
 
@@ -1794,20 +2425,14 @@ def _run_scenario(
     else:
         start_from = base_dir
 
-    wall_times = []
-    last_records = []
-    last_stderr = ""
-    last_stdout = ""
-    last_inc_dir = None
-    last_before_snap: dict[str, tuple[str, int, int]] = {}
-    last_after_snap: dict[str, tuple[str, int, int]] = {}
-    mp4_untouched = None
     eleven_before = _dir_manifest(start_from / "elevenlabs_cache") if sc.get("offline_eleven") else {}
 
+    # Execute every repetition and retain full evidence for independent judging
+    rep_runs: list[tuple[Path, RenderEvidence, dict[str, tuple[str, int, int]], dict[str, tuple[str, int, int]]]] = []
     for rep in range(repeat):
         inc_dir = work_root / f"sc_{sc['id']}_inc_{rep}"
         shutil.copytree(start_from, inc_dir)
-        before_snap = _mp4_snapshot(inc_dir, chapters)
+        before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
         if sc.get("undo_revert"):
             for p in fixture.rglob("*"):
                 if p.is_file():
@@ -1815,29 +2440,18 @@ def _run_scenario(
                     shutil.copy2(p, inc_dir / rel)
         else:
             sc["apply"](inc_dir)
-        dt, proc, records = active_runner.render(inc_dir, extra_env=extra_env, unset_env=unset_env)
-        after_snap = _mp4_snapshot(inc_dir, chapters)
-        wall_times.append(dt)
-        last_records = records
-        last_stderr = proc.stderr
-        last_stdout = proc.stdout
-        last_inc_dir = inc_dir
-        last_before_snap = before_snap
-        last_after_snap = after_snap
-        if rep == 0:
-            mp4_untouched = (before_snap == after_snap)
-
-    if sc.get("offline_eleven"):
-        eleven_after = _dir_manifest(last_inc_dir / "elevenlabs_cache")
-        if eleven_after != eleven_before:
-            notes.append("elevenlabs_cache was modified during offline render")
-        if "elevenlabs characters newly paid for:" in last_stdout and "newly paid for: 0" not in last_stdout:
-            notes.append(f"unexpected paid ElevenLabs output: {last_stdout.strip()}")
+        wlog = work_root / f"wlog_{sc['id']}_{rep}.log"
+        ev = active_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
+        after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+        rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
 
     # Clean build of changed text in a brand-new empty-cache folder
     if sc["id"] in ("l", "m"):
         clean_dir = base_dir
         clean_inspect = base_inspect
+        clean_insp_errs = base_insp_errs
+        clean_decoded = base_decoded
+        clean_dec_errs = base_dec_errs
     else:
         clean_dir = work_root / f"sc_{sc['id']}_clean"
         shutil.copytree(fixture, clean_dir)
@@ -1845,7 +2459,10 @@ def _run_scenario(
             sc["setup_base"](clean_dir)
         sc["apply"](clean_dir)
         active_runner.render(clean_dir, extra_env=extra_env, unset_env=unset_env)
-        clean_inspect = active_runner.inspect(clean_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
+        clean_inspect, clean_insp_errs = active_runner.inspect_verified(
+            clean_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+        )
+        clean_decoded, clean_dec_errs = _decode_all_mp4s(active_runner, clean_dir, chapters)
 
     derived = _derive_permission(
         base_dir=base_dir,
@@ -1866,38 +2483,131 @@ def _run_scenario(
             f"note: hand-written costly {sorted(hand_costly)} != derived {sorted(derived.permitted_costly)}"
         )
 
-    consistent, first_diff, inspect_ok = _compare_outputs(
-        active_runner, last_inc_dir, active_runner, clean_dir, chapters,
-        same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
-        inspect_chapter=sc.get("inspect_chapter"),
-    )
+    clean_media_differs = _decoded_media_differs(clean_decoded, base_decoded)
+    cpu_limit = min(NOOP_CPU_ABS_CAP, base_noop_cpu + max(NOOP_CPU_MARGIN, base_noop_cpu * NOOP_CPU_REL_MARGIN))
 
-    differs_from_base = not _outputs_byte_equal(last_inc_dir, base_dir, chapters)
-    clean_differs_from_base = not _outputs_byte_equal(clean_dir, base_dir, chapters)
-    if exp.expect_differs_from_base and not clean_differs_from_base:
-        notes.append("clean output did not differ from base build (edit had no observable effect)")
-        consistent = False
-        if first_diff == "none":
-            first_diff = "clean output equals base build (expected change did not take effect)"
-    if (exp.expect_differs_from_base or clean_differs_from_base) and not differs_from_base:
-        notes.append("incremental output did not differ from base build")
-        consistent = False
-        if first_diff == "none":
-            first_diff = "output equals base build (expected change did not take effect)"
-    if not derived.film_changed and not derived.file_changed and not mp4_untouched:
+    # Judge EVERY repetition independently; aggregate ONLY wall and CPU times
+    all_consistent = True
+    first_diff = "none"
+    inspect_ok = True
+    all_ch_min = True
+    all_sent_min = True
+    all_mp4_untouched = True
+    any_differs_from_base = False
+    sent_reasons: list[str] = []
+    evidence_failures: list[str] = []
+    all_ran_steps: set[str] = set()
+    all_ran_build: set[str] = set()
+    all_dups: set[str] = set()
+    all_unexp: set[str] = set()
+    all_unobs: set[str] = set()
+
+    for rep_idx, (inc_dir, ev, before_mp4_snap, after_mp4_snap) in enumerate(rep_runs):
+        rep_tag = f"rep{rep_idx}: " if repeat > 1 else ""
+        if before_mp4_snap != after_mp4_snap:
+            all_mp4_untouched = False
+
+        rep_cons, rep_diff, rep_insp_ok, inc_decoded = _compare_outputs(
+            active_runner, inc_dir, active_runner, clean_dir, chapters,
+            same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
+            require_inspect_a=require_inspect, require_inspect_b=require_inspect,
+            insp_b_cached=(clean_inspect, clean_insp_errs),
+            decoded_b_cached=(clean_decoded, clean_dec_errs),
+        )
+        if not rep_insp_ok:
+            inspect_ok = False
+        if not rep_cons:
+            all_consistent = False
+            if first_diff == "none":
+                first_diff = f"{rep_tag}{rep_diff}"
+
+        rep_media_differs = _decoded_media_differs(inc_decoded, base_decoded)
+        if rep_media_differs:
+            any_differs_from_base = True
+        if exp.expect_differs_from_base and not clean_media_differs:
+            all_consistent = False
+            msg = "clean decoded media did not differ from base build"
+            if first_diff == "none":
+                first_diff = f"{rep_tag}{msg}"
+            notes.append(f"{rep_tag}{msg}")
+        if (exp.expect_differs_from_base or clean_media_differs) and not rep_media_differs:
+            all_consistent = False
+            msg = "incremental decoded media did not differ from base build (not merely film.json)"
+            if first_diff == "none":
+                first_diff = f"{rep_tag}{msg}"
+            notes.append(f"{rep_tag}{msg}")
+
+        (
+            r_steps,
+            r_build,
+            r_dups,
+            r_unexp,
+            _r_miss,
+            r_unobs,
+            r_ch_min,
+            r_sent_min,
+            r_sent_reason,
+        ) = _evaluate_minimality(ev.records, derived, before_mp4_snap, after_mp4_snap, chapters)
+        all_ran_steps.update(r_steps)
+        all_ran_build.update(r_build)
+        all_dups.update(r_dups)
+        all_unexp.update(r_unexp)
+        all_unobs.update(r_unobs)
+
+        rep_ev_ch_errs: list[str] = []
+        rep_ev_s_errs: list[str] = []
+
+        if not ev.times_append_ok:
+            rep_ev_ch_errs.append("times.jsonl was truncated or rewritten instead of append-only")
+
+        mut_errs = _check_folder_mutations(
+            ev.before_full_snap, ev.after_full_snap, derived, chapters,
+            offline_eleven=bool(sc.get("offline_eleven")),
+        )
+        rep_ev_ch_errs.extend(mut_errs)
+
+        wrap_ch_errs, wrap_s_errs = _check_wrapper_evidence(ev.wrapper, derived, ev.records)
+        rep_ev_ch_errs.extend(wrap_ch_errs)
+        rep_ev_s_errs.extend(wrap_s_errs)
+
+        if not derived.permitted_costly and ev.cpu_seconds > cpu_limit:
+            rep_ev_ch_errs.append(
+                f"cpu {ev.cpu_seconds:.2f}s > nothing-permitted limit {cpu_limit:.2f}s (noop_ref={base_noop_cpu:.2f}s)"
+            )
+
+        if sc.get("offline_eleven"):
+            eleven_after = _dir_manifest(inc_dir / "elevenlabs_cache")
+            if eleven_after != eleven_before:
+                rep_ev_ch_errs.append("elevenlabs_cache was modified during offline render")
+            if "elevenlabs characters newly paid for:" in ev.proc.stdout and "newly paid for: 0" not in ev.proc.stdout:
+                rep_ev_ch_errs.append(f"unexpected paid ElevenLabs output: {ev.proc.stdout.strip()}")
+
+        if rep_ev_ch_errs:
+            r_ch_min = False
+            r_sent_min = False
+            for e in rep_ev_ch_errs:
+                evidence_failures.append(f"{rep_tag}{e}")
+        if rep_ev_s_errs:
+            r_sent_min = False
+            for e in rep_ev_s_errs:
+                evidence_failures.append(f"{rep_tag}{e}")
+
+        if not r_ch_min:
+            all_ch_min = False
+        if not r_sent_min:
+            all_sent_min = False
+            reason_bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
+            reason_bits.extend(rep_ev_ch_errs)
+            reason_bits.extend(rep_ev_s_errs)
+            if reason_bits:
+                sent_reasons.append(f"{rep_tag}{'; '.join(reason_bits)}")
+
+    if not derived.film_changed and not derived.file_changed and not all_mp4_untouched:
         notes.append("mp4 file(s) were rewritten on no-op/early-cutoff render")
 
-    (
-        ran_steps,
-        ran_build_steps,
-        duplicates,
-        unexpected,
-        missing,
-        unobservable,
-        ch_min,
-        sent_min,
-        sent_reason,
-    ) = _evaluate_minimality(last_records, derived, last_before_snap, last_after_snap, chapters)
+    wall_times = [ev.wall_seconds for _, ev, _, _ in rep_runs]
+    cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
+    last_inc_dir, last_ev, _, _ = rep_runs[-1]
 
     res = ScenarioResult(
         id=sc["id"],
@@ -1906,24 +2616,28 @@ def _run_scenario(
         variant=sc["variant"],
         expectation=exp,
         derived=derived,
-        ran_steps=ran_steps,
-        ran_build_steps=ran_build_steps,
-        duplicate_steps=duplicates,
-        unexpected_steps=unexpected,
-        missing_steps=missing,
-        unobservable=unobservable,
-        chapter_minimal=ch_min,
-        sentence_minimal=sent_min,
-        sentence_reason=sent_reason,
-        consistent=consistent,
+        ran_steps=sorted(all_ran_steps),
+        ran_build_steps=sorted(all_ran_build),
+        duplicate_steps=sorted(all_dups),
+        unexpected_steps=sorted(all_unexp),
+        missing_steps=[],
+        unobservable=sorted(all_unobs),
+        chapter_minimal=all_ch_min,
+        sentence_minimal=all_sent_min,
+        sentence_reason="ok" if all_sent_min else "; ".join(dict.fromkeys(sent_reasons)),
+        consistent=all_consistent,
         first_diff=first_diff,
-        mp4_untouched=mp4_untouched,
-        differs_from_base=differs_from_base,
+        mp4_untouched=all_mp4_untouched,
+        differs_from_base=any_differs_from_base,
         inspect_supported=inspect_ok,
         wall_seconds=round(statistics.median(wall_times), 3),
         all_wall_seconds=[round(t, 3) for t in wall_times],
+        cpu_seconds=round(statistics.median(cpu_times), 3),
+        all_cpu_seconds=[round(t, 3) for t in cpu_times],
+        wrapper_summary=dataclasses.asdict(last_ev.wrapper),
+        evidence_failures=list(dict.fromkeys(evidence_failures)),
         loadavg=_loadavg(),
-        critical_path=_critical_path(last_stderr),
+        critical_path=_critical_path(last_ev.proc.stderr),
         notes=notes,
     )
     return res, last_inc_dir
@@ -1932,7 +2646,7 @@ def _run_scenario(
 def _format_table(results: list[ScenarioResult]) -> str:
     header = (
         f"{'id':<3} {'scenario':<30} {'ch-min':<6} {'s-min':<6} {'consist':<7} "
-        f"{'wall(s)':>7} {'load':<15} {'detail'}"
+        f"{'wall(s)':>7} {'cpu(s)':>7} {'load':<15} {'detail'}"
     )
     lines = [header, "-" * len(header)]
     for r in results:
@@ -1945,6 +2659,8 @@ def _format_table(results: list[ScenarioResult]) -> str:
                                 ("…" if len(r.unexpected_steps) > 4 else ""))
         if r.duplicate_steps:
             detail_parts.append(f"dup={','.join(r.duplicate_steps)}")
+        if r.evidence_failures:
+            detail_parts.append(f"ev={r.evidence_failures[0]}")
         if not detail_parts and not r.sentence_minimal:
             detail_parts.append(r.sentence_reason)
         if not detail_parts:
@@ -1954,7 +2670,7 @@ def _format_table(results: list[ScenarioResult]) -> str:
             f"{'PASS' if r.chapter_minimal else 'FAIL':<6} "
             f"{'PASS' if r.sentence_minimal else 'FAIL':<6} "
             f"{'PASS' if r.consistent else 'FAIL':<7} "
-            f"{r.wall_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
+            f"{r.wall_seconds:>7.2f} {r.cpu_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
         )
     lines.append("")
     lines.append("derived necessary sets:")
@@ -2047,27 +2763,31 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
         return 2
 
-    runner_a = ToolRunner(args.tool)
-    runner_b = ToolRunner(args.against) if args.against else None
     results: list[ScenarioResult] = []
     against_pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]] = []
 
     with tempfile.TemporaryDirectory(prefix="ve-inc-check-") as td:
         work_root = Path(td)
-        base_cache_a: dict[tuple, tuple[Path, dict | None]] = {}
-        base_cache_b: dict[tuple, tuple[Path, dict | None]] = {}
+        runner_a = ToolRunner(args.tool, wrapper_dir=work_root / "wrappers_a")
+        runner_b = ToolRunner(args.against, wrapper_dir=work_root / "wrappers_b") if args.against else None
+        base_cache_a: dict[tuple, dict] = {}
+        base_cache_b: dict[tuple, dict] = {}
         for sc in scenarios:
-            res_a, inc_a = _run_scenario(sc, runner_a, base_cache_a, work_root / "tool_a", max(1, args.repeat))
+            res_a, inc_a = _run_scenario(
+                sc, runner_a, base_cache_a, work_root / "tool_a", max(1, args.repeat), require_inspect=True,
+            )
             results.append(res_a)
             if runner_b is not None:
-                res_b, inc_b = _run_scenario(sc, runner_b, base_cache_b, work_root / "tool_b", max(1, args.repeat))
+                res_b, inc_b = _run_scenario(
+                    sc, runner_b, base_cache_b, work_root / "tool_b", max(1, args.repeat), require_inspect=False,
+                )
                 meta = _parse_plan_meta(sc["fixture"].resolve())
                 extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
                 unset_env = {"ELEVENLABS_API_KEY"} if sc.get("offline_eleven") else None
-                eq, diff, insp_both = _compare_outputs(
+                eq, diff, insp_both, _ = _compare_outputs(
                     runner_a, inc_a, runner_b, inc_b, meta["chapters"],
                     same_toolchain=False, extra_env=extra_env, unset_env=unset_env,
-                    inspect_chapter=sc.get("inspect_chapter"),
+                    require_inspect_a=True, require_inspect_b=False,
                 )
                 against_pairs.append((res_a, res_b, eq, diff, insp_both))
                 print(
@@ -2079,7 +2799,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
-                    f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s",
+                    f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s cpu={res_a.cpu_seconds:.2f}s",
                     file=sys.stderr,
                     flush=True,
                 )

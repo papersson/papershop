@@ -255,5 +255,63 @@ class TestDerivedMinimalityRules(unittest.TestCase):
         self.assertIn("cached=true", reason)
 
 
+class TestExternalEvidence(unittest.TestCase):
+    def test_times_append_only_detects_truncation_and_rewrite(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            tp = d / "times.jsonl"
+            tp.write_text('{"step":"film"}\n')
+            sz, sha = check._times_jsonl_prefix(d)
+            # Appending succeeds
+            with open(tp, "a") as f:
+                f.write('{"step":"ch1 stage"}\n')
+            ok, recs = check._check_times_append_only(d, sz, sha)
+            self.assertTrue(ok)
+            self.assertEqual([r["step"] for r in recs], ["ch1 stage"])
+            # Truncation fails
+            tp.write_text('{"step":"x"}\n')
+            ok2, _ = check._check_times_append_only(d, sz, sha)
+            self.assertFalse(ok2)
+            # Same-length rewrite fails
+            tp.write_text('{"step":"FAKE"}\n')
+            ok3, _ = check._check_times_append_only(d, sz, sha)
+            self.assertFalse(ok3)
+
+    def test_folder_mutations_catches_unexplained_cache_writes(self) -> None:
+        derived = _make_derived()  # nothing permitted
+        before = {"ch1.mp4": ("a", 1, 100, 10), "film.mp4": ("b", 2, 100, 20)}
+        after = {
+            **before,
+            ".cache/voice/deadbeef.npz": ("c", 3, 200, 50),
+            ".cache/chapters/abc/pic.mp4": ("d", 4, 200, 50),
+        }
+        errs = check._check_folder_mutations(before, after, derived, 1)
+        self.assertTrue(any("voice cache" in e for e in errs), errs)
+        self.assertTrue(any("chapter/media cache" in e for e in errs), errs)
+
+    def test_wrapper_evidence_catches_hidden_work_and_over_encode(self) -> None:
+        derived_none = _make_derived()
+        ws = check.WrapperSummary(raster_invocations=2, video_encode_invocations=2, video_encoded_frames=120)
+        ch_errs, _ = check._check_wrapper_evidence(ws, derived_none, [])
+        self.assertTrue(any("film-raster invoked 2 times" in e for e in ch_errs), ch_errs)
+
+        derived_some = _make_derived(
+            nec_frames={1: list(range(60, 120))},
+            total_frames={1: 600},
+            file_changed=[1],
+            film_changed=True,
+        )
+        ws_hidden = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
+        ch_errs2, _ = check._check_wrapper_evidence(ws_hidden, derived_some, [])
+        self.assertTrue(any("hidden frame raster/encode" in e for e in ch_errs2), ch_errs2)
+
+        ws_over = check.WrapperSummary(raster_invocations=10, video_encode_invocations=10, video_encoded_frames=600)
+        recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]], "unit_frames": 60}]
+        _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
+        self.assertTrue(any("encoded 600 frames > permitted" in e for e in s_errs), s_errs)
+        self.assertTrue(any("encoded 600 frames > reported" in e for e in s_errs), s_errs)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
