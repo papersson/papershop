@@ -136,6 +136,7 @@ class Expectation:
 class DerivedPermission:
     """Necessary work derived from base vs clean outputs and start_from vs clean files."""
     spoken_sentences: dict[int, list[int]]
+    chapter_sentence_counts: dict[int, int]
     necessary_frames: dict[int, list[int]]
     frame_runs: dict[int, list[tuple[int, int]]]
     chapter_total_frames: dict[int, int]
@@ -680,8 +681,10 @@ def _derive_permission(
             prior_spoken.update(_chapter_spoken_inputs(pdir, n))
 
     spoken_sentences: dict[int, list[int]] = {}
+    chapter_sentence_counts: dict[int, int] = {}
     for n in range(1, chapters + 1):
         inps = _chapter_spoken_inputs(clean_dir, n)
+        chapter_sentence_counts[n] = len(inps)
         needed = [idx for idx, inp in enumerate(inps) if inp not in prior_spoken]
         if needed:
             spoken_sentences[n] = needed
@@ -885,6 +888,7 @@ def _derive_permission(
 
     return DerivedPermission(
         spoken_sentences=spoken_sentences,
+        chapter_sentence_counts=chapter_sentence_counts,
         necessary_frames=necessary_frames,
         frame_runs=frame_runs,
         chapter_total_frames=chapter_total_frames,
@@ -934,6 +938,55 @@ def _check_frame_ranges_against_derived(
     return errs
 
 
+def _validate_sentences_record(raw, sentence_count: int) -> tuple[list[int] | None, str | None]:
+    """Validate `sentences` list: non-empty list of ints, in [0, sentence_count), strictly sorted, no duplicates."""
+    if raw is None:
+        return None, "missing sentences record"
+    if not isinstance(raw, list):
+        return None, f"sentences must be a list, got {type(raw).__name__}"
+    if not raw:
+        return None, "sentences list is empty on non-cached speak step"
+    prev = -1
+    out: list[int] = []
+    for item in raw:
+        if not isinstance(item, int) or isinstance(item, bool):
+            return None, f"sentence index must be int, got {item!r}"
+        if item < 0 or item >= sentence_count:
+            return None, f"sentence index {item} out of bounds [0, {sentence_count})"
+        if item == prev:
+            return None, f"duplicate sentence index {item}"
+        if item < prev:
+            return None, f"sentences not sorted ({prev} before {item})"
+        prev = item
+        out.append(item)
+    return out, None
+
+
+def _validate_frame_ranges_record(raw, total_frames: int) -> tuple[list[tuple[int, int]] | None, str | None]:
+    """Validate `frame_ranges` / `segments` list: non-empty sorted non-overlapping [lo, hi) int pairs in bounds."""
+    if raw is None:
+        return None, "missing frame_ranges/segments record"
+    if not isinstance(raw, list):
+        return None, f"frame_ranges must be a list, got {type(raw).__name__}"
+    if not raw:
+        return None, "frame_ranges list is empty on non-cached frames step"
+    prev_hi = -1
+    out: list[tuple[int, int]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None, f"frame range must be [lo, hi], got {item!r}"
+        lo, hi = item
+        if not isinstance(lo, int) or isinstance(lo, bool) or not isinstance(hi, int) or isinstance(hi, bool):
+            return None, f"frame range endpoints must be ints, got {item!r}"
+        if not (0 <= lo < hi <= total_frames):
+            return None, f"frame range [{lo}, {hi}) out of bounds [0, {total_frames}]"
+        if lo < prev_hi:
+            return None, f"frame ranges unsorted or overlapping ({prev_hi} > {lo})"
+        prev_hi = hi
+        out.append((lo, hi))
+    return out, None
+
+
 def _evaluate_minimality(
     records: list[dict],
     derived: DerivedPermission,
@@ -944,6 +997,7 @@ def _evaluate_minimality(
     all_counts: dict[str, int] = {}
     counts: dict[str, int] = {}
     by_step: dict[str, list[dict]] = {}
+    malformed_cached: list[str] = []
     for rec in records:
         step = rec.get("step", "")
         if not step:
@@ -952,6 +1006,8 @@ def _evaluate_minimality(
         if GLUE_STEPS.match(step):
             continue
         if rec.get("cached") is True:
+            if rec.get("sentences") or rec.get("segments") or rec.get("frame_ranges"):
+                malformed_cached.append(f"{step}: cached=true with non-empty work list")
             continue
         counts[step] = counts.get(step, 0) + 1
         by_step.setdefault(step, []).append(rec)
@@ -988,7 +1044,7 @@ def _evaluate_minimality(
             touched_unchanged_mp4s.append("film.mp4")
 
     mp4_ok = not touched_unchanged_mp4s
-    chapter_minimal = (not unexpected) and (not duplicates) and mp4_ok
+    chapter_minimal = (not unexpected) and (not duplicates) and mp4_ok and (not malformed_cached)
 
     if not chapter_minimal:
         sentence_minimal = False
@@ -999,6 +1055,8 @@ def _evaluate_minimality(
             reasons.append(f"duplicate steps: {duplicates}")
         if touched_unchanged_mp4s:
             reasons.append(f"rewrote unchanged mp4: {touched_unchanged_mp4s}")
+        if malformed_cached:
+            reasons.extend(malformed_cached)
         sentence_reason = "; ".join(reasons)
     else:
         reasons = []
@@ -1007,19 +1065,19 @@ def _evaluate_minimality(
             step_name = f"ch{n} speak"
             step_recs = by_step.get(step_name, [])
             if step_recs:
-                got = step_recs[0].get("sentences")
-                if got is None:
-                    reasons.append(f"{step_name}: missing sentences record")
+                rec = step_recs[0]
+                raw_sents = rec.get("sentences")
+                sent_count = derived.chapter_sentence_counts.get(n, 0)
+                parsed_sents, err = _validate_sentences_record(raw_sents, sent_count)
+                if err is not None:
+                    reasons.append(f"{step_name}: {err}")
                 else:
                     allowed = set(derived.spoken_sentences.get(n, []))
-                    if not isinstance(got, list) or not all(isinstance(x, int) and not isinstance(x, bool) for x in got):
-                        reasons.append(f"{step_name}: malformed sentences record")
-                    else:
-                        extra_s = sorted(set(got) - allowed)
-                        if extra_s:
-                            reasons.append(f"{step_name}: spoke unpermitted sentences {extra_s} (permitted {sorted(allowed)})")
-                        if len(got) != len(set(got)):
-                            reasons.append(f"{step_name}: duplicate sentences {got}")
+                    extra_s = sorted(set(parsed_sents) - allowed)
+                    if extra_s:
+                        reasons.append(
+                            f"{step_name}: spoke unpermitted sentences {extra_s} (permitted {sorted(allowed)})"
+                        )
         # Check every chapter that ran frames
         for n in range(1, chapters + 1):
             step_name = f"ch{n} frames"
@@ -1029,32 +1087,16 @@ def _evaluate_minimality(
                 raw_ranges = rec.get("frame_ranges")
                 if raw_ranges is None:
                     raw_ranges = rec.get("segments")
-                if raw_ranges is None:
-                    reasons.append(f"{step_name}: missing frame_ranges/segments record")
-                elif isinstance(raw_ranges, list):
-                    unit = rec.get("unit_frames", DEFAULT_UNIT_FRAMES)
-                    if not isinstance(unit, int) or isinstance(unit, bool) or not (1 <= unit <= MAX_UNIT_FRAMES):
-                        reasons.append(f"{step_name}: invalid unit_frames {unit!r}")
-                    else:
-                        parsed_ranges: list[tuple[int, int]] = []
-                        bad = False
-                        for item in raw_ranges:
-                            if (
-                                isinstance(item, (list, tuple))
-                                and len(item) == 2
-                                and all(isinstance(v, int) and not isinstance(v, bool) for v in item)
-                                and 0 <= item[0] < item[1] <= derived.chapter_total_frames.get(n, 0)
-                            ):
-                                parsed_ranges.append((item[0], item[1]))
-                            else:
-                                bad = True
-                                break
-                        if bad:
-                            reasons.append(f"{step_name}: malformed frame ranges {raw_ranges!r}")
-                        else:
-                            reasons.extend(_check_frame_ranges_against_derived(n, parsed_ranges, derived, unit))
+                unit = rec.get("unit_frames", DEFAULT_UNIT_FRAMES)
+                if not isinstance(unit, int) or isinstance(unit, bool) or not (1 <= unit <= MAX_UNIT_FRAMES):
+                    reasons.append(f"{step_name}: invalid unit_frames {unit!r}")
                 else:
-                    reasons.append(f"{step_name}: malformed frame ranges {raw_ranges!r}")
+                    total_frames = derived.chapter_total_frames.get(n, 0)
+                    parsed_ranges, err = _validate_frame_ranges_record(raw_ranges, total_frames)
+                    if err is not None:
+                        reasons.append(f"{step_name}: {err}")
+                    else:
+                        reasons.extend(_check_frame_ranges_against_derived(n, parsed_ranges, derived, unit))
         sentence_minimal = not reasons
         sentence_reason = "ok" if sentence_minimal else "; ".join(reasons)
 
@@ -1926,24 +1968,70 @@ def _format_table(results: list[ScenarioResult]) -> str:
 def _format_against_table(pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]]) -> str:
     header = (
         f"{'id':<3} {'scenario':<30} "
-        f"{'tool(m/c/s)':<17} {'against(m/c/s)':<17} {'equal':<6} {'detail'}"
+        f"{'tool(ch/s/c/wall)':<21} {'against(ch/s/c/wall)':<21} {'equal':<6} {'detail'}"
     )
     lines = [header, "-" * len(header)]
     for ra, rb, eq, diff, insp_both in pairs:
-        ta = f"{'P' if ra.chapter_minimal else 'F'}/{'P' if ra.consistent else 'F'}/{ra.wall_seconds:>6.2f}s"
-        tb = f"{'P' if rb.chapter_minimal else 'F'}/{'P' if rb.consistent else 'F'}/{rb.wall_seconds:>6.2f}s"
+        ta = (
+            f"{'P' if ra.chapter_minimal else 'F'}/{'P' if ra.sentence_minimal else 'F'}/"
+            f"{'P' if ra.consistent else 'F'}/{ra.wall_seconds:>6.2f}s"
+        )
+        tb = (
+            f"{'P' if rb.chapter_minimal else 'F'}/{'P' if rb.sentence_minimal else 'F'}/"
+            f"{'P' if rb.consistent else 'F'}/{rb.wall_seconds:>6.2f}s"
+        )
         mode = "svg+mp4" if insp_both else "framemd5+md5"
         detail = f"{mode}" if eq else f"{mode}; diff={diff}"
         lines.append(
-            f"{ra.id:<3} {ra.name:<30} {ta:<17} {tb:<17} {'YES' if eq else 'NO':<6} {detail}"
+            f"{ra.id:<3} {ra.name:<30} {ta:<21} {tb:<21} {'YES' if eq else 'NO':<6} {detail}"
         )
     return "\n".join(lines)
+
+
+def exit_verdict(
+    results: list[ScenarioResult],
+    unit: str = "sentence",
+    against_pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]] | None = None,
+    make_check_summary: str | None = None,
+    make_check_passed: bool | None = None,
+) -> tuple[int, str]:
+    """Compute final exit code (0/1) and summary line strictly following the chosen unit."""
+    if unit not in ("sentence", "chapter"):
+        raise ValueError(f"unknown unit {unit!r}: expected 'sentence' or 'chapter'")
+    n_tot = len(results)
+    if unit == "sentence":
+        n_min = sum(1 for r in results if r.sentence_minimal)
+    else:
+        n_min = sum(1 for r in results if r.chapter_minimal)
+    n_cons = sum(1 for r in results if r.consistent)
+    one_word = next((f"{r.wall_seconds:.2f}" for r in results if r.id == "a"), "n/a")
+    summary = (
+        f"incremental ({unit}): {n_min} of {n_tot} scenarios minimal, "
+        f"{n_cons} of {n_tot} consistent, one word changed: {one_word} s"
+    )
+    all_eq = True
+    if against_pairs:
+        n_eq = sum(1 for _, _, eq, _, _ in against_pairs if eq)
+        all_eq = (n_eq == len(against_pairs))
+        summary += f", against equal: {n_eq} of {len(against_pairs)}"
+    if make_check_summary is not None:
+        summary += f", make_check: {make_check_summary}"
+    ok = (
+        n_tot > 0
+        and n_min == n_tot
+        and n_cons == n_tot
+        and all_eq
+        and (make_check_passed is not False)
+    )
+    return (0 if ok else 1), summary
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Check incremental computation in visually-explain.")
     p.add_argument("--tool", type=Path, default=DEFAULT_TOOL, help="Checkout containing visually-explain/bin/film")
     p.add_argument("--against", type=Path, help="Second checkout to compare outputs and timings against")
+    p.add_argument("--unit", choices=("sentence", "chapter"), default="sentence",
+                   help="Unit for exit code and final summary line (default: sentence); both columns are always printed")
     p.add_argument("--seed", type=int, default=None, help="Random seed for picking chapter/sentence/word variants")
     p.add_argument("--only", help="Comma-separated scenario IDs to run (e.g. a,g,l)")
     p.add_argument("--film", type=Path, help="Override primary film folder (defaults to fixtures/five-chapter)")
@@ -1990,8 +2078,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 print(
-                    f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} consist={res_a.consistent} "
-                    f"wall={res_a.wall_seconds:.2f}s",
+                    f"[{res_a.id}] {res_a.name}: ch-min={res_a.chapter_minimal} s-min={res_a.sentence_minimal} "
+                    f"consist={res_a.consistent} wall={res_a.wall_seconds:.2f}s",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -2001,14 +2089,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(_format_table(results))
 
-    n_min = sum(1 for r in results if r.chapter_minimal)
-    n_cons = sum(1 for r in results if r.consistent)
-    n_tot = len(results)
-    one_word = next((f"{r.wall_seconds:.2f}" for r in results if r.id == "a"), "n/a")
-    summary = f"incremental: {n_min} of {n_tot} scenarios minimal, {n_cons} of {n_tot} consistent, one word changed: {one_word} s"
-    if runner_b is not None:
-        n_eq = sum(1 for _, _, eq, _, _ in against_pairs if eq)
-        summary += f", against equal: {n_eq} of {n_tot}"
+    code, summary = exit_verdict(results, unit=args.unit, against_pairs=against_pairs if runner_b is not None else None)
     print(summary)
 
     if args.json_out:
@@ -2027,9 +2108,11 @@ def main(argv: list[str] | None = None) -> int:
         payload = {
             "tool": str(args.tool.resolve()),
             "against": str(args.against.resolve()) if args.against else None,
+            "unit": args.unit,
             "seed": args.seed,
             "repeat": args.repeat,
             "summary": summary,
+            "exit_code": code,
             "scenarios": [_serialize(r) for r in results],
         }
         if runner_b is not None:
@@ -2047,8 +2130,7 @@ def main(argv: list[str] | None = None) -> int:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(payload, indent=2) + "\n")
 
-    all_eq = all(eq for _, _, eq, _, _ in against_pairs)
-    return 0 if (n_min == n_tot and n_cons == n_tot and all_eq) else 1
+    return code
 
 
 if __name__ == "__main__":

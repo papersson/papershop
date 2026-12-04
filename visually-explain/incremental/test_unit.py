@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Fast unit tests for incremental/check.py exit predicates, schema validators, and Rule 1."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check  # noqa: E402
+
+
+def _make_derived(
+    *,
+    spoken: dict[int, list[int]] | None = None,
+    sent_counts: dict[int, int] | None = None,
+    nec_frames: dict[int, list[int]] | None = None,
+    total_frames: dict[int, int] | None = None,
+    sound_changed: list[int] | None = None,
+    file_changed: list[int] | None = None,
+    film_changed: bool = False,
+    cheap: frozenset[str] = frozenset(),
+) -> check.DerivedPermission:
+    spoken = spoken or {}
+    nec_frames = nec_frames or {}
+    runs = {k: check._contiguous_runs(v) for k, v in nec_frames.items() if v}
+    sound_changed = sound_changed or []
+    file_changed = file_changed or []
+    costly: set[str] = set()
+    for n in spoken:
+        costly.add(f"ch{n} speak")
+    for n in nec_frames:
+        if nec_frames[n]:
+            costly.add(f"ch{n} frames")
+    for n in sound_changed:
+        costly.add(f"ch{n} audio")
+    for n in file_changed:
+        costly.add(f"ch{n} file")
+    if film_changed:
+        costly.add("film")
+    return check.DerivedPermission(
+        spoken_sentences=spoken,
+        chapter_sentence_counts=sent_counts or {1: 10},
+        necessary_frames=nec_frames,
+        frame_runs=runs,
+        chapter_total_frames=total_frames or {1: 600},
+        frame_diff_source={k: "svg" for k in nec_frames},
+        sound_changed=sound_changed,
+        file_changed=file_changed,
+        film_changed=film_changed,
+        permitted_costly=frozenset(costly),
+        permitted_cheap=cheap,
+        summary="test",
+    )
+
+
+def _make_result(
+    sc_id: str = "a",
+    chapter_minimal: bool = True,
+    sentence_minimal: bool = True,
+    consistent: bool = True,
+    wall_seconds: float = 1.0,
+) -> check.ScenarioResult:
+    exp = check.Expectation("", "", frozenset())
+    return check.ScenarioResult(
+        id=sc_id,
+        name="test",
+        fixture="five-chapter",
+        variant="v",
+        expectation=exp,
+        derived=_make_derived(),
+        ran_steps=[],
+        ran_build_steps=[],
+        duplicate_steps=[],
+        unexpected_steps=[],
+        missing_steps=[],
+        unobservable=[],
+        chapter_minimal=chapter_minimal,
+        sentence_minimal=sentence_minimal,
+        sentence_reason="ok" if sentence_minimal else "fail",
+        consistent=consistent,
+        first_diff="none" if consistent else "diff",
+        mp4_untouched=True,
+        differs_from_base=False,
+        inspect_supported=True,
+        wall_seconds=wall_seconds,
+        all_wall_seconds=[wall_seconds],
+        loadavg=(1.0, 1.0, 1.0),
+        critical_path="(none)",
+    )
+
+
+class TestExitVerdict(unittest.TestCase):
+    def test_sentence_unit_fails_when_sentence_minimal_false(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=False, consistent=True)
+        code, line = check.exit_verdict([r], unit="sentence")
+        self.assertEqual(code, 1)
+        self.assertIn("incremental (sentence): 0 of 1 scenarios minimal", line)
+
+    def test_chapter_unit_passes_when_only_chapter_minimal_true(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=False, consistent=True)
+        code, line = check.exit_verdict([r], unit="chapter")
+        self.assertEqual(code, 0)
+        self.assertIn("incremental (chapter): 1 of 1 scenarios minimal", line)
+
+    def test_sentence_unit_passes_when_all_true(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=True, consistent=True)
+        code, line = check.exit_verdict([r], unit="sentence")
+        self.assertEqual(code, 0)
+        self.assertIn("incremental (sentence): 1 of 1 scenarios minimal", line)
+
+    def test_fails_when_inconsistent(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=True, consistent=False)
+        code, _ = check.exit_verdict([r], unit="sentence")
+        self.assertEqual(code, 1)
+
+    def test_fails_when_against_unequal(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=True, consistent=True)
+        code, line = check.exit_verdict([r], unit="sentence", against_pairs=[(r, r, False, "diff", True)])
+        self.assertEqual(code, 1)
+        self.assertIn("against equal: 0 of 1", line)
+
+    def test_fails_when_make_check_fails(self) -> None:
+        r = _make_result(chapter_minimal=True, sentence_minimal=True, consistent=True)
+        code, line = check.exit_verdict([r], unit="sentence", make_check_summary="FAIL", make_check_passed=False)
+        self.assertEqual(code, 1)
+        self.assertIn("make_check: FAIL", line)
+
+    def test_fails_on_empty_results(self) -> None:
+        code, _ = check.exit_verdict([], unit="sentence")
+        self.assertEqual(code, 1)
+
+
+class TestRecordSchemaValidation(unittest.TestCase):
+    def test_sentences_valid(self) -> None:
+        vals, err = check._validate_sentences_record([0, 3, 9], 10)
+        self.assertIsNone(err)
+        self.assertEqual(vals, [0, 3, 9])
+
+    def test_sentences_rejects_bad_inputs(self) -> None:
+        for bad in (None, "0", [], [True], [1.0], [-1], [10], [2, 2], [3, 1]):
+            vals, err = check._validate_sentences_record(bad, 10)
+            self.assertIsNone(vals, f"should reject {bad!r}")
+            self.assertIsNotNone(err, f"should report error for {bad!r}")
+
+    def test_frame_ranges_valid(self) -> None:
+        vals, err = check._validate_frame_ranges_record([[0, 60], [60, 120], [240, 300]], 600)
+        self.assertIsNone(err)
+        self.assertEqual(vals, [(0, 60), (60, 120), (240, 300)])
+
+    def test_frame_ranges_rejects_bad_inputs(self) -> None:
+        bad_cases = (
+            None,
+            "anything",
+            [],
+            [[0]],
+            [[0, 60, 120]],
+            [[False, 60]],
+            [[0, 60.0]],
+            [[-1, 60]],
+            [[60, 60]],
+            [[61, 60]],
+            [[540, 601]],
+            [[60, 120], [0, 60]],
+            [[0, 60], [0, 60]],
+            [[0, 65], [60, 120]],
+        )
+        for bad in bad_cases:
+            vals, err = check._validate_frame_ranges_record(bad, 600)
+            self.assertIsNone(vals, f"should reject {bad!r}")
+            self.assertIsNotNone(err, f"should report error for {bad!r}")
+
+
+class TestDerivedMinimalityRules(unittest.TestCase):
+    def test_frame_rounding_within_two_units_passes(self) -> None:
+        derived = _make_derived(
+            nec_frames={1: list(range(70, 110))},
+            total_frames={1: 600},
+            file_changed=[1],
+            film_changed=True,
+            cheap=frozenset({"ch1 stage"}),
+        )
+        recs = [
+            {"step": "ch1 stage"},
+            {"step": "ch1 frames", "frame_ranges": [[60, 120]], "unit_frames": 60},
+            {"step": "ch1 file"},
+            {"step": "film"},
+        ]
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        self.assertTrue(ch_min, reason)
+        self.assertTrue(s_min, reason)
+
+    def test_frame_overdraw_fails_sentence_minimality(self) -> None:
+        derived = _make_derived(
+            nec_frames={1: list(range(70, 110))},
+            total_frames={1: 600},
+            file_changed=[1],
+            film_changed=True,
+            cheap=frozenset({"ch1 stage"}),
+        )
+        recs = [
+            {"step": "ch1 stage"},
+            {"step": "ch1 frames", "frame_ranges": [[0, 600]], "unit_frames": 60},
+            {"step": "ch1 file"},
+            {"step": "film"},
+        ]
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        self.assertTrue(ch_min)
+        self.assertFalse(s_min)
+        self.assertIn("drew 600 frames > permitted", reason)
+
+    def test_missing_records_fail_sentence_minimality(self) -> None:
+        derived = _make_derived(
+            spoken={1: [2]},
+            nec_frames={1: list(range(70, 110))},
+            total_frames={1: 600},
+            file_changed=[1],
+            film_changed=True,
+            cheap=frozenset({"ch1 stage"}),
+        )
+        recs = [
+            {"step": "ch1 speak"},
+            {"step": "ch1 frames"},
+            {"step": "ch1 file"},
+            {"step": "film"},
+        ]
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        self.assertTrue(ch_min)
+        self.assertFalse(s_min)
+        self.assertIn("missing sentences record", reason)
+        self.assertIn("missing frame_ranges/segments record", reason)
+
+    def test_restoring_kept_film_without_join_passes(self) -> None:
+        derived = _make_derived(file_changed=[1], film_changed=True)
+        recs = []  # restored from cache without running ch1 file or film join
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        self.assertTrue(ch_min, reason)
+        self.assertTrue(s_min, reason)
+
+    def test_early_cutoff_cheap_stage_without_costly_passes(self) -> None:
+        derived = _make_derived(cheap=frozenset({"look", "ch1 stage"}))
+        snap = {"ch1.mp4": ("abc", 1, 1), "film.mp4": ("def", 1, 2)}
+        recs = [{"step": "look"}, {"step": "ch1 stage"}]
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, snap, snap, 1)
+        self.assertTrue(ch_min, reason)
+        self.assertTrue(s_min, reason)
+
+    def test_cached_true_with_nonempty_work_fails(self) -> None:
+        derived = _make_derived(spoken={1: [0]})
+        recs = [{"step": "ch1 speak", "cached": True, "sentences": [0]}]
+        _, _, _, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs, derived, {}, {}, 1)
+        self.assertFalse(ch_min)
+        self.assertFalse(s_min)
+        self.assertIn("cached=true", reason)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
