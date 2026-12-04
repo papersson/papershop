@@ -815,6 +815,235 @@ def test_paid_answer_is_drained_and_cached_when_another_sentence_fails(monkeypat
     assert len(list((d / ".cache" / "voice").glob("*.npz"))) == 1
 
 
+def test_bounded_timeouts_lock_and_gate_held_through_validation_and_write(monkeypatch, tmp_path):
+    """Fix E: 60 s HTTP timeout, 30 s sops timeout, 120 s flock timeout, and gate held through validation/write."""
+    assert words.ELEVEN_HTTP_TIMEOUT == 60.0
+    assert words.SOPS_TIMEOUT == 30.0
+    assert words.ELEVEN_LOCK_TIMEOUT == 120.0
+    assert make.DRAIN_TIMEOUT == 60.0
+
+    # 1. urlopen receives timeout=60.0
+    seen_timeouts = []
+    class OkResp:
+        def __init__(self, body): self._b = body
+        def read(self): return json.dumps(eleven_reply(json.loads(self._b)["text"])).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    def fake_urlopen(req, timeout=None, context=None):
+        seen_timeouts.append(timeout)
+        return OkResp(req.data)
+    with monkeypatch.context() as mp:
+        mp.setattr(urllib.request, "urlopen", fake_urlopen)
+        mp.setattr(words, "eleven_key", lambda: "test-key")
+        spuds = words.parse_voice("elevenlabs")
+        words.speak("Timeout check.", ("Timeout", "check"), tmp_path / "t_keep", voice=spuds, eleven_cache=tmp_path / "t_ec")
+    assert seen_timeouts == [60.0]
+
+    # 2. sops timeout produces a one-line VoiceError
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr(words, "SOPS_TIMEOUT", 0.15)
+    slow_sops = tmp_path / "slow_sops"
+    slow_sops.write_text("#!/bin/sh\nsleep 10\n")
+    slow_sops.chmod(slow_sops.stat().st_mode | stat.S_IXUSR)
+    fake_sec = tmp_path / "secrets.json"
+    fake_sec.write_text("{}")
+    monkeypatch.setenv("PAPERSHOP_SECRETS", str(fake_sec))
+    monkeypatch.setattr(words.shutil, "which", lambda name: str(slow_sops) if name == "sops" else None)
+    t0 = time.monotonic()
+    with pytest.raises(words.VoiceError, match="timed out") as exc:
+        words.eleven_key()
+    assert time.monotonic() - t0 < 2.0 and len(str(exc.value).splitlines()) == 1
+
+    # 3. Cross-process lock timeout refuses in one line saying another run is speaking this film
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "ELEVEN_LOCK_TIMEOUT", 0.2)
+    sent = "Locked sentence."
+    body = words.eleven_body(spuds, sent, None)
+    lock_ec = tmp_path / "lock_ec"
+    lock_ec.mkdir()
+    lock_file = lock_ec / f".{words.eleven_cache_key(spuds.voice_id, body)}.lock"
+    ready = tmp_path / "lock_ready"
+    holder = subprocess.Popen(
+        [sys.executable, "-c", (
+            f"import fcntl, time; from pathlib import Path; "
+            f"f = open({str(lock_file)!r}, 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
+            f"Path({str(ready)!r}).write_text('ok'); time.sleep(10)"
+        )],
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert ready.exists()
+        t0 = time.monotonic()
+        with pytest.raises(words.VoiceError, match="another run is speaking this film") as exc:
+            words.speak(sent, story.split_words(sent), tmp_path / "lock_keep", voice=spuds, eleven_cache=lock_ec)
+        assert time.monotonic() - t0 < 2.0 and len(str(exc.value).splitlines()) == 1
+    finally:
+        holder.kill()
+        holder.wait()
+
+    # 4. Gate is held through validation and cache write so no 3rd request starts after either fails
+    _stub_film_pipeline(monkeypatch)
+    words._VOICE_WARMED.add(spuds.voice_id)
+    orig_write = words._write_cache
+    for mode in ("bad_validation", "bad_write"):
+        d = _make_disk_film(tmp_path / f"gate_{mode}", {1: _sized_chapter(12, 10)}, voice=spuds)
+        both_in = threading.Barrier(2)
+        lock = threading.Lock()
+        seen = []
+
+        def post_gate(url, key, body, _mode=mode, _seen=seen, _lock=lock, _b=both_in):
+            with _lock:
+                idx = len(_seen)
+                _seen.append(dict(body))
+            if idx < 2:
+                _b.wait(timeout=5.0)
+            if idx == 0 and _mode == "bad_validation":
+                return eleven_reply(body["text"], align_text="wrong")
+            if idx == 1:
+                time.sleep(0.15)
+            return eleven_reply(body["text"])
+
+        def flaky_write(path, write_fn, _mode=mode, _seen=seen):
+            if _mode == "bad_write" and path.suffix == ".json" and len(_seen) >= 1:
+                key0 = words.eleven_cache_key(spuds.voice_id, _seen[0])
+                if path.stem == key0:
+                    raise words.VoiceError(f"cannot write voice cache {path.parent}: disk full")
+            return orig_write(path, write_fn)
+
+        monkeypatch.setattr(words, "_eleven_post", post_gate)
+        monkeypatch.setattr(words, "_write_cache", flaky_write)
+        with pytest.raises(words.VoiceError):
+            asyncio.run(make.render(d))
+        assert len(seen) == 2, (mode, seen)
+        assert len(list((d / "elevenlabs_cache").glob("*.json"))) == 1, mode
+        assert len(list((d / ".cache" / "voice").glob("*.npz"))) == 1, mode
+
+
+def test_cli_exit_path_stops_within_bound_for_both_orders_and_all_commands(tmp_path):
+    """Fix E: real CLI subprocess exit path stops inside the drain bound for both failure orders across
+    render, lint, score, make, and redo, caches answers arriving inside the bound, and starts no 3rd request."""
+    spuds = words.parse_voice("elevenlabs")
+    ch_text = _sized_chapter(12, 10)
+    ve_root = Path(words.__file__).parent.parent
+    env = {**os.environ, "PYTHONPATH": f"{ve_root}:{ve_root / 'tests'}", "ELEVENLABS_API_KEY": "test-key"}
+
+    harness = """
+import json, os, sys, threading, time
+from pathlib import Path
+import numpy as np
+from film import cast, checked, folder, make, sound, story, words, writers
+from film.pictures import frames, stage
+from test_make import ONE_PLAN, chapter_text
+from test_voice import eleven_reply
+
+cfg = json.loads(sys.argv[1])
+calls_log = Path(cfg["calls_log"])
+spuds = words.parse_voice("elevenlabs")
+words._VOICE_WARMED.add(spuds.voice_id)
+make.DRAIN_TIMEOUT = cfg["drain_timeout"]
+
+# Stub non-voice parts so make/render/redo/lint/score reach voice immediately
+writers.warm = lambda *a, **k: None
+words.start = lambda: None
+writers.plan = lambda req, mins, src=None, log=print, on_line=None, audience=None, warn="": (
+    story.parse_plan(ONE_PLAN, 1), ONE_PLAN)
+def fake_ch(plan, n, log=print, on_line=None, request="", audience=None, warn="", pace=1.0, **k):
+    text = cfg["ch_text"]
+    return story.parse_chapter(text, plan, n, pace=pace), text
+writers.chapter = fake_ch
+writers.ask = lambda prompt, model="sonnet", on_line=None: "circle 0 0 10"
+folder.Folder.drawing = lambda self, text, m: f"drawing of {m.id}"
+cast.look = lambda plan: cast.Look(
+    {"paper": "#f6f3ec", "ink": "#1d2433", "accent": "#e4572e", "field": "#e4572e", "accent2": "#e8e3d9", "muted": "#6e7681"},
+    3.0, 0)
+stage.stage = lambda ch, plan, drawings, spoken, look, *a: stage.Timeline(
+    seconds=62.0, sentences=tuple((1.0 + 3.0 * k, 3.0 + 3.0 * k) for k in range(len(ch.sentences))),
+    keys=(), look=look, tracks=())
+frames.render = lambda tl, drawings, out: out.write_bytes(b"pic")
+frames.encode_audio = lambda samples, out: out.write_bytes(b"aac")
+frames.join = lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics))
+sound.track = lambda tl, spoken: (
+    np.zeros(frames.frame_count(tl) * 800, np.float32), np.zeros(frames.frame_count(tl) * 800, np.float32))
+checked.film = lambda seens: []
+
+both_in = threading.Barrier(2)
+lock = threading.Lock()
+seen = []
+
+def post(url, key, body):
+    with lock:
+        idx = len(seen)
+        seen.append(body["text"])
+        with open(calls_log, "a") as f:
+            f.write(body["text"] + "\\n")
+    if idx < 2:
+        both_in.wait(timeout=5.0)
+    fail_idx = cfg["fail_idx"]
+    other_idx = 1 - fail_idx
+    if idx == fail_idx:
+        time.sleep(0.05)
+        raise words.VoiceError("ElevenLabs refused the request (500)")
+    if idx == other_idx:
+        time.sleep(cfg["other_sleep"])
+        return eleven_reply(body["text"])
+    return eleven_reply(body["text"])
+
+words._eleven_post = post
+make.main(cfg["argv"])
+"""
+
+    def run_case(name: str, argv: list[str], *, fail_idx: int, other_sleep: float, drain_timeout: float):
+        calls_log = tmp_path / f"calls_{name}.log"
+        cfg = {
+            "argv": argv,
+            "calls_log": str(calls_log),
+            "fail_idx": fail_idx,
+            "other_sleep": other_sleep,
+            "drain_timeout": drain_timeout,
+            "ch_text": ch_text,
+        }
+        t0 = time.monotonic()
+        r = subprocess.run(
+            [sys.executable, "-c", harness, json.dumps(cfg)],
+            capture_output=True, text=True, env=env, timeout=10.0,
+        )
+        elapsed = time.monotonic() - t0
+        calls = calls_log.read_text().splitlines() if calls_log.exists() else []
+        return r, elapsed, calls
+
+    # 1. Both orders when the other answer arrives INSIDE the drain bound -> kept in BOTH caches, no 3rd request
+    for order, fail_idx in (("first_arrives_second_fails", 1), ("first_fails_second_arrives", 0)):
+        d = _make_disk_film(tmp_path / f"cli_{order}", {1: ch_text}, voice=spuds)
+        r, elapsed, calls = run_case(order, ["render", str(d)], fail_idx=fail_idx, other_sleep=0.2, drain_timeout=2.0)
+        assert r.returncode == 1 and "Traceback" not in r.stderr and len(r.stderr.strip().splitlines()) == 1, (order, r.stderr)
+        assert elapsed < 3.0 and len(calls) == 2, (order, elapsed, calls)
+        jsons = list((d / "elevenlabs_cache").glob("*.json"))
+        npzs = list((d / ".cache" / "voice").glob("*.npz"))
+        assert len(jsons) == 1 and len(npzs) == 1, (order, jsons, npzs)
+        assert "".join(json.loads(jsons[0].read_text())["alignment"]["characters"]) == calls[1 - fail_idx]
+
+    # 2. Stalling PAST the drain bound (30 s stall vs 0.25 s drain): both orders on render, plus lint, score, make, redo
+    stall_cases = [
+        ("render_first_stalls", lambda d: ["render", str(d)], 1, 1),
+        ("render_second_stalls", lambda d: ["render", str(d)], 0, 1),
+        ("lint_first_stalls", lambda d: ["lint", str(d)], 1, 2),
+        ("score_first_stalls", lambda d: ["score", str(d)], 1, 2),
+        ("redo_first_stalls", lambda d: ["redo", "--film", str(d), "--chapter", "1"], 1, 1),
+        ("make_first_stalls", lambda d: ["make", "--request", "tag table", "--minutes", "1", "--out", str(d), "--voice", "elevenlabs"], 1, 1),
+    ]
+    for name, mk_argv, fail_idx, want_rc in stall_cases:
+        d = tmp_path / f"stall_{name}"
+        if not name.startswith("make_"):
+            _make_disk_film(d, {1: ch_text}, voice=spuds)
+        r, elapsed, calls = run_case(name, mk_argv(d), fail_idx=fail_idx, other_sleep=30.0, drain_timeout=0.25)
+        assert r.returncode == want_rc, (name, r.returncode, r.stderr)
+        assert "Traceback" not in r.stderr and len(r.stderr.strip().splitlines()) == 1, (name, r.stderr)
+        assert elapsed < 3.0, (name, elapsed)  # exited inside drain bound, did NOT wait 30 s for stalled thread
+        assert len(calls) == 2, (name, calls)  # no 3rd request started
+
+
 # --- Decisions 3 & 4: switching both ways, lint/score words rule, writer limits & prompt ------------------
 
 def test_switching_spuds_and_local_both_ways_with_lint_and_score(monkeypatch, tmp_path, capsys):

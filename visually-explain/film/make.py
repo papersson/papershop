@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -45,39 +45,56 @@ def log(entry) -> None:
     print(json.dumps(entry) if isinstance(entry, dict) else entry, file=sys.stderr, flush=True)
 
 
+DRAIN_TIMEOUT = 60.0  # s: already-sent ElevenLabs requests get up to 60 s to arrive and cache on error
+_LIVE_LOCK = threading.Lock()
+_LIVE_ELEVEN = 0
+
+
+def _live_eleven() -> int:
+    with _LIVE_LOCK:
+        return _LIVE_ELEVEN
+
+
 class Speaker:
     """One speaking adapter per film: engine, caches, previous_text, lazy key, paid count, and drain on error."""
 
     def __init__(self, f: Folder, voice: words.VoiceConfig = words.LOCAL):
         self.f, self.voice, self.paid = f, voice, 0
         self._lock = threading.Lock()
+        self._key_lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
         self._active, self._error, self._key_box = 0, None, []
+        self._drain_deadline: float | None = None
 
     def _on_paid(self, chars: int) -> None:
-        with self._lock: self.paid += chars
+        with self._lock:
+            self.paid += chars
 
     def _get_key(self) -> str | None:
-        with self._lock:
+        with self._key_lock:
             if not self._key_box:
                 self._key_box.append(words.eleven_key())
             return self._key_box[0]
 
     def _fail(self, err: Exception | None = None) -> Exception | None:
         with self._lock:
-            if err is not None and self._error is None: self._error = err
+            if err is not None and self._error is None:
+                self._error = err
             return self._error
 
     def pairs(self, sentences) -> list[tuple[str, str | None]]:
         return [(s.text, None if self.voice.is_local or not i else sentences[i - 1].text) for i, s in enumerate(sentences)]
 
     def speak(self, text: str, previous_text: str | None = None) -> words.Spoken:
+        global _LIVE_ELEVEN
         if self.voice.is_local:
             return words.speak(text, story.split_words(text), self.f.cache / "voice")
         with self._lock:
             if self._error is not None:
                 raise self._error
             self._active += 1
+        with _LIVE_LOCK:
+            _LIVE_ELEVEN += 1
         try:
             return words.speak(text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
                                previous_text=previous_text, eleven_cache=self.f.root / "elevenlabs_cache",
@@ -86,17 +103,22 @@ class Speaker:
             self._fail(e)
             raise
         finally:
+            with _LIVE_LOCK:
+                _LIVE_ELEVEN -= 1
             with self._lock:
                 self._active -= 1
                 if self._active == 0:
                     self._idle.notify_all()
 
-    def drain(self, timeout: float = 60.0) -> None:
+    def drain(self, timeout: float | None = None) -> None:
         """Stop starting new requests and wait up to `timeout` s for already-sent requests to finish and cache."""
-        deadline = time.monotonic() + timeout
+        wait = DRAIN_TIMEOUT if timeout is None else timeout
         with self._lock:
             if self._error is None:
                 self._error = words.VoiceError("speaking stopped after an earlier error")
+            if self._drain_deadline is None:
+                self._drain_deadline = time.monotonic() + wait
+            deadline = self._drain_deadline
             while self._active > 0 and (left := deadline - time.monotonic()) > 0:
                 self._idle.wait(timeout=left)
 
@@ -425,7 +447,16 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
             except story.Refusal as r:
                 raise given_up(f"chapter {n}'s", r) from None
         tasks = [asyncio.ensure_future(written(n)) for n in range(1, len(film.plan.heads) + 1)]
-        await tasks[0]
+        if film.voice.is_local or len(tasks) == 1:
+            await tasks[0]
+        else:
+            pending = set(tasks)
+            while tasks[0] in pending:
+                finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in finished:
+                    if (exc := t.exception()) is not None:
+                        raise exc
+            await tasks[0]
         say(f"first {film.f / 'ch1.mp4'}")
         done = await asyncio.gather(*tasks)
         if len(done) > 1:
@@ -605,7 +636,11 @@ class Lints:
         d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
              for i in sorted(story.named(ch) & set(plan.cast))}
         with self.film.speaker.pool() as submit:
-            said = [f.result() for f in [submit(t, p) for t, p in self.film.speaker.pairs(ch.sentences)]]
+            futs = [submit(t, p) for t, p in self.film.speaker.pairs(ch.sentences)]
+            if not self.film.voice.is_local:
+                for done in as_completed(futs):
+                    done.result()
+            said = [f.result() for f in futs]
         every = tuple(c for s in seens for x in (ch if s is seens[n - 1] else s.ch).sentences for c in x.changes)
         now = [lint.Seen(plan, ch, stage.stage(ch, plan, d, said, cast.look(plan), every), d, s.start, said, self.film.voice)
                if s is seens[n - 1] else s for s in seens]
@@ -874,6 +909,9 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
     look, every = cast.look(plan), _every(chapters)
     with speaker.pool() as submit:
         spoken = {n: [submit(t, p) for t, p in speaker.pairs(ch.sentences)] for n, (ch, _) in chapters.items()}
+        if not speaker.voice.is_local:
+            for done in as_completed([s for futs in spoken.values() for s in futs]):
+                done.result()
         out = []
         for n, (ch, _) in chapters.items():
             used = sorted(story.named(ch) & set(plan.cast))
@@ -933,6 +971,14 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
         raise refused(f"the film has sentences 1 to {count} and lasts {length:.2f} s; there is no {asked}")
     frames.still(tl, d, i / stage.FPS, out)
     say(f"still {out}")
+
+
+def _leave(code: int) -> None:
+    """Flush output, stop any owned writer processes, and exit without waiting on stalled threads."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    writers._close()
+    os._exit(code)
 
 
 def main(argv=None) -> int:
@@ -1018,10 +1064,12 @@ def main(argv=None) -> int:
     r.add_argument("--new-round", action="store_true")
     a = p.parse_args(argv)
     if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
-        sys.exit(lint.main(a.film, a.chapter, a.json))
+        code = lint.main(a.film, a.chapter, a.json)
+        (_leave if _live_eleven() else sys.exit)(code)
     if a.command == "score":
         from . import score
-        sys.exit(score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why, a.added))
+        code = score.main(a.film, a.chapter, a.json, a.save, a.against, a.cut, a.why, a.added)
+        (_leave if _live_eleven() else sys.exit)(code)
     if a.command == "judge":  # no model call: blind sets, scores, verdicts and picks (judge.py)
         sys.exit(judge.main(a))
 
@@ -1053,10 +1101,8 @@ def main(argv=None) -> int:
         traceback.print_exc()
         log(f"film: {e}")
         code = 1
-    # Leave now: a second attempt still writing is not waited for. The writers' exit hook ends their processes.
-    sys.stdout.flush(), sys.stderr.flush()
-    atexit._run_exitfuncs()
-    os._exit(code)
+    # Leave now: a second attempt still writing or a stalled voice request past drain is not waited for.
+    _leave(code)
 
 
 if __name__ == "__main__":

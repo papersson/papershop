@@ -8,7 +8,7 @@ nothing else: spoken sentences are kept only in the folder of the film they were
 """
 from __future__ import annotations
 
-import base64, fcntl, hashlib, http.client, json, math, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time
+import base64, contextlib, fcntl, hashlib, http.client, json, math, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time
 import urllib.error, urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +25,9 @@ ELEVEN_MODEL, ELEVEN_STABILITY, ELEVEN_SIMILARITY = "eleven_v4", 0.5, 0.75
 ELEVEN_PRESETS = {"spuds": ("NOpBlnGInO9m6vDvFkFC", 123), "jon": ("MFZUKuGQUsGJPQjTS4wC", 144), "max": ("Gfpl8Yo74Is0W6cPUWWT", 133)}
 ELEVEN_DEFAULT, ELEVEN_DEFAULT_WPM = "spuds", min(w for _, w in ELEVEN_PRESETS.values())
 ELEVEN_API, ELEVEN_CONCURRENCY, ELEVEN_RETRY_409 = "https://api.elevenlabs.io/v1", 2, 2.0
+ELEVEN_HTTP_TIMEOUT = 60.0
+SOPS_TIMEOUT = 30.0
+ELEVEN_LOCK_TIMEOUT = 120.0
 # Measured across 59 real ElevenLabs answers (~/drafts/studio-rewrite/build/eleven/dns/elevenlabs_cache/):
 # in 58 the last character ends past the audio, by 0.080 s at most. Times up to 0.1 s past the audio are
 # accepted and clamped to the audio length; anything further past is refused.
@@ -182,13 +185,25 @@ def secrets_file() -> Path:
 
 def eleven_key() -> str | None:
     """The ElevenLabs API key from ELEVENLABS_API_KEY or decrypted from secrets/secrets.json; never printed."""
-    if raw := os.environ.get("ELEVENLABS_API_KEY"): return raw
+    if raw := os.environ.get("ELEVENLABS_API_KEY"):
+        return raw
     f = secrets_file()
     sops = shutil.which("sops") or str(f.parents[1] / ".cache" / "tools" / "secrets" / "bin" / "sops")
-    if not f.is_file() or not Path(sops).is_file(): return None
-    try: r = subprocess.run([sops, "decrypt", "--extract", '["ELEVENLABS_API_KEY"]', str(f)], capture_output=True, text=True)
-    except (OSError, UnicodeDecodeError): raise VoiceError("could not run sops to read ElevenLabs key") from None
-    if r.returncode != 0: raise VoiceError(f"could not read ElevenLabs key: sops exited with status {r.returncode}")
+    if not f.is_file() or not Path(sops).is_file():
+        return None
+    try:
+        r = subprocess.run(
+            [sops, "decrypt", "--extract", '["ELEVENLABS_API_KEY"]', str(f)],
+            capture_output=True,
+            text=True,
+            timeout=SOPS_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        raise VoiceError(f"could not read ElevenLabs key: sops timed out after {int(SOPS_TIMEOUT)} s") from None
+    except (OSError, UnicodeDecodeError):
+        raise VoiceError("could not run sops to read ElevenLabs key") from None
+    if r.returncode != 0:
+        raise VoiceError(f"could not read ElevenLabs key: sops exited with status {r.returncode}")
     return r.stdout.removesuffix("\r\n").removesuffix("\n") or None
 
 
@@ -220,7 +235,7 @@ def _eleven_post(url: str, key: str, body: dict) -> dict:
     try:
         req = urllib.request.Request(url, method="POST", data=json.dumps(body).encode(),
                                      headers={"xi-api-key": key, "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=300, context=_ssl_context()) as resp:
+        with urllib.request.urlopen(req, timeout=ELEVEN_HTTP_TIMEOUT, context=_ssl_context()) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
         msg = ""
@@ -247,38 +262,94 @@ def _eleven_post(url: str, key: str, body: dict) -> dict:
 
 
 def _stopped(stop) -> None:
-    if stop is not None and (err := stop()): raise err
+    if stop is not None and (err := stop()):
+        raise err
 
 
-def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None) -> dict:
-    """Fetch one sentence: at most ELEVEN_CONCURRENCY in flight, first call for a voice alone, one 409 retry."""
+@contextlib.contextmanager
+def _guarded_acquire(lock, stop=None):
+    if stop is None:
+        with lock:
+            yield
+        return
+    while True:
+        _stopped(stop)
+        if lock.acquire(timeout=0.05):
+            break
+    try:
+        _stopped(stop)
+        yield
+    finally:
+        lock.release()
+
+
+def _acquire_flock(lf, cache_dir: Path, stop=None) -> None:
+    deadline = time.monotonic() + ELEVEN_LOCK_TIMEOUT
+    while True:
+        _stopped(stop)
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise VoiceError(
+                    f"another run is speaking this film (timed out waiting {int(ELEVEN_LOCK_TIMEOUT)} s for lock in {cache_dir})"
+                ) from None
+            time.sleep(0.05)
+        except OSError as e:
+            raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'lock failed'}") from None
+
+
+def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None, consume=None):
+    """Fetch one sentence: at most ELEVEN_CONCURRENCY in flight, first call for a voice alone, one 409 retry.
+    When `consume` is given, it runs while the gate of two is still held so no new request starts after a
+    validation or cache-write failure."""
     _stopped(stop)
-    try: key = _validate_key((key_fn or eleven_key)())
+    try:
+        key = _validate_key((key_fn or eleven_key)())
     except Exception as e:
-        if stop is not None: stop(e)
-        raise
+        err = e if isinstance(e, VoiceError) else VoiceError(f"ElevenLabs voice failed ({type(e).__name__})")
+        if stop is not None:
+            stop(err)
+        raise err from None
     url = f"{ELEVEN_API}/text-to-speech/{voice.voice_id}/with-timestamps?output_format=pcm_24000"
 
-    def call_once() -> dict:
+    def call_once():
         for attempt in range(2):
             _stopped(stop)
-            with _ELEVEN_GATE:
-                _stopped(stop)
-                try: return _eleven_post(url, key, body)
+            with _guarded_acquire(_ELEVEN_GATE, stop):
+                try:
+                    resp = _eleven_post(url, key, body)
                 except VoiceError as e:
                     if getattr(e, "code", None) != 409 or attempt:
-                        if stop is not None: stop(e)
+                        if stop is not None:
+                            stop(e)
+                        raise
+                    resp = None
+                except Exception as e:
+                    err = VoiceError(f"ElevenLabs voice failed ({type(e).__name__})")
+                    if stop is not None:
+                        stop(err)
+                    raise err from None
+                if resp is not None:
+                    if consume is None:
+                        return resp
+                    try:
+                        return _voice_boundary(lambda: consume(resp))
+                    except Exception as e:
+                        if stop is not None:
+                            stop(e)
                         raise
             _stopped(stop)
             time.sleep(ELEVEN_RETRY_409)
         raise AssertionError("unreachable")
 
     if voice.voice_id not in _VOICE_WARMED:
-        with _lock_for(_VOICE_LOCKS, voice.voice_id):
+        with _guarded_acquire(_lock_for(_VOICE_LOCKS, voice.voice_id), stop):
             if voice.voice_id not in _VOICE_WARMED:
-                resp = call_once()
+                result = call_once()
                 _VOICE_WARMED.add(voice.voice_id)
-                return resp
+                return result
     return call_once()
 
 
@@ -422,33 +493,39 @@ def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
 
 
 def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_dir: Path,
-                on_paid=None, key_fn=None, stop=None) -> tuple[np.ndarray, list]:
-    """One sentence spoken by ElevenLabs, locked per key across processes and cached as raw JSON."""
+                on_paid=None, key_fn=None, stop=None, voice_cache_path: Path | None = None) -> tuple[np.ndarray, list, bool]:
+    """One sentence spoken by ElevenLabs, locked per key across processes and cached as raw JSON.
+    Returns (audio, tokens, wrote_voice_cache)."""
     body = eleven_body(voice, text, previous_text)
     cf = cache_dir / f"{eleven_cache_key(voice.voice_id, body)}.json"
     if cf.is_file():
-        return _read_eleven_cache(text, cf)
+        audio, tokens = _read_eleven_cache(text, cf)
+        return audio, tokens, False
     _stopped(stop)
-    with _lock_for(_CACHE_LOCKS, cf.resolve()):
-        _stopped(stop)
+    with _guarded_acquire(_lock_for(_CACHE_LOCKS, cf.resolve()), stop):
         try:
             cache_dir.mkdir(parents=True, exist_ok=True)
             lf = open(cf.with_name(f".{cf.stem}.lock"), "a+")
         except OSError as e:
             raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'write failed'}") from None
         with lf:
-            try:
-                fcntl.flock(lf, fcntl.LOCK_EX)
-            except OSError as e:
-                raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'lock failed'}") from None
+            _acquire_flock(lf, cache_dir, stop=stop)
             if cf.is_file():
-                return _read_eleven_cache(text, cf)
-            resp = _eleven_request(voice, body, key_fn=key_fn, stop=stop)
-            audio, tokens = _decode_eleven(text, resp)
-            _write_cache(cf, lambda f: f.write(json.dumps(resp).encode()))
-            if on_paid:
-                on_paid(len(text))
-            return audio, tokens
+                audio, tokens = _read_eleven_cache(text, cf)
+                return audio, tokens, False
+
+            def consume(resp: dict) -> tuple[np.ndarray, list, bool]:
+                audio, tokens = _decode_eleven(text, resp)
+                _write_cache(cf, lambda f: f.write(json.dumps(resp).encode()))
+                wrote_npz = False
+                if voice_cache_path is not None:
+                    _write_cache(voice_cache_path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
+                    wrote_npz = True
+                if on_paid:
+                    on_paid(len(text))
+                return audio, tokens, wrote_npz
+
+            return _eleven_request(voice, body, key_fn=key_fn, stop=stop, consume=consume)
 
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
@@ -481,10 +558,15 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
                     pass
         if is_local:
             audio, tokens = _ask(text)
+            wrote_npz = False
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
-            audio, tokens = _ask_eleven(text, voice, previous_text, cache_dir, on_paid=on_paid, key_fn=key_fn, stop=stop)
-        _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
+            audio, tokens, wrote_npz = _ask_eleven(
+                text, voice, previous_text, cache_dir,
+                on_paid=on_paid, key_fn=key_fn, stop=stop, voice_cache_path=path,
+            )
+        if not wrote_npz:
+            _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
         samples, tokens = finish(audio, tokens)
         starts, ends = align(text, words, tokens)
         return Spoken(samples, starts, ends)
