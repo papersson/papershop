@@ -463,6 +463,7 @@ def _pic_input_digests(plan: story.Plan, n: int, ch: story.Chapter, got: dict, s
                        sizes: dict[str, tuple[tuple[str, str], ...]]) -> tuple[list, dict[str, str]]:
     """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
     code_h = folder.code_for(*folder.FRAMES_CODE)
+    speech_code_h = words.stage_speech_code()
     fonts_h = folder.fonts_digest()
     raster_id = folder.tool_id("film-raster")
     ffmpeg_id = folder.tool_id("ffmpeg")
@@ -482,6 +483,7 @@ def _pic_input_digests(plan: story.Plan, n: int, ch: story.Chapter, got: dict, s
     screen_holds = [[sid, holds] for sid, _, _, holds in screen_specs]
     digests = {
         "code": code_h,
+        "speech_code": speech_code_h,
         "fonts": fonts_h,
         "film-raster": _hash_part(raster_id),
         "ffmpeg": _hash_part(ffmpeg_id),
@@ -496,7 +498,7 @@ def _pic_input_digests(plan: story.Plan, n: int, ch: story.Chapter, got: dict, s
         "later_terms": _hash_part(later_terms),
         "spoken": _hash_part(spoken_digests),
     }
-    return [code_h, fonts_h, raster_id, ffmpeg_id, *parts], digests
+    return [code_h, speech_code_h, fonts_h, raster_id, ffmpeg_id, *parts], digests
 
 
 def _sound_input_digests(seconds: float, sentences, keys, spoken: list[words.Spoken]) -> dict[str, str]:

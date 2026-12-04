@@ -1007,3 +1007,39 @@ def test_two_concurrent_renders_in_one_folder_both_succeed_with_right_film(tmp_p
     assert r_clean.returncode == 0, r_clean.stderr
     for name in ("ch1.mp4", "film.mp4", "film.json", "sfx.wav"):
         assert (both_dir / name).read_bytes() == (clean_dir / name).read_bytes(), name
+
+
+def test_picture_key_tracks_spoken_duration_and_stage_speech_helpers(tmp_path, voice, quick, monkeypatch, capsys):
+    """Brief 8 #2: spoken_digest includes effective duration and picture keys track stage speech helpers/constants."""
+    film = copy(tmp_path / "inc", "hash")
+    clean = copy(tmp_path / "clean", "hash")
+    run(make.render(film), capsys)
+
+    # Change Spoken.seconds calculation: picture cache must miss and match a clean render's timeline
+    monkeypatch.setattr(words.Spoken, "seconds", property(lambda self: len(self.samples) / words.RATE + 0.5))
+    run(make.render(film), capsys)
+    run(make.render(clean), capsys)
+    assert (film / "film.json").read_bytes() == (clean / "film.json").read_bytes()
+    assert (film / "ch1.mp4").read_bytes() == (clean / "ch1.mp4").read_bytes()
+    monkeypatch.undo()
+
+    # Picture key also tracks words.RATE and words.Spoken source without hashing unrelated words.py code
+    f_obj = make.Folder(film)
+    plan, chs, drawn = make.from_disk(f_obj)
+    ch, _ = chs[1]
+    got = {i: (drawn[i], f_obj.drawing(drawn[i], plan.cast[i])) for i in sorted(story.named(ch) & set(plan.cast))}
+    spoken = [words.Spoken(np.zeros(2400, np.float32), (0.0,) * len(s.words), (0.1,) * len(s.words)) for s in ch.sentences]
+    look = cast.look(plan)
+    k1 = make._pic_input_digests(plan, 1, ch, got, spoken, look, {})[0]
+
+    # Changing words.RATE (used by pictures/figure.py for card silence) changes the picture key even if spoken.seconds is pinned
+    monkeypatch.setattr(words.Spoken, "seconds", property(lambda self: 0.1))
+    k_pinned = make._pic_input_digests(plan, 1, ch, got, spoken, look, {})[0]
+    monkeypatch.setattr(words, "RATE", words.RATE + 1000)
+    k_rate = make._pic_input_digests(plan, 1, ch, got, spoken, look, {})[0]
+    assert k_rate != k_pinned
+    monkeypatch.undo()
+
+    # Unrelated edits to words.py do not change the picture key
+    monkeypatch.setattr(words, "LAG", words.LAG + 0.01)
+    assert make._pic_input_digests(plan, 1, ch, got, spoken, look, {})[0] == k1

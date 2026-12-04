@@ -657,6 +657,11 @@ def processed_key(text: str, *, voice: VoiceConfig | None = None, previous_text:
     return hashlib.sha256(json.dumps([raw_key(text, voice=voice, previous_text=previous_text), process_code()]).encode()).hexdigest()
 
 
+def stage_speech_code() -> str:
+    """Fingerprint of the speech helpers and constants that staging actually runs (RATE and Spoken)."""
+    return hashlib.sha256(json.dumps([RATE, _source_digest(Spoken)]).encode()).hexdigest()[:16]
+
+
 def spoken_audio_digest(spoken: Spoken) -> str:
     """SHA-256 of a Spoken sentence's mono float32 samples (for sound cache keys)."""
     pcm = np.ascontiguousarray(spoken.samples, dtype="<f4").tobytes()
@@ -664,8 +669,8 @@ def spoken_audio_digest(spoken: Spoken) -> str:
 
 
 def spoken_digest(spoken: Spoken) -> list:
-    """Content digest of a processed Spoken sentence for downstream stage/sound keys (early cutoff)."""
-    return [spoken_audio_digest(spoken), list(spoken.starts), list(spoken.ends)]
+    """Content digest of a processed Spoken sentence for stage/picture keys: effective duration and word times."""
+    return [float(spoken.seconds), list(spoken.starts), list(spoken.ends)]
 
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
