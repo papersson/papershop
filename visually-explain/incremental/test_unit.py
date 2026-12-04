@@ -1273,6 +1273,33 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             self.assertTrue(len(proxy.calls) >= 1)
             self.assertIn("api.elevenlabs.io", proxy.calls[0])
 
+    def test_netns_proxy_blocks_raw_tcp_and_logs_proxy_calls(self) -> None:
+        import subprocess
+        import tempfile
+        if not check._unshare_net_available():
+            self.skipTest("unshare --user --map-root-user --net unavailable on this host")
+        with tempfile.TemporaryDirectory() as td:
+            plog = Path(td) / "proxy.log"
+            plog.write_text("")
+            probe_code = (
+                "import socket, urllib.request, urllib.error\n"
+                "try:\n"
+                "    socket.create_connection(('1.1.1.1', 443), timeout=2)\n"
+                "    raise SystemExit(10)\n"
+                "except OSError:\n"
+                "    pass\n"
+                "try:\n"
+                "    urllib.request.urlopen('http://api.elevenlabs.io/v1/test', timeout=3)\n"
+                "    raise SystemExit(11)\n"
+                "except urllib.error.HTTPError as e:\n"
+                "    assert e.code == 403, e.code\n"
+            )
+            cmd = check._wrap_cmd_netns_proxy([sys.executable, "-c", probe_code], plog)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            logged = plog.read_text()
+            self.assertIn("api.elevenlabs.io", logged)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

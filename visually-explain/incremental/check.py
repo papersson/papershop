@@ -1194,6 +1194,118 @@ class _RefusingProxy:
         }
 
 
+_UNSHARE_NET_CACHED: bool | None = None
+
+_NETNS_PROXY_RUNNER = r"""
+import fcntl
+import os
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+log_path = Path(sys.argv[1])
+sep = sys.argv.index("--")
+cmd = sys.argv[sep + 1:]
+
+# Bring up loopback inside isolated network namespace (zero external interfaces exist)
+SIOCGIFFLAGS = 0x8913
+SIOCSIFFLAGS = 0x8914
+IFF_UP = 0x1
+try:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    res = fcntl.ioctl(sock.fileno(), SIOCGIFFLAGS, struct.pack("16sH14s", b"lo", 0, b""))
+    flags = struct.unpack("16sH14s", res)[1]
+    fcntl.ioctl(sock.fileno(), SIOCSIFFLAGS, struct.pack("16sH14s", b"lo", flags | IFF_UP, b""))
+    sock.close()
+except OSError:
+    pass
+
+lock = threading.Lock()
+
+
+class _Handler(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        self.request.settimeout(2.0)
+        try:
+            raw = self.request.recv(1024)
+        except OSError:
+            raw = b""
+        first = raw.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip() or "(empty)"
+        with lock:
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(first + "\n")
+        try:
+            self.request.sendall(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        except OSError:
+            pass
+
+
+class _TCPServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+server = _TCPServer(("127.0.0.1", 0), _Handler)
+port = server.server_address[1]
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+
+url = f"http://127.0.0.1:{port}"
+env = dict(os.environ)
+env.update({
+    "ELEVENLABS_API_KEY": "dummy-verifier-key-never-call",
+    "PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json",
+    "HTTPS_PROXY": url,
+    "https_proxy": url,
+    "HTTP_PROXY": url,
+    "http_proxy": url,
+    "NO_PROXY": "",
+    "no_proxy": "",
+})
+try:
+    proc = subprocess.run(cmd, env=env)
+    rc = proc.returncode
+finally:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5.0)
+sys.exit(rc)
+"""
+
+
+def _unshare_net_available() -> bool:
+    """Return True if `unshare --user --map-root-user --net` is usable on this host."""
+    global _UNSHARE_NET_CACHED
+    if _UNSHARE_NET_CACHED is not None:
+        return _UNSHARE_NET_CACHED
+    if not shutil.which("unshare"):
+        _UNSHARE_NET_CACHED = False
+        return False
+    try:
+        r = subprocess.run(
+            ["unshare", "--user", "--map-root-user", "--net", "true"],
+            capture_output=True, timeout=10,
+        )
+        _UNSHARE_NET_CACHED = (r.returncode == 0)
+    except (OSError, subprocess.SubprocessError):
+        _UNSHARE_NET_CACHED = False
+    return _UNSHARE_NET_CACHED
+
+
+def _wrap_cmd_netns_proxy(cmd: list[str], proxy_log: Path) -> list[str]:
+    """Wrap `cmd` in `unshare --user --map-root-user --net` with an in-namespace refusing proxy."""
+    return [
+        "unshare", "--user", "--map-root-user", "--net",
+        sys.executable, "-c", _NETNS_PROXY_RUNNER, str(proxy_log), "--", *cmd,
+    ]
+
+
 def _copy_tool_checkout(src_checkout: Path, dst_checkout: Path) -> Path:
     """Create a complete git-worktree-style snapshot of the tool checkout without touching the original.
 
@@ -1298,6 +1410,7 @@ class ToolRunner:
         timeout: int = 600,
         wrapper_log: Path | None = None,
         allow_nonzero: bool = False,
+        netns_proxy_log: Path | None = None,
     ) -> RenderEvidence:
         """Run `bin/film render` in its own process group with snapshots, wrappers, CPU, load, and stray-proc check."""
         before_snap = _full_folder_snapshot(film_dir)
@@ -1313,6 +1426,8 @@ class ToolRunner:
         wrapper_log.write_text("")
         run_env_extra["VE_WRAPPER_LOG"] = str(wrapper_log)
         cmd = self._render_cmd(film_dir, extra_args)
+        if netns_proxy_log is not None:
+            cmd = _wrap_cmd_netns_proxy(cmd, netns_proxy_log)
         try:
             start_load1 = os.getloadavg()[0]
             ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -1528,8 +1643,12 @@ class ToolRunner:
     def render(self, film_dir: Path, extra_args: list[str] | None = None,
                extra_env: dict[str, str] | None = None,
                unset_env: set[str] | None = None,
-               timeout: int = 600) -> tuple[float, subprocess.CompletedProcess, list[dict]]:
-        ev = self.render_observed(film_dir, extra_args=extra_args, extra_env=extra_env, unset_env=unset_env, timeout=timeout)
+               timeout: int = 600,
+               netns_proxy_log: Path | None = None) -> tuple[float, subprocess.CompletedProcess, list[dict]]:
+        ev = self.render_observed(
+            film_dir, extra_args=extra_args, extra_env=extra_env, unset_env=unset_env,
+            timeout=timeout, netns_proxy_log=netns_proxy_log,
+        )
         return ev.wall_seconds, ev.proc, ev.records
 
     def ffprobe_streams(self, mp4: Path) -> tuple[int, int, int]:
@@ -1561,6 +1680,7 @@ class ToolRunner:
         extra_env: dict[str, str] | None = None,
         unset_env: set[str] | None = None,
         timeout: int = 300,
+        netns_proxy_log: Path | None = None,
     ) -> tuple[dict | None, list[str]]:
         """Run `bin/film inspect` on a copy of film_dir, verify original unchanged, validate schema and ffprobe counts."""
         if self._inspect_ok is False and not require_inspect:
@@ -1572,6 +1692,8 @@ class ToolRunner:
             shutil.copytree(film_dir, copy_dir)
             copy_before = _full_folder_snapshot(copy_dir)
             cmd = [str(self.bin_film), "inspect", str(copy_dir)]
+            if netns_proxy_log is not None:
+                cmd = _wrap_cmd_netns_proxy(cmd, netns_proxy_log)
             proc = subprocess.run(
                 cmd,
                 cwd=str(self.checkout),
@@ -2008,13 +2130,8 @@ def _plan_cast_lines(film_dir: Path) -> dict[str, str]:
     return out
 
 
-def _align_necessary_frames(base_seq: list, clean_seq: list) -> list[int]:
-    """Align base and clean frame sequences and return indices inserted or replaced in clean.
-
-    Uses difflib.SequenceMatcher with autojunk=False after stripping exact common prefix/suffix
-    (which preserves exact alignment while avoiding quadratic cost on long identical runs).
-    Content that only moved in time is matched as equal; removed frames permit nothing.
-    """
+def _align_opcodes(base_seq: list, clean_seq: list) -> list[tuple[str, int, int, int, int]]:
+    """Return full SequenceMatcher opcodes (autojunk=False) after exact common prefix/suffix stripping."""
     na, nb = len(base_seq), len(clean_seq)
     prefix = 0
     limit = min(na, nb)
@@ -2024,17 +2141,35 @@ def _align_necessary_frames(base_seq: list, clean_seq: list) -> list[int]:
     rem = min(na - prefix, nb - prefix)
     while suffix < rem and base_seq[na - 1 - suffix] == clean_seq[nb - 1 - suffix]:
         suffix += 1
+    ops: list[tuple[str, int, int, int, int]] = []
+    if prefix > 0:
+        ops.append(("equal", 0, prefix, 0, prefix))
     a_mid = base_seq[prefix : na - suffix]
     b_mid = clean_seq[prefix : nb - suffix]
-    if not b_mid:
-        return []
-    if not a_mid:
-        return list(range(prefix, nb - suffix))
-    sm = difflib.SequenceMatcher(None, a_mid, b_mid, autojunk=False)
+    if a_mid and b_mid:
+        sm = difflib.SequenceMatcher(None, a_mid, b_mid, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            ops.append((tag, prefix + i1, prefix + i2, prefix + j1, prefix + j2))
+    elif b_mid:
+        ops.append(("insert", prefix, prefix, prefix, nb - suffix))
+    elif a_mid:
+        ops.append(("delete", prefix, na - suffix, prefix, prefix))
+    if suffix > 0:
+        ops.append(("equal", na - suffix, na, nb - suffix, nb))
+    return ops
+
+
+def _align_necessary_frames(base_seq: list, clean_seq: list) -> list[int]:
+    """Align base and clean frame sequences and return indices inserted or replaced in clean.
+
+    Uses difflib.SequenceMatcher with autojunk=False after stripping exact common prefix/suffix
+    (which preserves exact alignment while avoiding quadratic cost on long identical runs).
+    Content that only moved in time is matched as equal; removed frames permit nothing.
+    """
     nec: list[int] = []
-    for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
+    for tag, _i1, _i2, j1, j2 in _align_opcodes(base_seq, clean_seq):
         if tag in ("insert", "replace"):
-            nec.extend(range(prefix + j1, prefix + j2))
+            nec.extend(range(j1, j2))
     return nec
 
 
@@ -2050,7 +2185,9 @@ def _cross_check_inspect_against_decoded(
 
     Fails if:
       - inspect claims a chapter's sound changed while decoded base and clean audio are identical;
-      - more than 10 percent of the frames inspect claims changed decode identically.
+      - more than 10 percent of the frames inspect claims changed decode identically
+        (checked via both 1-to-1 aligned replace pairs and excess claimed count vs decoded alignment,
+        avoiding tie-breaking false positives on repeated static-hold frames).
     """
     if (
         clean_is_already_cached
@@ -2079,16 +2216,24 @@ def _cross_check_inspect_against_decoded(
             errs.append(
                 f"ch{n}: inspect claimed sound changed while decoded base and clean audio are identical"
             )
-        svg_nec = _align_necessary_frames(b_ch["svg_hashes"], c_ch["svg_hashes"])
-        if svg_nec:
+        svg_ops = _align_opcodes(b_ch["svg_hashes"], c_ch["svg_hashes"])
+        svg_nec_count = sum((j2 - j1) for tag, _i1, _i2, j1, j2 in svg_ops if tag in ("insert", "replace"))
+        if svg_nec_count:
             b_pix = [h for _, h in b_dec[0]]
             c_pix = [h for _, h in c_dec[0]]
-            pix_nec_set = set(_align_necessary_frames(b_pix, c_pix))
-            identical_count = sum(1 for j in svg_nec if j not in pix_nec_set)
-            if identical_count * 10 > len(svg_nec):
-                pct = 100.0 * identical_count / len(svg_nec)
+            same_pair = 0
+            for tag, i1, i2, j1, j2 in svg_ops:
+                if tag == "replace" and (i2 - i1) == (j2 - j1):
+                    for k in range(j2 - j1):
+                        if i1 + k < len(b_pix) and j1 + k < len(c_pix) and b_pix[i1 + k] == c_pix[j1 + k]:
+                            same_pair += 1
+            pix_nec_count = len(_align_necessary_frames(b_pix, c_pix))
+            excess_claimed = max(0, svg_nec_count - pix_nec_count)
+            identical_count = max(same_pair, excess_claimed)
+            if identical_count * 10 > svg_nec_count:
+                pct = 100.0 * identical_count / svg_nec_count
                 errs.append(
-                    f"ch{n}: {identical_count}/{len(svg_nec)} ({pct:.1f}%) frames claimed changed "
+                    f"ch{n}: {identical_count}/{svg_nec_count} ({pct:.1f}%) frames claimed changed "
                     f"by inspect decode identically (>10%)"
                 )
     return errs
@@ -3951,8 +4096,23 @@ def _run_scenario(
     meta = _parse_plan_meta(fixture)
     chapters = meta["chapters"]
 
-    proxy_ctx = _RefusingProxy() if sc.get("offline_eleven") else None
+    use_netns = bool(sc.get("offline_eleven") and _unshare_net_available())
+    netns_proxy_log: Path | None = None
+    if use_netns:
+        netns_proxy_log = _opaque_dir(work_root) / "netns_proxy.log"
+        netns_proxy_log.parent.mkdir(parents=True, exist_ok=True)
+        netns_proxy_log.write_text("")
+    proxy_ctx = _RefusingProxy() if (sc.get("offline_eleven") and not use_netns) else None
     proxy = proxy_ctx.__enter__() if proxy_ctx is not None else None
+
+    def _recorded_proxy_calls() -> list[str]:
+        calls: list[str] = []
+        if proxy is not None:
+            calls.extend(proxy.calls)
+        if netns_proxy_log is not None and netns_proxy_log.is_file():
+            calls.extend(ln.strip() for ln in netns_proxy_log.read_text(errors="replace").splitlines() if ln.strip())
+        return calls
+
     try:
         extra_env: dict[str, str] | None = proxy.env() if proxy is not None else None
         unset_env: set[str] | None = None
@@ -3960,7 +4120,7 @@ def _run_scenario(
         def _measure_noop_ref(rnr: ToolRunner, bdir: Path) -> tuple[float, float]:
             nd = _opaque_dir(work_root)
             shutil.copytree(bdir, nd)
-            ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env)
+            ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
             shutil.rmtree(nd, ignore_errors=True)
             return ev.cpu_seconds, ev.wall_seconds
 
@@ -3982,9 +4142,10 @@ def _run_scenario(
                     shutil.copytree(fixture, cd)
                     if "setup_base" in sc:
                         sc["setup_base"](cd)
-                    c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+                    c_runner.render(cd, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
                     ci, cie = c_runner.inspect_verified(
                         cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                        netns_proxy_log=netns_proxy_log,
                     )
                     cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
                     clean_base_cache[ckey] = {
@@ -3998,9 +4159,10 @@ def _run_scenario(
                 sc["setup_base"](cd)
             if not sc.get("undo_revert"):
                 sc["apply"](cd)
-            c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+            c_runner.render(cd, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
             ci, cie = c_runner.inspect_verified(
                 cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                netns_proxy_log=netns_proxy_log,
             )
             cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
             return cd, ci, cie, cdec, cdece
@@ -4105,9 +4267,10 @@ def _run_scenario(
                 shutil.copytree(fixture, base_dir)
                 if "setup_base" in sc:
                     sc["setup_base"](base_dir)
-                active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
+                active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env, netns_proxy_log=netns_proxy_log)
                 base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
                     base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                    netns_proxy_log=netns_proxy_log,
                 )
                 base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
                 base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
@@ -4560,7 +4723,10 @@ def _run_scenario(
 
             before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
             wlog = _opaque_dir(work_root) / "w.log"
-            ev = active_inc_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
+            ev = active_inc_runner.render_observed(
+                inc_dir, extra_env=extra_env, unset_env=unset_env,
+                wrapper_log=wlog, netns_proxy_log=netns_proxy_log,
+            )
             after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
             rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
 
@@ -4638,11 +4804,12 @@ def _run_scenario(
             if first_diff == "none":
                 first_diff = msg
 
-        if proxy is not None and proxy.calls:
+        pcalls = _recorded_proxy_calls()
+        if pcalls:
             all_consistent = False
             all_ch_min = False
             all_sent_min = False
-            msg = f"attempted network call(s) via proxy: {proxy.calls[:3]}"
+            msg = f"attempted network call(s) via proxy: {pcalls[:3]}"
             evidence_failures.append(msg)
             if first_diff == "none":
                 first_diff = msg
@@ -4652,6 +4819,7 @@ def _run_scenario(
         def _verify_rep(inc_d: Path) -> tuple[tuple[dict | None, list[str]], tuple[dict, list[str]]]:
             iv = active_inc_runner.inspect_verified(
                 inc_d, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                netns_proxy_log=netns_proxy_log,
             )
             dv = _decode_all_mp4s(active_inc_runner, inc_d, chapters)
             return iv, dv
@@ -4799,11 +4967,12 @@ def _run_scenario(
                 if reason_bits:
                     sent_reasons.append(f"{rep_tag}{'; '.join(reason_bits)}")
 
-        if proxy is not None and proxy.calls:
+        pcalls_after = _recorded_proxy_calls()
+        if pcalls_after:
             all_consistent = False
             all_ch_min = False
             all_sent_min = False
-            msg = f"attempted network call(s) via proxy: {proxy.calls[:3]}"
+            msg = f"attempted network call(s) via proxy: {pcalls_after[:3]}"
             if msg not in evidence_failures:
                 evidence_failures.append(msg)
             if first_diff == "none":
