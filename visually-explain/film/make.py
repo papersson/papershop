@@ -151,10 +151,12 @@ class Film:
         self.f, self.steps, self.drawings = f if f is not None else Folder(root), {}, {}
         self.speaker, self.voice = Speaker(self.f, voice), voice
         self.plan, self.look = None, None
+        self.plan_step: asyncio.Future | None = None
+        self.file_steps: dict[int, asyncio.Future] = {}
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
         self.window_sizes: dict[str, tuple[tuple[str, str], ...]] | None = None
         self.chapter_sizes: dict[int, dict[str, tuple[tuple[str, str], ...]]] = {}
-        self.chapter_ready: dict[int, tuple[dict, list]] = {}
+        self.chapter_ready: dict[int, tuple[dict, list, asyncio.Future, asyncio.Future]] = {}
         self.newly_spoken: set = set()
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
@@ -169,21 +171,40 @@ class Film:
             v.cancel()
         self.speaker.drain()
 
+    def start_step(self, name: str, work, after=(), *, meta=None) -> asyncio.Task:
+        """Launch `step` as a named Task handle so downstream steps can await it and derive `after` from it."""
+        task = asyncio.ensure_future(self.step(name, work, after=after, meta=meta))
+        task._step_name = name
+        return task
+
     async def step(self, name: str, work, after=(), *, meta=None):
+        """Run a step after awaiting every prerequisite step handle in `after`, deriving the
+        recorded `after` list solely from the step handles that were actually awaited."""
+        deps = [d for d in after if isinstance(d, asyncio.Future)]
+        if deps:
+            await asyncio.gather(*deps)
+        dep_names = [d._step_name for d in deps if hasattr(d, "_step_name")]
         start = time.monotonic()
         try:
-            return await work
+            coro = work() if callable(work) else work
+            return await coro
         finally:
             end = time.monotonic()
             extra = dict(meta() if callable(meta) else (meta or {}))
             cached = bool(extra.get("cached", False))
-            self.steps[name] = (start, end, list(after), cached)
-            self.f.time(name, start, end, list(after), **extra)
+            self.steps[name] = (start, end, dep_names, cached)
+            self.f.time(name, start, end, dep_names, **extra)
 
-    def note_cached(self, name: str, after=(), *, reason: str = "cached") -> None:
+    def note_cached(self, name: str, after=(), *, reason: str = "cached") -> asyncio.Future:
+        """Record a cached step whose `after` list is derived from already-completed prerequisite handles."""
+        dep_names = [d._step_name for d in after if isinstance(d, asyncio.Future) and hasattr(d, "_step_name")]
         now = time.monotonic()
-        self.steps[name] = (now, now, list(after), True)
-        self.f.time(name, now, now, list(after), cached=True, reason=reason)
+        self.steps[name] = (now, now, dep_names, True)
+        self.f.time(name, now, now, dep_names, cached=True, reason=reason)
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        done._step_name = name
+        return done
 
     def waited_on(self, last: str) -> str:
         """Back from the last step, always through what it waited for longest; the longest step on that path."""
@@ -260,9 +281,7 @@ class Film:
                     if k in self.f.compiled_drawings
                     else {"cached": True, "reason": "cached"}
                 )
-            self.drawings[member, plan.look] = asyncio.ensure_future(
-                self.step(f"draw {member.id}", work, meta=meta)
-            )
+            self.drawings[member, plan.look] = self.start_step(f"draw {member.id}", work, meta=meta)
 
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:
         got = dict(zip(ids, await asyncio.gather(*(self.drawings[self.plan.cast[i], self.plan.look] for i in ids))))
@@ -540,6 +559,7 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
 
 
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
+                           t_speak: asyncio.Future, t_cast: asyncio.Future,
                            sizes: dict[str, tuple[tuple[str, str], ...]], fresh: bool) -> folder.ChapterRef:
     """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     film.chapter_sizes[n] = sizes
@@ -550,8 +570,8 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
     k_pic = folder.key(*pic_key_parts)
     pic_entry = film.f.cached_frames(k_pic)
     if pic_entry is not None:
-        film.note_cached(f"ch{n} stage", [f"ch{n} speak", f"ch{n} cast"])
-        film.note_cached(f"ch{n} frames", [f"ch{n} stage"])
+        t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
+        t_frames = film.note_cached(f"ch{n} frames", [t_stage])
         meta = json.loads((pic_entry / "meta.json").read_text())
         seconds = meta.get("seconds", meta["frames"] / frames.FPS)
         sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
@@ -562,20 +582,21 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             snd_inputs = _sound_input_digests(seconds, sentences, keys, spoken)
             snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
             tl_sound = stage.Timeline(seconds=seconds, sentences=sentences, keys=keys, look=film.look, tracks=())
-            sound_entry = await film.step(
+            t_audio = film.start_step(
                 f"ch{n} audio",
-                asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd, snd_inputs),
-                [f"ch{n} speak"],
+                lambda: asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd, snd_inputs),
+                [t_speak],
                 meta={"cached": False, "reason": snd_reason},
             )
+            sound_entry = await t_audio
         else:
-            film.note_cached(f"ch{n} audio", [f"ch{n} stage"])
+            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
     else:
         pic_reason = _diff_inputs(prev_pic_meta, pic_inputs)
         drawings = {i: d for i, (_, d) in got.items()}
-        tl = await film.step(
+        t_stage = film.start_step(
             f"ch{n} stage",
-            asyncio.to_thread(
+            lambda: asyncio.to_thread(
                 stage.stage,
                 ch,
                 film.plan,
@@ -584,31 +605,32 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
                 film.look,
                 *((film.every,) if (film.every and film.plan.screens) else ()),
             ),
-            [f"ch{n} speak", f"ch{n} cast"],
+            [t_speak, t_cast],
             meta={"cached": False, "reason": pic_reason},
         )
+        tl = await t_stage
         n_frames = frames.frame_count(tl)
         k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
         sound_entry = film.f.cached_sound(k_snd)
-        pic_coro = film.step(
+        t_frames = film.start_step(
             f"ch{n} frames",
-            _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs),
-            [f"ch{n} stage"],
+            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs),
+            [t_stage],
             meta={"cached": False, "frame_ranges": [[0, n_frames]], "reason": pic_reason},
         )
         if sound_entry is None:
             snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, spoken)
             snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
-            snd_coro = film.step(
+            t_audio = film.start_step(
                 f"ch{n} audio",
-                asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd, snd_inputs),
-                [f"ch{n} stage"],
+                lambda: asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd, snd_inputs),
+                [t_stage],
                 meta={"cached": False, "reason": snd_reason},
             )
-            pic_entry, sound_entry = await asyncio.gather(pic_coro, snd_coro)
+            pic_entry, sound_entry = await asyncio.gather(t_frames, t_audio)
         else:
-            film.note_cached(f"ch{n} audio", [f"ch{n} stage"])
-            pic_entry = await pic_coro
+            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
+            pic_entry = await t_frames
     ref = folder.ChapterRef(pic_entry, sound_entry)
     if fresh or ref != prev_ref:  # a chapter whose text was edited is made again, even when kept
         if not isinstance(prev_ref, folder.ChapterRef):
@@ -624,26 +646,29 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
         n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
         join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
         join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
-        await film.step(
+        t_file = film.start_step(
             f"ch{n} file",
-            asyncio.to_thread(frames.join, *join_args, **join_kw),
-            [f"ch{n} frames", f"ch{n} audio"],
+            lambda: asyncio.to_thread(frames.join, *join_args, **join_kw),
+            [t_frames, t_audio],
             meta={"cached": False, "reason": file_reason},
         )
+        await t_file
         film.f.made(n, ref)
     else:
-        film.note_cached(f"ch{n} file", [f"ch{n} frames", f"ch{n} audio"])
+        t_file = film.note_cached(f"ch{n} file", [t_frames, t_audio])
+    film.file_steps[n] = t_file
     return ref
 
 
 async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, folder.ChapterRef]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
-    ch, text = await film.step(
+    t_write = film.start_step(
         f"ch{n} write",
-        asyncio.to_thread(write),
-        ["plan"],
+        lambda: asyncio.to_thread(write),
+        [film.plan_step],
         meta={"cached": not fresh, "reason": "written by model" if fresh else "cached"},
     )
+    ch, text = await t_write
     if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
         # a member the one chapter told its story without is left out of the plan, not written in (writers.kept)
         log({"what": "cast", "left out": story.left_out(film.plan, left)})
@@ -673,13 +698,13 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         all_cached = all(film.steps.get(f"draw {i}", (0, 0, [], False))[3] for i in ids)
         return {"cached": all_cached, "reason": "cached" if all_cached else "cast compiled"}
 
-    spoken, got = await asyncio.gather(
-        film.step(f"ch{n} speak", said, [f"ch{n} write"], meta=speak_meta),
-        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids], meta=cast_meta),
-    )
-    film.chapter_ready[n] = (got, spoken)
+    draw_tasks = [film.drawings[film.plan.cast[i], film.plan.look] for i in ids]
+    t_speak = film.start_step(f"ch{n} speak", said, [t_write], meta=speak_meta)
+    t_cast = film.start_step(f"ch{n} cast", lambda: film.cast_of(ids), draw_tasks, meta=cast_meta)
+    spoken, got = await asyncio.gather(t_speak, t_cast)
+    film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
-    ref = await _produce_chapter(film, n, ch, got, spoken, sizes, fresh)
+    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes, fresh)
     return ch, ref
 
 
@@ -687,7 +712,7 @@ async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
     titles = [h.point for h in film.plan.heads]
     want = folder.film_inputs(entries, titles)
     prev = film.f.film_made_from()
-    after = [f"ch{k} file" for k in range(1, len(entries) + 1)]
+    after = [film.file_steps[k] for k in range(1, len(entries) + 1) if k in film.file_steps]
     if prev != want:
         need_media = prev is None or prev.get("media") != want["media"]
         if prev is None:
@@ -700,12 +725,13 @@ async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
                 changed.append("manifest")
             film_reason = (", ".join(changed) + " changed") if changed else "changed"
         film.f.film_made(None)
-        path = await film.step(
+        t_film = film.start_step(
             "film",
-            asyncio.to_thread(folder.deliver, film.f, entries, titles, join_media=need_media),
+            lambda: asyncio.to_thread(folder.deliver, film.f, entries, titles, join_media=need_media),
             after,
             meta={"cached": False, "reason": film_reason},
         )
+        path = await t_film
         film.f.film_made(want)
     else:
         film.note_cached("film", after)
@@ -783,8 +809,12 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
         heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
         try:
-            film.plan, text = await film.step("plan", asyncio.to_thread(once_more, lambda **k: writers.plan(
-                request, minutes, source, log=log, on_line=on_line, audience=audience, **k), "plan"))
+            film.plan_step = film.start_step(
+                "plan",
+                lambda: asyncio.to_thread(once_more, lambda **k: writers.plan(
+                    request, minutes, source, log=log, on_line=on_line, audience=audience, **k), "plan"),
+            )
+            film.plan, text = await film.plan_step
         except story.Refusal as r:
             raise given_up("the plan's", r) from None
         film.plan, text = writers.named_look(film.plan, text, minutes, request)  # as Reading read it: a drawing begun is kept

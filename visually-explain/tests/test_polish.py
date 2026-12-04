@@ -924,3 +924,86 @@ def test_times_jsonl_reports_cached_reasons_sentences_frame_ranges_and_waited_on
     assert len(insp["chapters"][0]["sound_sha256"]) == 64
     after_files = {p.relative_to(film): p.read_bytes() for p in sorted(film.rglob("*")) if p.is_file()}
     assert after_files == before_files
+
+
+def _offline_render_script(film_dir: Path, delay_s: float = 0.0) -> str:
+    """Self-contained subprocess script running real make.render with deterministic fast synthetic voice."""
+    return (
+        "import asyncio, time, numpy as np\n"
+        "from pathlib import Path\n"
+        "from film import make, story, words\n"
+        "from film.pictures import frames\n"
+        "def fake_ask(text):\n"
+        "    ws = story.split_words(text)\n"
+        "    toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]\n"
+        "    return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), toks\n"
+        "words._ask = fake_ask\n"
+        f"if {delay_s!r} > 0:\n"
+        "    _orig_render = frames.render\n"
+        "    def slow_render(tl, d, out):\n"
+        f"        time.sleep({delay_s!r})\n"
+        "        return _orig_render(tl, d, out)\n"
+        "    frames.render = slow_render\n"
+        f"asyncio.run(make.render(Path({str(film_dir)!r})))\n"
+    )
+
+
+def test_sigkill_mid_render_leaves_nothing_mistaken_for_finished_and_rerun_recovers(tmp_path):
+    """Step 7: SIGKILL mid-render leaves no corrupt entry mistaken for finished; rerun produces the exact clean film."""
+    import signal
+    import time
+
+    inc_dir = copy(tmp_path / "inc", "hash")
+    clean_dir = copy(tmp_path / "clean", "hash")
+    pkg_root = str(Path(make.__file__).parent.parent)
+    env = {**os.environ, "PYTHONPATH": pkg_root}
+
+    # Start render with a pause inside frames.render, then SIGKILL its process group mid-flight
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _offline_render_script(inc_dir, delay_s=0.8)],
+        cwd=pkg_root,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    time.sleep(0.5)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait(timeout=30)
+
+    # Rerun to completion and compare against clean render
+    r_inc = subprocess.run([sys.executable, "-c", _offline_render_script(inc_dir)], cwd=pkg_root, env=env,
+                           capture_output=True, text=True, timeout=120)
+    assert r_inc.returncode == 0, r_inc.stderr
+    r_clean = subprocess.run([sys.executable, "-c", _offline_render_script(clean_dir)], cwd=pkg_root, env=env,
+                             capture_output=True, text=True, timeout=120)
+    assert r_clean.returncode == 0, r_clean.stderr
+    for name in ("ch1.mp4", "film.mp4", "film.json"):
+        assert (inc_dir / name).read_bytes() == (clean_dir / name).read_bytes(), name
+
+
+def test_two_concurrent_renders_in_one_folder_both_succeed_with_right_film(tmp_path):
+    """Step 7: two renders at once in one folder (with sfx.wav) both exit 0 and end with the exact clean film."""
+    both_dir = copy(tmp_path / "both", "closure")
+    clean_dir = copy(tmp_path / "clean", "closure")
+    pkg_root = str(Path(make.__file__).parent.parent)
+    env = {**os.environ, "PYTHONPATH": pkg_root}
+
+    script_both = _offline_render_script(both_dir)
+    p1 = subprocess.Popen([sys.executable, "-c", script_both], cwd=pkg_root, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    p2 = subprocess.Popen([sys.executable, "-c", script_both], cwd=pkg_root, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    o1, e1 = p1.communicate(timeout=180)
+    o2, e2 = p2.communicate(timeout=180)
+    assert p1.returncode == 0, e1
+    assert p2.returncode == 0, e2
+
+    r_clean = subprocess.run([sys.executable, "-c", _offline_render_script(clean_dir)], cwd=pkg_root, env=env,
+                             capture_output=True, text=True, timeout=180)
+    assert r_clean.returncode == 0, r_clean.stderr
+    for name in ("ch1.mp4", "film.mp4", "film.json", "sfx.wav"):
+        assert (both_dir / name).read_bytes() == (clean_dir / name).read_bytes(), name

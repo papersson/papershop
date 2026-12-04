@@ -8,6 +8,7 @@ keyed by the text they were made from and the code that made them. It lives in t
 """
 from __future__ import annotations
 
+import errno
 import functools
 import hashlib
 import inspect
@@ -17,6 +18,7 @@ import os
 import pickle
 import shutil
 import tempfile
+import threading
 import time
 import wave
 from dataclasses import dataclass
@@ -92,9 +94,13 @@ def key(*parts: object) -> str:
 
 def put(path: Path, data: bytes | str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_bytes(data.encode() if isinstance(data, str) else data)
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(data.encode() if isinstance(data, str) else data)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -229,25 +235,38 @@ class Folder:
             return None
         return data
 
+    def _entry_complete(self, entry: Path, required: tuple[str, ...]) -> bool:
+        if not entry.is_dir() or not all((entry / name).is_file() for name in required):
+            return False
+        try:
+            return isinstance(json.loads((entry / "meta.json").read_text()), dict)
+        except (OSError, ValueError):
+            return False
+
     def _cached_entry(self, bucket: str, k: str, required: tuple[str, ...]) -> Path | None:
         entry = self.cache / bucket / k
         try:
             os.utime(entry)  # in use: the newest are what `tidy` keeps
         except FileNotFoundError:  # never made, or removed by another run meanwhile: made (again) here
             return None
-        return entry if all((entry / name).exists() for name in required) else None
+        return entry if self._entry_complete(entry, required) else None
 
     def _begin_entry(self, bucket: str, k: str) -> Path:
         (self.cache / bucket).mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
 
-    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
+    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict, required: tuple[str, ...]) -> Path:
         put(work / "meta.json", json.dumps(meta))
         final = self.cache / bucket / k
         try:
             os.rename(work, final)
-        except OSError:  # a second run on this folder made the same entry first; it is the same
-            shutil.rmtree(work)
+        except OSError as e:
+            shutil.rmtree(work, ignore_errors=True)
+            if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                raise
+            # A second run on this folder may have won the rename; accept it only if it is complete.
+            if not self._entry_complete(final, required):
+                raise RuntimeError(f"cache entry {final} already exists but is incomplete") from e
         return final
 
     def cached_frames(self, k: str) -> Path | None:
@@ -257,7 +276,7 @@ class Folder:
         return self._begin_entry("frames", k)
 
     def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("frames", work, k, meta)
+        return self._commit_entry("frames", work, k, meta, ("meta.json", "pic.mp4"))
 
     def cached_sound(self, k: str) -> Path | None:
         return self._cached_entry("sound", k, ("meta.json", "sound.aac"))
@@ -266,7 +285,7 @@ class Folder:
         return self._begin_entry("sound", k)
 
     def commit_sound(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("sound", work, k, meta)
+        return self._commit_entry("sound", work, k, meta, ("meta.json", "sound.aac"))
 
     def cached_chapter(self, k: str) -> Path | None:
         return self._cached_entry("chapters", k, ("meta.json",))
@@ -316,7 +335,7 @@ class Folder:
                     shutil.rmtree(p, ignore_errors=True)
 
     def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("chapters", work, k, meta)
+        return self._commit_entry("chapters", work, k, meta, ("meta.json",))
 
 
 def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
@@ -360,10 +379,14 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
             for (_, _, _, fx_p), m in zip(parts, metas)
         ])
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
-        tmp = folder / ".sfx.wav.tmp"
-        with wave.open(str(tmp), "wb") as w:
-            w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
-        os.replace(tmp, folder / "sfx.wav")
+        tmp = folder / f".sfx.wav.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with wave.open(str(tmp), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
+            os.replace(tmp, folder / "sfx.wav")
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     else:
         (folder / "sfx.wav").unlink(missing_ok=True)
     manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}

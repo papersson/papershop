@@ -473,3 +473,35 @@ def test_redo_reaches_renders_film_when_edited_chapter_grows_shared_window(monke
     renders.clear()
     run(make.render(film_dir), capsys)
     assert renders == []
+
+
+def test_film_step_schedules_by_after_and_derives_recorded_deps(tmp_path):
+    """Step 7: Film.step awaits its `after` step handles before running work and derives recorded `after` from them."""
+    order = []
+
+    async def exercise():
+        film = make.Film(tmp_path / "f")
+        try:
+            async def work_a():
+                order.append("a start")
+                await asyncio.sleep(0.05)
+                order.append("a end")
+                return "A"
+
+            async def work_b():
+                order.append("b start")
+                return "B"
+
+            ta = film.start_step("step_a", work_a)
+            tb = film.start_step("step_b", work_b, after=[ta])
+            res = await asyncio.gather(tb, ta)
+            assert res == ["B", "A"]
+        finally:
+            film.close()
+
+    asyncio.run(exercise())
+    assert order == ["a start", "a end", "b start"]
+    recs = {json.loads(ln)["step"]: json.loads(ln) for ln in (tmp_path / "f" / "times.jsonl").read_text().splitlines()}
+    assert recs["step_a"]["after"] == []
+    assert recs["step_b"]["after"] == ["step_a"]
+    assert recs["step_b"]["start"] >= recs["step_a"]["end"]

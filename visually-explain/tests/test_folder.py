@@ -190,3 +190,28 @@ def test_tool_id_tracks_binary_without_invoking_it(monkeypatch, tmp_path):
         assert id2 != id1 and not marker.exists()
     finally:
         folder.tool_id.cache_clear()
+
+
+def test_commit_chapter_checks_errno_and_winner_completeness(monkeypatch, film):
+    """Step 7: commit_chapter treats only EEXIST/ENOTEMPTY as another build winning and checks the winner is complete."""
+    import errno
+
+    # 1. Incomplete winner (empty dir with no meta.json) raises RuntimeError instead of being accepted
+    broken = film.cache / "chapters" / "k_broken"
+    broken.mkdir(parents=True)
+    (broken / "partial").write_bytes(b"x")  # non-empty so os.rename raises ENOTEMPTY/EEXIST
+    work1 = film.begin_chapter("k_broken")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_chapter(work1, "k_broken", {"frames": 32})
+    assert not work1.exists()
+
+    # 2. Non-existence OSError (e.g. EACCES) is re-raised, never swallowed as another build winning
+    work2 = film.begin_chapter("k_err")
+
+    def deny(src, dst):
+        raise OSError(errno.EACCES, "permission denied")
+
+    monkeypatch.setattr(os, "rename", deny)
+    with pytest.raises(OSError) as exc:
+        film.commit_chapter(work2, "k_err", {"frames": 32})
+    assert exc.value.errno == errno.EACCES and not work2.exists()
