@@ -11,7 +11,7 @@ With this folder's absolute path as SKILL_ROOT, one command makes the film:
 SKILL_ROOT/../../bin/film make --request "<their sentence>" --minutes 1 --out <new empty folder>
 ```
 
-Pass their sentence as written; every film is on one dark ground, night, unless the sentence asks for another look (on paper, a light film). `--minutes` is the length asked for (1 if unsaid). Add `--source <absolute path>` for a page or code file they gave, and `--audience "<who watches and what they know>"` when they said who it is for. Add `--ways "strong, underline"` (either or both) when the user, or their taste file, chose how a film leads the eye: `strong` holds the words the sentence is not about far back, `underline` draws a thin accent line under the text pointed at instead of a ring; both act on windows and code, and a drawn figure stays as it is.
+Pass their sentence as written; every film is on one dark ground, night, unless the sentence asks for another look (on paper, a light film). `--minutes` is the length asked for (1 if unsaid). Add `--source <absolute path>` for a page or code file they gave, and `--audience "<who watches and what they know>"` when they said who it is for. Add `--ways "strong, underline"` (either or both) when the user, or their taste file, chose how a film leads the eye: `strong` holds the words the sentence is not about far back, `underline` draws a thin accent line under the text pointed at instead of a ring; both act on windows and code, and a drawn figure stays as it is. Add `--voice elevenlabs` (`spuds` by default; `elevenlabs:jon`, `elevenlabs:max`, or `elevenlabs:<voice id>`) when the user asks for the proper voice or says the film will be shown to others; ElevenLabs is a paid service where each new sentence costs its characters (responses are cached in `elevenlabs_cache/` so nothing is paid twice), and `bin/film render <folder> --voice ...` switches an existing film's voice.
 
 Run it in the background. `first PATH` means the first chapter plays: send that file at once. `film PATH` means the whole film is ready: send it. Meanwhile, say in one sentence that it is being written, drawn and voiced, about a minute for one minute.
 
@@ -25,7 +25,7 @@ In a film with a drawn figure (`cast/<id>.svg`), the note may ask for something 
 
 To look and polish (no model calls):
 
-- `bin/film render <folder> [--chapter N]`: the film again from the text files in its folder, after editing them.
+- `bin/film render <folder> [--chapter N] [--voice local|elevenlabs[:PRESET|ID]]`: the film again from the text files in its folder, after editing them (with `--voice`, updates `voice.txt` and renders with that voice).
 - `bin/film sheet <folder> [--out PNG]`: one numbered still per sentence, nine to a sheet; prints which sheet holds which sentences.
 - `bin/film still <folder> --sentence N | --at SECONDS [--out PNG]`: one frame at full size.
 - `bin/film lint <folder> [--chapter N] [--json]`: what is wrong in motion, which no still shows (a field lit too briefly, the camera moving twice), one line per finding with the sentence's number and what to rewrite; exit 1 when it finds something.

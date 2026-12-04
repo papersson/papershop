@@ -29,6 +29,8 @@ cast/<id>.svg     a figure's drawing, the whole frame ("Figures")
 audience.txt      who watches, when `make` was told (`--audience`); `redo` writes for them too
 request.txt       the request as `make` was given it; `render` holds a one-chapter film to it
 source.txt        the text of `--source`, when `make` was given one, for facts to be checked against
+voice.txt         the film's voice when `--voice` was given (`local` or `elevenlabs <preset|id> …`)
+elevenlabs_cache/ paid ElevenLabs JSON answers, keyed by voice id and request body so nothing pays twice
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
@@ -480,17 +482,21 @@ nothing else reaches into it.
 | `cast` | the drawing notation, compiled to shapes; poses; what code enforces on a drawing | text → `Drawing` |
 | `screens` | the screen notation, laid out as a window in its application's colours; a `Drawing` with a box a part | text → `Screen`, `Drawing` |
 | `figure` | a figure's drawing and `>` lines read and checked; the state after each sentence | SVG, lines → `Figure`, `Change` |
-| `words` | the voice kept warm; sentences in, audio and word times out | sentence → samples, word times |
+| `words` | the voice (local Kokoro pool by default, opt-in ElevenLabs per film); sentences in, audio and word times out | sentence → samples, word times |
 | `pictures` | `stage`: who is where, when, as a timeline. `figure`: figure beats and cards on the clock, drawn over the stage. `frames`: a timeline to pixels to a chapter file | `Chapter`, drawings, word times → `chN.mp4` |
 | `sound` | key sounds on their frames; the chapter's audio track | events, speech → samples |
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
 | `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
 
-The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT]` and `bin/film redo
+The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT] [--voice VOICE]` and `bin/film redo
 --film DIR --chapter N`, as `verifier/INTERFACE.md` fixes them. `--audience` is one sentence on who
 watches and what they already know; it reaches the plan and chapter writers through the `{audience}`
 place in their prompts, which is empty without one, so their prompts are then exactly as before.
+
+## The voice (`words.py`)
+
+By default a film speaks with the local Kokoro voice (162 words a minute); `--voice elevenlabs` (`spuds` default, `elevenlabs:jon`, `elevenlabs:max`, or `elevenlabs:<voice id>`) selects ElevenLabs `eleven_v4` (no speed control; `stability=0.5`, `similarity_boost=0.75`) and records the choice in one editable line in `voice.txt` that `render`, `redo`, `sheet`, `still` and `lint` read back. Every paid response is stored in `<film>/elevenlabs_cache/` under the first 16 hex characters of `sha256(json.dumps([voice_id, body], sort_keys=True))` (with `previous_text`, never `next_text`), while `.cache/voice` and `.cache/chapters` include the engine and voice settings so local and ElevenLabs audio never collide; chapter and beat word limits and prompts scale by each preset's measured pace (Spuds 123, Max 133, Jon 144 wpm; unknown ids take 123) so a one-minute chapter stays about a minute while local films stay unchanged to the byte.
 
 ## Polishing: the levers
 
