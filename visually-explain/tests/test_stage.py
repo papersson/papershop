@@ -89,10 +89,13 @@ def test_time_rests_and_seams(tl):
     n = round(tl.seconds * FPS)
     assert n % frames.ALIGN == 0 and abs(n - tl.seconds * FPS) < 1e-6
     assert tl.sentences[0][0] >= 0.05 and tl.seconds - tl.sentences[-1][1] >= max(0.05, stage.HOLD)
+    for start, _ in tl.sentences:
+        assert abs(start * FPS - round(start * FPS)) < 1e-9
     for k in range(1, len(tl.sentences)):
         gap = tl.sentences[k][0] - tl.sentences[k - 1][1]
         new_beat = CHAPTER.sentences[k].beat != CHAPTER.sentences[k - 1].beat
-        assert gap == pytest.approx(stage.REST + stage.EXIT + stage.BREATH if new_beat else stage.GAP)
+        base = stage.REST + stage.EXIT + stage.BREATH if new_beat else stage.GAP
+        assert base - 1e-9 <= gap < base + 1 / FPS + 1e-9
         assert gap >= (1.0 if new_beat else 0.25)  # a rest is felt, a pause is heard
 
 
@@ -359,3 +362,36 @@ def test_a_labelled_member_shows_its_value_in_its_label_never_on_a_pill():
     for size in (600, 60):
         svg = stage._member(a, 1.0, (0, 0, size, size * 1.5), 1.0, d, LOOK, {})
         assert ">1000</text>" in svg and f'font-size="{stage.VALUE_FONT}"' not in svg
+
+
+def test_sentences_start_on_whole_frames_and_later_sentences_are_shift_invariant():
+    """Editing an earlier sentence's duration by a non-integer number of frames shifts every later
+    sentence by an exact integer number of frames and leaves every later sentence's SVGs byte-equal
+    (including poses, moves, points, values, links, and typed code)."""
+    sp0 = [speak(s) for s in CHAPTER.sentences]
+    tl0 = stage.stage(CHAPTER, PLAN, dict(DRAWINGS), sp0, LOOK)
+    starts0 = [round(a * FPS) for a, _ in tl0.sentences]
+    for a, _ in tl0.sentences:
+        assert abs(a * FPS - round(a * FPS)) < 1e-9
+
+    for extra_samples in (1397, 27961):  # +1.746 frames and +34.951 frames
+        s0 = sp0[0]
+        s0_edited = words.Spoken(np.pad(s0.samples, (0, extra_samples)), s0.starts, s0.ends)
+        tl1 = stage.stage(CHAPTER, PLAN, dict(DRAWINGS), [s0_edited, *sp0[1:]], LOOK)
+        starts1 = [round(a * FPS) for a, _ in tl1.sentences]
+        shift = starts1[1] - starts0[1]
+        assert shift > 0
+        for k in range(1, len(CHAPTER.sentences)):
+            assert starts1[k] - starts0[k] == shift
+            if k + 1 < len(CHAPTER.sentences):
+                a0, b0 = starts0[k], starts0[k + 1]
+                a1, b1 = starts1[k], starts1[k + 1]
+            else:
+                a0 = starts0[k]
+                a1 = starts1[k]
+                span = round((tl0.sentences[k][1] - tl0.sentences[k][0] + stage.HOLD) * FPS)
+                b0, b1 = a0 + span, a1 + span
+            assert (b0 - a0) == (b1 - a1)
+            svgs0 = [stage.frame(tl0, DRAWINGS, i) for i in range(a0, b0)]
+            svgs1 = [stage.frame(tl1, DRAWINGS, i) for i in range(a1, b1)]
+            assert svgs0 == svgs1, f"sentence {k} differed for extra_samples={extra_samples}"
