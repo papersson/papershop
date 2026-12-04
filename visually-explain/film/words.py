@@ -631,7 +631,7 @@ def spoken_digest(spoken: Spoken) -> list:
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
           previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None,
-          stop=None) -> Spoken:
+          stop=None, on_miss=None) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
     The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
     cache) under a key made from the engine, text, voice and settings (or model revisions for local),
@@ -652,6 +652,8 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
                     path.unlink(missing_ok=True)
                 except OSError:
                     pass
+        if on_miss is not None:
+            on_miss()
         if is_local:
             audio, tokens = _ask(text)
             wrote_npz = False

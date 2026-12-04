@@ -134,6 +134,7 @@ class Folder:
         self.root.mkdir(parents=True, exist_ok=True)
         self.cache = self.root / ".cache"
         self.t0 = time.monotonic()
+        self.compiled_drawings: set[str] = set()
 
     def __truediv__(self, name: str) -> Path:
         return self.root / name
@@ -141,11 +142,17 @@ class Folder:
     def write(self, name: str, text: str) -> Path:
         return put(self.root / name, text)
 
-    def time(self, step: str, start: float, end: float, after: list[str]) -> None:
-        """One line of times.jsonl: seconds since the film began, and the steps this one waited for."""
+    def time(self, step: str, start: float, end: float, after: list[str], **extra) -> None:
+        """One line of times.jsonl: seconds since the film began, dependencies, and optional work metadata."""
+        rec = {
+            "step": step,
+            "start": round(start - self.t0, 3),
+            "end": round(end - self.t0, 3),
+            "after": after,
+            **extra,
+        }
         with open(self.root / "times.jsonl", "a") as f:
-            f.write(json.dumps({"step": step, "start": round(start - self.t0, 3), "end": round(end - self.t0, 3),
-                                "after": after}) + "\n")
+            f.write(json.dumps(rec) + "\n")
 
     def plan(self) -> story.Plan:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
@@ -154,10 +161,14 @@ class Folder:
         drawings = {p.stem: p.read_bytes().decode() for p in sorted((self.root / "cast").glob("*.svg"))}  # CRLF kept, as from_disk
         return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
 
+    def drawing_key(self, text: str, member: story.Member) -> str:
+        return key(code_for(*DRAWING_CODE), text, repr(member))
+
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
         is accepted here: the drawing works, and nobody waits for a better one."""
-        path = self.cache / "drawings" / f"{key(code_for(*DRAWING_CODE), text, repr(member))}.pickle"
+        k = self.drawing_key(text, member)
+        path = self.cache / "drawings" / f"{k}.pickle"
         try:
             return pickle.loads(path.read_bytes())
         except (OSError, pickle.UnpicklingError, EOFError):
@@ -169,6 +180,7 @@ class Folder:
                 raise
             d = r.drawing
         put(path, pickle.dumps(d))
+        self.compiled_drawings.add(k)
         return d
 
     def made(self, n: int, entry: Path | ChapterRef | None) -> None:

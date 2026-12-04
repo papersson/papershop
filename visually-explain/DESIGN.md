@@ -34,16 +34,30 @@ elevenlabs_cache/ paid ElevenLabs JSON answers, keyed by voice id and request bo
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
-times.jsonl       when each step started and ended, for finding the slowest part
-.cache/           spoken sentences, compiled drawings and rendered chapters, for a redo
+times.jsonl       when each step started and ended, whether it ran or was kept, why it ran, spoken sentences, and drawn frame ranges
+.cache/           content-addressed results kept inside this film's folder (table below)
 ```
 
 From these text files onward every step is a pure function: the same text gives the same frames,
-bit for bit. Spoken sentences, compiled drawings and rendered chapters are stored in the film's own
-`.cache/` under a key made from their content, written under a temporary name and renamed when
-complete, so a redo makes only what changed. Nothing is kept anywhere else: a new film starts from its
-request, and only the voice pool, a declared warm helper, outlives a film, holding its loaded model
-and no audio.
+bit for bit. Every kept result is written under a temporary name in the film's own `.cache/` and
+renamed when complete, keyed by only the inputs and source files that result actually runs (never
+`judge.py`, `score.py`, `lint.py`, `checked.py`, `writers.py`, or `prompts/`). Nothing is kept
+anywhere else: a new film starts from its request, and only the voice pool, a declared warm helper,
+outlives a film, holding its loaded model and no audio.
+
+| Result | Made from | Cache key holds (exact inputs, nothing else) | Unit | Kept in `.cache/` | Early cutoff |
+|---|---|---|---|---|---|
+| **`plan`** (`story.Plan`) | `plan.txt`, `cast/*.svg` | `story.py`, `figure.py`, `screens.py`, `Geist-*.otf` bytes, `plan.txt`, `cast/*.svg` | film | no (<10 ms) | — |
+| **`chapter`** (`story.Chapter`) | `chN.txt`, `plan`, `request.txt` (or `plan.title`) | `story.py`, `figure.py`, parsed `Chapter` (whitespace ignored), `H` terms, referenced `C`/`K`/`W`/`F` | chapter | no (~2 ms) | Downstream keys hash the parsed `Chapter`, so whitespace-only edits stop here |
+| **`look`** (`cast.Look`) | `plan.title`, `plan.look`, `plan.ways` | `cast.py`, `plan.title`, `plan.look`, `plan.ways` | film | no (<1 ms) | Downstream keys hash the effective `Look` (dropping `seed` unless `wobble != 0` with drawn cast or `K` typing uses it), so a `T` edit in the same accent bucket rebuilds 0 chapters |
+| **`drawing`** (`cast.Drawing`) | `cast/<id>.txt`, `plan.cast[id]` | `cast.py`, `story.py`, `cast/<id>.txt`, `plan.cast[id]` | cast member | `.cache/drawings/<k>.pickle` | Unchanged drawings stay cached; downstream keys hash the compiled `Drawing` digest |
+| **`window sizes`** (`screens.grown` per `W`) | `plan.screens[sid]`, all `point` changes targeting `sid` across all chapters, `Geist-SemiBold.otf` | `screens.py`, `Geist-SemiBold.otf` bytes, `plan.screens[sid]`, all pointed `(part, value)` pairs | `W` window (`sid`) | no (<5 ms) | Outputs `holds` per `W`; each chapter depends only on `holds` of the `W` windows it shows, never on non-growing values or unused windows |
+| **`spoken`** (`words.Spoken`) | `S` sentence text (unmarked), `voice.txt`, preceding `S` text (ElevenLabs only), Kokoro revs or `elevenlabs_cache/` | Raw: `[text, VOICE, SPEED, ONNX_REV, KOKORO_REV]` (local) or `["elevenlabs", voice_id, model, stability, similarity_boost, text, previous_text]`. Processed: raw key + `words.py` (`finish`/`spans`/`align`) | sentence | `elevenlabs_cache/*.json`, `.cache/voice/<k>.npz` (raw) | Downstream keys hash `(sha256(samples), starts, ends)` (or `sha256(samples)` for `sound`) |
+| **`stage`** (`stage.Timeline`, `standing`) | `chapter`, `spoken[chN]`, effective `look`, used `drawing`s, used `window sizes`, used `C`/`K`/`F` lines, `later_terms` (`h.terms` for `h.n > n`) | Skipped when `frames` hits `.cache/frames/<k_pic>/` (sound inputs read from `meta.json`) | chapter | no (~90 ms) | Splits into independent **`frames`** and **`sound`**; edits leaving `(seconds, sentences, keys, spoken samples)` unchanged skip **`sound`** |
+| **`frames`** (`pic.mp4`, `meta.json`) | `stage`, used `drawing`s + `window sizes`, `film/fonts/*.otf`, `film-raster`, `ffmpeg` | `cast.py`, `figure.py`, `pictures/figure.py`, `pictures/frames.py`, `pictures/raster.c`, `pictures/stage.py`, `screens.py`, `story.py`, all `film/fonts/*.otf` bytes, `film-raster` id, `ffmpeg` id, parsed `Chapter`, effective `look`, used `C`/`W`/`K`/`F` specs, compiled drawing digests, used window `holds`, `later_terms`, spoken digests | chapter | `.cache/frames/<k_pic>/{pic.mp4,meta.json}` | Kept independently of `sound`; skipped when only sound changes |
+| **`sound`** (`sound.aac`, optional `fx.npy`, `meta.json`) | `tl.seconds`, `tl.sentences`, `tl.keys`, `spoken[chN]` samples, `ffmpeg` | `pictures/frames.py`, `sound.py`, `ffmpeg` id, `tl.seconds`, `tl.sentences`, `tl.keys`, `[sha256(s.samples)]` — no look, drawings, windows, fonts, or `film-raster` | chapter (parallel silence-cut ADTS on 1,024-sample grid, clear of key clicks) | `.cache/sound/<k_snd>/{sound.aac,fx.npy,meta.json}` | Stored priming-stripped as raw ADTS `sound.aac` (`fx.npy` omitted when `keys` is empty); skipped on all visual-only edits |
+| **`chapter` file** (`chN.mp4`) | `pic.mp4`, `sound.aac`, `meta.json["frames"]`, `ffmpeg` | `k_pic`, `k_snd`, `pictures/frames.py`, `ffmpeg` id | chapter | `chN.mp4`, `.cache/chN.from` | Skipped (bytes, inode, mtime untouched) when `.cache/chN.from` matches and `chN.mp4` exists |
+| **`film`** (`film.mp4`, `film.json`, `sfx.wav`) | All chapters' `(pic.mp4, sound.aac, fx.npy, meta.json)` + `[h.point for h in plan.heads]` | Media: `pictures/frames.py`, `ffmpeg` id, `[(k_pic, k_snd)]`. Manifest: `folder.py`, `pictures/frames.py`, `[sha256(meta.json)]`, sound keys (when `keys` non-empty), `[h.point]` | film | `film.mp4`, `film.json`, `sfx.wav`, `.cache/film.from` | Skipped completely (bytes, inode, mtime untouched) when `.cache/film.from` matches; `film.mp4` join skipped when only `h.point`/manifest changed; `sfx.wav` omitted when `keys` is empty |
 
 ## The plan (`plan.txt`)
 
@@ -259,8 +273,9 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   of its characters fit, when one line of it is wider than `LONGEST` (the widest window, 1600 units, less its
   margins): 125 lowercase characters or 73 capital W in a field, 141 lowercase characters in the address bar.
   A value a chapter types is held to `SCREEN_VALUE` (40 characters), which always fits. `render`, `redo`, stills
-  and sheets lay windows out for the whole film; the first `make` cannot, since it writes its chapters in
-  parallel and stages each before the others exist, so there a window fits its own chapter until the next render.
+  and sheets lay windows out for the whole film; `make` stages chapter 1 at once on the window sizes known so far
+  so `first ch1.mp4` is not delayed, then once all chapters are written refreshes only chapters whose displayed
+  windows grew before joining `film.mp4`, so `make` reaches the exact same film and cache keys as `render`.
 - **No word cut at the frame's edge.** A close shot of a window keeps the pointed parts and their labels whole and
   every line of text the window draws (`screens.texts`, read off the drawn window: a wrapped value's every line)
   whole in its view or wholly out of it. It searches from today's closest zoom outward in `SHOT_STEP` (2 %) steps,

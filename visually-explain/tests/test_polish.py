@@ -858,3 +858,69 @@ def test_unchanged_film_keeps_bytes_inode_mtime_and_skips_join_waste(tmp_path, v
     assert all(after[f"ch{k}.mp4"] == before[f"ch{k}.mp4"] for k in range(1, 6))
     assert after["film.json"][0] != before["film.json"][0]
     assert "(renamed)" in json.loads((film / "film.json").read_text())["chapters"][0]["title"]
+
+
+def test_times_jsonl_reports_cached_reasons_sentences_frame_ranges_and_waited_on(tmp_path, voice, quick, capsys):
+    """Step 6: times.jsonl records cached/ran, invalidation reasons, spoken sentence indices, and drawn frame ranges;
+    waited_on stays true; inspect outputs read-only per-frame SVG and sound digests."""
+    film = copy(tmp_path, "raft")
+    times = film / "times.jsonl"
+
+    def new_records(since: int) -> tuple[list[dict], int]:
+        lines = times.read_text().splitlines()
+        return [json.loads(ln) for ln in lines[since:]], len(lines)
+
+    # 1. Clean render
+    err1 = run(make.render(film), capsys).err.strip().splitlines()
+    recs1, pos = new_records(0)
+    by1 = {r["step"]: r for r in recs1}
+    assert by1["ch2 speak"]["cached"] is False and by1["ch2 speak"]["sentences"]
+    assert by1["ch2 frames"]["cached"] is False and len(by1["ch2 frames"]["frame_ranges"]) == 1
+    assert by1["ch2 frames"]["frame_ranges"][0][0] == 0 and by1["ch2 frames"]["frame_ranges"][0][1] > 0
+    assert by1["ch2 frames"]["reason"] == "missing"
+    assert by1["film"]["cached"] is False and by1["film"]["reason"] == "missing"
+    assert err1[-1].startswith("the film waited longest on ")
+
+    # 2. No-op render: every non-glue step is cached=True with no work lists
+    err2 = run(make.render(film), capsys).err.strip().splitlines()
+    recs2, pos = new_records(pos)
+    for r in recs2:
+        if r["step"].endswith((" write", " cast")):
+            continue
+        assert r.get("cached") is True and r.get("reason") == "cached", r
+        assert "sentences" not in r and "frame_ranges" not in r, r
+    assert err2[-1].startswith("the film waited longest on nothing (cached):")
+
+    # 3. One-sentence edit in ch2 sentence 0
+    line = next(x for x in (film / "ch2.txt").read_text().splitlines() if x.startswith("S "))
+    edit(film / "ch2.txt", line, line.rstrip(".") + ", again.")
+    err3 = run(make.render(film), capsys).err.strip().splitlines()
+    recs3, pos = new_records(pos)
+    by3 = {r["step"]: r for r in recs3}
+    assert by3["ch2 speak"]["cached"] is False and by3["ch2 speak"]["sentences"] == [0]
+    assert by3["ch1 speak"]["cached"] is True and "sentences" not in by3["ch1 speak"]
+    assert by3["ch2 frames"]["cached"] is False and "chapter" in by3["ch2 frames"]["reason"]
+    assert by3["ch2 audio"]["cached"] is False and "spoken" in by3["ch2 audio"]["reason"]
+    assert by3["ch1 frames"]["cached"] is True and by3["ch1 file"]["cached"] is True
+    assert by3["film"]["cached"] is False and "chapters" in by3["film"]["reason"]
+    assert err3[-1].startswith("the film waited longest on ") and "nothing (cached)" not in err3[-1]
+
+    # 4. Pose edit in ch2: speak & audio cached, frames ran with reason="chapter changed"
+    edit(film / "ch2.txt", "> s1.crown\n", "> s1.crown @leader\n")
+    run(make.render(film), capsys)
+    recs4, pos = new_records(pos)
+    by4 = {r["step"]: r for r in recs4}
+    assert by4["ch2 speak"]["cached"] is True
+    assert by4["ch2 audio"]["cached"] is True
+    assert by4["ch2 frames"]["cached"] is False and by4["ch2 frames"]["reason"] == "chapter changed"
+    assert by4["ch2 file"]["cached"] is False and by4["ch2 file"]["reason"] == "frames changed"
+
+    # 5. inspect outputs valid schema without mutating files
+    before_files = {p.relative_to(film): p.read_bytes() for p in sorted(film.rglob("*")) if p.is_file()}
+    make.inspect_film(film, only=2)
+    insp = json.loads(capsys.readouterr().out)
+    assert len(insp["chapters"]) == 1 and insp["chapters"][0]["chapter"] == 2
+    assert len(insp["chapters"][0]["svg_hashes"]) == insp["chapters"][0]["frames"]
+    assert len(insp["chapters"][0]["sound_sha256"]) == 64
+    after_files = {p.relative_to(film): p.read_bytes() for p in sorted(film.rglob("*")) if p.is_file()}
+    assert after_files == before_files
