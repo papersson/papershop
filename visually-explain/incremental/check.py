@@ -45,6 +45,28 @@ COSTLY_STEP = re.compile(r"^(?:ch\d+ (?:speak|frames|audio|file)|film)$")
 CHEAP_STEP = re.compile(r"^(?:ch\d+ stage|draw [a-z][a-z0-9_]*|plan|look|parse)$")
 DEFAULT_UNIT_FRAMES = 60
 MAX_UNIT_FRAMES = 120
+# Cheap bookkeeping files permitted under .cache/ or .cache/<bucket>/ (named in README.md)
+BOOKKEEPING_CACHE_NAMES = frozenset({
+    "index.json",
+    "lru.json",
+    "manifest.json",
+    "meta.json",
+    "stats.json",
+    "access.json",
+    "state.json",
+})
+BOOKKEEPING_CACHE_BUCKETS = frozenset({
+    "voice",
+    "drawings",
+    "chapters",
+    "frames",
+    "segments",
+    "sound",
+    "audio",
+    "film",
+})
+BOOKKEEPING_MAX_BYTES = 1024 * 1024  # 1 MiB cap so media cannot masquerade as bookkeeping
+VOICE_INDEX_SUFFIXES = (".json", ".idx", ".index")
 # CPU upper bound for scenarios where nothing costly is permitted:
 # noop_cpu_ref + max(NOOP_CPU_MARGIN, noop_cpu_ref * NOOP_CPU_REL_MARGIN), capped by NOOP_CPU_ABS_CAP
 NOOP_CPU_MARGIN = 3.0
@@ -134,6 +156,9 @@ class DerivedPermission:
     permitted_cheap: frozenset[str]
     summary: str
     chapter_audio_packets: dict[int, int] = field(default_factory=dict)
+    film_mp4_changed: bool = False
+    film_json_changed: bool = False
+    sfx_wav_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -387,6 +412,33 @@ def _parse_jsonl_lines(text: str) -> list[dict]:
     return records
 
 
+def _is_bookkeeping_cache_path(
+    rel: str,
+    after_entry: tuple[str, int, int, int] | None,
+) -> bool:
+    """Return True if `rel` is an allowed cheap bookkeeping file under .cache/ (sized <= 1 MiB)."""
+    parts = rel.split("/")
+    if not parts or parts[0] != ".cache":
+        return False
+    if after_entry is not None and after_entry[3] > BOOKKEEPING_MAX_BYTES:
+        return False
+    if len(parts) == 2 and parts[1] in BOOKKEEPING_CACHE_NAMES:
+        return True
+    if len(parts) == 3 and parts[1] in BOOKKEEPING_CACHE_BUCKETS and parts[2] in BOOKKEEPING_CACHE_NAMES:
+        return True
+    return False
+
+
+def _is_voice_index_file(rel: str, after_entry: tuple[str, int, int, int] | None) -> bool:
+    """Return True if a .cache/voice/ file is a small index/metadata file beside spoken audio."""
+    if not rel.startswith(".cache/voice/"):
+        return False
+    if after_entry is not None and after_entry[3] > BOOKKEEPING_MAX_BYTES:
+        return False
+    name = rel.rsplit("/", 1)[-1]
+    return name in BOOKKEEPING_CACHE_NAMES or name.endswith(VOICE_INDEX_SUFFIXES)
+
+
 def _check_folder_mutations(
     before_snap: dict[str, tuple[str, int, int, int]],
     after_snap: dict[str, tuple[str, int, int, int]],
@@ -400,10 +452,14 @@ def _check_folder_mutations(
         k for k in (set(before_snap) | set(after_snap))
         if before_snap.get(k) != after_snap.get(k)
     )
-    voice_writes: list[str] = []
+    voice_audio_writes: list[str] = []
+    voice_index_writes: list[str] = []
     permitted_voice_count = sum(len(v) for v in derived.spoken_sentences.values())
     has_draw_perm = any(s.startswith("draw ") for s in derived.permitted_cheap)
     has_any_perm = bool(derived.permitted_costly or derived.permitted_cheap)
+    any_film_artifact_changed = (
+        derived.film_mp4_changed or derived.film_json_changed or derived.sfx_wav_changed
+    )
 
     for rel in changed_paths:
         if rel == "times.jsonl":
@@ -417,13 +473,27 @@ def _check_folder_mutations(
             if cn not in derived.file_changed:
                 errs.append(f"rewrote unchanged output {rel}")
             continue
-        if rel in ("film.mp4", "film.json", "sfx.wav"):
-            if not derived.film_changed:
-                errs.append(f"rewrote unchanged output {rel}")
+        if rel == "film.mp4":
+            if not derived.film_mp4_changed:
+                errs.append("rewrote unchanged output film.mp4")
+            continue
+        if rel == "film.json":
+            if not derived.film_json_changed:
+                errs.append("rewrote unchanged output film.json")
+            continue
+        if rel == "sfx.wav":
+            if not derived.sfx_wav_changed:
+                errs.append("rewrote unchanged output sfx.wav")
             continue
         if rel.startswith(".cache/"):
+            after_entry = after_snap.get(rel)
+            if _is_bookkeeping_cache_path(rel, after_entry):
+                continue
             if rel.startswith(".cache/voice/"):
-                voice_writes.append(rel)
+                if _is_voice_index_file(rel, after_entry):
+                    voice_index_writes.append(rel)
+                else:
+                    voice_audio_writes.append(rel)
                 continue
             if rel.startswith(".cache/drawings/"):
                 if not has_draw_perm:
@@ -435,9 +505,9 @@ def _check_folder_mutations(
                 if cn not in derived.file_changed and cn not in derived.necessary_frames and cn not in derived.sound_changed:
                     errs.append(f"unpermitted chapter pointer mutation: {rel}")
                 continue
-            if rel.startswith(".cache/chapters/") or rel.endswith((".mp4", ".ts", ".m4a", ".npy", ".aac")):
-                if not derived.necessary_frames and not derived.sound_changed:
-                    errs.append(f"unpermitted chapter/media cache mutation: {rel}")
+            if rel == ".cache/film.from" or rel.startswith(".cache/film/"):
+                if not any_film_artifact_changed:
+                    errs.append(f"unpermitted film cache mutation: {rel}")
                 continue
             if rel.startswith((".cache/segments/", ".cache/frames/")):
                 if not derived.necessary_frames:
@@ -447,9 +517,9 @@ def _check_folder_mutations(
                 if not derived.sound_changed:
                     errs.append(f"unpermitted audio cache mutation: {rel}")
                 continue
-            if rel.startswith(".cache/film/"):
-                if not derived.film_changed:
-                    errs.append(f"unpermitted film cache mutation: {rel}")
+            if rel.startswith(".cache/chapters/") or rel.endswith((".mp4", ".ts", ".m4a", ".npy", ".aac")):
+                if not derived.necessary_frames and not derived.sound_changed:
+                    errs.append(f"unpermitted chapter/media cache mutation: {rel}")
                 continue
             if not has_any_perm:
                 errs.append(f"unpermitted cache mutation on no-op: {rel}")
@@ -458,12 +528,19 @@ def _check_folder_mutations(
         if offline_eleven or True:
             errs.append(f"unexpected file mutation: {rel}")
 
-    if voice_writes:
+    if voice_audio_writes:
         if permitted_voice_count == 0:
-            errs.append(f"unpermitted voice cache write(s): {voice_writes[:4]}")
-        elif len(voice_writes) > permitted_voice_count:
+            errs.append(f"unpermitted voice cache write(s): {voice_audio_writes[:4]}")
+        elif len(voice_audio_writes) > permitted_voice_count:
             errs.append(
-                f"voice cache wrote {len(voice_writes)} entries > permitted {permitted_voice_count} spoken sentences"
+                f"voice cache wrote {len(voice_audio_writes)} entries > permitted {permitted_voice_count} spoken sentences"
+            )
+    if voice_index_writes:
+        if permitted_voice_count == 0:
+            errs.append(f"unpermitted voice cache index write(s): {voice_index_writes[:4]}")
+        elif len(voice_index_writes) > max(1, permitted_voice_count):
+            errs.append(
+                f"voice cache wrote {len(voice_index_writes)} index files > permitted {max(1, permitted_voice_count)}"
             )
     return errs
 
@@ -712,7 +789,7 @@ def _check_wrapper_evidence(
     if ws.audio_encode_invocations > 0 and not has_audio_step:
         ch_errs.append("hidden audio encode occurred without non-cached chN audio record")
 
-    max_joins = len(derived.file_changed) + (1 if derived.film_changed else 0)
+    max_joins = len(derived.file_changed) + (1 if derived.film_mp4_changed else 0)
     if ws.file_join_invocations > max_joins:
         ch_errs.append(
             f"ffmpeg join invoked {ws.file_join_invocations} times > permitted {max_joins}"
@@ -1636,6 +1713,7 @@ def _derive_permission(
     tool_mutated: bool = False,
     base_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None = None,
     clean_decoded: dict[str, tuple[list[tuple[str, str]], str]] | None = None,
+    strict_noop: bool = False,
 ) -> DerivedPermission:
     """Derive permitted costly and cheap work strictly from base vs clean outputs and prior cached states."""
     meta = _parse_plan_meta(clean_dir)
@@ -1759,15 +1837,28 @@ def _derive_permission(
         if not start_mp4.is_file() or not clean_mp4.is_file() or _sha256_file(start_mp4) != _sha256_file(clean_mp4):
             file_changed.append(n)
 
-    film_changed = False
-    for name in ("film.mp4", "film.json", "sfx.wav"):
+    def _artifact_changed(name: str) -> bool:
         ps, pc = start_from / name, clean_dir / name
         if ps.is_file() != pc.is_file():
-            film_changed = True
-            break
-        if ps.is_file() and _sha256_file(ps) != _sha256_file(pc):
-            film_changed = True
-            break
+            return True
+        return ps.is_file() and _sha256_file(ps) != _sha256_file(pc)
+
+    film_mp4_changed = _artifact_changed("film.mp4")
+    film_json_changed = _artifact_changed("film.json")
+    sfx_wav_changed = _artifact_changed("sfx.wav")
+    film_changed = film_mp4_changed or film_json_changed or sfx_wav_changed
+
+    if strict_noop:
+        spoken_sentences = {}
+        necessary_frames = {}
+        frame_runs = {}
+        frame_diff_source = {}
+        sound_changed = []
+        file_changed = []
+        film_mp4_changed = False
+        film_json_changed = False
+        sfx_wav_changed = False
+        film_changed = False
 
     permitted_costly: set[str] = set()
     for n in spoken_sentences:
@@ -1778,11 +1869,13 @@ def _derive_permission(
         permitted_costly.add(f"ch{n} audio")
     for n in file_changed:
         permitted_costly.add(f"ch{n} file")
-    if film_changed:
+    if film_mp4_changed or sfx_wav_changed:
         permitted_costly.add("film")
 
     # Cheap work is permitted when its inputs changed (allowing early cutoff)
-    tool_render_changed = bool(tool_mutated and (necessary_frames or sound_changed or file_changed or film_changed))
+    tool_render_changed = bool(
+        (not strict_noop) and tool_mutated and (necessary_frames or sound_changed or file_changed or film_changed)
+    )
     plan_changed = (
         (start_from / "plan.txt").read_bytes() != (clean_dir / "plan.txt").read_bytes()
         if (start_from / "plan.txt").is_file() and (clean_dir / "plan.txt").is_file()
@@ -1820,6 +1913,8 @@ def _derive_permission(
         permitted_cheap.add(f"draw {cid}")
     if plan_changed or voice_changed or changed_ch_texts or changed_drawings or changed_figures or tool_render_changed:
         permitted_cheap |= {"plan", "look", "parse"}
+    if film_json_changed and not (film_mp4_changed or sfx_wav_changed):
+        permitted_cheap.add("film")
 
     for n in range(1, chapters + 1):
         ch_drawings, ch_screens, ch_figs = _chapter_uses(clean_dir, meta, n)
@@ -1856,9 +1951,18 @@ def _derive_permission(
         parts.append("audio=" + ",".join(f"ch{n}" for n in sound_changed))
     if file_changed:
         parts.append("file=" + ",".join(f"ch{n}" for n in file_changed))
-    if film_changed:
-        parts.append("film=yes")
-    if not parts:
+    if film_mp4_changed or film_json_changed or sfx_wav_changed:
+        f_arts = [
+            name for name, flag in (
+                ("film.mp4", film_mp4_changed),
+                ("film.json", film_json_changed),
+                ("sfx.wav", sfx_wav_changed),
+            ) if flag
+        ]
+        parts.append("film=" + ",".join(f_arts))
+    if strict_noop:
+        summary = "none (strict no-op)"
+    elif not parts:
         summary = "none"
     else:
         summary = " ".join(parts)
@@ -1877,6 +1981,9 @@ def _derive_permission(
         permitted_cheap=frozenset(permitted_cheap),
         summary=summary,
         chapter_audio_packets=chapter_audio_packets,
+        film_mp4_changed=film_mp4_changed,
+        film_json_changed=film_json_changed,
+        sfx_wav_changed=sfx_wav_changed,
     )
 
 
@@ -1994,7 +2101,7 @@ def _evaluate_minimality(
 
     ran_steps = sorted(counts)
     ran_build_steps = sorted(s for s in counts if BUILD_STEP.match(s))
-    duplicates = sorted(s for s, c in all_counts.items() if c > 1)
+    duplicates = sorted(s for s, c in counts.items() if c > 1)
     permitted_all = derived.permitted_costly | derived.permitted_cheap
     unexpected = sorted(set(ran_steps) - permitted_all)
     # Nothing is mandatory except that outputs are right
@@ -2019,7 +2126,7 @@ def _evaluate_minimality(
         if n not in derived.file_changed and name in before_mp4_snap:
             if before_mp4_snap.get(name) != after_mp4_snap.get(name):
                 touched_unchanged_mp4s.append(name)
-    if not derived.film_changed and "film.mp4" in before_mp4_snap:
+    if not derived.film_mp4_changed and "film.mp4" in before_mp4_snap:
         if before_mp4_snap.get("film.mp4") != after_mp4_snap.get("film.mp4"):
             touched_unchanged_mp4s.append("film.mp4")
 
@@ -2095,13 +2202,20 @@ def _evaluate_minimality(
 
 def _outputs_byte_equal(dir_a: Path, dir_b: Path, chapters: int) -> bool:
     """Fast byte-for-byte equality check across film.json, sfx.wav, chN.mp4 and film.mp4."""
+    return not _compare_bytes_to_base(dir_a, dir_b, chapters)
+
+
+def _compare_bytes_to_base(target_dir: Path, base_dir: Path, chapters: int) -> list[str]:
+    """Return byte-difference errors for delivered outputs between target_dir and base_dir."""
+    errs: list[str] = []
     for name in ("film.json", "sfx.wav", *(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"):
-        pa, pb = dir_a / name, dir_b / name
-        if pa.is_file() != pb.is_file():
-            return False
-        if pa.is_file() and _sha256_file(pa) != _sha256_file(pb):
-            return False
-    return True
+        pt, pb = target_dir / name, base_dir / name
+        if pt.is_file() != pb.is_file():
+            errs.append(f"no-op output {name} presence changed ({pb.is_file()} -> {pt.is_file()})")
+        elif pt.is_file() and _sha256_file(pt) != _sha256_file(pb):
+            d = _first_byte_diff(pt, pb)
+            errs.append(f"no-op output {name} differs from base ({d})")
+    return errs
 
 
 _MP4_DECODE_LOCK = threading.Lock()
@@ -2673,6 +2787,7 @@ def _build_scenarios(
             "variant": f"film/judge.py comment ({comment_tag})",
             "apply": lambda d: None,
             "mutate_tool": mutate_tool_i,
+            "strict_noop": True,
             "expectation": Expectation(
                 chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
                 sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
@@ -2777,6 +2892,7 @@ def _build_scenarios(
             "inspect_chapter": 1,
             "variant": "unchanged",
             "apply": lambda d: None,
+            "strict_noop": True,
             "expectation": Expectation(
                 chapter_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
                 sentence_words="nothing rebuilt; chN.mp4 and film.mp4 bytes and mtimes untouched",
@@ -3076,6 +3192,7 @@ def _build_scenarios(
             "inspect_chapter": ch_w,
             "variant": f"ch{ch_w}.txt trailing spaces & blank line (ignored by parser)",
             "apply": apply_w,
+            "strict_noop": True,
             "expectation": Expectation(
                 chapter_words="nothing costly runs (early cutoff after parse/stage); mp4s untouched",
                 sentence_words="nothing costly runs (early cutoff after parse/stage); mp4s untouched",
@@ -3643,6 +3760,7 @@ def _run_scenario(
 
         # For l/m, clean was built in clean_runner from identical base text, so clean_is_already_cached holds
         derived_clean_ref = base_dir if sc["id"] in ("l", "m") else clean_dir
+        is_strict_noop = bool(sc.get("strict_noop"))
         derived = _derive_permission(
             base_dir=base_dir,
             start_from=start_from,
@@ -3655,6 +3773,7 @@ def _run_scenario(
             tool_mutated=tool_mutated,
             base_decoded=base_decoded,
             clean_decoded=clean_decoded,
+            strict_noop=is_strict_noop,
         )
 
         # Validate base/clean evidence and cross-check inspect against decoded media
@@ -3666,6 +3785,11 @@ def _run_scenario(
         cross_check_errs = _cross_check_inspect_against_decoded(
             chapters, base_inspect, clean_inspect, base_decoded, clean_decoded,
             clean_is_already_cached=(derived_clean_ref == base_dir),
+        )
+        strict_noop_clean_errs = (
+            [f"clean {e}" for e in _compare_bytes_to_base(clean_dir, base_dir, chapters)]
+            if is_strict_noop
+            else []
         )
 
         # Note any disagreement between legacy hand-written expectations and derived permission
@@ -3694,7 +3818,7 @@ def _run_scenario(
         all_unexp: set[str] = set()
         all_unobs: set[str] = set()
 
-        for msg in (*base_clean_errs, *cross_check_errs):
+        for msg in (*base_clean_errs, *cross_check_errs, *strict_noop_clean_errs):
             all_consistent = False
             all_ch_min = False
             all_sent_min = False
@@ -3761,6 +3885,15 @@ def _run_scenario(
                 if first_diff == "none":
                     first_diff = f"{rep_tag}{msg}"
                 notes.append(f"{rep_tag}{msg}")
+            if is_strict_noop:
+                for berr in _compare_bytes_to_base(inc_dir, base_dir, chapters):
+                    all_consistent = False
+                    all_ch_min = False
+                    all_sent_min = False
+                    evidence_failures.append(f"{rep_tag}{berr}")
+                    sent_reasons.append(f"{rep_tag}{berr}")
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{berr}"
 
             (
                 r_steps,

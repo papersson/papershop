@@ -21,6 +21,9 @@ def _make_derived(
     audio_packets: dict[int, int] | None = None,
     file_changed: list[int] | None = None,
     film_changed: bool = False,
+    film_mp4_changed: bool | None = None,
+    film_json_changed: bool | None = None,
+    sfx_wav_changed: bool | None = None,
     cheap: frozenset[str] = frozenset(),
 ) -> check.DerivedPermission:
     spoken = spoken or {}
@@ -28,7 +31,11 @@ def _make_derived(
     runs = {k: check._contiguous_runs(v) for k, v in nec_frames.items() if v}
     sound_changed = sound_changed or []
     file_changed = file_changed or []
+    f_mp4 = film_changed if film_mp4_changed is None else film_mp4_changed
+    f_json = film_changed if film_json_changed is None else film_json_changed
+    f_sfx = film_changed if sfx_wav_changed is None else sfx_wav_changed
     costly: set[str] = set()
+    cheap_set = set(cheap)
     for n in spoken:
         costly.add(f"ch{n} speak")
     for n in nec_frames:
@@ -38,8 +45,10 @@ def _make_derived(
         costly.add(f"ch{n} audio")
     for n in file_changed:
         costly.add(f"ch{n} file")
-    if film_changed:
+    if f_mp4 or f_sfx:
         costly.add("film")
+    elif f_json:
+        cheap_set.add("film")
     return check.DerivedPermission(
         spoken_sentences=spoken,
         chapter_sentence_counts=sent_counts or {1: 10},
@@ -49,11 +58,14 @@ def _make_derived(
         frame_diff_source={k: "svg" for k in nec_frames},
         sound_changed=sound_changed,
         file_changed=file_changed,
-        film_changed=film_changed,
+        film_changed=(f_mp4 or f_json or f_sfx),
         permitted_costly=frozenset(costly),
-        permitted_cheap=cheap,
+        permitted_cheap=frozenset(cheap_set),
         summary="test",
         chapter_audio_packets=audio_packets if audio_packets is not None else {n: 100 for n in sound_changed},
+        film_mp4_changed=f_mp4,
+        film_json_changed=f_json,
+        sfx_wav_changed=f_sfx,
     )
 
 
@@ -520,6 +532,110 @@ class TestExternalEvidence(unittest.TestCase):
         errs = check._check_folder_mutations(before, after, derived, 1)
         self.assertTrue(any("voice cache" in e for e in errs), errs)
         self.assertTrue(any("chapter/media cache" in e for e in errs), errs)
+
+    def test_separate_film_artifact_permissions(self) -> None:
+        # Only film.json changed (e.g. manifest/title); film.mp4 and sfx.wav did NOT change
+        derived = _make_derived(film_mp4_changed=False, film_json_changed=True, sfx_wav_changed=False)
+        self.assertEqual(derived.permitted_costly, frozenset())
+        self.assertIn("film", derived.permitted_cheap)
+
+        before = {
+            "film.mp4": ("a", 1, 100, 1000),
+            "film.json": ("b", 2, 100, 100),
+            "sfx.wav": ("c", 3, 100, 500),
+        }
+        # Updating only film.json passes
+        after_ok = {**before, "film.json": ("b2", 2, 200, 105)}
+        self.assertEqual(check._check_folder_mutations(before, after_ok, derived, 1), [])
+
+        # Rewriting film.mp4 or sfx.wav fails
+        after_bad = {**before, "film.mp4": ("a2", 1, 200, 1000), "sfx.wav": ("c2", 3, 200, 500)}
+        errs = check._check_folder_mutations(before, after_bad, derived, 1)
+        self.assertTrue(any("rewrote unchanged output film.mp4" in e for e in errs), errs)
+        self.assertTrue(any("rewrote unchanged output sfx.wav" in e for e in errs), errs)
+
+        # Running ffmpeg join when only film.json changed fails
+        ws = check.WrapperSummary(file_join_invocations=1)
+        ch_errs, _ = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+        self.assertTrue(any("ffmpeg join invoked 1 times > permitted 0" in e for e in ch_errs), ch_errs)
+
+    def test_duplicates_ignore_cached_and_bookkeeping_and_voice_index_allowed(self) -> None:
+        # Two cached=true records for same step must NOT count as duplicates (finding 20)
+        derived_none = _make_derived()
+        recs_cached = [
+            {"step": "ch1 frames", "cached": True},
+            {"step": "ch1 frames", "cached": True},
+        ]
+        _, _, dups, _, _, _, ch_min, s_min, reason = check._evaluate_minimality(recs_cached, derived_none, {}, {}, 1)
+        self.assertEqual(dups, [])
+        self.assertTrue(ch_min, reason)
+        self.assertTrue(s_min, reason)
+
+        # Two non-cached runs of same step DO count as duplicates
+        derived_sp = _make_derived(spoken={1: [0]})
+        recs_dup = [
+            {"step": "ch1 speak", "sentences": [0]},
+            {"step": "ch1 speak", "sentences": [0]},
+        ]
+        _, _, dups2, _, _, _, ch_min2, _, _ = check._evaluate_minimality(recs_dup, derived_sp, {}, {}, 1)
+        self.assertEqual(dups2, ["ch1 speak"])
+        self.assertFalse(ch_min2)
+
+        # Voice cache: 1 audio .npz + 1 index.json sidecar passes for 1 spoken sentence
+        before = {"ch1.mp4": ("a", 1, 100, 10)}
+        after_v = {
+            **before,
+            ".cache/voice/s0.npz": ("v1", 2, 200, 5000),
+            ".cache/voice/index.json": ("idx", 3, 200, 128),
+        }
+        self.assertEqual(check._check_folder_mutations(before, after_v, derived_sp, 1), [])
+
+        # Cheap bookkeeping files allowed on no-op, while per-entry cache meta.json fails
+        after_bk = {
+            **before,
+            ".cache/lru.json": ("l1", 2, 200, 256),
+            ".cache/frames/index.json": ("f1", 3, 200, 256),
+        }
+        self.assertEqual(check._check_folder_mutations(before, after_bk, derived_none, 1), [])
+
+        after_entry_meta = {**before, ".cache/frames/deadbeef/meta.json": ("m1", 4, 200, 128)}
+        errs_m = check._check_folder_mutations(before, after_entry_meta, derived_none, 1)
+        self.assertTrue(any("unpermitted frame cache mutation" in e for e in errs_m), errs_m)
+
+        # Sound cache write on frame-only edit is caught (ordering fix from finding 11)
+        derived_frame_only = _make_derived(nec_frames={1: [0]})
+        after_snd = {**before, ".cache/sound/deadbeef/audio.aac": ("s1", 5, 200, 1024)}
+        errs_s = check._check_folder_mutations(before, after_snd, derived_frame_only, 1)
+        self.assertTrue(any("unpermitted audio cache mutation" in e for e in errs_s), errs_s)
+
+    def test_strict_noop_scenarios_marked_and_byte_check_catches_diff(self) -> None:
+        import tempfile
+        scs = check._build_scenarios(
+            check.FIXTURES / "five-chapter",
+            check.FIXTURES / "five-chapter-screen",
+            check.FIXTURES / "figure",
+            check.DEFAULT_ELEVEN_CACHE,
+            None,
+            only={"g", "i", "l", "w"},
+        )
+        by_id = {s["id"]: s for s in scs}
+        self.assertTrue(by_id["i"].get("strict_noop"))
+        self.assertTrue(by_id["l"].get("strict_noop"))
+        self.assertTrue(by_id["w"].get("strict_noop"))
+        self.assertFalse(by_id["g"].get("strict_noop", False))
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td) / "base"
+            target = Path(td) / "target"
+            base.mkdir()
+            target.mkdir()
+            for name, content in (("film.json", b'{"a":1}'), ("ch1.mp4", b"mp4a"), ("film.mp4", b"mp4b")):
+                (base / name).write_bytes(content)
+                (target / name).write_bytes(content)
+            self.assertEqual(check._compare_bytes_to_base(target, base, 1), [])
+            (target / "film.json").write_bytes(b'{"a":2}')
+            errs = check._compare_bytes_to_base(target, base, 1)
+            self.assertTrue(any("no-op output film.json differs from base" in e for e in errs), errs)
 
     def test_wrapper_evidence_catches_hidden_work_and_over_encode(self) -> None:
         derived_none = _make_derived()
