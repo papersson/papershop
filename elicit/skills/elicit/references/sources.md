@@ -1,7 +1,7 @@
 # Where the rules come from
 
 Each rule in the skill traces to a source below or to the tests described in `../DESIGN.md`. The sources are summarized only as far as the skill uses
-them. Numbers come from the papers' own text and tables, read in October 2026.
+them. Numbers come from the papers' own text and tables, read in October 2026; the last section was added in December 2026.
 
 ## Answering only the question asked
 
@@ -55,3 +55,23 @@ classes rather than asking generally for care.
 Used for: the panel's principles written into the brief instead of a role given to the doer, and
 naming the purpose and audience first. None of these studies tests open-ended thoroughness, which is
 the case this skill targets.
+
+## Naming the idea brings it to bear
+
+- Tony et al. (above). Naming the specific CWEs in the prompt cut weaknesses about 60%, where the
+  "act as a security expert" prompt produced the most. A named weakness class is a term of art.
+- Vero et al., BaxBench (above). Naming the scenario's CWEs gave the best security but cost
+  functional correctness: a term pressed on the work has a price where it does not fit.
+- Alexander, Ishikawa and Silverstein, A Pattern Language (1977), and Gamma, Helm, Johnson and
+  Vlissides, Design Patterns (1994). A named pattern lets practitioners refer to a whole solution,
+  with its context and the problem it solves, in a word or two.
+- Practitioner reports, December 2026, which are observations rather than tests. lauren (@poteto) on
+  X, 2 December, listed terms such as coyote time, optimistic UI and linearizability under "learn new
+  words. you can only ask for what you can imagine"; swyx on X, 3 December, answered with a backend
+  list (idempotency was named as missing in the replies). Kit Langton, interviewed on Joel Hooks's
+  channel in "Why AI Makes New Programming Languages Possible Again" (2026, at 44:14), called it
+  "buzzword engineering": knowing the words gives "okay results" because "the agents can sort of fill
+  out the details".
+
+Used for: gathering terms of art as a step of their own, keeping only load-bearing ones with their
+reasons, and the line from each term to a check.
