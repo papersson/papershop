@@ -979,6 +979,32 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     say(f"still {out}")
 
 
+def inspect_film(root: Path, only: int | None = None) -> None:
+    """Read-only JSON dump of per-frame SVG digests and sound sample digests for each chapter."""
+    films = staged(root, voices=True)
+    if only is not None and not 1 <= only <= len(films):
+        raise refused(f"the film has chapters 1 to {len(films)}, not {only}")
+    chapters = []
+    for ch, tl, d, said in films:
+        if only is not None and ch.n != only:
+            continue
+        count = frames.frame_count(tl)
+        svg_hashes = [
+            hashlib.sha256(stage.frame(tl, d, i).encode()).hexdigest()[:16]
+            for i in range(count)
+        ]
+        mix, fx = sound.track(tl, said)
+        chapters.append({
+            "chapter": ch.n,
+            "frames": count,
+            "svg_hashes": svg_hashes,
+            "sound_samples": len(mix),
+            "sound_sha256": hashlib.sha256(mix.tobytes()).hexdigest(),
+            "fx_sha256": hashlib.sha256(fx.tobytes()).hexdigest(),
+        })
+    say(json.dumps({"chapters": chapters}))
+
+
 def _leave(code: int) -> None:
     """Flush output, run exit hooks, and exit without waiting on stalled threads."""
     sys.stdout.flush()
@@ -1019,6 +1045,9 @@ def main(argv=None) -> int:
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--json", action="store_true", help="the findings as a list of objects")
+    r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
     r = sub.add_parser("score", help="lint's findings and measured numbers in eight dimensions, and what the film "
                                      "shows; with --against, better, same or worse than a saved card. Exit 0 same or "
                                      "better, 1 worse or shows less, 2 could not compare")
@@ -1090,6 +1119,8 @@ def main(argv=None) -> int:
             await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":
             await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
+        elif a.command == "inspect":
+            await asyncio.to_thread(inspect_film, a.film, a.chapter)
         else:
             await redo(a.film, a.chapter, a.note)
 
