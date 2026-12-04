@@ -154,8 +154,8 @@ class Film:
         self.plan_step: asyncio.Future | None = None
         self.file_steps: dict[int, asyncio.Future] = {}
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
-        self.window_sizes: dict[str, tuple[tuple[str, str], ...]] | None = None
-        self.chapter_sizes: dict[int, dict[str, tuple[tuple[str, str], ...]]] = {}
+        self.window_sizes: dict[str, dict] | None = None
+        self.chapter_sizes: dict[int, dict[str, dict]] = {}
         self.chapter_ready: dict[int, tuple[dict, list, asyncio.Future, asyncio.Future]] = {}
         self.newly_spoken: set = set()
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
@@ -361,16 +361,30 @@ async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter
     return chapter
 
 
-def window_sizes(plan: story.Plan, changes) -> dict[str, tuple[tuple[str, str], ...]]:
-    """Window sizes (`holds`) for every W window in `plan`, computed from `changes`."""
-    out: dict[str, tuple[tuple[str, str], ...]] = {}
+def _window_geometry(g: screens.Screen) -> dict:
+    """Resulting layout geometry of a grown window: box size, part boxes, value slots, wrapped parts,
+    and base chrome. Excludes other chapters' literal text values so equal layouts cut off."""
+    lay = screens.laid(g)
+    return {
+        "width": lay.width,
+        "height": lay.height,
+        "boxes": sorted((k, list(v)) for k, v in lay.boxes.items()),
+        "slots": sorted((k, list(v)) for k, v in lay.slots.items()),
+        "wrapped": sorted(part for part, _ in g.holds),
+        "base": [[part, svg] for part, svg in lay.base],
+    }
+
+
+def window_sizes(plan: story.Plan, changes) -> dict[str, dict]:
+    """Resulting layout geometry for every W window in `plan`, computed from `changes`."""
+    out: dict[str, dict] = {}
     for sid, sc in plan.screens.items():
         pointed: dict[str, list[str]] = {}
         for c in changes:
             if c.verb == "point" and c.who.split(":")[0] == sid:
                 pointed.setdefault(c.what, []).append(c.value)
         g = screens.grown(sc, pointed) if pointed else sc
-        out[sid] = g.holds
+        out[sid] = _window_geometry(g)
     return out
 
 
@@ -406,9 +420,9 @@ def drawing_digest(d) -> str:
 
 
 def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
-                    sizes: dict[str, tuple[tuple[str, str], ...]]) -> list:
+                    sizes: dict[str, dict]) -> list:
     """Exact stage/frame inputs for chapter `n`: parsed chapter, effective look, used plan lines,
-    used compiled drawing digests, used window `holds`, later chapter terms, and spoken digests."""
+    used compiled drawing digests, used window layout geometry, later chapter terms, and spoken digests."""
     used_all = story.named(ch)
     used_cast = sorted(used_all & set(plan.cast))
     used_screens = sorted(used_all & set(plan.screens))
@@ -431,7 +445,7 @@ def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spok
         [[i, dataclasses.asdict(plan.cast[i])] for i in used_cast],
         [[i, drawing_digest(got[i][1])] for i in used_cast if i not in plan.screens],
         [
-            [sid, plan.screens[sid].app, list(plan.screens[sid].source), [list(p) for p in sizes.get(sid, ())]]
+            [sid, plan.screens[sid].app, list(plan.screens[sid].source), sizes.get(sid)]
             for sid in used_screens
         ],
         [[cid, dataclasses.asdict(plan.code[cid])] for cid in used_code],
@@ -481,7 +495,7 @@ def _diff_inputs(prev_meta_path: Path | None, cur: dict[str, str]) -> str:
 
 
 def _pic_input_digests(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
-                       sizes: dict[str, tuple[tuple[str, str], ...]]) -> tuple[list, dict[str, str]]:
+                       sizes: dict[str, dict]) -> tuple[list, dict[str, str]]:
     """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
     code_h = folder.code_for(*folder.FRAMES_CODE)
     speech_code_h = words.stage_speech_code()
@@ -583,7 +597,7 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
 
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
                            t_speak: asyncio.Future, t_cast: asyncio.Future,
-                           sizes: dict[str, tuple[tuple[str, str], ...]], fresh: bool) -> folder.ChapterRef:
+                           sizes: dict[str, dict], fresh: bool) -> folder.ChapterRef:
     """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     film.chapter_sizes[n] = sizes
     prev_ref = film.f.made_from(n)
@@ -879,7 +893,7 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                 (n, ch)
                 for n, (ch, _) in enumerate(done, 1)
                 if any(
-                    film.window_sizes.get(sid, ()) != film.chapter_sizes.get(n, {}).get(sid, ())
+                    film.window_sizes.get(sid) != film.chapter_sizes.get(n, {}).get(sid)
                     for sid in (story.named(ch) & set(film.plan.screens))
                 )
             ]

@@ -1103,3 +1103,51 @@ def test_drawing_digest_is_canonical_across_pythonhashseed(tmp_path):
     )
     assert d1 == d2
     assert make.drawing_digest(d1) == make.drawing_digest(d2)
+
+
+def test_window_geometry_cuts_off_40_W_to_40_M_across_chapters(tmp_path, voice, quick, monkeypatch, capsys):
+    """Brief 8 #4: replacing 40 Ws with 40 Ms in ch2 produces identical desk geometry, so ch1 does not redraw."""
+    loan_dir = FIXTURES / "loan"
+    plan_text = (loan_dir / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    ch1_text = (loan_dir / "ch1.txt").read_text()
+    ch2_base = ch1_text.replace("*barcode*", "barcode")
+    ch2_w = ch2_base.replace("> desk.barcode (31234000567) @barcode", f"> desk.barcode ({'W' * 40}) @barcode")
+    ch2_m = ch2_base.replace("> desk.barcode (31234000567) @barcode", f"> desk.barcode ({'M' * 40}) @barcode")
+
+    film = tmp_path / "inc"
+    film.mkdir()
+    (film / "plan.txt").write_text(plan_text)
+    (film / "ch1.txt").write_text(ch1_text)
+    (film / "ch2.txt").write_text(ch2_w)
+
+    rendered = []
+    orig_render = frames.render
+
+    def spy_render(tl, drawings, out):
+        rendered.append(out)
+        return orig_render(tl, drawings, out)
+
+    monkeypatch.setattr(frames, "render", spy_render)
+    run(make.render(film), capsys)
+    assert len(rendered) == 2
+
+    ch1_before = ((film / "ch1.mp4").read_bytes(), (film / "ch1.mp4").stat().st_ino, (film / "ch1.mp4").stat().st_mtime_ns)
+    rendered.clear()
+
+    # Change ch2's barcode from 40 Ws to 40 Ms (equal grown layout geometry for desk)
+    (film / "ch2.txt").write_text(ch2_m)
+    run(make.render(film), capsys)
+    assert len(rendered) == 1  # only ch2 redraws; ch1 hits cache
+    ch1_after = ((film / "ch1.mp4").read_bytes(), (film / "ch1.mp4").stat().st_ino, (film / "ch1.mp4").stat().st_mtime_ns)
+    assert ch1_after == ch1_before
+
+    # Verify incremental output matches a clean render byte for byte
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    (clean / "plan.txt").write_text(plan_text)
+    (clean / "ch1.txt").write_text(ch1_text)
+    (clean / "ch2.txt").write_text(ch2_m)
+    run(make.render(clean), capsys)
+    for name in ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json"):
+        assert (film / name).read_bytes() == (clean / name).read_bytes(), name
