@@ -800,3 +800,61 @@ def test_visual_edits_keep_sound_cached_and_frames_and_audio_do_not_block_each_o
     monkeypatch.setattr(frames, "render", lambda tl, d, out: (both_started.wait(), orig_render(tl, d, out)))
     monkeypatch.setattr(frames, "encode_audio", lambda s, out: (both_started.wait(), orig_encode(s, out)))
     run(make.render(hash_film), capsys)
+
+
+def test_unchanged_film_keeps_bytes_inode_mtime_and_skips_join_waste(tmp_path, voice, quick, monkeypatch, capsys):
+    """Step 5: .cache/chN.from and .cache/film.from skip unchanged joins (preserving bytes/inode/mtime)
+    and never call ffprobe, _adts, or np.load when there are no key clicks."""
+    film = copy(tmp_path, "raft")
+    joins = []
+    orig_join = frames.join
+
+    def spy_join(pics, audio, out, frame_counts=None):
+        joins.append((out.name, frame_counts))
+        return orig_join(pics, audio, out)
+
+    monkeypatch.setattr(frames, "join", spy_join)
+    monkeypatch.setattr(frames, "_frames_in", lambda *a, **k: pytest.fail("ffprobe should not run"))
+    monkeypatch.setattr(frames, "_adts", lambda *a, **k: pytest.fail("_adts extraction should not run"))
+    orig_np_load = np.load
+
+    def no_fx_load(path, *a, **k):
+        if str(path).endswith("fx.npy"):
+            pytest.fail("fx.npy should not load when there are no keys")
+        return orig_np_load(path, *a, **k)
+
+    monkeypatch.setattr(np, "load", no_fx_load)
+
+    run(make.render(film), capsys)
+    assert any(name == "film.mp4" and counts is not None and len(counts) == 5 for name, counts in joins)
+    assert (film / ".cache" / "film.from").is_file()
+
+    def snap():
+        tracked = [*(f"ch{k}.mp4" for k in range(1, 6)), "film.mp4", "film.json", ".cache/film.from"]
+        return {
+            name: ((film / name).read_bytes(), (film / name).stat().st_ino, (film / name).stat().st_mtime_ns)
+            for name in tracked
+        }
+
+    before = snap()
+    joins.clear()
+
+    # No-op render: nothing joins; bytes, inode, and mtime of every output stay untouched
+    run(make.render(film), capsys)
+    assert joins == []
+    assert snap() == before
+
+    # Editing only H 1's point text updates film.json without re-joining film.mp4 or any chN.mp4
+    plan_path = film / "plan.txt"
+    lines = plan_path.read_text().splitlines()
+    h1_idx = next(i for i, ln in enumerate(lines) if ln.startswith("H 1 "))
+    head, rest = lines[h1_idx].split(" | ", 1)
+    lines[h1_idx] = f"{head} (renamed) | {rest}"
+    plan_path.write_text("\n".join(lines) + "\n")
+    run(make.render(film), capsys)
+    assert joins == []
+    after = snap()
+    assert after["film.mp4"] == before["film.mp4"]
+    assert all(after[f"ch{k}.mp4"] == before[f"ch{k}.mp4"] for k in range(1, 6))
+    assert after["film.json"][0] != before["film.json"][0]
+    assert "(renamed)" in json.loads((film / "film.json").read_text())["chapters"][0]["title"]

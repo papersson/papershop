@@ -175,6 +175,11 @@ class Film:
 
     def waited_on(self, last: str) -> str:
         """Back from the last step, always through what it waited for longest; the longest step on that path."""
+        if last not in self.steps:
+            elapsed = time.monotonic() - self.f.t0
+            if not self.steps:
+                return f"the film waited longest on nothing (cached): 0.0 s of {elapsed:.1f} s (path: cached)"
+            last = max(self.steps, key=lambda s: self.steps[s][1])
         path, name = [], last
         while name in self.steps:
             path.append(name)
@@ -483,9 +488,12 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
     ref = folder.ChapterRef(pic_entry, sound_entry)
     if fresh or ref != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
+        n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
+        join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
+        join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
         await film.step(
             f"ch{n} file",
-            asyncio.to_thread(frames.join, [pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4"),
+            asyncio.to_thread(frames.join, *join_args, **join_kw),
             [f"ch{n} frames", f"ch{n} audio"],
         )
         film.f.made(n, ref)
@@ -514,8 +522,20 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
 
 
 async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
-    path = await film.step("film", asyncio.to_thread(folder.deliver, film.f, entries, [h.point for h in film.plan.heads]),
-                           [f"ch{k} file" for k in range(1, len(entries) + 1)])
+    titles = [h.point for h in film.plan.heads]
+    want = folder.film_inputs(entries, titles)
+    prev = film.f.film_made_from()
+    if prev != want:
+        need_media = prev is None or prev.get("media") != want["media"]
+        film.f.film_made(None)
+        path = await film.step(
+            "film",
+            asyncio.to_thread(folder.deliver, film.f, entries, titles, join_media=need_media),
+            [f"ch{k} file" for k in range(1, len(entries) + 1)],
+        )
+        film.f.film_made(want)
+    else:
+        path = film.f / "film.mp4"
     say(f"film {path}")
     log(film.waited_on("film"))
 

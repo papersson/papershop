@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -97,6 +98,17 @@ def put(path: Path, data: bytes | str) -> Path:
     return path
 
 
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _mux_key() -> str:
+    return key(code_for(*JOIN_CODE), tool_id("ffmpeg"))
+
+
 @dataclass(frozen=True)
 class ChapterRef:
     """Separate kept picture and sound cache entries for one chapter."""
@@ -105,7 +117,7 @@ class ChapterRef:
 
     @property
     def name(self) -> str:
-        return json.dumps({"pic": self.pic.name, "sound": self.sound.name}, sort_keys=True)
+        return json.dumps({"mux": _mux_key(), "pic": self.pic.name, "sound": self.sound.name}, sort_keys=True)
 
 
 def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
@@ -165,7 +177,8 @@ class Folder:
         put(self.cache / f"ch{n}.from", entry.name if entry else "")
 
     def made_from(self, n: int) -> Path | ChapterRef | None:
-        """The cache entry chN.mp4 was last made from, if the file is there and was made whole."""
+        """The cache entry chN.mp4 was last made from, if the file is there and was made whole
+        with the current mux code and ffmpeg."""
         p = self.cache / f"ch{n}.from"
         name = p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else ""
         if not name:
@@ -173,10 +186,36 @@ class Folder:
         if name.startswith("{"):
             try:
                 data = json.loads(name)
+                if data.get("mux") != _mux_key():
+                    return None
                 return ChapterRef(self.cache / "frames" / data["pic"], self.cache / "sound" / data["sound"])
             except (ValueError, KeyError, TypeError):
                 return None
         return self.cache / "chapters" / name
+
+    def film_made(self, record: dict | None) -> None:
+        """Record what film.mp4, film.json and sfx.wav were made from; None while replacing them."""
+        put(self.cache / "film.from", json.dumps(record, sort_keys=True) if record else "")
+
+    def film_made_from(self) -> dict | None:
+        """The record film.mp4 and film.json were last made from, if all expected outputs exist."""
+        p = self.cache / "film.from"
+        if not (p.exists() and (self.root / "film.mp4").exists() and (self.root / "film.json").exists()):
+            return None
+        raw = p.read_text()
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if data.get("has_sfx") and not (self.root / "sfx.wav").exists():
+            return None
+        if not data.get("has_sfx") and (self.root / "sfx.wav").exists():
+            return None
+        return data
 
     def _cached_entry(self, bucket: str, k: str, required: tuple[str, ...]) -> Path | None:
         entry = self.cache / bucket / k
@@ -268,8 +307,29 @@ class Folder:
         return self._commit_entry("chapters", work, k, meta)
 
 
-def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str]) -> Path:
-    """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first."""
+def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
+    """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
+    parts = [_entry_paths(e) for e in entries]
+    meta_bytes = [meta_p.read_bytes() for meta_p, _, _, _ in parts]
+    metas = [json.loads(b) for b in meta_bytes]
+    has_sfx = any(m.get("keys") for m in metas)
+    media = key(
+        code_for(*JOIN_CODE),
+        tool_id("ffmpeg"),
+        [[e.pic.name, e.sound.name] if isinstance(e, ChapterRef) else [e.name] for e in entries],
+    )
+    manifest = key(
+        code_for(*FILM_CODE),
+        [hashlib.sha256(b).hexdigest() for b in meta_bytes],
+        [e.sound.name if isinstance(e, ChapterRef) else e.name for e in entries] if has_sfx else [],
+        list(titles),
+    )
+    return {"media": media, "manifest": manifest, "has_sfx": has_sfx}
+
+
+def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str], *, join_media: bool = True) -> Path:
+    """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first.
+    When `join_media` is False, updates only film.json/sfx.wav and leaves film.mp4 untouched."""
     parts = [_entry_paths(e) for e in entries]
     metas = [json.loads(meta_p.read_text()) for meta_p, _, _, _ in parts]
     chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
@@ -283,7 +343,8 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str])
         t += m["frames"] / frames.FPS
     if sounds:
         fx = np.concatenate([
-            _fit(np.load(fx_p) if fx_p.exists() else np.zeros(0, np.float32), m["frames"])
+            _fit(np.load(fx_p), m["frames"]) if (m["keys"] and fx_p.exists())
+            else np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32)
             for (_, _, _, fx_p), m in zip(parts, metas)
         ])
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
@@ -291,11 +352,20 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str])
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
         os.replace(tmp, folder / "sfx.wav")
+    else:
+        (folder / "sfx.wav").unlink(missing_ok=True)
     manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}
     if shown := windows(shown):  # a film without a window writes exactly what it did before
         manifest["screens"] = shown
     folder.write("film.json", json.dumps(manifest, indent=1))
-    frames.join([pic_p for _, pic_p, _, _ in parts], [aud_p for _, _, aud_p, _ in parts], folder / "film.mp4")
+    if join_media:
+        pics = [pic_p for _, pic_p, _, _ in parts]
+        auds = [aud_p for _, _, aud_p, _ in parts]
+        counts = [m["frames"] for m in metas]
+        if _accepts_kw(frames.join, "frame_counts"):
+            frames.join(pics, auds, folder / "film.mp4", frame_counts=counts)
+        else:
+            frames.join(pics, auds, folder / "film.mp4")
     return folder / "film.mp4"
 
 
