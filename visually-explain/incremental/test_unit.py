@@ -139,6 +139,65 @@ class TestExitVerdict(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("unavailable: 1", line)
 
+    def test_over_budget_and_not_timed_fail_verdict(self) -> None:
+        r_over = _make_result(sc_id="a", chapter_minimal=True, sentence_minimal=True, consistent=True, wall_seconds=3.5)
+        r_over.time_ok = False
+        r_over.time_status = "over budget: 3.50s > 2.00s"
+        code, line = check.exit_verdict([r_over], unit="sentence")
+        self.assertEqual(code, 1)
+        self.assertIn("over budget: 1", line)
+
+        r_load = _make_result(sc_id="l", chapter_minimal=True, sentence_minimal=True, consistent=True, wall_seconds=0.8)
+        r_load.time_ok = False
+        r_load.time_status = "not timed: load 12.34"
+        code2, line2 = check.exit_verdict([r_load], unit="sentence")
+        self.assertEqual(code2, 1)
+        self.assertIn("not timed: 1", line2)
+
+
+class TestTimeBudgetAndProcessGroup(unittest.TestCase):
+    def test_budget_rules_and_load_gate(self) -> None:
+        budget = check._parse_budget("one_word=2.0,no_change=1.5,margin=0.3")
+        d_one = _make_derived(spoken={3: [0]}, file_changed=[3], film_changed=True)
+        d_none = _make_derived()
+
+        ok, st = check._evaluate_time_budget("a", 5, d_one, 1.95, [2.0, 3.0], 0.5, budget)
+        self.assertTrue(ok, st)
+        ok, st = check._evaluate_time_budget("a", 5, d_one, 2.05, [2.0, 3.0], 0.5, budget)
+        self.assertFalse(ok)
+        self.assertIn("over budget", st)
+
+        ok, st = check._evaluate_time_budget("l", 5, d_none, 1.49, [1.0], 1.49, budget)
+        self.assertTrue(ok, st)
+        ok, st = check._evaluate_time_budget("l", 5, d_none, 1.55, [1.0], 1.55, budget)
+        self.assertFalse(ok)
+        self.assertIn("over budget", st)
+
+        ok, st = check._evaluate_time_budget("g", 5, d_none, 0.85, [1.0], 0.6, budget)
+        self.assertTrue(ok, st)
+        ok, st = check._evaluate_time_budget("g", 5, d_none, 0.95, [1.0], 0.6, budget)
+        self.assertFalse(ok)
+        self.assertIn("over budget", st)
+
+        ok, st = check._evaluate_time_budget("l", 5, d_none, 0.5, [8.5], 0.5, budget)
+        self.assertFalse(ok)
+        self.assertEqual(st, "not timed: load 8.50")
+
+    def test_stray_pgrp_detects_surviving_child(self) -> None:
+        import os
+        import signal
+        import subprocess
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            strays = check._stray_pgrp_processes(p.pid)
+            self.assertTrue(any(pid == p.pid for pid, _ in strays), strays)
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            p.wait(timeout=5)
+
 
 class TestRecordSchemaValidation(unittest.TestCase):
     def test_sentences_valid(self) -> None:

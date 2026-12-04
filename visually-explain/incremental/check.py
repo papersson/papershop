@@ -48,6 +48,8 @@ MAX_UNIT_FRAMES = 120
 NOOP_CPU_MARGIN = 3.0
 NOOP_CPU_REL_MARGIN = 0.5
 NOOP_CPU_ABS_CAP = 15.0
+DEFAULT_BUDGET = {"one_word": 2.0, "no_change": 1.5, "margin": 0.3}
+LOAD_GATE = 8.0
 
 # Duration-matched word swaps measured with local Kokoro-82M (all <= 25 ms delta, < 1 frame at 30 fps):
 #   five-chapter: makes->forms (0.0ms), wrong->bad (0.0ms), round->trial (0.1ms ch1, 4.8ms ch3),
@@ -143,6 +145,10 @@ class RenderEvidence:
     """All verifier-collected evidence from one render subprocess execution."""
     wall_seconds: float
     cpu_seconds: float
+    start_load1: float
+    pgid: int
+    stray_procs: list[tuple[int, str]]
+    immediate_out_snap: dict[str, tuple[str, int, int, int]]
     proc: subprocess.CompletedProcess
     records: list[dict]
     times_append_ok: bool
@@ -179,6 +185,9 @@ class ScenarioResult:
     critical_path: str
     cpu_seconds: float = 0.0
     all_cpu_seconds: list[float] = field(default_factory=list)
+    start_loads: list[float] = field(default_factory=list)
+    time_ok: bool = True
+    time_status: str = "ok"
     wrapper_summary: dict = field(default_factory=dict)
     evidence_failures: list[str] = field(default_factory=list)
     unavailable: str | None = None
@@ -206,6 +215,110 @@ def _dir_manifest(path: Path) -> dict[str, str]:
         for p in sorted(path.rglob("*"))
         if p.is_file()
     }
+
+
+def _delivered_outputs_snapshot(film_dir: Path) -> dict[str, tuple[str, int, int, int]]:
+    """Immediate snapshot of all delivered files (ch*.mp4, film.mp4, film.json, sfx.wav)."""
+    if not film_dir.is_dir():
+        return {}
+    snap: dict[str, tuple[str, int, int, int]] = {}
+    for p in sorted(film_dir.iterdir()):
+        if not p.is_file() or p.is_symlink():
+            continue
+        if p.name in ("film.mp4", "film.json", "sfx.wav") or re.fullmatch(r"ch\d+\.mp4", p.name):
+            st = p.stat()
+            snap[p.name] = (_sha256_file(p), st.st_ino, st.st_mtime_ns, st.st_size)
+    return snap
+
+
+def _stray_pgrp_processes(pgid: int) -> list[tuple[int, str]]:
+    """Return any surviving non-zombie processes in process group `pgid` other than the declared voice pool."""
+    strays: list[tuple[int, str]] = []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return strays
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            stat_txt = (entry / "stat").read_text()
+            rparen = stat_txt.rindex(")")
+            fields = stat_txt[rparen + 2:].split()
+            state = fields[0]
+            pgrp = int(fields[2])
+        except (OSError, ValueError, IndexError):
+            continue
+        if state == "Z" or pgrp != pgid:
+            continue
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+            cmdline = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+        except OSError:
+            cmdline = ""
+        # Declared warm voice pool is permitted
+        if "film.words" in cmdline:
+            continue
+        strays.append((pid, cmdline or f"pid={pid}"))
+    return strays
+
+
+def _parse_budget(raw: str | None) -> dict[str, float]:
+    """Parse --budget table (e.g. 'one_word=2.0,no_change=1.5,margin=0.3')."""
+    out = dict(DEFAULT_BUDGET)
+    if not raw:
+        return out
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(f"invalid --budget item {part!r}: expected key=seconds")
+        k, v = part.split("=", 1)
+        k = k.strip()
+        if k not in out:
+            raise ValueError(f"unknown --budget key {k!r}: expected one of {sorted(out)}")
+        out[k] = float(v.strip())
+    return out
+
+
+def _evaluate_time_budget(
+    sc_id: str,
+    chapters: int,
+    derived: DerivedPermission,
+    wall_seconds: float,
+    start_loads: list[float],
+    base_noop_wall: float,
+    budget: dict[str, float],
+    load_gate: float = LOAD_GATE,
+    expect_refusal: bool = False,
+) -> tuple[bool, str]:
+    """Judge wall time against the --budget table and load-average gate.
+
+    Refuses to judge time ('not timed: load N', counted as not passed) when the 1-minute load
+    is above `load_gate` at the start of any timed run.
+    """
+    max_load = max(start_loads) if start_loads else 0.0
+    if max_load > load_gate:
+        return False, f"not timed: load {max_load:.2f}"
+    if expect_refusal:
+        return True, "ok"
+    if sc_id == "a" and chapters == 5:
+        limit = budget["one_word"]
+        if wall_seconds > limit:
+            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s"
+        return True, "ok"
+    if sc_id == "l":
+        limit = budget["no_change"]
+        if wall_seconds > limit:
+            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s"
+        return True, "ok"
+    if not derived.permitted_costly:
+        limit = base_noop_wall + budget["margin"]
+        if wall_seconds > limit:
+            return False, f"over budget: {wall_seconds:.2f}s > {limit:.2f}s (noop={base_noop_wall:.2f}s + {budget['margin']:.1f}s)"
+        return True, "ok"
+    return True, "ok"
 
 
 def _full_folder_snapshot(film_dir: Path) -> dict[str, tuple[str, int, int, int]]:
@@ -720,12 +833,14 @@ class ToolRunner:
     """Invokes `visually-explain/bin/film`, `ffmpeg`, and `ffprobe` for a given checkout."""
 
     def __init__(self, checkout: Path, env_override: dict[str, str] | None = None,
-                 env_unset: set[str] | None = None, wrapper_dir: Path | None = None):
+                 env_unset: set[str] | None = None, wrapper_dir: Path | None = None,
+                 nix_wrap: bool = False):
         self.checkout = checkout.resolve()
         self.bin_film = self.checkout / "visually-explain" / "bin" / "film"
         if not self.bin_film.is_file():
             raise FileNotFoundError(f"no film binary at {self.bin_film}")
         self.env_override = dict(env_override or {})
+        self.nix_wrap = bool(nix_wrap and (self.checkout / "flake.nix").is_file() and shutil.which("nix"))
         own_venv = self.checkout / "visually-explain" / ".venv"
         fallback_venv = DEFAULT_TOOL / "visually-explain" / ".venv"
         if not own_venv.exists() and fallback_venv.exists() and "UV_PROJECT_ENVIRONMENT" not in self.env_override:
@@ -770,6 +885,22 @@ class ToolRunner:
             env["PATH"] = f"{self._wrapper_dir}:{env.get('PATH', '')}"
         return env
 
+    def _render_cmd(self, film_dir: Path, extra_args: list[str] | None = None) -> list[str]:
+        base_cmd = [str(self.bin_film), "render", str(film_dir), *(extra_args or [])]
+        if self.nix_wrap:
+            if self._wrapper_dir is not None:
+                return [
+                    "nix", "--extra-experimental-features", "nix-command flakes",
+                    "develop", f"{self.checkout}#visually-explain", "-c",
+                    "bash", "-c", 'export PATH="$1:$PATH"; shift; exec "$@"', "_",
+                    str(self._wrapper_dir), *base_cmd,
+                ]
+            return [
+                "nix", "--extra-experimental-features", "nix-command flakes",
+                "develop", f"{self.checkout}#visually-explain", "-c", *base_cmd,
+            ]
+        return base_cmd
+
     def render_observed(
         self,
         film_dir: Path,
@@ -779,7 +910,7 @@ class ToolRunner:
         timeout: int = 600,
         wrapper_log: Path | None = None,
     ) -> RenderEvidence:
-        """Run `bin/film render` with full folder snapshot, append-only times check, PATH wrappers, and CPU delta."""
+        """Run `bin/film render` in its own process group with snapshots, wrappers, CPU, load, and stray-proc check."""
         before_snap = _full_folder_snapshot(film_dir)
         before_size, before_sha = _times_jsonl_prefix(film_dir)
         run_env_extra = dict(extra_env or {})
@@ -792,23 +923,44 @@ class ToolRunner:
             if wrapper_log.exists():
                 wrapper_log.unlink()
         run_env_extra["VE_WRAPPER_LOG"] = str(wrapper_log)
-        cmd = [str(self.bin_film), "render", str(film_dir), *(extra_args or [])]
+        cmd = self._render_cmd(film_dir, extra_args)
         try:
+            start_load1 = os.getloadavg()[0]
             ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
             cpu0 = ru0.ru_utime + ru0.ru_stime
             t0 = time.monotonic()
-            proc = subprocess.run(
+            p = subprocess.Popen(
                 cmd,
                 cwd=str(self.checkout),
                 env=self._env(run_env_extra, unset_env, use_wrappers=True),
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout,
+                start_new_session=True,
             )
+            pgid = p.pid
+            try:
+                stdout, stderr = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.communicate()
+                raise
             elapsed = time.monotonic() - t0
             ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
             cpu_secs = max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0)
+            proc = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
+            # Snapshot delivered outputs immediately on exit & check for surviving processes in pgid
+            immediate_out_snap = _delivered_outputs_snapshot(film_dir)
+            stray_procs = _stray_pgrp_processes(pgid)
             if proc.returncode != 0:
+                for spid, _ in stray_procs:
+                    try:
+                        os.kill(spid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 raise RuntimeError(
                     f"render failed ({proc.returncode}) for {film_dir}:\n"
                     f"stdout: {proc.stdout[-800:]}\nstderr: {proc.stderr[-800:]}"
@@ -822,6 +974,10 @@ class ToolRunner:
         return RenderEvidence(
             wall_seconds=elapsed,
             cpu_seconds=cpu_secs,
+            start_load1=start_load1,
+            pgid=pgid,
+            stray_procs=stray_procs,
+            immediate_out_snap=immediate_out_snap,
             proc=proc,
             records=new_records,
             times_append_ok=times_ok,
@@ -2881,6 +3037,8 @@ def _run_scenario(
     repeat: int,
     require_inspect: bool = True,
     reverse_order: bool = False,
+    budget: dict[str, float] | None = None,
+    load_gate: float = LOAD_GATE,
 ) -> tuple[ScenarioResult, Path | None]:
     fixture = sc["fixture"].resolve()
     exp: Expectation = sc["expectation"]
@@ -2925,12 +3083,12 @@ def _run_scenario(
         extra_env: dict[str, str] | None = proxy.env() if proxy is not None else None
         unset_env: set[str] | None = None
 
-        def _measure_noop_cpu(rnr: ToolRunner, bdir: Path) -> float:
+        def _measure_noop_ref(rnr: ToolRunner, bdir: Path) -> tuple[float, float]:
             nd = _opaque_dir(work_root)
             shutil.copytree(bdir, nd)
             ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env)
             shutil.rmtree(nd, ignore_errors=True)
-            return ev.cpu_seconds
+            return ev.cpu_seconds, ev.wall_seconds
 
         tool_mutated = "mutate_tool" in sc
         special_mode = bool(
@@ -2982,10 +3140,12 @@ def _run_scenario(
         if tool_mutated:
             tool_copy = _copy_tool_checkout(inc_runner.checkout, _opaque_dir(work_root))
             active_inc_runner = ToolRunner(
-                tool_copy, inc_runner.env_override, inc_runner.env_unset, wrapper_dir=_opaque_dir(work_root),
+                tool_copy, inc_runner.env_override, inc_runner.env_unset,
+                wrapper_dir=_opaque_dir(work_root), nix_wrap=inc_runner.nix_wrap,
             )
             active_clean_runner = ToolRunner(
-                tool_copy, clean_runner.env_override, clean_runner.env_unset, wrapper_dir=_opaque_dir(work_root),
+                tool_copy, clean_runner.env_override, clean_runner.env_unset,
+                wrapper_dir=_opaque_dir(work_root), nix_wrap=clean_runner.nix_wrap,
             )
             base_dir = _opaque_dir(work_root)
             shutil.copytree(fixture, base_dir)
@@ -2994,7 +3154,7 @@ def _run_scenario(
                 base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
             )
             base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
-            base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir)
+            base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
             sc["mutate_tool"](tool_copy)
         else:
             active_inc_runner = inc_runner
@@ -3010,7 +3170,7 @@ def _run_scenario(
                     base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
                 )
                 base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
-                base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir)
+                base_noop_cpu, base_noop_wall = _measure_noop_ref(active_inc_runner, base_dir)
                 base_cache[cache_key] = {
                     "dir": base_dir,
                     "inspect": base_inspect,
@@ -3018,6 +3178,7 @@ def _run_scenario(
                     "decoded": base_decoded,
                     "decoded_errs": base_dec_errs,
                     "noop_cpu": base_noop_cpu,
+                    "noop_wall": base_noop_wall,
                 }
             bc = base_cache[cache_key]
             base_dir = bc["dir"]
@@ -3026,6 +3187,7 @@ def _run_scenario(
             base_decoded = bc["decoded"]
             base_dec_errs = bc["decoded_errs"]
             base_noop_cpu = bc["noop_cpu"]
+            base_noop_wall = bc["noop_wall"]
 
         notes: list[str] = []
 
@@ -3406,6 +3568,29 @@ def _run_scenario(
             if not ev.times_append_ok:
                 rep_ev_ch_errs.append("times.jsonl was truncated or rewritten instead of append-only")
 
+            # Process-group cleanup and post-exit output stability check (Step 6)
+            late_strays = _stray_pgrp_processes(ev.pgid)
+            all_strays = ev.stray_procs + [s for s in late_strays if s[0] not in {x[0] for x in ev.stray_procs}]
+            if all_strays:
+                all_consistent = False
+                msg = f"stray process(es) left running after render exit: {all_strays[:3]}"
+                rep_ev_ch_errs.append(msg)
+                if first_diff == "none":
+                    first_diff = f"{rep_tag}{msg}"
+                for spid, _ in all_strays:
+                    try:
+                        os.kill(spid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+            late_out_snap = _delivered_outputs_snapshot(inc_dir)
+            if ev.immediate_out_snap != late_out_snap:
+                all_consistent = False
+                msg = "delivered outputs changed after render exited (background work after exit)"
+                rep_ev_ch_errs.append(msg)
+                if first_diff == "none":
+                    first_diff = f"{rep_tag}{msg}"
+
             mut_errs = _check_folder_mutations(
                 ev.before_full_snap, ev.after_full_snap, derived, chapters,
                 offline_eleven=bool(sc.get("offline_eleven")),
@@ -3468,6 +3653,12 @@ def _run_scenario(
 
         wall_times = [ev.wall_seconds for _, ev, _, _ in rep_runs]
         cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
+        start_loads = [round(ev.start_load1, 2) for _, ev, _, _ in rep_runs]
+        wall_med = round(statistics.median(wall_times), 3)
+        time_ok, time_status = _evaluate_time_budget(
+            sc["id"], chapters, derived, wall_med, start_loads,
+            base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
+        )
         last_inc_dir, last_ev, _, _ = rep_runs[-1]
 
         res = ScenarioResult(
@@ -3491,10 +3682,13 @@ def _run_scenario(
             mp4_untouched=all_mp4_untouched,
             differs_from_base=any_differs_from_base,
             inspect_supported=inspect_ok,
-            wall_seconds=round(statistics.median(wall_times), 3),
+            wall_seconds=wall_med,
             all_wall_seconds=[round(t, 3) for t in wall_times],
             cpu_seconds=round(statistics.median(cpu_times), 3),
             all_cpu_seconds=[round(t, 3) for t in cpu_times],
+            start_loads=start_loads,
+            time_ok=time_ok,
+            time_status=time_status,
             wrapper_summary=dataclasses.asdict(last_ev.wrapper),
             evidence_failures=list(dict.fromkeys(evidence_failures)),
             build_order=build_order,
@@ -3510,21 +3704,29 @@ def _run_scenario(
 
 def _format_table(results: list[ScenarioResult]) -> str:
     header = (
-        f"{'id':<3} {'scenario':<30} {'ch-min':<6} {'s-min':<6} {'consist':<7} "
+        f"{'id':<4} {'scenario':<30} {'ch-min':<6} {'s-min':<6} {'consist':<7} {'time':<6} "
         f"{'wall(s)':>7} {'cpu(s)':>7} {'load':<15} {'detail'}"
     )
     lines = [header, "-" * len(header)]
     for r in results:
         if r.unavailable:
             lines.append(
-                f"{r.id:<3} {r.name:<30} {'UNAV':<6} {'UNAV':<6} {'UNAV':<7} "
+                f"{r.id:<4} {r.name:<30} {'UNAV':<6} {'UNAV':<6} {'UNAV':<7} {'UNAV':<6} "
                 f"{'-':>7} {'-':>7} {'-':<15} unavailable: {r.unavailable}"
             )
             continue
         load_str = f"{r.loadavg[0]:.2f}/{r.loadavg[1]:.2f}/{r.loadavg[2]:.2f}"
+        if r.time_ok:
+            t_col = "PASS"
+        elif r.time_status.startswith("not timed:"):
+            t_col = "NOTMD"
+        else:
+            t_col = "FAIL"
         detail_parts = []
         if r.build_order == "clean-first":
             detail_parts.append("order=clean-first")
+        if not r.time_ok:
+            detail_parts.append(r.time_status)
         if not r.consistent:
             detail_parts.append(f"diff={r.first_diff}")
         if r.unexpected_steps:
@@ -3539,48 +3741,49 @@ def _format_table(results: list[ScenarioResult]) -> str:
         if not detail_parts:
             detail_parts.append("ok")
         lines.append(
-            f"{r.id:<3} {r.name:<30} "
+            f"{r.id:<4} {r.name:<30} "
             f"{'PASS' if r.chapter_minimal else 'FAIL':<6} "
             f"{'PASS' if r.sentence_minimal else 'FAIL':<6} "
             f"{'PASS' if r.consistent else 'FAIL':<7} "
+            f"{t_col:<6} "
             f"{r.wall_seconds:>7.2f} {r.cpu_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
         )
     lines.append("")
     lines.append("derived necessary sets:")
     for r in results:
         if r.unavailable:
-            lines.append(f"  {r.id:<3} [{r.fixture}] unavailable: {r.unavailable}")
+            lines.append(f"  {r.id:<4} [{r.fixture}] unavailable: {r.unavailable}")
             continue
         extra_notes = [n for n in r.notes if n.startswith("note:")]
         order_tag = " [clean-first]" if r.build_order == "clean-first" else ""
         suffix = f" | {'; '.join(extra_notes)}" if extra_notes else ""
-        lines.append(f"  {r.id:<3} [{r.fixture}]{order_tag} {r.derived.summary}{suffix}")
+        lines.append(f"  {r.id:<4} [{r.fixture}]{order_tag} {r.derived.summary}{suffix}")
     return "\n".join(lines)
 
 
 def _format_against_table(pairs: list[tuple[ScenarioResult, ScenarioResult, bool, str, bool]]) -> str:
     header = (
-        f"{'id':<3} {'scenario':<30} "
-        f"{'tool(ch/s/c/wall)':<21} {'against(ch/s/c/wall)':<21} {'equal':<6} {'detail'}"
+        f"{'id':<4} {'scenario':<30} "
+        f"{'tool(ch/s/c/t/wall)':<23} {'against(ch/s/c/t/wall)':<23} {'equal':<6} {'detail'}"
     )
     lines = [header, "-" * len(header)]
     for ra, rb, eq, diff, insp_both in pairs:
         if ra.unavailable or rb.unavailable:
             why = ra.unavailable or rb.unavailable
-            lines.append(f"{ra.id:<3} {ra.name:<30} {'UNAV':<21} {'UNAV':<21} {'UNAV':<6} unavailable: {why}")
+            lines.append(f"{ra.id:<4} {ra.name:<30} {'UNAV':<23} {'UNAV':<23} {'UNAV':<6} unavailable: {why}")
             continue
         ta = (
             f"{'P' if ra.chapter_minimal else 'F'}/{'P' if ra.sentence_minimal else 'F'}/"
-            f"{'P' if ra.consistent else 'F'}/{ra.wall_seconds:>6.2f}s"
+            f"{'P' if ra.consistent else 'F'}/{'P' if ra.time_ok else 'F'}/{ra.wall_seconds:>6.2f}s"
         )
         tb = (
             f"{'P' if rb.chapter_minimal else 'F'}/{'P' if rb.sentence_minimal else 'F'}/"
-            f"{'P' if rb.consistent else 'F'}/{rb.wall_seconds:>6.2f}s"
+            f"{'P' if rb.consistent else 'F'}/{'P' if rb.time_ok else 'F'}/{rb.wall_seconds:>6.2f}s"
         )
         mode = "svg+mp4" if insp_both else "framemd5+md5"
         detail = f"{mode}" if eq else f"{mode}; diff={diff}"
         lines.append(
-            f"{ra.id:<3} {ra.name:<30} {ta:<21} {tb:<21} {'YES' if eq else 'NO':<6} {detail}"
+            f"{ra.id:<4} {ra.name:<30} {ta:<23} {tb:<23} {'YES' if eq else 'NO':<6} {detail}"
         )
     return "\n".join(lines)
 
@@ -3592,9 +3795,9 @@ def exit_verdict(
     make_check_summary: str | None = None,
     make_check_passed: bool | None = None,
 ) -> tuple[int, str]:
-    """Compute final exit code (0/1) and summary line strictly following the chosen unit.
+    """Compute final exit code (0/1) and summary line strictly following the chosen unit and time verdict.
 
-    Unavailable scenarios count as not passed without being labelled tool failures.
+    Unavailable and untimed (high-load) scenarios count as not passed without being labelled tool failures.
     """
     if unit not in ("sentence", "chapter"):
         raise ValueError(f"unknown unit {unit!r}: expected 'sentence' or 'chapter'")
@@ -3606,13 +3809,21 @@ def exit_verdict(
     else:
         n_min = sum(1 for r in avail if r.chapter_minimal)
     n_cons = sum(1 for r in avail if r.consistent)
+    n_time_ok = sum(1 for r in avail if r.time_ok)
+    n_not_timed = sum(1 for r in avail if not r.time_ok and r.time_status.startswith("not timed:"))
+    n_over_budget = sum(1 for r in avail if not r.time_ok and not r.time_status.startswith("not timed:"))
     one_word = next((f"{r.wall_seconds:.2f}" for r in avail if r.id == "a"), "n/a")
     summary = (
         f"incremental ({unit}): {n_min} of {n_tot} scenarios minimal, "
-        f"{n_cons} of {n_tot} consistent, one word changed: {one_word} s"
+        f"{n_cons} of {n_tot} consistent, {n_time_ok} of {n_tot} on time, "
+        f"one word changed: {one_word} s"
     )
     if n_unavail:
         summary += f", unavailable: {n_unavail}"
+    if n_not_timed:
+        summary += f", not timed: {n_not_timed}"
+    if n_over_budget:
+        summary += f", over budget: {n_over_budget}"
     all_eq = True
     if against_pairs:
         avail_pairs = [p for p in against_pairs if not (p[0].unavailable or p[1].unavailable)]
@@ -3626,6 +3837,7 @@ def exit_verdict(
         and n_unavail == 0
         and n_min == n_tot
         and n_cons == n_tot
+        and n_time_ok == n_tot
         and all_eq
         and (make_check_passed is not False)
     )
@@ -3638,14 +3850,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--against", type=Path, help="Second checkout to compare outputs and timings against")
     p.add_argument("--unit", choices=("sentence", "chapter"), default="sentence",
                    help="Unit for exit code and final summary line (default: sentence); both columns are always printed")
-    p.add_argument("--seed", type=int, default=None, help="Random seed for picking chapter/sentence/word variants")
+    p.add_argument("--budget", default="one_word=2.0,no_change=1.5,margin=0.3",
+                   help="Time budget table in seconds (default: one_word=2.0,no_change=1.5,margin=0.3)")
+    p.add_argument("--load-gate", type=float, default=LOAD_GATE,
+                   help=f"Refuse to judge time when 1m load > this value (default: {LOAD_GATE})")
+    p.add_argument("--nix-wrap", action="store_true", default=None,
+                   help="Wrap timed renders in `nix develop <tool>#visually-explain -c ...` (auto when outside IN_NIX_SHELL)")
+    p.add_argument("--no-nix-wrap", dest="nix_wrap", action="store_false",
+                   help="Invoke bin/film directly without outer `nix develop` wrapper")
+    p.add_argument("--seed", type=int, default=None, help="Random seed for seeded scenario variants")
     p.add_argument("--only", help="Comma-separated scenario IDs to run (e.g. a,g,l)")
     p.add_argument("--film", type=Path, help="Override primary film folder (defaults to fixtures/five-chapter)")
     p.add_argument("--eleven-cache", type=Path, default=DEFAULT_ELEVEN_CACHE,
                    help="Path to kept ElevenLabs answers folder (default: ~/drafts/.../eleven/dns/elevenlabs_cache)")
     p.add_argument("--json", type=Path, dest="json_out", help="Write full structured report as JSON")
-    p.add_argument("--repeat", type=int, default=3, help="Repeats of incremental render for median wall time (default: 3)")
+    p.add_argument("--repeat", type=int, default=None,
+                   help="Repeats of incremental render for median wall time (default: 5 for 5-chapter scenario a, 3 for others)")
     args = p.parse_args(argv)
+
+    budget = _parse_budget(args.budget)
+    use_nix_wrap = (not bool(os.environ.get("IN_NIX_SHELL"))) if args.nix_wrap is None else bool(args.nix_wrap)
 
     primary_fixture = (args.film or (FIXTURES / "five-chapter")).resolve()
     screen_fixture = (FIXTURES / "five-chapter-screen").resolve()
@@ -3690,16 +3914,28 @@ def main(argv: list[str] | None = None) -> int:
             env_inc_a = work_root / "ei_a"
             env_cln_a = work_root / "ec_a"
             env_roots.extend([env_inc_a, env_cln_a])
-            runner_inc_a = ToolRunner(args.tool, env_override=_make_isolated_env(env_inc_a), wrapper_dir=work_root / "w_ia")
-            runner_cln_a = ToolRunner(args.tool, env_override=_make_isolated_env(env_cln_a), wrapper_dir=work_root / "w_ca")
+            runner_inc_a = ToolRunner(
+                args.tool, env_override=_make_isolated_env(env_inc_a),
+                wrapper_dir=work_root / "w_ia", nix_wrap=use_nix_wrap,
+            )
+            runner_cln_a = ToolRunner(
+                args.tool, env_override=_make_isolated_env(env_cln_a),
+                wrapper_dir=work_root / "w_ca", nix_wrap=False,
+            )
 
             runner_inc_b = runner_cln_b = None
             if args.against:
                 env_inc_b = work_root / "ei_b"
                 env_cln_b = work_root / "ec_b"
                 env_roots.extend([env_inc_b, env_cln_b])
-                runner_inc_b = ToolRunner(args.against, env_override=_make_isolated_env(env_inc_b), wrapper_dir=work_root / "w_ib")
-                runner_cln_b = ToolRunner(args.against, env_override=_make_isolated_env(env_cln_b), wrapper_dir=work_root / "w_cb")
+                runner_inc_b = ToolRunner(
+                    args.against, env_override=_make_isolated_env(env_inc_b),
+                    wrapper_dir=work_root / "w_ib", nix_wrap=use_nix_wrap,
+                )
+                runner_cln_b = ToolRunner(
+                    args.against, env_override=_make_isolated_env(env_cln_b),
+                    wrapper_dir=work_root / "w_cb", nix_wrap=False,
+                )
 
             base_cache_a: dict[tuple, dict] = {}
             clean_base_cache_a: dict[tuple, dict] = {}
@@ -3708,15 +3944,22 @@ def main(argv: list[str] | None = None) -> int:
 
             for sc in scenarios:
                 rev = (sc["id"] == reversed_id)
+                sc_meta = _parse_plan_meta(sc["fixture"].resolve())
+                if args.repeat is not None:
+                    sc_rep = max(1, args.repeat)
+                else:
+                    sc_rep = 5 if (sc["id"] == "a" and sc_meta["chapters"] == 5) else 3
                 res_a, inc_a = _run_scenario(
                     sc, runner_inc_a, runner_cln_a, base_cache_a, clean_base_cache_a,
-                    work_root / "tool_a", max(1, args.repeat), require_inspect=True, reverse_order=rev,
+                    work_root / "tool_a", sc_rep, require_inspect=True, reverse_order=rev,
+                    budget=budget, load_gate=args.load_gate,
                 )
                 results.append(res_a)
                 if runner_inc_b is not None and runner_cln_b is not None:
                     res_b, inc_b = _run_scenario(
                         sc, runner_inc_b, runner_cln_b, base_cache_b, clean_base_cache_b,
-                        work_root / "tool_b", max(1, args.repeat), require_inspect=False, reverse_order=rev,
+                        work_root / "tool_b", sc_rep, require_inspect=False, reverse_order=rev,
+                        budget=budget, load_gate=args.load_gate,
                     )
                     if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
                         against_pairs.append((res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False))
