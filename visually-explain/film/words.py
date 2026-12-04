@@ -278,49 +278,62 @@ def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None) -> d
     return call_once()
 
 
+def _voice_boundary(fn):
+    """Turn any unexpected non-VoiceError exception from ElevenLabs handling into a one-line VoiceError with class name only."""
+    try:
+        return fn()
+    except VoiceError:
+        raise
+    except Exception as e:
+        raise VoiceError(f"ElevenLabs voice failed ({type(e).__name__})") from None
+
+
 def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
     """Validate and decode ElevenLabs' JSON answer (24 kHz 16-bit PCM + character alignment) into (audio, tokens)."""
-    if not isinstance(resp, dict) or not isinstance(resp.get("audio_base64"), str) or not isinstance(resp.get("alignment"), dict):
-        raise VoiceError("ElevenLabs returned a response without valid audio_base64 and alignment")
-    al = resp["alignment"]
-    chars, starts, ends = al.get("characters"), al.get("character_start_times_seconds"), al.get("character_end_times_seconds")
-    if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
-        raise VoiceError("ElevenLabs alignment characters have the wrong shape")
-    got = "".join(chars)
-    if got != text:
-        raise VoiceError(
-            f"ElevenLabs alignment text does not match the sentence sent (got {len(got)} chars, expected {len(text)})"
-        )
-    if not isinstance(starts, list) or not isinstance(ends, list) or len(starts) != len(chars) or len(ends) != len(chars):
-        raise VoiceError("ElevenLabs alignment timestamps do not match its characters")
-    try:
-        pcm = base64.b64decode(resp["audio_base64"], validate=True)
-        if not pcm or len(pcm) % 2:
-            raise ValueError
-        audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768.0
-    except Exception:
-        raise VoiceError("ElevenLabs returned empty or unreadable PCM audio") from None
-    dur, fs, fe = len(audio) / RATE, [], []
-    for s, e in zip(starts, ends):
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (s, e)):
-            raise VoiceError("ElevenLabs alignment contains a non-numeric or non-finite timestamp")
-        sf, ef = float(s), float(e)
-        if sf < 0.0 or ef < sf or sf > dur + 1e-6 or ef > dur + 0.1 or (fs and (sf < fs[-1] - 1e-6 or ef < fe[-1] - 1e-6)):
-            raise VoiceError("ElevenLabs alignment timestamps are reversed, out of order, or outside the audio")
-        fs.append(sf), fe.append(ef)
-    toks, i = [], 0
-    while i < len(chars):
-        if chars[i].isalnum():
-            j = i
-            while j < len(chars) and (chars[j].isalnum() or (chars[j] in "'’-" and j + 1 < len(chars) and chars[j + 1].isalnum())):
-                j += 1
-            if fe[j - 1] > dur + 1e-6:
-                raise VoiceError("ElevenLabs alignment word timestamp lies outside the audio")
-            toks.append((text[i:j], fs[i] + LAG, fe[j - 1] + LAG))  # +LAG cancels finish()'s -LAG for Kokoro
-            i = j
-        else:
-            i += 1
-    return audio, toks
+    def run() -> tuple[np.ndarray, list]:
+        if not isinstance(resp, dict) or not isinstance(resp.get("audio_base64"), str) or not isinstance(resp.get("alignment"), dict):
+            raise VoiceError("ElevenLabs returned a response without valid audio_base64 and alignment")
+        al = resp["alignment"]
+        chars, starts, ends = al.get("characters"), al.get("character_start_times_seconds"), al.get("character_end_times_seconds")
+        if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
+            raise VoiceError("ElevenLabs alignment characters have the wrong shape")
+        got = "".join(chars)
+        if got != text:
+            raise VoiceError(
+                f"ElevenLabs alignment text does not match the sentence sent (got {len(got)} chars, expected {len(text)})"
+            )
+        if not isinstance(starts, list) or not isinstance(ends, list) or len(starts) != len(chars) or len(ends) != len(chars):
+            raise VoiceError("ElevenLabs alignment timestamps do not match its characters")
+        try:
+            pcm = base64.b64decode(resp["audio_base64"], validate=True)
+            if not pcm or len(pcm) % 2:
+                raise ValueError
+            audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768.0
+        except Exception:
+            raise VoiceError("ElevenLabs returned empty or unreadable PCM audio") from None
+        dur, fs, fe = len(audio) / RATE, [], []
+        for s, e in zip(starts, ends):
+            if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (s, e)):
+                raise VoiceError("ElevenLabs alignment contains a non-numeric or non-finite timestamp")
+            sf, ef = float(s), float(e)
+            if sf < 0.0 or ef < sf or sf > dur + 1e-6 or ef > dur + 0.1 or (fs and (sf < fs[-1] - 1e-6 or ef < fe[-1] - 1e-6)):
+                raise VoiceError("ElevenLabs alignment timestamps are reversed, out of order, or outside the audio")
+            fs.append(sf), fe.append(ef)
+        toks, i = [], 0
+        while i < len(chars):
+            if chars[i].isalnum():
+                j = i
+                while j < len(chars) and (chars[j].isalnum() or (chars[j] in "'’-" and j + 1 < len(chars) and chars[j + 1].isalnum())):
+                    j += 1
+                if fe[j - 1] > dur + 1e-6:
+                    raise VoiceError("ElevenLabs alignment word timestamp lies outside the audio")
+                toks.append((text[i:j], fs[i] + LAG, fe[j - 1] + LAG))  # +LAG cancels finish()'s -LAG for Kokoro
+                i = j
+            else:
+                i += 1
+        return audio, toks
+
+    return _voice_boundary(run)
 
 
 def _write_cache(path: Path, write_fn) -> None:
@@ -329,18 +342,71 @@ def _write_cache(path: Path, write_fn) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-        with open(tmp, "wb") as f: write_fn(f)
+        with open(tmp, "wb") as f:
+            write_fn(f)
         os.replace(tmp, path)
     except OSError as e:
         if tmp is not None:
-            try: tmp.unlink(missing_ok=True)
-            except OSError: pass
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise VoiceError(f"cannot write voice cache {path.parent}: {e.strerror or 'write failed'}") from None
+    except BaseException:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 
 def _read_eleven_cache(text: str, cf: Path) -> tuple[np.ndarray, list]:
-    try: return _decode_eleven(text, json.loads(cf.read_text()))
-    except (OSError, ValueError): raise VoiceError(f"broken ElevenLabs cache entry {cf}") from None
+    def run() -> tuple[np.ndarray, list]:
+        try:
+            data = json.loads(cf.read_text())
+        except (OSError, ValueError):
+            raise VoiceError(f"broken ElevenLabs cache entry {cf}") from None
+        return _decode_eleven(text, data)
+
+    return _voice_boundary(run)
+
+
+def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
+    """Read and validate a processed `.cache/voice/*.npz` entry; discard and return None if unusable."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        with np.load(path) as z:
+            audio = np.array(z["audio"], copy=True)
+            raw_tokens = json.loads(str(z["tokens"]))
+        if (
+            audio.ndim != 1
+            or len(audio) == 0
+            or not np.issubdtype(audio.dtype, np.floating)
+            or not bool(np.all(np.isfinite(audio)))
+            or not isinstance(raw_tokens, list)
+        ):
+            raise ValueError("invalid cached audio or tokens")
+        dur = len(audio) / RATE
+        tokens = []
+        for item in raw_tokens:
+            if not isinstance(item, (list, tuple)) or len(item) != 3:
+                raise ValueError("invalid cached token shape")
+            tok, s, e = item
+            if not isinstance(tok, str) or isinstance(s, bool) or isinstance(e, bool):
+                raise ValueError("invalid cached token types")
+            sf, ef = float(s), float(e)
+            if not (math.isfinite(sf) and math.isfinite(ef) and 0.0 <= sf <= ef <= dur + 1.0):
+                raise ValueError("invalid cached token times")
+            tokens.append((tok, sf, ef))
+        return audio, tokens
+    except Exception:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_dir: Path,
@@ -348,7 +414,8 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
     """One sentence spoken by ElevenLabs, locked per key across processes and cached as raw JSON."""
     body = eleven_body(voice, text, previous_text)
     cf = cache_dir / f"{eleven_cache_key(voice.voice_id, body)}.json"
-    if cf.is_file(): return _read_eleven_cache(text, cf)
+    if cf.is_file():
+        return _read_eleven_cache(text, cf)
     _stopped(stop)
     with _lock_for(_CACHE_LOCKS, cf.resolve()):
         _stopped(stop)
@@ -358,13 +425,17 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
         except OSError as e:
             raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'write failed'}") from None
         with lf:
-            try: fcntl.flock(lf, fcntl.LOCK_EX)
-            except OSError as e: raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'lock failed'}") from None
-            if cf.is_file(): return _read_eleven_cache(text, cf)
+            try:
+                fcntl.flock(lf, fcntl.LOCK_EX)
+            except OSError as e:
+                raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'lock failed'}") from None
+            if cf.is_file():
+                return _read_eleven_cache(text, cf)
             resp = _eleven_request(voice, body, key_fn=key_fn, stop=stop)
             audio, tokens = _decode_eleven(text, resp)
             _write_cache(cf, lambda f: f.write(json.dumps(resp).encode()))
-            if on_paid: on_paid(len(text))
+            if on_paid:
+                on_paid(len(text))
             return audio, tokens
 
 
@@ -375,26 +446,40 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
     cache) under a key made from the engine, text, voice and settings (or model revisions for local),
     so a redo speaks only the sentences that changed and local/ElevenLabs caches never collide."""
-    if voice is None or voice.is_local:
+    is_local = voice is None or voice.is_local
+    if is_local:
         key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
     else:
         key = hashlib.sha256(json.dumps([
             "elevenlabs", voice.voice_id, voice.model, voice.stability, voice.similarity_boost, text, previous_text,
         ]).encode()).hexdigest()
     path = keep / f"{key[:40]}.npz"
-    try:
-        with np.load(path) as z:
-            audio, tokens = z["audio"], [tuple(t) for t in json.loads(str(z["tokens"]))]
-    except (FileNotFoundError, ValueError, KeyError, OSError):
-        if voice is None or voice.is_local:
+
+    def run_speak() -> Spoken:
+        cached = _load_voice_cache(path)
+        if cached is not None:
+            try:
+                samples, tokens = finish(*cached)
+                starts, ends = align(text, words, tokens)
+                return Spoken(samples, starts, ends)
+            except Exception:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if is_local:
             audio, tokens = _ask(text)
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
             audio, tokens = _ask_eleven(text, voice, previous_text, cache_dir, on_paid=on_paid, key_fn=key_fn, stop=stop)
         _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
-    samples, tokens = finish(audio, tokens)
-    starts, ends = align(text, words, tokens)
-    return Spoken(samples, starts, ends)
+        samples, tokens = finish(audio, tokens)
+        starts, ends = align(text, words, tokens)
+        return Spoken(samples, starts, ends)
+
+    if is_local:
+        return run_speak()
+    return _voice_boundary(run_speak)
 
 
 def finish(audio: np.ndarray, tokens: list) -> tuple[np.ndarray, list]:

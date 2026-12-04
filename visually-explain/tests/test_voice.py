@@ -379,6 +379,52 @@ def test_decision2_failures_all_end_in_one_line_through_cli(monkeypatch, tmp_pat
                           "character_start_times_seconds": [None] + [0.05] * 33,
                           "character_end_times_seconds": [0.1] * 34},
         }).encode())))
+    # Fix C: 401-digit integer timestamp -> one-line VoiceError naming OverflowError, nothing from exception text
+    d_big = _make_disk_film(tmp_path / "d2_huge_int_401", {1: _sized_chapter(12, 10)}, voice=spuds)
+    def huge_int_reply(req, *a, **k):
+        rep = eleven_reply(json.loads(req.data)["text"])
+        rep["alignment"]["character_end_times_seconds"][0] = 10**400  # 401 digits
+        return FakeResp(json.dumps(rep).encode())
+    monkeypatch.setattr(urllib.request, "urlopen", huge_int_reply)
+    code, out, err = _run_cli(monkeypatch, ["render", d_big], capfd)
+    assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert "OverflowError" in err and "too large" not in err
+    assert not list((d_big / "elevenlabs_cache").glob("*.json")) if (d_big / "elevenlabs_cache").exists() else True
+    assert not list((d_big / ".cache" / "voice").glob("*.npz")) if (d_big / ".cache" / "voice").exists() else True
+
+    # Fix C: processed .npz with a NaN end beside a good raw answer is thrown away and rebuilt, nothing paid
+    d_nan = _make_disk_film(tmp_path / "d2_nan_npz_rebuild", {1: _sized_chapter(12, 10)}, voice=spuds)
+    sent0 = "Tag table w0 w1 w2 w3 w4 w5 w6 s0."
+    keep_nan, ec_nan = d_nan / ".cache" / "voice", d_nan / "elevenlabs_cache"
+    good_raw = eleven_reply(sent0)
+    ec_nan.mkdir(parents=True, exist_ok=True)
+    body0 = words.eleven_body(spuds, sent0, None)
+    (ec_nan / f"{words.eleven_cache_key(spuds.voice_id, body0)}.json").write_text(json.dumps(good_raw))
+    npz_key = hashlib.sha256(json.dumps([
+        "elevenlabs", spuds.voice_id, spuds.model, spuds.stability, spuds.similarity_boost, sent0, None,
+    ]).encode()).hexdigest()[:40]
+    keep_nan.mkdir(parents=True, exist_ok=True)
+    good_audio = np.frombuffer(base64.b64decode(good_raw["audio_base64"]), "<i2").astype(np.float32) / 32768.0
+    np.savez(keep_nan / f"{npz_key}.npz", audio=good_audio, tokens=json.dumps([["Tag", 0.05, float("nan")]]))
+    paid_nan = []
+    monkeypatch.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("must rebuild from raw cache without paying"))
+    monkeypatch.setattr(words, "eleven_key", lambda: None)
+    rebuilt = words.speak(sent0, story.split_words(sent0), keep_nan, voice=spuds, eleven_cache=ec_nan, on_paid=paid_nan.append)
+    assert paid_nan == [] and all(math.isfinite(e) for e in rebuilt.ends) and len(rebuilt.starts) == len(story.split_words(sent0))
+    # Rebuilt .npz is valid on disk and reused without touching raw cache again
+    for p in ec_nan.glob("*.json"):
+        p.unlink()
+    rebuilt2 = words.speak(sent0, story.split_words(sent0), keep_nan, voice=spuds, eleven_cache=ec_nan, on_paid=paid_nan.append)
+    assert paid_nan == [] and np.array_equal(rebuilt.samples, rebuilt2.samples)
+
+    # Fix C: any other unexpected exception during ElevenLabs processing becomes one-line VoiceError with class name only
+    (ec_nan / f"{words.eleven_cache_key(spuds.voice_id, body0)}.json").write_text(json.dumps(good_raw))
+    with monkeypatch.context() as mp:
+        mp.setattr(words, "finish", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("SECRET_INTERNAL_DETAIL")))
+        with pytest.raises(words.VoiceError) as exc:
+            words.speak(sent0, story.split_words(sent0), keep_nan, voice=spuds, eleven_cache=ec_nan)
+        assert "RuntimeError" in str(exc.value) and "SECRET_INTERNAL_DETAIL" not in str(exc.value)
+        assert len(str(exc.value).splitlines()) == 1
     check_cli("unwritable_eleven_cache", lambda d: (
         (d / "elevenlabs_cache").write_text("file blocking dir"),
         monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: FakeResp(json.dumps(eleven_reply(
