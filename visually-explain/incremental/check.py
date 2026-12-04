@@ -30,6 +30,10 @@ DEFAULT_ELEVEN_CACHE = Path.home() / "drafts" / "studio-rewrite" / "build" / "el
 
 GLUE_STEPS = re.compile(r"^ch\d+ (?:write|cast)$")
 BUILD_STEP = re.compile(r"^(?:ch\d+ (?:stage|frames|audio|file)|film)$")
+COSTLY_STEP = re.compile(r"^(?:ch\d+ (?:speak|frames|audio|file)|film)$")
+CHEAP_STEP = re.compile(r"^(?:ch\d+ stage|draw [a-z][a-z0-9_]*|plan|look|parse)$")
+DEFAULT_UNIT_FRAMES = 60
+MAX_UNIT_FRAMES = 120
 
 SAME_LENGTH_SWAPS = {
     "small": "brief",
@@ -128,6 +132,22 @@ class Expectation:
     expect_differs_from_base: bool = True
 
 
+@dataclass(frozen=True)
+class DerivedPermission:
+    """Necessary work derived from base vs clean outputs and start_from vs clean files."""
+    spoken_sentences: dict[int, list[int]]
+    necessary_frames: dict[int, list[int]]
+    frame_runs: dict[int, list[tuple[int, int]]]
+    chapter_total_frames: dict[int, int]
+    frame_diff_source: dict[int, str]
+    sound_changed: list[int]
+    file_changed: list[int]
+    film_changed: bool
+    permitted_costly: frozenset[str]
+    permitted_cheap: frozenset[str]
+    summary: str
+
+
 @dataclass
 class ScenarioResult:
     id: str
@@ -135,6 +155,7 @@ class ScenarioResult:
     fixture: str
     variant: str
     expectation: Expectation
+    derived: DerivedPermission
     ran_steps: list[str]
     ran_build_steps: list[str]
     duplicate_steps: list[str]
@@ -543,16 +564,392 @@ def _chapter_sentence_count(film_dir: Path, ch_n: int) -> int:
     return sum(1 for l in lines if l.startswith("S "))
 
 
+def _parse_chapter_sentences(ch_path: Path) -> list[str]:
+    """Extract spoken sentence texts from a chN.txt file, matching story.parse_chapter."""
+    if not ch_path.is_file():
+        return []
+    out = []
+    for raw in ch_path.read_text().splitlines():
+        line = raw.rstrip()
+        if line.startswith("S "):
+            body = line[2:].strip()
+            if body:
+                out.append(re.sub(r"\*([^*]+)\*", r"\1", body))
+    return out
+
+
+def _read_voice_spec(film_dir: Path) -> tuple[bool, str]:
+    """Return (is_local, canonical_spec) from voice.txt (default local)."""
+    vp = film_dir / "voice.txt"
+    if not vp.is_file():
+        return True, "local"
+    lines = [ln.strip() for ln in vp.read_text().splitlines() if ln.strip()]
+    if not lines:
+        return True, "local"
+    spec = " ".join(lines[0].split())
+    return spec == "local", spec
+
+
+def _chapter_spoken_inputs(film_dir: Path, ch_n: int) -> list[tuple[str, str, str | None]]:
+    """Per-sentence spoken input tuple: (text, voice_spec, prev_text_or_None)."""
+    is_local, spec = _read_voice_spec(film_dir)
+    sents = _parse_chapter_sentences(film_dir / f"ch{ch_n}.txt")
+    return [
+        (text, spec, None if (is_local or idx == 0) else sents[idx - 1])
+        for idx, text in enumerate(sents)
+    ]
+
+
+def _contiguous_runs(indices: list[int]) -> list[tuple[int, int]]:
+    """Collapse sorted integer indices into half-open [lo, hi) contiguous runs."""
+    if not indices:
+        return []
+    runs: list[tuple[int, int]] = []
+    lo = hi = indices[0]
+    for x in indices[1:]:
+        if x == hi + 1:
+            hi = x
+        else:
+            runs.append((lo, hi + 1))
+            lo = hi = x
+    runs.append((lo, hi + 1))
+    return runs
+
+
+def _chapter_uses(film_dir: Path, meta: dict, ch_n: int) -> tuple[set[str], set[str], set[str]]:
+    """Return (drawings, screens, figures) referenced by chN.txt."""
+    p = film_dir / f"ch{ch_n}.txt"
+    if not p.is_file():
+        return set(), set(), set()
+    named: set[str] = set()
+    used_figs: set[str] = set()
+    for raw in p.read_text().splitlines():
+        line = raw.rstrip()
+        if line.startswith("> "):
+            body = line[2:].strip()
+            if body == "hold":
+                continue
+            for m in re.finditer(r"\b([a-z][a-z0-9_]*)(?::[\w-]+)?(?:\.| ->| --)", body):
+                named.add(m.group(1))
+            for m in re.finditer(r"(?:->|--)\s+([a-z][a-z0-9_]*)", body):
+                if m.group(1) != "home":
+                    named.add(m.group(1))
+        elif line.startswith("B "):
+            for fid in meta["figures"]:
+                if re.search(rf"\b{re.escape(fid)}\b", line):
+                    used_figs.add(fid)
+    drawings = {m for m in named if m in meta["cast_poses"] and m not in meta["screens"]}
+    screens = {m for m in named if m in meta["screens"]}
+    figs = used_figs | {m for m in named if m in meta["figures"]}
+    return drawings, screens, figs
+
+
+def _plan_cast_lines(film_dir: Path) -> dict[str, str]:
+    """Return map of cast member id -> raw C line from plan.txt."""
+    p = film_dir / "plan.txt"
+    if not p.is_file():
+        return {}
+    out = {}
+    for line in p.read_text().splitlines():
+        if line.startswith("C "):
+            cid = line[2:].split("|", 1)[0].strip()
+            if cid:
+                out[cid] = line
+    return out
+
+
+def _derive_permission(
+    base_dir: Path,
+    start_from: Path,
+    clean_dir: Path,
+    prior_dirs: list[Path],
+    chapters: int,
+    base_inspect: dict | None,
+    clean_inspect: dict | None,
+    runner: ToolRunner,
+    tool_mutated: bool = False,
+) -> DerivedPermission:
+    """Derive permitted costly and cheap work strictly from base vs clean outputs and prior cached states."""
+    meta = _parse_plan_meta(clean_dir)
+
+    # 1. Spoken inputs already present in any prior built state in this folder's cache
+    prior_spoken: set[tuple[str, str, str | None]] = set()
+    for pdir in prior_dirs:
+        p_meta = _parse_plan_meta(pdir)
+        for n in range(1, p_meta["chapters"] + 1):
+            prior_spoken.update(_chapter_spoken_inputs(pdir, n))
+
+    spoken_sentences: dict[int, list[int]] = {}
+    for n in range(1, chapters + 1):
+        inps = _chapter_spoken_inputs(clean_dir, n)
+        needed = [idx for idx, inp in enumerate(inps) if inp not in prior_spoken]
+        if needed:
+            spoken_sentences[n] = needed
+
+    base_by_ch = {c["chapter"]: c for c in (base_inspect or {}).get("chapters", [])}
+    clean_by_ch = {c["chapter"]: c for c in (clean_inspect or {}).get("chapters", [])}
+
+    necessary_frames: dict[int, list[int]] = {}
+    frame_runs: dict[int, list[tuple[int, int]]] = {}
+    chapter_total_frames: dict[int, int] = {}
+    frame_diff_source: dict[int, str] = {}
+    sound_changed: list[int] = []
+    file_changed: list[int] = []
+
+    clean_is_already_cached = (clean_dir == base_dir)
+
+    for n in range(1, chapters + 1):
+        base_mp4 = base_dir / f"ch{n}.mp4"
+        start_mp4 = start_from / f"ch{n}.mp4"
+        clean_mp4 = clean_dir / f"ch{n}.mp4"
+
+        b_ch = base_by_ch.get(n)
+        c_ch = clean_by_ch.get(n)
+
+        if clean_is_already_cached:
+            if c_ch is not None:
+                chapter_total_frames[n] = int(c_ch["frames"])
+            elif clean_mp4.is_file():
+                chapter_total_frames[n] = len(runner.framemd5(clean_mp4, "v"))
+            else:
+                chapter_total_frames[n] = 0
+            nec: list[int] = []
+            snd_diff = False
+            src = "cached"
+        elif b_ch is not None and c_ch is not None:
+            bh = b_ch["svg_hashes"]
+            ch_h = c_ch["svg_hashes"]
+            chapter_total_frames[n] = len(ch_h)
+            diffs = [i for i in range(min(len(bh), len(ch_h))) if bh[i] != ch_h[i]]
+            if len(bh) != len(ch_h):
+                first_d = diffs[0] if diffs else min(len(bh), len(ch_h))
+                nec = list(range(first_d, len(ch_h)))
+                if not nec and len(ch_h) > 0:
+                    nec = [len(ch_h) - 1]
+            else:
+                nec = diffs
+            src = "svg"
+            snd_diff = (
+                b_ch["sound_sha256"] != c_ch["sound_sha256"]
+                or b_ch["fx_sha256"] != c_ch["fx_sha256"]
+                or b_ch["sound_samples"] != c_ch["sound_samples"]
+            )
+            # If SVGs/sound samples match but rendered MP4 media differs (e.g. font/raster change), use decoded media
+            if not nec and base_mp4.is_file() and clean_mp4.is_file():
+                if _sha256_file(base_mp4) != _sha256_file(clean_mp4):
+                    va = runner.framemd5(base_mp4, "v")
+                    vb = runner.framemd5(clean_mp4, "v")
+                    v_diffs = [i for i in range(min(len(va), len(vb))) if va[i] != vb[i]]
+                    if len(va) != len(vb):
+                        first_v = v_diffs[0] if v_diffs else min(len(va), len(vb))
+                        nec = list(range(first_v, len(vb)))
+                    else:
+                        nec = v_diffs
+                    if nec:
+                        src = "framemd5"
+            if not snd_diff and base_mp4.is_file() and clean_mp4.is_file():
+                if _sha256_file(base_mp4) != _sha256_file(clean_mp4):
+                    if runner.audio_md5(base_mp4) != runner.audio_md5(clean_mp4):
+                        snd_diff = True
+        else:
+            # Fallback when inspect is not available (e.g. --against an older checkout)
+            va = runner.framemd5(base_mp4, "v") if base_mp4.is_file() else []
+            vb = runner.framemd5(clean_mp4, "v") if clean_mp4.is_file() else []
+            chapter_total_frames[n] = len(vb)
+            v_diffs = [i for i in range(min(len(va), len(vb))) if va[i] != vb[i]]
+            if len(va) != len(vb):
+                first_v = v_diffs[0] if v_diffs else min(len(va), len(vb))
+                nec = list(range(first_v, len(vb)))
+            else:
+                nec = v_diffs
+            src = "framemd5"
+            snd_diff = (
+                (not base_mp4.is_file())
+                or (not clean_mp4.is_file())
+                or (runner.audio_md5(base_mp4) != runner.audio_md5(clean_mp4))
+            )
+
+        if nec:
+            necessary_frames[n] = nec
+            frame_runs[n] = _contiguous_runs(nec)
+            frame_diff_source[n] = src
+        if snd_diff:
+            sound_changed.append(n)
+
+        if not start_mp4.is_file() or not clean_mp4.is_file() or _sha256_file(start_mp4) != _sha256_file(clean_mp4):
+            file_changed.append(n)
+
+    film_changed = False
+    for name in ("film.mp4", "film.json", "sfx.wav"):
+        ps, pc = start_from / name, clean_dir / name
+        if ps.is_file() != pc.is_file():
+            film_changed = True
+            break
+        if ps.is_file() and _sha256_file(ps) != _sha256_file(pc):
+            film_changed = True
+            break
+
+    permitted_costly: set[str] = set()
+    for n in spoken_sentences:
+        permitted_costly.add(f"ch{n} speak")
+    for n in necessary_frames:
+        permitted_costly.add(f"ch{n} frames")
+    for n in sound_changed:
+        permitted_costly.add(f"ch{n} audio")
+    for n in file_changed:
+        permitted_costly.add(f"ch{n} file")
+    if film_changed:
+        permitted_costly.add("film")
+
+    # Cheap work is permitted when its inputs changed (allowing early cutoff)
+    tool_render_changed = bool(tool_mutated and (necessary_frames or sound_changed or file_changed or film_changed))
+    plan_changed = (
+        (start_from / "plan.txt").read_bytes() != (clean_dir / "plan.txt").read_bytes()
+        if (start_from / "plan.txt").is_file() and (clean_dir / "plan.txt").is_file()
+        else True
+    )
+    voice_start = (start_from / "voice.txt").read_bytes() if (start_from / "voice.txt").is_file() else b""
+    voice_clean = (clean_dir / "voice.txt").read_bytes() if (clean_dir / "voice.txt").is_file() else b""
+    voice_changed = (voice_start != voice_clean)
+
+    changed_ch_texts: set[int] = set()
+    for n in range(1, chapters + 1):
+        ps, pc = start_from / f"ch{n}.txt", clean_dir / f"ch{n}.txt"
+        if not ps.is_file() or not pc.is_file() or ps.read_bytes() != pc.read_bytes():
+            changed_ch_texts.add(n)
+
+    start_cast_lines = _plan_cast_lines(start_from)
+    clean_cast_lines = _plan_cast_lines(clean_dir)
+    changed_drawings: set[str] = set()
+    for cid in meta["cast_poses"]:
+        if cid in meta["screens"]:
+            continue
+        ps, pc = start_from / "cast" / f"{cid}.txt", clean_dir / "cast" / f"{cid}.txt"
+        text_diff = (ps.is_file() != pc.is_file()) or (ps.is_file() and ps.read_bytes() != pc.read_bytes())
+        if text_diff or start_cast_lines.get(cid) != clean_cast_lines.get(cid) or tool_render_changed:
+            changed_drawings.add(cid)
+
+    changed_figures: set[str] = set()
+    for fid in meta["figures"]:
+        ps, pc = start_from / "cast" / f"{fid}.svg", clean_dir / "cast" / f"{fid}.svg"
+        if (ps.is_file() != pc.is_file()) or (ps.is_file() and ps.read_bytes() != pc.read_bytes()) or tool_render_changed:
+            changed_figures.add(fid)
+
+    permitted_cheap: set[str] = set()
+    for cid in changed_drawings:
+        permitted_cheap.add(f"draw {cid}")
+    if plan_changed or voice_changed or changed_ch_texts or changed_drawings or changed_figures or tool_render_changed:
+        permitted_cheap |= {"plan", "look", "parse"}
+
+    for n in range(1, chapters + 1):
+        ch_drawings, ch_screens, ch_figs = _chapter_uses(clean_dir, meta, n)
+        stage_input_changed = (
+            (n in changed_ch_texts)
+            or plan_changed
+            or voice_changed
+            or tool_render_changed
+            or bool(ch_drawings & changed_drawings)
+            or bool(ch_figs & changed_figures)
+            or (bool(ch_screens) and bool(changed_ch_texts))
+            or (n in spoken_sentences)
+            or (n in necessary_frames)
+            or (n in sound_changed)
+        )
+        if stage_input_changed:
+            permitted_cheap.add(f"ch{n} stage")
+
+    # Build concise human-readable summary of derived necessary work
+    parts = []
+    if spoken_sentences:
+        sp = ",".join(f"ch{n}:{s}" for n, s in sorted(spoken_sentences.items()))
+        parts.append(f"speak={sp}")
+    if necessary_frames:
+        fr = ",".join(
+            f"ch{n}:{len(fs)}/{chapter_total_frames.get(n, 0)}("
+            + ",".join(f"{lo}..{hi}" for lo, hi in frame_runs[n][:3])
+            + ("…" if len(frame_runs[n]) > 3 else "")
+            + ")"
+            for n, fs in sorted(necessary_frames.items())
+        )
+        parts.append(f"frames={fr}")
+    if sound_changed:
+        parts.append("audio=" + ",".join(f"ch{n}" for n in sound_changed))
+    if file_changed:
+        parts.append("file=" + ",".join(f"ch{n}" for n in file_changed))
+    if film_changed:
+        parts.append("film=yes")
+    if not parts:
+        summary = "none"
+    else:
+        summary = " ".join(parts)
+
+    return DerivedPermission(
+        spoken_sentences=spoken_sentences,
+        necessary_frames=necessary_frames,
+        frame_runs=frame_runs,
+        chapter_total_frames=chapter_total_frames,
+        frame_diff_source=frame_diff_source,
+        sound_changed=sound_changed,
+        file_changed=file_changed,
+        film_changed=film_changed,
+        permitted_costly=frozenset(permitted_costly),
+        permitted_cheap=frozenset(permitted_cheap),
+        summary=summary,
+    )
+
+
+def _check_frame_ranges_against_derived(
+    ch_n: int,
+    ranges: list[tuple[int, int]],
+    derived: DerivedPermission,
+    unit_frames: int,
+) -> list[str]:
+    """Check drawn half-open frame ranges [lo, hi) against derived necessary runs + 2*unit per run."""
+    errs: list[str] = []
+    nec = derived.necessary_frames.get(ch_n, [])
+    runs = derived.frame_runs.get(ch_n, [])
+    total = derived.chapter_total_frames.get(ch_n, 0)
+    if not nec:
+        if ranges:
+            errs.append(f"ch{ch_n} drew frames {ranges} when 0 frames changed")
+        return errs
+    drawn_count = sum(hi - lo for lo, hi in ranges)
+    max_allowed = min(total, len(nec) + 2 * unit_frames * len(runs))
+    if drawn_count > max_allowed:
+        errs.append(
+            f"ch{ch_n} drew {drawn_count} frames > permitted {max_allowed} "
+            f"(necessary={len(nec)}, runs={len(runs)}, unit={unit_frames})"
+        )
+    allowed_windows = [(max(0, lo - unit_frames), min(total, hi + unit_frames)) for lo, hi in runs]
+    for lo, hi in ranges:
+        # Every drawn frame must lie inside at least one expanded run window
+        for f in range(lo, hi):
+            if not any(wlo <= f < whi for wlo, whi in allowed_windows):
+                errs.append(
+                    f"ch{ch_n} drew frame {f} outside permitted windows {allowed_windows}"
+                )
+                break
+        if errs:
+            break
+    return errs
+
+
 def _evaluate_minimality(
     records: list[dict],
-    exp: Expectation,
-    mp4_untouched: bool | None,
+    derived: DerivedPermission,
+    before_mp4_snap: dict[str, tuple[str, int, int]],
+    after_mp4_snap: dict[str, tuple[str, int, int]],
+    chapters: int,
 ) -> tuple[list[str], list[str], list[str], list[str], list[str], list[str], bool, bool, str]:
+    all_counts: dict[str, int] = {}
     counts: dict[str, int] = {}
     by_step: dict[str, list[dict]] = {}
     for rec in records:
         step = rec.get("step", "")
-        if not step or GLUE_STEPS.match(step):
+        if not step:
+            continue
+        all_counts[step] = all_counts.get(step, 0) + 1
+        if GLUE_STEPS.match(step):
             continue
         if rec.get("cached") is True:
             continue
@@ -561,46 +958,103 @@ def _evaluate_minimality(
 
     ran_steps = sorted(counts)
     ran_build_steps = sorted(s for s in counts if BUILD_STEP.match(s))
-    duplicates = sorted(s for s, c in counts.items() if c > 1)
-    ran_set = set(ran_steps)
-    unexpected = sorted(ran_set - exp.chapter_steps)
-    missing = sorted(exp.chapter_steps - ran_set)
+    duplicates = sorted(s for s, c in all_counts.items() if c > 1)
+    permitted_all = derived.permitted_costly | derived.permitted_cheap
+    unexpected = sorted(set(ran_steps) - permitted_all)
+    # Nothing is mandatory except that outputs are right
+    missing: list[str] = []
 
     unobservable = []
-    if any(r.get("step", "").endswith(" speak") and "sentences" not in r and "spoken" not in r for r in records):
+    if any(r.get("step", "").endswith(" speak") and r.get("cached") is not True
+           and "sentences" not in r and "spoken" not in r for r in records):
         unobservable.append("which sentences were spoken vs cached")
     if any(r.get("step", "").startswith("draw ") and "cached" not in r for r in records):
         unobservable.append("which drawings were compiled vs cached")
-    if any(r.get("step", "").endswith(" frames") and "segments" not in r and "frames_drawn" not in r for r in records):
+    if any(r.get("step", "").endswith(" frames") and r.get("cached") is not True
+           and "segments" not in r and "frame_ranges" not in r and "frames_drawn" not in r for r in records):
         unobservable.append("which frame segments were drawn")
     if records and not any("reason" in r or "why" in r for r in records):
         unobservable.append("why each step ran")
 
-    mp4_ok = True if not exp.expect_mp4_untouched else bool(mp4_untouched)
-    chapter_minimal = (not unexpected) and (not missing) and (not duplicates) and mp4_ok
+    # Check that unchanged MP4 files were not rewritten
+    touched_unchanged_mp4s: list[str] = []
+    for n in range(1, chapters + 1):
+        name = f"ch{n}.mp4"
+        if n not in derived.file_changed and name in before_mp4_snap:
+            if before_mp4_snap.get(name) != after_mp4_snap.get(name):
+                touched_unchanged_mp4s.append(name)
+    if not derived.film_changed and "film.mp4" in before_mp4_snap:
+        if before_mp4_snap.get("film.mp4") != after_mp4_snap.get("film.mp4"):
+            touched_unchanged_mp4s.append("film.mp4")
+
+    mp4_ok = not touched_unchanged_mp4s
+    chapter_minimal = (not unexpected) and (not duplicates) and mp4_ok
 
     if not chapter_minimal:
         sentence_minimal = False
-        sentence_reason = "failed chapter-level minimality"
-    elif not exp.sentence_checks:
-        sentence_minimal = True
-        sentence_reason = "matches expected empty/whole-film work"
+        reasons = []
+        if unexpected:
+            reasons.append(f"unexpected steps: {unexpected}")
+        if duplicates:
+            reasons.append(f"duplicate steps: {duplicates}")
+        if touched_unchanged_mp4s:
+            reasons.append(f"rewrote unchanged mp4: {touched_unchanged_mp4s}")
+        sentence_reason = "; ".join(reasons)
     else:
         reasons = []
-        if "spoken_sentences" in exp.sentence_checks:
-            want_ch, want_sents = exp.sentence_checks["spoken_sentences"]
-            step_recs = by_step.get(f"ch{want_ch} speak", [])
-            got = step_recs[0].get("sentences") if step_recs else None
-            if got is None:
-                reasons.append("times.jsonl lacks per-sentence speak record")
-            elif sorted(got) != sorted(want_sents):
-                reasons.append(f"spoke sentences {got} != expected {want_sents}")
-        if "frame_scope" in exp.sentence_checks:
-            want_ch, scope = exp.sentence_checks["frame_scope"]
-            step_recs = by_step.get(f"ch{want_ch} frames", [])
-            got_segs = step_recs[0].get("segments") if step_recs else None
-            if got_segs is None:
-                reasons.append(f"times.jsonl lacks per-segment frame record ({scope})")
+        # Check every chapter that ran speak
+        for n in range(1, chapters + 1):
+            step_name = f"ch{n} speak"
+            step_recs = by_step.get(step_name, [])
+            if step_recs:
+                got = step_recs[0].get("sentences")
+                if got is None:
+                    reasons.append(f"{step_name}: missing sentences record")
+                else:
+                    allowed = set(derived.spoken_sentences.get(n, []))
+                    if not isinstance(got, list) or not all(isinstance(x, int) and not isinstance(x, bool) for x in got):
+                        reasons.append(f"{step_name}: malformed sentences record")
+                    else:
+                        extra_s = sorted(set(got) - allowed)
+                        if extra_s:
+                            reasons.append(f"{step_name}: spoke unpermitted sentences {extra_s} (permitted {sorted(allowed)})")
+                        if len(got) != len(set(got)):
+                            reasons.append(f"{step_name}: duplicate sentences {got}")
+        # Check every chapter that ran frames
+        for n in range(1, chapters + 1):
+            step_name = f"ch{n} frames"
+            step_recs = by_step.get(step_name, [])
+            if step_recs:
+                rec = step_recs[0]
+                raw_ranges = rec.get("frame_ranges")
+                if raw_ranges is None:
+                    raw_ranges = rec.get("segments")
+                if raw_ranges is None:
+                    reasons.append(f"{step_name}: missing frame_ranges/segments record")
+                elif isinstance(raw_ranges, list):
+                    unit = rec.get("unit_frames", DEFAULT_UNIT_FRAMES)
+                    if not isinstance(unit, int) or isinstance(unit, bool) or not (1 <= unit <= MAX_UNIT_FRAMES):
+                        reasons.append(f"{step_name}: invalid unit_frames {unit!r}")
+                    else:
+                        parsed_ranges: list[tuple[int, int]] = []
+                        bad = False
+                        for item in raw_ranges:
+                            if (
+                                isinstance(item, (list, tuple))
+                                and len(item) == 2
+                                and all(isinstance(v, int) and not isinstance(v, bool) for v in item)
+                                and 0 <= item[0] < item[1] <= derived.chapter_total_frames.get(n, 0)
+                            ):
+                                parsed_ranges.append((item[0], item[1]))
+                            else:
+                                bad = True
+                                break
+                        if bad:
+                            reasons.append(f"{step_name}: malformed frame ranges {raw_ranges!r}")
+                        else:
+                            reasons.extend(_check_frame_ranges_against_derived(n, parsed_ranges, derived, unit))
+                else:
+                    reasons.append(f"{step_name}: malformed frame ranges {raw_ranges!r}")
         sentence_minimal = not reasons
         sentence_reason = "ok" if sentence_minimal else "; ".join(reasons)
 
@@ -1246,7 +1700,7 @@ def _build_scenarios(
 def _run_scenario(
     sc: dict,
     runner: ToolRunner,
-    base_cache: dict[tuple, Path],
+    base_cache: dict[tuple, tuple[Path, dict | None]],
     work_root: Path,
     repeat: int,
 ) -> tuple[ScenarioResult, Path]:
@@ -1262,12 +1716,14 @@ def _run_scenario(
         unset_env = {"ELEVENLABS_API_KEY"}
 
     # Scenarios i and j mutate a throwaway copy of the tool checkout, never the real checkout
-    if "mutate_tool" in sc:
+    tool_mutated = "mutate_tool" in sc
+    if tool_mutated:
         tool_copy = _copy_tool_checkout(runner.checkout, work_root / f"tool_{sc['id']}")
         active_runner = ToolRunner(tool_copy, runner.env_override, runner.env_unset)
         base_dir = work_root / f"sc_{sc['id']}_base"
         shutil.copytree(fixture, base_dir)
         active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
+        base_inspect = active_runner.inspect(base_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
         sc["mutate_tool"](tool_copy)
     else:
         active_runner = runner
@@ -1278,18 +1734,21 @@ def _run_scenario(
             if "setup_base" in sc:
                 sc["setup_base"](base_dir)
             active_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-            base_cache[cache_key] = base_dir
-        base_dir = base_cache[cache_key]
+            base_inspect = active_runner.inspect(base_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
+            base_cache[cache_key] = (base_dir, base_inspect)
+        base_dir, base_inspect = base_cache[cache_key]
 
     notes: list[str] = []
 
     # Undo scenario m: first render the changed state once, then time reverting to base
+    prior_dirs = [base_dir]
     if sc.get("undo_revert"):
         mid_dir = work_root / f"sc_{sc['id']}_mid"
         shutil.copytree(base_dir, mid_dir)
         sc["apply"](mid_dir)
         active_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
         start_from = mid_dir
+        prior_dirs.append(mid_dir)
     else:
         start_from = base_dir
 
@@ -1298,6 +1757,8 @@ def _run_scenario(
     last_stderr = ""
     last_stdout = ""
     last_inc_dir = None
+    last_before_snap: dict[str, tuple[str, int, int]] = {}
+    last_after_snap: dict[str, tuple[str, int, int]] = {}
     mp4_untouched = None
     eleven_before = _dir_manifest(start_from / "elevenlabs_cache") if sc.get("offline_eleven") else {}
 
@@ -1319,6 +1780,8 @@ def _run_scenario(
         last_stderr = proc.stderr
         last_stdout = proc.stdout
         last_inc_dir = inc_dir
+        last_before_snap = before_snap
+        last_after_snap = after_snap
         if rep == 0:
             mp4_untouched = (before_snap == after_snap)
 
@@ -1332,6 +1795,7 @@ def _run_scenario(
     # Clean build of changed text in a brand-new empty-cache folder
     if sc["id"] in ("l", "m"):
         clean_dir = base_dir
+        clean_inspect = base_inspect
     else:
         clean_dir = work_root / f"sc_{sc['id']}_clean"
         shutil.copytree(fixture, clean_dir)
@@ -1339,6 +1803,26 @@ def _run_scenario(
             sc["setup_base"](clean_dir)
         sc["apply"](clean_dir)
         active_runner.render(clean_dir, extra_env=extra_env, unset_env=unset_env)
+        clean_inspect = active_runner.inspect(clean_dir, chapter=None, extra_env=extra_env, unset_env=unset_env)
+
+    derived = _derive_permission(
+        base_dir=base_dir,
+        start_from=start_from,
+        clean_dir=clean_dir,
+        prior_dirs=prior_dirs,
+        chapters=chapters,
+        base_inspect=base_inspect,
+        clean_inspect=clean_inspect,
+        runner=active_runner,
+        tool_mutated=tool_mutated,
+    )
+
+    # Note any disagreement between legacy hand-written expectations and derived permission
+    hand_costly = frozenset(s for s in exp.chapter_steps if COSTLY_STEP.match(s))
+    if hand_costly != derived.permitted_costly:
+        notes.append(
+            f"note: hand-written costly {sorted(hand_costly)} != derived {sorted(derived.permitted_costly)}"
+        )
 
     consistent, first_diff, inspect_ok = _compare_outputs(
         active_runner, last_inc_dir, active_runner, clean_dir, chapters,
@@ -1347,12 +1831,18 @@ def _run_scenario(
     )
 
     differs_from_base = not _outputs_byte_equal(last_inc_dir, base_dir, chapters)
-    if exp.expect_differs_from_base and not differs_from_base:
-        notes.append("output did not differ from base build")
+    clean_differs_from_base = not _outputs_byte_equal(clean_dir, base_dir, chapters)
+    if exp.expect_differs_from_base and not clean_differs_from_base:
+        notes.append("clean output did not differ from base build (edit had no observable effect)")
+        consistent = False
+        if first_diff == "none":
+            first_diff = "clean output equals base build (expected change did not take effect)"
+    if (exp.expect_differs_from_base or clean_differs_from_base) and not differs_from_base:
+        notes.append("incremental output did not differ from base build")
         consistent = False
         if first_diff == "none":
             first_diff = "output equals base build (expected change did not take effect)"
-    if exp.expect_mp4_untouched and not mp4_untouched:
+    if not derived.film_changed and not derived.file_changed and not mp4_untouched:
         notes.append("mp4 file(s) were rewritten on no-op/early-cutoff render")
 
     (
@@ -1365,7 +1855,7 @@ def _run_scenario(
         ch_min,
         sent_min,
         sent_reason,
-    ) = _evaluate_minimality(last_records, exp, mp4_untouched)
+    ) = _evaluate_minimality(last_records, derived, last_before_snap, last_after_snap, chapters)
 
     res = ScenarioResult(
         id=sc["id"],
@@ -1373,6 +1863,7 @@ def _run_scenario(
         fixture=fixture.name,
         variant=sc["variant"],
         expectation=exp,
+        derived=derived,
         ran_steps=ran_steps,
         ran_build_steps=ran_build_steps,
         duplicate_steps=duplicates,
@@ -1410,9 +1901,6 @@ def _format_table(results: list[ScenarioResult]) -> str:
         if r.unexpected_steps:
             detail_parts.append(f"extra={','.join(r.unexpected_steps[:4])}" +
                                 ("…" if len(r.unexpected_steps) > 4 else ""))
-        if r.missing_steps:
-            detail_parts.append(f"missing={','.join(r.missing_steps[:4])}" +
-                                ("…" if len(r.missing_steps) > 4 else ""))
         if r.duplicate_steps:
             detail_parts.append(f"dup={','.join(r.duplicate_steps)}")
         if not detail_parts and not r.sentence_minimal:
@@ -1426,6 +1914,12 @@ def _format_table(results: list[ScenarioResult]) -> str:
             f"{'PASS' if r.consistent else 'FAIL':<7} "
             f"{r.wall_seconds:>7.2f} {load_str:<15} {'; '.join(detail_parts)}"
         )
+    lines.append("")
+    lines.append("derived necessary sets:")
+    for r in results:
+        extra_notes = [n for n in r.notes if n.startswith("note:")]
+        suffix = f" | {'; '.join(extra_notes)}" if extra_notes else ""
+        lines.append(f"  {r.id:<3} [{r.fixture}] {r.derived.summary}{suffix}")
     return "\n".join(lines)
 
 
@@ -1472,8 +1966,8 @@ def main(argv: list[str] | None = None) -> int:
 
     with tempfile.TemporaryDirectory(prefix="ve-inc-check-") as td:
         work_root = Path(td)
-        base_cache_a: dict[tuple, Path] = {}
-        base_cache_b: dict[tuple, Path] = {}
+        base_cache_a: dict[tuple, tuple[Path, dict | None]] = {}
+        base_cache_b: dict[tuple, tuple[Path, dict | None]] = {}
         for sc in scenarios:
             res_a, inc_a = _run_scenario(sc, runner_a, base_cache_a, work_root / "tool_a", max(1, args.repeat))
             results.append(res_a)
@@ -1521,6 +2015,13 @@ def main(argv: list[str] | None = None) -> int:
         def _serialize(r: ScenarioResult) -> dict:
             d = dataclasses.asdict(r)
             d["expectation"]["chapter_steps"] = sorted(d["expectation"]["chapter_steps"])
+            der = d["derived"]
+            der["permitted_costly"] = sorted(der["permitted_costly"])
+            der["permitted_cheap"] = sorted(der["permitted_cheap"])
+            der["necessary_frame_counts"] = {
+                str(k): len(v) for k, v in der["necessary_frames"].items()
+            }
+            del der["necessary_frames"]
             return d
 
         payload = {
