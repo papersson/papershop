@@ -780,6 +780,120 @@ class TestExternalEvidence(unittest.TestCase):
         self.assertEqual(ch_errs3, [])
         self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in s_errs3), s_errs3)
 
+    def test_concurrent_multiplier_allows_2x_and_rejects_3x_or_unpermitted(self) -> None:
+        derived = _make_derived(
+            nec_frames={1: list(range(60, 120))},
+            total_frames={1: 600},
+            sound_changed=[1],
+            audio_packets={1: 100},
+            file_changed=[1],
+            film_changed=True,
+        )
+        recs_2x = [
+            {"step": "ch1 frames", "frame_ranges": [[60, 120]]},
+            {"step": "ch1 frames", "frame_ranges": [[60, 120]]},
+            {"step": "ch1 audio"},
+            {"step": "ch1 audio"},
+            {"step": "ch1 file"},
+            {"step": "ch1 file"},
+            {"step": "film"},
+            {"step": "film"},
+        ]
+        _, _, dups, unexp, _, _, ch_min, s_min, reason = check._evaluate_minimality(
+            recs_2x, derived, {}, {}, 1, max_multiplier=2,
+        )
+        self.assertEqual(dups, [])
+        self.assertEqual(unexp, [])
+        self.assertTrue(ch_min, reason)
+        self.assertTrue(s_min, reason)
+
+        ws_2x = check.WrapperSummary(
+            raster_invocations=4,
+            video_encode_invocations=2,
+            video_encoded_frames=120,
+            audio_encode_invocations=2,
+            audio_encoded_packets=200,
+            file_join_invocations=4,
+        )
+        ch_e, s_e = check._check_wrapper_evidence(ws_2x, derived, recs_2x, max_multiplier=2)
+        self.assertEqual(ch_e, [])
+        self.assertEqual(s_e, [])
+
+        # 3x audio packets fails even under max_multiplier=2
+        ws_3x = check.WrapperSummary(
+            raster_invocations=2,
+            video_encode_invocations=2,
+            video_encoded_frames=120,
+            audio_encode_invocations=3,
+            audio_encoded_packets=250,
+            file_join_invocations=2,
+        )
+        ch_e3, _ = check._check_wrapper_evidence(ws_3x, derived, recs_2x, max_multiplier=2)
+        self.assertTrue(any("audio packets > permitted 200" in e for e in ch_e3), ch_e3)
+
+        # 3 runs of ch1 frames fails duplicate check under max_multiplier=2
+        recs_3x = recs_2x + [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}]
+        _, _, dups3, _, _, _, ch_min3, _, _ = check._evaluate_minimality(
+            recs_3x, derived, {}, {}, 1, max_multiplier=2,
+        )
+        self.assertEqual(dups3, ["ch1 frames"])
+        self.assertFalse(ch_min3)
+
+    def test_inspect_verified_rejects_write_to_copy(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            checkout = td / "co"
+            bin_film = checkout / "visually-explain" / "bin" / "film"
+            bin_film.parent.mkdir(parents=True)
+            bin_film.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "d = Path(sys.argv[2])\n"
+                "(d / 'sneak_write.txt').write_text('mutated copy')\n"
+                "print(json.dumps({'chapters': []}))\n"
+            )
+            bin_film.chmod(0o755)
+            film_dir = td / "film"
+            film_dir.mkdir()
+            (film_dir / "plan.txt").write_text("T test\n")
+            runner = check.ToolRunner(checkout)
+            _, errs = runner.inspect_verified(film_dir, chapters=1, require_inspect=True)
+            self.assertTrue(any("inspect wrote to film folder copy" in e for e in errs), errs)
+
+    def test_render_and_kill_mid_build_requires_wrapper_line_and_sigkill(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # Case 1: exits cleanly without ever emitting a wrapper-log line -> FAIL
+            co_fast = td / "co_fast"
+            bf_fast = co_fast / "visually-explain" / "bin" / "film"
+            bf_fast.parent.mkdir(parents=True)
+            bf_fast.write_text("#!/usr/bin/env bash\nexit 0\n")
+            bf_fast.chmod(0o755)
+            film_dir = td / "film"
+            film_dir.mkdir()
+            r_fast = check.ToolRunner(co_fast)
+            ok1, msg1 = r_fast.render_and_kill_mid_build(film_dir, wait_timeout=5.0)
+            self.assertFalse(ok1)
+            self.assertIn("never emitted a wrapper-log line", msg1)
+
+            # Case 2: writes a wrapper-log line then sleeps -> killed by SIGKILL -> PASS
+            co_mid = td / "co_mid"
+            bf_mid = co_mid / "visually-explain" / "bin" / "film"
+            bf_mid.parent.mkdir(parents=True)
+            bf_mid.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "1.0\\tfilm-raster\\t-\\t-\\targ\\n" >> "$VE_WRAPPER_LOG"\n'
+                "sleep 30\n"
+            )
+            bf_mid.chmod(0o755)
+            r_mid = check.ToolRunner(co_mid)
+            ok2, msg2 = r_mid.render_and_kill_mid_build(film_dir, wait_timeout=5.0)
+            self.assertTrue(ok2, msg2)
+            self.assertIn("killed by SIGKILL", msg2)
+
     def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
         import urllib.error
         import urllib.request

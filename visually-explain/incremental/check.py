@@ -396,7 +396,10 @@ def _check_times_append_only(film_dir: Path, before_size: int, before_sha: str) 
             return True, []
         data = p.read_bytes()
         tail = data.decode("utf-8", errors="replace")
-        return True, _parse_jsonl_lines(tail)
+        try:
+            return True, _parse_jsonl_lines(tail)
+        except ValueError:
+            return False, []
     if not p.is_file():
         return False, []
     data = p.read_bytes()
@@ -405,7 +408,10 @@ def _check_times_append_only(film_dir: Path, before_size: int, before_sha: str) 
     if hashlib.sha256(data[:before_size]).hexdigest() != before_sha:
         return False, []
     tail = data[before_size:].decode("utf-8", errors="replace")
-    return True, _parse_jsonl_lines(tail)
+    try:
+        return True, _parse_jsonl_lines(tail)
+    except ValueError:
+        return False, []
 
 
 def _parse_jsonl_lines(text: str) -> list[dict]:
@@ -450,6 +456,7 @@ def _check_folder_mutations(
     derived: DerivedPermission,
     chapters: int,
     offline_eleven: bool = False,
+    max_multiplier: int = 1,
 ) -> list[str]:
     """Verify every new, modified, or deleted file under film_dir (including .cache) is explained by permitted work."""
     errs: list[str] = []
@@ -536,16 +543,16 @@ def _check_folder_mutations(
     if voice_audio_writes:
         if permitted_voice_count == 0:
             errs.append(f"unpermitted voice cache write(s): {voice_audio_writes[:4]}")
-        elif len(voice_audio_writes) > permitted_voice_count:
+        elif len(voice_audio_writes) > permitted_voice_count * max_multiplier:
             errs.append(
-                f"voice cache wrote {len(voice_audio_writes)} entries > permitted {permitted_voice_count} spoken sentences"
+                f"voice cache wrote {len(voice_audio_writes)} entries > permitted {permitted_voice_count * max_multiplier} spoken sentences"
             )
     if voice_index_writes:
         if permitted_voice_count == 0:
             errs.append(f"unpermitted voice cache index write(s): {voice_index_writes[:4]}")
-        elif len(voice_index_writes) > max(1, permitted_voice_count):
+        elif len(voice_index_writes) > max(1, permitted_voice_count) * max_multiplier:
             errs.append(
-                f"voice cache wrote {len(voice_index_writes)} index files > permitted {max(1, permitted_voice_count)}"
+                f"voice cache wrote {len(voice_index_writes)} index files > permitted {max(1, permitted_voice_count) * max_multiplier}"
             )
     return errs
 
@@ -902,10 +909,30 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
     )
 
 
+def _combine_wrapper_summaries(a: WrapperSummary, b: WrapperSummary) -> WrapperSummary:
+    """Combine wrapper summaries from two concurrent render processes."""
+    return WrapperSummary(
+        raster_invocations=a.raster_invocations + b.raster_invocations,
+        video_encode_invocations=a.video_encode_invocations + b.video_encode_invocations,
+        video_encoded_frames=a.video_encoded_frames + b.video_encoded_frames,
+        audio_encode_invocations=a.audio_encode_invocations + b.audio_encode_invocations,
+        audio_encoded_packets=a.audio_encoded_packets + b.audio_encoded_packets,
+        file_join_invocations=a.file_join_invocations + b.file_join_invocations,
+        segment_mux_invocations=a.segment_mux_invocations + b.segment_mux_invocations,
+        audio_copy_extract_invocations=a.audio_copy_extract_invocations + b.audio_copy_extract_invocations,
+        total_ffmpeg_invocations=a.total_ffmpeg_invocations + b.total_ffmpeg_invocations,
+        seam_blocked=a.seam_blocked or b.seam_blocked,
+        unclassifiable_calls=a.unclassifiable_calls + b.unclassifiable_calls,
+        unmeasured_encodes=a.unmeasured_encodes + b.unmeasured_encodes,
+        parse_errors=a.parse_errors + b.parse_errors,
+    )
+
+
 def _check_wrapper_evidence(
     ws: WrapperSummary,
     derived: DerivedPermission,
     records: list[dict],
+    max_multiplier: int = 1,
 ) -> tuple[list[str], list[str]]:
     """Compare observed ffmpeg/film-raster wrapper counts against derived permission and logged steps.
 
@@ -940,30 +967,34 @@ def _check_wrapper_evidence(
     else:
         if (ws.raster_invocations > 0 or ws.video_encode_invocations > 0 or ws.segment_mux_invocations > 0) and not has_frames_step:
             ch_errs.append("hidden frame raster/encode occurred without non-cached chN frames record")
-        # Compute chapter-level max (sum of full total frames of chapters with changed frames)
-        # and sentence-level max (sum of necessary + 119 per reported range, with each range <= 120).
-        ch_max_frames = sum(derived.chapter_total_frames.get(n, 0) for n in derived.necessary_frames)
-        ch_max_rasters = sum(1 + (derived.chapter_total_frames.get(n, 0) // 60) for n in derived.necessary_frames)
+        ch_max_frames = sum(derived.chapter_total_frames.get(n, 0) for n in derived.necessary_frames) * max_multiplier
+        ch_max_rasters = sum(1 + (derived.chapter_total_frames.get(n, 0) // 60) for n in derived.necessary_frames) * max_multiplier
         sent_max_frames = 0
         sent_max_rasters = 0
         reported_frames = 0
         have_reported = False
-        by_step = {r.get("step", ""): r for r in records if r.get("step") and r.get("cached") is not True}
+        by_step_list: dict[str, list[dict]] = {}
+        for r in records:
+            st = r.get("step", "")
+            if st and r.get("cached") is not True:
+                by_step_list.setdefault(st, []).append(r)
         for n, nec in derived.necessary_frames.items():
-            rec = by_step.get(f"ch{n} frames")
-            n_ranges = max(1, len(derived.frame_runs.get(n, [])))
-            if rec is not None:
+            recs_n = by_step_list.get(f"ch{n} frames", [])
+            n_ranges_per_run = max(1, len(derived.frame_runs.get(n, [])))
+            valid_recs = 0
+            for rec in recs_n:
                 raw_r = rec.get("frame_ranges")
                 if raw_r is None:
                     raw_r = rec.get("segments")
                 parsed_r, err = _validate_frame_ranges_record(raw_r, derived.chapter_total_frames.get(n, 0))
                 if err is None and parsed_r is not None:
                     reported_frames += sum(hi - lo for lo, hi in parsed_r)
-                    n_ranges = len(parsed_r)
+                    n_ranges_per_run = max(n_ranges_per_run, len(parsed_r)) if valid_recs else len(parsed_r)
+                    valid_recs += 1
                     have_reported = True
             total = derived.chapter_total_frames.get(n, 0)
-            sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * n_ranges)
-            sent_max_rasters += n_ranges + (len(nec) // 60)
+            sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * n_ranges_per_run) * max_multiplier
+            sent_max_rasters += (n_ranges_per_run + (len(nec) // 60)) * max_multiplier
         if ws.raster_invocations > ch_max_rasters:
             ch_errs.append(
                 f"film-raster invoked {ws.raster_invocations} times > chapter max {ch_max_rasters}"
@@ -984,9 +1015,9 @@ def _check_wrapper_evidence(
             s_errs.append(
                 f"ffmpeg encoded {ws.video_encoded_frames} frames > reported frame_ranges {reported_frames}"
             )
-        if ws.segment_mux_invocations > len(derived.necessary_frames):
+        if ws.segment_mux_invocations > len(derived.necessary_frames) * max_multiplier:
             ch_errs.append(
-                f"ffmpeg segment mux invoked {ws.segment_mux_invocations} times > permitted {len(derived.necessary_frames)}"
+                f"ffmpeg segment mux invoked {ws.segment_mux_invocations} times > permitted {len(derived.necessary_frames) * max_multiplier}"
             )
 
     if not derived.sound_changed:
@@ -998,7 +1029,7 @@ def _check_wrapper_evidence(
     else:
         permitted_audio_packets = sum(
             derived.chapter_audio_packets.get(n, 0) for n in derived.sound_changed
-        )
+        ) * max_multiplier
         if permitted_audio_packets > 0 and ws.audio_encoded_packets > permitted_audio_packets:
             ch_errs.append(
                 f"ffmpeg encoded {ws.audio_encoded_packets} audio packets > permitted {permitted_audio_packets}"
@@ -1006,7 +1037,7 @@ def _check_wrapper_evidence(
     if ws.audio_encode_invocations > 0 and not has_audio_step:
         ch_errs.append("hidden audio encode occurred without non-cached chN audio record")
 
-    max_joins = len(derived.file_changed) + (1 if derived.film_mp4_changed else 0)
+    max_joins = (len(derived.file_changed) + (1 if derived.film_mp4_changed else 0)) * max_multiplier
     if ws.file_join_invocations > max_joins:
         ch_errs.append(
             f"ffmpeg join invoked {ws.file_join_invocations} times > permitted {max_joins}"
@@ -1265,6 +1296,7 @@ class ToolRunner:
         unset_env: set[str] | None = None,
         timeout: int = 600,
         wrapper_log: Path | None = None,
+        allow_nonzero: bool = False,
     ) -> RenderEvidence:
         """Run `bin/film render` in its own process group with snapshots, wrappers, CPU, load, and stray-proc check."""
         before_snap = _full_folder_snapshot(film_dir)
@@ -1311,7 +1343,7 @@ class ToolRunner:
             # Snapshot delivered outputs immediately on exit & check for surviving processes in pgid
             immediate_out_snap = _delivered_outputs_snapshot(film_dir)
             stray_procs = _stray_pgrp_processes(pgid)
-            if proc.returncode != 0:
+            if proc.returncode != 0 and not allow_nonzero:
                 for spid, _ in stray_procs:
                     try:
                         os.kill(spid, signal.SIGKILL)
@@ -1341,6 +1373,156 @@ class ToolRunner:
             after_full_snap=after_snap,
             wrapper=ws,
         )
+
+    def render_concurrent_observed(
+        self,
+        film_dir: Path,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
+        unset_env: set[str] | None = None,
+        timeout: int = 600,
+    ) -> tuple[RenderEvidence, int, int, tuple[int, int]]:
+        """Run two `bin/film render` processes simultaneously on `film_dir` with full common observation."""
+        before_snap = _full_folder_snapshot(film_dir)
+        before_size, before_sha = _times_jsonl_prefix(film_dir)
+        cmd = self._render_cmd(film_dir, extra_args)
+        with tempfile.TemporaryDirectory(prefix="ve-cwlog-") as td:
+            wlog1 = Path(td) / "w1.log"
+            wlog2 = Path(td) / "w2.log"
+            wlog1.write_text("")
+            wlog2.write_text("")
+            env1 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog1)}, unset_env, use_wrappers=True)
+            env2 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog2)}, unset_env, use_wrappers=True)
+            start_load1 = os.getloadavg()[0]
+            ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu0 = ru0.ru_utime + ru0.ru_stime
+            t0 = time.monotonic()
+            p1 = subprocess.Popen(
+                cmd, cwd=str(self.checkout), env=env1,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            )
+            p2 = subprocess.Popen(
+                cmd, cwd=str(self.checkout), env=env2,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            )
+            out1 = err1 = out2 = err2 = ""
+            t_err: list[BaseException] = []
+
+            def _comm(proc_obj: subprocess.Popen, slot: int) -> None:
+                nonlocal out1, err1, out2, err2
+                try:
+                    o, e = proc_obj.communicate(timeout=timeout)
+                    if slot == 1:
+                        out1, err1 = o, e
+                    else:
+                        out2, err2 = o, e
+                except BaseException as exc:
+                    t_err.append(exc)
+
+            th1 = threading.Thread(target=_comm, args=(p1, 1), daemon=True)
+            th2 = threading.Thread(target=_comm, args=(p2, 2), daemon=True)
+            th1.start()
+            th2.start()
+            th1.join(timeout=timeout + 10)
+            th2.join(timeout=timeout + 10)
+            if t_err or th1.is_alive() or th2.is_alive():
+                for pg in (p1.pid, p2.pid):
+                    try:
+                        os.killpg(pg, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                p1.wait(timeout=10)
+                p2.wait(timeout=10)
+                if t_err:
+                    raise t_err[0]
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            elapsed = time.monotonic() - t0
+            ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+            cpu_secs = max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0)
+            immediate_out_snap = _delivered_outputs_snapshot(film_dir)
+            strays = _stray_pgrp_processes(p1.pid) + _stray_pgrp_processes(p2.pid)
+            times_ok, new_records = _check_times_append_only(film_dir, before_size, before_sha)
+            after_snap = _full_folder_snapshot(film_dir)
+            ws1 = _parse_wrapper_log(wlog1, seam_blocked=self.wrapper_seam_blocked)
+            ws2 = _parse_wrapper_log(wlog2, seam_blocked=self.wrapper_seam_blocked)
+            ws = _combine_wrapper_summaries(ws1, ws2)
+            comb_rc = 0 if (p1.returncode == 0 and p2.returncode == 0) else (p1.returncode or p2.returncode)
+            proc = subprocess.CompletedProcess(cmd, comb_rc, out1 + out2, err1 + err2)
+            ev = RenderEvidence(
+                wall_seconds=elapsed,
+                cpu_seconds=cpu_secs,
+                start_load1=start_load1,
+                pgid=p1.pid,
+                stray_procs=strays,
+                immediate_out_snap=immediate_out_snap,
+                proc=proc,
+                records=new_records,
+                times_append_ok=times_ok,
+                before_full_snap=before_snap,
+                after_full_snap=after_snap,
+                wrapper=ws,
+            )
+            return ev, p1.returncode, p2.returncode, (p1.pid, p2.pid)
+
+    def render_and_kill_mid_build(
+        self,
+        film_dir: Path,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
+        unset_env: set[str] | None = None,
+        wait_timeout: float = 120.0,
+    ) -> tuple[bool, str]:
+        """Start `bin/film render`, wait for the first wrapper-log line, SIGKILL the process group,
+        and require that the process actually died of SIGKILL.
+        """
+        cmd = self._render_cmd(film_dir, extra_args)
+        with tempfile.TemporaryDirectory(prefix="ve-kill-wlog-") as td:
+            wlog = Path(td) / "kill.log"
+            wlog.write_text("")
+            env = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog)}, unset_env, use_wrappers=True)
+            kp = subprocess.Popen(
+                cmd,
+                cwd=str(self.checkout),
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + wait_timeout
+            saw_line = False
+            while time.monotonic() < deadline:
+                if wlog.is_file() and wlog.stat().st_size > 0 and "\n" in wlog.read_text(errors="replace"):
+                    saw_line = True
+                    break
+                if kp.poll() is not None:
+                    break
+                time.sleep(0.005)
+            killed_sent = False
+            if kp.poll() is None:
+                try:
+                    os.killpg(kp.pid, signal.SIGKILL)
+                    killed_sent = True
+                except ProcessLookupError:
+                    pass
+            try:
+                rc = kp.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(kp.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                rc = kp.wait(timeout=10)
+            # Reap/kill any stragglers in the killed process group
+            for spid, _ in _stray_pgrp_processes(kp.pid):
+                try:
+                    os.kill(spid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if not saw_line:
+                return False, f"build never emitted a wrapper-log line before exiting (rc={rc})"
+            if not killed_sent or rc != -signal.SIGKILL:
+                return False, f"build did not die from SIGKILL after first wrapper-log line (rc={rc})"
+            return True, "killed by SIGKILL after first wrapper-log line"
 
     def render(self, film_dir: Path, extra_args: list[str] | None = None,
                extra_env: dict[str, str] | None = None,
@@ -1387,6 +1569,7 @@ class ToolRunner:
         with tempfile.TemporaryDirectory(prefix="ve-inspect-copy-") as td:
             copy_dir = Path(td) / film_dir.name
             shutil.copytree(film_dir, copy_dir)
+            copy_before = _full_folder_snapshot(copy_dir)
             cmd = [str(self.bin_film), "inspect", str(copy_dir)]
             proc = subprocess.run(
                 cmd,
@@ -1396,6 +1579,13 @@ class ToolRunner:
                 text=True,
                 timeout=timeout,
             )
+            copy_after = _full_folder_snapshot(copy_dir)
+            if copy_before != copy_after:
+                changed = sorted(
+                    k for k in (set(copy_before) | set(copy_after))
+                    if copy_before.get(k) != copy_after.get(k)
+                )
+                errs.append(f"inspect wrote to film folder copy: {changed[:4]}")
         orig_after = _full_folder_snapshot(film_dir)
         if orig_before != orig_after:
             errs.append("inspect mutated original film folder")
@@ -2304,6 +2494,7 @@ def _evaluate_minimality(
     before_mp4_snap: dict[str, tuple[str, int, int]],
     after_mp4_snap: dict[str, tuple[str, int, int]],
     chapters: int,
+    max_multiplier: int = 1,
 ) -> tuple[list[str], list[str], list[str], list[str], list[str], list[str], bool, bool, str]:
     all_counts: dict[str, int] = {}
     counts: dict[str, int] = {}
@@ -2325,7 +2516,7 @@ def _evaluate_minimality(
 
     ran_steps = sorted(counts)
     ran_build_steps = sorted(s for s in counts if BUILD_STEP.match(s))
-    duplicates = sorted(s for s, c in counts.items() if c > 1)
+    duplicates = sorted(s for s, c in counts.items() if c > max_multiplier)
     permitted_all = derived.permitted_costly | derived.permitted_cheap
     unexpected = sorted(set(ran_steps) - permitted_all)
     # Nothing is mandatory except that outputs are right
@@ -2374,9 +2565,7 @@ def _evaluate_minimality(
         # Check every chapter that ran speak
         for n in range(1, chapters + 1):
             step_name = f"ch{n} speak"
-            step_recs = by_step.get(step_name, [])
-            if step_recs:
-                rec = step_recs[0]
+            for rec in by_step.get(step_name, []):
                 raw_sents = rec.get("sentences")
                 sent_count = derived.chapter_sentence_counts.get(n, 0)
                 parsed_sents, err = _validate_sentences_record(raw_sents, sent_count)
@@ -2392,9 +2581,7 @@ def _evaluate_minimality(
         # Check every chapter that ran frames
         for n in range(1, chapters + 1):
             step_name = f"ch{n} frames"
-            step_recs = by_step.get(step_name, [])
-            if step_recs:
-                rec = step_recs[0]
+            for rec in by_step.get(step_name, []):
                 raw_ranges = rec.get("frame_ranges")
                 if raw_ranges is None:
                     raw_ranges = rec.get("segments")
@@ -3301,21 +3488,19 @@ def _build_scenarios(
             ),
         })
 
-    # s. build killed mid-flight (SIGKILL to process group at a seeded moment) then rerun
+    # s. build killed mid-flight (SIGKILL to process group on first wrapper-log line) then rerun
     if want("s"):
         fig_edits = _find_safe_word_edits(figure_fixture, fig_meta, SAME_LENGTH_SWAPS)
         assert fig_edits, f"no safe word edit found in {figure_fixture}"
         ch_s, li_s, old_s, new_s = fig_edits[0]
-        kill_delay = round(0.4 + variant_rng.uniform(0.2, 1.0), 2)
         scenarios.append({
             "id": "s",
             "name": "SIGKILL mid-build then rerun",
             "fixture": figure_fixture,
             "inspect_chapter": 1,
-            "variant": f"ch1 {old_s!r}->{new_s!r}, SIGKILL pgrp at {kill_delay:.2f}s then rerun",
+            "variant": f"ch1 {old_s!r}->{new_s!r}, SIGKILL pgrp on first wrapper-log line then rerun",
             "apply": lambda d, c=ch_s, li=li_s, o=old_s, nw=new_s: _apply_word_swap(d, c, li, o, nw),
             "sigkill_resume": True,
-            "kill_delay": kill_delay,
             "expectation": Expectation(
                 chapter_words="after SIGKILL, rerun finishes cleanly and equals isolated clean build",
                 sentence_words="after SIGKILL, rerun finishes cleanly and equals isolated clean build",
@@ -3727,58 +3912,8 @@ def _run_scenario(
 
         notes: list[str] = []
 
-        # Special mode 1: missing chapter file -> tool MUST refuse and deliver nothing stale
+        # Special mode 1: missing chapter file -> tool MUST refuse through common observer & verdict
         if sc.get("expect_refusal"):
-            wall_times: list[float] = []
-            cpu_times: list[float] = []
-            ref_ok = True
-            ev_fails: list[str] = []
-            last_inc_dir = None
-            for rep in range(repeat):
-                rep_tag = f"rep{rep}: " if repeat > 1 else ""
-                inc_dir = _opaque_dir(work_root)
-                shutil.copytree(base_dir, inc_dir)
-                sc["apply"](inc_dir)
-                before_deliv = {
-                    name: (
-                        _sha256_file(inc_dir / name),
-                        (inc_dir / name).stat().st_mtime_ns,
-                        (inc_dir / name).stat().st_ino,
-                    )
-                    for name in [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4", "film.json", "sfx.wav"]
-                    if (inc_dir / name).is_file()
-                }
-                ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-                cpu0 = ru0.ru_utime + ru0.ru_stime
-                t0 = time.monotonic()
-                proc = subprocess.run(
-                    [str(active_inc_runner.bin_film), "render", str(inc_dir)],
-                    cwd=str(active_inc_runner.checkout),
-                    env=active_inc_runner._env(extra_env, unset_env, use_wrappers=True),
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                )
-                dt = time.monotonic() - t0
-                ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-                wall_times.append(dt)
-                cpu_times.append(max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0))
-                last_inc_dir = inc_dir
-                after_deliv = {
-                    name: (
-                        _sha256_file(inc_dir / name),
-                        (inc_dir / name).stat().st_mtime_ns,
-                        (inc_dir / name).stat().st_ino,
-                    )
-                    for name in [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4", "film.json", "sfx.wav"]
-                    if (inc_dir / name).is_file()
-                }
-                if proc.returncode == 0:
-                    ref_ok = False
-                    ev_fails.append(f"{rep_tag}render exited 0 despite missing chapter file")
-                if before_deliv != after_deliv:
-                    ref_ok = False
-                    ev_fails.append(f"{rep_tag}render modified delivered files on missing-chapter refusal")
             der_ref = DerivedPermission(
                 spoken_sentences={},
                 chapter_sentence_counts={},
@@ -3790,8 +3925,128 @@ def _run_scenario(
                 file_changed=[],
                 film_changed=False,
                 permitted_costly=frozenset(),
-                permitted_cheap=frozenset(),
+                permitted_cheap=frozenset({"plan", "look", "parse"}),
                 summary="refuse (missing chapter file)",
+                film_mp4_changed=False,
+                film_json_changed=False,
+                sfx_wav_changed=False,
+            )
+            cpu_limit = min(NOOP_CPU_ABS_CAP, base_noop_cpu + max(NOOP_CPU_MARGIN, base_noop_cpu * NOOP_CPU_REL_MARGIN))
+            base_errs = _validate_base_clean_evidence(
+                base_inspect, base_insp_errs, base_dec_errs,
+                base_inspect, [], [],
+                require_inspect=require_inspect,
+            )
+            wall_times: list[float] = []
+            cpu_times: list[float] = []
+            start_loads: list[float] = []
+            all_cons = True
+            all_ch_min = True
+            all_sent_min = True
+            all_mp4_untouched = True
+            first_diff = "none"
+            ev_fails: list[str] = []
+            sent_reasons: list[str] = []
+            all_ran_steps: set[str] = set()
+            all_ran_build: set[str] = set()
+            all_dups: set[str] = set()
+            all_unexp: set[str] = set()
+            all_unobs: set[str] = set()
+            last_inc_dir = None
+            last_ev: RenderEvidence | None = None
+
+            for msg in base_errs:
+                all_cons = False
+                all_ch_min = False
+                all_sent_min = False
+                ev_fails.append(msg)
+                sent_reasons.append(msg)
+                if first_diff == "none":
+                    first_diff = msg
+
+            for rep in range(repeat):
+                rep_tag = f"rep{rep}: " if repeat > 1 else ""
+                inc_dir = _opaque_dir(work_root)
+                shutil.copytree(base_dir, inc_dir)
+                sc["apply"](inc_dir)
+                before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+                wlog = _opaque_dir(work_root) / "w.log"
+                ev = active_inc_runner.render_observed(
+                    inc_dir, extra_env=extra_env, unset_env=unset_env,
+                    wrapper_log=wlog, allow_nonzero=True,
+                )
+                after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+                wall_times.append(ev.wall_seconds)
+                cpu_times.append(ev.cpu_seconds)
+                start_loads.append(round(ev.start_load1, 2))
+                last_inc_dir = inc_dir
+                last_ev = ev
+                if before_mp4_snap != after_mp4_snap:
+                    all_mp4_untouched = False
+
+                rep_errs: list[str] = []
+                if ev.proc.returncode == 0:
+                    all_cons = False
+                    rep_errs.append("render exited 0 despite missing chapter file")
+                if not ev.times_append_ok:
+                    rep_errs.append("times.jsonl was truncated or rewritten instead of append-only")
+
+                late_strays = _stray_pgrp_processes(ev.pgid)
+                all_strays = ev.stray_procs + [s for s in late_strays if s[0] not in {x[0] for x in ev.stray_procs}]
+                if all_strays:
+                    all_cons = False
+                    rep_errs.append(f"stray process(es) left running after refusal exit: {all_strays[:3]}")
+                    for spid, _ in all_strays:
+                        try:
+                            os.kill(spid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if ev.immediate_out_snap != _delivered_outputs_snapshot(inc_dir):
+                    all_cons = False
+                    rep_errs.append("delivered outputs changed after refusal exited")
+
+                (
+                    r_steps, r_build, r_dups, r_unexp, _r_miss, r_unobs,
+                    r_ch_min, r_sent_min, r_sent_reason,
+                ) = _evaluate_minimality(ev.records, der_ref, before_mp4_snap, after_mp4_snap, chapters)
+                all_ran_steps.update(r_steps)
+                all_ran_build.update(r_build)
+                all_dups.update(r_dups)
+                all_unexp.update(r_unexp)
+                all_unobs.update(r_unobs)
+
+                mut_errs = _check_folder_mutations(ev.before_full_snap, ev.after_full_snap, der_ref, chapters)
+                rep_errs.extend(mut_errs)
+                w_ch_errs, w_s_errs = _check_wrapper_evidence(ev.wrapper, der_ref, ev.records)
+                rep_errs.extend(w_ch_errs)
+                rep_errs.extend(w_s_errs)
+                if ev.cpu_seconds > cpu_limit:
+                    rep_errs.append(
+                        f"cpu {ev.cpu_seconds:.2f}s > nothing-permitted limit {cpu_limit:.2f}s (noop_ref={base_noop_cpu:.2f}s)"
+                    )
+
+                if rep_errs:
+                    r_ch_min = False
+                    r_sent_min = False
+                    if mut_errs:
+                        all_cons = False
+                    for e in rep_errs:
+                        ev_fails.append(f"{rep_tag}{e}")
+                        if first_diff == "none":
+                            first_diff = f"{rep_tag}{e}"
+                if not r_ch_min:
+                    all_ch_min = False
+                if not r_sent_min:
+                    all_sent_min = False
+                    bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
+                    bits.extend(rep_errs)
+                    if bits:
+                        sent_reasons.append(f"{rep_tag}{'; '.join(bits)}")
+
+            wall_med = round(statistics.median(wall_times), 3)
+            time_ok, time_status, budget_secs = _evaluate_time_budget(
+                sc["id"], chapters, der_ref, wall_med, start_loads,
+                base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate, expect_refusal=True,
             )
             res = ScenarioResult(
                 id=sc["id"],
@@ -3800,26 +4055,30 @@ def _run_scenario(
                 variant=sc["variant"],
                 expectation=exp,
                 derived=der_ref,
-                ran_steps=[],
-                ran_build_steps=[],
-                duplicate_steps=[],
-                unexpected_steps=[],
+                ran_steps=sorted(all_ran_steps),
+                ran_build_steps=sorted(all_ran_build),
+                duplicate_steps=sorted(all_dups),
+                unexpected_steps=sorted(all_unexp),
                 missing_steps=[],
-                unobservable=[],
-                chapter_minimal=ref_ok,
-                sentence_minimal=ref_ok,
-                sentence_reason="ok" if ref_ok else "; ".join(ev_fails),
-                consistent=ref_ok,
-                first_diff="none" if ref_ok else ev_fails[0],
-                mp4_untouched=ref_ok,
+                unobservable=sorted(all_unobs),
+                chapter_minimal=all_ch_min,
+                sentence_minimal=all_sent_min,
+                sentence_reason="ok" if all_sent_min else "; ".join(dict.fromkeys(sent_reasons)),
+                consistent=all_cons,
+                first_diff=first_diff,
+                mp4_untouched=all_mp4_untouched,
                 differs_from_base=False,
-                inspect_supported=True,
-                wall_seconds=round(statistics.median(wall_times), 3),
+                inspect_supported=not base_errs,
+                wall_seconds=wall_med,
                 all_wall_seconds=[round(t, 3) for t in wall_times],
                 cpu_seconds=round(statistics.median(cpu_times), 3),
                 all_cpu_seconds=[round(t, 3) for t in cpu_times],
-                wrapper_summary={},
-                evidence_failures=ev_fails,
+                start_loads=start_loads,
+                budget_seconds=budget_secs,
+                time_ok=time_ok,
+                time_status=time_status,
+                wrapper_summary=dataclasses.asdict(last_ev.wrapper) if last_ev is not None else {},
+                evidence_failures=list(dict.fromkeys(ev_fails)),
                 build_order="refusal",
                 loadavg=_loadavg(),
                 critical_path="(refused)",
@@ -3827,7 +4086,7 @@ def _run_scenario(
             )
             return res, last_inc_dir
 
-        # Special mode 2: concurrent renders (2x render simultaneously in one folder)
+        # Special mode 2: concurrent renders (2x render simultaneously through common observer, <= 2x permission)
         if sc.get("concurrent_renders"):
             clean_dir, clean_inspect, clean_insp_errs, clean_decoded, clean_dec_errs = _build_clean(active_clean_runner)
             derived = _derive_permission(
@@ -3840,46 +4099,99 @@ def _run_scenario(
                 clean_inspect=clean_inspect,
                 runner=active_clean_runner,
                 tool_mutated=False,
+                base_decoded=base_decoded,
+                clean_decoded=clean_decoded,
             )
+            base_clean_errs = _validate_base_clean_evidence(
+                base_inspect, base_insp_errs, base_dec_errs,
+                clean_inspect, clean_insp_errs, clean_dec_errs,
+                require_inspect=require_inspect,
+            )
+            cross_check_errs = _cross_check_inspect_against_decoded(
+                chapters, base_inspect, clean_inspect, base_decoded, clean_decoded,
+            )
+            clean_media_differs = _decoded_media_differs(clean_decoded, base_decoded)
+
             wall_times = []
             cpu_times = []
+            start_loads = []
             all_cons = True
+            all_ch_min = True
+            all_sent_min = True
+            all_mp4_untouched = True
+            any_differs_from_base = False
             first_diff = "none"
             insp_ok = True
             ev_fails = []
+            sent_reasons = []
+            all_ran_steps = set()
+            all_ran_build = set()
+            all_dups = set()
+            all_unexp = set()
+            all_unobs = set()
             last_inc_dir = None
+            last_ev = None
+
+            for msg in (*base_clean_errs, *cross_check_errs):
+                all_cons = False
+                all_ch_min = False
+                all_sent_min = False
+                ev_fails.append(msg)
+                sent_reasons.append(msg)
+                if first_diff == "none":
+                    first_diff = msg
+
             for rep in range(repeat):
                 rep_tag = f"rep{rep}: " if repeat > 1 else ""
                 inc_dir = _opaque_dir(work_root)
                 shutil.copytree(base_dir, inc_dir)
                 sc["apply"](inc_dir)
-                cmd = [str(active_inc_runner.bin_film), "render", str(inc_dir)]
-                env_c = active_inc_runner._env(extra_env, unset_env, use_wrappers=False)
-                ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
-                cpu0 = ru0.ru_utime + ru0.ru_stime
-                t0 = time.monotonic()
-                p1 = subprocess.Popen(
-                    cmd, cwd=str(active_inc_runner.checkout), env=env_c,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+                ev, rc1, rc2, (pg1, pg2) = active_inc_runner.render_concurrent_observed(
+                    inc_dir, extra_env=extra_env, unset_env=unset_env,
                 )
-                p2 = subprocess.Popen(
-                    cmd, cwd=str(active_inc_runner.checkout), env=env_c,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                )
-                o1, e1 = p1.communicate(timeout=600)
-                o2, e2 = p2.communicate(timeout=600)
-                dt = time.monotonic() - t0
-                ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
-                wall_times.append(dt)
-                cpu_times.append(max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0))
+                after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+                wall_times.append(ev.wall_seconds)
+                cpu_times.append(ev.cpu_seconds)
+                start_loads.append(round(ev.start_load1, 2))
                 last_inc_dir = inc_dir
-                if p1.returncode != 0 or p2.returncode != 0:
+                last_ev = ev
+                if before_mp4_snap != after_mp4_snap:
+                    all_mp4_untouched = False
+
+                rep_ch_errs: list[str] = []
+                rep_s_errs: list[str] = []
+                if rc1 != 0 or rc2 != 0:
                     all_cons = False
-                    msg = f"{rep_tag}concurrent render failed (rc1={p1.returncode}, rc2={p2.returncode})"
-                    ev_fails.append(msg)
+                    msg = f"concurrent render failed (rc1={rc1}, rc2={rc2})"
+                    rep_ch_errs.append(msg)
                     if first_diff == "none":
-                        first_diff = msg
-                rep_cons, rep_diff, rep_iok, _ = _compare_outputs(
+                        first_diff = f"{rep_tag}{msg}"
+                if not ev.times_append_ok:
+                    rep_ch_errs.append("times.jsonl was truncated, rewritten, or corrupted during concurrent renders")
+
+                late_strays = _stray_pgrp_processes(pg1) + _stray_pgrp_processes(pg2)
+                seen_pids = {x[0] for x in ev.stray_procs}
+                all_strays = ev.stray_procs + [s for s in late_strays if s[0] not in seen_pids]
+                if all_strays:
+                    all_cons = False
+                    msg = f"stray process(es) left running after concurrent render exit: {all_strays[:3]}"
+                    rep_ch_errs.append(msg)
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{msg}"
+                    for spid, _ in all_strays:
+                        try:
+                            os.kill(spid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                if ev.immediate_out_snap != _delivered_outputs_snapshot(inc_dir):
+                    all_cons = False
+                    msg = "delivered outputs changed after concurrent renders exited"
+                    rep_ch_errs.append(msg)
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{msg}"
+
+                rep_cons, rep_diff, rep_iok, inc_decoded = _compare_outputs(
                     active_inc_runner, inc_dir, active_clean_runner, clean_dir, chapters,
                     same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
                     require_inspect_a=require_inspect, require_inspect_b=require_inspect,
@@ -3892,6 +4204,66 @@ def _run_scenario(
                     all_cons = False
                     if first_diff == "none":
                         first_diff = f"{rep_tag}{rep_diff}"
+
+                rep_media_differs = _decoded_media_differs(inc_decoded, base_decoded)
+                if rep_media_differs:
+                    any_differs_from_base = True
+                if exp.expect_differs_from_base and not clean_media_differs:
+                    all_cons = False
+                    msg = "clean decoded media did not differ from base build"
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{msg}"
+                if (exp.expect_differs_from_base or clean_media_differs) and not rep_media_differs:
+                    all_cons = False
+                    msg = "incremental decoded media did not differ from base build"
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{msg}"
+
+                (
+                    r_steps, r_build, r_dups, r_unexp, _r_miss, r_unobs,
+                    r_ch_min, r_sent_min, r_sent_reason,
+                ) = _evaluate_minimality(
+                    ev.records, derived, before_mp4_snap, after_mp4_snap, chapters, max_multiplier=2,
+                )
+                all_ran_steps.update(r_steps)
+                all_ran_build.update(r_build)
+                all_dups.update(r_dups)
+                all_unexp.update(r_unexp)
+                all_unobs.update(r_unobs)
+
+                rep_ch_errs.extend(
+                    _check_folder_mutations(
+                        ev.before_full_snap, ev.after_full_snap, derived, chapters, max_multiplier=2,
+                    )
+                )
+                w_ch, w_s = _check_wrapper_evidence(ev.wrapper, derived, ev.records, max_multiplier=2)
+                rep_ch_errs.extend(w_ch)
+                rep_s_errs.extend(w_s)
+
+                if rep_ch_errs:
+                    r_ch_min = False
+                    r_sent_min = False
+                    for e in rep_ch_errs:
+                        ev_fails.append(f"{rep_tag}{e}")
+                if rep_s_errs:
+                    r_sent_min = False
+                    for e in rep_s_errs:
+                        ev_fails.append(f"{rep_tag}{e}")
+                if not r_ch_min:
+                    all_ch_min = False
+                if not r_sent_min:
+                    all_sent_min = False
+                    bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
+                    bits.extend(rep_ch_errs)
+                    bits.extend(rep_s_errs)
+                    if bits:
+                        sent_reasons.append(f"{rep_tag}{'; '.join(bits)}")
+
+            wall_med = round(statistics.median(wall_times), 3)
+            time_ok, time_status, budget_secs = _evaluate_time_budget(
+                sc["id"], chapters, derived, wall_med, start_loads,
+                base_noop_wall, budget or DEFAULT_BUDGET, load_gate=load_gate,
+            )
             res = ScenarioResult(
                 id=sc["id"],
                 name=sc["name"],
@@ -3899,29 +4271,33 @@ def _run_scenario(
                 variant=sc["variant"],
                 expectation=exp,
                 derived=derived,
-                ran_steps=[],
-                ran_build_steps=[],
-                duplicate_steps=[],
-                unexpected_steps=[],
+                ran_steps=sorted(all_ran_steps),
+                ran_build_steps=sorted(all_ran_build),
+                duplicate_steps=sorted(all_dups),
+                unexpected_steps=sorted(all_unexp),
                 missing_steps=[],
-                unobservable=[],
-                chapter_minimal=all_cons,
-                sentence_minimal=all_cons,
-                sentence_reason="ok" if all_cons else (ev_fails[0] if ev_fails else first_diff),
+                unobservable=sorted(all_unobs),
+                chapter_minimal=all_ch_min,
+                sentence_minimal=all_sent_min,
+                sentence_reason="ok" if all_sent_min else "; ".join(dict.fromkeys(sent_reasons)),
                 consistent=all_cons,
                 first_diff=first_diff,
-                mp4_untouched=False,
-                differs_from_base=True,
+                mp4_untouched=all_mp4_untouched,
+                differs_from_base=any_differs_from_base,
                 inspect_supported=insp_ok,
-                wall_seconds=round(statistics.median(wall_times), 3),
+                wall_seconds=wall_med,
                 all_wall_seconds=[round(t, 3) for t in wall_times],
                 cpu_seconds=round(statistics.median(cpu_times), 3),
                 all_cpu_seconds=[round(t, 3) for t in cpu_times],
-                wrapper_summary={},
-                evidence_failures=ev_fails,
+                start_loads=start_loads,
+                budget_seconds=budget_secs,
+                time_ok=time_ok,
+                time_status=time_status,
+                wrapper_summary=dataclasses.asdict(last_ev.wrapper) if last_ev is not None else {},
+                evidence_failures=list(dict.fromkeys(ev_fails)),
                 build_order="concurrent",
                 loadavg=_loadavg(),
-                critical_path="(concurrent)",
+                critical_path=_critical_path(last_ev.proc.stderr) if last_ev is not None else "(concurrent)",
                 notes=notes,
             )
             return res, last_inc_dir
@@ -3942,7 +4318,9 @@ def _run_scenario(
 
         # Execute every repetition and retain full evidence for independent judging
         rep_runs: list[tuple[Path, RenderEvidence, dict[str, tuple[str, int, int]], dict[str, tuple[str, int, int]]]] = []
+        kill_failures: list[str] = []
         for rep in range(repeat):
+            rep_tag = f"rep{rep}: " if repeat > 1 else ""
             inc_dir = _opaque_dir(work_root)
             shutil.copytree(start_from, inc_dir)
             if sc.get("undo_revert"):
@@ -3953,23 +4331,13 @@ def _run_scenario(
             else:
                 sc["apply"](inc_dir)
 
-            # Special mode 3: SIGKILL the render process group mid-flight at a seeded moment, then rerun
+            # Special mode 3: wait for first wrapper-log line, SIGKILL process group, require death by SIGKILL, then rerun
             if sc.get("sigkill_resume"):
-                kill_cmd = [str(active_inc_runner.bin_film), "render", str(inc_dir)]
-                kp = subprocess.Popen(
-                    kill_cmd,
-                    cwd=str(active_inc_runner.checkout),
-                    env=active_inc_runner._env(extra_env, unset_env, use_wrappers=False),
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                killed_ok, kill_msg = active_inc_runner.render_and_kill_mid_build(
+                    inc_dir, extra_env=extra_env, unset_env=unset_env,
                 )
-                time.sleep(float(sc.get("kill_delay", 0.7)))
-                try:
-                    os.killpg(kp.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                kp.wait(timeout=30)
+                if not killed_ok:
+                    kill_failures.append(f"{rep_tag}{kill_msg}")
 
             before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
             wlog = _opaque_dir(work_root) / "w.log"
@@ -4042,7 +4410,7 @@ def _run_scenario(
         all_unexp: set[str] = set()
         all_unobs: set[str] = set()
 
-        for msg in (*base_clean_errs, *cross_check_errs, *strict_noop_clean_errs):
+        for msg in (*base_clean_errs, *cross_check_errs, *strict_noop_clean_errs, *kill_failures):
             all_consistent = False
             all_ch_min = False
             all_sent_min = False
