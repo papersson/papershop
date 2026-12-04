@@ -671,3 +671,95 @@ def test_lint_names_a_sentence_whose_change_the_film_finishes_in_the_next(tmp_pa
     zero = next(n for n, s in enumerate((s for c, _, _ in make.staged(film) for s in c.sentences), 1)
                 if s.text.endswith("the remainder is zero."))
     assert any(f["sentence"] == zero and f["who"] == "hashing.write" for f in found), found
+
+
+def test_title_unused_plan_lines_and_whitespace_cut_off_when_effective_look_is_unchanged(tmp_path, voice, quick, monkeypatch, capsys):
+    """Step 2: chapter keys hold only used plan lines, parsed chapter, and effective look (seed only for wobble/typing)."""
+    film = copy(tmp_path, "raft")
+    # Ensure a bar-form night look (wobble == 0) so we can verify title early cutoff in the same accent bucket
+    plan_path = film / "plan.txt"
+    plan_lines = plan_path.read_text().splitlines()
+    plan_lines = ["L | precise, steady" if ln.startswith("L ") else ln for ln in plan_lines]
+    plan_path.write_text("\n".join(plan_lines) + "\n")
+
+    renders = []
+    orig_render = frames.render
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: renders.append(out) or orig_render(tl, d, out))
+    run(make.render(film), capsys)
+    assert len(renders) == 5
+    renders.clear()
+
+    # Find another title that produces the exact same look colours (only look.seed differs)
+    orig_plan = make.from_disk(make.Folder(film))[0]
+    orig_look = cast.look(orig_plan)
+    assert orig_look.wobble == 0
+    new_title = next(
+        f"{orig_plan.title} — draft {k}"
+        for k in range(1, 200)
+        if cast.look(dataclasses.replace(orig_plan, title=f"{orig_plan.title} — draft {k}")).colours == orig_look.colours
+    )
+    assert cast.look(dataclasses.replace(orig_plan, title=new_title)).seed != orig_look.seed
+
+    # Edit T (same colours, different seed), R, X, and add trailing spaces on ch2.txt
+    edited_lines = []
+    for ln in plan_path.read_text().splitlines():
+        if ln.startswith("T "):
+            edited_lines.append(f"T {new_title}")
+        elif ln.startswith("R "):
+            edited_lines.append(ln + " (edited rule)")
+        elif ln.startswith("X "):
+            edited_lines.append(ln + " (edited example)")
+        else:
+            edited_lines.append(ln)
+    plan_path.write_text("\n".join(edited_lines) + "\n")
+    ch2_path = film / "ch2.txt"
+    ch2_path.write_text("\n".join(ln + "   " if ln.startswith("S ") else ln for ln in ch2_path.read_text().splitlines()) + "\n\n")
+
+    run(make.render(film), capsys)
+    assert renders == []
+
+    # effective_look keeps seed when wobble != 0 or when K typing is used
+    closure_dir = copy(tmp_path, "closure")
+    c_plan, c_chs, _ = make.from_disk(make.Folder(closure_dir))
+    c_ch = c_chs[1][0]
+    c_cast = sorted(story.named(c_ch) & set(c_plan.cast))
+    c_look = cast.Look(colours=orig_look.colours, stroke=3.0, seed=42, wobble=0.0)
+    assert "seed" in make.effective_look(c_look, c_ch, c_cast, c_plan)
+    no_type_ch = dataclasses.replace(c_ch, sentences=tuple(
+        dataclasses.replace(s, changes=tuple(c for c in s.changes if c.verb != "type")) for s in c_ch.sentences
+    ))
+    assert "seed" not in make.effective_look(c_look, no_type_ch, c_cast, c_plan)
+    wobbly_look = dataclasses.replace(c_look, wobble=0.5)
+    assert "seed" in make.effective_look(wobbly_look, no_type_ch, c_cast, c_plan)
+
+
+def test_window_sizes_cut_off_fitting_edits_and_rebuild_chapters_when_window_grows(tmp_path, voice, quick, monkeypatch, capsys):
+    """Step 2: window sizes are computed from all chapters; chapter keys hold only `holds` of windows they show."""
+    film = copy(tmp_path, "loan")
+    # Turn loan into a 2-chapter film sharing W desk and W catalogue
+    plan_text = (film / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    (film / "plan.txt").write_text(plan_text)
+    ch1_text = (film / "ch1.txt").read_text()
+    (film / "ch2.txt").write_text(ch1_text.replace("*barcode*", "barcode"))
+
+    renders = []
+    orig_render = frames.render
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: renders.append(out) or orig_render(tl, d, out))
+    run(make.render(film), capsys)
+    assert len(renders) == 2
+    renders.clear()
+    ch1_from_before = (film / ".cache" / "ch1.from").read_text()
+
+    # Edit ch2 pointed value to another value that STILL fits inside desk.barcode -> ch1 must stay cached
+    edit(film / "ch2.txt", "> desk.barcode (31234000567) @barcode", "> desk.barcode (31234000568) @barcode")
+    run(make.render(film), capsys)
+    assert len(renders) == 1
+    assert (film / ".cache" / "ch1.from").read_text() == ch1_from_before
+    renders.clear()
+
+    # Edit ch2 pointed value to 40 wide chars that GROW desk.barcode -> BOTH ch1 and ch2 must rebuild
+    edit(film / "ch2.txt", "> desk.barcode (31234000568) @barcode", "> desk.barcode (" + "W" * 40 + ") @barcode")
+    run(make.render(film), capsys)
+    assert len(renders) == 2
+    assert (film / ".cache" / "ch1.from").read_text() != ch1_from_before

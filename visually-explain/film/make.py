@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import pickle
 import re
 import sys
 import threading
@@ -147,6 +148,7 @@ class Film:
         self.speaker, self.voice = Speaker(self.f, voice), voice
         self.plan, self.look = None, None
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
+        self.window_sizes: dict[str, tuple[tuple[str, str], ...]] | None = None
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
@@ -297,6 +299,65 @@ async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter
     return chapter
 
 
+def window_sizes(plan: story.Plan, changes) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Window sizes (`holds`) for every W window in `plan`, computed from `changes`."""
+    out: dict[str, tuple[tuple[str, str], ...]] = {}
+    for sid, sc in plan.screens.items():
+        pointed: dict[str, list[str]] = {}
+        for c in changes:
+            if c.verb == "point" and c.who.split(":")[0] == sid:
+                pointed.setdefault(c.what, []).append(c.value)
+        g = screens.grown(sc, pointed) if pointed else sc
+        out[sid] = g.holds
+    return out
+
+
+def effective_look(look: cast.Look, ch: story.Chapter, used_cast: list[str], plan: story.Plan) -> dict:
+    """The Look as it takes effect in chapter `ch`: drops `seed` unless wobble or K typing uses it."""
+    uses_typing = any(c.verb == "type" for s in ch.sentences for c in s.changes)
+    uses_wobble = look.wobble != 0 and any(i not in plan.screens for i in used_cast)
+    d = dataclasses.asdict(look)
+    if not (uses_typing or uses_wobble):
+        d.pop("seed", None)
+    return d
+
+
+def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
+                    sizes: dict[str, tuple[tuple[str, str], ...]]) -> list:
+    """Exact stage/frame inputs for chapter `n`: parsed chapter, effective look, used plan lines,
+    used compiled drawing digests, used window `holds`, later chapter terms, and spoken digests."""
+    used_all = story.named(ch)
+    used_cast = sorted(used_all & set(plan.cast))
+    used_screens = sorted(used_all & set(plan.screens))
+    used_code = sorted(used_all & set(plan.code))
+    used_figures = sorted(set(ch.figures) - {""})
+    later_terms = sorted({t.lower() for h in plan.heads if h.n > n for t in h.terms})
+    chapter_spec = [
+        ch.n,
+        len(ch.beats),
+        [
+            [s.text, list(s.words), list(s.introduces), [list(dataclasses.astuple(c)) for c in s.changes], s.beat]
+            for s in ch.sentences
+        ],
+        list(ch.figures),
+        [list(c) for c in ch.cards],
+    ]
+    return [
+        chapter_spec,
+        effective_look(look, ch, used_cast, plan),
+        [[i, dataclasses.asdict(plan.cast[i])] for i in used_cast],
+        [[i, hashlib.sha256(pickle.dumps(got[i][1])).hexdigest()] for i in used_cast if i not in plan.screens],
+        [
+            [sid, plan.screens[sid].app, list(plan.screens[sid].source), [list(p) for p in sizes.get(sid, ())]]
+            for sid in used_screens
+        ],
+        [[cid, dataclasses.asdict(plan.code[cid])] for cid in used_code],
+        [[fid, plan.figures[fid].source] for fid in used_figures],
+        later_terms,
+        [words.spoken_digest(s) for s in spoken],
+    ]
+
+
 async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, Path]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
     ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
@@ -312,20 +373,13 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     said = asyncio.gather(*(film.say(n, t, p) for t, p in film.speaker.pairs(ch.sentences)))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
+    sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
     k = folder.key(
         folder.code_for(*folder.FRAMES_CODE, *folder.SOUND_CODE),
         folder.fonts_digest(),
         folder.tool_id("film-raster"),
         folder.tool_id("ffmpeg"),
-        story.plan_text(film.plan),
-        str(n),
-        text,
-        *(got[i][0] for i in ids),
-        *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
-        *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
-                                            and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []),
-        [words.spoken_digest(s) for s in spoken],
-        *(() if film.voice.is_local else (film.voice.cache_id(),)),
+        *_chapter_inputs(film.plan, n, ch, got, spoken, film.look, sizes),
     )
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
@@ -338,8 +392,19 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
 
 async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
     """Stage, then the picture and the sound at once, into a cache entry."""
-    tl = await film.step(f"ch{n} stage", asyncio.to_thread(stage.stage, ch, film.plan, drawings, spoken, film.look, *((film.every,) if film.every else ())),
-                         [f"ch{n} speak", f"ch{n} cast"])
+    tl = await film.step(
+        f"ch{n} stage",
+        asyncio.to_thread(
+            stage.stage,
+            ch,
+            film.plan,
+            drawings,
+            spoken,
+            film.look,
+            *((film.every,) if (film.every and film.plan.screens) else ()),
+        ),
+        [f"ch{n} speak", f"ch{n} cast"],
+    )
     work = film.f.begin_chapter(k)
 
     async def picture():
@@ -766,6 +831,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         if lints:  # the last line: `film lint` of the film as written, beside the chapters' second production
             line = asyncio.ensure_future(asyncio.to_thread(summary, lints, ch, said))
         film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
+        film.window_sizes = window_sizes(film.plan, film.every)
         done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
         await finish(film, [e for _, e in done])
         if not film.voice.is_local:
@@ -899,6 +965,7 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
     try:
         film.plan, film.look = plan, cast.look(plan)
         film.every = _every(from_disk(film.f)[1] if only else chapters)
+        film.window_sizes = window_sizes(plan, film.every)
         for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
             film.draw(plan.cast[i], plan, drawn.get(i))
         done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
