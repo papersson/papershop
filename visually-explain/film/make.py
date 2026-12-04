@@ -370,8 +370,9 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     for m in film.plan.cast.values():
         film.draw(m, film.plan)
     film.look = cast.look(film.plan)
+    pace = {} if film.voice.is_local else {"pace": film.voice.pace}
     write = lambda n: lambda: once_more(lambda **k: writers.chapter(
-        film.plan, n, log=log, on_line=heard(n), request=request, audience=audience, **k), f"ch{n}")
+        film.plan, n, log=log, on_line=heard(n), request=request, audience=audience, **pace, **k), f"ch{n}")
 
     async def written(n):
         try:
@@ -414,7 +415,7 @@ def uses(text: str, fid: str, names) -> str:
     return "\n\n".join(out)
 
 
-def grow(plan: story.Plan, n: int, text: str, new: dict, request: str = "") -> tuple[story.Plan, story.Chapter]:
+def grow(plan: story.Plan, n: int, text: str, new: dict, request: str = "", pace: float = 1.0) -> tuple[story.Plan, story.Chapter]:
     """The figures with the parts chapter n names added by the drawer, and the chapter read against them: each
     figure's drawing keeps every element it had, byte for byte, with the new ones drawn after. A drawing the
     parser refuses goes back to the drawer once with the reason; refused again, a Refusal naming the figure."""
@@ -434,7 +435,7 @@ def grow(plan: story.Plan, n: int, text: str, new: dict, request: str = "") -> t
                 got = figure.parse(fid, fig.stands_for, figure.grown(fig.source, added), look)
                 figure.check_added(fig, names, got, added)
                 ch = writers.kept(text, writers.stand_ins(dataclasses.replace(plan, figures={**figures, fid: got}), later),
-                                  n, request, excuse=frozenset(p for v in later.values() for p in v))
+                                  n, request, excuse=frozenset(p for v in later.values() for p in v), pace=pace)
                 figures[fid] = got  # this figure's drawing and what it shows, sentence by sentence, checked on its own
                 break
             except story.Refusal as e:
@@ -627,13 +628,18 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         dataclasses.replace(h, point=f"{h.point} (A note on the last version, to act on: {ask})") if h.n == n else h
         for h in plan.heads))
 
+    pace = {} if film.voice.is_local else {"pace": film.voice.pace}
+
     def kept(k):
         t = (film.f / f"ch{k}.txt").read_text()
-        return lambda: (story.parse_chapter(t, film.plan, k), t)
+        if film.voice.is_local:
+            return lambda: (story.parse_chapter(t, film.plan, k), t)
+        return lambda: (story.parse_chapter(t, film.plan, k, pace=film.voice.pace,
+                                            max_words=story.WORDS[1], max_beat=story.MOST_BEAT), t)
 
     loop = asyncio.get_running_loop()
     heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
-    write = lambda: once_more(lambda **k: writers.chapter(noted, n, log=log, on_line=heard, audience=audience, **k), f"ch{n}")
+    write = lambda: once_more(lambda **k: writers.chapter(noted, n, log=log, on_line=heard, audience=audience, **pace, **k), f"ch{n}")
     lints = None
     if plan.figures:  # written, and the figure grown, before anything in the folder changes
         last = (film.f / f"ch{n}.txt").read_text()
@@ -645,7 +651,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
                        [f"ch{n}.txt"]) from None
         try:
             ch, text = await asyncio.to_thread(lints.timed, f"ch{n} answer", lambda: once_more(lambda **k: writers.chapter(
-                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=lints.keep, **k),
+                noted, n, log=log, on_line=heard, audience=audience, grow=True, previous=last, keep=lints.keep, **pace, **k),
                 f"ch{n}"))
         except writers.Declined as d:
             raise SystemExit(f"redo: the note cannot be met in this film: {d}; nothing was changed") from None
@@ -659,7 +665,8 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             what = "; ".join(f"{', '.join(names)} in the figure {fid}" for fid, names in new.items())
             files = [*(f"cast/{fid}.svg" for fid in new), f"ch{n}.txt"]
             try:
-                film.plan, ch = await asyncio.to_thread(lints.timed, f"ch{n} grow", lambda: grow(plan, n, text, new),
+                film.plan, ch = await asyncio.to_thread(lints.timed, f"ch{n} grow",
+                                                        lambda: grow(plan, n, text, new, **pace),
                                                         [f"ch{n} answer"])
             except story.Refusal:
                 raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
@@ -708,11 +715,12 @@ def summary(lints: Lints, ch: story.Chapter, said: dict) -> str:
     return " | ".join(parts).replace("\n", " ")
 
 
-def from_disk(f: Folder, only: int | None = None, held: bool = False):
+def from_disk(f: Folder, only: int | None = None, held: bool = False, voice: words.VoiceConfig | None = None):
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
     with the parser's message and its line, before anything is written. `held` (render) holds the film to
     what make holds it to as well: what was asked is named, as the title says it."""
+    voice_ = voice if voice is not None else folder_voice(f.root)
     def read(name):
         try:
             data = (f / name).read_bytes()
@@ -752,7 +760,12 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
     # held to what make holds a film to: the request as make kept it (request.txt); in a folder from before that,
     # the title, which says what was asked in the asker's words (prompts/plan.md)
     asked = (read("request.txt").strip() if (f / "request.txt").is_file() else plan.title) if held else ""
-    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, asked))
+    # For slower voices, chapters written for this voice hold fewer words (scaled lower bound) while existing
+    # local-length films switched to --voice elevenlabs remain renderable up to the local upper bound.
+    parse_ch = ((lambda t, n: story.parse_chapter(t, plan, n, asked)) if voice_.is_local else
+                (lambda t, n: story.parse_chapter(t, plan, n, asked, pace=voice_.pace,
+                                                  max_words=story.WORDS[1], max_beat=story.MOST_BEAT)))
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: parse_ch(t, n))
                 for n in ([only] if only else range(1, len(plan.heads) + 1))}
     if held and len(chapters) > 1:  # what make only notes for a longer film, render notes too
         for check in (lambda: story.check_cast(plan, [story.named(ch) for ch, _ in chapters.values()]),
@@ -804,11 +817,11 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             raise refused(str(e)) from None
     else:
         voice_ = folder_voice(root)
-    plan, chapters, drawn = from_disk(f, only, held=True)
+    plan, chapters, drawn = from_disk(f, only, held=True, voice=voice_)
     film = Film(root, voice_)
     try:
         film.plan, film.look = plan, cast.look(plan)
-        film.every = _every(from_disk(film.f)[1] if only else chapters)
+        film.every = _every(from_disk(film.f, voice=voice_)[1] if only else chapters)
         for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
             film.draw(plan.cast[i], plan, drawn.get(i))
         done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
@@ -831,7 +844,7 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
     `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = folder_of(root)
     voice = folder_voice(root)
-    plan, chapters, drawn = from_disk(f)
+    plan, chapters, drawn = from_disk(f, voice=voice)
     look, every = cast.look(plan), _every(chapters)
     key_lock, key_box = threading.Lock(), []
 

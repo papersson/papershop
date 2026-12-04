@@ -106,6 +106,17 @@ MOST_BEAT = 70  # spoken words in a beat: about 22 s with its gaps, so a 2.5 s r
                 # written as one beat ran 50 s without one
 WORDS = (140, 185)  # spoken words a chapter, which is a minute: the prompt asks 150-165; under 140 the
                     # film falls short of the length the person asked for, over 185 it overruns by a third
+PROMPT_WORDS = (150, 165)  # the target range written in prompts/chapter.md for the local voice
+
+
+def word_limits(pace: float = 1.0) -> tuple[tuple[int, int], tuple[int, int], int]:
+    """((min_words, max_words), (prompt_lo, prompt_hi), most_beat) scaled by a voice's pace relative to local.
+    At pace 1.0 (the local voice), returns the exact unmodified defaults."""
+    if pace == 1.0:
+        return WORDS, PROMPT_WORDS, MOST_BEAT
+    return ((round(WORDS[0] * pace), round(WORDS[1] * pace)),
+            (round(PROMPT_WORDS[0] * pace), round(PROMPT_WORDS[1] * pace)),
+            round(MOST_BEAT * pace))
 WAYS = ("strong", "underline")  # a film's choice, never a default: the rest held back hard; a line under the text pointed at
 RESERVED = {"exit", "type", "mark", "hold", "home"}  # verbs, so never a pose or part name
 NAME = r"[a-z][a-z0-9_]*"
@@ -454,13 +465,20 @@ def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, excuse=frozenset()) -> Chapter:
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, excuse=frozenset(),
+                  pace: float = 1.0, max_words: int | None = None, max_beat: int | None = None) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
     leaves the idle members out of the plan instead (trimmed). `excuse`: names of figure parts not drawn yet
     (figure.stubbed); what a figure shows is checked without the faults that name them, which are checked once
-    they are drawn, and every other fault is the chapter's."""
+    they are drawn, and every other fault is the chapter's. `pace`: voice speed relative to the local voice
+    (scales chapter and beat word limits so a one-minute chapter stays about a minute)."""
+    (lo_words, hi_words), (prompt_lo, prompt_hi), beat_limit = word_limits(pace)
+    if max_words is not None:
+        hi_words = max(hi_words, max_words)
+    if max_beat is not None:
+        beat_limit = max(beat_limit, max_beat)
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
@@ -504,8 +522,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                                                     f"a beat shows at most {MOST_SCREENS}, so each can be read: "
                                                     "split it, one screen's work to a beat"))
         said = sum(len(s.words) for s in here)
-        if beats and said > MOST_BEAT:
-            refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {MOST_BEAT}: "
+        if beats and said > beat_limit:
+            refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {beat_limit}: "
                                                     "split it with a new B line"))
 
     def card_problem(body, k):
@@ -627,9 +645,9 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
         if t not in marked:
             refusals.append(Refusal(end, f"chapter {n} introduces {mine[t]!r} but no sentence marks it as *{mine[t]}*"))
     count = sum(len(s.words) for s in sentences)
-    if not WORDS[0] <= count <= WORDS[1]:
-        refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, 150 to 165 words: "
-                                     f"{'add' if count < WORDS[0] else 'cut'} a sentence or two"))
+    if not lo_words <= count <= hi_words:
+        refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, {prompt_lo} to {prompt_hi} words: "
+                                     f"{'add' if count < lo_words else 'cut'} a sentence or two"))
     figs = tuple("" if f == "stage" else f for f in figs)
     intro_at = {t.lower(): k for k, s in enumerate(sentences) for t in s.introduces}
     for b, text_, k in cards:  # a card is on screen before the sentences of the beat it comes before

@@ -1,4 +1,4 @@
-You write chapter {n} of a narrated explainer film in {chapters} chapter(s): one minute, 150 to 165 spoken words. {others}Reply with your chapter only, in the format below, nothing before or after it.
+You write chapter {n} of a narrated explainer film in {chapters} chapter(s): one minute, {words} spoken words. {others}Reply with your chapter only, in the format below, nothing before or after it.
 
 The viewer: an undergraduate in the middle of studying, stuck on a page or curious. The film shows ONE mechanism so they can see and feel it; your chapter makes exactly one point, the one on its H line.
 
@@ -24,7 +24,7 @@ Terms. Your chapter introduces exactly the terms on its H line: in the sentence 
 The picture follows the words. Each sentence is followed by one or two lines saying what changes on screen while it is said, never three, and nothing else moves. A value, a piece added or a field typed into is one of those two: when a sentence needs more, give the rest a sentence of its own. Members appear the first time a change names them. Nobody writes positions, sizes, colours or timing: the stage decides those.
 
 Format. One record per line:
-B <one beat: one idea, at most 70 spoken words; a chapter has three to five beats>
+B <one beat: one idea, at most {beat_words} spoken words; a chapter has three to five beats>
 S <one spoken sentence>
 > <one change>
 

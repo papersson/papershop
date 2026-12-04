@@ -402,3 +402,113 @@ def test_cli_render_no_key_stops_in_one_line_without_writing_voice_txt(monkeypat
     assert "Traceback" not in err and len(err.strip().splitlines()) == 1
     assert "ELEVENLABS_API_KEY" in err
     assert not (out / "voice.txt").exists()
+
+
+def _sized_chapter(n_sentences: int, words_per_sentence: int = 10, beats: int = 3) -> str:
+    """Build a valid chapter with `n_sentences * words_per_sentence` spoken words spread across `beats` beats."""
+    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+    per = max(1, (n_sentences + beats - 1) // beats)
+    filler = " ".join(f"w{k}" for k in range(max(0, words_per_sentence - 3)))
+    lines = []
+    for i in range(n_sentences):
+        if i % per == 0 and i // per < beats:
+            lines.append(f"B Beat {i // per + 1}.")
+        lines.append(f"S Tag table {filler} s{i}.".replace("  ", " "))
+        lines.append(used[i % 4])
+    return "\n".join(lines) + "\n"
+
+
+def test_preset_paces_and_scaled_word_limits():
+    assert words.LOCAL.wpm == 162 and words.LOCAL.pace == 1.0
+    assert story.word_limits(words.LOCAL.pace) == ((140, 185), (150, 165), 70)
+
+    spuds = words.parse_voice("elevenlabs:spuds")
+    mx = words.parse_voice("elevenlabs:max")
+    jon = words.parse_voice("elevenlabs:jon")
+    custom = words.parse_voice("elevenlabs:UnknownVoice42")
+    assert (spuds.wpm, mx.wpm, jon.wpm, custom.wpm) == (123, 133, 144, 123)
+    assert story.word_limits(spuds.pace) == ((106, 140), (114, 125), 53)
+    assert story.word_limits(mx.pace) == ((115, 152), (123, 135), 57)
+    assert story.word_limits(jon.pace) == ((124, 164), (133, 147), 62)
+    assert story.word_limits(custom.pace) == story.word_limits(spuds.pace)
+
+
+def test_parse_chapter_and_writer_prompt_follow_voice_pace(monkeypatch):
+    plan = story.parse_plan(ONE_PLAN, 1)
+    spuds = words.parse_voice("elevenlabs:spuds")
+    ch_120 = _sized_chapter(12, 10, beats=3)  # 120 words, 40 per beat
+    ch_150 = _sized_chapter(15, 10, beats=3)  # 150 words, 50 per beat
+
+    # 120 words: accepted for Spuds, refused for local
+    story.parse_chapter(ch_120, plan, 1, pace=spuds.pace)
+    with pytest.raises(story.Refusal, match="120 spoken words; a chapter is a minute, 150 to 165 words"):
+        story.parse_chapter(ch_120, plan, 1)
+
+    # 150 words: accepted for local, refused for Spuds (strict writing limits)
+    story.parse_chapter(ch_150, plan, 1)
+    with pytest.raises(story.Refusal, match="150 spoken words; a chapter is a minute, 114 to 125 words"):
+        story.parse_chapter(ch_150, plan, 1, pace=spuds.pace)
+
+    # A 60-word beat is accepted for local (<=70) but refused for Spuds (<=53)
+    ch_big_beat = _sized_chapter(12, 10, beats=3)
+    # Put 6 sentences (60 words) in beat 1, 3 in beat 2, 3 in beat 3 -> 120 words total
+    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+    big_beat_lines = ["B Beat one."] + [x for i in range(6) for x in (f"S Tag table a b c d e f g s{i}.", used[i % 4])]
+    big_beat_lines += ["B Beat two."] + [x for i in range(3) for x in (f"S Tag table a b c d e f g t{i}.", used[i % 4])]
+    big_beat_lines += ["B Beat three."] + [x for i in range(3) for x in (f"S Tag table a b c d e f g u{i}.", used[i % 4])]
+    with pytest.raises(story.Refusal, match="this beat says 60 words; a beat has at most 53"):
+        story.parse_chapter("\n".join(big_beat_lines) + "\n", plan, 1, pace=spuds.pace)
+
+    # Writer prompt reflects voice pace, and local prompt keeps exact 150 to 165 / 70
+    prompts = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
+    writers.chapter(plan, 1)
+    writers.chapter(plan, 1, pace=spuds.pace)
+    assert "one minute, 150 to 165 spoken words." in prompts[0] and "at most 70 spoken words" in prompts[0] and "{" not in prompts[0]
+    assert "one minute, 114 to 125 spoken words." in prompts[1] and "at most 53 spoken words" in prompts[1] and "{" not in prompts[1]
+
+
+def test_from_disk_accepts_spuds_chapter_and_existing_local_chapter_switched_to_spuds(monkeypatch, tmp_path):
+    monkeypatch.setattr(folder.Folder, "drawing", lambda self, text, m: f"drawing of {m.id}")
+    spuds = words.parse_voice("elevenlabs:spuds")
+    film = tmp_path / "film"
+    (film / "cast").mkdir(parents=True)
+    (film / "plan.txt").write_text(ONE_PLAN)
+    for m in ("tag", "hasher", "table", "chain"):
+        (film / "cast" / f"{m}.txt").write_text("circle 0 0 10\n")
+
+    # 1. A 120-word chapter made for Spuds parses cleanly when voice.txt names Spuds, refused for local
+    (film / "ch1.txt").write_text(_sized_chapter(12, 10, beats=3))
+    with pytest.raises(SystemExit, match="120 spoken words"):
+        make.from_disk(make.Folder(film))
+    words.write_voice(film, spuds)
+    plan, chapters, _ = make.from_disk(make.Folder(film))
+    assert len(chapters[1][0].sentences) == 12
+
+    # 2. An existing 168-word local chapter switched to Spuds also parses cleanly for render/lint
+    (film / "ch1.txt").write_text(_sized_chapter(14, 12, beats=3))  # 168 words
+    plan, chapters, _ = make.from_disk(make.Folder(film), voice=spuds)
+    assert sum(len(s.words) for s in chapters[1][0].sentences) == 168
+
+    # 3. Too short even for Spuds (90 words) is still refused
+    (film / "ch1.txt").write_text(_sized_chapter(9, 10, beats=3))
+    with pytest.raises(SystemExit, match="90 spoken words"):
+        make.from_disk(make.Folder(film), voice=spuds)
+
+
+def test_make_with_elevenlabs_passes_voice_pace_to_chapter_writer(monkeypatch, tmp_path, capsys):
+    _stub_film_pipeline(monkeypatch)
+    seen_paces = []
+    good = writers.chapter
+
+    def spy_chapter(plan, n, **k):
+        seen_paces.append(k.get("pace", 1.0))
+        return good(plan, n, **k)
+
+    monkeypatch.setattr(writers, "chapter", spy_chapter)
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: eleven_reply(body["text"]))
+    asyncio.run(make.make("tag table", 1, tmp_path / "f", voice="elevenlabs:max"))
+    capsys.readouterr()
+    assert seen_paces == [pytest.approx(133 / 162)]
+
