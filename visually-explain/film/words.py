@@ -25,6 +25,10 @@ ELEVEN_MODEL, ELEVEN_STABILITY, ELEVEN_SIMILARITY = "eleven_v4", 0.5, 0.75
 ELEVEN_PRESETS = {"spuds": ("NOpBlnGInO9m6vDvFkFC", 123), "jon": ("MFZUKuGQUsGJPQjTS4wC", 144), "max": ("Gfpl8Yo74Is0W6cPUWWT", 133)}
 ELEVEN_DEFAULT, ELEVEN_DEFAULT_WPM = "spuds", min(w for _, w in ELEVEN_PRESETS.values())
 ELEVEN_API, ELEVEN_CONCURRENCY, ELEVEN_RETRY_409 = "https://api.elevenlabs.io/v1", 2, 2.0
+# Measured across 59 real ElevenLabs answers (~/drafts/studio-rewrite/build/eleven/dns/elevenlabs_cache/):
+# in 58 the last character ends past the audio, by 0.080 s at most. Times up to 0.1 s past the audio are
+# accepted and clamped to the audio length; anything further past is refused.
+ELEVEN_END_SLACK = 0.1
 CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt")
 NO_KEY = ("no ElevenLabs key, and this sentence is not in elevenlabs_cache/ yet; "
           "set ELEVENLABS_API_KEY in your environment or unlock secrets/secrets.json with `script/secrets` (see `script/doctor`)")
@@ -295,8 +299,8 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
             raise VoiceError("ElevenLabs returned a response without valid audio_base64 and alignment")
         al = resp["alignment"]
         chars, starts, ends = al.get("characters"), al.get("character_start_times_seconds"), al.get("character_end_times_seconds")
-        if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
-            raise VoiceError("ElevenLabs alignment characters have the wrong shape")
+        if not isinstance(chars, list) or not all(isinstance(c, str) and len(c) == 1 for c in chars):
+            raise VoiceError("ElevenLabs alignment characters must be single characters")
         got = "".join(chars)
         if got != text:
             raise VoiceError(
@@ -311,23 +315,31 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
             audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768.0
         except Exception:
             raise VoiceError("ElevenLabs returned empty or unreadable PCM audio") from None
-        dur, fs, fe = len(audio) / RATE, [], []
+        dur = len(audio) / RATE
+        prev_s = prev_e = None
+        cs, ce = [], []
         for s, e in zip(starts, ends):
             if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (s, e)):
                 raise VoiceError("ElevenLabs alignment contains a non-numeric or non-finite timestamp")
             sf, ef = float(s), float(e)
-            if sf < 0.0 or ef < sf or sf > dur + 1e-6 or ef > dur + 0.1 or (fs and (sf < fs[-1] - 1e-6 or ef < fe[-1] - 1e-6)):
+            if (
+                sf < 0.0
+                or ef < sf
+                or sf > dur + ELEVEN_END_SLACK
+                or ef > dur + ELEVEN_END_SLACK
+                or (prev_s is not None and (sf < prev_s - 1e-6 or ef < prev_e - 1e-6))
+            ):
                 raise VoiceError("ElevenLabs alignment timestamps are reversed, out of order, or outside the audio")
-            fs.append(sf), fe.append(ef)
+            prev_s, prev_e = sf, ef
+            cs.append(min(sf, dur))
+            ce.append(min(ef, dur))
         toks, i = [], 0
         while i < len(chars):
             if chars[i].isalnum():
                 j = i
                 while j < len(chars) and (chars[j].isalnum() or (chars[j] in "'’-" and j + 1 < len(chars) and chars[j + 1].isalnum())):
                     j += 1
-                if fe[j - 1] > dur + 1e-6:
-                    raise VoiceError("ElevenLabs alignment word timestamp lies outside the audio")
-                toks.append((text[i:j], fs[i] + LAG, fe[j - 1] + LAG))  # +LAG cancels finish()'s -LAG for Kokoro
+                toks.append((text[i:j], cs[i] + LAG, ce[j - 1] + LAG))  # +LAG cancels finish()'s -LAG for Kokoro
                 i = j
             else:
                 i += 1

@@ -328,6 +328,15 @@ def test_invalid_audio_and_alignment_refused_in_one_line_and_never_cached(monkey
         ("alignment_list", {"audio_base64": pcm_tone(0.4), "alignment": []}),
         ("alignment_none", {"audio_base64": pcm_tone(0.4), "alignment": None}),
         ("chars_non_str", mutated(lambda r: r["alignment"].__setitem__("characters", [1] * len(sent)))),
+        ("chars_whole_sentence", {
+            "audio_base64": pcm_tone(0.5),
+            "alignment": {
+                "characters": [sent],
+                "character_start_times_seconds": [0.05],
+                "character_end_times_seconds": [0.45],
+            },
+        }),
+        ("end_0_2s_past_audio", eleven_reply(sent, extra_end_punct=0.2)),
         ("len_mismatch", mutated(lambda r: r["alignment"]["character_end_times_seconds"].pop())),
         ("not_dict", ["oops"]),
     ]
@@ -340,6 +349,19 @@ def test_invalid_audio_and_alignment_refused_in_one_line_and_never_cached(monkey
         assert len(str(exc.value).splitlines()) == 1, name
         assert not list(ecache.glob("*.json")) if ecache.exists() else True, name
         assert not list(keep.glob("*.npz")) if keep.exists() else True, name
+
+    # Fix D: an end 0.08 s past the audio is accepted and clamped to the audio length
+    sent_no_punct = "Hello world"
+    rep_008 = eleven_reply(sent_no_punct, extra_end_punct=0.08)
+    audio, toks = words._decode_eleven(sent_no_punct, rep_008)
+    dur = len(audio) / words.RATE
+    assert rep_008["alignment"]["character_end_times_seconds"][-1] > dur + 0.07
+    assert toks[-1][2] - words.LAG == pytest.approx(dur)
+    sub_ok = tmp_path / "clamp_008"
+    monkeypatch.setattr(words, "_eleven_post", lambda url, key, body: rep_008)
+    sp_ok = words.speak(sent_no_punct, story.split_words(sent_no_punct), sub_ok / ".cache" / "voice",
+                        voice=v, eleven_cache=sub_ok / "ec")
+    assert sp_ok.ends[-1] <= sp_ok.seconds + 1e-9
 
 
 # --- Decision 2: every failure ends in one plain line, never a traceback ----------------------------------
