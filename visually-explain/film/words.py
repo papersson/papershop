@@ -8,8 +8,25 @@ nothing else: spoken sentences are kept only in the folder of the film they were
 """
 from __future__ import annotations
 
-import base64, contextlib, fcntl, hashlib, http.client, json, math, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time
-import urllib.error, urllib.request
+import base64
+import contextlib
+import fcntl
+import hashlib
+import http.client
+import json
+import math
+import os
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,11 +37,20 @@ VOICE = "af_heart"
 SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0 the fastest
               # fifteen words of five-minute films ran 273 a minute, faster than a person explaining
 LOCAL_WPM = 162  # measured on five sentences of one film (4 Dec 2026)
-ELEVEN_MODEL, ELEVEN_STABILITY, ELEVEN_SIMILARITY = "eleven_v4", 0.5, 0.75
+ELEVEN_MODEL = "eleven_v4"
+ELEVEN_STABILITY = 0.5
+ELEVEN_SIMILARITY = 0.75
 # ElevenLabs presets: name -> (voice_id, measured words per minute). All on ELEVEN_MODEL with no speed setting.
-ELEVEN_PRESETS = {"spuds": ("NOpBlnGInO9m6vDvFkFC", 123), "jon": ("MFZUKuGQUsGJPQjTS4wC", 144), "max": ("Gfpl8Yo74Is0W6cPUWWT", 133)}
-ELEVEN_DEFAULT, ELEVEN_DEFAULT_WPM = "spuds", min(w for _, w in ELEVEN_PRESETS.values())
-ELEVEN_API, ELEVEN_CONCURRENCY, ELEVEN_RETRY_409 = "https://api.elevenlabs.io/v1", 2, 2.0
+ELEVEN_PRESETS = {
+    "spuds": ("NOpBlnGInO9m6vDvFkFC", 123),
+    "jon": ("MFZUKuGQUsGJPQjTS4wC", 144),
+    "max": ("Gfpl8Yo74Is0W6cPUWWT", 133),
+}
+ELEVEN_DEFAULT = "spuds"
+ELEVEN_DEFAULT_WPM = min(w for _, w in ELEVEN_PRESETS.values())
+ELEVEN_API = "https://api.elevenlabs.io/v1"
+ELEVEN_CONCURRENCY = 2
+ELEVEN_RETRY_409 = 2.0
 ELEVEN_HTTP_TIMEOUT = 60.0
 SOPS_TIMEOUT = 30.0
 ELEVEN_LOCK_TIMEOUT = 120.0
@@ -74,10 +100,12 @@ class VoiceConfig:
     wpm: int = LOCAL_WPM
 
     @property
-    def is_local(self) -> bool: return self.engine == "local"
+    def is_local(self) -> bool:
+        return self.engine == "local"
 
     @property
-    def pace(self) -> float: return self.wpm / LOCAL_WPM
+    def pace(self) -> float:
+        return self.wpm / LOCAL_WPM
 
     def cache_id(self) -> str:
         return "local" if self.is_local else json.dumps(["elevenlabs", self.voice_id, self.model, self.stability, self.similarity_boost])
@@ -111,9 +139,12 @@ def _resolve_eleven(who: str, model: str = ELEVEN_MODEL, stability: float = ELEV
 
 def parse_voice(spec: str | None) -> VoiceConfig:
     """Parse a `--voice` flag value: local, elevenlabs, elevenlabs:<preset>, or elevenlabs:<voice id>."""
-    if spec in (None, "local"): return LOCAL
-    if spec == "elevenlabs": return _resolve_eleven(ELEVEN_DEFAULT)
-    if spec.startswith("elevenlabs:") and (who := spec.split(":", 1)[1]): return _resolve_eleven(who)
+    if spec in (None, "local"):
+        return LOCAL
+    if spec == "elevenlabs":
+        return _resolve_eleven(ELEVEN_DEFAULT)
+    if spec.startswith("elevenlabs:") and (who := spec.split(":", 1)[1]):
+        return _resolve_eleven(who)
     raise VoiceError(f"unknown voice {spec!r}; use local, elevenlabs, {', '.join(f'elevenlabs:{k}' for k in ELEVEN_PRESETS)}, or elevenlabs:<voice_id>")
 
 
@@ -124,7 +155,8 @@ def parse_voice_file(text: str) -> VoiceConfig:
         raise VoiceError(f"{'empty voice file' if not lines else 'voice.txt must be one line'}; {VOICE_LINE}")
     parts = lines[0].split()
     if parts[0] == "local":
-        if len(parts) > 1: raise VoiceError(f"local voice takes no settings; {VOICE_LINE}")
+        if len(parts) > 1:
+            raise VoiceError(f"local voice takes no settings; {VOICE_LINE}")
         return LOCAL
     if parts[0] != "elevenlabs":
         raise VoiceError(f"unknown voice engine {parts[0]!r}; {VOICE_LINE}")
@@ -133,13 +165,17 @@ def parse_voice_file(text: str) -> VoiceConfig:
     model = rest.pop(0) if rest and "=" not in rest[0] else ELEVEN_MODEL
     opts: dict[str, float] = {}
     for tok in rest:
-        if "=" not in tok: raise VoiceError(f"unexpected token {tok!r}; {VOICE_LINE}")
+        if "=" not in tok:
+            raise VoiceError(f"unexpected token {tok!r}; {VOICE_LINE}")
         k, v = tok.split("=", 1)
-        if k == "speed": raise VoiceError("speed is not supported (eleven_v4 ignores it and the voice is never sped up)")
+        if k == "speed":
+            raise VoiceError("speed is not supported (eleven_v4 ignores it and the voice is never sped up)")
         if k not in ("stability", "similarity_boost") or k in opts:
             raise VoiceError(f"{'duplicate' if k in opts else 'unknown'} voice setting {k!r}; {VOICE_LINE}")
-        try: opts[k] = float(v)
-        except ValueError: raise VoiceError(f"{k} must be a number between 0 and 1, not {v!r}") from None
+        try:
+            opts[k] = float(v)
+        except ValueError:
+            raise VoiceError(f"{k} must be a number between 0 and 1, not {v!r}") from None
     return _resolve_eleven(who, model, opts.get("stability", ELEVEN_STABILITY), opts.get("similarity_boost", ELEVEN_SIMILARITY))
 
 
@@ -169,7 +205,8 @@ class Spoken:
     ends: tuple[float, ...]
 
     @property
-    def seconds(self) -> float: return len(self.samples) / RATE
+    def seconds(self) -> float:
+        return len(self.samples) / RATE
 
 
 def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict:
@@ -214,7 +251,8 @@ def eleven_key() -> str | None:
 
 
 def _validate_key(key: str | None) -> str:
-    if not key: raise VoiceError(NO_KEY)
+    if not key:
+        raise VoiceError(NO_KEY)
     if not re.fullmatch(r"[\x21-\x7e]+", key):
         raise VoiceError("ElevenLabs API key has a line break or character an HTTP header cannot hold")
     return key
@@ -226,8 +264,11 @@ def _ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
 
 
-_ELEVEN_GATE, _ELEVEN_META_LOCK = threading.Semaphore(ELEVEN_CONCURRENCY), threading.Lock()
-_VOICE_LOCKS, _VOICE_WARMED, _CACHE_LOCKS = {}, set(), {}
+_ELEVEN_GATE = threading.Semaphore(ELEVEN_CONCURRENCY)
+_ELEVEN_META_LOCK = threading.Lock()
+_VOICE_LOCKS: dict[str, threading.Lock] = {}
+_VOICE_WARMED: set[str] = set()
+_CACHE_LOCKS: dict[Path, threading.Lock] = {}
 
 
 def _lock_for(table: dict, key) -> threading.Lock:

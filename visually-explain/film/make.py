@@ -200,9 +200,11 @@ class Film:
             *_, text, prev, done = await self.sentences.get()
             try:
                 res = await asyncio.to_thread(self.speaker.speak, text, prev)
-                if not done.cancelled(): done.set_result(res)
+                if not done.cancelled():
+                    done.set_result(res)
             except Exception as e:
-                if not done.cancelled(): done.set_exception(e)
+                if not done.cancelled():
+                    done.set_exception(e)
 
     def draw(self, member: story.Member, plan: story.Plan, text: str | None = None) -> None:
         """Start member's drawing, unless one of exactly this cast line and look is under way (a repaired plan's
@@ -368,13 +370,17 @@ def warm(voice: words.VoiceConfig = words.LOCAL) -> None:
 
 
 def voice_of(spec: str | None) -> words.VoiceConfig:
-    try: return words.parse_voice(spec)
-    except words.VoiceError as e: raise SystemExit(f"film: {e}") from None
+    try:
+        return words.parse_voice(spec)
+    except words.VoiceError as e:
+        raise SystemExit(f"film: {e}") from None
 
 
 def folder_voice(root: Path) -> words.VoiceConfig:
-    try: return words.read_voice(root)
-    except words.VoiceError as e: raise SystemExit(f"film: {e}") from None
+    try:
+        return words.read_voice(root)
+    except words.VoiceError as e:
+        raise SystemExit(f"film: {e}") from None
 
 
 def ways_of(ways: str | None) -> tuple[str, ...]:
