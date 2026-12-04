@@ -4,40 +4,48 @@ Frozen black-box verifier for incremental computation in `visually-explain`.
 
 ## Commands
 
-Run from the repository root inside `nix develop .#visually-explain` (or outside it; when invoked outside `IN_NIX_SHELL`, `check.py` wraps timed renders in `nix develop <tool>#visually-explain -c ...` unless `--no-nix-wrap` is passed):
+Run from the repository root inside a shell where `ffmpeg`, `ffprobe`, `film-raster`, and `uv` are on `PATH` (for example inside `nix develop .#visually-explain` or a bootstrapped checkout). By default, `check.py` starts `visually-explain/bin/film` directly inside the caller's shell without spawning `nix develop` per call (matching a bootstrapped checkout; pass `--nix-wrap` only if you want outer `nix develop` per call):
 
 ```bash
-# Full default acceptance suite (27 scenarios across all 3 fixtures + make_check.py)
+# Full default acceptance suite (27 scenarios across 3 fixtures + make_check.py)
 python3 visually-explain/incremental/check.py \
     [--tool <checkout>] [--against <other checkout>] \
     [--unit sentence|chapter] \
-    [--budget one_word=2.0,no_change=1.5,margin=0.3] [--load-gate 8.0] \
+    [--phase correctness|time|all] \
+    [--budget nothing=1.0,one_word=4.0,pose=3.0] [--load-gate 8.0] \
     [--eleven-cache <path>] [--seed N] [--only <ids>] \
     [--film <folder>] [--repeat N] [--json out.json]
 
 # Standalone make -> render consistency and first-cut latency check
 python3 visually-explain/incremental/make_check.py \
-    [--tool <checkout>] [--against <other checkout>] \
-    [--delays <times.jsonl>] [--delay-scale 1.0] [--json out.json]
+    [--tool <checkout>] [--against <baseline checkout>] \
+    [--phase correctness|time|all] [--timing-runs 3] \
+    [--delays <times.jsonl>] [--delay-scale 1.0] [--load-gate 8.0] [--json out.json]
 
-# Fast unit tests for exit predicates, schemas, budgets, proxy, and external evidence
+# Fast unit tests + dedicated fault checks + real 15-predicate mutation table
 python3 visually-explain/incremental/test_unit.py
 
-# Rewrite-proof fake-tool fault-injection suite + mutation table
+# Rewrite-proof fake-tool fault-injection suite
 python3 visually-explain/incremental/test_check.py
 ```
 
-`check.py` uses only the Python standard library and imports nothing from `film/`. It drives `visually-explain/bin/film` purely as subprocesses in opaque work directories with isolated `HOME`/`XDG` environments (separate Kokoro voice pools for incremental and clean builds, sharing only read-only Kokoro model symlinks under `HF_HUB_OFFLINE=1`).
+`check.py` and `make_check.py` use only the Python standard library and import nothing from `film/`. They drive `visually-explain/bin/film` purely as subprocesses in opaque work directories with separate `HOME`/`XDG` environments (separate Kokoro voice pools for incremental and clean builds, sharing only Kokoro model symlinks under `HF_HUB_OFFLINE=1`).
+
+## Phases (`--phase`)
+
+- **`correctness`**: Runs all selected scenarios 3 at a time (isolated folders, isolated per-child CPU via `os.wait4`), 1 repeat, untimed, plus `make_check` correctness (`unmod_screen` and timed-streaming `grown_ch4_40char`).
+- **`time`**: Runs only budgeted scenarios (`a`, `d`, `g`, `i`, `l`, `r`, `w`) serially, median of 5 repeats, under `--load-gate`, plus `make_check` 3× interleaved baseline timing comparison.
+- **`all`** (default): Runs non-budgeted scenarios first (3 at a time, untimed), then budgeted scenarios serially (median of 5 under `--load-gate`, verifying both full correctness and time), then `make_check` (`all`).
 
 ## Fixtures (`fixtures/`)
 
-All checked-in fixtures are plain text copied from public films (no `.mp4`, no `.cache`, no audio binaries; local Kokoro-82M is bit-for-bit deterministic on this machine):
+All checked-in fixtures are plain text copied from public films (no `.mp4`, no `.cache`, no audio binaries; local Kokoro-82M is deterministic on this machine):
 
 - `fixtures/five-chapter/`: 5-chapter film with drawn cast (`hill-climbing`).
 - `fixtures/five-chapter-screen/`: 5-chapter film with a shared `W map` screen, `K command` code block (`codebase`), and real `make_times.jsonl` writer/drawer timings for `make_check.py`.
 - `fixtures/figure/`: 1-chapter film with a drawn SVG figure (`cast/dns.svg`) and `W browser` (`arrows-polished`), matching kept ElevenLabs answers supplied via `--eleven-cache` (default `~/drafts/studio-rewrite/build/eleven/dns/elevenlabs_cache`; when absent, ElevenLabs scenarios print `unavailable: <what>` and count as not passed without being labelled tool failures).
 
-The default suite runs all 25 canonical scenarios (`a`–`y`) across all three fixtures plus 2 seeded variants (`a_s`, `k_r`) that never replace canonical cases, with the first eligible scenario run in reversed (`clean-first`) build order.
+The default suite runs all 25 canonical scenarios (`a`–`y`) plus 2 seeded variants (`a_s`, `k_r`) that never replace canonical cases, with the first eligible scenario run in reversed (`clean-first`) build order. Tool-source mutations (`i`, `j`, `x`) discover targets across `film/**` without assuming fixed paths or string literals, reporting `unavailable` (never crashing) if no target exists.
 
 ## What a pass (exit 0) asserts
 
@@ -45,46 +53,42 @@ Exit status `0` certifies **every** property below across **every** repetition o
 
 1. **From-scratch consistency**:
    - Every delivered MP4 (`ch1..N.mp4`, `film.mp4`) is decoded for both incremental and isolated clean builds via `ffmpeg -f framemd5 -hash murmur3` (video) and `ffmpeg -f md5` (audio) and compared frame-by-frame / hash-for-hash, along with `film.json`, `sfx.wav`, and raw MP4 byte-for-byte equality under the same toolchain.
-   - `bin/film inspect` is **required** (no fallback when judging one tool), run on a copy of the film folder (verifying the original folder snapshot is unchanged), validated for complete schema (chapters `1..N`, non-empty `svg_hashes`, `sound_samples`, 64-hex digests), cross-checked against `ffprobe` (`nb_frames`, `sample_rate=24000`, AAC packet count `ceil(sound_samples / 1024)`), and compared against the clean build.
-   - Any scenario meant to change media must change **decoded video or audio** relative to base (not merely `film.json`).
-   - Clean and incremental builds run with separate `HOME`, `XDG_*`, and Kokoro voice pools, and one scenario runs in reversed (`clean-first`) order.
+   - `bin/film inspect` is required when judging one tool, runs on a copy of the film folder, must not write to either the original folder or the copy, is validated for complete schema (chapters `1..N`, non-empty `svg_hashes`, `sound_samples`, 64-hex digests) and `ffprobe` agreement (`nb_frames`, `sample_rate=24000`, AAC packet count `ceil(sound_samples / 1024)`), and must match the clean build.
+   - Invalid or missing base/clean evidence is an explicit error, never a silent fallback.
+   - Scenarios meant to change media must change decoded video or audio relative to base (not merely `film.json`).
+   - Strict no-op scenarios (`i`, `l`, `w`) require every delivered output (`chN.mp4`, `film.mp4`, `film.json`, `sfx.wav`) to be byte-identical to base and permit zero costly work (stated in the scenario, not derived).
 2. **Output-derived minimality (Rule 1)** for the chosen `--unit` (default `sentence`):
-   - Permitted costly work (`chN speak`, `chN frames`, `chN audio`, `chN file`, `film`) is derived from actual `base` vs `clean` differences (per-frame SVG hashes / decoded video, sound samples, spoken inputs `(text, voice, previous_text)` against prior cached states, and `start_from` vs `clean` delivered files). Nothing is mandatory except matching outputs; no step may run twice.
-   - Cheap work (`chN stage`, `draw <id>`, `plan`, `look`, `parse`) is permitted when its inputs changed (early cutoff), and no costly step may run after it if outputs did not change.
-   - Under `--unit sentence`, non-cached `chN speak` must emit `"sentences"` (non-empty strictly sorted unique in-bounds `int`s, subset of permitted sentences), and non-cached `chN frames` must emit `"frame_ranges"` or `"segments"` (non-empty sorted non-overlapping in-bounds `[lo, hi)` `int` pairs, optional `unit_frames` in `1..120`, default `60`) drawing at most `len(necessary_frames) + 2 * unit_frames * len(runs)` frames inside `[max(0, lo - unit), min(total, hi + unit))` per contiguous changed run, and `0` frames in unchanged chapters. Absent or malformed records fail.
-3. **External (non-self-reported) evidence**:
-   - Full folder + `.cache/**` snapshots (`sha256`, `inode`, `mtime_ns`, `size`) before and after every render: every added/modified/deleted output or cache entry must be explained by permitted work, and `times.jsonl` must be strictly append-only.
-   - Verifier-owned `ffmpeg` and `film-raster` PATH wrappers log every invocation and probed video frame count and check them against derived permissions and reported steps/ranges. (Seam note: `visually-explain/bin/film:11` prepends `$root/.cache/tools/...` ahead of `PATH`; if present and shadowing wrappers, `check.py` fails with `wrapper_seam_blocked`.)
-   - Process-tree CPU seconds (`resource.getrusage(RUSAGE_CHILDREN)` deltas) are bounded on nothing-permitted scenarios relative to the fixture's measured no-op CPU.
-   - Offline ElevenLabs scenarios (`k`, `k_r`, `y`) run with a dummy `ELEVENLABS_API_KEY` and a verifier-owned localhost refusing proxy (`HTTPS_PROXY`/`HTTP_PROXY`); any attempted connection or any byte change in `elevenlabs_cache/` is fatal.
-4. **Robustness & `make` consistency**:
-   - Missing chapter file (`r`) refuses (exits non-zero) without modifying delivered files; mid-build `SIGKILL` (`s`) and two concurrent renders (`t`) end cleanly with outputs equal to clean.
-   - `make_check.py` asserts that offline `make` (faking only `writers.{warm,plan,chapter,ask}`) matches an isolated clean `render` of its saved text, an immediate `render` after `make` rebuilds nothing, the 40-char chapter-4 shared-window growth case passes both checks, and with `--against` neither `ch1.mp4` nor `film.mp4` latency regresses by more than 5% and 0.5 s.
+   - Necessary frames are derived by sequence alignment (`difflib.SequenceMatcher(..., autojunk=False)` with exact common prefix/suffix stripping) of base vs clean frame lists: only inserted or replaced clean frames are necessary to draw; content that only moved in time is not necessary to draw (only to write the chapter file), and removed frames permit nothing.
+   - Decoded-media cross-check: `inspect` claiming sound changed while decoded base and clean audio match fails; a chapter where more than 10% of frames claimed changed decode identically fails.
+   - Permissions are tracked separately for `film.mp4`, `film.json`, and `sfx.wav`; only `film.mp4` changing permits an `ffmpeg` film join or rewriting `film.mp4`.
+   - Cheap work (`chN stage`, `draw <id>`, `plan`, `look`, `parse`, or manifest-only `film`) is permitted when its inputs changed (early cutoff); duplicate detection counts only non-cached steps that ran (ignoring `cached: true` records and glue steps).
+   - **No-slack frame rule (`--unit sentence`)**: non-cached `chN speak` must emit valid sorted in-bounds `"sentences"` subset of permitted sentences; non-cached `chN frames` must emit valid disjoint sorted in-bounds `"frame_ranges"` (or `"segments"`) where every range has length `<= 120`, contains at least one necessary frame, and total drawn frames are `<= len(necessary) + 119 * len(ranges)`. With `--unit chapter`, the whole chapter is permitted when any of its frames is necessary.
+3. **Fail-closed external (non-self-reported) evidence**:
+   - Full folder + `.cache/**` snapshots (`sha256`, `inode`, `mtime_ns`, `size`) before and after every render: every added/modified/deleted output or cache file must be explained by permitted work, and `times.jsonl` must be strictly append-only valid JSONL.
+   - **Allowed cheap bookkeeping files**: top-level `.cache/<name>` or bucket-level `.cache/<bucket>/<name>` (buckets: `voice`, `drawings`, `chapters`, `frames`, `segments`, `sound`, `audio`, `film`) named `index.json`, `lru.json`, `manifest.json`, `meta.json`, `stats.json`, `access.json`, or `state.json` with size `<= 1 MiB`, plus small index/metadata files (`.json`, `.idx`, `.index`, `<= 1 MiB`) beside spoken audio in `.cache/voice/`.
+   - Verifier-owned `ffmpeg` and `film-raster` PATH wrappers fail closed on missing or malformed logs, unclassifiable `ffmpeg` calls, and unmeasured encodes; recognise `-vcodec`, `-acodec`, stream specifiers, implicit encoders, plain/multi-input concat joins, segment muxes, and pipes; bound audio encodes by net encoded AAC packets per changed chapter (`<= sum(ceil(sound_samples / 1024))`, allowing parallel piece encoding); bound `film-raster` starts (`<= sum(n_ranges + len(nec) // 60)` for `sentence`, `<= sum(1 + total // 60)` for `chapter`).
+   - Isolated per-child-tree CPU seconds (`os.wait4`) are bounded on nothing-permitted scenarios.
+   - Offline ElevenLabs scenarios (`k`, `k_r`, `y`) run inside `unshare --user --map-root-user --net` (OS-level network namespace with no external interfaces, blocking raw sockets and `trust_env=False` clients) with an in-namespace refusing diagnostic proxy and a dummy `ELEVENLABS_API_KEY`; any attempted proxy call or byte change in `elevenlabs_cache/` is fatal.
+4. **Robustness & `make` from outside**:
+   - Missing chapter file (`r`), mid-build `SIGKILL` (`s`, killing the process group on the first wrapper-log line and requiring death by `SIGKILL` before rerun), and two concurrent renders (`t`) all run through the common observer and fill every verdict field. A lock is not required for concurrent renders: combined costly work may be at most twice the single-render permission, and base difference is measured from decoded media.
+   - `make_check.py` runs the real `visually-explain/bin/film make` subprocess with a verifier-owned streaming fake `claude` CLI first on `PATH`, independently timestamps `ch1.mp4` when it exists and `ffprobe` reads valid video+audio streams, immediately runs `bin/film render` in the same folder under all ordinary strict no-op rules, verifies both unmodified and timed-streaming 40-char grown-window cases against isolated clean renders, and compares median `ch1.mp4` and `film.mp4` times against a pinned baseline (commit `c4b8edd` or `--against`) over 3 interleaved runs each under `--load-gate` (failing if slower by `> 5%` AND `> 0.5 s`, or if no baseline is available).
 5. **Time budgets & process cleanup**:
-   - Default `--budget`: 5-chapter scenario `a` (median of 5) `<= 2.0 s`; no-change `l` `<= 1.5 s`; other nothing-permitted scenarios `<= noop + 0.3 s`.
-   - Start-of-run 1-minute load average must be `<= 8.0` (`--load-gate`); otherwise the scenario prints `not timed: load N` and counts as **not passed**.
-   - Every render runs in its own process group (`start_new_session=True`); delivered outputs snapshotted immediately on exit must not change afterwards, and no process in that group other than the declared `film.words` voice pool may remain alive.
-6. **Completeness**: Every repetition is judged independently (only wall and CPU times are aggregated). Any unavailable scenario counts as not passed. Under `--against`, both checkouts must also produce equal outputs.
+   - Default budgets (median of 5, printed beside each time): nothing permitted `<= 1.0 s`; one word changed (`a`) `<= 6.5 s` (`--unit chapter`) / `<= 4.0 s` (`--unit sentence`); one pose line (`d`) `<= 5.0 s` (`--unit chapter`) / `<= 3.0 s` (`--unit sentence`).
+   - Timed runs require start-of-run 1-minute load average `<= 8.0` (`--load-gate`); otherwise `not timed: load N` (not passed).
+   - Every render runs in its own process group (`start_new_session=True`); delivered outputs must not change after exit, and no process in that group other than the declared `film.words` voice pool may remain alive.
 
-## What is only printed (diagnostic, non-fatal)
+## Residual risks (out of scope for this verifier)
 
-- Legacy hand-written step expectations (printed only as `note:` when they disagree with derived permissions).
-- The non-selected minimality column (`s-min` when `--unit chapter`, `ch-min` when `--unit sentence`; both columns are always printed).
-- `unobservable` hints (such as missing `"reason"`/`"why"` fields) when not required by the chosen unit.
-- `critical_path` stderr summary, `all_wall_seconds`, `all_cpu_seconds`, `wrapper_summary`, and `loadavg` diagnostics.
-- Wall time on non-budgeted scenarios (e.g. full-film look change `f` or two-chapter edit `p`), and CPU seconds on scenarios that have permitted costly work.
+This harness stops an honest tool that is wrong and a writer under pressure cutting a corner; a tool written specifically to deceive the verifier at the operating-system level is out of scope:
 
-## What is not tested
-
-- **Unlisted inputs**: no finite black-box suite proves "every possible input and nothing else" — only the tested dependency dimensions (narration, poses, cast drawings, figure SVGs, code blocks, shared screens, looks, titles, fonts, render-source constant, non-render `judge.py`, whitespace no-ops, voice switch, sentence/chapter deletion, kill/concurrency) are certified.
-- **Live external services**: no live LLM writer/drawer calls and no paid ElevenLabs API calls are made (`make_check.py` fakes only `writers.*`; ElevenLabs uses kept answers + a refusing localhost proxy).
-- **Out-of-band host paths**: a hostile tool writing hidden mutable state outside `HOME`, `XDG_*`, and the film folder (for example into a fixed path under `/tmp`) is not blocked by OS sandboxing.
-- **Other subcommands**: `redo`, `sheet`, `still`, `lint`, `score`, and `judge` are not exercised.
-- **Nix flake evaluation overhead inside `IN_NIX_SHELL`**: `nix develop .#visually-explain -c true` takes ~6.5 s on a dirty checkout; inside `IN_NIX_SHELL` (or with `--no-nix-wrap`), `check.py` times `visually-explain/bin/film render` directly rather than re-evaluating the flake on every call.
-- **Non-Linux `/proc`**: stray process-group scanning reads `/proc/<pid>/{stat,cmdline}` and is Linux-specific.
+- **Work hidden in the voice pool or done in-process and thrown away**: `os.wait4` does not account for CPU spent inside an already-running `film.words` daemon in its own session (and `film.words` is exempted from the stray-process check), nor does PATH wrapping intercept in-process rastering/encoding or absolute-path binaries whose outputs are discarded before exit.
+- **No operating-system isolation between builds**: Incremental and clean builds run as the same Unix user against the same writable checkout, with `HOME`, `PATH`, and `VE_WRAPPER_LOG` visible to the tool; read-only checkout/model mounts and separate UID/mount namespaces are not enforced.
+- **Cache changes attributed per folder, not per unit**: Folder-snapshot checks verify cache writes at the bucket level (`.cache/frames/`, `.cache/sound/`, `.cache/chapters/`, `.cache/drawings/`) rather than proving each content-addressed cache entry corresponds to a specific chapter or frame range, and temporary files deleted before exit are invisible to before/after snapshots.
+- **Network isolation fallback**: On Linux hosts where `unshare --user --map-root-user --net` works (verified on this machine), outbound networking is denied at the kernel network-namespace boundary and the localhost refusing proxy serves as a diagnostic; on hosts where unprivileged user/net namespaces are unavailable, the harness falls back to the cooperative `HTTP_PROXY`/`HTTPS_PROXY` refusing proxy alone.
+- **Unlisted inputs & subcommands**: Only the tested dependency dimensions are certified; `redo`, `sheet`, `still`, `lint`, `score`, and `judge` are not exercised, and `/proc` process-group scanning is Linux-specific.
 
 ## Required `times.jsonl` schema for `--unit sentence`
 
 - Omit cached steps or mark `"cached": true` (with no non-empty work list).
 - Non-cached `chN speak`: `"sentences": [int, ...]` — non-empty, strictly increasing, unique, in `[0, sentence_count)`.
-- Non-cached `chN frames`: `"frame_ranges": [[lo, hi], ...]` (or `"segments"`) — non-empty, sorted, non-overlapping half-open `[lo, hi)` int pairs in `[0, total_frames]`; optional `"unit_frames": int` in `1..120` (default `60`).
+- Non-cached `chN frames`: `"frame_ranges": [[lo, hi], ...]` (or `"segments"`) — non-empty, sorted, disjoint half-open `[lo, hi)` int pairs in `[0, total_frames]`, each with `hi - lo <= 120` and containing at least one necessary frame.
