@@ -9,14 +9,11 @@
     "A new file format still costs a night",
     "Where it stands, and what I need"
   ],
-  "notes": [
-    "An invented example. The file contents, read times and start time are made up, and values.py computes the rest."
-  ],
   "clicks": [
     {
       "chapter": 1,
       "change": "The season's 40 files appear, all outlined as read",
-      "caption": "Each night the load read all 40 files of the season.",
+      "caption": "In this invented example, the load read all 40 files each night.",
       "object": "files",
       "state": "read"
     },
@@ -53,7 +50,8 @@
       "chapter": 3,
       "change": "The file round-24.csv comes out of its tile and glides beside the grid",
       "object": "file",
-      "state": "shown"
+      "state": "shown",
+      "caption": "Its contents decide whether it is read tonight."
     },
     {
       "chapter": 3,
@@ -109,19 +107,21 @@
       "change": "A line appears saying it finishes by 05:49 on staging",
       "object": "now",
       "state": "shown",
-      "caption": "Here's where it stands, and what I need from you."
+      "caption": "This is where it stands now."
     },
     {
       "chapter": 6,
       "change": "A line appears saying two nights read four unneeded files, reason unknown",
       "object": "open",
-      "state": "shown"
+      "state": "shown",
+      "caption": "One thing is still unexplained."
     },
     {
       "chapter": 6,
       "change": "A line appears asking whether to run it on production tonight",
       "object": "ask",
-      "state": "shown"
+      "state": "shown",
+      "caption": "This is the one decision I need from you."
     }
   ]
 }

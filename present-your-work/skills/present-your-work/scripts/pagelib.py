@@ -26,6 +26,11 @@ def strip_code(text):
     return re.sub(r"`[^`]*`", "x", text or "")
 
 
+def plain(text):
+    """Text as a run of lower-case words, to see whether one text holds another."""
+    return " " + " ".join(re.findall(r"\w+", (text or "").lower())) + " "
+
+
 def words(text):
     return [w for w in strip_code(text).split() if re.search(r"\w", w)]
 
@@ -114,36 +119,38 @@ def lint(spec):
         else:
             last = ch
         change = c.get("change")
+        if c.get("card"):
+            if n > 1 and isinstance(clicks[n - 2], dict) and clicks[n - 2].get("chapter") == ch:
+                problems.append(f"click {n} is a card, but it does not open chapter {ch}")
+            if c.get("caption"):
+                problems.append(f"click {n} is a card: it shows the chapter's title alone, so it takes no caption")
+            continue
         if c.get("clear"):
             pass
         elif not isinstance(change, str) or len(words(change)) < 2:
             problems.append(f"click {n} does not say what changes (give it a 'change')")
         elif re.search(r"\b(and then|then|while|as well as)\b", change):
             notes.append(f"click {n}'s change may be two changes: '{change}'")
+        if not c.get("caption") and not c.get("clear"):
+            problems.append(f"click {n} has no caption: every click says in one line what its change means, "
+                            "so each screen can be understood with nobody there to explain it")
         problems += [f"click {n} {p}" for p in caption_problems(c.get("caption", ""), c.get("predict", False))]
     for i in range(1, len(chapters) + 1):
         if clicks and not any(isinstance(c, dict) and c.get("chapter") == i for c in clicks):
             problems.append(f"chapter {i} has no clicks")
-    notes_list = spec.get("notes")
-    if notes_list is not None and (not isinstance(notes_list, list) or len(notes_list) > len(chapters)):
-        problems.append("notes must be a list with at most one entry per chapter")
+    if spec.get("notes") is not None:
+        problems.append("speaker notes are gone: put what the reader needs in the captions")
     cover = spec.get("cover")
     if not isinstance(cover, str) or not cover.strip():
         problems.append("cover must be the answer as one sentence: what is now true")
     else:
         problems += [f"cover {p}" for p in caption_problems(cover) if "words" not in p]
-    seen = set()
-    for n, c in enumerate(clicks, 1):
-        if isinstance(c, dict) and c.get("chapter") not in seen:
-            seen.add(c.get("chapter"))
-            if not c.get("caption") and not spec.get("titles"):
-                problems.append(f"click {n} opens chapter {c.get('chapter')} without a caption; with no title on "
-                                "the stage, its caption says the chapter's point")
     predicts = [n for n, c in enumerate(clicks, 1) if isinstance(c, dict) and c.get("predict")]
     if len(predicts) > 1:
         problems.append(f"clicks {', '.join(map(str, predicts))} all ask for a prediction; one at most, at the turning point")
-    if clicks and not 8 <= len(clicks) <= 20:
-        notes.append(f"{len(clicks)} clicks; a presentation usually holds 8 to 20, and more usually means it is "
+    shown = [c for c in clicks if not (isinstance(c, dict) and c.get("card"))]
+    if shown and not 8 <= len(shown) <= 20:
+        notes.append(f"{len(shown)} clicks besides cards; a presentation usually holds 8 to 20, and more usually means it is "
                      "explaining a mechanism rather than presenting work")
     return problems, notes
 
@@ -157,17 +164,17 @@ def markdown(spec):
     if cover:
         shape += f", opening on a cover: \"{cover if isinstance(cover, str) else spec.get('title')}\""
     out += [shape + ".", ""]
-    notes = spec.get("notes") or []
     for i, title in enumerate(chapters, 1):
         out += [f"## {title}", ""]
-        if i <= len(notes) and notes[i - 1]:
-            out += [f"_Speaker notes: {notes[i - 1]}_", ""]
         for n, c in enumerate(clicks, 1):
             if not isinstance(c, dict) or c.get("chapter") != i:
                 continue
+            if c.get("card"):
+                out.append(f"{n}. A card: the chapter's title, alone on the stage.")
+                continue
             change = "The stage clears." if c.get("clear") else c.get("change", "(no change given)")
             out.append(f"{n}. {change}")
-            out.append(f"   > {c['caption']}" if c.get("caption") else "   _(no caption: the picture says it)_")
+            out.append(f"   > {c['caption']}" if c.get("caption") else "   _(no caption)_")
         out.append("")
     return "\n".join(out)
 

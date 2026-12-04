@@ -118,13 +118,14 @@ longer, from a quarter of an hour to an hour, so it is never the default.
 Fill the same card as in quick mode. Then pick one real case that shows the change: one request, one
 file, one night's run. Follow it from the first click to the last. Compute every value the page
 will show with a small script (`values.py` beside the page), never from memory. If the case is
-invented, the page's notes say so once.
+invented, the first caption says so, once.
 
 ### 2. Write the click list and get it approved
 
-The story has a fixed order, one chapter each. Chapter titles name the parts of the click list and
-never appear on the stage: the caption is the only line of words beside the picture, so the first
-click of each chapter has a caption that says the chapter's point.
+The story has a fixed order, one chapter each. Chapter titles name the parts of the click list; the
+stage shows one only on a card, a click that opens its chapter on the title alone, which a short
+presentation rarely needs. Every click has a caption beside the thing it is about, saying what its
+change means, so each screen is understood with nobody there to explain it.
 
 1. **The cover states the answer**, as one sentence: what is now true.
 2. **Before.** The running example as it was, and why that was a problem.
@@ -147,9 +148,10 @@ for 8 to 20 clicks. Write the list as `clicks.json`, show the person
 placeholder per click, with its own copy of `engine/stage.js` and `engine/stage.css`. Replace the
 placeholders with real pieces one at a time; the format is in `engine/stage.js`'s header, and
 `assets/example/` is a finished presentation with its `values.py`. Stage it for attention: the
-engine draws each click's subject at full brightness and steps everything older down, so draw the
-part that changed as the subject, large and near where the eye already is, and put nothing on the
-stage that no click is about.
+engine draws each click's subject at full ink and steps everything else back to about a third, so
+draw the part that changed as the subject, large and near where the eye already is, and put nothing
+on the stage that no click is about. Point at a part of a large object with brightness or `part`
+(and `underline: true` where the piece cannot light it), never a ring, box or glow.
 
 ### 4. Look at it, then hand it over
 
@@ -162,8 +164,8 @@ stage that no click is about.
   why, and what the reader has to decide, and names the key idea. If they miss the point, fix the
   click list, not the wording.
 
-Then open `page.html` for the person and tell them the keys in one line: arrows or a click to move,
-C hides captions, `#N` opens click N. When it will be sent or posted, `python3 -I scripts/film.py
+Then open `page.html` for the person and tell them the keys in one line: arrows, space or a click
+move, and `page.html#N` opens click N finished. When it will be sent or posted, `python3 -I scripts/film.py
 OUT_DIR` plays it as a silent video, `OUT_DIR/film.mp4`: each caption types beside the thing it is
 about, then its change, then a rest, with a quiet sound per kind of change (needs ffmpeg).
 

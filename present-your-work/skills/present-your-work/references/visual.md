@@ -11,10 +11,9 @@ the approved list, `values.py` computes every number on it, and `page.html` is t
   "title": "The nightly load now finishes before the analysts start",
   "cover": "The nightly load now finishes before the analysts start.",
   "chapters": ["Each night the load read every file", "Most files had not changed"],
-  "notes": ["An invented example. values.py computes the numbers."],
   "clicks": [
     {"chapter": 1, "change": "The season's 40 files appear, all outlined as read",
-     "caption": "Each night the load read all 40 files of the season.", "object": "files", "state": "read"},
+     "caption": "In this invented example, the load read all 40 files each night.", "object": "files", "state": "read"},
     {"chapter": 2, "change": "The files lose their outline", "predict": true,
      "caption": "How many of these do you think changed since last night?"}
   ]
@@ -23,17 +22,22 @@ the approved list, `values.py` computes every number on it, and `page.html` is t
 
 - `cover`: the answer, one sentence, what is now true. Required.
 - `chapters`: plain short sentences, no numbers in front. They name the parts of the list for you
-  and the reader approving it; the stage doesn't show them. Three kinds of words on one screen (a
-  title, text on the picture and a caption) leave the eye with nowhere to settle, so the caption
-  carries what a title would have said.
+  and the reader approving it; the stage shows one only on a card. Three kinds of words on one
+  screen (a title, text on the picture and a caption) leave the eye with nowhere to settle, so the
+  caption carries what a title would have said.
 - `clicks[].change`: what the reader sees change, in words. If it needs "and", it's two clicks.
-- `clicks[].caption`: optional, one sentence of at most 12 words, in the report voice: no colons,
-  semicolons or dashes, nothing a person wouldn't say out loud. Leave it out where the picture says
-  it.
+- `clicks[].caption`: on every click but a card or a clear, one sentence of at most 12 words, in
+  the report voice: no colons, semicolons or dashes, nothing a person wouldn't say out loud. It says
+  what the change means. Words already on the stage stay there and out of the caption: say a thing
+  once, a name on the picture or its meaning in the line.
+- `clicks[].card`: `true` opens a chapter on its title alone, with no caption and no change. A
+  presentation of 8 to 20 clicks rarely needs one; use it where a turn deserves a pause of its own,
+  such as before the catch.
 - `clicks[].predict`: `true` on the one click whose caption asks the reader to guess before the
   next click answers. Asking first makes people take in the answer; asking twice is a quiz.
-- `clicks[].object`, `state`, `with`: filled in while building. `with` keeps an object at the
-  second brightness on a click whose subject must be read against it.
+- `clicks[].object`, `state`, `part`, `aside`: filled in while building. `part` names the piece of
+  a large object the click is about, so the caption lands beside it. `aside` moves objects already
+  on the stage to another state in the same click, to step back or make room for the new one.
 
 `new_page.py --markdown` prints the list the way the person will follow it, with one line per
 problem. Show them that, not the JSON.
@@ -43,8 +47,9 @@ problem. Show them that, not the JSON.
 - **One real case from start to end.** The same file, request or run on every chapter, so the
   reader never starts over.
 - **One idea per chapter.** A chapter title that needs "and" is two chapters.
-- **A caption opens every chapter.** With no title on the stage, the chapter's first click says its
-  point in the caption. `new_page.py` refuses a list where it doesn't.
+- **A caption on every click.** Each screen says in one line what its change means, so it is
+  understood with nobody there to explain it. `new_page.py` refuses a list where a click has none.
+  If the case is invented, the first caption says so.
 - **Each click one visible change.** "The fingerprint of round-17 appears" is a click. "The file is
   fingerprinted" is not, because it doesn't say what the reader sees.
 - **Before and after together.** The after chapter keeps a trace of the before on screen (a faint
@@ -57,17 +62,22 @@ problem. Show them that, not the JSON.
 
 ## Staging for attention
 
-The engine draws the subject of each click (the object it changes) at full brightness, the subject
-before it at a second tone, and everything older quietly. It does the pointing for you, so the
-work is in choosing what the subject is:
+The engine draws the subject of each click (the object it changes) at full ink and steps
+everything else back to about a third (35%), the click before included. It puts the caption beside
+the subject in its own colour. It does the pointing for you, so the work is in choosing what the
+subject is:
 
 - **The subject is the part that changed.** When the change is inside a bigger picture (three files
-  of forty), the piece lights those parts itself and fades the rest. A highlight ring is the last
-  resort.
+  of forty), the piece lights those parts itself and fades the rest, and the click names the part
+  with `part` so the caption lands beside it. For a part the piece cannot light, `underline: true`
+  draws a thin line under it. There is no ring, box or glow.
 - **Large enough to find at a glance.** A tick mark or a lone digit makes the eye hunt. Give the
   payoff its own chapter and a large picture in the middle of the stage.
 - **Near where the eye already is.** Put the next subject close to the last one, or let it travel
-  there.
+  there. A new thing enters from the side of whatever sends it (`from` on the object).
+- **Room for the caption.** The caption goes beside its subject, and falls to the bottom of the
+  stage only when nothing nearer is free; `check_page.py` notes when it does. Take off the stage
+  what the chapter isn't about (`ch` on the object) before squeezing the subject.
 - **A consequence elsewhere is its own click.** When one change causes another somewhere else, the
   second waits for its own click.
 - **Nothing on the stage that no click is about.** Mark a true frame of reference `context`; cut
@@ -75,7 +85,8 @@ work is in choosing what the subject is:
 - **Labels name things, in at most four words.** Explanations go in the caption.
 
 `check_page.py` measures what it can: one thing at full ink, the subject's size, jumps across the
-stage, text under 20 px, long labels, objects no click is about, captions in the wrong voice. It
+stage, text under 20 px, long labels, objects no click is about, a click with no caption, a caption
+that repeats the stage, captions in the wrong voice. It
 can't see whether the picture means what the caption says. The screenshots and the two readers do.
 
 ## The pieces

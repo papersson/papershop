@@ -25,7 +25,7 @@
   border: 2px dashed var(--dim); opacity: .3; text-decoration: line-through; }
 .w-files.mode-skip24 .fl-tile.is-pick { opacity: .85; border-color: var(--b); color: var(--ink); }
 /* the one file the key idea follows; everything else steps back */
-.w-files.mode-pick .fl-tile:not(.is-pick), .w-files.mode-skip24 .fl-tile:not(.is-pick) { opacity: .2; }
+.w-files.mode-pick .fl-tile:not(.is-pick), .w-files.mode-skip24 .fl-tile:not(.is-pick) { opacity: var(--far); }
 .w-files.mode-pick .fl-tile.is-pick { border-color: var(--b); color: var(--ink); }
 
 /* The two fingerprints of the example file, compared. */
@@ -146,9 +146,6 @@ Stage.page({
     'A new file format still costs a night',
     'Where it stands, and what I need',
   ],
-  notes: [
-    'An invented example. The file contents, read times and start time are made up, and values.py computes the rest.',
-  ],
   objects: {
     files: { piece: 'files', ch: [1, 2, 3, 4, 5], states: {
       read: { x: 100, y: 150, cls: ['mode-read'] }, plain: { x: 100, y: 150 },
@@ -156,8 +153,9 @@ Stage.page({
       pick: { x: 100, y: 150, cls: ['mode-pick'] }, skip24: { x: 100, y: 150, cls: ['mode-skip24'] },
       format: { x: 100, y: 150, cls: ['mode-format'] } } },
 
-    // One time line from the first chapter to the catch, kept in place.
-    clock: { piece: 'clock', ch: [1, 2, 3, 4, 5], states: {
+    // One time line from the first chapter to the catch, kept in place. Chapter 3 is about one file,
+    // so the time line waits off the stage and leaves room for the fingerprints' captions.
+    clock: { piece: 'clock', ch: [1, 2, 4, 5], states: {
       old: { x: 200, y: 560, cls: ['at:old'] }, new: { x: 200, y: 560, cls: ['at:new', 'was:old'] },
       worst: { x: 200, y: 560, cls: ['at:worst', 'was:new'] } } },
     // Comes out of its tile in the grid, so the eye follows it.
@@ -170,14 +168,14 @@ Stage.page({
     ask: line('Should it run on production tonight?', 450),
   },
   clicks: [
-    { chapter: 1, caption: 'Each night the load read all 40 files of the season.', object: 'files', state: 'read' },
+    { chapter: 1, caption: 'In this invented example, the load read all 40 files each night.', object: 'files', state: 'read' },
     { chapter: 1, caption: 'So it finished at 08:50, after the analysts start.', object: 'clock', state: 'old' },
 
     { chapter: 2, caption: 'How many of these do you think changed since last night?', object: 'files', state: 'plain', predict: true },
     { chapter: 2, caption: 'Only 3 of the 40 had.', object: 'files', state: 'changed' },
 
     { chapter: 3, caption: 'Take one file that has not changed, number 24.', object: 'files', state: 'pick' },
-    { chapter: 3, object: 'file', state: 'shown' },
+    { chapter: 3, caption: 'Its contents decide whether it is read tonight.', object: 'file', state: 'shown' },
     { chapter: 3, caption: "A fingerprint is a short code computed from the file's contents.", object: 'prints', state: 'tonight' },
     { chapter: 3, caption: "Last night's fingerprint is the same.", object: 'prints', state: 'both' },
     { chapter: 3, caption: 'So file 24 is skipped tonight.', object: 'files', state: 'skip24' },
@@ -188,9 +186,9 @@ Stage.page({
     { chapter: 5, caption: 'A new file format changes every fingerprint at once.', object: 'files', state: 'format' },
     { chapter: 5, caption: 'That night it finishes at 08:54, as late as before.', object: 'clock', state: 'worst' },
 
-    { chapter: 6, caption: "Here's where it stands, and what I need from you.", object: 'now', state: 'shown' },
-    { chapter: 6, object: 'open', state: 'shown' },
-    { chapter: 6, object: 'ask', state: 'shown' },
+    { chapter: 6, caption: 'This is where it stands now.', object: 'now', state: 'shown' },
+    { chapter: 6, caption: 'One thing is still unexplained.', object: 'open', state: 'shown' },
+    { chapter: 6, caption: 'This is the one decision I need from you.', object: 'ask', state: 'shown' },
   ],
 });
 </script>

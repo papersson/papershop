@@ -4,19 +4,17 @@
  *
  * THE PAGE FORMAT (the contract). A page loads walk.css and walk.js, then calls Stage.page(def) once:
  *
- *   { title, chapters: [string], objects: { id: object }, clicks: [click],
- *     cover?: bool | string, notes?: [string per chapter], titles?: bool }
- *
- * Chapter titles are not drawn unless `titles` is true: the caption is the one line of words beside
- * the picture, so the first click of each chapter carries a caption that says the chapter's point.
+ *   { title, chapters: [string], objects: { id: object }, clicks: [click], cover?: bool | string }
  *
  *   object: { piece: 'text' | 'chip' | 'card' | 'tree' | 'code' | <custom>, ...piece data,
  *             states: { name: { x, y, s, o, cls: [class] } }, start?: name, ch?: [chapters],
- *             context?: true }
- *   click:  { chapter, caption?, object, state, with?: [id], highlight?: selector, settle?: ms,
- *             sound?: kind, predict?: true (the one click whose caption may ask the reader to guess first),
+ *             from?: [dx, dy], context?: true }
+ *   click:  { chapter, caption, object, state, part?: selector, underline?: true,
+ *             aside?: { id: state }, settle?: ms, sound?: kind,
+ *             predict?: true (the one click whose caption may ask the reader to guess first),
  *             on?: word (in the film, the change fires as the caption types this word, not after the line) }
  *        or { chapter, caption?, clear: true, keep?: [ids] }
+ *        or { chapter, card: true }
  *
  * Chapters are numbered from 1. x and y place an object's top left corner on a fixed 1600 by 900
  * stage (s scales it from that corner, o is opacity); cls are classes its piece's CSS reacts to.
@@ -24,21 +22,28 @@
  * The model: the state at click N is the start state plus clicks 1 to N applied in order. It is
  * computed once, so #7 opens click 7 finished, Next animates one change and Back plays it in reverse.
  * - An object without `start` begins hidden at the position of its first click's state, so that
- *   click fades it in place.
+ *   click fades it in place. With `from: [dx, dy]` it begins that far away instead and travels in,
+ *   so a thing enters from the side of whatever sends it.
  * - An object with `ch` is hidden outside those chapters, and shown again in them, without spending
  *   a click. Objects that appear as a chapter opens wait for the old ones to fade.
  * - A `clear` click hides every object not in `keep`. A later click on one shows it again.
- * - Brightness points at the subject, the object the click changes. It is at full ink; the subject
- *   of the click before steps down to the second tone, and anything older is quiet. `with` holds an
- *   object the subject must be read against at the second tone for that click. An object marked
- *   `context` (an axis, a frame of reference) is always quiet and need not be any click's subject.
- * - The highlight ring is off unless a click names `highlight`, a selector for the part of a large
- *   object that changed (looked up inside the object, then on the whole stage). It arrives after
- *   `settle` ms. Brightness does the pointing; the ring is for a part brightness cannot single out.
+ * - A `card` click opens its chapter on the chapter's title, alone on the stage. It takes no
+ *   caption, and the objects come back with the click after it.
+ * - `aside` moves objects that are already on the stage to another of their states as part of the
+ *   click, to step back or make room for the subject. They are never lit, so it is still one change.
+ * - Brightness points at the subject, the object the click changes. It is at full ink and
+ *   everything else steps back (TONE below). An object marked `context` (an axis, a frame of
+ *   reference) need not be any click's subject.
+ * - `part` is a selector for the part of a large object the click is about (looked up inside the
+ *   object, then on the whole stage): the caption goes beside it and the checker measures it. With
+ *   `underline: true` a thin line is drawn under it after `settle` ms, for a part the piece cannot
+ *   light by itself. There is no ring, box or glow.
+ * - The caption is placed beside the subject (above or below on one line, else to a side on up to
+ *   three), in its own colour. It falls to the bottom of the stage only when nothing nearer is free.
  * - Backticks in captions and labels become monospace. Everything else is escaped.
  *
  * Moving: arrow keys, space, Page Up and Down, Home, End, or a click on the stage (shift-click goes
- * back). C hides captions, N shows the chapter's speaker notes.
+ * back).
  *
  * Query modes for the scripts: ?check writes a JSON report into <pre id="stage-report">; ?mid=N&at=ms
  * plays click N and freezes every animation at `at` ms; ?strip lays every click out as small
@@ -55,10 +60,11 @@
   // FILM: one beat per click, measured on shadcn's UI SDK video. The line types out first, the change
   // starts a moment after it is finished, then the picture rests while the reader catches up: words
   // and motion never compete for the eye. Times in ms.
-  const FILM = { cps: 45, lead: 250, bare: 400, rest: 800, perWord: 150, restBare: 1500, ring: 350,
-    cover: 2500, last: 2500 };
-  // Opacity of the three tones: the subject, the one before it (or one read with it), the rest.
-  const TONE = { 1: 1, 2: 0.6, 3: 0.32 };
+  const FILM = { cps: 45, lead: 250, bare: 400, rest: 800, perWord: 150, restBare: 1500, underline: 350,
+    cover: 2500, card: 1800, last: 2500 };
+  // Opacity of the two tones: the subject, and everything else, pushed back hard but still readable.
+  // A piece pushes the rest of a list further back itself (--far in walk.css).
+  const TONE = { 1: 1, 2: 0.35 };
   const pieces = {};
   const query = new URLSearchParams(location.search);
   const mode = query.has('check') ? 'check' : query.has('mid') ? 'mid' : query.has('strip') ? 'strip' :
@@ -113,12 +119,16 @@
     const objects = def.objects || {}, ids = Object.keys(objects), nch = def.chapters.length;
     const inRange = c => Number.isInteger(c) && c >= 1 && c <= nch;
     const known = `known objects: ${ids.join(', ') || 'none'}`;
+    if (def.notes != null) fail('speaker notes are gone: what the reader needs is in the captions');
+    if (def.titles != null) fail("'titles' is gone: open a chapter on its title with a { chapter, card: true } click");
     ids.forEach(id => {
       const o = objects[id];
       if (!pieces[o.piece]) fail(`object '${id}' uses unknown piece '${o.piece}'; pieces: ${Object.keys(pieces).join(', ')}`);
       if (!o.states || !Object.keys(o.states).length) fail(`object '${id}' has no states`);
       if (o.start != null && !o.states[o.start]) fail(`object '${id}' starts in unknown state '${o.start}'`);
       (o.ch || []).forEach(c => inRange(c) || fail(`object '${id}' names chapter ${c}, but there are ${nch}`));
+      if (o.from != null && !(Array.isArray(o.from) && o.from.length === 2 && o.from.every(Number.isFinite)))
+        fail(`object '${id}': from must be [dx, dy], how far away it starts`);
     });
     let last = 0;
     def.clicks.forEach((c, i) => {
@@ -126,6 +136,13 @@
       if (!inRange(c.chapter)) fail(`click ${n} has chapter ${c.chapter}; chapters run from 1 to ${nch}`);
       if (c.chapter < last) fail(`click ${n} goes back from chapter ${last} to ${c.chapter}`);
       last = c.chapter;
+      if (c.highlight != null) fail(`click ${n}: the highlight ring is gone; let the piece light the part, or name it with part and underline: true`);
+      if (c.with != null) fail(`click ${n}: 'with' is gone; one thing is lit and the rest step back`);
+      if (c.card) {
+        if (i && def.clicks[i - 1].chapter === c.chapter) fail(`click ${n} is a card, but it does not open chapter ${c.chapter}`);
+        if (c.caption) fail(`click ${n} is a card: it shows the chapter's title and nothing else, so it takes no caption`);
+        return;
+      }
       if (c.clear) {
         (c.keep || []).forEach(k => objects[k] || fail(`click ${n} keeps unknown object '${k}'; ${known}`));
         return;
@@ -134,8 +151,12 @@
       if (!o) fail(`click ${n} names unknown object '${c.object}'; ${known}`);
       if (!o.states[c.state]) fail(`click ${n}: object '${c.object}' has no state '${c.state}'; its states: ${Object.keys(o.states).join(', ')}`);
       if (o.context) fail(`click ${n} changes '${c.object}', which is marked context; context is never a click's subject`);
-      if (c.with != null && !Array.isArray(c.with)) fail(`click ${n}: with must be a list of object ids`);
-      (c.with || []).forEach(k => objects[k] || fail(`click ${n} is read with unknown object '${k}'; ${known}`));
+      Object.keys(c.aside || {}).forEach(k => {
+        if (!objects[k]) fail(`click ${n} moves unknown object '${k}' aside; ${known}`);
+        if (k === c.object) fail(`click ${n} moves its own subject '${k}' aside`);
+        if (!objects[k].states[c.aside[k]]) fail(`click ${n}: object '${k}' has no state '${c.aside[k]}'; its states: ${Object.keys(objects[k].states).join(', ')}`);
+      });
+      if (c.underline && !c.part) fail(`click ${n}: underline needs part, a selector for what to underline`);
       if (c.on != null && !wordAt(c.caption, c.on)) fail(`click ${n}: on '${c.on}' is not a word of its caption "${c.caption || ''}"`);
     });
     for (let ch = 1; ch <= nch; ch++) if (!def.clicks.some(c => c.chapter === ch)) fail(`chapter ${ch} has no clicks`);
@@ -150,20 +171,29 @@
         cur[id] = { state: first ? first.state : Object.keys(o.states)[0], shown: false };
       }
     });
-    const snap = (chapter, cause) => {
+    const snap = (chapter, cause, card) => {
       const out = {};
       ids.forEach(id => {
         const o = objects[id], st = full(o, cur[id].state);
         const inCh = chapter > 0 && (!o.ch || o.ch.includes(chapter));
-        out[id] = { x: st.x, y: st.y, s: st.s, cls: st.cls, o: cur[id].shown && inCh ? st.o : 0 };
+        // A thing that enters from a side waits that far away while it is hidden.
+        const away = !cur[id].shown && o.from ? o.from : [0, 0];
+        out[id] = { x: st.x + away[0], y: st.y + away[1], s: st.s, cls: st.cls, o: cur[id].shown && inCh && !card ? st.o : 0 };
       });
       return Object.assign({ chapter, objects: out }, cause);
     };
     const frames = [snap(def.cover ? 0 : def.clicks[0].chapter, { caption: '' })];
     def.clicks.forEach((c, i) => {
-      if (c.clear) ids.forEach(id => { if (!(c.keep || []).includes(id)) cur[id].shown = false; });
-      else cur[c.object] = { state: c.state, shown: true };
-      frames.push(snap(c.chapter, { caption: c.caption || '', click: c, n: i + 1 }));
+      if (c.card) { /* the title alone: nothing changes state */ }
+      else if (c.clear) ids.forEach(id => { if (!(c.keep || []).includes(id)) cur[id].shown = false; });
+      else {
+        cur[c.object] = { state: c.state, shown: true };
+        Object.keys(c.aside || {}).forEach(k => {
+          if (!cur[k].shown) fail(`click ${i + 1} moves '${k}' aside, but it is not on the stage yet`);
+          cur[k] = { state: c.aside[k], shown: true };
+        });
+      }
+      frames.push(snap(c.chapter, { caption: c.caption || '', click: c, n: i + 1 }, !!c.card));
     });
     // What each click changed, apart from what its chapter turn or a clear hid for free.
     frames.forEach((f, p) => {
@@ -175,30 +205,27 @@
         if (a.o === 0 && b.o === 0) return;
         const same = a.x === b.x && a.y === b.y && a.s === b.s && a.o === b.o && a.cls.join(' ') === b.cls.join(' ');
         if (same) return;
-        const freeHide = b.o === 0 && a.o > 0 && (f.click.clear || (objects[id].ch && !objects[id].ch.includes(f.chapter)));
-        // An object with `ch` comes back with its chapter for free, as it leaves with it. It comes back
-        // quiet, so it is set dressing, not a rival to the click's subject.
-        const freeShow = a.o === 0 && b.o > 0 && frames[p - 1].chapter !== f.chapter && objects[id].ch &&
-          id !== f.click.object;
-        (freeHide || freeShow ? f.hidden : f.changed).push(id);
+        const freeHide = b.o === 0 && a.o > 0 && (f.click.card || f.click.clear || (objects[id].ch && !objects[id].ch.includes(f.chapter)));
+        // An object with `ch` comes back with its chapter for free, as it leaves with it, and so does
+        // everything a card hid. They come back quiet, so they are set dressing, not a rival to the
+        // click's subject. An object moved aside is part of the click's one change.
+        const afterCard = !!(frames[p - 1].click && frames[p - 1].click.card);
+        const freeShow = a.o === 0 && b.o > 0 && id !== f.click.object &&
+          (afterCard || (frames[p - 1].chapter !== f.chapter && objects[id].ch));
+        const aside = !!(f.click.aside && id in f.click.aside);
+        (freeHide || freeShow || aside ? f.hidden : f.changed).push(id);
       });
       const c = f.click;
-      f.subject = c.clear ? null : c.object;
+      f.subject = c.clear || c.card ? null : c.object;
       // A subject that moves carries the eye with it, even one fading in as it goes.
       f.travelled = !!f.subject &&
         (prev[f.subject].x !== f.objects[f.subject].x || prev[f.subject].y !== f.objects[f.subject].y);
     });
-    // Tones: the subject at full ink, the previous click's subject and any `with` at the second
-    // tone, everything else quiet. Computed per frame, so #7 and Back show the same brightness.
-    const lastSeen = {};
-    frames.forEach((f, p) => {
-      if (f.subject) lastSeen[f.subject] = p;
-      const along = (f.click && f.click.with) || [];
+    // Tones: the subject at full ink, everything else stepped back. Computed per frame, so #7 and
+    // Back show the same brightness.
+    frames.forEach(f => {
       f.tones = {};
-      ids.forEach(id => {
-        const age = lastSeen[id] == null || objects[id].context ? Infinity : p - lastSeen[id];
-        f.tones[id] = age === 0 ? 1 : age === 1 || along.includes(id) ? 2 : 3;
-      });
+      ids.forEach(id => { f.tones[id] = id === f.subject ? 1 : 2; });
     });
     return frames;
   }
@@ -211,12 +238,10 @@
     const alwaysStill = () => mode !== 'live' || query.has('still') || (reduced && reduced.matches);
     if (mode !== 'mid' && alwaysStill()) root.classList.add('w-still');
     const stage = make('div', 'w-stage', root);
-    const title = make('div', 'w-title', stage);
-    const cover = make('div', 'w-cover', stage, fmt(typeof def.cover === 'string' ? def.cover : def.title));
-    const ring = make('div', 'w-ring', stage);
+    const cover = make('div', 'w-cover', stage);
+    const line = make('div', 'w-underline', stage);
     const caption = make('div', 'w-caption', stage);
     const count = make('div', 'w-count', stage);
-    const notes = make('aside', 'w-notes', root);
     const api = { def, stage, fmt, esc, make, W, H };
 
     const els = {}, updates = {}, base = {}, spans = {};
@@ -239,31 +264,131 @@
       }
     });
 
-    let pos = first, captionsOn = true, notesOn = false, ringTimer = 0, captionTimer = 0, titleTimer = 0;
+    let pos = first, lineTimer = 0, captionTimer = 0, coverTimer = 0, places = [];
 
     function fit() {
-      const side = notesOn ? notes.offsetWidth : 0;
-      const w = innerWidth - side, h = innerHeight, k = Math.min(w / W, h / H);
+      const w = innerWidth, h = innerHeight, k = Math.min(w / W, h / H);
       stage.style.transform = `translate(${(w - W * k) / 2}px, ${(h - H * k) / 2}px) scale(${k})`;
       api.scale = k;
     }
 
-    function ringTarget(f) {
+    // The part of its object a click is about, when it names one.
+    function partOf(f) {
       const c = f.click;
-      if (!c || c.clear || c.highlight === false) return null;
-      if (!c.highlight) return null;
-      return els[c.object].querySelector(c.highlight) || stage.querySelector(c.highlight);
+      if (!c || !c.object || !c.part) return null;
+      return els[c.object].querySelector(c.part) || stage.querySelector(c.part);
     }
-    function placeRing(f) {
-      const t = ringTarget(f);
-      if (!t || f.objects[f.click.object].o === 0) { ring.classList.remove('on'); return; }
-      // Snug vertically, so a ring on one row of a tree or code does not cover the next.
-      const s = stage.getBoundingClientRect(), r = t.getBoundingClientRect(), k = api.scale || 1, px = 10, py = 5;
-      Object.assign(ring.style, {
-        left: (r.left - s.left) / k - px + 'px', top: (r.top - s.top) / k - py + 'px',
-        width: r.width / k + 2 * px + 'px', height: r.height / k + 2 * py + 'px',
+    function placeLine(f) {
+      const t = f.click && f.click.underline ? partOf(f) : null;
+      if (!t || f.objects[f.click.object].o === 0) { line.classList.remove('on'); return; }
+      const s = stage.getBoundingClientRect(), r = t.getBoundingClientRect(), k = api.scale || 1;
+      Object.assign(line.style, {
+        left: (r.left - s.left) / k + 'px', top: (r.bottom - s.top) / k + 3 + 'px', width: r.width / k + 'px',
       });
-      ring.classList.add('on');
+      line.classList.add('on');
+    }
+
+    // Where each click's caption goes: beside the thing it is about, so the eye reads the line and
+    // is already there when the change arrives (Murch's eye trace). Measured once, over every
+    // finished frame, in stage pixels, so a caption has the same place from a link, on Back and in
+    // the film. null means nothing nearer was free and the line falls to the bottom of the stage.
+    const boxIn = r => {
+      const sr = stage.getBoundingClientRect(), k = api.scale || 1;
+      return { x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k };
+    };
+    // What an object draws, as boxes: its leaves (text, marks, lines), not the frame around them, so
+    // a line can sit in the empty part of a wide object. `skip` leaves out one part of it.
+    function leafBoxes(el, skip) {
+      const out = [];
+      const add = e => { const r = e.getBoundingClientRect(); if (r.width > 0 && r.height > 0) out.push(boxIn(r)); };
+      const seen = e => !e.checkVisibility || e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (!el.children.length) add(el);
+      el.querySelectorAll('*').forEach(e => {
+        if (e.children.length || (skip && skip.contains(e)) || e.closest('.is-closed') || !seen(e)) return;
+        add(e);
+      });
+      return out;
+    }
+    function placeCaptions() {
+      const GAP = 22, EDGE = 44, WRAPS = ['', ' wrap', ' wrap narrow'];
+      const overlaps = (a, b) => a.x < b.x + b.w + 8 && b.x < a.x + a.w + 8 && a.y < b.y + b.h + 8 && b.y < a.y + a.h + 8;
+      const sizeOf = (text, wrap) => {
+        caption.className = 'w-caption near' + wrap;
+        caption.style.left = '0px'; caption.style.top = '0px';
+        caption.innerHTML = fmt(text);
+        return { w: caption.offsetWidth, h: caption.offsetHeight };
+      };
+      const seen = [];
+      for (let p = 0; p <= N; p++) {
+        show(p, null, false);
+        const f = frames[p], part = partOf(f), on = Object.keys(els).filter(id => f.objects[id].o > 0);
+        const union = bs => {
+          const x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y));
+          return { x, y, w: Math.max(...bs.map(b => b.x + b.w)) - x, h: Math.max(...bs.map(b => b.y + b.h)) - y };
+        };
+        const box = e => union([boxIn(e.getBoundingClientRect()), ...leafBoxes(e)]);
+        const lit = f.subject && f.objects[f.subject].o > 0;
+        // A part's caption must also keep off the rest of its own object.
+        const own = part && lit ? leafBoxes(els[f.subject], part) : [];
+        const subject = lit ? box(part || els[f.subject]) : null;
+        // The part with whatever of its object sits level with it: a row of a table, a line of code.
+        const level = own.filter(b => b.y < subject.y + subject.h && subject.y < b.y + b.h);
+        seen.push({
+          drawn: on.filter(id => id !== f.subject).flatMap(id => leafBoxes(els[id]).map(b => ({ id, ...b }))),
+          own, subject,
+          row: level.length ? union([subject, ...level]) : null,
+          whole: lit && part ? box(els[f.subject]) : null,
+        });
+      }
+      places = frames.map((f, p) => {
+        if (!p || !f.caption) return null;
+        const S = seen[p].subject;
+        if (!S) {
+          // A clear has no subject: the line takes the middle of the stage when that is empty.
+          const { w: cw, h: ch } = sizeOf(f.caption, ''), c = { x: (W - cw) / 2, y: 420, w: cw, h: ch };
+          return seen[p].drawn.some(b => overlaps(c, b)) ? null : { center: true };
+        }
+        // What the line must keep off: everything else on the stage now, and where it was a click
+        // ago, since it is still moving or leaving as the line arrives.
+        const others = [...seen[p].drawn, ...seen[p - 1].drawn].filter(b => b.id !== f.subject).concat(seen[p].own);
+        const clampX = (x, cw) => Math.max(EDGE, Math.min(W - EDGE - cw, x));
+        // Nearest first: on one line above or below the subject, then beside it on a few lines. When
+        // the subject is a part with no room around it, the same places around its row, level with
+        // the part, and then around its whole object.
+        for (const B of [S, seen[p].row, seen[p].whole].filter(Boolean)) {
+          for (const wrap of WRAPS) {
+            const { w: cw, h: ch } = sizeOf(f.caption, wrap);
+            const fits = c => c.y >= EDGE && c.y + ch <= H - EDGE && c.x >= EDGE && c.x + cw <= W - EDGE &&
+              !others.some(b => overlaps(c, b)) && !overlaps(c, S);
+            const midY = S.y + Math.max(0, (Math.min(S.h, 140) - ch) / 2);
+            const ends = clampX(S.x + S.w - cw, cw);  // the line's right edge on the subject's
+            const above = { x: clampX(S.x, cw), y: B.y - ch - GAP }, below = { x: clampX(S.x, cw), y: B.y + B.h + GAP };
+            const above2 = { x: ends, y: above.y }, below2 = { x: ends, y: below.y };
+            const right = { x: B.x + B.w + GAP * 1.5, y: midY }, left = { x: B.x - cw - GAP * 1.5, y: midY };
+            const order = B !== S ? [right, left, above, below] : wrap ? [right, left, above, below, above2, below2] : [above, below, above2, below2, right, left];
+            const hit = order.map(c => ({ ...c, w: cw, h: ch })).find(fits);
+            if (hit) return { x: Math.round(hit.x), y: Math.round(hit.y), wrap };
+          }
+        }
+        return null;
+      });
+      caption.dataset.key = '';
+    }
+    function placeCaption(place) {
+      place = place || {};
+      caption.className = 'w-caption' + (place.x != null ? ' near' + place.wrap : '') + (place.center ? ' center' : '');
+      caption.style.left = place.x != null ? place.x + 'px' : '';
+      caption.style.top = place.x != null ? place.y + 'px' : '';
+    }
+    function setCaption(p, animate) {
+      const html = fmt(frames[p].caption), key = p + '|' + html;
+      if (caption.dataset.key === key) return;
+      caption.dataset.key = key;
+      clearTimeout(captionTimer);
+      const apply = () => { placeCaption(places[p]); caption.innerHTML = html; caption.classList.toggle('out', !html); };
+      if (!animate) { apply(); return; }
+      caption.classList.add('out');
+      captionTimer = setTimeout(apply, CAPTION_FADE);
     }
 
     function swap(el, html, animate, timer) {
@@ -292,19 +417,20 @@
         el.className = base[id] + ` w-tone-${tone}` + (st.cls.length ? ' ' + st.cls.join(' ') : '') + (st.o === 0 ? ' w-gone' : '') + (entering ? ' w-entering' : '');
         if (updates[id]) updates[id](st.cls);
       });
-      stage.classList.toggle('on-cover', f.chapter === 0);
-      // Chapter titles structure the click list; on the stage the caption is the one line of words,
-      // so a title is drawn only when the page asks for it with `titles: true`.
-      const heading = def.titles && f.chapter ? fmt(def.chapters[f.chapter - 1]) : '';
-      titleTimer = swap(title, heading, animate && turn, titleTimer);
-      captionTimer = swap(caption, fmt(f.caption), animate, captionTimer);
+      // The cover, and a card that opens a chapter: one title alone on the stage.
+      const alone = f => f.chapter === 0 || !!(f.click && f.click.card);
+      stage.classList.toggle('on-cover', alone(f));
+      if (alone(f)) {
+        const words = f.chapter === 0 ? fmt(typeof def.cover === 'string' ? def.cover : def.title) : fmt(def.chapters[f.chapter - 1]);
+        coverTimer = swap(cover, words, animate && !!prev && alone(prev), coverTimer);
+      }
+      setCaption(p, animate);
       count.textContent = p ? `${p}/${N}` : '';
-      notes.innerHTML = notesFor(f.chapter);
-      clearTimeout(ringTimer);
-      ring.classList.remove('on');
-      if (!animate) { placeRing(f); return; }
+      clearTimeout(lineTimer);
+      line.classList.remove('on');
+      if (!animate) { placeLine(f); return; }
       const settle = f.click && f.click.settle != null ? f.click.settle : Math.max(MOVE, staggered) + (turn ? TURN : 0) + 80;
-      ringTimer = setTimeout(() => placeRing(f), settle);
+      lineTimer = setTimeout(() => placeLine(f), settle);
     }
     // ?film: the clicks as a timeline. Each beat: the caption types out (in place, the untyped part
     // laid out but invisible, so the line never shifts), the change starts FILM.lead after it ends,
@@ -313,15 +439,7 @@
       root.classList.add('w-film');
       const plain = s => String(s || '').replace(/`/g, '');
       const wordsIn = s => plain(s).split(/\s+/).filter(w => /\w/.test(w)).length;
-      // One pass over the finished frames: where each change lands, what it looks like, and where its
-      // line goes. The line is typed beside the thing it is about, so the eye is already there when
-      // the change arrives (Murch's eye trace); the bottom band is the fallback.
-      const k0 = () => api.scale || 1;
-      const boxIn = el => {
-        const sr = stage.getBoundingClientRect(), r = el.getBoundingClientRect(), k = k0();
-        return { x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k };
-      };
-      const visibleBoxes = p => Object.keys(els).filter(id => frames[p].objects[id].o > 0).map(id => ({ id, ...boxIn(els[id]) }));
+      // One pass over the finished frames: what each change looks like (a verdict has its own sound).
       const marks = cls => [...stage.querySelectorAll('.' + cls)].filter(e => {
         const o = e.closest('.w-obj');
         return o && !o.classList.contains('w-gone') && parseFloat(getComputedStyle(e).opacity) > 0.05 &&
@@ -330,10 +448,7 @@
       const measure = [];
       for (let p = 0; p <= N; p++) {
         jump(p);
-        const c = frames[p].click || {};
-        const target = c.highlight ? ringTarget(frames[p]) : null;
-        measure.push({ boxes: visibleBoxes(p), yes: marks('is-yes'), no: marks('is-no'),
-          subject: frames[p].subject ? boxIn(target || els[frames[p].subject]) : null });
+        measure.push({ yes: marks('is-yes'), no: marks('is-no') });
       }
       // How each change moves: when its last motion ends, and, when a group arrives one item at a
       // time, when each item starts. Items are the same kind of element (first class) starting at
@@ -345,12 +460,12 @@
         void stage.offsetHeight;
         root.classList.remove('w-still');
         show(p, p - 1, true);
-        clearTimeout(captionTimer); clearTimeout(ringTimer); clearTimeout(titleTimer);
+        clearTimeout(captionTimer); clearTimeout(lineTimer); clearTimeout(coverTimer);
         let end = 0;
         const groups = {};
         document.getAnimations().forEach(a => {
           const el = a.effect && a.effect.target;
-          if (!el || !stage.contains(el) || el === ring || el === caption || el === title) return;
+          if (!el || !stage.contains(el) || el === line || el === caption || el === cover) return;
           const tm = a.effect.getComputedTiming();
           end = Math.max(end, tm.endTime);
           if (el.classList.contains('w-obj') || !el.classList.length || el.closest('.is-closed')) return;
@@ -364,40 +479,6 @@
         document.getAnimations().forEach(a => a.cancel());
       }
       jump(first);
-      const GAP = 22, EDGE = 44;
-      const overlaps = (a, b) => a.x < b.x + b.w + 8 && b.x < a.x + a.w + 8 && a.y < b.y + b.h + 8 && b.y < a.y + a.h + 8;
-      function sizeOf(text, wrap) {
-        caption.classList.add('near');
-        caption.classList.toggle('wrap', wrap);
-        caption.style.left = '0px'; caption.style.top = '0px';
-        caption.innerHTML = fmt(text);
-        const size = { w: caption.offsetWidth, h: caption.offsetHeight };
-        caption.classList.remove('near', 'wrap');
-        return size;
-      }
-      function placeFor(p) {
-        const text = frames[p].caption;
-        if (!text) return null;
-        const S = measure[p].subject;
-        if (!S) return { center: true };
-        const others = [...measure[p].boxes, ...measure[p - 1].boxes].filter(b => b.id !== frames[p].subject);
-        const clampX = (x, cw) => Math.max(EDGE, Math.min(W - EDGE - cw, x));
-        // Nearest first: on one line above or below, then beside it on up to three lines.
-        for (const wrap of [false, true]) {
-          const { w: cw, h: ch } = sizeOf(text, wrap);
-          const fits = c => c.y >= EDGE && c.y + ch <= H - EDGE && c.x >= EDGE && c.x + cw <= W - EDGE &&
-            !others.some(b => overlaps(c, b)) && !overlaps(c, S);
-          const midY = S.y + Math.max(0, (Math.min(S.h, 140) - ch) / 2);
-          const tries = wrap
-            ? [{ x: S.x + S.w + GAP * 1.5, y: midY }, { x: S.x - cw - GAP * 1.5, y: midY },
-               { x: clampX(S.x, cw), y: S.y - ch - GAP }, { x: clampX(S.x, cw), y: S.y + S.h + GAP }]
-            : [{ x: clampX(S.x, cw), y: S.y - ch - GAP }, { x: clampX(S.x, cw), y: S.y + S.h + GAP },
-               { x: S.x + S.w + GAP * 1.5, y: midY }, { x: S.x - cw - GAP * 1.5, y: midY }];
-          const hit = tries.map(c => ({ ...c, w: cw, h: ch })).find(fits);
-          if (hit) return { x: Math.round(hit.x), y: Math.round(hit.y), wrap };
-        }
-        return null;
-      }
 
       const beats = [], sounds = [];
       let t = 0;
@@ -409,18 +490,19 @@
         const move = t + (onWord ? Math.round(onWord / FILM.cps * 1000) + FILM.lead / 2 : text ? typing + FILM.lead : FILM.bare);
         const turn = frames[p - 1].chapter !== f.chapter;
         let settle = c.settle != null ? c.settle : Math.max(MOVE + (turn ? TURN : 0), motion[p].end) + 80;
-        if (c.highlight) settle += FILM.ring;
-        const rest = text ? FILM.rest + FILM.perWord * wordsIn(f.caption) : FILM.restBare;
+        if (c.underline) settle += FILM.underline;
+        const rest = c.card ? FILM.card : text ? FILM.rest + FILM.perWord * wordsIn(f.caption) : FILM.restBare;
         const end = Math.max(move + settle, t + typing + FILM.lead) + rest + (p === N ? FILM.last : 0);
-        beats.push({ p, start: t, typed: t + typing, move, settle: move + settle, end, chars: text.length, place: placeFor(p) });
+        beats.push({ p, start: t, typed: t + typing, move, settle: move + settle, end, chars: text.length, place: places[p] });
         // The sound of a change says what kind of change it is, one sound per meaning (Kit Langton's
         // effect.institute): a page turn, a wipe, a verdict, a thing travelling, a thing arriving.
         for (let i = 0; i < text.length; i++) sounds.push({ t: t + i * 1000 / FILM.cps, kind: 'key', space: !/\S/.test(text[i]) });
         const arrive = move + (turn ? TURN : 0);
-        const prevO = c.clear ? 0 : frames[p - 1].objects[c.object].o;
+        const prevO = c.clear || c.card ? 0 : frames[p - 1].objects[c.object].o;
         let kind = c.sound || null;
         if (!kind) {
-          if (c.clear) kind = 'wipe';
+          if (c.card) kind = 'none';  // the chapter turn is its sound
+          else if (c.clear) kind = 'wipe';
           else if (measure[p].yes > measure[p - 1].yes) kind = 'yes';
           else if (measure[p].no > measure[p - 1].no) kind = 'no';
           else if (f.travelled && prevO > 0) kind = 'glide';
@@ -433,7 +515,7 @@
           // A staggered group sounds one tick per item, each a step higher, so the ear counts them in.
           items.forEach((d, i) => sounds.push({ t: arrive + d - items[0], kind: 'tick', step: i }));
         } else if (kind !== 'none') sounds.push({ t: kind === 'yes' || kind === 'no' ? arrive + MOVE * 0.5 : arrive, kind, ms: MOVE });
-        if (c.highlight) sounds.push({ t: move + settle - FILM.ring, kind: 'ring' });
+        if (c.underline) sounds.push({ t: move + settle - FILM.underline, kind: 'underline' });
         t = end;
       }
       const ticks = sounds.filter(x => x.kind !== 'key').map(x => x.t);
@@ -441,7 +523,7 @@
 
       function typeCaption(html, chars) {
         caption.classList.remove('out');
-        caption.dataset.html = html;
+        caption.dataset.key = '';
         caption.innerHTML = html;
         const walker = document.createTreeWalker(caption, NodeFilter.SHOW_TEXT), nodes = [];
         for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
@@ -474,34 +556,24 @@
           void stage.offsetHeight;
           root.classList.remove('w-still');
           show(b.p, b.p - 1, true);
-          clearTimeout(captionTimer); clearTimeout(ringTimer); clearTimeout(titleTimer);
-          title.innerHTML = title.dataset.html || ''; title.classList.toggle('out', !title.dataset.html);
-          if (b.p && f.click.highlight && at >= b.settle - b.move - FILM.ring) placeRing(f);
+          clearTimeout(captionTimer); clearTimeout(lineTimer); clearTimeout(coverTimer);
+          cover.innerHTML = cover.dataset.html || ''; cover.classList.remove('out');
+          if (b.p && f.click.underline && at >= b.settle - b.move - FILM.underline) placeLine(f);
           document.getAnimations().forEach(a => {
             a.pause();
-            const ring = a.effect && a.effect.target === ring_;
-            a.currentTime = ring ? at - (b.settle - b.move - FILM.ring) : at;
+            const under = a.effect && a.effect.target === line;
+            a.currentTime = under ? at - (b.settle - b.move - FILM.underline) : at;
           });
           shown = at >= b.settle - b.move + 400 ? 'after' + b.p : 'moving';
         }
         const chars = b.p === 0 ? 0 : Math.min(b.chars, Math.floor((ms - b.start) * FILM.cps / 1000));
-        const place = b.place;
-        caption.classList.toggle('near', !!place && !place.center);
-        caption.classList.toggle('wrap', !!place && !!place.wrap);
-        caption.classList.toggle('center', !!place && !!place.center);
-        caption.style.left = place && !place.center ? place.x + 'px' : '';
-        caption.style.top = place && !place.center ? place.y + 'px' : '';
+        placeCaption(b.place);
         typeCaption(b.p ? fmt(f.caption) : '', chars);
         count.textContent = '';
         return [b.p, chars, moving ? Math.round(at) : -1].join(':');
       }
-      const ring_ = ring;
       window.StageFilm = { duration: t, ticks, sounds, beats, seek, ready: true };
       seek(0);
-    }
-    function notesFor(ch) {
-      const text = ch && def.notes && def.notes[ch - 1];
-      return text ? String(text).split(/\n\s*\n/).map(t => `<p>${fmt(t)}</p>`).join('') : '<p class="w-none">No notes for this chapter.</p>';
     }
     function jump(p) {
       root.classList.add('w-still');
@@ -519,10 +591,12 @@
     }
     const fromHash = () => { const n = parseInt(location.hash.slice(1), 10); return Number.isFinite(n) ? n : first; };
 
-    if (mode === 'check') return runCheck(def, frames, { root, stage, title, caption, count, cover, ring, els, show, fit, ringTarget });
+    fit();
+    root.classList.add('w-still');
+    placeCaptions();
+    if (mode === 'check') return runCheck(def, frames, { root, stage, caption, count, cover, els, show, fit, partOf, places });
     if (mode === 'strip') return runStrip(def, frames, { root, stage, caption, show, first });
 
-    fit();
     addEventListener('resize', fit);
     if (mode === 'mid') {
       const n = Math.max(1, Math.min(N, parseInt(query.get('mid'), 10) || 1)), at = parseFloat(query.get('at')) || MOVE / 2;
@@ -531,17 +605,20 @@
       void stage.offsetHeight;
       root.classList.remove('w-still');
       show(n, n - 1, true);
-      clearTimeout(captionTimer); clearTimeout(ringTimer);
+      clearTimeout(captionTimer); clearTimeout(lineTimer); clearTimeout(coverTimer);
+      placeCaption(places[n]);
       caption.innerHTML = fmt(frames[n].caption); caption.classList.toggle('out', at < CAPTION_FADE);
       document.getAnimations().forEach(a => { a.pause(); a.currentTime = at; });
       const turn = frames[n - 1].chapter !== frames[n].chapter;
       const c = frames[n].click, settle = c.settle != null ? c.settle : MOVE + (turn ? TURN : 0) + 80;
-      if (at >= settle) placeRing(frames[n]);
+      if (at >= settle) placeLine(frames[n]);
       return;
     }
     if (mode === 'film') return runFilm();
     pos = Math.max(first, Math.min(N, fromHash()));
     jump(pos);
+    // A page with its own typeface measures again once it has loaded.
+    if (document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(() => { placeCaptions(); jump(pos); });
     addEventListener('hashchange', () => go(fromHash()));
     addEventListener('keydown', e => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -550,12 +627,10 @@
       else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || (k === ' ' && e.shiftKey)) go(pos - 1);
       else if (k === 'Home') go(first);
       else if (k === 'End') go(N);
-      else if (k === 'c' || k === 'C') { captionsOn = !captionsOn; root.classList.toggle('no-captions', !captionsOn); return; }
-      else if (k === 'n' || k === 'N') { notesOn = !notesOn; root.classList.toggle('notes-on', notesOn); fit(); return; }
       else return;
       e.preventDefault();
     });
-    root.addEventListener('click', e => { if (!notes.contains(e.target)) go(pos + (e.shiftKey ? -1 : 1)); });
+    root.addEventListener('click', e => go(pos + (e.shiftKey ? -1 : 1)));
     if (reduced && reduced.addEventListener) reduced.addEventListener('change', () => root.classList.toggle('w-still', alwaysStill()));
   }
 
@@ -569,7 +644,7 @@
       title: def.title, clicks: N, cover: !!def.cover, chapters: def.chapters,
       viewport: [innerWidth, innerHeight], stageBox: [sr.left, sr.top, sr.width, sr.height],
       errors, frames: [], placeholders: Object.values(def.objects || {}).filter(o => o.placeholder).length,
-      prose: [def.title, ...def.chapters, ...(def.notes || [])].filter(Boolean).map(String),
+      prose: [def.title, ...def.chapters].filter(Boolean).map(String),
     };
     const visible = (el, stop) => {
       for (let e = el; e && e !== stop.parentNode; e = e.parentElement) {
@@ -613,46 +688,51 @@
       const f = frames[p], c = f.click || {};
       const texts = [];
       const labels = [];
+      const says = [];
       ids.forEach(id => {
         if (f.objects[id].o === 0) return;
         texts.push(...textsIn(v.els[id], id, f.objects[id].s));
+        // Whole runs of words on the stage, for the checker to hold against the caption.
+        v.els[id].querySelectorAll('*').forEach(e => {
+          if (e.children.length || e.closest('code, .w-code, .w-mono, .w-chip-value, .w-tree-row') || !visible(e, v.els[id])) return;
+          if (e.textContent.trim().split(/\s+/).length >= 3) says.push(e.textContent.trim());
+        });
+        if (!v.els[id].children.length && v.els[id].textContent.trim().split(/\s+/).length >= 3 && !v.els[id].closest('.w-mono')) says.push(v.els[id].textContent.trim());
         v.els[id].querySelectorAll('.w-chip-label, .w-card-title, .w-card-field').forEach(e => {
           if (visible(e, v.els[id]) && e.textContent.trim()) labels.push(`${id} "${e.textContent.trim()}"`);
         });
       });
-      const chrome = [['title', v.title], ['caption', v.caption], ['count', v.count]];
-      if (p === 0) chrome.push(['cover', v.cover]);
+      const chrome = [['caption', v.caption], ['count', v.count]];
+      if (p === 0 || c.card) chrome.push(['cover', v.cover]);
       chrome.forEach(([name, el]) => texts.push(...textsIn(el, name, 1)));
       texts.forEach(t => { if (!t.code && t.owner !== 'count') seen.add(t.text); });
-      const overlaps = [], outside = [], band = [];
+      const overlaps = [], outside = [];
       for (let i = 0; i < texts.length; i++) {
         const a = texts[i];
-        if (a.owner !== 'caption' && (a.x < -1 || a.y < -1 || a.x + a.w > W + 1 || a.y + a.h > H + 1)) outside.push(`${a.owner} "${a.text}"`);
-        const isObj = !['title', 'caption', 'count', 'cover'].includes(a.owner);
-        if (isObj && a.y + a.h > 756 && a.y < 836) band.push(`${a.owner} "${a.text}"`);
+        if (a.x < -1 || a.y < -1 || a.x + a.w > W + 1 || a.y + a.h > H + 1) outside.push(`${a.owner} "${a.text}"`);
         for (let j = i + 1; j < texts.length; j++) {
           const b = texts[j];
           const hit = (p, q) => Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x) > 2 && Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y) > 2;
           if (a.boxes.some(p => b.boxes.some(q => hit(p, q)))) overlaps.push(`${a.owner} "${a.text}" and ${b.owner} "${b.text}"`);
         }
       }
-      const capBox = texts.find(t => t.owner === 'caption');
+      const place = v.places[p];
       const entry = {
-        n: p, chapter: f.chapter, caption: f.caption, clear: !!c.clear, object: c.object || null, state: c.state || null,
-        changed: f.changed || [], hidden: f.hidden || [], overlaps, outside, band,
-        captionWidth: capBox ? Math.round(capBox.w) : 0,
-        subject: f.subject || null, travelled: !!f.travelled, labels, predict: !!c.predict,
+        n: p, chapter: f.chapter, caption: f.caption, clear: !!c.clear, card: !!c.card,
+        object: c.object || null, state: c.state || null,
+        changed: f.changed || [], hidden: f.hidden || [], aside: Object.keys(c.aside || {}), overlaps, outside,
+        captionPlace: !f.caption ? null : !place ? 'bottom' : place.center ? 'middle' : 'beside',
+        subject: f.subject || null, travelled: !!f.travelled, labels, says, predict: !!c.predict,
         lit: ids.filter(id => f.objects[id].o > 0 && f.tones[id] === 1),
-        second: ids.filter(id => f.objects[id].o > 0 && f.tones[id] === 2),
         small: texts.filter(t => t.size < 20).map(t => `${t.owner} "${t.text}" at ${t.size}px`),
       };
       if (f.subject && f.objects[f.subject].o > 0) {
-        const t = c.highlight ? v.ringTarget(f) : v.els[f.subject];
+        const t = v.partOf(f) || v.els[f.subject];
         if (t) entry.subjectBox = stageBox(t);
       }
-      if (p > 0 && !c.clear && c.highlight && f.objects[c.object].o > 0) {
-        const t = v.ringTarget(f);
-        entry.ring = { selector: c.highlight || null, found: !!t, visible: !!t && visible(t, v.stage) };
+      if (c.part && f.objects[c.object].o > 0) {
+        const t = v.partOf(f);
+        entry.part = { selector: c.part, found: !!t, visible: !!t && visible(t, v.stage) };
       }
       out.frames.push(entry);
       if (f.caption) out.prose.push(String(f.caption));
@@ -726,7 +806,7 @@
   };
 
   // tree: { data } (JSON) or { text } (protobuf text format), row?, indent?. Rows are addressed by
-  // paths like order.item[1].qty. Classes: 'lit:PATH' lights a row, 'box:PATH' draws a dashed box,
+  // paths like order.item[1].qty. Classes: 'lit:PATH' lights a row, 'under:PATH' underlines one,
   // 'at:PATH' puts the marker beside it (it glides from row to row).
   function protoText(src) {
     const toks = src.replace(/#[^\n]*/g, '').match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[{}<>:]|[^\s{}<>:]+/g) || [];
@@ -790,10 +870,10 @@
         if (!byPath[p]) throw new Error(`tree: no row at '${p}'; rows: ${Object.keys(byPath).join(', ')}`);
         return p;
       });
-      const lit = pick('lit:'), box = pick('box:'), at = pick('at:');
+      const lit = pick('lit:'), under = pick('under:'), at = pick('at:');
       Object.keys(byPath).forEach(p => {
         byPath[p].row.classList.toggle('is-lit', lit.includes(p));
-        byPath[p].row.classList.toggle('is-box', box.includes(p));
+        byPath[p].row.classList.toggle('is-under', under.includes(p));
       });
       if (at.length) {
         const r = byPath[at[0]];
