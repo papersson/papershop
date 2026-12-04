@@ -7,6 +7,8 @@ once to mp4. The measurements behind every choice: ~/drafts/studio-rewrite/spike
 """
 from __future__ import annotations
 
+import contextvars
+import hashlib
 import math
 import multiprocessing as mp
 import os
@@ -14,8 +16,9 @@ import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from multiprocessing.connection import wait
 from contextlib import contextmanager
+from dataclasses import dataclass
+from multiprocessing.connection import wait
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +45,78 @@ RAW = ["-f", "rawvideo", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS)]
 # colour tags go to x264 itself: ffmpeg 8's -color_primaries and -color_trc do not reach a raw input's stream.
 X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-threads", "2",
         "-x264-params", "open-gop=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv"]
+TOOL_NAMES = ("ffmpeg", "film-raster", "ffprobe")
+
+
+@dataclass(frozen=True)
+class Tool:
+    """One resolved external binary: its absolute path and cheap stable identity."""
+    name: str
+    path: str | None
+    identity: str
+
+
+_PINNED_TOOLS: contextvars.ContextVar[dict[str, Tool] | None] = contextvars.ContextVar("pinned_tools", default=None)
+_TOOL_HASHES: dict[tuple[str, int, int, int, int], str] = {}
+
+
+def _resolve_tool(name: str) -> Tool:
+    """Resolve `name` honouring PATH order to an absolute path and cheap stable identity.
+    Never invokes the binary; caches non-Nix digests by (path, dev, ino, size, mtime_ns)."""
+    found = shutil.which(name)
+    if not found:
+        return Tool(name, None, f"missing:{name}")
+    resolved = Path(found).resolve()
+    path = str(resolved)
+    if path.startswith("/nix/store/"):
+        return Tool(name, path, path)
+    st = resolved.stat()
+    sig = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    digest = _TOOL_HASHES.get(sig)
+    if digest is None:
+        digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:32]
+        _TOOL_HASHES[sig] = digest
+    return Tool(name, path, digest)
+
+
+def resolve_tools(names: tuple[str, ...] = TOOL_NAMES) -> dict[str, Tool]:
+    """Resolve all external tools once for a build."""
+    return {name: _resolve_tool(name) for name in names}
+
+
+@contextmanager
+def pin_tools(tools: dict[str, Tool] | None = None):
+    """Pin resolved external tool paths and identities for the duration of one build."""
+    token = _PINNED_TOOLS.set(resolve_tools() if tools is None else dict(tools))
+    try:
+        yield _PINNED_TOOLS.get()
+    finally:
+        _PINNED_TOOLS.reset(token)
+
+
+def clear_tool_cache() -> None:
+    _TOOL_HASHES.clear()
+
+
+def _tool(name: str) -> Tool:
+    pinned = _PINNED_TOOLS.get()
+    if pinned is not None and name in pinned:
+        return pinned[name]
+    return _resolve_tool(name)
+
+
+def tool_path(name: str) -> str:
+    """Absolute path of `name` (pinned for the active build), falling back to `name` if missing."""
+    return _tool(name).path or name
+
+
+def tool_id(name: str) -> str:
+    """Stable identity of `name` (pinned for the active build), using the same resolved path as execution."""
+    return _tool(name).identity
+
+
+def _ffmpeg_cmd(ffmpeg_bin: str | None = None) -> list[str]:
+    return [ffmpeg_bin or tool_path("ffmpeg"), "-v", "error", "-nostdin", "-y"]
 
 
 def frame_count(timeline: Timeline) -> int:
@@ -55,13 +130,14 @@ def render(timeline: Timeline, drawings: dict[str, cast.Drawing], out: Path, fra
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
+    raster_bin, ffmpeg_bin = tool_path("film-raster"), tool_path("ffmpeg")
     with _work(out) as work:
         segments = [(lo, min(lo + SEGMENT, n), work / f"{lo:07d}.ts") for lo in range(0, n, SEGMENT)]
-        _run(segments, (timeline, drawings, frame))
+        _run(segments, (timeline, drawings, frame, raster_bin, ffmpeg_bin))
         # MPEG-TS segments that carry their own timestamps join by concatenating their bytes. Named relative
         # to the work folder, since the concat: URL splits on "|" and the folder's own path may hold one.
         _ffmpeg("-f", "mpegts", "-i", "concat:" + "|".join(s[2].name for s in segments), "-map", "0:v", "-c", "copy",
-                "-movflags", "+faststart", "-f", "mp4", "chapter.mp4", cwd=work)
+                "-movflags", "+faststart", "-f", "mp4", "chapter.mp4", cwd=work, ffmpeg_bin=ffmpeg_bin)
         os.replace(work / "chapter.mp4", out)
 
 
@@ -141,7 +217,7 @@ def _parse_adts(data: bytes) -> list[bytes]:
     return packets
 
 
-def _encode_adts_chunk(samples: np.ndarray) -> bytes:
+def _encode_adts_chunk(samples: np.ndarray, ffmpeg_bin: str | None = None) -> bytes:
     """Encode one mono 24 kHz float32 audio chunk into priming-stripped raw ADTS bytes."""
     need = math.ceil(len(samples) / AAC)
     if need == 0:
@@ -149,7 +225,7 @@ def _encode_adts_chunk(samples: np.ndarray) -> bytes:
     pad = need * AAC - len(samples) + AAC  # whole packets + 1 trailing zero packet to flush AAC MDCT
     padded = np.concatenate([np.ascontiguousarray(samples, dtype="<f4"), np.zeros(pad, dtype="<f4")])
     r = subprocess.run(
-        [*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
+        [*_ffmpeg_cmd(ffmpeg_bin), "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
          "-f", "adts", "-"],
         input=padded.tobytes(),
         capture_output=True,
@@ -165,14 +241,15 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
     """A chapter's audio (float32, mono, 24 kHz, as long as the chapter) to AAC.
     Writes priming-stripped raw ADTS when `out` ends in `.aac` (encoding `cuts` in parallel),
     otherwise writes an `.m4a` container."""
+    ffmpeg_bin = tool_path("ffmpeg")
     if out.suffix == ".aac":
         pieces = cuts if cuts else [(0, len(samples))]
         if len(pieces) <= 1:
             a, b = pieces[0] if pieces else (0, 0)
-            adts = _encode_adts_chunk(samples[a:b])
+            adts = _encode_adts_chunk(samples[a:b], ffmpeg_bin=ffmpeg_bin)
         else:
             with ThreadPoolExecutor(max_workers=min(16, len(pieces))) as ex:
-                chunks = list(ex.map(lambda ab: _encode_adts_chunk(samples[ab[0]:ab[1]]), pieces))
+                chunks = list(ex.map(lambda ab: _encode_adts_chunk(samples[ab[0]:ab[1]], ffmpeg_bin=ffmpeg_bin), pieces))
             adts = b"".join(chunks)
         with _work(out) as work:
             (work / "audio.aac").write_bytes(adts)
@@ -180,7 +257,7 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
         return
     pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
     with _work(out) as work:
-        subprocess.run([*FFMPEG, "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
+        subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
                         "-f", "mp4", str(work / "audio")], input=pcm, check=True)
         os.replace(work / "audio", out)
 
@@ -254,21 +331,26 @@ def _run(segments: list, job: tuple) -> None:
 
 def _segment(seg: tuple[int, int, Path], job: tuple, report) -> None:
     lo, hi, path = seg
-    timeline, drawings, frame = job
+    timeline, drawings, frame, raster_bin, ffmpeg_bin = job
     try:
-        _draw((frame(timeline, drawings, i) for i in range(lo, hi)), [],
-              [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-output_ts_offset", str(lo / FPS), "-f", "mpegts", path])
+        _draw(
+            (frame(timeline, drawings, i) for i in range(lo, hi)),
+            [],
+            [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-output_ts_offset", str(lo / FPS), "-f", "mpegts", path],
+            raster_bin=raster_bin,
+            ffmpeg_bin=ffmpeg_bin,
+        )
     except BaseException as e:
         report.send(f"{type(e).__name__}: {e}")
         os._exit(1)
     os._exit(0)  # skips the exit hooks inherited from the parent; see _run
 
 
-def _draw(svgs, flags: list[str], encode: list) -> None:
+def _draw(svgs, flags: list[str], encode: list, *, raster_bin: str | None = None, ffmpeg_bin: str | None = None) -> None:
     """SVG documents through film-raster into one ffmpeg."""
-    raster = subprocess.Popen(["film-raster", str(FONTS), *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    raster = subprocess.Popen([raster_bin or tool_path("film-raster"), str(FONTS), *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE)
-    ffmpeg = subprocess.Popen([*FFMPEG, *map(str, encode)], stdin=raster.stdout, stderr=subprocess.PIPE)
+    ffmpeg = subprocess.Popen([*_ffmpeg_cmd(ffmpeg_bin), *map(str, encode)], stdin=raster.stdout, stderr=subprocess.PIPE)
     raster.stdout.close()
     try:
         for svg in svgs:
@@ -287,8 +369,8 @@ def _draw(svgs, flags: list[str], encode: list) -> None:
         raise RuntimeError("frames: " + " | ".join(e for e in errors if e))
 
 
-def _ffmpeg(*args, cwd=None) -> None:
-    subprocess.run([*FFMPEG, *map(str, args)], check=True, cwd=cwd)
+def _ffmpeg(*args, cwd=None, ffmpeg_bin: str | None = None) -> None:
+    subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), *map(str, args)], check=True, cwd=cwd)
 
 
 @contextmanager
@@ -303,14 +385,14 @@ def _work(out: Path):
 
 
 def _frames_in(video: Path) -> int:
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+    r = subprocess.run([tool_path("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
                         "-of", "csv=p=0", str(video)], capture_output=True, text=True, check=True)
     return int(r.stdout.strip())
 
 
 def _adts(m4a: Path) -> list[bytes]:
     """The file's AAC packets in order, each with its ADTS header, priming packet first."""
-    data = subprocess.run([*FFMPEG, "-i", str(m4a), "-map", "0:a", "-c", "copy", "-f", "adts", "-"],
+    data = subprocess.run([*_ffmpeg_cmd(), "-i", str(m4a), "-map", "0:a", "-c", "copy", "-f", "adts", "-"],
                           capture_output=True, check=True).stdout
     packets, at = [], 0
     while at < len(data):

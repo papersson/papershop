@@ -69,17 +69,13 @@ def fonts_digest(names: tuple[str, ...] | None = None) -> str:
     return h.hexdigest()[:16]
 
 
-@functools.cache
 def tool_id(name: str) -> str:
-    """Cheap stable identity of an external binary (film-raster, ffmpeg): resolved Nix store path
-    when under /nix/store, else SHA-256[:32] of the executable bytes. Never invokes the binary."""
-    found = shutil.which(name)
-    if not found:
-        return f"missing:{name}"
-    resolved = Path(found).resolve()
-    if str(resolved).startswith("/nix/store/"):
-        return str(resolved)
-    return hashlib.sha256(resolved.read_bytes()).hexdigest()[:32]
+    """Cheap stable identity of an external binary (film-raster, ffmpeg), pinned once per build
+    to the same resolved absolute path that frames executes."""
+    return frames.tool_id(name)
+
+
+tool_id.cache_clear = frames.clear_tool_cache
 
 
 @functools.cache

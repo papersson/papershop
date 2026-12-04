@@ -826,8 +826,11 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
     voice_ = voice_of(voice)
     warm(voice_)
-    film, loop = Film(out, voice_), asyncio.get_running_loop()
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film, loop = Film(out, voice_), asyncio.get_running_loop()
         # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
         film.f.write("request.txt", request + "\n")
         if voice is not None:
@@ -917,7 +920,9 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         if not film.voice.is_local:
             log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
     finally:
-        film.close()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(None, None, None)
 
 
 FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
@@ -1129,8 +1134,11 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     folder_of(root)  # no folder: one line, before a writer is started
     voice_ = folder_voice(root)
     warm(voice_)
-    film = Film(root, voice_)
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film = Film(root, voice_)
         plan = film.plan = film.f.plan()
         if not 1 <= n <= len(plan.heads):
             raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
@@ -1204,7 +1212,9 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             say(await line)
             lints.flush()
     finally:
-        film.close()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(None, None, None)
 
 
 def _first(e: BaseException) -> str:
@@ -1325,8 +1335,11 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
     else:
         voice_ = folder_voice(root)
     plan, chapters, drawn = from_disk(f, only, held=True)
-    film = Film(root, voice_, f=f)
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film = Film(root, voice_, f=f)
         film.plan, film.look = plan, cast.look(plan)
         film.every = _every(from_disk(film.f)[1] if only else chapters)
         film.window_sizes = window_sizes(plan, film.every)
@@ -1343,7 +1356,9 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             say(f"elevenlabs characters newly paid for: {film.speaker.paid}")
         film.f.tidy(len(plan.heads))
     finally:
-        film.close()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(None, None, None)
 
 
 def staged(root: Path, voices: bool = False) -> list[tuple]:

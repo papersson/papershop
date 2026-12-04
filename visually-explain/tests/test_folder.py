@@ -173,23 +173,80 @@ def test_render_keys_use_narrow_sources_and_exclude_non_render_files(monkeypatch
 
 
 def test_tool_id_tracks_binary_without_invoking_it(monkeypatch, tmp_path):
-    import shutil
-
+    """Brief 8 #5: tool_id detects replaced or edited binaries without manual cache_clear, and never executes them."""
     marker = tmp_path / "invoked"
-    tool = tmp_path / "fake-raster"
-    tool.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    tool.chmod(0o755)
-    monkeypatch.setattr(shutil, "which", lambda name: str(tool) if name == "film-raster" else None)
-    folder.tool_id.cache_clear()
-    try:
-        id1 = folder.tool_id("film-raster")
-        assert not marker.exists()
-        tool.write_text(f"#!/bin/sh\ntouch {marker}\n# v2\n")
-        folder.tool_id.cache_clear()
-        id2 = folder.tool_id("film-raster")
-        assert id2 != id1 and not marker.exists()
-    finally:
-        folder.tool_id.cache_clear()
+    dir1, dir2 = tmp_path / "bin1", tmp_path / "bin2"
+    dir1.mkdir(), dir2.mkdir()
+    tool1 = dir1 / "film-raster"
+    tool1.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    tool1.chmod(0o755)
+    tool2 = dir2 / "film-raster"
+    tool2.write_text(f"#!/bin/sh\ntouch {marker}\n# other wrapper\n")
+    tool2.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{dir1}:{os.environ.get('PATH', '')}")
+    id1 = folder.tool_id("film-raster")
+    assert not marker.exists()
+
+    # Overwriting the binary in place updates tool_id with NO cache_clear()
+    tool1.write_text(f"#!/bin/sh\ntouch {marker}\n# v2\n")
+    id2 = folder.tool_id("film-raster")
+    assert id2 != id1 and not marker.exists()
+
+    # Putting another wrapper first on PATH honours PATH order with NO cache_clear()
+    monkeypatch.setenv("PATH", f"{dir2}:{dir1}:{os.environ.get('PATH', '')}")
+    id3 = folder.tool_id("film-raster")
+    assert id3 != id2 and id3 != id1 and not marker.exists()
+
+
+def test_tools_pinned_once_per_build_for_identity_and_execution(monkeypatch, tmp_path):
+    """Brief 8 #5: within a build, ffmpeg and film-raster are resolved once to absolute paths;
+    mid-build PATH or symlink changes do not split identity from execution."""
+    import subprocess
+
+    bin_a, bin_b, link_dir = tmp_path / "a", tmp_path / "b", tmp_path / "link"
+    for d in (bin_a, bin_b, link_dir):
+        d.mkdir()
+    for d, tag in ((bin_a, "v1"), (bin_b, "v2")):
+        for name in ("ffmpeg", "film-raster", "ffprobe"):
+            p = d / name
+            p.write_text(f"#!/bin/sh\n# {tag}\nexit 0\n")
+            p.chmod(0o755)
+    for name in ("ffmpeg", "film-raster", "ffprobe"):
+        (link_dir / name).symlink_to(bin_a / name)
+
+    monkeypatch.setenv("PATH", f"{link_dir}:{os.environ.get('PATH', '')}")
+    seen_cmds = []
+    orig_run = subprocess.run
+
+    def fake_run(cmd, *a, **k):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with frames.pin_tools():
+        id_before = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+        # Retarget symlink and prepend bin_b on PATH mid-build
+        for name in ("ffmpeg", "film-raster", "ffprobe"):
+            (link_dir / name).unlink()
+            (link_dir / name).symlink_to(bin_b / name)
+        monkeypatch.setenv("PATH", f"{bin_b}:{link_dir}:{os.environ.get('PATH', '')}")
+        id_during = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+
+    assert id_during == id_before
+    assert seen_cmds[0][0] == str((bin_a / "ffmpeg").resolve())
+    assert seen_cmds[1][0] == str((bin_a / "ffmpeg").resolve())
+
+    # A new build picks up the new PATH / symlink target for both identity and execution
+    seen_cmds.clear()
+    with frames.pin_tools():
+        id_next = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+    assert id_next != id_before
+    assert seen_cmds[0][0] == str((bin_b / "ffmpeg").resolve())
 
 
 def test_commit_chapter_checks_errno_and_winner_completeness(monkeypatch, film):
