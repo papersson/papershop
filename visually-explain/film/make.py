@@ -677,32 +677,41 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             t_audio = film.note_cached(f"ch{n} audio", [t_stage])
             pic_entry = await t_frames
     ref = folder.ChapterRef(pic_entry, sound_entry)
-    if ref != prev_ref:
-        if not isinstance(prev_ref, folder.ChapterRef):
-            file_reason = "missing"
-        else:
-            file_parts = []
-            if prev_ref.pic != pic_entry:
-                file_parts.append("frames")
-            if prev_ref.sound != sound_entry:
-                file_parts.append("audio")
-            file_reason = (", ".join(file_parts) + " changed") if file_parts else "mux changed"
-        frames.verify_pinned_tools()
-        film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
-        n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
-        join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
-        join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
-        t_file = film.start_step(
-            f"ch{n} file",
-            lambda: asyncio.to_thread(frames.join, *join_args, **join_kw),
-            [t_frames, t_audio],
-            meta={"cached": False, "reason": file_reason},
-        )
-        await t_file
-        frames.verify_pinned_tools()
-        film.f.made(n, ref)
-    else:
-        t_file = film.note_cached(f"ch{n} file", [t_frames, t_audio])
+    file_info = {"cached": True, "reason": "cached"}
+
+    def publish_chapter() -> None:
+        with film.f.publish_lock():
+            cur_ref = film.f.made_from(n)
+            if cur_ref == ref:
+                frames.verify_pinned_tools()
+                return
+            if not isinstance(cur_ref, folder.ChapterRef):
+                file_reason = "missing"
+            else:
+                file_parts = []
+                if cur_ref.pic != pic_entry:
+                    file_parts.append("frames")
+                if cur_ref.sound != sound_entry:
+                    file_parts.append("audio")
+                file_reason = (", ".join(file_parts) + " changed") if file_parts else "mux changed"
+            file_info["cached"] = False
+            file_info["reason"] = file_reason
+            frames.verify_pinned_tools()
+            film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
+            n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
+            join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
+            join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
+            frames.join(*join_args, **join_kw)
+            frames.verify_pinned_tools()
+            film.f.made(n, ref)
+
+    t_file = film.start_step(
+        f"ch{n} file",
+        lambda: asyncio.to_thread(publish_chapter),
+        [t_frames, t_audio],
+        meta=lambda: file_info,
+    )
+    await t_file
     film.file_steps[n] = t_file
     return ref
 
@@ -758,34 +767,41 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
 async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
     titles = [h.point for h in film.plan.heads]
     want = folder.film_inputs(entries, titles)
-    prev = film.f.film_made_from()
     after = [film.file_steps[k] for k in range(1, len(entries) + 1) if k in film.file_steps]
-    if prev != want:
-        need_media = prev is None or prev.get("media") != want["media"]
-        if prev is None:
-            film_reason = "missing"
-        else:
-            changed = []
-            if prev.get("media") != want["media"]:
-                changed.append("chapters")
-            if prev.get("manifest") != want["manifest"]:
-                changed.append("manifest")
-            film_reason = (", ".join(changed) + " changed") if changed else "changed"
-        frames.verify_pinned_tools()
-        film.f.film_made(None)
-        t_film = film.start_step(
-            "film",
-            lambda: asyncio.to_thread(folder.deliver, film.f, entries, titles, join_media=need_media),
-            after,
-            meta={"cached": False, "reason": film_reason},
-        )
-        path = await t_film
-        frames.verify_pinned_tools()
-        film.f.film_made(want)
-    else:
-        frames.verify_pinned_tools()
-        film.note_cached("film", after)
-        path = film.f / "film.mp4"
+    film_info = {"cached": True, "reason": "cached"}
+
+    def publish_film() -> Path:
+        with film.f.publish_lock():
+            cur = film.f.film_made_from()
+            if cur == want:
+                frames.verify_pinned_tools()
+                return film.f / "film.mp4"
+            need_media = cur is None or cur.get("media") != want["media"]
+            if cur is None:
+                film_reason = "missing"
+            else:
+                changed = []
+                if cur.get("media") != want["media"]:
+                    changed.append("chapters")
+                if cur.get("manifest") != want["manifest"]:
+                    changed.append("manifest")
+                film_reason = (", ".join(changed) + " changed") if changed else "changed"
+            film_info["cached"] = False
+            film_info["reason"] = film_reason
+            frames.verify_pinned_tools()
+            film.f.film_made(None)
+            path = folder.deliver(film.f, entries, titles, join_media=need_media)
+            frames.verify_pinned_tools()
+            film.f.film_made(want)
+            return path
+
+    t_film = film.start_step(
+        "film",
+        lambda: asyncio.to_thread(publish_film),
+        after,
+        meta=lambda: film_info,
+    )
+    path = await t_film
     say(f"film {path}")
     log(film.waited_on("film"))
 

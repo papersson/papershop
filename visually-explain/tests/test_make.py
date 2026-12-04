@@ -604,3 +604,115 @@ def test_unchanged_redo_rewrites_no_output_file(monkeypatch, tmp_path, capsys):
     run(make.redo(film, 1, "whitespace only"), capsys)
     assert joins == [] and f.renders == []
     assert snap(media_files) == {k: before[k] for k in media_files}
+
+
+@pytest.mark.parametrize("pause_target", ["ch1.mp4", "film.mp4"])
+def test_concurrent_publication_of_different_texts_never_mismatches_media_and_ref(pause_target, monkeypatch, tmp_path, capsys):
+    """Brief 12 #5 (review 10): chapter and film publication each run as one transaction under
+    .cache/.publish.lock so two concurrent builds of different texts X and Y can never pair X's
+    reference with Y's media."""
+    import hashlib
+    import shutil
+    from pathlib import Path
+
+    fixture_hash = Path(__file__).parent / "fixtures" / "hash"
+    film_dir = tmp_path / "film"
+    clean_x = tmp_path / "clean_x"
+    shutil.copytree(fixture_hash, film_dir)
+    shutil.copytree(fixture_hash, clean_x)
+
+    ch1_x = (film_dir / "ch1.txt").read_text()
+    first_s = next(ln for ln in ch1_x.splitlines() if ln.startswith("S "))
+    ch1_y = ch1_x.replace(first_s, first_s.rstrip(".") + ", edited.", 1)
+    assert ch1_y != ch1_x
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), toks
+
+    def quick_render(tl, drawings, out):
+        out.write_bytes(hashlib.sha256(repr(tl).encode()).digest())
+
+    def quick_join(pics, audio, out, frame_counts=None):
+        out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        )
+
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", quick_render)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", quick_join)
+
+    # Clean reference for text X
+    run(make.render(clean_x), capsys)
+
+    # Interleaving: pause render A (text X) right after join writes pause_target, before .from is recorded;
+    # edit chapter to Y and start render B (text Y); wait until B reaches publication, then resume A.
+    a_paused = threading.Event()
+    b_at_publish = threading.Event()
+    resume_a = threading.Event()
+    b_done = threading.Event()
+    errors: list[BaseException] = []
+    paused_once = [False]
+
+    orig_publish_lock = folder.Folder.publish_lock
+
+    def tracked_publish_lock(self):
+        if a_paused.is_set() and not resume_a.is_set():
+            b_at_publish.set()
+        return orig_publish_lock(self)
+
+    monkeypatch.setattr(folder.Folder, "publish_lock", tracked_publish_lock)
+
+    def hooked_join(pics, audio, out, frame_counts=None):
+        quick_join(pics, audio, out, frame_counts=frame_counts)
+        if out.name == pause_target and not paused_once[0]:
+            paused_once[0] = True
+            a_paused.set()
+            assert resume_a.wait(timeout=10.0), "timed out waiting to resume render A"
+
+    monkeypatch.setattr(frames, "join", hooked_join)
+
+    def run_render(is_b: bool = False):
+        try:
+            asyncio.run(make.render(film_dir))
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            if is_b:
+                b_done.set()
+
+    ta = threading.Thread(target=run_render, daemon=True)
+    ta.start()
+    assert a_paused.wait(timeout=10.0), f"render A never reached {pause_target} join"
+
+    # Edit chapter to Y and launch render B while A is paused mid-publication
+    (film_dir / "ch1.txt").write_text(ch1_y)
+    tb = threading.Thread(target=run_render, args=(True,), daemon=True)
+    tb.start()
+
+    # Wait until B finishes building Y and enters publish_lock()
+    assert b_at_publish.wait(timeout=15.0), "render B never reached publication"
+    # Give B time to complete publication if it is NOT blocked by the lock
+    b_done.wait(timeout=0.5)
+    resume_a.set()
+
+    ta.join(timeout=15.0)
+    tb.join(timeout=15.0)
+    assert not ta.is_alive() and not tb.is_alive()
+    assert not errors, errors
+
+    # Lock file lives inside .cache/, never beside the user's text
+    assert (film_dir / ".cache" / ".publish.lock").is_file()
+    assert not any(p.name.endswith(".lock") for p in film_dir.iterdir())
+
+    # Restore text X and render again: must produce the exact clean X bytes (never stale Y media)
+    monkeypatch.setattr(frames, "join", quick_join)
+    (film_dir / "ch1.txt").write_text(ch1_x)
+    run(make.render(film_dir), capsys)
+    for name in ("ch1.mp4", "film.mp4", "film.json"):
+        assert (film_dir / name).read_bytes() == (clean_x / name).read_bytes(), (pause_target, name)

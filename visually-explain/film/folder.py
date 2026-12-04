@@ -8,6 +8,7 @@ keyed by the text they were made from and the code that made them. It lives in t
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import functools
@@ -220,6 +221,17 @@ class Folder:
 
     def write(self, name: str, text: str) -> Path:
         return put(self.root / name, text)
+
+    @contextlib.contextmanager
+    def publish_lock(self):
+        """Serialize chapter and film publication transactions on this film folder via flock in .cache/."""
+        self.cache.mkdir(parents=True, exist_ok=True)
+        with open(self.cache / ".publish.lock", "a+b") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
 
     def time(self, step: str, start: float, end: float, after: list[str], **extra) -> None:
         """One line of times.jsonl: seconds since the film began, dependencies, and optional work metadata."""
