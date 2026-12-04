@@ -51,15 +51,45 @@ def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch, film):
 
 
 def test_a_chapter_enters_the_cache_whole_or_not_at_all(film, tmp_path):
-    work = film.begin_chapter("k1")
-    (work / "pic.mp4").write_bytes(b"pic")
-    assert film.cached_chapter("k1") is None  # half made: not there
-    entry = film.commit_chapter(work, "k1", {"frames": 32})
-    assert film.cached_chapter("k1") == entry and json.loads((entry / "meta.json").read_text()) == {"frames": 32}
-    assert entry.is_relative_to(film.root / ".cache")
-    again = film.begin_chapter("k1")  # a second run on this folder made the same chapter meanwhile
-    assert film.commit_chapter(again, "k1", {"frames": 32}) == entry and not again.exists()
-    assert folder.Folder(tmp_path / "next").cached_chapter("k1") is None  # the next film starts with nothing
+    """Both picture and sound entries enter the cache whole (with media + valid metadata + fx.npy when keys > 0) or not at all."""
+    assert not hasattr(film, "commit_chapter")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [0.5],
+        "chapter": 1,
+        "sentences": [{"text": "One.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    work_p = film.begin_frames("k1")
+    (work_p / "pic.mp4").write_bytes(b"pic")
+    assert film.cached_frames("k1") is None  # half made: not there
+    pic_entry = film.commit_frames(work_p, "k1", pic_meta)
+    assert film.cached_frames("k1") == pic_entry and json.loads((pic_entry / "meta.json").read_text()) == pic_meta
+    assert pic_entry.is_relative_to(film.root / ".cache")
+    again_p = film.begin_frames("k1")  # a second run on this folder made the same entry meanwhile
+    (again_p / "pic.mp4").write_bytes(b"pic")
+    assert film.commit_frames(again_p, "k1", pic_meta) == pic_entry and not again_p.exists()
+    assert folder.Folder(tmp_path / "next").cached_frames("k1") is None  # the next film starts with nothing
+
+    snd_meta = {"chapter": 1, "samples": 32 * frames.SAMPLES_PER_FRAME, "keys": 1}
+    work_s = film.begin_sound("s1")
+    (work_s / "sound.aac").write_bytes(b"aac")
+    assert film.cached_sound("s1") is None
+    # Missing fx.npy when keys > 0 must refuse commit
+    with pytest.raises(ValueError, match="incomplete"):
+        film.commit_sound(work_s, "s1", snd_meta)
+    assert not work_s.exists() and film.cached_sound("s1") is None
+
+    work_s2 = film.begin_sound("s1")
+    (work_s2 / "sound.aac").write_bytes(b"aac")
+    np.save(work_s2 / "fx.npy", np.zeros(32 * frames.SAMPLES_PER_FRAME, np.float32))
+    snd_entry = film.commit_sound(work_s2, "s1", snd_meta)
+    assert film.cached_sound("s1") == snd_entry and snd_entry.is_relative_to(film.root / ".cache")
+    again_s = film.begin_sound("s1")
+    (again_s / "sound.aac").write_bytes(b"aac")
+    np.save(again_s / "fx.npy", np.zeros(32 * frames.SAMPLES_PER_FRAME, np.float32))
+    assert film.commit_sound(again_s, "s1", snd_meta) == snd_entry and not again_s.exists()
+    assert folder.Folder(tmp_path / "next").cached_sound("s1") is None
 
 
 def test_files_are_written_whole_under_a_temporary_name(tmp_path):
@@ -69,16 +99,32 @@ def test_files_are_written_whole_under_a_temporary_name(tmp_path):
     assert sorted(os.listdir(tmp_path / "cast")) == ["tag.txt"]
 
 
-def entry(f: folder.Folder, k: str, n_frames: int, keys, sentences) -> object:
-    work = f.begin_chapter(k)
-    (work / "pic.mp4").write_bytes(k.encode())
-    (work / "sound.m4a").write_bytes(b"")
-    fx = np.zeros(n_frames * frames.SAMPLES_PER_FRAME, np.float32)
-    for t in keys:
-        fx[round(t * frames.SR)] = 0.1
-    np.save(work / "fx.npy", fx)
-    return f.commit_chapter(work, k, {"frames": n_frames, "keys": keys, "sentences": [
-        {"text": text, "start": a, "end": b, "introduces": terms} for text, a, b, terms in sentences]})
+def entry(f: folder.Folder, k: str, n_frames: int, keys, sentences) -> folder.ChapterRef:
+    work_p = f.begin_frames(k)
+    (work_p / "pic.mp4").write_bytes(k.encode())
+    pic_entry = f.commit_frames(
+        work_p,
+        k,
+        {
+            "frames": n_frames,
+            "seconds": n_frames / frames.FPS,
+            "keys": keys,
+            "chapter": 1,
+            "sentences": [
+                {"text": text, "start": a, "end": b, "introduces": terms}
+                for text, a, b, terms in sentences
+            ],
+        },
+    )
+    work_s = f.begin_sound(k)
+    (work_s / "sound.aac").write_bytes(b"")
+    if keys:
+        fx = np.zeros(n_frames * frames.SAMPLES_PER_FRAME, np.float32)
+        for t in keys:
+            fx[round(t * frames.SR)] = 0.1
+        np.save(work_s / "fx.npy", fx)
+    snd_entry = f.commit_sound(work_s, k, {"chapter": 1, "samples": n_frames * frames.SAMPLES_PER_FRAME, "keys": len(keys)})
+    return folder.ChapterRef(pic_entry, snd_entry)
 
 
 def test_the_manifest_places_each_chapter_after_the_last(monkeypatch, tmp_path):
@@ -249,26 +295,91 @@ def test_tools_pinned_once_per_build_for_identity_and_execution(monkeypatch, tmp
     assert seen_cmds[0][0] == str((bin_b / "ffmpeg").resolve())
 
 
-def test_commit_chapter_checks_errno_and_winner_completeness(monkeypatch, film):
-    """Step 7: commit_chapter treats only EEXIST/ENOTEMPTY as another build winning and checks the winner is complete."""
+def test_commit_entry_checks_errno_and_winner_completeness(monkeypatch, film):
+    """Brief 8 #6: commit_frames/commit_sound treat only EEXIST/ENOTEMPTY as another build winning and require a complete winner."""
     import errno
 
+    valid_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
     # 1. Incomplete winner (empty dir with no meta.json) raises RuntimeError instead of being accepted
-    broken = film.cache / "chapters" / "k_broken"
+    broken = film.cache / "frames" / "k_broken"
     broken.mkdir(parents=True)
     (broken / "partial").write_bytes(b"x")  # non-empty so os.rename raises ENOTEMPTY/EEXIST
-    work1 = film.begin_chapter("k_broken")
+    work1 = film.begin_frames("k_broken")
+    (work1 / "pic.mp4").write_bytes(b"pic")
     with pytest.raises(RuntimeError, match="incomplete"):
-        film.commit_chapter(work1, "k_broken", {"frames": 32})
+        film.commit_frames(work1, "k_broken", valid_meta)
     assert not work1.exists()
 
     # 2. Non-existence OSError (e.g. EACCES) is re-raised, never swallowed as another build winning
-    work2 = film.begin_chapter("k_err")
+    work2 = film.begin_frames("k_err")
+    (work2 / "pic.mp4").write_bytes(b"pic")
 
     def deny(src, dst):
         raise OSError(errno.EACCES, "permission denied")
 
     monkeypatch.setattr(os, "rename", deny)
     with pytest.raises(OSError) as exc:
-        film.commit_chapter(work2, "k_err", {"frames": 32})
+        film.commit_frames(work2, "k_err", valid_meta)
     assert exc.value.errno == errno.EACCES and not work2.exists()
+
+
+def test_entries_require_media_valid_metadata_and_fx_for_keys(film):
+    """Brief 8 #6: frames/sound entries are complete only with media, valid metadata, and fx.npy when keys > 0."""
+    good_pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    # 1. Frames target with {} metadata + pic.mp4 is incomplete
+    bad_meta = film.cache / "frames" / "f_badmeta"
+    bad_meta.mkdir(parents=True)
+    (bad_meta / "pic.mp4").write_bytes(b"pic")
+    (bad_meta / "meta.json").write_text("{}")
+    assert film.cached_frames("f_badmeta") is None
+    w = film.begin_frames("f_badmeta")
+    (w / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(w, "f_badmeta", good_pic_meta)
+
+    # 2. Frames target with valid metadata but missing pic.mp4 is incomplete
+    no_media = film.cache / "frames" / "f_nomedia"
+    no_media.mkdir(parents=True)
+    (no_media / "meta.json").write_text(json.dumps(good_pic_meta))
+    assert film.cached_frames("f_nomedia") is None
+    w2 = film.begin_frames("f_nomedia")
+    (w2 / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(w2, "f_nomedia", good_pic_meta)
+
+    # 3. Sound target with keys > 0 and sound.aac but missing fx.npy is incomplete
+    snd_meta = {"chapter": 1, "samples": 24000, "keys": 2}
+    no_fx = film.cache / "sound" / "s_nofx"
+    no_fx.mkdir(parents=True)
+    (no_fx / "sound.aac").write_bytes(b"aac")
+    (no_fx / "meta.json").write_text(json.dumps(snd_meta))
+    assert film.cached_sound("s_nofx") is None
+    w3 = film.begin_sound("s_nofx")
+    (w3 / "sound.aac").write_bytes(b"aac")
+    np.save(w3 / "fx.npy", np.zeros(800, np.float32))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_sound(w3, "s_nofx", snd_meta)
+
+    # 4. Sound entry with keys == 0 does not need fx.npy; with keys > 0 + fx.npy it succeeds
+    w4 = film.begin_sound("s_nokeys")
+    (w4 / "sound.aac").write_bytes(b"aac")
+    e4 = film.commit_sound(w4, "s_nokeys", {"chapter": 1, "samples": 24000, "keys": 0})
+    assert film.cached_sound("s_nokeys") == e4
+
+    w5 = film.begin_sound("s_withkeys")
+    (w5 / "sound.aac").write_bytes(b"aac")
+    np.save(w5 / "fx.npy", np.zeros(800, np.float32))
+    e5 = film.commit_sound(w5, "s_withkeys", snd_meta)
+    assert film.cached_sound("s_withkeys") == e5

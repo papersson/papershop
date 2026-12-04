@@ -130,6 +130,51 @@ def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
     return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
 
 
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _valid_frames_meta(meta: object) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    if not (_is_int(meta.get("frames")) and meta["frames"] >= 1):
+        return False
+    if "seconds" in meta and not (_is_num(meta["seconds"]) and meta["seconds"] > 0):
+        return False
+    keys = meta.get("keys")
+    if not isinstance(keys, list) or not all(_is_num(k) for k in keys):
+        return False
+    sents = meta.get("sentences")
+    if not isinstance(sents, list):
+        return False
+    for s in sents:
+        if not isinstance(s, dict):
+            return False
+        if not isinstance(s.get("text"), str) or not _is_num(s.get("start")) or not _is_num(s.get("end")):
+            return False
+        if not isinstance(s.get("introduces"), list):
+            return False
+    if "screens" in meta and not isinstance(meta["screens"], list):
+        return False
+    return True
+
+
+def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
+    """Return (valid, needs_fx) for a sound cache entry's metadata."""
+    if not isinstance(meta, dict):
+        return False, False
+    if not (_is_int(meta.get("samples")) and meta["samples"] >= 0):
+        return False, False
+    keys = meta.get("keys")
+    if _is_int(keys) and keys >= 0:
+        return True, keys > 0
+    return False, False
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -231,28 +276,39 @@ class Folder:
             return None
         return data
 
-    def _entry_complete(self, entry: Path, required: tuple[str, ...]) -> bool:
-        if not entry.is_dir() or not all((entry / name).is_file() for name in required):
+    def _entry_complete(self, entry: Path, bucket: str) -> bool:
+        if not entry.is_dir():
             return False
         try:
-            return isinstance(json.loads((entry / "meta.json").read_text()), dict)
+            meta = json.loads((entry / "meta.json").read_text())
         except (OSError, ValueError):
             return False
+        if bucket == "frames":
+            return (entry / "pic.mp4").is_file() and _valid_frames_meta(meta)
+        if bucket == "sound":
+            ok, needs_fx = _valid_sound_meta(meta)
+            if not ok or not (entry / "sound.aac").is_file():
+                return False
+            return (entry / "fx.npy").is_file() if needs_fx else True
+        return False
 
-    def _cached_entry(self, bucket: str, k: str, required: tuple[str, ...]) -> Path | None:
+    def _cached_entry(self, bucket: str, k: str) -> Path | None:
         entry = self.cache / bucket / k
         try:
             os.utime(entry)  # in use: the newest are what `tidy` keeps
         except FileNotFoundError:  # never made, or removed by another run meanwhile: made (again) here
             return None
-        return entry if self._entry_complete(entry, required) else None
+        return entry if self._entry_complete(entry, bucket) else None
 
     def _begin_entry(self, bucket: str, k: str) -> Path:
         (self.cache / bucket).mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / bucket))
 
-    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict, required: tuple[str, ...]) -> Path:
+    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
         put(work / "meta.json", json.dumps(meta))
+        if not self._entry_complete(work, bucket):
+            shutil.rmtree(work, ignore_errors=True)
+            raise ValueError(f"cannot commit incomplete {bucket} cache entry {k}")
         final = self.cache / bucket / k
         try:
             os.rename(work, final)
@@ -261,35 +317,27 @@ class Folder:
             if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
                 raise
             # A second run on this folder may have won the rename; accept it only if it is complete.
-            if not self._entry_complete(final, required):
+            if not self._entry_complete(final, bucket):
                 raise RuntimeError(f"cache entry {final} already exists but is incomplete") from e
         return final
 
     def cached_frames(self, k: str) -> Path | None:
-        return self._cached_entry("frames", k, ("meta.json", "pic.mp4"))
+        return self._cached_entry("frames", k)
 
     def begin_frames(self, k: str) -> Path:
         return self._begin_entry("frames", k)
 
     def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("frames", work, k, meta, ("meta.json", "pic.mp4"))
+        return self._commit_entry("frames", work, k, meta)
 
     def cached_sound(self, k: str) -> Path | None:
-        return self._cached_entry("sound", k, ("meta.json", "sound.aac"))
+        return self._cached_entry("sound", k)
 
     def begin_sound(self, k: str) -> Path:
         return self._begin_entry("sound", k)
 
     def commit_sound(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("sound", work, k, meta, ("meta.json", "sound.aac"))
-
-    def cached_chapter(self, k: str) -> Path | None:
-        return self._cached_entry("chapters", k, ("meta.json",))
-
-    def begin_chapter(self, k: str) -> Path:
-        """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
-        it the cache entry in one rename."""
-        return self._begin_entry("chapters", k)
+        return self._commit_entry("sound", work, k, meta)
 
     def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
         """What runs leave behind in the caches: a killed run's work folders, and entries no chapter
@@ -330,9 +378,6 @@ class Folder:
                 if (p.name.startswith(".") or count[n] > keep) and when < cut:
                     shutil.rmtree(p, ignore_errors=True)
 
-    def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
-        return self._commit_entry("chapters", work, k, meta, ("meta.json",))
-
 
 def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
@@ -369,11 +414,15 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         # them on whole frames
         t += m["frames"] / frames.FPS
     if sounds:
-        fx = np.concatenate([
-            _fit(np.load(fx_p), m["frames"]) if (m["keys"] and fx_p.exists())
-            else np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32)
-            for (_, _, _, fx_p), m in zip(parts, metas)
-        ])
+        fx_parts = []
+        for (_, _, _, fx_p), m in zip(parts, metas):
+            if m["keys"]:
+                if not fx_p.is_file():
+                    raise FileNotFoundError(f"missing key-click effects track {fx_p}")
+                fx_parts.append(_fit(np.load(fx_p), m["frames"]))
+            else:
+                fx_parts.append(np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32))
+        fx = np.concatenate(fx_parts)
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
         tmp = folder / f".sfx.wav.{os.getpid()}.{threading.get_ident()}.tmp"
         try:

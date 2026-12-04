@@ -231,16 +231,40 @@ def test_a_render_killed_while_it_replaces_a_chapter_file_is_repaired_by_the_nex
     assert files(film) == before
 
 
+def _pic_entry(f: make.Folder, k: str, chapter: int, payload: bytes = b"pic") -> Path:
+    work = f.begin_frames(k)
+    (work / "pic.mp4").write_bytes(payload)
+    return f.commit_frames(
+        work,
+        k,
+        {
+            "frames": 32,
+            "seconds": 32 / frames.FPS,
+            "keys": [],
+            "chapter": chapter,
+            "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+        },
+    )
+
+
+def _snd_entry(f: make.Folder, k: str, chapter: int) -> Path:
+    work = f.begin_sound(k)
+    (work / "sound.aac").write_bytes(b"aac")
+    return f.commit_sound(work, k, {"chapter": chapter, "samples": 32 * frames.SAMPLES_PER_FRAME, "keys": 0})
+
+
 def test_the_cache_keeps_what_is_used_and_the_newest_and_drops_a_killed_runs_work(tmp_path):
+    from film import folder as folder_mod
     f = make.Folder(tmp_path / "film")  # entries 0 to 6 are chapter 1's, 7 chapter 2's
-    entries = [f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {"chapter": 1 + (i == 7)}) for i in range(8)]
-    work, fresh = f.begin_chapter("k9"), f.begin_chapter("k10")
+    entries = [_pic_entry(f, f"k{i}", 1 + (i == 7)) for i in range(8)]
+    snd0 = _snd_entry(f, "s0", 1)
+    work, fresh = f.begin_frames("k9"), f.begin_frames("k10")
     (f / "ch1.mp4").write_bytes(b"")
-    f.made(1, entries[0])
+    f.made(1, folder_mod.ChapterRef(entries[0], snd0))
     for age, p in enumerate([*entries, work]):  # entries[0] the oldest of all; work as old as the rest
         os.utime(p, (1e9 + age, 1e9 + age))
     f.tidy(chapters=2)
-    left = sorted(p.name for p in (f.cache / "chapters").iterdir())
+    left = sorted(p.name for p in (f.cache / "frames").iterdir())
     # the one in use, chapter 1's three newest spare ones, chapter 2's one, and a run's work still going
     assert left == sorted(e.name for e in [entries[0], *entries[4:8], fresh])
 
@@ -251,21 +275,20 @@ def test_two_tidies_at_once_pass_over_what_the_other_removes(tmp_path):
     for _ in range(4):
         f = make.Folder(tmp_path / f"film{_}")
         for i in range(150):
-            e = f.commit_chapter(f.begin_chapter(f"k{i}"), f"k{i}", {"chapter": 1})
-            (e / "pic.mp4").write_bytes(b"x" * 200_000)
+            e = _pic_entry(f, f"k{i}", 1, b"x" * 200_000)
             os.utime(e, (1e9, 1e9))
         errors = []
         threads = [threading.Thread(target=_guard, args=(f, errors)) for _ in range(2)]
         [t.start() for t in threads]
         [t.join() for t in threads]
-        assert errors == [] and len(list((f.cache / "chapters").iterdir())) == 3
-        assert f.cached_chapter("k0") is None  # one removed meanwhile is made again, not an error
+        assert errors == [] and len(list((f.cache / "frames").iterdir())) == 3
+        assert f.cached_frames("k0") is None  # one removed meanwhile is made again, not an error
 
 
 def _guard(f, errors):
     try:
         f.tidy(chapters=1)
-        f.cached_chapter("k5")
+        f.cached_frames("k5")
     except Exception as e:  # noqa: BLE001 - what the test counts
         errors.append(e)
 
