@@ -895,6 +895,12 @@ def test_times_jsonl_reports_cached_reasons_sentences_frame_ranges_and_waited_on
         lines = times.read_text().splitlines()
         return [json.loads(ln) for ln in lines[since:]], len(lines)
 
+    # 0. Cold cache: inspect must refuse without speaking or writing .cache
+    with pytest.raises(SystemExit) as cold_exc:
+        make.inspect_film(film)
+    assert cold_exc.value.code not in (0, None)
+    assert not (film / ".cache").exists() and voice == []
+
     # 1. Clean render
     err1 = run(make.render(film), capsys).err.strip().splitlines()
     recs1, pos = new_records(0)
@@ -951,7 +957,8 @@ def test_times_jsonl_reports_cached_reasons_sentences_frame_ranges_and_waited_on
     assert after_files == before_files
 
 
-def _offline_render_script(film_dir: Path, delay_s: float = 0.0) -> str:
+def _offline_render_script(film_dir: Path, delay_s: float = 0.0, stall_publish: str | None = None,
+                           ready_file: Path | None = None) -> str:
     """Self-contained subprocess script running real make.render with deterministic fast synthetic voice."""
     return (
         "import asyncio, time, numpy as np\n"
@@ -969,12 +976,22 @@ def _offline_render_script(film_dir: Path, delay_s: float = 0.0) -> str:
         f"        time.sleep({delay_s!r})\n"
         "        return _orig_render(tl, d, out)\n"
         "    frames.render = slow_render\n"
+        f"if {stall_publish!r} is not None:\n"
+        "    _orig_join = frames.join\n"
+        "    def stall_join(pics, audio, out, frame_counts=None):\n"
+        f"        if out.name == {stall_publish!r}:\n"
+        "            out.write_bytes(b'PARTIAL-CORRUPT')\n"
+        f"            Path({str(ready_file)!r}).write_text('ready')\n"
+        "            time.sleep(60)\n"
+        "        return _orig_join(pics, audio, out, frame_counts=frame_counts)\n"
+        "    frames.join = stall_join\n"
         f"asyncio.run(make.render(Path({str(film_dir)!r})))\n"
     )
 
 
 def test_sigkill_mid_render_leaves_nothing_mistaken_for_finished_and_rerun_recovers(tmp_path):
-    """Step 7: SIGKILL mid-render leaves no corrupt entry mistaken for finished; rerun produces the exact clean film."""
+    """Brief 8 #10: SIGKILL synchronized with publication during a WARM rebuild (with previous finished records)
+    clears .from before replacing ch1.mp4 / film.mp4 so reverting and rerunning recovers the exact clean film."""
     import signal
     import time
 
@@ -982,32 +999,53 @@ def test_sigkill_mid_render_leaves_nothing_mistaken_for_finished_and_rerun_recov
     clean_dir = copy(tmp_path / "clean", "hash")
     pkg_root = str(Path(make.__file__).parent.parent)
     env = {**os.environ, "PYTHONPATH": pkg_root}
+    orig_ch1 = (inc_dir / "ch1.txt").read_text()
 
-    # Start render with a pause inside frames.render, then SIGKILL its process group mid-flight
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _offline_render_script(inc_dir, delay_s=0.8)],
-        cwd=pkg_root,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    time.sleep(0.5)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    proc.wait(timeout=30)
-
-    # Rerun to completion and compare against clean render
-    r_inc = subprocess.run([sys.executable, "-c", _offline_render_script(inc_dir)], cwd=pkg_root, env=env,
-                           capture_output=True, text=True, timeout=120)
-    assert r_inc.returncode == 0, r_inc.stderr
+    # 1. Warm build to completion so previous finished records (.cache/ch1.from, .cache/film.from) exist
+    r_warm = subprocess.run([sys.executable, "-c", _offline_render_script(inc_dir)], cwd=pkg_root, env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert r_warm.returncode == 0, r_warm.stderr
     r_clean = subprocess.run([sys.executable, "-c", _offline_render_script(clean_dir)], cwd=pkg_root, env=env,
                              capture_output=True, text=True, timeout=120)
     assert r_clean.returncode == 0, r_clean.stderr
-    for name in ("ch1.mp4", "film.mp4", "film.json"):
-        assert (inc_dir / name).read_bytes() == (clean_dir / name).read_bytes(), name
+
+    # 2. Edit ch1, start warm rebuild, SIGKILL deterministically mid-publication of ch1.mp4, then revert and recover
+    first_s = next(ln for ln in orig_ch1.splitlines() if ln.startswith("S "))
+    for target, record_name in (("ch1.mp4", "ch1.from"), ("film.mp4", "film.from")):
+        (inc_dir / "ch1.txt").write_text(orig_ch1.replace(first_s, first_s.rstrip(".") + ", edited.", 1))
+        ready = tmp_path / f"ready_{target}"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _offline_render_script(inc_dir, stall_publish=target, ready_file=ready)],
+            cwd=pkg_root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 120
+            while not ready.exists():
+                assert proc.poll() is None, proc.communicate()
+                assert time.monotonic() < deadline, f"timed out waiting for {target} publication"
+                time.sleep(0.02)
+            # Record must be cleared BEFORE replacement so reverting back to orig_ch1 cannot trust the corrupt file
+            assert (inc_dir / ".cache" / record_name).read_text() == ""
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=30)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+
+        assert (inc_dir / target).read_bytes() == b"PARTIAL-CORRUPT"
+        # Revert ch1.txt to original (same ref as the pre-kill finished record!) and rerun
+        (inc_dir / "ch1.txt").write_text(orig_ch1)
+        r_rec = subprocess.run([sys.executable, "-c", _offline_render_script(inc_dir)], cwd=pkg_root, env=env,
+                               capture_output=True, text=True, timeout=120)
+        assert r_rec.returncode == 0, r_rec.stderr
+        for name in ("ch1.mp4", "film.mp4", "film.json"):
+            assert (inc_dir / name).read_bytes() == (clean_dir / name).read_bytes(), (target, name)
 
 
 def test_two_concurrent_renders_in_one_folder_both_succeed_with_right_film(tmp_path):
@@ -1232,3 +1270,36 @@ def test_inspect_is_strictly_readonly_applies_chapter_first_and_refuses_unbuilt(
         with pytest.raises(SystemExit) as exc4:
             make.inspect_film(pose_film, only=2)
         assert "not built" in str(exc4.value.code).lower()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("fixture_name", ["five-chapter", "five-chapter-screen"])
+def test_baseline_f7243bb_svg_and_sound_digests_match(fixture_name, tmp_path, monkeypatch, capsys):
+    """Brief 8 #10: every frame's SVG hash and every sound.track sample digest on the public five-chapter
+    fixtures match commit f7243bb (c4b8edd + inspect) exactly."""
+    pinned = json.loads((FIXTURES / "f7243bb_digests.json").read_text())["films"][fixture_name]
+    src = Path(__file__).parents[1] / "incremental" / "fixtures" / fixture_name
+    film = tmp_path / fixture_name
+    shutil.copytree(src, film)
+
+    # Stub only video/audio muxing; run REAL Kokoro voice, REAL drawings, REAL stage, REAL frame SVGs, REAL sound.track
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: out.write_bytes(b"pic"))
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(b"aac"))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
+    run(make.render(film), capsys)
+    capsys.readouterr()
+
+    make.inspect_film(film)
+    got = json.loads(capsys.readouterr().out)["chapters"]
+    summary = [
+        {
+            "chapter": c["chapter"],
+            "frames": c["frames"],
+            "svg_hashes_sha256": hashlib.sha256("\n".join(c["svg_hashes"]).encode()).hexdigest(),
+            "sound_samples": c["sound_samples"],
+            "sound_sha256": c["sound_sha256"],
+            "fx_sha256": c["fx_sha256"],
+        }
+        for c in got
+    ]
+    assert summary == pinned

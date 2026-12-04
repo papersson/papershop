@@ -306,7 +306,7 @@ def test_commit_entry_checks_errno_and_winner_completeness(monkeypatch, film):
         "chapter": 1,
         "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
     }
-    # 1. Incomplete winner (empty dir with no meta.json) raises RuntimeError instead of being accepted
+    # 1. Incomplete winners (no meta.json, or valid meta.json with missing media) raise RuntimeError
     broken = film.cache / "frames" / "k_broken"
     broken.mkdir(parents=True)
     (broken / "partial").write_bytes(b"x")  # non-empty so os.rename raises ENOTEMPTY/EEXIST
@@ -315,6 +315,15 @@ def test_commit_entry_checks_errno_and_winner_completeness(monkeypatch, film):
     with pytest.raises(RuntimeError, match="incomplete"):
         film.commit_frames(work1, "k_broken", valid_meta)
     assert not work1.exists()
+
+    broken_media = film.cache / "frames" / "k_nomedia"
+    broken_media.mkdir(parents=True)
+    (broken_media / "meta.json").write_text(json.dumps(valid_meta))  # valid metadata, missing pic.mp4
+    work1b = film.begin_frames("k_nomedia")
+    (work1b / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(work1b, "k_nomedia", valid_meta)
+    assert not work1b.exists()
 
     # 2. Non-existence OSError (e.g. EACCES) is re-raised, never swallowed as another build winning
     work2 = film.begin_frames("k_err")

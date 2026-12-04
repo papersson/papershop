@@ -137,10 +137,36 @@ def test_a_repaired_chapter_speaks_only_the_sentences_that_changed(monkeypatch, 
 
 def test_first_comes_before_film_and_before_the_last_chapter_is_written(monkeypatch, tmp_path, capsys):
     f = Film(monkeypatch, tmp_path, chapters=2, slow_chapter=2)
+    orig_chapter = f.chapter
+
+    def delayed_chapter(plan, n, log=print, on_line=None, request="", audience=None):
+        res = orig_chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience)
+        if n == 2:
+            time.sleep(0.6)  # delay later chapter completion so first-chapter arrival time is measurably earlier
+            f.note("ch2 delayed end")
+        return res
+
+    monkeypatch.setattr(writers, "chapter", delayed_chapter)
+    orig_say = make.say
+    emitted: dict[str, float] = {}
+
+    def spy_say(line: str):
+        tag = line.split()[0]
+        if tag == "first":
+            assert (tmp_path / "film" / "ch1.mp4").is_file()
+            emitted["first"] = time.monotonic() - f.t0
+        elif tag == "film":
+            emitted["film"] = time.monotonic() - f.t0
+        orig_say(line)
+
+    monkeypatch.setattr(make, "say", spy_say)
     out = run(make.make("hash collisions", 2, tmp_path / "film"), capsys).out.splitlines()
     assert [line.split()[0] for line in out] == ["first", "film"]
     assert out[0] == f"first {tmp_path / 'film' / 'ch1.mp4'}"
     assert f.at("ch1 start") < f.at("ch2 end") and f.at("ch2 start") < f.at("ch1 end")  # written side by side
+    # First-chapter file appears measurably before chapter 2 finishes writing and before film.mp4
+    assert emitted["first"] < f.at("ch2 delayed end") - 0.3
+    assert emitted["first"] < emitted["film"] - 0.3
 
 
 def test_the_manifest_and_the_effects_follow_each_chapter_in_place(monkeypatch, tmp_path, capsys):
@@ -347,7 +373,10 @@ def test_make_reaches_renders_film_when_later_chapter_grows_a_shared_window(monk
         note(f"speak {text}")
         ws = story.split_words(text)
         tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
-        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), tokens
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), tokens
 
     def fake_plan(req, minutes, src=None, log=print, on_line=None, audience=None, warn=""):
         for ln in plan_text.splitlines():
@@ -389,9 +418,15 @@ def test_make_reaches_renders_film_when_later_chapter_grows_a_shared_window(monk
     monkeypatch.setattr(words, "_ask", fake_ask)
     monkeypatch.setattr(make, "say", spy_say)
     monkeypatch.setattr(frames, "render", quick_render)
-    monkeypatch.setattr(sound, "track", lambda tl, sp: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME, np.float32),) * 2)
-    monkeypatch.setattr(frames, "encode_audio", lambda s, out: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
-    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+    # Use REAL sound.track and include both picture and encoded audio bytes in join (so broken audio fails equality)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        ),
+    )
 
     made = tmp_path / "made"
     run(make.make("library loan", 2, made), capsys)
@@ -432,7 +467,10 @@ def test_redo_reaches_renders_film_when_edited_chapter_grows_shared_window(monke
     def fake_ask(text):
         ws = story.split_words(text)
         tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
-        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), tokens
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), tokens
 
     renders = []
 
@@ -447,9 +485,15 @@ def test_redo_reaches_renders_film_when_edited_chapter_grows_shared_window(monke
     monkeypatch.setattr(words, "start", lambda: None)
     monkeypatch.setattr(words, "_ask", fake_ask)
     monkeypatch.setattr(frames, "render", quick_render)
-    monkeypatch.setattr(sound, "track", lambda tl, sp: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME, np.float32),) * 2)
-    monkeypatch.setattr(frames, "encode_audio", lambda s, out: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
-    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+    # Use REAL sound.track and include both picture and encoded audio bytes in join (so broken audio fails equality)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        ),
+    )
 
     film_dir = tmp_path / "film"
     film_dir.mkdir()
