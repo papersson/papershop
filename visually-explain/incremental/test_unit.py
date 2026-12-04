@@ -692,6 +692,94 @@ class TestExternalEvidence(unittest.TestCase):
         ch_errs3, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
         self.assertTrue(any("ffmpeg audio encode invoked 1 times" in e for e in ch_errs3), ch_errs3)
 
+    def test_wrapper_parser_recognises_all_forms_and_fails_closed(self) -> None:
+        import tempfile
+        # Breaker finding 7: -vcodec libx264 + plain concat join must both be detected
+        c_vcodec = check._classify_ffmpeg_argv(["-f", "rawvideo", "-i", "-", "-vcodec", "libx264", "out.ts"])
+        self.assertEqual((c_vcodec["kind"], c_vcodec["is_v"], c_vcodec["is_a"]), ("encode", True, False))
+
+        c_acodec = check._classify_ffmpeg_argv(["-f", "f32le", "-i", "-", "-acodec", "aac", "out.m4a"])
+        self.assertEqual((c_acodec["kind"], c_acodec["is_v"], c_acodec["is_a"]), ("encode", False, True))
+
+        c_spec = check._classify_ffmpeg_argv(["-f", "rawvideo", "-i", "-", "-c:v:0", "libx264", "-f", "mpegts", "pipe:1"])
+        self.assertEqual((c_spec["kind"], c_spec["is_v"], c_spec["is_a"]), ("encode", True, False))
+
+        c_implicit_v = check._classify_ffmpeg_argv(["-f", "rawvideo", "-i", "-", "out.mp4"])
+        self.assertEqual((c_implicit_v["kind"], c_implicit_v["is_v"]), ("encode", True))
+
+        c_implicit_both = check._classify_ffmpeg_argv(["-i", "in.mp4", "out.mp4"])
+        self.assertEqual((c_implicit_both["kind"], c_implicit_both["is_v"], c_implicit_both["is_a"]), ("encode", True, True))
+
+        c_plain_concat = check._classify_ffmpeg_argv(["-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "out.mp4"])
+        self.assertEqual(c_plain_concat["kind"], "file_join")
+
+        c_seg_mux = check._classify_ffmpeg_argv(["-f", "mpegts", "-i", "concat:a.ts|b.ts", "-map", "0:v", "-c", "copy", "-f", "mp4", "ch.mp4"])
+        self.assertEqual(c_seg_mux["kind"], "segment_mux")
+
+        # Unclassifiable calls fail closed
+        for bad_argv in (
+            ["-version"],
+            ["-i", "a.mp4", "-c", "copy", "b.mp4"],
+            ["-i", "a.mp4", "-vf", "scale=100:100", "b.mp4"],
+            ["-i", "a.mp4", "-c:0", "libx264", "b.mp4"],
+        ):
+            self.assertEqual(check._classify_ffmpeg_argv(bad_argv)["kind"], "unknown", bad_argv)
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # Missing wrapper log fails closed
+            ws_missing = check._parse_wrapper_log(td / "missing.log")
+            self.assertTrue(ws_missing.parse_errors)
+            ch_e, _ = check._check_wrapper_evidence(ws_missing, _make_derived(), [])
+            self.assertTrue(any("missing wrapper log" in e for e in ch_e), ch_e)
+
+            # Malformed line fails closed
+            bad_log = td / "bad.log"
+            bad_log.write_text("not-a-valid-line\n")
+            ws_bad = check._parse_wrapper_log(bad_log)
+            self.assertTrue(ws_bad.parse_errors)
+            ch_e2, _ = check._check_wrapper_evidence(ws_bad, _make_derived(), [])
+            self.assertTrue(any("malformed wrapper log" in e for e in ch_e2), ch_e2)
+
+            # Unmeasured video encode fails closed
+            unm_log = td / "unm.log"
+            unm_log.write_text("1.0\tffmpeg\t-\t-\t-f\x1frawvideo\x1f-i\x1f-\x1f-vcodec\x1flibx264\x1fpipe:1\n")
+            ws_unm = check._parse_wrapper_log(unm_log)
+            self.assertTrue(ws_unm.unmeasured_encodes)
+            ch_e3, _ = check._check_wrapper_evidence(
+                ws_unm, _make_derived(nec_frames={1: [0]}), [{"step": "ch1 frames", "frame_ranges": [[0, 60]]}]
+            )
+            self.assertTrue(any("unmeasured ffmpeg encode" in e for e in ch_e3), ch_e3)
+
+            # Unclassifiable call fails closed
+            unk_log = td / "unk.log"
+            unk_log.write_text("1.0\tffmpeg\t-\t-\t-version\n")
+            ws_unk = check._parse_wrapper_log(unk_log)
+            self.assertTrue(ws_unk.unclassifiable_calls)
+            ch_e4, _ = check._check_wrapper_evidence(ws_unk, _make_derived(), [])
+            self.assertTrue(any("unclassifiable ffmpeg call" in e for e in ch_e4), ch_e4)
+
+    def test_raster_starts_bounded_rejects_million_invocations(self) -> None:
+        # Breaker finding 8 counterexample: 1,000,000 raster invocations + 1 encoded frame for 1-frame permission
+        derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
+        recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}]
+        ws_million = check.WrapperSummary(raster_invocations=1_000_000, video_encode_invocations=1, video_encoded_frames=1)
+        ch_errs, s_errs = check._check_wrapper_evidence(ws_million, derived, recs)
+        self.assertTrue(any("film-raster invoked 1000000 times > chapter max" in e for e in ch_errs), ch_errs)
+        self.assertTrue(any("film-raster invoked 1000000 times > permitted 1" in e for e in s_errs), s_errs)
+
+        # Honest 1 raster invocation for 1 range with 1 necessary frame passes
+        ws_ok = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
+        ch_errs2, s_errs2 = check._check_wrapper_evidence(ws_ok, derived, recs)
+        self.assertEqual(ch_errs2, [])
+        self.assertEqual(s_errs2, [])
+
+        # 2 raster invocations for 1 range with 1 necessary frame fails sentence bound (1 + 1//60 = 1)
+        ws_two = check.WrapperSummary(raster_invocations=2, video_encode_invocations=1, video_encoded_frames=60)
+        ch_errs3, s_errs3 = check._check_wrapper_evidence(ws_two, derived, recs)
+        self.assertEqual(ch_errs3, [])
+        self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in s_errs3), s_errs3)
+
     def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
         import urllib.error
         import urllib.request

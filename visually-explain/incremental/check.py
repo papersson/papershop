@@ -170,8 +170,13 @@ class WrapperSummary:
     audio_encode_invocations: int = 0
     audio_encoded_packets: int = 0
     file_join_invocations: int = 0
+    segment_mux_invocations: int = 0
+    audio_copy_extract_invocations: int = 0
     total_ffmpeg_invocations: int = 0
     seam_blocked: bool = False
+    unclassifiable_calls: tuple[str, ...] = ()
+    unmeasured_encodes: tuple[str, ...] = ()
+    parse_errors: tuple[str, ...] = ()
 
 
 @dataclass
@@ -582,24 +587,26 @@ def _create_tool_wrappers(
         "#!/usr/bin/env bash\n"
         f"REAL={shlex.quote(real_ffmpeg)}\n"
         f"PROBE={shlex.quote(real_ffprobe)}\n"
-        'is_v_encode=0\n'
-        'is_a_encode=0\n'
-        'prev=""\n'
-        'last=""\n'
-        'for a in "$@"; do\n'
-        '  if [ "$prev" = "-c:v" ] && [ "$a" != "copy" ] && [ "$a" != "png" ]; then\n'
-        '    is_v_encode=1\n'
-        '  fi\n'
-        '  if [ "$prev" = "-c:a" ] && [ "$a" != "copy" ]; then\n'
-        '    is_a_encode=1\n'
-        '  fi\n'
-        '  prev="$a"\n'
-        '  last="$a"\n'
-        'done\n'
         'if [ -z "${VE_WRAPPER_LOG:-}" ]; then\n'
         '  exec "$REAL" "$@"\n'
         'fi\n'
-        'if [ "$is_v_encode" -eq 0 ] && [ "$is_a_encode" -eq 0 ]; then\n'
+        'has_all_copy=0\n'
+        'has_non_copy_codec=0\n'
+        'prev=""\n'
+        'last=""\n'
+        'for a in "$@"; do\n'
+        '  case "$prev" in\n'
+        '    -c|-codec)\n'
+        '      if [ "$a" = "copy" ]; then has_all_copy=1; else has_non_copy_codec=1; fi\n'
+        '      ;;\n'
+        '    -c:*|-codec:*|-vcodec|-acodec)\n'
+        '      if [ "$a" != "copy" ]; then has_non_copy_codec=1; fi\n'
+        '      ;;\n'
+        '  esac\n'
+        '  prev="$a"\n'
+        '  last="$a"\n'
+        'done\n'
+        'if [ "$has_all_copy" -eq 1 ] && [ "$has_non_copy_codec" -eq 0 ]; then\n'
         '  ts="$(date +%s.%N)"\n'
         '  joined=""\n'
         '  for a in "$@"; do\n'
@@ -623,14 +630,14 @@ def _create_tool_wrappers(
         'nframes="-"\n'
         'apackets="-"\n'
         'if [ "$rc" -eq 0 ] && [ -f "$probe_target" ]; then\n'
-        '  if [ "$is_v_encode" -eq 1 ]; then\n'
-        '    nframes="$("$PROBE" -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$probe_target" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
-        '    [ -n "$nframes" ] || nframes="-"\n'
-        '  fi\n'
-        '  if [ "$is_a_encode" -eq 1 ]; then\n'
-        '    apackets="$("$PROBE" -v error -count_packets -select_streams a:0 -show_entries stream=nb_read_packets -of csv=p=0 "$probe_target" 2>/dev/null | head -n1 | tr -d "[:space:]")"\n'
-        '    [ -n "$apackets" ] || apackets="-"\n'
-        '  fi\n'
+        '  while IFS=, read -r stype pkts; do\n'
+        '    pkts="${pkts//[^0-9]/}"\n'
+        '    if [ "$stype" = "video" ] && [ "$nframes" = "-" ] && [ -n "$pkts" ]; then\n'
+        '      nframes="$pkts"\n'
+        '    elif [ "$stype" = "audio" ] && [ "$apackets" = "-" ] && [ -n "$pkts" ]; then\n'
+        '      apackets="$pkts"\n'
+        '    fi\n'
+        '  done < <("$PROBE" -v error -count_packets -show_entries stream=codec_type,nb_read_packets -of csv=p=0 "$probe_target" 2>/dev/null)\n'
         'fi\n'
         'if [ -n "$tmpout" ]; then command rm -f "$tmpout"; fi\n'
         'joined=""\n'
@@ -644,59 +651,240 @@ def _create_tool_wrappers(
     return wrapper_dir
 
 
+_AUDIO_ONLY_FORMATS = frozenset({
+    "adts", "aac", "wav", "mp3", "flac", "f32le", "s16le", "s24le", "s32le", "opus", "ogg", "m4a",
+})
+_VIDEO_ONLY_FORMATS = frozenset({"rawvideo", "image2", "h264", "hevc"})
+_CODEC_OPT_RE = re.compile(r"^-(?:c|codec)(?::([vasd])(?::\d+)?)?$")
+_CODEC_STREAM_IDX_RE = re.compile(r"^-(?:c|codec):\d+$")
+
+
+def _classify_ffmpeg_argv(argv: list[str]) -> dict:
+    """Classify an ffmpeg command line fail-closed.
+
+    Recognises -vcodec, -acodec, -c/-codec with stream specifiers, implicit encoders,
+    plain concat joins, segment muxes, audio copy extracts, and pipes.
+    Returns dict with keys: kind ('encode'|'file_join'|'segment_mux'|'audio_copy_extract'|'unknown'),
+    is_v, is_a, out_is_adts, reason.
+    """
+    if not argv:
+        return {"kind": "unknown", "is_v": False, "is_a": False, "out_is_adts": False, "reason": "empty argv"}
+
+    # Locate last -i to separate input options from output options
+    last_i = -1
+    inputs: list[str] = []
+    in_formats: list[str] = []
+    out_formats: list[str] = []
+    maps: list[str] = []
+    global_codec: str | None = None
+    v_codecs: list[str] = []
+    a_codecs: list[str] = []
+    unknown_stream_codecs: list[str] = []
+    has_vn = False
+    has_an = False
+    has_filter = False
+    has_null_out = False
+
+    for idx, tok in enumerate(argv):
+        if tok == "-i" and idx + 1 < len(argv):
+            last_i = idx + 1
+            inputs.append(argv[idx + 1])
+
+    if not inputs:
+        return {"kind": "unknown", "is_v": False, "is_a": False, "out_is_adts": False, "reason": "no -i input"}
+
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        nxt = argv[i + 1] if i + 1 < len(argv) else ""
+        is_output_side = i > last_i
+        if tok == "-f" and i + 1 < len(argv):
+            if is_output_side:
+                out_formats.append(nxt.lower())
+                if nxt.lower() in ("null", "framemd5", "md5", "hash"):
+                    has_null_out = True
+            else:
+                in_formats.append(nxt.lower())
+            i += 2
+            continue
+        if tok == "-map" and i + 1 < len(argv):
+            maps.append(nxt)
+            i += 2
+            continue
+        if tok == "-vn":
+            has_vn = True
+            i += 1
+            continue
+        if tok == "-an":
+            has_an = True
+            i += 1
+            continue
+        if tok in ("-vf", "-af", "-filter_complex", "-filter:v", "-filter:a"):
+            has_filter = True
+            i += 2
+            continue
+        if tok == "-vcodec" and i + 1 < len(argv):
+            if is_output_side:
+                v_codecs.append(nxt.lower())
+            i += 2
+            continue
+        if tok == "-acodec" and i + 1 < len(argv):
+            if is_output_side:
+                a_codecs.append(nxt.lower())
+            i += 2
+            continue
+        m_c = _CODEC_OPT_RE.match(tok)
+        if m_c and i + 1 < len(argv):
+            if is_output_side:
+                stype = m_c.group(1)
+                val = nxt.lower()
+                if stype is None:
+                    global_codec = val
+                elif stype == "v":
+                    v_codecs.append(val)
+                elif stype == "a":
+                    a_codecs.append(val)
+            i += 2
+            continue
+        if _CODEC_STREAM_IDX_RE.match(tok) and i + 1 < len(argv):
+            if is_output_side and nxt.lower() != "copy":
+                unknown_stream_codecs.append(f"{tok}={nxt}")
+            i += 2
+            continue
+        i += 1
+
+    if has_null_out or has_filter:
+        return {
+            "kind": "unknown", "is_v": False, "is_a": False, "out_is_adts": False,
+            "reason": "unrecognized filter or null/hash output in render",
+        }
+
+    out_target = argv[-1]
+    out_ext = Path(out_target).suffix.lower().lstrip(".") if out_target not in ("-", "") and not out_target.startswith("pipe:") else ""
+    out_is_adts = ("adts" in out_formats) or (out_ext == "aac")
+
+    # Determine whether inputs / maps / output format restrict to audio-only or video-only
+    all_in_audio_only = bool(in_formats) and all(
+        f in _AUDIO_ONLY_FORMATS or (f == "lavfi" and any("anullsrc" in inp or "sine" in inp for inp in inputs))
+        for f in in_formats
+    )
+    all_in_video_only = bool(in_formats) and all(f in _VIDEO_ONLY_FORMATS for f in in_formats)
+    out_audio_only = bool(out_formats) and all(f in _AUDIO_ONLY_FORMATS for f in out_formats)
+    if not out_formats and out_ext in _AUDIO_ONLY_FORMATS:
+        out_audio_only = True
+    out_video_only = bool(out_formats) and all(f in _VIDEO_ONLY_FORMATS for f in out_formats)
+    maps_only_v = bool(maps) and all(":v" in m for m in maps)
+    maps_only_a = bool(maps) and all(":a" in m for m in maps)
+
+    # Video encoding detection (explicit or implicit)
+    if v_codecs:
+        is_v = any(c != "copy" for c in v_codecs)
+    elif global_codec is not None:
+        is_v = (global_codec != "copy") and not (has_vn or all_in_audio_only or out_audio_only or maps_only_a)
+    else:
+        is_v = not (has_vn or all_in_audio_only or out_audio_only or maps_only_a)
+
+    # Audio encoding detection (explicit or implicit)
+    if a_codecs:
+        is_a = any(c != "copy" for c in a_codecs)
+    elif global_codec is not None:
+        is_a = (global_codec != "copy") and not (has_an or all_in_video_only or out_video_only or maps_only_v)
+    else:
+        is_a = not (has_an or all_in_video_only or out_video_only or maps_only_v)
+
+    if unknown_stream_codecs:
+        # Non-copy codec on numeric stream specifier (e.g. -c:0 libx264): cannot be sure if v or a -> fail closed
+        return {
+            "kind": "unknown", "is_v": False, "is_a": False, "out_is_adts": out_is_adts,
+            "reason": f"ambiguous stream codec specifier {unknown_stream_codecs}",
+        }
+
+    if is_v or is_a:
+        return {"kind": "encode", "is_v": is_v, "is_a": is_a, "out_is_adts": out_is_adts, "reason": "ok"}
+
+    # Stream-copy operations: classify into segment_mux, file_join, or audio_copy_extract
+    has_concat_fmt = "concat" in in_formats
+    has_concat_proto = any(inp.startswith("concat:") for inp in inputs)
+    if has_concat_proto and ("mpegts" in in_formats) and maps_only_v and len(inputs) == 1:
+        return {"kind": "segment_mux", "is_v": False, "is_a": False, "out_is_adts": False, "reason": "ok"}
+    if has_concat_fmt or has_concat_proto or len(inputs) >= 2:
+        return {"kind": "file_join", "is_v": False, "is_a": False, "out_is_adts": False, "reason": "ok"}
+    if len(inputs) == 1 and (maps_only_a or out_is_adts):
+        return {"kind": "audio_copy_extract", "is_v": False, "is_a": False, "out_is_adts": out_is_adts, "reason": "ok"}
+    return {
+        "kind": "unknown", "is_v": False, "is_a": False, "out_is_adts": False,
+        "reason": f"unclassifiable stream-copy ffmpeg call: {' '.join(argv[:12])}",
+    }
+
+
 def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSummary:
-    """Summarize logged invocations from verifier-owned ffmpeg and film-raster wrappers."""
+    """Summarize logged invocations from verifier-owned ffmpeg and film-raster wrappers (fail closed)."""
     if not log_path.is_file():
-        return WrapperSummary(seam_blocked=seam_blocked)
+        return WrapperSummary(
+            seam_blocked=seam_blocked,
+            parse_errors=(f"missing wrapper log: {log_path}",),
+        )
     raster = 0
     v_enc = 0
     v_frames = 0
     a_enc = 0
     a_packets = 0
     f_join = 0
+    seg_mux = 0
+    aud_ext = 0
     tot_ffmpeg = 0
-    for line in log_path.read_text(errors="replace").splitlines():
-        parts = line.split("\t", 4)
-        if len(parts) < 5:
+    unclassifiable: list[str] = []
+    unmeasured: list[str] = []
+    parse_errors: list[str] = []
+
+    for lineno, line in enumerate(log_path.read_text(errors="replace").splitlines(), 1):
+        if not line:
             continue
-        _, tool, frames_str, apackets_str, raw_argv = parts
+        parts = line.split("\t", 4)
+        if len(parts) != 5:
+            parse_errors.append(f"malformed wrapper log line {lineno}: expected 5 fields")
+            continue
+        ts_str, tool, frames_str, apackets_str, raw_argv = parts
+        try:
+            float(ts_str)
+        except ValueError:
+            parse_errors.append(f"malformed wrapper log line {lineno}: invalid timestamp {ts_str!r}")
+            continue
         argv = raw_argv.split("\x1f") if raw_argv else []
         if tool == "film-raster":
             raster += 1
             continue
         if tool != "ffmpeg":
+            parse_errors.append(f"malformed wrapper log line {lineno}: unknown tool {tool!r}")
             continue
         tot_ffmpeg += 1
-        is_v = False
-        is_a = False
-        has_concat = False
-        has_aac_in = False
-        out_is_adts = False
-        for i, tok in enumerate(argv):
-            nxt = argv[i + 1] if i + 1 < len(argv) else ""
-            if tok == "-c:v" and nxt not in ("copy", "png", ""):
-                is_v = True
-            elif tok == "-c:a" and nxt not in ("copy", ""):
-                is_a = True
-            elif tok == "-f" and nxt == "concat":
-                has_concat = True
-            elif tok == "-f" and nxt == "aac":
-                has_aac_in = True
-            elif tok == "-f" and nxt == "adts":
-                out_is_adts = True
-        if is_v:
-            v_enc += 1
-            if frames_str.isdigit():
-                v_frames += int(frames_str)
-        if is_a:
-            a_enc += 1
-            if apackets_str.isdigit():
-                raw_pkts = int(apackets_str)
-                # Strip per-invocation AAC priming (1 packet) and ADTS MDCT flush (1 packet)
-                overhead = 2 if out_is_adts else 1
-                a_packets += max(1, raw_pkts - overhead)
-        if has_concat and has_aac_in:
+        cls = _classify_ffmpeg_argv(argv)
+        kind = cls["kind"]
+        if kind == "unknown":
+            unclassifiable.append(cls["reason"])
+            continue
+        if kind == "encode":
+            if cls["is_v"]:
+                v_enc += 1
+                if frames_str.isdigit():
+                    v_frames += int(frames_str)
+                else:
+                    unmeasured.append(f"unmeasured video encode (line {lineno}): {' '.join(argv[:10])}")
+            if cls["is_a"]:
+                a_enc += 1
+                if apackets_str.isdigit():
+                    raw_pkts = int(apackets_str)
+                    overhead = 2 if cls["out_is_adts"] else 1
+                    a_packets += max(1, raw_pkts - overhead)
+                else:
+                    unmeasured.append(f"unmeasured audio encode (line {lineno}): {' '.join(argv[:10])}")
+        elif kind == "segment_mux":
+            seg_mux += 1
+        elif kind == "file_join":
             f_join += 1
+        elif kind == "audio_copy_extract":
+            aud_ext += 1
+
     return WrapperSummary(
         raster_invocations=raster,
         video_encode_invocations=v_enc,
@@ -704,8 +892,13 @@ def _parse_wrapper_log(log_path: Path, seam_blocked: bool = False) -> WrapperSum
         audio_encode_invocations=a_enc,
         audio_encoded_packets=a_packets,
         file_join_invocations=f_join,
+        segment_mux_invocations=seg_mux,
+        audio_copy_extract_invocations=aud_ext,
         total_ffmpeg_invocations=tot_ffmpeg,
         seam_blocked=seam_blocked,
+        unclassifiable_calls=tuple(unclassifiable),
+        unmeasured_encodes=tuple(unmeasured),
+        parse_errors=tuple(parse_errors),
     )
 
 
@@ -722,6 +915,13 @@ def _check_wrapper_evidence(
     s_errs: list[str] = []
     if ws.seam_blocked:
         ch_errs.append("checkout .cache/tools shadows PATH wrappers (bin/film:11 seam)")
+    for pe in ws.parse_errors:
+        ch_errs.append(f"wrapper log error: {pe}")
+    for uc in ws.unclassifiable_calls:
+        ch_errs.append(f"unclassifiable ffmpeg call: {uc}")
+    for um in ws.unmeasured_encodes:
+        ch_errs.append(f"unmeasured ffmpeg encode: {um}")
+
     non_cached_steps = {
         r.get("step", "") for r in records
         if r.get("step") and r.get("cached") is not True
@@ -735,19 +935,23 @@ def _check_wrapper_evidence(
             ch_errs.append(f"film-raster invoked {ws.raster_invocations} times when 0 frames permitted")
         if ws.video_encode_invocations > 0:
             ch_errs.append(f"ffmpeg video encode invoked {ws.video_encode_invocations} times when 0 frames permitted")
+        if ws.segment_mux_invocations > 0:
+            ch_errs.append(f"ffmpeg segment mux invoked {ws.segment_mux_invocations} times when 0 frames permitted")
     else:
-        if (ws.raster_invocations > 0 or ws.video_encode_invocations > 0) and not has_frames_step:
+        if (ws.raster_invocations > 0 or ws.video_encode_invocations > 0 or ws.segment_mux_invocations > 0) and not has_frames_step:
             ch_errs.append("hidden frame raster/encode occurred without non-cached chN frames record")
         # Compute chapter-level max (sum of full total frames of chapters with changed frames)
         # and sentence-level max (sum of necessary + 119 per reported range, with each range <= 120).
         ch_max_frames = sum(derived.chapter_total_frames.get(n, 0) for n in derived.necessary_frames)
+        ch_max_rasters = sum(1 + (derived.chapter_total_frames.get(n, 0) // 60) for n in derived.necessary_frames)
         sent_max_frames = 0
+        sent_max_rasters = 0
         reported_frames = 0
         have_reported = False
         by_step = {r.get("step", ""): r for r in records if r.get("step") and r.get("cached") is not True}
         for n, nec in derived.necessary_frames.items():
             rec = by_step.get(f"ch{n} frames")
-            n_ranges = len(derived.frame_runs.get(n, []))
+            n_ranges = max(1, len(derived.frame_runs.get(n, [])))
             if rec is not None:
                 raw_r = rec.get("frame_ranges")
                 if raw_r is None:
@@ -758,7 +962,16 @@ def _check_wrapper_evidence(
                     n_ranges = len(parsed_r)
                     have_reported = True
             total = derived.chapter_total_frames.get(n, 0)
-            sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * max(1, n_ranges))
+            sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * n_ranges)
+            sent_max_rasters += n_ranges + (len(nec) // 60)
+        if ws.raster_invocations > ch_max_rasters:
+            ch_errs.append(
+                f"film-raster invoked {ws.raster_invocations} times > chapter max {ch_max_rasters}"
+            )
+        if ws.raster_invocations > sent_max_rasters:
+            s_errs.append(
+                f"film-raster invoked {ws.raster_invocations} times > permitted {sent_max_rasters}"
+            )
         if ws.video_encoded_frames > ch_max_frames:
             ch_errs.append(
                 f"ffmpeg encoded {ws.video_encoded_frames} frames > chapter max {ch_max_frames}"
@@ -770,6 +983,10 @@ def _check_wrapper_evidence(
         if have_reported and ws.video_encoded_frames > reported_frames:
             s_errs.append(
                 f"ffmpeg encoded {ws.video_encoded_frames} frames > reported frame_ranges {reported_frames}"
+            )
+        if ws.segment_mux_invocations > len(derived.necessary_frames):
+            ch_errs.append(
+                f"ffmpeg segment mux invoked {ws.segment_mux_invocations} times > permitted {len(derived.necessary_frames)}"
             )
 
     if not derived.sound_changed:
@@ -796,6 +1013,13 @@ def _check_wrapper_evidence(
         )
     if ws.file_join_invocations > 0 and not has_join_step:
         ch_errs.append("hidden mp4 join occurred without non-cached chN file/film record")
+    if ws.audio_copy_extract_invocations > 0:
+        if max_joins == 0:
+            ch_errs.append(
+                f"ffmpeg audio copy extract invoked {ws.audio_copy_extract_invocations} times when 0 joins permitted"
+            )
+        elif not has_join_step:
+            ch_errs.append("hidden audio copy extract occurred without non-cached chN file/film record")
     return ch_errs, s_errs
 
 
@@ -1052,8 +1276,8 @@ class ToolRunner:
             wrapper_log = Path(tmp_log_ctx.name) / "wrapper.log"
         else:
             wrapper_log.parent.mkdir(parents=True, exist_ok=True)
-            if wrapper_log.exists():
-                wrapper_log.unlink()
+        # Pre-create empty log so genuine no-ops have a valid 0-byte log while missing/deleted logs fail closed
+        wrapper_log.write_text("")
         run_env_extra["VE_WRAPPER_LOG"] = str(wrapper_log)
         cmd = self._render_cmd(film_dir, extra_args)
         try:
