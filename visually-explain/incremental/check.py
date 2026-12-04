@@ -4951,18 +4951,34 @@ def _run_scenario(
             if first_diff == "none":
                 first_diff = msg
 
-        # Pre-compute inspect_verified and decoded MP4s for every repetition in parallel
+        # Pre-compute inspect_verified and decoded MP4s for every repetition
         # (strictly AFTER all timed renders have finished so timing is never contested).
-        def _verify_rep(inc_d: Path) -> tuple[tuple[dict | None, list[str]], tuple[dict, list[str]]]:
+        # Deduplicate inspect_verified across repetitions whose full directory contents
+        # (excluding times.jsonl) are byte-for-byte identical.
+        def _rep_content_key(snap: dict[str, tuple[str, int, int, int]]) -> tuple[tuple[str, str], ...]:
+            return tuple((k, v[0]) for k, v in sorted(snap.items()) if k != "times.jsonl")
+
+        unique_inspect_reps: dict[tuple[tuple[str, str], ...], Path] = {}
+        rep_keys: list[tuple[tuple[str, str], ...]] = []
+        for inc_d, ev, _, _ in rep_runs:
+            ck = _rep_content_key(ev.after_full_snap)
+            rep_keys.append(ck)
+            unique_inspect_reps.setdefault(ck, inc_d)
+
+        def _inspect_one(item: tuple[tuple[tuple[str, str], ...], Path]) -> tuple[tuple[tuple[str, str], ...], tuple[dict | None, list[str]]]:
+            ck, inc_d = item
             iv = active_inc_runner.inspect_verified(
                 inc_d, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
                 netns_proxy_log=netns_proxy_log,
             )
-            dv = _decode_all_mp4s(active_inc_runner, inc_d, chapters)
-            return iv, dv
+            return ck, iv
 
-        with ThreadPoolExecutor(max_workers=min(3, max(1, len(rep_runs)))) as ver_ex:
-            rep_verifications = list(ver_ex.map(_verify_rep, [r[0] for r in rep_runs]))
+        with ThreadPoolExecutor(max_workers=min(3, max(1, len(unique_inspect_reps)))) as ver_ex:
+            inspect_by_key = dict(ver_ex.map(_inspect_one, list(unique_inspect_reps.items())))
+        rep_verifications = [
+            (inspect_by_key[ck], _decode_all_mp4s(active_inc_runner, inc_d, chapters))
+            for ck, (inc_d, _, _, _) in zip(rep_keys, rep_runs)
+        ]
 
         for rep_idx, (inc_dir, ev, before_mp4_snap, after_mp4_snap) in enumerate(rep_runs):
             rep_tag = f"rep{rep_idx}: " if repeat > 1 else ""
