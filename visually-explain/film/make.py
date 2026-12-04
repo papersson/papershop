@@ -384,6 +384,27 @@ def effective_look(look: cast.Look, ch: story.Chapter, used_cast: list[str], pla
     return d
 
 
+def drawing_digest(d) -> str:
+    """Canonical SHA-256 digest of a compiled cast.Drawing, independent of dict insertion order / PYTHONHASHSEED."""
+    if isinstance(d, cast.Drawing):
+        payload = [
+            d.member,
+            list(d.box),
+            sorted(d.parts.items()),
+            sorted((k, list(v)) for k, v in d.pivots.items()),
+            sorted(d.nesting.items()),
+            sorted(
+                (pose, sorted((part, list(dataclasses.astuple(sh))) for part, sh in shifts.items()))
+                for pose, shifts in d.poses.items()
+            ),
+            list(d.label) if d.label is not None else None,
+            dataclasses.asdict(d.screen) if d.screen is not None else None,
+            d.manner,
+        ]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(pickle.dumps(d)).hexdigest()
+
+
 def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
                     sizes: dict[str, tuple[tuple[str, str], ...]]) -> list:
     """Exact stage/frame inputs for chapter `n`: parsed chapter, effective look, used plan lines,
@@ -408,7 +429,7 @@ def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spok
         chapter_spec,
         effective_look(look, ch, used_cast, plan),
         [[i, dataclasses.asdict(plan.cast[i])] for i in used_cast],
-        [[i, hashlib.sha256(pickle.dumps(got[i][1])).hexdigest()] for i in used_cast if i not in plan.screens],
+        [[i, drawing_digest(got[i][1])] for i in used_cast if i not in plan.screens],
         [
             [sid, plan.screens[sid].app, list(plan.screens[sid].source), [list(p) for p in sizes.get(sid, ())]]
             for sid in used_screens

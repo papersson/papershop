@@ -1043,3 +1043,63 @@ def test_picture_key_tracks_spoken_duration_and_stage_speech_helpers(tmp_path, v
     # Unrelated edits to words.py do not change the picture key
     monkeypatch.setattr(words, "LAG", words.LAG + 0.01)
     assert make._pic_input_digests(plan, 1, ch, got, spoken, look, {})[0] == k1
+
+
+def test_drawing_digest_is_canonical_across_pythonhashseed(tmp_path):
+    """Brief 8 #3: compiled drawing digest and picture key are identical under different PYTHONHASHSEEDs."""
+    pkg_root = str(Path(make.__file__).parent.parent)
+    tcp2 = FIXTURES / "tcp2"
+    probe = (
+        "import json, hashlib, numpy as np\n"
+        "from pathlib import Path\n"
+        "from film import cast, make, story, words\n"
+        "from film.pictures import frames, stage\n"
+        f"root = Path({str(tcp2)!r})\n"
+        "plan = make.Folder(root).plan()\n"
+        "ch_text = (root / 'ch1.txt').read_text()\n"
+        "ch = story.parse_chapter(ch_text, plan, 1, on_disk=True)\n"
+        "used = sorted(story.named(ch) & set(plan.cast))\n"
+        "got = {}\n"
+        "for i in used:\n"
+        "    txt = (root / f'cast/{i}.txt').read_text()\n"
+        "    try:\n"
+        "        d = cast.parse_drawing(txt, plan.cast[i])\n"
+        "    except story.Refusal as r:\n"
+        "        d = r.drawing\n"
+        "    got[i] = (txt, d)\n"
+        "spoken = [words.Spoken(np.zeros(2400, np.float32), (0.0,) * len(s.words), (0.1,) * len(s.words)) for s in ch.sentences]\n"
+        "look = cast.look(plan)\n"
+        "parts, digests = make._pic_input_digests(plan, 1, ch, got, spoken, look, {})\n"
+        "drawings = {i: d for i, (_, d) in got.items()}\n"
+        "tl = stage.stage(ch, plan, drawings, spoken, look)\n"
+        "svg_h = hashlib.sha256(''.join(stage.frame(tl, drawings, i) for i in range(0, frames.frame_count(tl), 15)).encode()).hexdigest()\n"
+        "print(json.dumps({'drawings': digests['drawings'], 'svg': svg_h}))\n"
+    )
+    results = []
+    for seed in ("1", "2"):
+        env = {**os.environ, "PYTHONPATH": pkg_root, "PYTHONHASHSEED": seed}
+        r = subprocess.run([sys.executable, "-c", probe], cwd=pkg_root, env=env,
+                           capture_output=True, text=True, check=True, timeout=60)
+        results.append(json.loads(r.stdout))
+    assert results[0]["svg"] == results[1]["svg"]
+    assert results[0]["drawings"] == results[1]["drawings"]
+
+    # Equal Drawing instances with reversed dict insertion order have identical canonical digests
+    d1 = cast.Drawing(
+        "m",
+        (0.0, 0.0, 100.0, 100.0),
+        {"": '<g data-part="a"/><g data-part="b"/>', "a": "<rect/>", "b": "<circle/>"},
+        {"": (50.0, 50.0), "a": (10.0, 10.0), "b": (90.0, 90.0)},
+        {"a": "", "b": ""},
+        {"p1": {"a": cast.Shift(opacity=0.0), "b": cast.Shift(opacity=0.0)}, "p2": {}},
+    )
+    d2 = cast.Drawing(
+        "m",
+        (0.0, 0.0, 100.0, 100.0),
+        {"b": "<circle/>", "a": "<rect/>", "": '<g data-part="a"/><g data-part="b"/>'},
+        {"b": (90.0, 90.0), "a": (10.0, 10.0), "": (50.0, 50.0)},
+        {"b": "", "a": ""},
+        {"p2": {}, "p1": {"b": cast.Shift(opacity=0.0), "a": cast.Shift(opacity=0.0)}},
+    )
+    assert d1 == d2
+    assert make.drawing_digest(d1) == make.drawing_digest(d2)
