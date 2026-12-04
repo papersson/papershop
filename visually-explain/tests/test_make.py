@@ -716,3 +716,80 @@ def test_concurrent_publication_of_different_texts_never_mismatches_media_and_re
     run(make.render(film_dir), capsys)
     for name in ("ch1.mp4", "film.mp4", "film.json"):
         assert (film_dir / name).read_bytes() == (clean_x / name).read_bytes(), (pause_target, name)
+
+
+def test_render_picture_only_change_leaves_film_json_and_sfx_wav_untouched(monkeypatch, tmp_path, capsys):
+    """Brief 14: after a pose change that alters pictures but not sound effects or film.json content,
+    ch1.mp4 and film.mp4 update inside publish_lock while film.json and sfx.wav keep their inode and mtime_ns."""
+    import os
+
+    f = Film(monkeypatch, tmp_path, chapters=2)
+    render_count = [0]
+
+    def unique_render(tl, drawings, out):
+        render_count[0] += 1
+        f.renders.append(sorted(drawings))
+        out.write_bytes(f"pic-{render_count[0]}".encode())
+
+    monkeypatch.setattr(frames, "render", unique_render)
+    film_dir = tmp_path / "film"
+    run(make.make("hash collisions", 2, film_dir), capsys)
+
+    old_ns = 1_700_000_000_000_000_000
+    for name in ("film.json", "sfx.wav", "ch1.mp4", "ch2.mp4", "film.mp4"):
+        os.utime(film_dir / name, ns=(old_ns, old_ns))
+
+    def snap(name: str):
+        p = film_dir / name
+        st = p.stat()
+        return p.read_bytes(), st.st_ino, st.st_mtime_ns
+
+    before = {name: snap(name) for name in ("film.json", "sfx.wav", "ch1.mp4", "ch2.mp4", "film.mp4")}
+
+    # Track that deliver() runs inside publish_lock
+    in_lock = [0]
+    deliver_locked = []
+    orig_lock = folder.Folder.publish_lock
+    orig_deliver = folder.deliver
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def spy_lock(self):
+        with orig_lock(self):
+            in_lock[0] += 1
+            try:
+                yield
+            finally:
+                in_lock[0] -= 1
+
+    def spy_deliver(*a, **k):
+        deliver_locked.append(in_lock[0] > 0)
+        return orig_deliver(*a, **k)
+
+    monkeypatch.setattr(folder.Folder, "publish_lock", spy_lock)
+    monkeypatch.setattr(folder, "deliver", spy_deliver)
+
+    # Edit a pose line in ch1.txt: alters pictures, keeps sentences and key-click sound effects identical
+    ch1 = film_dir / "ch1.txt"
+    ch1_text = ch1.read_text()
+    assert "> tag.rest\n" in ch1_text
+    ch1.write_text(ch1_text.replace("> tag.rest\n", "> tag.slide\n", 1))
+    f.renders.clear()
+
+    run(make.render(film_dir), capsys)
+
+    assert len(f.renders) == 1
+    assert deliver_locked == [True]
+    assert snap("ch1.mp4")[0] != before["ch1.mp4"][0]
+    assert snap("film.mp4")[0] != before["film.mp4"][0]
+    assert snap("ch2.mp4") == before["ch2.mp4"]
+    assert snap("film.json") == before["film.json"]
+    assert snap("sfx.wav") == before["sfx.wav"]
+
+    # Passing --voice with an already-matching voice.txt leaves voice.txt untouched
+    run(make.render(film_dir, voice="local"), capsys)
+    os.utime(film_dir / "voice.txt", ns=(old_ns, old_ns))
+    voice_before = snap("voice.txt")
+    run(make.render(film_dir, voice="local"), capsys)
+    assert snap("voice.txt") == voice_before

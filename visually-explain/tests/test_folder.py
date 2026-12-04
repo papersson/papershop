@@ -598,3 +598,88 @@ def test_tidy_never_removes_work_dir_between_create_and_flock(monkeypatch, tmp_p
     }
     committed = fa.commit_frames(work, "race_k", pic_meta)
     assert fa.cached_frames("race_k") == committed
+
+
+def test_deliver_leaves_identical_film_json_and_sfx_wav_untouched(monkeypatch, tmp_path):
+    """Brief 14: deliver() leaves film.json and sfx.wav untouched (inode and mtime_ns) when bytes do not change,
+    while still publishing atomically when bytes differ."""
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(b"".join(p.read_bytes() for p in pics)),
+    )
+    f = folder.Folder(tmp_path / "film")
+    a = entry(f, "a", 64, [1.5], [("A slot holds a key.", 0.6, 2.0, ["slot"])])
+    b = entry(f, "b", 50, [0.25, 0.5], [("Two keys share it.", 0.6, 1.9, [])])
+    folder.deliver(f, [a, b], ["One", "Two"])
+
+    old_ns = 1_700_000_000_000_000_000
+    for name in ("film.json", "sfx.wav", "film.mp4"):
+        os.utime(f / name, ns=(old_ns, old_ns))
+
+    def snap(name: str):
+        p = f / name
+        st = p.stat()
+        return p.read_bytes(), st.st_ino, st.st_mtime_ns
+
+    before_json = snap("film.json")
+    before_sfx = snap("sfx.wav")
+    before_mp4 = snap("film.mp4")
+
+    # Picture-only change: new pic.mp4 bytes, identical manifest metadata and identical sound/key clicks
+    work_p2 = f.begin_frames("a_pic2")
+    (work_p2 / "pic.mp4").write_bytes(b"a-recolored")
+    pic2 = f.commit_frames(work_p2, "a_pic2", json.loads((a.pic / "meta.json").read_text()))
+    a2 = folder.ChapterRef(pic2, a.sound)
+
+    folder.deliver(f, [a2, b], ["One", "Two"])
+
+    assert (f / "film.mp4").read_bytes() == b"a-recoloredb"
+    assert snap("film.mp4") != before_mp4
+    assert snap("film.json") == before_json
+    assert snap("sfx.wav") == before_sfx
+    assert not any(p.name.endswith(".tmp") for p in f.root.iterdir())
+
+    # Manifest-only change (title changed): film.json updates atomically, sfx.wav stays untouched
+    folder.deliver(f, [a2, b], ["One (renamed)", "Two"], join_media=False)
+    assert json.loads((f / "film.json").read_text())["chapters"][0]["title"] == "One (renamed)"
+    assert snap("film.json")[1:] != before_json[1:]
+    assert snap("sfx.wav") == before_sfx
+    assert not any(p.name.endswith(".tmp") for p in f.root.iterdir())
+
+
+def test_put_and_replace_if_changed_preserve_identical_files(tmp_path):
+    """Brief 14: folder.put and frames._replace_if_changed leave identical files alone and replace differing ones atomically."""
+    p = tmp_path / "note.txt"
+    folder.put(p, "hello\n")
+    old_ns = 1_700_000_000_000_000_000
+    os.utime(p, ns=(old_ns, old_ns))
+    st_before = p.stat()
+
+    folder.put(p, "hello\n")
+    st_same = p.stat()
+    assert (st_same.st_ino, st_same.st_mtime_ns) == (st_before.st_ino, st_before.st_mtime_ns)
+    assert sorted(os.listdir(tmp_path)) == ["note.txt"]
+
+    folder.put(p, "changed\n")
+    st_diff = p.stat()
+    assert p.read_text() == "changed\n"
+    assert st_diff.st_ino != st_before.st_ino
+    assert sorted(os.listdir(tmp_path)) == ["note.txt"]
+
+    dst = tmp_path / "media.bin"
+    dst.write_bytes(b"same-bytes")
+    os.utime(dst, ns=(old_ns, old_ns))
+    dst_before = dst.stat()
+    src_same = tmp_path / "src_same.bin"
+    src_same.write_bytes(b"same-bytes")
+    frames._replace_if_changed(src_same, dst)
+    dst_after_same = dst.stat()
+    assert (dst_after_same.st_ino, dst_after_same.st_mtime_ns) == (dst_before.st_ino, dst_before.st_mtime_ns)
+
+    src_diff = tmp_path / "src_diff.bin"
+    src_diff.write_bytes(b"new-bytes")
+    frames._replace_if_changed(src_diff, dst)
+    assert dst.read_bytes() == b"new-bytes"
+    assert dst.stat().st_ino != dst_before.st_ino
+    assert not src_diff.exists()

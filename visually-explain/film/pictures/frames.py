@@ -13,6 +13,7 @@ import math
 import multiprocessing as mp
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -172,7 +173,7 @@ def render(timeline: Timeline, drawings: dict[str, cast.Drawing], out: Path, fra
         _ffmpeg("-f", "mpegts", "-i", "concat:" + "|".join(s[2].name for s in segments), "-map", "0:v", "-c", "copy",
                 "-movflags", "+faststart", "-f", "mp4", "chapter.mp4", cwd=work, ffmpeg_bin=ffmpeg_bin)
         verify_pinned_tools()
-        os.replace(work / "chapter.mp4", out)
+        _replace_if_changed(work / "chapter.mp4", out)
 
 
 def still(timeline: Timeline, drawings: dict[str, cast.Drawing], seconds: float, out: Path,
@@ -205,7 +206,7 @@ def _png(svg: str, out: Path) -> None:
     with _work(out) as work:
         _draw([svg], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1",
                                   "-c:v", "png", "-f", "image2", "-update", "1", work / "still"])
-        os.replace(work / "still", out)
+        _replace_if_changed(work / "still", out)
 
 
 def audio_cuts(sentences: tuple[tuple[float, float], ...], keys: tuple[float, ...],
@@ -288,14 +289,14 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
         with _work(out) as work:
             (work / "audio.aac").write_bytes(adts)
             verify_pinned_tools()
-            os.replace(work / "audio.aac", out)
+            _replace_if_changed(work / "audio.aac", out)
         return
     pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
     with _work(out) as work:
         subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
                         "-f", "mp4", str(work / "audio")], input=pcm, check=True)
         verify_pinned_tools()
-        os.replace(work / "audio", out)
+        _replace_if_changed(work / "audio", out)
 
 
 def join(chapters: list[Path], audio: list[Path], out: Path, frame_counts: list[int] | None = None) -> None:
@@ -337,7 +338,7 @@ def join(chapters: list[Path], audio: list[Path], out: Path, frame_counts: list[
         _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
                 "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
         verify_pinned_tools()
-        os.replace(work / "film.mp4", out)
+        _replace_if_changed(work / "film.mp4", out)
 
 
 def _run(segments: list, job: tuple) -> None:
@@ -408,6 +409,33 @@ def _draw(svgs, flags: list[str], encode: list, *, raster_bin: str | None = None
 
 def _ffmpeg(*args, cwd=None, ffmpeg_bin: str | None = None) -> None:
     subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), *map(str, args)], check=True, cwd=cwd)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        sa = a.lstat()
+        sb = b.lstat()
+    except OSError:
+        return False
+    if not (stat.S_ISREG(sa.st_mode) and stat.S_ISREG(sb.st_mode)) or sa.st_size != sb.st_size:
+        return False
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                ca = fa.read(65536)
+                cb = fb.read(65536)
+                if ca != cb:
+                    return False
+                if not ca:
+                    return True
+    except OSError:
+        return False
+
+
+def _replace_if_changed(src: Path, dst: Path) -> None:
+    if _same_file(src, dst):
+        return
+    os.replace(src, dst)
 
 
 @contextmanager

@@ -286,8 +286,7 @@ class Film:
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:
         got = dict(zip(ids, await asyncio.gather(*(self.drawings[self.plan.cast[i], self.plan.look] for i in ids))))
         for i, (text, _) in got.items():
-            if not (self.f / f"cast/{i}.txt").exists() or (self.f / f"cast/{i}.txt").read_text() != text:
-                self.f.write(f"cast/{i}.txt", text)
+            self.f.write(f"cast/{i}.txt", text)
         return got
 
 
@@ -730,7 +729,7 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         log({"what": "cast", "left out": story.left_out(film.plan, left)})
         film.plan = left
         film.f.write("plan.txt", story.plan_text(left))
-    if fresh and (not (film.f / f"ch{n}.txt").exists() or (film.f / f"ch{n}.txt").read_text() != text):
+    if fresh:
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
     ids = sorted(story.named(ch) & set(film.plan.cast))

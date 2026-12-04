@@ -14,11 +14,13 @@ import fcntl
 import functools
 import hashlib
 import inspect
+import io
 import json
 import math
 import os
 import pickle
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -90,11 +92,27 @@ def key(*parts: object) -> str:
     return hashlib.sha256(json.dumps(list(parts)).encode()).hexdigest()[:32]
 
 
+def _same_bytes(path: Path, raw: bytes) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size != len(raw):
+        return False
+    try:
+        return path.read_bytes() == raw
+    except OSError:
+        return False
+
+
 def put(path: Path, data: bytes | str) -> Path:
+    raw = data.encode() if isinstance(data, str) else data
+    if _same_bytes(path, raw):
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_bytes(data.encode() if isinstance(data, str) else data)
+        tmp.write_bytes(raw)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -521,14 +539,13 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
                 fx_parts.append(np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32))
         fx = np.concatenate(fx_parts)
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
-        tmp = folder / f".sfx.wav.{os.getpid()}.{threading.get_ident()}.tmp"
-        try:
-            with wave.open(str(tmp), "wb") as w:
-                w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
-            os.replace(tmp, folder / "sfx.wav")
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(words.RATE)
+            w.writeframes(pcm)
+        put(folder / "sfx.wav", buf.getvalue())
     else:
         (folder / "sfx.wav").unlink(missing_ok=True)
     manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}
