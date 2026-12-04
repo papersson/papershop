@@ -1,0 +1,40 @@
+B Work starts while the text is still streaming.
+S We don't wait for the whole plan.
+> sheet.filling @plan
+S Each C line, which names one cast member, starts that member's drawing the moment it arrives.
+> sheet.c_line @line
+S A model writes the drawing, as text again.
+> model.writing @writes
+> model -> sheet.c_line @text
+S Then *cast.py* compiles it.
+> map.drawings (cast.py) @compiles
+S It turns that small description into something the code can actually draw.
+> map.drawings @draw
+S The next C line can still be on its way.
+> sheet.filling @way
+B Some drawings are screens.
+S A screen gets typeset by different code, *screens.py*.
+> map.drawings (cast.py, screens.py) @typeset
+S It lays out the screen's text from what the model wrote.
+> map.drawings @text
+S So drawings are already under way while the writing goes on.
+> model -> home @drawings
+> model.writing @writing
+S The slow work overlaps, instead of waiting in one long queue.
+> hold
+S That's time we get back on every run.
+> sheet.filling @run
+B Narration gets the same head start.
+S An *S line* is one spoken sentence in a chapter.
+> sheet.s_line @line
+S Each one goes to the voice as it streams in.
+> sheet.filling @streams
+S That handoff lives in *words.py*.
+> map.voice (words.py) @words.py
+S It runs *Kokoro*, a voice model that works locally, on our own machine.
+> map.voice @locally
+S Back come two things: the audio, and the time of every word.
+> sheet.s_line (audio + times) @audio
+S Then the finished text stands accepted, with its sentences already voiced.
+> sheet.accepted @accepted
+> sheet.s_line @voiced

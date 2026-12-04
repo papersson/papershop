@@ -1,0 +1,41 @@
+# drawn for: night
+part judge pivot 100 110
+ part robe pivot 100 145
+  path M38 186 Q42 114 100 104 Q158 114 162 186 Z f=accent2
+  pline 84 106 100 128 116 106 s=muted
+  line 100 128 100 186 s=muted
+ end
+ part wig pivot 100 60
+  circle 70 58 9
+  circle 68 76 9
+  circle 70 94 8
+  circle 130 58 9
+  circle 132 76 9
+  circle 130 94 8
+ end
+ part head pivot 100 66
+  circle 100 66 28 f=accent2
+  path M73 58 Q76 32 100 32 Q124 32 127 58
+  part eyes pivot 100 64
+   ellipse 89 64 6 5
+   ellipse 111 64 6 5
+   circle 89 64 2
+   circle 111 64 2
+  end
+  arc 100 74 9 30 150 s=muted
+ end
+ part licence_seal pivot 100 148 hidden
+  poly 92 158 86 178 94 174 98 160 s=muted
+  poly 108 158 114 178 106 174 102 160 s=muted
+  ring 12 100 148 circle 100 133 3
+  circle 100 148 14
+  circle 100 148 8
+ end
+ part tally pivot 100 180 hidden
+  rect 50 172 100 14 r7
+  rep 10 9 0 circle 59 179 3
+ end
+end
+pose user
+pose unlicensed | tally o=1 | eyes x=-4
+pose licensed | tally o=1 | eyes x=4 | licence_seal o=1 s=accent

@@ -1,0 +1,28 @@
+# drawn for: night
+part stills pivot 100 96
+ part order_swap pivot 100 96 hidden
+  curve 56 56 78 38 122 38 144 56
+  pline 133 53 144 56 145 45
+  curve 144 136 122 154 78 154 56 136
+  pline 67 139 56 136 55 147
+ end
+ part old_still pivot 56 96
+  rect 18 62 76 68 r4 f=accent2
+  rep 6 12 0 rect 23 66 6 5 r1 s=muted
+  rep 6 12 0 rect 23 121 6 5 r1 s=muted
+  rect 24 75 64 42 r2
+  curve 24 110 44 92 62 104 88 96
+  circle 72 86 6
+ end
+ part new_still pivot 144 96
+  rect 106 62 76 68 r4 f=accent2
+  rep 6 12 0 rect 111 66 6 5 r1 s=muted
+  rep 6 12 0 rect 111 121 6 5 r1 s=muted
+  rect 112 75 64 42 r2
+  curve 112 110 132 92 150 104 176 96
+  circle 128 85 6
+ end
+end
+pose side_by_side
+pose swapped | old_still x=88 | new_still x=-88 | order_swap o=1
+pose picked | new_still s=accent s=1.08 y=-6 | old_still s=0.92 o=0.4

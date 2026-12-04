@@ -1,0 +1,29 @@
+B One command starts a film.
+S This one command asks for a film about hash tables.
+> command.type 1-3 @command
+S It's the way into the *visually-explain codebase*, the code that turns one request into a film.
+> command.mark 1 @codebase
+S The request itself is a plain sentence: how a hash table handles collisions.
+> command.mark 2 @sentence
+S We also give it a length, one minute, and a folder for the result.
+> command.mark 3 @length
+
+B The command hands over to make.py.
+S The first word runs *bin/film*, the small script you call.
+> command.mark 1 @bin/film
+S It passes your sentence to *make.py*, the file that takes over and drives the run.
+> map.start (bin/film, make.py) @make.py
+S So when you want to change how a run starts, that's the file to open.
+> map.start @open
+
+B A model is asked for text.
+S From there, *writers.py*, the file that makes the model calls, asks for the first piece of writing.
+> map.asking (writers.py) @writers.py
+S What it says to the model comes from *prompts*, the written instructions it fills in with your request.
+> map.wording (prompts) @prompts
+S Then the model starts to write.
+> model.writing @write
+S It doesn't draw anything or render a single frame.
+> hold
+S All it gives back is text, filling up piece by piece.
+> sheet.filling @text

@@ -1,0 +1,28 @@
+# drawn for: night
+part sheet pivot 102 100
+ poly 40 14 140 14 164 38 164 186 40 186 f=accent2
+ poly 140 14 140 38 164 38
+ line 52 30 52 174 s=muted
+ part top_line pivot 108 55 hidden
+  rect 58 46 100 18 r5
+  circle 68 55 5
+ end
+ part c_line pivot 108 83 hidden
+  rect 58 74 100 18 r5
+  rect 63 78 10 10 r2
+ end
+ part s_line pivot 108 111 hidden
+  rect 58 102 100 18 r5
+  poly 68 105 74 111 68 117 62 111
+ end
+ part bad_line pivot 108 139 hidden
+  rect 58 130 100 18 r5 s=warn
+  poly 68 133 74 145 62 145 s=warn
+  line 138 134 148 144 s=warn
+  line 148 134 138 144 s=warn
+ end
+end
+pose blank
+pose filling | top_line o=1 | c_line o=1 | s_line o=1
+pose refused | top_line o=1 | c_line o=1 | s_line o=1 | bad_line o=1 x=4
+pose accepted | top_line o=1 s=accent | c_line o=1 | s_line o=1 | bad_line o=0

@@ -1,0 +1,41 @@
+B Accepted text is fixed. Nothing downstream asks a model.
+S From the accepted text and its voice onward, no model decides anything.
+> sheet.accepted @accepted
+> model.idle @model
+S The file *stage.py* takes over, and it's a *pure function*: the same input always gives the same output.
+> stage.running @pure
+> map.timing (stage.py) @stage.py
+S It reads the accepted sentences and their changes.
+> sheet.s_line @sentences
+S It also reads the word times that came back with the voice.
+> stage.text_slot @times
+
+B stage.py builds the timeline.
+S It builds a timeline that fixes who is where, and when.
+> stage.timeline @timeline
+S So a change can land right on the word it belongs to.
+> stage.timeline (on the word) @word
+S Its last line is the *seam*, a single handoff where more can wrap the timeline.
+> stage.timeline (seam) @seam
+S There, *pictures/figure.py* adds figures and cards.
+> map.figures (pictures/figure.py) @adds
+S Want to change who moves when? Open stage.py. For figures or cards, open the other file.
+> map.timing @stage.py
+> map.figures @other
+
+B Then code renders it, picture and sound side by side.
+S Then two jobs run in parallel.
+> hold
+S The file *frames.py* draws the video frames.
+> stage.picture_track @draws
+> map.video (frames.py) @frames.py
+S Meanwhile, *sound.py* mixes the voice with the key sounds.
+> stage.sound_track @mixes
+> map.audio (sound.py) @sound.py
+S So the words decide the film, and plain code carries them out.
+> hold
+S Picture and sound both come from that one timeline.
+> stage.running @timeline
+> stage.picture_track @Picture
+S No guessing, no second opinion, just code reading what was already accepted.
+> stage.sound_track @code

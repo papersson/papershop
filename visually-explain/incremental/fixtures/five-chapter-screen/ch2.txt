@@ -1,0 +1,45 @@
+B Before model text can go anywhere, it has to get past a check.
+S The model writes the plan first, as plain text.
+> model.writing @writes
+> sheet.filling @text
+S That text doesn't go straight on to the rest of the code.
+> gate.closed @straight
+S It has to pass a *strict parser*, code that accepts only text in exactly the expected form.
+> sheet -> gate.slot @pass
+> gate.slot @parser
+S In our codebase, that checker lives in *story.py*.
+> map.checking (story.py) @story.py
+
+B A bad line gets refused, with a reason.
+S Suppose one line of the plan breaks a rule.
+> sheet.bad_line @line
+S The parser doesn't guess what the model meant.
+> gate.refusing @guess
+S It refuses the text, and the sheet goes no further.
+> sheet.refused @refuses
+> gate.bar @further
+S The refusal names the line that failed.
+> sheet.bad_line @line
+S It also says why.
+> gate.reason_tag @why
+
+B The model gets one chance to fix it.
+S Both of those go back to the model.
+> sheet -> model.pen @back
+S Then it gets a *repair turn*, a second try at the text with that reason in hand.
+> model.rewriting @repair
+> sheet -> home @text
+S It gets one such turn for that refusal, not an open-ended loop.
+> model.pen @one
+S The rewritten text faces the very same parser.
+> sheet -> gate.slot @parser
+
+B Accepted text is what moves on.
+S This time every line holds up, so the way opens.
+> gate.open @opens
+> model.idle
+S The plan is now accepted, and story.py is where we'd change what gets through.
+> sheet.accepted @accepted
+> map.checking @story.py
+S It includes each *C line*, a line of the plan that describes one member of the film's cast.
+> sheet.c_line @C

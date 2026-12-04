@@ -1,0 +1,51 @@
+B The climbing has settings.
+S Its owner calibrates it by turning these *dials*.
+> knobs.resting @dials
+> film.kept
+S The licence asks for twelve sure picks, one dial for who may decide.
+> judge.tally (12 of 12) @twelve
+> knobs.licence_knob (12 picks) @dial
+S The pair of stills and verdict of same stand.
+> stills.picked
+> scorecard.verdict (same) @same
+
+B Other dials set where to climb, what counts, and when to quit.
+S The order says we climb eye first.
+> knobs.order_knob (eye first) @eye
+S Each rule has its own threshold for a finding.
+> knobs.threshold_knob (per rule) @threshold
+S The *budget* limits how long the climbing runs, say a few hours.
+> knobs.budget_knob (a few hours) @budget
+S The step sets how big a change must be.
+> knobs.step_knob (0.5 s) @step
+
+B Replay the failed round.
+S We raise the rest step from half a second to 1.0 seconds.
+> knobs.turned @raise
+> knobs.step_knob (1.0 s) @1.0
+S Eye still improves, from two findings to one.
+> scorecard.eye (2 → 1) @two
+> film.changed
+S Rest still falls from 8.7 to 8.4 seconds.
+> scorecard.breath (8.7 → 8.4 s) @8.4
+S Against the origin's 9.0, that 0.6 drop now reads as same.
+> flags.origin_flag (rest 9.0 s) @origin's
+> scorecard.breath @same
+S So the round exits zero.
+> scorecard.better
+> scorecard.verdict (exit 0) @zero
+
+B The other settings stay put.
+S The step stays turned up.
+> knobs.step_knob (1.0 s) @step
+> stills.side_by_side
+S The judge stays licensed.
+> judge.licensed (12 of 12) @licensed
+S The baseline moves to rest 8.4.
+> flags.raised @moves
+> flags.baseline_flag (rest 8.4 s) @8.4
+S The origin stays at 9.0.
+> flags.origin_flag (rest 9.0 s) @9.0
+S The change that was taken back is now kept.
+> scorecard.better (exit 0) @change
+> film.kept @kept

@@ -1,0 +1,22 @@
+# drawn for: night
+part film pivot 100 100
+ rect 12 52 176 96 r6 f=accent2
+ rep 8 22 0 rect 18 58 10 9 r2 f=paper
+ rep 8 22 0 rect 18 133 10 9 r2 f=paper
+ rect 18 74 50 52 r3 f=paper
+ curve 20 116 32 104 44 110 56 100 66 108 s=muted thin
+ rect 132 74 50 52 r3 f=paper
+ curve 134 112 148 102 160 112 172 104 180 110 s=muted thin
+ part frame pivot 100 100
+  rect 75 74 50 52 r3 f=paper
+  circle 90 90 6
+  curve 77 118 88 104 98 112 110 100 123 112
+ end
+ part change_mark pivot 111 95 hidden
+  poly 111 79 115 91 127 95 115 99 111 111 107 99 95 95 107 91
+ end
+end
+pose start
+pose changed | change_mark o=1 | frame s=1.04
+pose kept | change_mark o=1 s=accent s=1.15
+pose taken_back | change_mark o=0 x=-6 y=-6 | frame r=-3

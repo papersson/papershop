@@ -1,0 +1,17 @@
+# drawn for: night
+circle 88 90 70 f=accent2
+circle 88 90 62 s=muted thin
+ring 5 88 90 circle 88 48 15 f=paper
+part label pivot 88 90
+ circle 88 90 21
+end
+circle 88 90 7 f=paper
+part strip pivot 88 163 hidden
+ rect 88 150 98 26 r2 f=paper
+ rep 8 12 0 rect 93 153 6 4 s=muted thin
+ rep 8 12 0 rect 93 169 6 4 s=muted thin
+ rep 4 24 0 rect 94 159 18 8
+end
+pose empty
+pose filling | strip o=1 s=0.5
+pose done | strip o=1 | label f=accent

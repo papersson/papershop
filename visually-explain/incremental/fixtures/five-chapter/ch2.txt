@@ -1,0 +1,37 @@
+B The failed round shows why there's no single score.
+S Eye got better, from three findings to two.
+> scorecard.eye (3 → 2) @two
+S But sync went from zero to one, so the change was thrown out.
+> scorecard.sync (0 → 1) @one
+> film.taken_back @thrown
+S There's no total where a gain could pay for that loss.
+> scorecard.verdict (exit 1) @loss
+S The scorecard has eight dimensions, and each one keeps its own findings and numbers.
+> scorecard.scored @eight
+B Eye and sync are two of them.
+S Then comes *voice*, the row for how the narration sounds.
+> scorecard.voice @voice
+S *Breath* is the row for rest, the quiet a listener gets.
+> scorecard.breath @Breath
+S It's counted in seconds per minute, and more is better.
+> scorecard.breath (9.0 s) @seconds
+B The other four work the same way.
+S *Picture* is the row for what's wrong in the drawing.
+> scorecard.picture @Picture
+S *Real* asks whether what the film presents holds up as real.
+> scorecard.real @Real
+S *Clean* collects the small defects that shouldn't be there.
+> scorecard.clean @Clean
+S And *look* covers the film's visual finish.
+> scorecard.look @look
+B Any one of these rows can fail a round by itself.
+S Seven could improve, and one worse row would still sink the change.
+> hold
+S For the next try, the film is back where it started.
+> film.start @back
+S All eight rows stand side by side, with no verdict yet.
+> scorecard.scored @eight
+> scorecard.verdict ( ) @verdict
+S And the saved card it must answer to includes nine seconds of rest.
+> flags.planted @saved
+> flags.baseline_flag (rest 9.0 s) @nine

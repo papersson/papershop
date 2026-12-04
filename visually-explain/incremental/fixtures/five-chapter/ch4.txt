@@ -1,0 +1,45 @@
+B The scorecard has blind spots.
+S The scorecard has blind spots.
+> film.taken_back
+> scorecard.worse
+S A new change alters something it can't see.
+> flags.refused
+> film.changed @change
+S So its numbers read the same, helped or hurt.
+> scorecard.scored (same) @same
+B Two stills decide it.
+S So we take a *pair*: two stills of one moment, before the change and after.
+> stills.side_by_side @pair
+S We show them in one order, then swapped.
+> stills.order_swap @swapped
+> stills.swapped @swapped
+S Whoever picks is the *judge*, by default you.
+> judge.user @judge
+B A model has to earn that seat.
+S A model may pick only with a *licence*, earned separately for each kind of pair.
+> judge.unlicensed @model
+> judge.licence_seal @licence
+S Here it matches your sure picks, in both orders, on 12 of 12.
+> judge.tally (12 of 12) @12
+S A judge right two times in three would do that with a chance of 0.8 percent.
+> judge.eyes @judge
+> judge.tally (0.8 %) @0.8
+S That's under the limit of 1 percent, so it's licensed.
+> judge.licensed (0.8 % < 1 %) @licensed
+S On 11 of 12, the chance is 5.4 percent: no licence.
+> judge.tally (11: 5.4 %) @5.4
+B The pick settles the change.
+S Our licensed judge compares the old still with the new.
+> judge.licensed (12 of 12) @judge
+> stills.picked @compares
+S The new one wins, and the scorecard still says same.
+> stills.new_still @new
+> scorecard.scored (same) @same
+S So the change stays.
+> film.kept @stays
+S Separately, fresh *readers*, new to the film, look for what it fails to say.
+> film.frame @readers
+> stills.old_still
+S The licence covers none of that.
+> judge.licence_seal @licence
+> judge.tally (12 of 12)

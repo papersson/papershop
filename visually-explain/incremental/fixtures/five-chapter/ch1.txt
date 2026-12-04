@@ -1,0 +1,45 @@
+B One small change at a time.
+S A finished film waits to be improved.
+> film.start @film
+S The *polish* is a loop that makes one small change to that film at a time.
+> film.changed @change
+> film.change_mark @small
+S It keeps a change only if it's better, with nothing measured getting worse.
+> film.kept @keeps
+S That's *hill climbing*: we move up from where we stand, one small move at a time.
+> flags.slope @climbing
+B Better has to be measured.
+S Better has to be measured.
+> film.start
+> scorecard.blank @measured
+S A *scorecard* checks the film and counts its findings, meaning the problems it catches.
+> scorecard.scored @scorecard
+S One count is *eye*, for problems a viewer would see.
+> scorecard.eye (3) @eye
+S It starts with three findings.
+> scorecard.eye @three
+S Another is *sync*, for places where narration and visuals drift apart.
+> scorecard.sync (0) @sync
+S It starts with none.
+> scorecard.sync @none
+B Round one tries a change.
+S We save those counts as the *baseline*, which each new round is held to.
+> flags.planted @save
+> flags.baseline_flag (eye 3 sync 0) @baseline
+S Round one goes after eye, and changes the film.
+> scorecard.eye @eye
+> film.changed @changes
+S Eye drops from three findings to two.
+> scorecard.eye (3 → 2) @two
+S That's better.
+> scorecard.better @better
+S But sync climbs from zero to one.
+> scorecard.sync (0 → 1) @one
+S So the scorecard says worse, and exits with code one.
+> scorecard.worse @worse
+> scorecard.verdict (exit 1) @exits
+S The change is taken back.
+> film.taken_back @back
+S The baseline stays put.
+> flags.baseline_flag (eye 3 sync 0) @baseline
+> flags.planted @stays

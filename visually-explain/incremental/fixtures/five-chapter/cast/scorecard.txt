@@ -1,0 +1,46 @@
+# drawn for: night
+rect 12 14 296 132 r10 f=accent2
+rect 20 26 26 108 r4
+rect 50 26 26 108 r4
+rect 80 26 26 108 r4
+rect 110 26 26 108 r4
+rect 140 26 26 108 r4
+rect 170 26 26 108 r4
+rect 200 26 26 108 r4
+rect 230 26 26 108 r4
+rep 8 30 0 line 33 40 33 120 s=muted
+line 264 26 264 134 s=muted
+circle 287 80 18 s=muted
+part eye pivot 33 112
+ circle 33 112 7
+end
+part sync pivot 63 112
+ circle 63 112 7
+end
+part voice pivot 93 112
+ circle 93 112 7
+end
+part breath pivot 123 112
+ circle 123 112 7
+end
+part picture pivot 153 112
+ circle 153 112 7
+end
+part real pivot 183 112
+ circle 183 112 7
+end
+part clean pivot 213 112
+ circle 213 112 7
+end
+part look pivot 243 112
+ circle 243 112 7
+end
+part verdict pivot 287 80 hidden
+ circle 287 80 14
+ line 287 91 287 69
+ pline 279 77 287 69 295 77
+end
+pose blank
+pose scored | eye y=-30 | sync y=-60 | voice y=-50 | breath y=-40 | picture y=-55 | real y=-45 | clean y=-60 | look y=-35
+pose better | eye y=-46 | sync y=-60 | voice y=-50 | breath y=-40 | picture y=-55 | real y=-45 | clean y=-60 | look y=-35 | verdict o=1 s=accent
+pose worse | eye y=-46 | sync y=-30 | voice y=-50 | breath y=-40 | picture y=-55 | real y=-45 | clean y=-60 | look y=-35 | verdict o=1 r=180 s=warn

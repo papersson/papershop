@@ -1,0 +1,1 @@
+Explain how the polishing of a film and the hill climbing work in this tool: the loop that changes a film and keeps a change only when it is better, the scorecard and what each part of it measures, what the scorecard cannot see and what stands in for that, and the dials its owner can turn to calibrate it.
