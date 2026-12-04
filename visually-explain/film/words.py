@@ -49,6 +49,14 @@ ELEVEN_PRESETS = {
 ELEVEN_DEFAULT = "spuds"
 ELEVEN_DEFAULT_WPM = min(w for _, w in ELEVEN_PRESETS.values())
 ELEVEN_API = "https://api.elevenlabs.io/v1"
+ELEVEN_HTTP_ERRORS = {
+    401: "the key was refused",
+    402: "the account has no characters left",
+    404: "no such voice (check voice.txt)",
+    409: "the voice is being added to the account, try again",
+    422: "the request was refused as invalid",
+    429: "too many requests, try again in a minute",
+}
 ELEVEN_CONCURRENCY = 2
 ELEVEN_RETRY_409 = 2.0
 ELEVEN_HTTP_TIMEOUT = 60.0
@@ -285,13 +293,7 @@ def _eleven_post(url: str, key: str, body: dict) -> dict:
         with urllib.request.urlopen(req, timeout=ELEVEN_HTTP_TIMEOUT, context=_ssl_context()) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
-        msg = ""
-        try:
-            detail = (json.loads(e.read()) or {}).get("detail")
-            if isinstance(detail, dict) and isinstance(detail.get("message"), str):
-                msg = " ".join(detail["message"].replace(key, "[redacted]").split())[:200]
-        except Exception:
-            pass
+        msg = ELEVEN_HTTP_ERRORS.get(e.code) or ("ElevenLabs is failing, try again" if e.code >= 500 else "")
         err = VoiceError(f"ElevenLabs refused the request ({e.code})" + (f": {msg}" if msg else ""))
         err.code = e.code
         raise err from None

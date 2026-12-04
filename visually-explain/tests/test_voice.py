@@ -523,23 +523,50 @@ def test_secrecy_sentinel_echoed_error_unusable_key_and_failing_sops(monkeypatch
     assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
     assert "ELEVENLABS_API_KEY" in err and "script/secrets" in err
 
-    # 2. Fake server echoes sentinel inside detail.message (multiline + >200 chars) and HTTP reason
+    # 2. Fake server echoes sentinel and body text inside detail.message and HTTP reason: zero server text appears anywhere
     d1 = _make_disk_film(tmp_path / "echo", {1: _sized_chapter(12, 10)}, voice=spuds)
     monkeypatch.setenv("ELEVENLABS_API_KEY", sentinel)
-    long_msg = f"Invalid key {sentinel}\nrejected with {sentinel} " + ("x" * 300)
+    body_marker = "SERVER_BODY_NEVER_PRINT"
+    reason_marker = "SERVER_REASON_NEVER_PRINT"
+    frag_a, frag_b = sentinel[:10], sentinel[10:]
+    long_msg = f"{body_marker} {frag_a} split {frag_b}\nrejected with {sentinel} " + ("x" * 300)
     payload = json.dumps({"detail": {"message": long_msg}}).encode()
 
     def echo_boom(req, timeout=300, context=None):
         assert req.get_header("Xi-api-key") == sentinel
-        raise urllib.error.HTTPError(req.full_url, 401, f"Unauthorized {sentinel}", {}, io.BytesIO(payload))
+        raise urllib.error.HTTPError(req.full_url, 401, f"Unauthorized {reason_marker} {sentinel}", {}, io.BytesIO(payload))
 
     monkeypatch.setattr(urllib.request, "urlopen", echo_boom)
     code, out, err = _run_cli(monkeypatch, ["render", d1], capfd)
-    assert code == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1
-    assert "401" in err and "[redacted]" in err
-    # Message portion after "(401): " cut to <= 200 chars
-    assert len(err.strip().split("(401): ", 1)[1]) <= 200
-    _assert_sentinel_absent(sentinel, out, err, d1)
+    assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert err.strip() == "film: ElevenLabs refused the request (401): the key was refused"
+    assert "[redacted]" not in err
+    for forbidden in (sentinel, frag_a, frag_b, body_marker, reason_marker):
+        _assert_sentinel_absent(forbidden, out, err, d1)
+
+    # Every status in the HTTP error table uses only the tool's own message and never any server body text
+    for status, want in (
+        (401, "ElevenLabs refused the request (401): the key was refused"),
+        (402, "ElevenLabs refused the request (402): the account has no characters left"),
+        (404, "ElevenLabs refused the request (404): no such voice (check voice.txt)"),
+        (409, "ElevenLabs refused the request (409): the voice is being added to the account, try again"),
+        (422, "ElevenLabs refused the request (422): the request was refused as invalid"),
+        (429, "ElevenLabs refused the request (429): too many requests, try again in a minute"),
+        (500, "ElevenLabs refused the request (500): ElevenLabs is failing, try again"),
+        (503, "ElevenLabs refused the request (503): ElevenLabs is failing, try again"),
+        (418, "ElevenLabs refused the request (418)"),
+    ):
+        monkeypatch.setattr(
+            urllib.request,
+            "urlopen",
+            lambda req, timeout=60, context=None, _s=status: (_ for _ in ()).throw(
+                urllib.error.HTTPError(req.full_url, _s, f"Reason {reason_marker}", {}, io.BytesIO(payload))
+            ),
+        )
+        with pytest.raises(words.VoiceError) as exc:
+            words._eleven_post("https://api.elevenlabs.io/v1/text-to-speech/x", sentinel, {"text": "hi"})
+        assert str(exc.value) == want
+        assert body_marker not in str(exc.value) and reason_marker not in str(exc.value) and sentinel not in str(exc.value)
 
     # 3. Unusable keys (line breaks, NUL, space, non-ASCII) refused BEFORE any HTTP request
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not send request with bad key"))
