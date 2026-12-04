@@ -320,6 +320,18 @@ class TestExternalEvidence(unittest.TestCase):
         self.assertTrue(any("encoded 600 frames > permitted" in e for e in s_errs), s_errs)
         self.assertTrue(any("encoded 600 frames > reported" in e for e in s_errs), s_errs)
 
+    def test_refusing_proxy_records_and_refuses_attempted_call(self) -> None:
+        import urllib.error
+        import urllib.request
+        with check._RefusingProxy() as proxy:
+            proxy_handler = urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy.port}"})
+            opener = urllib.request.build_opener(proxy_handler)
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                opener.open("http://api.elevenlabs.io/v1/test", timeout=5)
+            self.assertEqual(ctx.exception.code, 403)
+            self.assertTrue(len(proxy.calls) >= 1)
+            self.assertIn("api.elevenlabs.io", proxy.calls[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

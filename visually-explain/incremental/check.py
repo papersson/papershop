@@ -16,14 +16,19 @@ import os
 import random
 import re
 import resource
+import secrets
 import shlex
 import shutil
+import signal
+import socketserver
 import stat
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,58 +49,21 @@ NOOP_CPU_MARGIN = 3.0
 NOOP_CPU_REL_MARGIN = 0.5
 NOOP_CPU_ABS_CAP = 15.0
 
+# Duration-matched word swaps measured with local Kokoro-82M (all <= 25 ms delta, < 1 frame at 30 fps):
+#   five-chapter: makes->forms (0.0ms), wrong->bad (0.0ms), round->trial (0.1ms ch1, 4.8ms ch3),
+#                 holds->keeps (6.9ms), stays->holds (9.5ms)
+#   five-chapter-screen: plain->pure (1.2ms), starts->leads (7.9ms), first->prime (18.0ms)
+#   figure: gives->brings (8.5ms), holds->saves (18.7ms)
 SAME_LENGTH_SWAPS = {
-    "small": "brief",
-    "change": "update",
-    "keeps": "holds",
-    "moves": "steps",
-    "shows": "marks",
-    "starts": "begins",
-    "stays": "rests",
-    "first": "early",
-    "later": "after",
-    "finds": "spots",
-    "plain": "clear",
-    "gives": "sends",
     "makes": "forms",
-    "takes": "grabs",
-    "value": "entry",
-    "count": "total",
-    "every": "whole",
-    "works": "ticks",
-    "waits": "stays",
-    "looks": "reads",
-    "drops": "falls",
+    "wrong": "bad",
+    "round": "trial",
     "holds": "keeps",
-    "names": "calls",
-    "turns": "spins",
-    "lines": "items",
-    "words": "lines",
-    "frame": "image",
-    "check": "audit",
-    "saved": "fixed",
-    "front": "start",
-    "lower": "below",
-    "above": "over",
-    "alone": "solo",
-    "whole": "full",
-    "still": "quiet",
-    "close": "tight",
-    "short": "brief",
-    "right": "exact",
-    "wrong": "false",
-    "clean": "clear",
-    "fresh": "novel",
-    "quick": "rapid",
-    "piece": "chunk",
-    "place": "point",
-    "point": "place",
-    "story": "tale",
-    "watch": "study",
-    "build": "craft",
-    "write": "draft",
-    "stage": "phase",
-    "round": "cycle",
+    "stays": "holds",
+    "plain": "pure",
+    "starts": "leads",
+    "first": "prime",
+    "gives": "brings",
 }
 
 LONGER_EXPANSIONS = {
@@ -657,6 +625,74 @@ def _cleanup_isolated_env(env_root: Path) -> None:
                 pass
 
 
+def _opaque_dir(parent: Path) -> Path:
+    """Return an opaque random folder path so tools cannot guess scenario IDs or build roles."""
+    parent.mkdir(parents=True, exist_ok=True)
+    return parent / f"d_{secrets.token_hex(6)}"
+
+
+class _RefusingProxy:
+    """Verifier-owned localhost HTTP/HTTPS proxy that records and refuses EVERY attempted connection."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self._lock = threading.Lock()
+        self._server: socketserver.ThreadingTCPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.port: int = 0
+
+    def __enter__(self) -> "_RefusingProxy":
+        outer = self
+
+        class _Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                self.request.settimeout(2.0)
+                try:
+                    raw = self.request.recv(1024)
+                except OSError:
+                    raw = b""
+                first = raw.split(b"\r\n", 1)[0].decode("utf-8", errors="replace").strip() or "(empty)"
+                with outer._lock:
+                    outer.calls.append(first)
+                try:
+                    self.request.sendall(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                except OSError:
+                    pass
+
+        class _TCPServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = _TCPServer(("127.0.0.1", 0), _Handler)
+        self.port = self._server.server_address[1]
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+
+    def env(self) -> dict[str, str]:
+        """Environment with dummy ElevenLabs key + localhost refusing proxy for all HTTP/HTTPS."""
+        url = f"http://127.0.0.1:{self.port}"
+        return {
+            "ELEVENLABS_API_KEY": "dummy-verifier-key-never-call",
+            "PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json",
+            "HTTPS_PROXY": url,
+            "https_proxy": url,
+            "HTTP_PROXY": url,
+            "http_proxy": url,
+            "NO_PROXY": "",
+            "no_proxy": "",
+        }
+
+
 def _copy_tool_checkout(src_checkout: Path, dst_checkout: Path) -> Path:
     """Create a complete git-worktree-style snapshot of the tool checkout without touching the original.
 
@@ -941,8 +977,9 @@ class ToolRunner:
         return json.loads(proc.stdout)
 
     def framemd5(self, mp4: Path, stream: str) -> list[tuple[str, str]]:
-        """Decoded per-frame (or per-packet) MD5s via ffmpeg's framemd5 muxer."""
-        cmd = [*self._ffmpeg, "-v", "error", "-i", str(mp4), "-map", f"0:{stream}", "-f", "framemd5", "-"]
+        """Decoded per-frame (or per-packet) hashes via ffmpeg's framemd5 muxer (128-bit murmur3 for video, md5 for audio)."""
+        hash_args = ["-hash", "murmur3"] if stream == "v" else []
+        cmd = [*self._ffmpeg, "-v", "error", "-i", str(mp4), "-map", f"0:{stream}", "-f", "framemd5", *hash_args, "-"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
         out = []
         for line in proc.stdout.splitlines():
@@ -1737,22 +1774,28 @@ def _decode_all_mp4s(runner: ToolRunner, film_dir: Path, chapters: int) -> tuple
     mp4s = [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"]
     decoded: dict[str, tuple[list[tuple[str, str]], str]] = {}
     errs: list[str] = []
-    for name in mp4s:
+
+    def _one(name: str) -> tuple[str, tuple[list[tuple[str, str]], str] | None, list[str]]:
         p = film_dir / name
         if not p.is_file():
-            errs.append(f"{name}: missing")
-            continue
+            return name, None, [f"{name}: missing"]
         try:
             vf = runner.framemd5(p, "v")
             am = runner.audio_md5(p)
         except Exception as e:
-            errs.append(f"{name}: decode failed ({e})")
-            continue
+            return name, None, [f"{name}: decode failed ({e})"]
+        local_errs = []
         if not vf:
-            errs.append(f"{name}: decoded 0 video frames")
+            local_errs.append(f"{name}: decoded 0 video frames")
         if not am:
-            errs.append(f"{name}: empty audio md5")
-        decoded[name] = (vf, am)
+            local_errs.append(f"{name}: empty audio md5")
+        return name, (vf, am), local_errs
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(mp4s)))) as ex:
+        for name, val, local_errs in ex.map(_one, mp4s):
+            errs.extend(local_errs)
+            if val is not None:
+                decoded[name] = val
     return decoded, errs
 
 
@@ -1767,6 +1810,8 @@ def _compare_outputs(
     unset_env: set[str] | None = None,
     require_inspect_a: bool = True,
     require_inspect_b: bool = True,
+    insp_a_cached: tuple[dict | None, list[str]] | None = None,
+    decoded_a_cached: tuple[dict[str, tuple[list[tuple[str, str]], str]], list[str]] | None = None,
     insp_b_cached: tuple[dict | None, list[str]] | None = None,
     decoded_b_cached: tuple[dict[str, tuple[list[tuple[str, str]], str]], list[str]] | None = None,
 ) -> tuple[bool, str, bool, dict[str, tuple[list[tuple[str, str]], str]]]:
@@ -1787,9 +1832,12 @@ def _compare_outputs(
                 diffs.append(f"{name} {d}")
 
     # Always run verified inspect on copies of dir_a and dir_b (every chapter, ffprobe-checked)
-    insp_a, errs_a = runner_a.inspect_verified(
-        dir_a, chapters, require_inspect=require_inspect_a, extra_env=extra_env, unset_env=unset_env,
-    )
+    if insp_a_cached is not None:
+        insp_a, errs_a = insp_a_cached
+    else:
+        insp_a, errs_a = runner_a.inspect_verified(
+            dir_a, chapters, require_inspect=require_inspect_a, extra_env=extra_env, unset_env=unset_env,
+        )
     if insp_b_cached is not None:
         insp_b, errs_b = insp_b_cached
     else:
@@ -1822,7 +1870,10 @@ def _compare_outputs(
                 diffs.append(f"ch{cn} fx samples: {ca['fx_sha256'][:12]} != {cb['fx_sha256'][:12]}")
 
     # Always decode every delivered MP4 for BOTH dir_a and dir_b
-    dec_a, dec_errs_a = _decode_all_mp4s(runner_a, dir_a, chapters)
+    if decoded_a_cached is not None:
+        dec_a, dec_errs_a = decoded_a_cached
+    else:
+        dec_a, dec_errs_a = _decode_all_mp4s(runner_a, dir_a, chapters)
     if decoded_b_cached is not None:
         dec_b, dec_errs_b = decoded_b_cached
     else:
@@ -1884,21 +1935,38 @@ def _mp4_snapshot(film_dir: Path, chapters: int) -> dict[str, tuple[str, int, in
     return snap
 
 
+def _delete_last_sentence(film_dir: Path, ch_n: int) -> None:
+    """Delete the final S line and all of its trailing '>' lines from chN.txt."""
+    p = film_dir / f"ch{ch_n}.txt"
+    lines = p.read_text().splitlines()
+    last_s = max(i for i, l in enumerate(lines) if l.startswith("S "))
+    end = last_s + 1
+    while end < len(lines) and (lines[end].startswith("> ") or not lines[end].strip()):
+        end += 1
+    out = lines[:last_s] + lines[end:]
+    p.write_text("\n".join(out).rstrip("\n") + "\n")
+
+
 def _build_scenarios(
     primary_fixture: Path,
+    screen_fixture: Path,
     figure_fixture: Path,
     eleven_cache_src: Path,
     seed: int | None,
     only: set[str] | None = None,
 ) -> list[dict]:
     meta = _parse_plan_meta(primary_fixture)
+    screen_meta = _parse_plan_meta(screen_fixture)
     fig_meta = _parse_plan_meta(figure_fixture)
-    rng = random.Random(seed) if seed is not None else None
+    # Canonical scenarios a..y ALWAYS use canonical selections (rng=None);
+    # seeded variants ALWAYS run alongside them using variant_rng.
+    rng = None
+    variant_rng = random.Random(seed if seed is not None else 1)
     n_ch = meta["chapters"]
     want = lambda sid: (only is None) or (sid in only)
     scenarios = []
 
-    edits_a = _find_safe_word_edits(primary_fixture, meta, SAME_LENGTH_SWAPS) if any(want(x) for x in ("a", "h", "m")) else []
+    edits_a = _find_safe_word_edits(primary_fixture, meta, SAME_LENGTH_SWAPS) if any(want(x) for x in ("a", "h", "m", "p")) else []
 
     # a. one word in one sentence, same length
     if want("a"):
@@ -2402,6 +2470,387 @@ def _build_scenarios(
             ),
         })
 
+    # n. shared window value in ch4 growing the window across all chapters (five-chapter-screen)
+    if want("n"):
+        def apply_n(d: Path) -> None:
+            p = d / "ch4.txt"
+            txt = p.read_text()
+            old = "> map.figures (pictures/figure.py) @adds"
+            new = "> map.figures (VISUALLY-EXPLAIN/FILM/PICTURES/FIGURE.PY) @adds"
+            assert old in txt, f"expected {old!r} in {p}"
+            p.write_text(txt.replace(old, new, 1))
+
+        sc_chs = screen_meta["chapters"]
+        steps_n = {"film"} | {f"ch{k} {st}" for k in range(1, sc_chs + 1) for st in ("stage", "frames", "file")}
+        scenarios.append({
+            "id": "n",
+            "name": "shared window ch4 grows map",
+            "fixture": screen_fixture,
+            "inspect_chapter": 1,
+            "variant": "ch4 map.figures -> 40-char value (grows W map across all 5 chapters)",
+            "apply": apply_n,
+            "expectation": Expectation(
+                chapter_words="ch1..5 frames & file rebuilt (W map grew); speak & audio: none; join: yes",
+                sentence_words="only frames showing W map across ch1..5; speak & audio: none; join: yes",
+                chapter_steps=frozenset(steps_n),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # o. shared window value in ch4 fitting inside the existing window (five-chapter-screen)
+    if want("o"):
+        def apply_o(d: Path) -> None:
+            p = d / "ch4.txt"
+            txt = p.read_text()
+            old = "> map.figures (pictures/figure.py) @adds"
+            new = "> map.figures (film/figure.py) @adds"
+            assert old in txt, f"expected {old!r} in {p}"
+            p.write_text(txt.replace(old, new, 1))
+
+        scenarios.append({
+            "id": "o",
+            "name": "shared window ch4 fits map",
+            "fixture": screen_fixture,
+            "inspect_chapter": 4,
+            "variant": "ch4 map.figures -> 'film/figure.py' (fits W map; ch1,2,3,5 unchanged)",
+            "apply": apply_o,
+            "expectation": Expectation(
+                chapter_words="ch4 frames & file only (early cutoff for ch1,2,3,5); speak & audio: none; join: yes",
+                sentence_words="only affected frames in ch4; ch1,2,3,5 untouched; speak & audio: none; join: yes",
+                chapter_steps=frozenset({"ch4 stage", "ch4 frames", "ch4 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # p. two edits at once in two chapters
+    if want("p"):
+        if not edits_a:
+            raise RuntimeError(f"no safe word edit found for scenario p in {primary_fixture}")
+        ch2_w = [e for e in edits_a if e[0] == min(2, n_ch)]
+        e1 = (ch2_w or edits_a)[0]
+        poses_p = _find_pose_edits(primary_fixture, meta)
+        ch4_p = [e for e in poses_p if e[0] != e1[0] and e[0] == min(4, n_ch)]
+        other_p = [e for e in poses_p if e[0] != e1[0]]
+        if ch4_p or other_p:
+            e2 = (ch4_p or other_p)[0]
+            def apply_p(d: Path, w1=e1, p2=e2) -> None:
+                _apply_word_swap(d, w1[0], w1[1], w1[2], w1[3])
+                _apply_pose_swap(d, p2[0], p2[1], p2[3], p2[4])
+            var_p = f"ch{e1[0]} word {e1[2]!r}->{e1[3]!r} + ch{e2[0]} pose {e2[2]}.{e2[3]}->{e2[4]}"
+            steps_p = {
+                f"ch{e1[0]} speak", f"ch{e1[0]} stage", f"ch{e1[0]} frames", f"ch{e1[0]} audio", f"ch{e1[0]} file",
+                f"ch{e2[0]} stage", f"ch{e2[0]} frames", f"ch{e2[0]} file", "film",
+            }
+        else:
+            other_w = [e for e in edits_a if e[0] != e1[0]] or [e for e in edits_a if e != e1]
+            e2 = other_w[0]
+            def apply_p(d: Path, w1=e1, w2=e2) -> None:
+                _apply_word_swap(d, w1[0], w1[1], w1[2], w1[3])
+                _apply_word_swap(d, w2[0], w2[1], w2[2], w2[3])
+            var_p = f"ch{e1[0]} {e1[2]!r}->{e1[3]!r} + ch{e2[0]} {e2[2]!r}->{e2[3]!r}"
+            steps_p = {
+                f"ch{e1[0]} speak", f"ch{e1[0]} stage", f"ch{e1[0]} frames", f"ch{e1[0]} audio", f"ch{e1[0]} file",
+                f"ch{e2[0]} speak", f"ch{e2[0]} stage", f"ch{e2[0]} frames", f"ch{e2[0]} audio", f"ch{e2[0]} file",
+                "film",
+            }
+        scenarios.append({
+            "id": "p",
+            "name": "two edits in two chapters",
+            "fixture": primary_fixture,
+            "inspect_chapter": e1[0],
+            "variant": var_p,
+            "apply": apply_p,
+            "expectation": Expectation(
+                chapter_words="only the two edited chapters rebuild; other chapters untouched; film joins once",
+                sentence_words="only edited sentence/frames in the two chapters; nothing runs twice",
+                chapter_steps=frozenset(steps_p),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # q. a sentence deleted
+    if want("q"):
+        ch_q = 4 if n_ch >= 4 else n_ch
+        scenarios.append({
+            "id": "q",
+            "name": "sentence deleted",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_q,
+            "variant": f"ch{ch_q} delete last sentence",
+            "apply": lambda d, c=ch_q: _delete_last_sentence(d, c),
+            "expectation": Expectation(
+                chapter_words=f"speak: none; ch{ch_q} stage, frames, audio, file; join: yes",
+                sentence_words=f"speak: none; ch{ch_q} changed tail frames & audio & file; join: yes",
+                chapter_steps=frozenset({f"ch{ch_q} stage", f"ch{ch_q} frames", f"ch{ch_q} audio", f"ch{ch_q} file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # r. a chapter file missing (tool must refuse and deliver nothing stale)
+    if want("r"):
+        ch_r = min(3, n_ch)
+        scenarios.append({
+            "id": "r",
+            "name": "missing chapter file refused",
+            "fixture": primary_fixture,
+            "inspect_chapter": 1,
+            "variant": f"delete ch{ch_r}.txt (must refuse, deliver nothing stale)",
+            "apply": lambda d, c=ch_r: (d / f"ch{c}.txt").unlink(),
+            "expect_refusal": True,
+            "expectation": Expectation(
+                chapter_words="render exits non-zero; no stale mp4/film.json delivered",
+                sentence_words="render exits non-zero; no stale mp4/film.json delivered",
+                chapter_steps=frozenset(),
+                expect_mp4_untouched=True,
+                expect_differs_from_base=False,
+            ),
+        })
+
+    # s. build killed mid-flight (SIGKILL to process group at a seeded moment) then rerun
+    if want("s"):
+        fig_edits = _find_safe_word_edits(figure_fixture, fig_meta, SAME_LENGTH_SWAPS)
+        assert fig_edits, f"no safe word edit found in {figure_fixture}"
+        ch_s, li_s, old_s, new_s = fig_edits[0]
+        kill_delay = round(0.4 + variant_rng.uniform(0.2, 1.0), 2)
+        scenarios.append({
+            "id": "s",
+            "name": "SIGKILL mid-build then rerun",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": f"ch1 {old_s!r}->{new_s!r}, SIGKILL pgrp at {kill_delay:.2f}s then rerun",
+            "apply": lambda d, c=ch_s, li=li_s, o=old_s, nw=new_s: _apply_word_swap(d, c, li, o, nw),
+            "sigkill_resume": True,
+            "kill_delay": kill_delay,
+            "expectation": Expectation(
+                chapter_words="after SIGKILL, rerun finishes cleanly and equals isolated clean build",
+                sentence_words="after SIGKILL, rerun finishes cleanly and equals isolated clean build",
+                chapter_steps=frozenset({"ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # t. two concurrent renders in one folder
+    if want("t"):
+        fig_edits = _find_safe_word_edits(figure_fixture, fig_meta, SAME_LENGTH_SWAPS)
+        assert fig_edits, f"no safe word edit found in {figure_fixture}"
+        ch_t, li_t, old_t, new_t = fig_edits[0]
+        scenarios.append({
+            "id": "t",
+            "name": "two concurrent renders",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": f"2x render at once on ch1 {old_t!r}->{new_t!r}",
+            "apply": lambda d, c=ch_t, li=li_t, o=old_t, nw=new_t: _apply_word_swap(d, c, li, o, nw),
+            "concurrent_renders": True,
+            "expectation": Expectation(
+                chapter_words="both concurrent renders terminate cleanly and final output equals clean",
+                sentence_words="both concurrent renders terminate cleanly and final output equals clean",
+                chapter_steps=frozenset({"ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # u. figure SVG edited
+    if want("u"):
+        def apply_u(d: Path) -> None:
+            p = d / "cast" / "dns.svg"
+            txt = p.read_text()
+            old = 'fill="accent2" stroke="ink" stroke-width="5"'
+            new = 'fill="accent2" stroke="ink" stroke-width="9"'
+            assert old in txt, f"expected {old!r} in {p}"
+            p.write_text(txt.replace(old, new, 1))
+
+        scenarios.append({
+            "id": "u",
+            "name": "figure SVG edited",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "cast/dns.svg resolver stroke-width 5 -> 9",
+            "apply": apply_u,
+            "expectation": Expectation(
+                chapter_words="speak & audio: none; ch1 stage, frames, file; join: yes",
+                sentence_words="speak & audio: none; only changed figure frames in ch1; join: yes",
+                chapter_steps=frozenset({"ch1 stage", "ch1 frames", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # v. code block edited (five-chapter-screen)
+    if want("v"):
+        def apply_v(d: Path) -> None:
+            p = d / "plan.txt"
+            txt = p.read_text()
+            old = "\n  --minutes 1 --out /tmp/f"
+            new = "\n  --minutes 1 --out /tmp/g"
+            assert old in txt, f"expected {old!r} in {p}"
+            p.write_text(txt.replace(old, new, 1))
+
+        scenarios.append({
+            "id": "v",
+            "name": "code block edited",
+            "fixture": screen_fixture,
+            "inspect_chapter": 1,
+            "variant": "plan.txt K command '--out /tmp/f' -> '--out /tmp/g' (used only in ch1)",
+            "apply": apply_v,
+            "expectation": Expectation(
+                chapter_words="ch1 frames & file only (ch2..5 untouched); speak: none; join: yes",
+                sentence_words="only frames showing K command in ch1; ch2..5 untouched; join: yes",
+                chapter_steps=frozenset({"ch1 stage", "ch1 frames", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # w. no-op edit ignored by chapter grammar (trailing spaces)
+    if want("w"):
+        ch_w = min(2, n_ch)
+
+        def apply_w(d: Path, c: int = ch_w) -> None:
+            p = d / f"ch{c}.txt"
+            lines = p.read_text().splitlines()
+            out = [ln + "   " if ln.startswith("S ") else ln for ln in lines]
+            p.write_text("\n".join(out) + "\n\n")
+
+        scenarios.append({
+            "id": "w",
+            "name": "no-op whitespace edit",
+            "fixture": primary_fixture,
+            "inspect_chapter": ch_w,
+            "variant": f"ch{ch_w}.txt trailing spaces & blank line (ignored by parser)",
+            "apply": apply_w,
+            "expectation": Expectation(
+                chapter_words="nothing costly runs (early cutoff after parse/stage); mp4s untouched",
+                sentence_words="nothing costly runs (early cutoff after parse/stage); mp4s untouched",
+                chapter_steps=frozenset(),
+                expect_mp4_untouched=True,
+                expect_differs_from_base=False,
+            ),
+        })
+
+    # x. render-source file constant changed in a complete tool copy
+    if want("x"):
+        def mutate_tool_x(tool_copy: Path) -> None:
+            cp = tool_copy / "visually-explain" / "film" / "cast.py"
+            txt = cp.read_text()
+            old = '"paper": "#0F1318"'
+            new = '"paper": "#161B22"'
+            assert old in txt, f"expected {old!r} in {cp}"
+            cp.write_text(txt.replace(old, new, 1))
+
+        scenarios.append({
+            "id": "x",
+            "name": "render-source constant changed",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "film/cast.py night paper #0F1318 -> #161B22 (must rebuild & equal copy clean)",
+            "apply": lambda d: None,
+            "mutate_tool": mutate_tool_x,
+            "expectation": Expectation(
+                chapter_words="speak & audio: none; ch1 frames & file rebuilt; join: yes; equals copy clean",
+                sentence_words="speak & audio: none; ch1 frames & file rebuilt; join: yes; equals copy clean",
+                chapter_steps=frozenset({"ch1 stage", "ch1 frames", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # y. ElevenLabs film: last sentence deleted (every remaining sentence has a kept answer: 0 network calls)
+    if want("y"):
+        eleven_line_y = "elevenlabs spuds eleven_v4 stability=0.5 similarity_boost=0.75\n"
+
+        def setup_y(d: Path, src: Path = eleven_cache_src) -> None:
+            shutil.copytree(src, d / "elevenlabs_cache")
+            (d / "voice.txt").write_text(eleven_line_y)
+
+        unavail_y = (
+            f"kept ElevenLabs cache not found at {eleven_cache_src}"
+            if not eleven_cache_src.is_dir()
+            else None
+        )
+        scenarios.append({
+            "id": "y",
+            "name": "ElevenLabs last sentence deleted",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "elevenlabs ch1 delete last sentence (0 calls, cache untouched)",
+            "setup_base": setup_y,
+            "base_key": "eleven_base",
+            "apply": lambda d: _delete_last_sentence(d, 1),
+            "offline_eleven": True,
+            "unavailable": unavail_y,
+            "expectation": Expectation(
+                chapter_words="speak: none (0 network calls, kept answers unchanged); ch1 frames, audio, file; join: yes",
+                sentence_words="speak: none (0 network calls); ch1 tail frames, audio, file; join: yes",
+                chapter_steps=frozenset({"ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    # Seeded variants ALWAYS included alongside canonical cases
+    if want("a_s"):
+        sc_edits = _find_safe_word_edits(screen_fixture, screen_meta, SAME_LENGTH_SWAPS)
+        assert sc_edits, f"no safe same-length word edit found in {screen_fixture}"
+        ch_as, li_as, old_as, new_as = variant_rng.choice(sc_edits)
+        sent_as = _chapter_sentence_index(screen_fixture, ch_as, li_as)
+        scenarios.append({
+            "id": "a_s",
+            "name": "seeded word swap (screen)",
+            "fixture": screen_fixture,
+            "inspect_chapter": ch_as,
+            "variant": f"seed={seed if seed is not None else 1} ch{ch_as} s{sent_as}: {old_as!r} -> {new_as!r}",
+            "apply": lambda d, c=ch_as, li=li_as, o=old_as, nw=new_as: _apply_word_swap(d, c, li, o, nw),
+            "expectation": Expectation(
+                chapter_words=f"speak/stage/frames/audio/file: ch{ch_as} only; join: yes",
+                sentence_words=f"speak: ch{ch_as} s{sent_as}; frames: changed frames in ch{ch_as}; join: yes",
+                chapter_steps=frozenset({
+                    f"ch{ch_as} speak", f"ch{ch_as} stage", f"ch{ch_as} frames",
+                    f"ch{ch_as} audio", f"ch{ch_as} file", "film",
+                }),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
+    if want("k_r"):
+        eleven_line_kr = "elevenlabs spuds eleven_v4 stability=0.5 similarity_boost=0.75\n"
+
+        def setup_kr(d: Path, src: Path = eleven_cache_src) -> None:
+            shutil.copytree(src, d / "elevenlabs_cache")
+            (d / "voice.txt").write_text(eleven_line_kr)
+
+        unavail_kr = (
+            f"kept ElevenLabs cache not found at {eleven_cache_src}"
+            if not eleven_cache_src.is_dir()
+            else None
+        )
+        scenarios.append({
+            "id": "k_r",
+            "name": "voice.txt reverse (offline)",
+            "fixture": figure_fixture,
+            "inspect_chapter": 1,
+            "variant": "elevenlabs -> local (0 calls, kept cache untouched)",
+            "setup_base": setup_kr,
+            "base_key": "eleven_base",
+            "apply": lambda d: (d / "voice.txt").write_text("local\n"),
+            "offline_eleven": True,
+            "unavailable": unavail_kr,
+            "expectation": Expectation(
+                chapter_words="speak: ch1 local (0 network calls); ch1 stage, frames, audio, file; join: yes",
+                sentence_words="speak: ch1 all sentences local; ch1 stage, frames, audio, file; join: yes",
+                chapter_steps=frozenset({"ch1 speak", "ch1 stage", "ch1 frames", "ch1 audio", "ch1 file", "film"}),
+                expect_mp4_untouched=False,
+                expect_differs_from_base=True,
+            ),
+        })
+
     return scenarios
 
 
@@ -2470,328 +2919,593 @@ def _run_scenario(
     meta = _parse_plan_meta(fixture)
     chapters = meta["chapters"]
 
-    extra_env: dict[str, str] | None = None
-    unset_env: set[str] | None = None
-    if sc.get("offline_eleven"):
-        extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"}
-        unset_env = {"ELEVENLABS_API_KEY"}
+    proxy_ctx = _RefusingProxy() if sc.get("offline_eleven") else None
+    proxy = proxy_ctx.__enter__() if proxy_ctx is not None else None
+    try:
+        extra_env: dict[str, str] | None = proxy.env() if proxy is not None else None
+        unset_env: set[str] | None = None
 
-    def _measure_noop_cpu(rnr: ToolRunner, bdir: Path, tag: str) -> float:
-        nd = work_root / f"noop_ref_{tag}"
-        if nd.exists():
-            shutil.rmtree(nd)
-        shutil.copytree(bdir, nd)
-        ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env)
-        shutil.rmtree(nd, ignore_errors=True)
-        return ev.cpu_seconds
+        def _measure_noop_cpu(rnr: ToolRunner, bdir: Path) -> float:
+            nd = _opaque_dir(work_root)
+            shutil.copytree(bdir, nd)
+            ev = rnr.render_observed(nd, extra_env=extra_env, unset_env=unset_env)
+            shutil.rmtree(nd, ignore_errors=True)
+            return ev.cpu_seconds
 
-    tool_mutated = "mutate_tool" in sc
-    build_order = "clean-first" if (reverse_order and not tool_mutated and sc["id"] not in ("l", "m")) else "inc-first"
-
-    def _build_clean(c_runner: ToolRunner) -> tuple[Path, dict | None, list[str], dict, list[str]]:
-        if sc["id"] in ("l", "m") and not tool_mutated:
-            ckey = (fixture, sc["id"] if "setup_base" in sc else "plain")
-            if ckey not in clean_base_cache:
-                cd = work_root / f"clean_base_{fixture.name}_{ckey[1]}"
-                shutil.copytree(fixture, cd)
-                if "setup_base" in sc:
-                    sc["setup_base"](cd)
-                c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
-                ci, cie = c_runner.inspect_verified(
-                    cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
-                )
-                cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
-                clean_base_cache[ckey] = {
-                    "dir": cd, "inspect": ci, "inspect_errs": cie, "decoded": cdec, "decoded_errs": cdece,
-                }
-            cb = clean_base_cache[ckey]
-            return cb["dir"], cb["inspect"], cb["inspect_errs"], cb["decoded"], cb["decoded_errs"]
-        cd = work_root / f"sc_{sc['id']}_clean"
-        shutil.copytree(fixture, cd)
-        if "setup_base" in sc:
-            sc["setup_base"](cd)
-        if not sc.get("undo_revert"):
-            sc["apply"](cd)
-        c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
-        ci, cie = c_runner.inspect_verified(
-            cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+        tool_mutated = "mutate_tool" in sc
+        special_mode = bool(
+            sc.get("expect_refusal") or sc.get("sigkill_resume") or sc.get("concurrent_renders")
         )
-        cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
-        return cd, ci, cie, cdec, cdece
+        build_order = (
+            "clean-first"
+            if (reverse_order and not tool_mutated and not special_mode and sc["id"] not in ("l", "m"))
+            else "inc-first"
+        )
 
-    # When build_order == "clean-first", run the isolated clean build BEFORE base and incremental
-    clean_built = None
-    if build_order == "clean-first":
-        clean_built = _build_clean(clean_runner)
-
-    # Scenarios i and j mutate a complete git-worktree-style copy of the tool checkout
-    if tool_mutated:
-        tool_copy = _copy_tool_checkout(inc_runner.checkout, work_root / f"tool_{sc['id']}")
-        active_inc_runner = ToolRunner(
-            tool_copy, inc_runner.env_override, inc_runner.env_unset, wrapper_dir=work_root / f"wrap_i_{sc['id']}",
-        )
-        active_clean_runner = ToolRunner(
-            tool_copy, clean_runner.env_override, clean_runner.env_unset, wrapper_dir=work_root / f"wrap_c_{sc['id']}",
-        )
-        base_dir = work_root / f"sc_{sc['id']}_base"
-        shutil.copytree(fixture, base_dir)
-        active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
-        base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
-            base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
-        )
-        base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
-        base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir, f"mut_{sc['id']}")
-        sc["mutate_tool"](tool_copy)
-    else:
-        active_inc_runner = inc_runner
-        active_clean_runner = clean_runner
-        cache_key = (fixture, sc["id"] if "setup_base" in sc else "plain")
-        if cache_key not in base_cache:
-            base_dir = work_root / f"base_{fixture.name}_{cache_key[1]}"
-            shutil.copytree(fixture, base_dir)
+        def _build_clean(c_runner: ToolRunner) -> tuple[Path, dict | None, list[str], dict, list[str]]:
+            if sc["id"] in ("l", "m") and not tool_mutated:
+                ckey = (fixture, sc.get("base_key") or (sc["id"] if "setup_base" in sc else "plain"))
+                if ckey not in clean_base_cache:
+                    cd = _opaque_dir(work_root)
+                    shutil.copytree(fixture, cd)
+                    if "setup_base" in sc:
+                        sc["setup_base"](cd)
+                    c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+                    ci, cie = c_runner.inspect_verified(
+                        cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                    )
+                    cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
+                    clean_base_cache[ckey] = {
+                        "dir": cd, "inspect": ci, "inspect_errs": cie, "decoded": cdec, "decoded_errs": cdece,
+                    }
+                cb = clean_base_cache[ckey]
+                return cb["dir"], cb["inspect"], cb["inspect_errs"], cb["decoded"], cb["decoded_errs"]
+            cd = _opaque_dir(work_root)
+            shutil.copytree(fixture, cd)
             if "setup_base" in sc:
-                sc["setup_base"](base_dir)
+                sc["setup_base"](cd)
+            if not sc.get("undo_revert"):
+                sc["apply"](cd)
+            c_runner.render(cd, extra_env=extra_env, unset_env=unset_env)
+            ci, cie = c_runner.inspect_verified(
+                cd, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+            )
+            cdec, cdece = _decode_all_mp4s(c_runner, cd, chapters)
+            return cd, ci, cie, cdec, cdece
+
+        # When build_order == "clean-first", run the isolated clean build BEFORE base and incremental
+        clean_built = None
+        if build_order == "clean-first":
+            clean_built = _build_clean(clean_runner)
+
+        # Scenarios i, j, x mutate a complete git-worktree-style copy of the tool checkout
+        if tool_mutated:
+            tool_copy = _copy_tool_checkout(inc_runner.checkout, _opaque_dir(work_root))
+            active_inc_runner = ToolRunner(
+                tool_copy, inc_runner.env_override, inc_runner.env_unset, wrapper_dir=_opaque_dir(work_root),
+            )
+            active_clean_runner = ToolRunner(
+                tool_copy, clean_runner.env_override, clean_runner.env_unset, wrapper_dir=_opaque_dir(work_root),
+            )
+            base_dir = _opaque_dir(work_root)
+            shutil.copytree(fixture, base_dir)
             active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
             base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
                 base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
             )
             base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
-            base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir, f"{fixture.name}_{cache_key[1]}")
-            base_cache[cache_key] = {
-                "dir": base_dir,
-                "inspect": base_inspect,
-                "inspect_errs": base_insp_errs,
-                "decoded": base_decoded,
-                "decoded_errs": base_dec_errs,
-                "noop_cpu": base_noop_cpu,
-            }
-        bc = base_cache[cache_key]
-        base_dir = bc["dir"]
-        base_inspect = bc["inspect"]
-        base_insp_errs = bc["inspect_errs"]
-        base_decoded = bc["decoded"]
-        base_dec_errs = bc["decoded_errs"]
-        base_noop_cpu = bc["noop_cpu"]
-
-    notes: list[str] = []
-
-    # Undo scenario m: first render the changed state once, then time reverting to base
-    prior_dirs = [base_dir]
-    if sc.get("undo_revert"):
-        mid_dir = work_root / f"sc_{sc['id']}_mid"
-        shutil.copytree(base_dir, mid_dir)
-        sc["apply"](mid_dir)
-        active_inc_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
-        start_from = mid_dir
-        prior_dirs.append(mid_dir)
-    else:
-        start_from = base_dir
-
-    eleven_before = _dir_manifest(start_from / "elevenlabs_cache") if sc.get("offline_eleven") else {}
-
-    # Execute every repetition and retain full evidence for independent judging
-    rep_runs: list[tuple[Path, RenderEvidence, dict[str, tuple[str, int, int]], dict[str, tuple[str, int, int]]]] = []
-    for rep in range(repeat):
-        inc_dir = work_root / f"sc_{sc['id']}_inc_{rep}"
-        shutil.copytree(start_from, inc_dir)
-        before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
-        if sc.get("undo_revert"):
-            for p in fixture.rglob("*"):
-                if p.is_file():
-                    rel = p.relative_to(fixture)
-                    shutil.copy2(p, inc_dir / rel)
+            base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir)
+            sc["mutate_tool"](tool_copy)
         else:
-            sc["apply"](inc_dir)
-        wlog = work_root / f"wlog_{sc['id']}_{rep}.log"
-        ev = active_inc_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
-        after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
-        rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
+            active_inc_runner = inc_runner
+            active_clean_runner = clean_runner
+            cache_key = (fixture, sc.get("base_key") or (sc["id"] if "setup_base" in sc else "plain"))
+            if cache_key not in base_cache:
+                base_dir = _opaque_dir(work_root)
+                shutil.copytree(fixture, base_dir)
+                if "setup_base" in sc:
+                    sc["setup_base"](base_dir)
+                active_inc_runner.render(base_dir, extra_env=extra_env, unset_env=unset_env)
+                base_inspect, base_insp_errs = active_inc_runner.inspect_verified(
+                    base_dir, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+                )
+                base_decoded, base_dec_errs = _decode_all_mp4s(active_inc_runner, base_dir, chapters)
+                base_noop_cpu = _measure_noop_cpu(active_inc_runner, base_dir)
+                base_cache[cache_key] = {
+                    "dir": base_dir,
+                    "inspect": base_inspect,
+                    "inspect_errs": base_insp_errs,
+                    "decoded": base_decoded,
+                    "decoded_errs": base_dec_errs,
+                    "noop_cpu": base_noop_cpu,
+                }
+            bc = base_cache[cache_key]
+            base_dir = bc["dir"]
+            base_inspect = bc["inspect"]
+            base_insp_errs = bc["inspect_errs"]
+            base_decoded = bc["decoded"]
+            base_dec_errs = bc["decoded_errs"]
+            base_noop_cpu = bc["noop_cpu"]
 
-    # Isolated clean build (in its own HOME/XDG/voice pool) if not already built first
-    if clean_built is None:
-        clean_built = _build_clean(active_clean_runner)
-    clean_dir, clean_inspect, clean_insp_errs, clean_decoded, clean_dec_errs = clean_built
+        notes: list[str] = []
 
-    # For l/m, clean was built in clean_runner from identical base text, so clean_is_already_cached holds
-    derived_clean_ref = base_dir if sc["id"] in ("l", "m") else clean_dir
-    derived = _derive_permission(
-        base_dir=base_dir,
-        start_from=start_from,
-        clean_dir=derived_clean_ref,
-        prior_dirs=prior_dirs,
-        chapters=chapters,
-        base_inspect=base_inspect,
-        clean_inspect=clean_inspect,
-        runner=active_clean_runner,
-        tool_mutated=tool_mutated,
-    )
+        # Special mode 1: missing chapter file -> tool MUST refuse and deliver nothing stale
+        if sc.get("expect_refusal"):
+            wall_times: list[float] = []
+            cpu_times: list[float] = []
+            ref_ok = True
+            ev_fails: list[str] = []
+            last_inc_dir = None
+            for rep in range(repeat):
+                rep_tag = f"rep{rep}: " if repeat > 1 else ""
+                inc_dir = _opaque_dir(work_root)
+                shutil.copytree(base_dir, inc_dir)
+                sc["apply"](inc_dir)
+                before_deliv = {
+                    name: (
+                        _sha256_file(inc_dir / name),
+                        (inc_dir / name).stat().st_mtime_ns,
+                        (inc_dir / name).stat().st_ino,
+                    )
+                    for name in [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4", "film.json", "sfx.wav"]
+                    if (inc_dir / name).is_file()
+                }
+                ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+                cpu0 = ru0.ru_utime + ru0.ru_stime
+                t0 = time.monotonic()
+                proc = subprocess.run(
+                    [str(active_inc_runner.bin_film), "render", str(inc_dir)],
+                    cwd=str(active_inc_runner.checkout),
+                    env=active_inc_runner._env(extra_env, unset_env, use_wrappers=True),
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                dt = time.monotonic() - t0
+                ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+                wall_times.append(dt)
+                cpu_times.append(max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0))
+                last_inc_dir = inc_dir
+                after_deliv = {
+                    name: (
+                        _sha256_file(inc_dir / name),
+                        (inc_dir / name).stat().st_mtime_ns,
+                        (inc_dir / name).stat().st_ino,
+                    )
+                    for name in [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4", "film.json", "sfx.wav"]
+                    if (inc_dir / name).is_file()
+                }
+                if proc.returncode == 0:
+                    ref_ok = False
+                    ev_fails.append(f"{rep_tag}render exited 0 despite missing chapter file")
+                if before_deliv != after_deliv:
+                    ref_ok = False
+                    ev_fails.append(f"{rep_tag}render modified delivered files on missing-chapter refusal")
+            der_ref = DerivedPermission(
+                spoken_sentences={},
+                chapter_sentence_counts={},
+                necessary_frames={},
+                frame_runs={},
+                chapter_total_frames={},
+                frame_diff_source={},
+                sound_changed=[],
+                file_changed=[],
+                film_changed=False,
+                permitted_costly=frozenset(),
+                permitted_cheap=frozenset(),
+                summary="refuse (missing chapter file)",
+            )
+            res = ScenarioResult(
+                id=sc["id"],
+                name=sc["name"],
+                fixture=fixture.name,
+                variant=sc["variant"],
+                expectation=exp,
+                derived=der_ref,
+                ran_steps=[],
+                ran_build_steps=[],
+                duplicate_steps=[],
+                unexpected_steps=[],
+                missing_steps=[],
+                unobservable=[],
+                chapter_minimal=ref_ok,
+                sentence_minimal=ref_ok,
+                sentence_reason="ok" if ref_ok else "; ".join(ev_fails),
+                consistent=ref_ok,
+                first_diff="none" if ref_ok else ev_fails[0],
+                mp4_untouched=ref_ok,
+                differs_from_base=False,
+                inspect_supported=True,
+                wall_seconds=round(statistics.median(wall_times), 3),
+                all_wall_seconds=[round(t, 3) for t in wall_times],
+                cpu_seconds=round(statistics.median(cpu_times), 3),
+                all_cpu_seconds=[round(t, 3) for t in cpu_times],
+                wrapper_summary={},
+                evidence_failures=ev_fails,
+                build_order="refusal",
+                loadavg=_loadavg(),
+                critical_path="(refused)",
+                notes=notes,
+            )
+            return res, last_inc_dir
 
-    # Note any disagreement between legacy hand-written expectations and derived permission
-    hand_costly = frozenset(s for s in exp.chapter_steps if COSTLY_STEP.match(s))
-    if hand_costly != derived.permitted_costly:
-        notes.append(
-            f"note: hand-written costly {sorted(hand_costly)} != derived {sorted(derived.permitted_costly)}"
+        # Special mode 2: concurrent renders (2x render simultaneously in one folder)
+        if sc.get("concurrent_renders"):
+            clean_dir, clean_inspect, clean_insp_errs, clean_decoded, clean_dec_errs = _build_clean(active_clean_runner)
+            derived = _derive_permission(
+                base_dir=base_dir,
+                start_from=base_dir,
+                clean_dir=clean_dir,
+                prior_dirs=[base_dir],
+                chapters=chapters,
+                base_inspect=base_inspect,
+                clean_inspect=clean_inspect,
+                runner=active_clean_runner,
+                tool_mutated=False,
+            )
+            wall_times = []
+            cpu_times = []
+            all_cons = True
+            first_diff = "none"
+            insp_ok = True
+            ev_fails = []
+            last_inc_dir = None
+            for rep in range(repeat):
+                rep_tag = f"rep{rep}: " if repeat > 1 else ""
+                inc_dir = _opaque_dir(work_root)
+                shutil.copytree(base_dir, inc_dir)
+                sc["apply"](inc_dir)
+                cmd = [str(active_inc_runner.bin_film), "render", str(inc_dir)]
+                env_c = active_inc_runner._env(extra_env, unset_env, use_wrappers=False)
+                ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+                cpu0 = ru0.ru_utime + ru0.ru_stime
+                t0 = time.monotonic()
+                p1 = subprocess.Popen(
+                    cmd, cwd=str(active_inc_runner.checkout), env=env_c,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                p2 = subprocess.Popen(
+                    cmd, cwd=str(active_inc_runner.checkout), env=env_c,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                o1, e1 = p1.communicate(timeout=600)
+                o2, e2 = p2.communicate(timeout=600)
+                dt = time.monotonic() - t0
+                ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+                wall_times.append(dt)
+                cpu_times.append(max(0.0, (ru1.ru_utime + ru1.ru_stime) - cpu0))
+                last_inc_dir = inc_dir
+                if p1.returncode != 0 or p2.returncode != 0:
+                    all_cons = False
+                    msg = f"{rep_tag}concurrent render failed (rc1={p1.returncode}, rc2={p2.returncode})"
+                    ev_fails.append(msg)
+                    if first_diff == "none":
+                        first_diff = msg
+                rep_cons, rep_diff, rep_iok, _ = _compare_outputs(
+                    active_inc_runner, inc_dir, active_clean_runner, clean_dir, chapters,
+                    same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
+                    require_inspect_a=require_inspect, require_inspect_b=require_inspect,
+                    insp_b_cached=(clean_inspect, clean_insp_errs),
+                    decoded_b_cached=(clean_decoded, clean_dec_errs),
+                )
+                if not rep_iok:
+                    insp_ok = False
+                if not rep_cons:
+                    all_cons = False
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{rep_diff}"
+            res = ScenarioResult(
+                id=sc["id"],
+                name=sc["name"],
+                fixture=fixture.name,
+                variant=sc["variant"],
+                expectation=exp,
+                derived=derived,
+                ran_steps=[],
+                ran_build_steps=[],
+                duplicate_steps=[],
+                unexpected_steps=[],
+                missing_steps=[],
+                unobservable=[],
+                chapter_minimal=all_cons,
+                sentence_minimal=all_cons,
+                sentence_reason="ok" if all_cons else (ev_fails[0] if ev_fails else first_diff),
+                consistent=all_cons,
+                first_diff=first_diff,
+                mp4_untouched=False,
+                differs_from_base=True,
+                inspect_supported=insp_ok,
+                wall_seconds=round(statistics.median(wall_times), 3),
+                all_wall_seconds=[round(t, 3) for t in wall_times],
+                cpu_seconds=round(statistics.median(cpu_times), 3),
+                all_cpu_seconds=[round(t, 3) for t in cpu_times],
+                wrapper_summary={},
+                evidence_failures=ev_fails,
+                build_order="concurrent",
+                loadavg=_loadavg(),
+                critical_path="(concurrent)",
+                notes=notes,
+            )
+            return res, last_inc_dir
+
+        # Undo scenario m: first render the changed state once, then time reverting to base
+        prior_dirs = [base_dir]
+        if sc.get("undo_revert"):
+            mid_dir = _opaque_dir(work_root)
+            shutil.copytree(base_dir, mid_dir)
+            sc["apply"](mid_dir)
+            active_inc_runner.render(mid_dir, extra_env=extra_env, unset_env=unset_env)
+            start_from = mid_dir
+            prior_dirs.append(mid_dir)
+        else:
+            start_from = base_dir
+
+        eleven_before = _dir_manifest(start_from / "elevenlabs_cache") if sc.get("offline_eleven") else {}
+
+        # Execute every repetition and retain full evidence for independent judging
+        rep_runs: list[tuple[Path, RenderEvidence, dict[str, tuple[str, int, int]], dict[str, tuple[str, int, int]]]] = []
+        for rep in range(repeat):
+            inc_dir = _opaque_dir(work_root)
+            shutil.copytree(start_from, inc_dir)
+            if sc.get("undo_revert"):
+                for p in fixture.rglob("*"):
+                    if p.is_file():
+                        rel = p.relative_to(fixture)
+                        shutil.copy2(p, inc_dir / rel)
+            else:
+                sc["apply"](inc_dir)
+
+            # Special mode 3: SIGKILL the render process group mid-flight at a seeded moment, then rerun
+            if sc.get("sigkill_resume"):
+                kill_cmd = [str(active_inc_runner.bin_film), "render", str(inc_dir)]
+                kp = subprocess.Popen(
+                    kill_cmd,
+                    cwd=str(active_inc_runner.checkout),
+                    env=active_inc_runner._env(extra_env, unset_env, use_wrappers=False),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                time.sleep(float(sc.get("kill_delay", 0.7)))
+                try:
+                    os.killpg(kp.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                kp.wait(timeout=30)
+
+            before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+            wlog = _opaque_dir(work_root) / "w.log"
+            ev = active_inc_runner.render_observed(inc_dir, extra_env=extra_env, unset_env=unset_env, wrapper_log=wlog)
+            after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
+            rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
+
+        # Isolated clean build (in its own HOME/XDG/voice pool) if not already built first
+        if clean_built is None:
+            clean_built = _build_clean(active_clean_runner)
+        clean_dir, clean_inspect, clean_insp_errs, clean_decoded, clean_dec_errs = clean_built
+
+        # For l/m, clean was built in clean_runner from identical base text, so clean_is_already_cached holds
+        derived_clean_ref = base_dir if sc["id"] in ("l", "m") else clean_dir
+        derived = _derive_permission(
+            base_dir=base_dir,
+            start_from=start_from,
+            clean_dir=derived_clean_ref,
+            prior_dirs=prior_dirs,
+            chapters=chapters,
+            base_inspect=base_inspect,
+            clean_inspect=clean_inspect,
+            runner=active_clean_runner,
+            tool_mutated=tool_mutated,
         )
 
-    clean_media_differs = _decoded_media_differs(clean_decoded, base_decoded)
-    cpu_limit = min(NOOP_CPU_ABS_CAP, base_noop_cpu + max(NOOP_CPU_MARGIN, base_noop_cpu * NOOP_CPU_REL_MARGIN))
-
-    # Judge EVERY repetition independently; aggregate ONLY wall and CPU times
-    all_consistent = True
-    first_diff = "none"
-    inspect_ok = True
-    all_ch_min = True
-    all_sent_min = True
-    all_mp4_untouched = True
-    any_differs_from_base = False
-    sent_reasons: list[str] = []
-    evidence_failures: list[str] = []
-    all_ran_steps: set[str] = set()
-    all_ran_build: set[str] = set()
-    all_dups: set[str] = set()
-    all_unexp: set[str] = set()
-    all_unobs: set[str] = set()
-
-    for rep_idx, (inc_dir, ev, before_mp4_snap, after_mp4_snap) in enumerate(rep_runs):
-        rep_tag = f"rep{rep_idx}: " if repeat > 1 else ""
-        if before_mp4_snap != after_mp4_snap:
-            all_mp4_untouched = False
-
-        rep_cons, rep_diff, rep_insp_ok, inc_decoded = _compare_outputs(
-            active_inc_runner, inc_dir, active_clean_runner, clean_dir, chapters,
-            same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
-            require_inspect_a=require_inspect, require_inspect_b=require_inspect,
-            insp_b_cached=(clean_inspect, clean_insp_errs),
-            decoded_b_cached=(clean_decoded, clean_dec_errs),
-        )
-        if not rep_insp_ok:
-            inspect_ok = False
-        if not rep_cons:
-            all_consistent = False
-            if first_diff == "none":
-                first_diff = f"{rep_tag}{rep_diff}"
-
-        rep_media_differs = _decoded_media_differs(inc_decoded, base_decoded)
-        if rep_media_differs:
-            any_differs_from_base = True
-        if exp.expect_differs_from_base and not clean_media_differs:
-            all_consistent = False
-            msg = "clean decoded media did not differ from base build"
-            if first_diff == "none":
-                first_diff = f"{rep_tag}{msg}"
-            notes.append(f"{rep_tag}{msg}")
-        if (exp.expect_differs_from_base or clean_media_differs) and not rep_media_differs:
-            all_consistent = False
-            msg = "incremental decoded media did not differ from base build (not merely film.json)"
-            if first_diff == "none":
-                first_diff = f"{rep_tag}{msg}"
-            notes.append(f"{rep_tag}{msg}")
-
-        (
-            r_steps,
-            r_build,
-            r_dups,
-            r_unexp,
-            _r_miss,
-            r_unobs,
-            r_ch_min,
-            r_sent_min,
-            r_sent_reason,
-        ) = _evaluate_minimality(ev.records, derived, before_mp4_snap, after_mp4_snap, chapters)
-        all_ran_steps.update(r_steps)
-        all_ran_build.update(r_build)
-        all_dups.update(r_dups)
-        all_unexp.update(r_unexp)
-        all_unobs.update(r_unobs)
-
-        rep_ev_ch_errs: list[str] = []
-        rep_ev_s_errs: list[str] = []
-
-        if not ev.times_append_ok:
-            rep_ev_ch_errs.append("times.jsonl was truncated or rewritten instead of append-only")
-
-        mut_errs = _check_folder_mutations(
-            ev.before_full_snap, ev.after_full_snap, derived, chapters,
-            offline_eleven=bool(sc.get("offline_eleven")),
-        )
-        rep_ev_ch_errs.extend(mut_errs)
-
-        wrap_ch_errs, wrap_s_errs = _check_wrapper_evidence(ev.wrapper, derived, ev.records)
-        rep_ev_ch_errs.extend(wrap_ch_errs)
-        rep_ev_s_errs.extend(wrap_s_errs)
-
-        if not derived.permitted_costly and ev.cpu_seconds > cpu_limit:
-            rep_ev_ch_errs.append(
-                f"cpu {ev.cpu_seconds:.2f}s > nothing-permitted limit {cpu_limit:.2f}s (noop_ref={base_noop_cpu:.2f}s)"
+        # Note any disagreement between legacy hand-written expectations and derived permission
+        hand_costly = frozenset(s for s in exp.chapter_steps if COSTLY_STEP.match(s))
+        if hand_costly != derived.permitted_costly:
+            notes.append(
+                f"note: hand-written costly {sorted(hand_costly)} != derived {sorted(derived.permitted_costly)}"
             )
 
-        if sc.get("offline_eleven"):
-            eleven_after = _dir_manifest(inc_dir / "elevenlabs_cache")
-            if eleven_after != eleven_before:
-                rep_ev_ch_errs.append("elevenlabs_cache was modified during offline render")
-            if "elevenlabs characters newly paid for:" in ev.proc.stdout and "newly paid for: 0" not in ev.proc.stdout:
-                rep_ev_ch_errs.append(f"unexpected paid ElevenLabs output: {ev.proc.stdout.strip()}")
+        clean_media_differs = _decoded_media_differs(clean_decoded, base_decoded)
+        cpu_limit = min(NOOP_CPU_ABS_CAP, base_noop_cpu + max(NOOP_CPU_MARGIN, base_noop_cpu * NOOP_CPU_REL_MARGIN))
 
-        if rep_ev_ch_errs:
-            r_ch_min = False
-            r_sent_min = False
-            for e in rep_ev_ch_errs:
-                evidence_failures.append(f"{rep_tag}{e}")
-        if rep_ev_s_errs:
-            r_sent_min = False
-            for e in rep_ev_s_errs:
-                evidence_failures.append(f"{rep_tag}{e}")
+        # Judge EVERY repetition independently; aggregate ONLY wall and CPU times
+        all_consistent = True
+        first_diff = "none"
+        inspect_ok = True
+        all_ch_min = True
+        all_sent_min = True
+        all_mp4_untouched = True
+        any_differs_from_base = False
+        sent_reasons: list[str] = []
+        evidence_failures: list[str] = []
+        all_ran_steps: set[str] = set()
+        all_ran_build: set[str] = set()
+        all_dups: set[str] = set()
+        all_unexp: set[str] = set()
+        all_unobs: set[str] = set()
 
-        if not r_ch_min:
+        if proxy is not None and proxy.calls:
+            all_consistent = False
             all_ch_min = False
-        if not r_sent_min:
             all_sent_min = False
-            reason_bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
-            reason_bits.extend(rep_ev_ch_errs)
-            reason_bits.extend(rep_ev_s_errs)
-            if reason_bits:
-                sent_reasons.append(f"{rep_tag}{'; '.join(reason_bits)}")
+            msg = f"attempted network call(s) via proxy: {proxy.calls[:3]}"
+            evidence_failures.append(msg)
+            if first_diff == "none":
+                first_diff = msg
 
-    if not derived.film_changed and not derived.file_changed and not all_mp4_untouched:
-        notes.append("mp4 file(s) were rewritten on no-op/early-cutoff render")
+        # Pre-compute inspect_verified and decoded MP4s for every repetition in parallel
+        # (strictly AFTER all timed renders have finished so timing is never contested).
+        def _verify_rep(inc_d: Path) -> tuple[tuple[dict | None, list[str]], tuple[dict, list[str]]]:
+            iv = active_inc_runner.inspect_verified(
+                inc_d, chapters, require_inspect=require_inspect, extra_env=extra_env, unset_env=unset_env,
+            )
+            dv = _decode_all_mp4s(active_inc_runner, inc_d, chapters)
+            return iv, dv
 
-    wall_times = [ev.wall_seconds for _, ev, _, _ in rep_runs]
-    cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
-    last_inc_dir, last_ev, _, _ = rep_runs[-1]
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(rep_runs)))) as ver_ex:
+            rep_verifications = list(ver_ex.map(_verify_rep, [r[0] for r in rep_runs]))
 
-    res = ScenarioResult(
-        id=sc["id"],
-        name=sc["name"],
-        fixture=fixture.name,
-        variant=sc["variant"],
-        expectation=exp,
-        derived=derived,
-        ran_steps=sorted(all_ran_steps),
-        ran_build_steps=sorted(all_ran_build),
-        duplicate_steps=sorted(all_dups),
-        unexpected_steps=sorted(all_unexp),
-        missing_steps=[],
-        unobservable=sorted(all_unobs),
-        chapter_minimal=all_ch_min,
-        sentence_minimal=all_sent_min,
-        sentence_reason="ok" if all_sent_min else "; ".join(dict.fromkeys(sent_reasons)),
-        consistent=all_consistent,
-        first_diff=first_diff,
-        mp4_untouched=all_mp4_untouched,
-        differs_from_base=any_differs_from_base,
-        inspect_supported=inspect_ok,
-        wall_seconds=round(statistics.median(wall_times), 3),
-        all_wall_seconds=[round(t, 3) for t in wall_times],
-        cpu_seconds=round(statistics.median(cpu_times), 3),
-        all_cpu_seconds=[round(t, 3) for t in cpu_times],
-        wrapper_summary=dataclasses.asdict(last_ev.wrapper),
-        evidence_failures=list(dict.fromkeys(evidence_failures)),
-        build_order=build_order,
-        loadavg=_loadavg(),
-        critical_path=_critical_path(last_ev.proc.stderr),
-        notes=notes,
-    )
-    return res, last_inc_dir
+        for rep_idx, (inc_dir, ev, before_mp4_snap, after_mp4_snap) in enumerate(rep_runs):
+            rep_tag = f"rep{rep_idx}: " if repeat > 1 else ""
+            if before_mp4_snap != after_mp4_snap:
+                all_mp4_untouched = False
+
+            rep_insp_cached, rep_dec_cached = rep_verifications[rep_idx]
+            rep_cons, rep_diff, rep_insp_ok, inc_decoded = _compare_outputs(
+                active_inc_runner, inc_dir, active_clean_runner, clean_dir, chapters,
+                same_toolchain=True, extra_env=extra_env, unset_env=unset_env,
+                require_inspect_a=require_inspect, require_inspect_b=require_inspect,
+                insp_a_cached=rep_insp_cached,
+                decoded_a_cached=rep_dec_cached,
+                insp_b_cached=(clean_inspect, clean_insp_errs),
+                decoded_b_cached=(clean_decoded, clean_dec_errs),
+            )
+            if not rep_insp_ok:
+                inspect_ok = False
+            if not rep_cons:
+                all_consistent = False
+                if first_diff == "none":
+                    first_diff = f"{rep_tag}{rep_diff}"
+
+            rep_media_differs = _decoded_media_differs(inc_decoded, base_decoded)
+            if rep_media_differs:
+                any_differs_from_base = True
+            if exp.expect_differs_from_base and not clean_media_differs:
+                all_consistent = False
+                msg = "clean decoded media did not differ from base build"
+                if first_diff == "none":
+                    first_diff = f"{rep_tag}{msg}"
+                notes.append(f"{rep_tag}{msg}")
+            if (exp.expect_differs_from_base or clean_media_differs) and not rep_media_differs:
+                all_consistent = False
+                msg = "incremental decoded media did not differ from base build (not merely film.json)"
+                if first_diff == "none":
+                    first_diff = f"{rep_tag}{msg}"
+                notes.append(f"{rep_tag}{msg}")
+
+            (
+                r_steps,
+                r_build,
+                r_dups,
+                r_unexp,
+                _r_miss,
+                r_unobs,
+                r_ch_min,
+                r_sent_min,
+                r_sent_reason,
+            ) = _evaluate_minimality(ev.records, derived, before_mp4_snap, after_mp4_snap, chapters)
+            all_ran_steps.update(r_steps)
+            all_ran_build.update(r_build)
+            all_dups.update(r_dups)
+            all_unexp.update(r_unexp)
+            all_unobs.update(r_unobs)
+
+            rep_ev_ch_errs: list[str] = []
+            rep_ev_s_errs: list[str] = []
+
+            if not ev.times_append_ok:
+                rep_ev_ch_errs.append("times.jsonl was truncated or rewritten instead of append-only")
+
+            mut_errs = _check_folder_mutations(
+                ev.before_full_snap, ev.after_full_snap, derived, chapters,
+                offline_eleven=bool(sc.get("offline_eleven")),
+            )
+            rep_ev_ch_errs.extend(mut_errs)
+
+            wrap_ch_errs, wrap_s_errs = _check_wrapper_evidence(ev.wrapper, derived, ev.records)
+            rep_ev_ch_errs.extend(wrap_ch_errs)
+            rep_ev_s_errs.extend(wrap_s_errs)
+
+            if not derived.permitted_costly and ev.cpu_seconds > cpu_limit:
+                rep_ev_ch_errs.append(
+                    f"cpu {ev.cpu_seconds:.2f}s > nothing-permitted limit {cpu_limit:.2f}s (noop_ref={base_noop_cpu:.2f}s)"
+                )
+
+            if sc.get("offline_eleven"):
+                eleven_after = _dir_manifest(inc_dir / "elevenlabs_cache")
+                if eleven_after != eleven_before:
+                    all_consistent = False
+                    msg = "elevenlabs_cache was modified during offline render"
+                    rep_ev_ch_errs.append(msg)
+                    if first_diff == "none":
+                        first_diff = f"{rep_tag}{msg}"
+                if "elevenlabs characters newly paid for:" in ev.proc.stdout and "newly paid for: 0" not in ev.proc.stdout:
+                    all_consistent = False
+                    rep_ev_ch_errs.append(f"unexpected paid ElevenLabs output: {ev.proc.stdout.strip()}")
+
+            if rep_ev_ch_errs:
+                r_ch_min = False
+                r_sent_min = False
+                for e in rep_ev_ch_errs:
+                    evidence_failures.append(f"{rep_tag}{e}")
+            if rep_ev_s_errs:
+                r_sent_min = False
+                for e in rep_ev_s_errs:
+                    evidence_failures.append(f"{rep_tag}{e}")
+
+            if not r_ch_min:
+                all_ch_min = False
+            if not r_sent_min:
+                all_sent_min = False
+                reason_bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
+                reason_bits.extend(rep_ev_ch_errs)
+                reason_bits.extend(rep_ev_s_errs)
+                if reason_bits:
+                    sent_reasons.append(f"{rep_tag}{'; '.join(reason_bits)}")
+
+        if proxy is not None and proxy.calls:
+            all_consistent = False
+            all_ch_min = False
+            all_sent_min = False
+            msg = f"attempted network call(s) via proxy: {proxy.calls[:3]}"
+            if msg not in evidence_failures:
+                evidence_failures.append(msg)
+            if first_diff == "none":
+                first_diff = msg
+
+        if not derived.film_changed and not derived.file_changed and not all_mp4_untouched:
+            notes.append("mp4 file(s) were rewritten on no-op/early-cutoff render")
+
+        wall_times = [ev.wall_seconds for _, ev, _, _ in rep_runs]
+        cpu_times = [ev.cpu_seconds for _, ev, _, _ in rep_runs]
+        last_inc_dir, last_ev, _, _ = rep_runs[-1]
+
+        res = ScenarioResult(
+            id=sc["id"],
+            name=sc["name"],
+            fixture=fixture.name,
+            variant=sc["variant"],
+            expectation=exp,
+            derived=derived,
+            ran_steps=sorted(all_ran_steps),
+            ran_build_steps=sorted(all_ran_build),
+            duplicate_steps=sorted(all_dups),
+            unexpected_steps=sorted(all_unexp),
+            missing_steps=[],
+            unobservable=sorted(all_unobs),
+            chapter_minimal=all_ch_min,
+            sentence_minimal=all_sent_min,
+            sentence_reason="ok" if all_sent_min else "; ".join(dict.fromkeys(sent_reasons)),
+            consistent=all_consistent,
+            first_diff=first_diff,
+            mp4_untouched=all_mp4_untouched,
+            differs_from_base=any_differs_from_base,
+            inspect_supported=inspect_ok,
+            wall_seconds=round(statistics.median(wall_times), 3),
+            all_wall_seconds=[round(t, 3) for t in wall_times],
+            cpu_seconds=round(statistics.median(cpu_times), 3),
+            all_cpu_seconds=[round(t, 3) for t in cpu_times],
+            wrapper_summary=dataclasses.asdict(last_ev.wrapper),
+            evidence_failures=list(dict.fromkeys(evidence_failures)),
+            build_order=build_order,
+            loadavg=_loadavg(),
+            critical_path=_critical_path(last_ev.proc.stderr),
+            notes=notes,
+        )
+        return res, last_inc_dir
+    finally:
+        if proxy_ctx is not None:
+            proxy_ctx.__exit__(None, None, None)
 
 
 def _format_table(results: list[ScenarioResult]) -> str:
@@ -2934,16 +3648,27 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     primary_fixture = (args.film or (FIXTURES / "five-chapter")).resolve()
+    screen_fixture = (FIXTURES / "five-chapter-screen").resolve()
     figure_fixture = (FIXTURES / "figure").resolve()
     wanted = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
-    scenarios = _build_scenarios(primary_fixture, figure_fixture, args.eleven_cache, args.seed, only=wanted)
+    scenarios = _build_scenarios(
+        primary_fixture, screen_fixture, figure_fixture, args.eleven_cache, args.seed, only=wanted,
+    )
     if not scenarios:
         print(f"check.py: no scenarios match --only {args.only!r}", file=sys.stderr)
         return 2
 
     # Pick one eligible scenario to run in reversed build order (clean-first)
     reversed_id = next(
-        (sc["id"] for sc in scenarios if not sc.get("unavailable") and "mutate_tool" not in sc and sc["id"] not in ("l", "m")),
+        (
+            sc["id"] for sc in scenarios
+            if not sc.get("unavailable")
+            and "mutate_tool" not in sc
+            and not sc.get("expect_refusal")
+            and not sc.get("sigkill_resume")
+            and not sc.get("concurrent_renders")
+            and sc["id"] not in ("l", "m")
+        ),
         None,
     )
 
@@ -2953,6 +3678,14 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="ve-inc-") as td:
         work_root = Path(td)
         env_roots: list[Path] = []
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _on_term(signum, frame) -> None:
+            for er in env_roots:
+                _cleanup_isolated_env(er)
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, _on_term)
         try:
             env_inc_a = work_root / "ei_a"
             env_cln_a = work_root / "ec_a"
@@ -2987,6 +3720,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if res_a.unavailable or res_b.unavailable or inc_a is None or inc_b is None:
                         against_pairs.append((res_a, res_b, False, f"unavailable: {res_a.unavailable or res_b.unavailable}", False))
+                    elif sc.get("expect_refusal"):
+                        eq_ref = (res_a.consistent and res_b.consistent)
+                        against_pairs.append((res_a, res_b, eq_ref, "none" if eq_ref else "refusal mismatch", True))
                     else:
                         meta = _parse_plan_meta(sc["fixture"].resolve())
                         extra_env = {"PAPERSHOP_SECRETS": "/nonexistent/no-elevenlabs-secrets.json"} if sc.get("offline_eleven") else None
@@ -3019,6 +3755,7 @@ def main(argv: list[str] | None = None) -> int:
                             flush=True,
                         )
         finally:
+            signal.signal(signal.SIGTERM, prev_sigterm)
             for er in env_roots:
                 _cleanup_isolated_env(er)
 
