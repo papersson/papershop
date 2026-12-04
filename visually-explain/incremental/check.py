@@ -1134,8 +1134,9 @@ class ToolRunner:
 
     def framemd5(self, mp4: Path, stream: str) -> list[tuple[str, str]]:
         """Decoded per-frame (or per-packet) hashes via ffmpeg's framemd5 muxer (128-bit murmur3 for video, md5 for audio)."""
+        extra = ["-threads", "2"] if stream == "v" else []
         hash_args = ["-hash", "murmur3"] if stream == "v" else []
-        cmd = [*self._ffmpeg, "-v", "error", "-i", str(mp4), "-map", f"0:{stream}", "-f", "framemd5", *hash_args, "-"]
+        cmd = [*self._ffmpeg, "-v", "error", *extra, "-i", str(mp4), "-map", f"0:{stream}", "-f", "framemd5", *hash_args, "-"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
         out = []
         for line in proc.stdout.splitlines():
@@ -1925,8 +1926,16 @@ def _outputs_byte_equal(dir_a: Path, dir_b: Path, chapters: int) -> bool:
     return True
 
 
+_MP4_DECODE_LOCK = threading.Lock()
+_MP4_DECODE_CACHE: dict[tuple[tuple[str, ...], str], tuple[list[tuple[str, str]], str]] = {}
+
+
 def _decode_all_mp4s(runner: ToolRunner, film_dir: Path, chapters: int) -> tuple[dict[str, tuple[list[tuple[str, str]], str]], list[str]]:
-    """Always decode every delivered MP4 (ch1..chN.mp4 and film.mp4) via framemd5 (video) and md5 (audio)."""
+    """Decode every delivered MP4 (ch1..chN.mp4 and film.mp4) via framemd5 (video) and md5 (audio).
+
+    Memoizes decoded streams strictly by (ffmpeg_exe, mp4_sha256): every distinct MP4 byte sequence
+    is decoded by ffmpeg, while byte-identical MP4s across repetitions/bases avoid redundant decodes.
+    """
     mp4s = [*(f"ch{n}.mp4" for n in range(1, chapters + 1)), "film.mp4"]
     decoded: dict[str, tuple[list[tuple[str, str]], str]] = {}
     errs: list[str] = []
@@ -1935,11 +1944,19 @@ def _decode_all_mp4s(runner: ToolRunner, film_dir: Path, chapters: int) -> tuple
         p = film_dir / name
         if not p.is_file():
             return name, None, [f"{name}: missing"]
-        try:
-            vf = runner.framemd5(p, "v")
-            am = runner.audio_md5(p)
-        except Exception as e:
-            return name, None, [f"{name}: decode failed ({e})"]
+        key = (tuple(runner._ffmpeg), _sha256_file(p))
+        with _MP4_DECODE_LOCK:
+            cached = _MP4_DECODE_CACHE.get(key)
+        if cached is None:
+            try:
+                vf = runner.framemd5(p, "v")
+                am = runner.audio_md5(p)
+            except Exception as e:
+                return name, None, [f"{name}: decode failed ({e})"]
+            cached = (vf, am)
+            with _MP4_DECODE_LOCK:
+                _MP4_DECODE_CACHE[key] = cached
+        vf, am = cached
         local_errs = []
         if not vf:
             local_errs.append(f"{name}: decoded 0 video frames")
@@ -1947,7 +1964,7 @@ def _decode_all_mp4s(runner: ToolRunner, film_dir: Path, chapters: int) -> tuple
             local_errs.append(f"{name}: empty audio md5")
         return name, (vf, am), local_errs
 
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(mp4s)))) as ex:
+    with ThreadPoolExecutor(max_workers=min(3, max(1, len(mp4s)))) as ex:
         for name, val, local_errs in ex.map(_one, mp4s):
             errs.extend(local_errs)
             if val is not None:
@@ -3504,7 +3521,7 @@ def _run_scenario(
             dv = _decode_all_mp4s(active_inc_runner, inc_d, chapters)
             return iv, dv
 
-        with ThreadPoolExecutor(max_workers=min(4, max(1, len(rep_runs)))) as ver_ex:
+        with ThreadPoolExecutor(max_workers=min(3, max(1, len(rep_runs)))) as ver_ex:
             rep_verifications = list(ver_ex.map(_verify_rep, [r[0] for r in rep_runs]))
 
         for rep_idx, (inc_dir, ev, before_mp4_snap, after_mp4_snap) in enumerate(rep_runs):
