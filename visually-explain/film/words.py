@@ -8,7 +8,8 @@ nothing else: spoken sentences are kept only in the folder of the film they were
 """
 from __future__ import annotations
 
-import fcntl, hashlib, json, os, re, socket, struct, subprocess, sys, threading, time
+import base64, fcntl, hashlib, json, math, os, re, shutil, socket, ssl, struct, subprocess, sys, threading, time
+import urllib.error, urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,6 +19,24 @@ RATE = 24_000  # samples a second, the voice's own
 VOICE = "af_heart"
 SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0 the fastest
               # fifteen words of five-minute films ran 273 a minute, faster than a person explaining
+LOCAL_WPM = 162  # measured on five sentences of one film (4 Dec 2026)
+ELEVEN_MODEL = "eleven_v4"
+ELEVEN_STABILITY = 0.5
+ELEVEN_SIMILARITY = 0.75
+# ElevenLabs presets: name -> (voice_id, measured words per minute). All on ELEVEN_MODEL with no speed setting.
+ELEVEN_PRESETS = {
+    "spuds": ("NOpBlnGInO9m6vDvFkFC", 123),
+    "jon": ("MFZUKuGQUsGJPQjTS4wC", 144),
+    "max": ("Gfpl8Yo74Is0W6cPUWWT", 133),
+}
+ELEVEN_DEFAULT = "spuds"
+ELEVEN_DEFAULT_WPM = min(wpm for _, wpm in ELEVEN_PRESETS.values())  # slowest preset until measured
+ELEVEN_API = "https://api.elevenlabs.io/v1"
+ELEVEN_CONCURRENCY = 2  # the account allows three; keep one spare
+ELEVEN_RETRY_409 = 2.0  # s before retrying a 409 once (first library-voice addition race)
+CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/certs/ca-bundle.crt")
+NO_KEY = ("no ElevenLabs key, and this sentence is not in elevenlabs_cache/ yet; "
+          "set ELEVENLABS_API_KEY in your environment or unlock secrets/secrets.json with `script/secrets` (see `script/doctor`)")
 ONNX_REPO, ONNX_REV = "onnx-community/Kokoro-82M-v1.0-ONNX-timestamped", "dd4401a9add81ac692d20e240d22ec9dda82cc29"
 KOKORO_REPO, KOKORO_REV = "hexgrad/Kokoro-82M", "f3ff3571791e39611d31c381e3a41a3af07b4987"
 STEP = 600  # samples per unit of the predicted durations: the decoder makes 600 samples (25 ms) per unit
@@ -41,6 +60,138 @@ FALL = 10 ** (-35 / 20)
 HOP = RATE // 100  # 10 ms windows for that level
 
 
+class VoiceError(RuntimeError):
+    """A plain one-line refusal from the voice layer (missing key, bad voice.txt, alignment mismatch, HTTP/TLS)."""
+
+
+@dataclass(frozen=True)
+class VoiceConfig:
+    """The voice chosen for a film: local Kokoro (default) or ElevenLabs (opt-in, kept in voice.txt)."""
+    engine: str = "local"
+    preset: str | None = None
+    voice_id: str = VOICE
+    model: str = ""
+    stability: float = ELEVEN_STABILITY
+    similarity_boost: float = ELEVEN_SIMILARITY
+    wpm: int = LOCAL_WPM
+
+    @property
+    def is_local(self) -> bool:
+        return self.engine == "local"
+
+    @property
+    def pace(self) -> float:
+        return self.wpm / LOCAL_WPM
+
+    def cache_id(self) -> str:
+        if self.is_local:
+            return "local"
+        return json.dumps(["elevenlabs", self.voice_id, self.model, self.stability, self.similarity_boost])
+
+    def format(self) -> str:
+        if self.is_local:
+            return "local"
+        who = self.preset or self.voice_id
+        return f"elevenlabs {who} {self.model} stability={self.stability:g} similarity_boost={self.similarity_boost:g}"
+
+
+LOCAL = VoiceConfig()
+
+
+def _resolve_eleven(who: str, model: str = ELEVEN_MODEL, stability: float = ELEVEN_STABILITY,
+                    similarity_boost: float = ELEVEN_SIMILARITY) -> VoiceConfig:
+    low = who.lower()
+    if low in ELEVEN_PRESETS:
+        vid, wpm = ELEVEN_PRESETS[low]
+        preset = low
+    elif re.fullmatch(r"[A-Za-z0-9_-]+", who):
+        vid, wpm, preset = who, ELEVEN_DEFAULT_WPM, None
+    else:
+        raise VoiceError(f"invalid ElevenLabs voice {who!r}; use {', '.join(ELEVEN_PRESETS)} or a voice id")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", model):
+        raise VoiceError(f"invalid ElevenLabs model {model!r}")
+    for name, val in (("stability", stability), ("similarity_boost", similarity_boost)):
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or not 0.0 <= val <= 1.0:
+            raise VoiceError(f"{name} must be a number between 0 and 1, not {val!r}")
+    return VoiceConfig("elevenlabs", preset, vid, model, float(stability), float(similarity_boost), wpm)
+
+
+def parse_voice(spec: str | None) -> VoiceConfig:
+    """Parse a `--voice` flag value: local, elevenlabs, elevenlabs:<preset>, or elevenlabs:<voice id>."""
+    if spec is None or spec == "local":
+        return LOCAL
+    if spec == "elevenlabs":
+        return _resolve_eleven(ELEVEN_DEFAULT)
+    if spec.startswith("elevenlabs:"):
+        who = spec.split(":", 1)[1]
+        if not who:
+            raise VoiceError(f"missing voice after 'elevenlabs:'; use elevenlabs, "
+                             f"{', '.join(f'elevenlabs:{k}' for k in ELEVEN_PRESETS)}, or elevenlabs:<voice_id>")
+        return _resolve_eleven(who)
+    raise VoiceError(f"unknown voice {spec!r}; use local, elevenlabs, "
+                     f"{', '.join(f'elevenlabs:{k}' for k in ELEVEN_PRESETS)}, or elevenlabs:<voice_id>")
+
+
+def parse_voice_file(text: str) -> VoiceConfig:
+    """Read a film's one-line voice.txt: `local` or `elevenlabs <preset|id> [model] [stability=…] [similarity_boost=…]`."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return LOCAL
+    if len(lines) > 1:
+        raise VoiceError("voice.txt must be one line")
+    parts = lines[0].split()
+    if parts[0] == "local":
+        if len(parts) > 1:
+            raise VoiceError("local voice takes no settings")
+        return LOCAL
+    if parts[0] != "elevenlabs":
+        raise VoiceError(f"unknown voice engine {parts[0]!r}; expected local or elevenlabs")
+    rest = parts[1:]
+    who = rest.pop(0) if rest and "=" not in rest[0] else ELEVEN_DEFAULT
+    model = rest.pop(0) if rest and "=" not in rest[0] else ELEVEN_MODEL
+    opts: dict[str, float] = {}
+    for tok in rest:
+        if "=" not in tok:
+            raise VoiceError(f"unexpected token {tok!r} in voice.txt; settings are stability=<0..1> similarity_boost=<0..1>")
+        k, v = tok.split("=", 1)
+        if k == "speed":
+            raise VoiceError("speed is not supported (eleven_v4 ignores it and the voice is never sped up)")
+        if k not in ("stability", "similarity_boost"):
+            raise VoiceError(f"unknown voice setting {k!r}; expected stability or similarity_boost")
+        if k in opts:
+            raise VoiceError(f"duplicate voice setting {k!r}")
+        try:
+            fv = float(v)
+        except ValueError:
+            raise VoiceError(f"{k} must be a number between 0 and 1, not {v!r}") from None
+        opts[k] = fv
+    return _resolve_eleven(who, model, opts.get("stability", ELEVEN_STABILITY),
+                           opts.get("similarity_boost", ELEVEN_SIMILARITY))
+
+
+def read_voice(root: Path) -> VoiceConfig:
+    """The film's voice from `<root>/voice.txt`, or LOCAL when absent."""
+    p = root / "voice.txt"
+    if not p.is_file():
+        return LOCAL
+    try:
+        return parse_voice_file(p.read_text())
+    except VoiceError as e:
+        raise VoiceError(f"{p}: {e}") from None
+    except (OSError, UnicodeDecodeError) as e:
+        raise VoiceError(f"{p} cannot be read: {e}") from None
+
+
+def write_voice(root: Path, voice: VoiceConfig) -> Path:
+    """Write `<root>/voice.txt` atomically."""
+    p = root / "voice.txt"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.write_text(voice.format() + "\n")
+    os.replace(tmp, p)
+    return p
+
+
 @dataclass(frozen=True)
 class Spoken:
     samples: np.ndarray  # mono float32 at RATE, starting at the first sound and ending at the last
@@ -52,19 +203,219 @@ class Spoken:
         return len(self.samples) / RATE
 
 
-def speak(text: str, words: tuple[str, ...], keep: Path) -> Spoken:
+def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict:
+    """The ElevenLabs request body: model_id, voice_settings (never speed), text, and previous_text when given."""
+    body = {
+        "text": text,
+        "model_id": voice.model,
+        "voice_settings": {
+            "stability": voice.stability,
+            "similarity_boost": voice.similarity_boost,
+        },
+    }
+    if previous_text:
+        body["previous_text"] = previous_text
+    return body
+
+
+def eleven_cache_key(voice_id: str, body: dict) -> str:
+    """16 hex chars of sha256(json.dumps([voice_id, body], sort_keys=True)): matches paid cache entries."""
+    return hashlib.sha256(json.dumps([voice_id, body], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def secrets_file() -> Path:
+    """papershop's sops-encrypted secrets (script/secrets): PAPERSHOP_SECRETS, else this checkout's own."""
+    return Path(os.environ.get("PAPERSHOP_SECRETS") or Path(__file__).parents[2] / "secrets" / "secrets.json")
+
+
+def eleven_key() -> str | None:
+    """The ElevenLabs API key from ELEVENLABS_API_KEY or decrypted from secrets/secrets.json; never printed."""
+    if val := os.environ.get("ELEVENLABS_API_KEY"):
+        return val.strip() or None
+    f = secrets_file()
+    sops = shutil.which("sops") or str(f.parents[1] / ".cache" / "tools" / "secrets" / "bin" / "sops")
+    if not f.is_file() or not Path(sops).is_file():
+        return None
+    try:
+        r = subprocess.run([sops, "decrypt", "--extract", '["ELEVENLABS_API_KEY"]', str(f)],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    return (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """TLS context that works inside the Nix shell without SSL_CERT_FILE set: env var, system bundles, default."""
+    env_ca = os.environ.get("SSL_CERT_FILE")
+    if env_ca and os.path.isfile(env_ca):
+        return ssl.create_default_context(cafile=env_ca)
+    for bundle in CA_BUNDLES:
+        if os.path.isfile(bundle):
+            return ssl.create_default_context(cafile=bundle)
+    return ssl.create_default_context()
+
+
+_ELEVEN_GATE = threading.Semaphore(ELEVEN_CONCURRENCY)
+_ELEVEN_META_LOCK = threading.Lock()
+_VOICE_LOCKS: dict[str, threading.Lock] = {}
+_VOICE_WARMED: set[str] = set()
+_CACHE_LOCKS: dict[Path, threading.Lock] = {}
+
+
+def _voice_lock(voice_id: str) -> threading.Lock:
+    with _ELEVEN_META_LOCK:
+        return _VOICE_LOCKS.setdefault(voice_id, threading.Lock())
+
+
+def _cache_lock(path: Path) -> threading.Lock:
+    with _ELEVEN_META_LOCK:
+        return _CACHE_LOCKS.setdefault(path, threading.Lock())
+
+
+def _eleven_post(url: str, key: str, body: dict) -> dict:
+    """One POST to ElevenLabs using stdlib urllib; never includes the key in any error message."""
+    req = urllib.request.Request(
+        url,
+        method="POST",
+        headers={"xi-api-key": key, "Content-Type": "application/json"},
+        data=json.dumps(body).encode(),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=300, context=_ssl_context()) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail", {})
+            msg = detail.get("message") if isinstance(detail, dict) else str(detail)
+        except Exception:
+            msg = e.reason
+        err = VoiceError(f"ElevenLabs refused the request ({e.code}): {' '.join(str(msg).split())}")
+        err.code = e.code
+        raise err from None
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLError):
+            raise VoiceError(
+                f"TLS verification failed for api.elevenlabs.io ({e.reason}); "
+                f"set SSL_CERT_FILE to a CA certificate bundle (e.g. {CA_BUNDLES[0]})"
+            ) from None
+        raise VoiceError(f"could not reach api.elevenlabs.io ({e.reason})") from None
+    except ssl.SSLError as e:
+        raise VoiceError(
+            f"TLS verification failed for api.elevenlabs.io ({e}); "
+            f"set SSL_CERT_FILE to a CA certificate bundle (e.g. {CA_BUNDLES[0]})"
+        ) from None
+
+
+def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None) -> dict:
+    """Fetch one sentence from ElevenLabs: at most ELEVEN_CONCURRENCY in flight, first call for a voice alone,
+    and one retry after ELEVEN_RETRY_409 on HTTP 409."""
+    key = (key_fn or eleven_key)()
+    if not key:
+        raise VoiceError(NO_KEY)
+    url = f"{ELEVEN_API}/text-to-speech/{voice.voice_id}/with-timestamps?output_format=pcm_24000"
+
+    def call_once() -> dict:
+        for attempt in range(2):
+            with _ELEVEN_GATE:
+                try:
+                    return _eleven_post(url, key, body)
+                except VoiceError as e:
+                    if getattr(e, "code", None) == 409 and attempt == 0:
+                        pass
+                    else:
+                        raise
+            time.sleep(ELEVEN_RETRY_409)
+        raise AssertionError("unreachable")
+
+    if voice.voice_id not in _VOICE_WARMED:
+        with _voice_lock(voice.voice_id):
+            if voice.voice_id not in _VOICE_WARMED:
+                resp = call_once()
+                _VOICE_WARMED.add(voice.voice_id)
+                return resp
+    return call_once()
+
+
+def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
+    """Turn ElevenLabs' JSON answer (24 kHz 16-bit PCM + character alignment) into (audio, tokens)."""
+    if not isinstance(resp, dict) or "audio_base64" not in resp or "alignment" not in resp:
+        raise VoiceError("ElevenLabs returned a response without audio_base64 or alignment")
+    al = resp.get("alignment") or {}
+    chars = al.get("characters")
+    starts = al.get("character_start_times_seconds")
+    ends = al.get("character_end_times_seconds")
+    if not isinstance(chars, list) or "".join(chars) != text:
+        got = "".join(chars) if isinstance(chars, list) else ""
+        raise VoiceError(f"ElevenLabs aligned {got!r} instead of {text!r}")
+    if not isinstance(starts, list) or not isinstance(ends, list) or len(starts) != len(chars) or len(ends) != len(chars):
+        raise VoiceError("ElevenLabs alignment timestamps do not match its characters")
+    try:
+        pcm = base64.b64decode(resp["audio_base64"])
+        if len(pcm) % 2:
+            raise ValueError("odd number of PCM bytes")
+        audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768.0
+    except Exception as e:
+        raise VoiceError(f"ElevenLabs returned unreadable PCM audio ({e})") from None
+    toks = []
+    i = 0
+    while i < len(chars):
+        if chars[i].isalnum():
+            j = i
+            while j < len(chars) and (chars[j].isalnum() or (chars[j] in "'’-" and j + 1 < len(chars) and chars[j + 1].isalnum())):
+                j += 1
+            # Add LAG so finish()'s `- LAG` (for Kokoro) cancels out, while keeping silence trim and end snap.
+            toks.append((text[i:j], float(starts[i]) + LAG, float(ends[j - 1]) + LAG))
+            i = j
+        else:
+            i += 1
+    return audio, toks
+
+
+def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_dir: Path,
+                on_paid=None, key_fn=None) -> tuple[np.ndarray, list]:
+    """One sentence spoken by ElevenLabs, cached as raw JSON in `<film>/elevenlabs_cache/`."""
+    body = eleven_body(voice, text, previous_text)
+    cf = cache_dir / f"{eleven_cache_key(voice.voice_id, body)}.json"
+    with _cache_lock(cf.resolve()):
+        if cf.is_file():
+            try:
+                resp = json.loads(cf.read_text())
+            except (OSError, ValueError) as e:
+                raise VoiceError(f"broken cache entry {cf}: {e}") from None
+            return _decode_eleven(text, resp)
+        resp = _eleven_request(voice, body, key_fn=key_fn)
+        audio, tokens = _decode_eleven(text, resp)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = cf.with_name(f".{cf.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(resp))
+        os.replace(tmp, cf)
+        if on_paid:
+            on_paid(len(text))
+        return audio, tokens
+
+
+def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
+          previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
     The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
-    cache) under a key made from the text, the voice and the model revisions, so a redo speaks only the
-    sentences that changed. Call it from many threads at once to speak many sentences at once: each
-    call is one request to the pool."""
-    key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
+    cache) under a key made from the engine, text, voice and settings (or model revisions for local),
+    so a redo speaks only the sentences that changed and local/ElevenLabs caches never collide."""
+    if voice is None or voice.is_local:
+        key = hashlib.sha256(json.dumps([text, VOICE, SPEED, ONNX_REV, KOKORO_REV]).encode()).hexdigest()
+    else:
+        key = hashlib.sha256(json.dumps([
+            "elevenlabs", voice.voice_id, voice.model, voice.stability, voice.similarity_boost, text, previous_text,
+        ]).encode()).hexdigest()
     path = keep / f"{key[:40]}.npz"
     try:
         with np.load(path) as z:
             audio, tokens = z["audio"], [tuple(t) for t in json.loads(str(z["tokens"]))]
     except (FileNotFoundError, ValueError, KeyError, OSError):
-        audio, tokens = _ask(text)
+        if voice is None or voice.is_local:
+            audio, tokens = _ask(text)
+        else:
+            cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
+            audio, tokens = _ask_eleven(text, voice, previous_text, cache_dir, on_paid=on_paid, key_fn=key_fn)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
         with open(tmp, "wb") as f:

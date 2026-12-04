@@ -47,15 +47,38 @@ def log(entry) -> None:
 class Film:
     """What one film's steps share: its folder, its clock, its drawings, the voice and the cores."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, voice: words.VoiceConfig = words.LOCAL):
         self.f, self.steps, self.drawings = Folder(root), {}, {}
+        self.voice = voice
         self.plan, self.look = None, None
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
+        self._paid, self._paid_lock = 0, threading.Lock()
+        self._key_lock, self._key_loaded, self._key_value = threading.Lock(), False, None
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
         self.sentences, self.said = asyncio.PriorityQueue(), {}
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
+
+    @property
+    def paid(self) -> int:
+        with self._paid_lock:
+            return self._paid
+
+    def close(self) -> None:
+        for v in self.voices:
+            v.cancel()
+
+    def _on_paid(self, chars: int) -> None:
+        with self._paid_lock:
+            self._paid += chars
+
+    def _get_key(self) -> str | None:
+        with self._key_lock:
+            if not self._key_loaded:
+                self._key_value = words.eleven_key()
+                self._key_loaded = True
+            return self._key_value
 
     async def step(self, name: str, work, after=()):
         start = time.monotonic()
@@ -76,24 +99,35 @@ class Film:
         return (f"the film waited longest on {worst}: {took(worst):.1f} s of {self.steps[last][1] - self.f.t0:.1f} s "
                 f"(path: {' < '.join(path)})")
 
-    def say(self, n: int, text: str) -> asyncio.Future:
+    def say(self, n: int, text: str, previous_text: str | None = None) -> asyncio.Future:
         """The sentence spoken, once however often it is asked for: a repaired chapter's lines come again,
         and only the sentences that changed are new."""
-        if text not in self.said:
-            self.said[text] = asyncio.get_running_loop().create_future()
-            self.sentences.put_nowait((n, len(self.said), text, self.said[text]))
-        return self.said[text]
+        prev = None if self.voice.is_local else previous_text
+        key = text if self.voice.is_local else (text, prev)
+        if key not in self.said:
+            self.said[key] = asyncio.get_running_loop().create_future()
+            self.sentences.put_nowait((n, len(self.said), text, prev, self.said[key]))
+        return self.said[key]
 
     def line(self, n: int, line: str) -> None:
-        """A line of chapter n as it is written: a sentence goes to the voice at once."""
-        if line.startswith("S "):
+        """A line of chapter n as it is written: a local sentence goes to the voice at once. A paid ElevenLabs
+        voice waits until the chapter parses, so refused drafts are never paid for and previous_text matches render."""
+        if self.voice.is_local and line.startswith("S "):
             self.say(n, story.unmarked(line[2:].strip()))
 
     async def _voice(self):
         while True:
-            *_, text, done = await self.sentences.get()
+            *_, text, prev, done = await self.sentences.get()
             try:
-                done.set_result(await asyncio.to_thread(words.speak, text, story.split_words(text), self.f.cache / "voice"))
+                if self.voice.is_local:
+                    res = await asyncio.to_thread(words.speak, text, story.split_words(text), self.f.cache / "voice")
+                else:
+                    res = await asyncio.to_thread(
+                        words.speak, text, story.split_words(text), self.f.cache / "voice",
+                        voice=self.voice, previous_text=prev, eleven_cache=self.f.root / "elevenlabs_cache",
+                        on_paid=self._on_paid, key_fn=self._get_key,
+                    )
+                done.set_result(res)
             except Exception as e:
                 done.set_exception(e)
 
@@ -200,13 +234,15 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
     ids = sorted(story.named(ch) & set(film.plan.cast))
-    said = asyncio.gather(*(film.say(n, s.text) for s in ch.sentences))
+    said = asyncio.gather(*(film.say(n, s.text, ch.sentences[i - 1].text if i else None)
+                            for i, s in enumerate(ch.sentences)))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
     k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
                    *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
                    *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
-                                                       and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []))
+                                                       and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []),
+                   *(() if film.voice.is_local else (film.voice.cache_id(),)))
     entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
     if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
@@ -250,12 +286,29 @@ async def finish(film: Film, entries: list[Path]) -> None:
     log(film.waited_on("film"))
 
 
-def warm() -> None:
+def warm(voice: words.VoiceConfig = words.LOCAL) -> None:
     """Start what takes long to start before anything is known: writers for the plan, the chapters and
-    the drawings, and the voice pool (13 s cold)."""
+    the drawings, and the local voice pool (13 s cold) when the film uses it."""
     writers.warm()
     writers.warm(DRAWER)
-    threading.Thread(target=words.start, daemon=True).start()
+    if voice.is_local:
+        threading.Thread(target=words.start, daemon=True).start()
+
+
+def voice_of(spec: str | None) -> words.VoiceConfig:
+    """`--voice` as a VoiceConfig, or a plain one-line SystemExit."""
+    try:
+        return words.parse_voice(spec)
+    except words.VoiceError as e:
+        raise SystemExit(f"film: {e}") from None
+
+
+def folder_voice(root: Path) -> words.VoiceConfig:
+    """The film's kept voice (`voice.txt`, or local when absent), or a refusal."""
+    try:
+        return words.read_voice(root)
+    except words.VoiceError as e:
+        raise refused(str(e)) from None
 
 
 def ways_of(ways: str | None) -> tuple[str, ...]:
@@ -280,12 +333,17 @@ def given_up(whose: str, r: story.Refusal) -> SystemExit:
 
 
 async def make(request: str, minutes: int, out: Path, source: str | None = None, audience: str | None = None,
-               ways: str | None = None) -> None:
+               ways: str | None = None, voice: str | None = None) -> None:
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
-    warm()
-    film, loop = Film(out), asyncio.get_running_loop()
+    voice_ = voice_of(voice)
+    warm(voice_)
+    film, loop = Film(out, voice_), asyncio.get_running_loop()
     # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
     film.f.write("request.txt", request + "\n")
+    if voice is not None:
+        words.write_voice(film.f.root, voice_)
+    else:
+        (film.f / "voice.txt").unlink(missing_ok=True)
     if source is not None:
         film.f.write("source.txt", source)
     else:
@@ -334,6 +392,8 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         except story.Refusal as r:  # the chapter writers were told; a whole film is not written again for this
             log({"what": "request", "refused": r.reason})
     await finish(film, [e for _, e in done])
+    if not film.voice.is_local:
+        log(f"elevenlabs characters newly paid for: {film.paid}")
 
 
 FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
@@ -497,7 +557,16 @@ class Lints:
         d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
              for i in sorted(story.named(ch) & set(plan.cast))}
         with ThreadPoolExecutor(words.WORKERS) as pool:
-            said = list(pool.map(lambda x: words.speak(x.text, story.split_words(x.text), f.cache / "voice"), ch.sentences))
+            if self.film.voice.is_local:
+                said = list(pool.map(lambda x: words.speak(x.text, story.split_words(x.text), f.cache / "voice"), ch.sentences))
+            else:
+                pairs = [(s.text, ch.sentences[i - 1].text if i else None) for i, s in enumerate(ch.sentences)]
+                said = list(pool.map(
+                    lambda p: words.speak(p[0], story.split_words(p[0]), f.cache / "voice", voice=self.film.voice,
+                                          previous_text=p[1], eleven_cache=f.root / "elevenlabs_cache",
+                                          on_paid=self.film._on_paid, key_fn=self.film._get_key),
+                    pairs,
+                ))
         every = tuple(c for s in seens for x in (ch if s is seens[n - 1] else s.ch).sentences for c in x.changes)
         now = [lint.Seen(plan, ch, stage.stage(ch, plan, d, said, cast.look(plan), every), d, s.start, said)
                if s is seens[n - 1] else s for s in seens]
@@ -539,8 +608,9 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     film with a figure, the writer is told the figure's parts and may name new ones, which the drawer adds
     (grow) before anything is written; a note it cannot meet stops with one line (stop) and changes nothing."""
     folder_of(root)  # no folder: one line, before a writer is started
-    warm()
-    film = Film(root)
+    voice_ = folder_voice(root)
+    warm(voice_)
+    film = Film(root, voice_)
     plan = film.plan = film.f.plan()
     if not 1 <= n <= len(plan.heads):
         raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
@@ -609,6 +679,8 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
     done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
     await finish(film, [e for _, e in done])
+    if not film.voice.is_local:
+        log(f"elevenlabs characters newly paid for: {film.paid}")
     if lints:
         say(await line)
         lints.flush()
@@ -720,21 +792,37 @@ def output(out: Path) -> Path:
     return out
 
 
-async def render(root: Path, only: int | None = None) -> None:
+async def render(root: Path, only: int | None = None, voice: str | None = None) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
-    not change keeps its voice, and a chapter that did not change its file."""
-    plan, chapters, drawn = from_disk(folder_of(root), only, held=True)
-    film = Film(root)
-    film.plan, film.look = plan, cast.look(plan)
-    film.every = _every(from_disk(film.f)[1] if only else chapters)
-    for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
-        film.draw(plan.cast[i], plan, drawn.get(i))
-    done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
-    if only:
-        say(f"chapter {film.f / f'ch{only}.mp4'}")
+    not change keeps its voice, and a chapter that did not change its file. With `--voice`, writes or
+    updates voice.txt for the film and renders with that voice."""
+    f = folder_of(root)
+    if voice is not None:
+        try:
+            voice_ = words.parse_voice(voice)
+        except words.VoiceError as e:
+            raise refused(str(e)) from None
     else:
-        await finish(film, [e for _, e in done])
-    film.f.tidy(len(plan.heads))
+        voice_ = folder_voice(root)
+    plan, chapters, drawn = from_disk(f, only, held=True)
+    film = Film(root, voice_)
+    try:
+        film.plan, film.look = plan, cast.look(plan)
+        film.every = _every(from_disk(film.f)[1] if only else chapters)
+        for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
+            film.draw(plan.cast[i], plan, drawn.get(i))
+        done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
+        if voice is not None:
+            words.write_voice(film.f.root, voice_)
+        if only:
+            say(f"chapter {film.f / f'ch{only}.mp4'}")
+        else:
+            await finish(film, [e for _, e in done])
+        if not film.voice.is_local:
+            say(f"elevenlabs characters newly paid for: {film.paid}")
+        film.f.tidy(len(plan.heads))
+    finally:
+        film.close()
 
 
 def staged(root: Path, voices: bool = False) -> list[tuple]:
@@ -742,11 +830,27 @@ def staged(root: Path, voices: bool = False) -> list[tuple]:
     still is drawn from, with no video made or read. A sentence not spoken before is spoken now. With
     `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = folder_of(root)
+    voice = folder_voice(root)
     plan, chapters, drawn = from_disk(f)
     look, every = cast.look(plan), _every(chapters)
+    key_lock, key_box = threading.Lock(), []
+
+    def get_key():
+        with key_lock:
+            if not key_box:
+                key_box.append(words.eleven_key())
+            return key_box[0]
+
     with ThreadPoolExecutor(words.WORKERS) as pool:
-        spoken = {n: [pool.submit(words.speak, s.text, story.split_words(s.text), f.cache / "voice") for s in ch.sentences]
-                  for n, (ch, _) in chapters.items()}
+        if voice.is_local:
+            spoken = {n: [pool.submit(words.speak, s.text, story.split_words(s.text), f.cache / "voice") for s in ch.sentences]
+                      for n, (ch, _) in chapters.items()}
+        else:
+            spoken = {n: [pool.submit(words.speak, s.text, story.split_words(s.text), f.cache / "voice", voice=voice,
+                                      previous_text=ch.sentences[i - 1].text if i else None,
+                                      eleven_cache=f.root / "elevenlabs_cache", key_fn=get_key)
+                          for i, s in enumerate(ch.sentences)]
+                      for n, (ch, _) in chapters.items()}
         out = []
         for n, (ch, _) in chapters.items():
             used = sorted(story.named(ch) & set(plan.cast))
@@ -818,6 +922,7 @@ def main(argv=None) -> int:
     m.add_argument("--source", type=Path)
     m.add_argument("--audience", help="who watches and what they already know, in one sentence")
     m.add_argument("--ways", help=f"how the film leads the eye, of: {', '.join(story.WAYS)} (\"strong, underline\")")
+    m.add_argument("--voice", help="narration voice: local (default), elevenlabs (spuds), elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
     r = sub.add_parser("redo")
     r.add_argument("--film", type=Path, required=True)
     r.add_argument("--chapter", type=int, required=True)
@@ -825,6 +930,7 @@ def main(argv=None) -> int:
     r = sub.add_parser("render", help="the film again from the text in its folder, with no writer or drawer")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
+    r.add_argument("--voice", help="write or change voice.txt and render with this voice: local, elevenlabs, elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
     r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
     r.add_argument("film", type=Path)
     r.add_argument("--out", type=Path)
@@ -900,9 +1006,9 @@ def main(argv=None) -> int:
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
         if a.command == "make":
             source = a.source.read_text(errors="replace") if a.source else None
-            await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways)
+            await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice)
         elif a.command == "render":
-            await render(a.film, a.chapter)
+            await render(a.film, a.chapter, a.voice)
         elif a.command == "sheet":
             await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":
@@ -917,6 +1023,9 @@ def main(argv=None) -> int:
         if isinstance(e.code, str):
             log(e.code)
         code = e.code if isinstance(e.code, int) else 1
+    except words.VoiceError as e:  # plain one-line refusal from the voice layer (no key, bad alignment, HTTP/TLS)
+        log(f"film: {e}")
+        code = 1
     except Exception as e:
         traceback.print_exc()
         log(f"film: {e}")
