@@ -358,6 +358,7 @@ class Folder:
 
     def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
         try:
+            frames.verify_pinned_tools()
             put(work / "meta.json", json.dumps(meta))
             if not self._entry_complete(work, bucket):
                 shutil.rmtree(work, ignore_errors=True)
@@ -375,6 +376,9 @@ class Folder:
                 return final
             self._release_work_lock(work, unlink_under=final)
             return final
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
         finally:
             self._release_work_lock(work)
 

@@ -50,14 +50,24 @@ TOOL_NAMES = ("ffmpeg", "film-raster", "ffprobe")
 
 @dataclass(frozen=True)
 class Tool:
-    """One resolved external binary: its absolute path and cheap stable identity."""
+    """One resolved external binary: its absolute path, cheap stable identity, and pinned stat."""
     name: str
     path: str | None
     identity: str
+    stat: tuple[int, int, int, int] | None = None
+
+
+class ToolChangedError(RuntimeError):
+    """A pinned external tool binary changed on disk while a build was in progress."""
 
 
 _PINNED_TOOLS: contextvars.ContextVar[dict[str, Tool] | None] = contextvars.ContextVar("pinned_tools", default=None)
 _TOOL_HASHES: dict[tuple[str, int, int, int, int], str] = {}
+
+
+def _stat_sig(path: str | Path) -> tuple[int, int, int, int]:
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _resolve_tool(name: str) -> Tool:
@@ -68,20 +78,42 @@ def _resolve_tool(name: str) -> Tool:
         return Tool(name, None, f"missing:{name}")
     resolved = Path(found).resolve()
     path = str(resolved)
-    if path.startswith("/nix/store/"):
-        return Tool(name, path, path)
     st = resolved.stat()
-    sig = (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    stat_sig = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if path.startswith("/nix/store/"):
+        return Tool(name, path, path, stat_sig)
+    sig = (path, *stat_sig)
     digest = _TOOL_HASHES.get(sig)
     if digest is None:
         digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:32]
         _TOOL_HASHES[sig] = digest
-    return Tool(name, path, digest)
+    return Tool(name, path, digest, stat_sig)
 
 
 def resolve_tools(names: tuple[str, ...] = TOOL_NAMES) -> dict[str, Tool]:
     """Resolve all external tools once for a build."""
     return {name: _resolve_tool(name) for name in names}
+
+
+def verify_pinned_tools() -> None:
+    """Compare each pinned tool's current stat (dev, inode, size, mtime_ns) against what was pinned;
+    on any difference, fail with a single clear line so nothing further is published."""
+    pinned = _PINNED_TOOLS.get()
+    if not pinned:
+        return
+    for tool in pinned.values():
+        if tool.path is None or tool.stat is None:
+            continue
+        try:
+            now = _stat_sig(tool.path)
+        except OSError:
+            raise ToolChangedError(
+                f"tool {tool.name} at {tool.path} disappeared during the build; rerun to build cleanly"
+            ) from None
+        if now != tool.stat:
+            raise ToolChangedError(
+                f"tool {tool.name} at {tool.path} changed during the build; rerun to build cleanly"
+            )
 
 
 @contextmanager
@@ -90,6 +122,7 @@ def pin_tools(tools: dict[str, Tool] | None = None):
     token = _PINNED_TOOLS.set(resolve_tools() if tools is None else dict(tools))
     try:
         yield _PINNED_TOOLS.get()
+        verify_pinned_tools()
     finally:
         _PINNED_TOOLS.reset(token)
 
@@ -138,6 +171,7 @@ def render(timeline: Timeline, drawings: dict[str, cast.Drawing], out: Path, fra
         # to the work folder, since the concat: URL splits on "|" and the folder's own path may hold one.
         _ffmpeg("-f", "mpegts", "-i", "concat:" + "|".join(s[2].name for s in segments), "-map", "0:v", "-c", "copy",
                 "-movflags", "+faststart", "-f", "mp4", "chapter.mp4", cwd=work, ffmpeg_bin=ffmpeg_bin)
+        verify_pinned_tools()
         os.replace(work / "chapter.mp4", out)
 
 
@@ -253,12 +287,14 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
             adts = b"".join(chunks)
         with _work(out) as work:
             (work / "audio.aac").write_bytes(adts)
+            verify_pinned_tools()
             os.replace(work / "audio.aac", out)
         return
     pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
     with _work(out) as work:
         subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-", "-c:a", "aac", "-b:a", "96k",
                         "-f", "mp4", str(work / "audio")], input=pcm, check=True)
+        verify_pinned_tools()
         os.replace(work / "audio", out)
 
 
@@ -300,6 +336,7 @@ def join(chapters: list[Path], audio: list[Path], out: Path, frame_counts: list[
                                                for c in chapters))
         _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
                 "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+        verify_pinned_tools()
         os.replace(work / "film.mp4", out)
 
 

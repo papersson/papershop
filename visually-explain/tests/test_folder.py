@@ -295,6 +295,85 @@ def test_tools_pinned_once_per_build_for_identity_and_execution(monkeypatch, tmp
     assert seen_cmds[0][0] == str((bin_b / "ffmpeg").resolve())
 
 
+def test_replaced_tool_inside_pinned_build_fails_and_publishes_nothing(monkeypatch, tmp_path):
+    """Brief 12 #2 (review 5): replacing a pinned binary at the same resolved path during a build
+    fails with one clear line and publishes nothing further under the old identity."""
+    import asyncio
+    from film import make, words
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("ffmpeg", "film-raster", "ffprobe"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\n# v1\nexit 0\n")
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+
+    def replace_binary(name: str, tag: str) -> None:
+        tmp_bin = bin_dir / f".{name}.new"
+        tmp_bin.write_text(f"#!/bin/sh\n# {tag}\nexit 0\n")
+        tmp_bin.chmod(0o755)
+        os.replace(tmp_bin, bin_dir / name)
+
+    # 1. Replacement inside a pinned context fails commit_frames and leaves nothing published in .cache
+    f = folder.Folder(tmp_path / "film_cache")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    with pytest.raises(frames.ToolChangedError) as exc_commit:
+        with frames.pin_tools():
+            work = f.begin_frames("k_replaced")
+            (work / "pic.mp4").write_bytes(b"pic")
+            replace_binary("film-raster", "v2-replaced")
+            f.commit_frames(work, "k_replaced", pic_meta)
+    msg = str(exc_commit.value)
+    assert "\n" not in msg and "film-raster" in msg and "changed" in msg
+    assert f.cached_frames("k_replaced") is None
+    assert not work.exists()
+
+    # 2. Replacement inside a bare pin_tools() context fails on context exit before reporting success
+    with pytest.raises(frames.ToolChangedError) as exc_exit:
+        with frames.pin_tools():
+            replace_binary("ffmpeg", "v2-replaced")
+    msg2 = str(exc_exit.value)
+    assert "\n" not in msg2 and "ffmpeg" in msg2 and "changed" in msg2
+
+    # 3. End-to-end make.render: replacing film-raster during frames.render fails render and publishes nothing
+    import shutil
+    from pathlib import Path
+
+    film_dir = tmp_path / "hash_film"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "hash", film_dir)
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), toks
+
+    def render_that_replaces_tool(tl, drawings, out):
+        replace_binary("film-raster", "v3-mid-render")
+        out.write_bytes(b"tainted-pic")
+
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", render_that_replaces_tool)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(b"aac"))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
+
+    with pytest.raises(frames.ToolChangedError) as exc_render:
+        asyncio.run(make.render(film_dir))
+    assert "\n" not in str(exc_render.value) and "film-raster" in str(exc_render.value)
+    assert not (film_dir / "ch1.mp4").exists()
+    assert not (film_dir / "film.mp4").exists()
+    assert not (film_dir / ".cache" / "ch1.from").exists()
+    assert not (film_dir / ".cache" / "film.from").exists()
+    frames_dir = film_dir / ".cache" / "frames"
+    assert not frames_dir.exists() or list(frames_dir.iterdir()) == []
+
+
 def test_commit_entry_checks_errno_and_winner_completeness(monkeypatch, film):
     """Brief 8 #6: commit_frames/commit_sound treat only EEXIST/ENOTEMPTY as another build winning and require a complete winner."""
     import errno

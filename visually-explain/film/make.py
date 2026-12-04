@@ -687,6 +687,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             if prev_ref.sound != sound_entry:
                 file_parts.append("audio")
             file_reason = (", ".join(file_parts) + " changed") if file_parts else "mux changed"
+        frames.verify_pinned_tools()
         film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
         n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
         join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
@@ -698,6 +699,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             meta={"cached": False, "reason": file_reason},
         )
         await t_file
+        frames.verify_pinned_tools()
         film.f.made(n, ref)
     else:
         t_file = film.note_cached(f"ch{n} file", [t_frames, t_audio])
@@ -769,6 +771,7 @@ async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
             if prev.get("manifest") != want["manifest"]:
                 changed.append("manifest")
             film_reason = (", ".join(changed) + " changed") if changed else "changed"
+        frames.verify_pinned_tools()
         film.f.film_made(None)
         t_film = film.start_step(
             "film",
@@ -777,8 +780,10 @@ async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
             meta={"cached": False, "reason": film_reason},
         )
         path = await t_film
+        frames.verify_pinned_tools()
         film.f.film_made(want)
     else:
+        frames.verify_pinned_tools()
         film.note_cached("film", after)
         path = film.f / "film.mp4"
     say(f"film {path}")
@@ -895,6 +900,7 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                     if (exc := t.exception()) is not None:
                         raise exc
             await tasks[0]
+        frames.verify_pinned_tools()
         say(f"first {film.f / 'ch1.mp4'}")
         done = list(await asyncio.gather(*tasks))
         if len(done) > 1 and film.plan.screens:
@@ -928,9 +934,10 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         if not film.voice.is_local:
             log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
     finally:
+        exc = sys.exc_info()
         if film is not None:
             film.close()
-        tools_cm.__exit__(None, None, None)
+        tools_cm.__exit__(*exc)
 
 
 FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
@@ -1220,9 +1227,10 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             say(await line)
             lints.flush()
     finally:
+        exc = sys.exc_info()
         if film is not None:
             film.close()
-        tools_cm.__exit__(None, None, None)
+        tools_cm.__exit__(*exc)
 
 
 def _first(e: BaseException) -> str:
@@ -1358,8 +1366,10 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             film.draw(plan.cast[i], plan, drawn.get(i))
         done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
         if voice is not None and only is None:
+            frames.verify_pinned_tools()
             film.f.write("voice.txt", voice_.format() + "\n")
         if only:
+            frames.verify_pinned_tools()
             say(f"chapter {film.f / f'ch{only}.mp4'}")
         else:
             await finish(film, [e for _, e in done])
@@ -1367,9 +1377,10 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             say(f"elevenlabs characters newly paid for: {film.speaker.paid}")
         film.f.tidy(len(plan.heads))
     finally:
+        exc = sys.exc_info()
         if film is not None:
             film.close()
-        tools_cm.__exit__(None, None, None)
+        tools_cm.__exit__(*exc)
 
 
 def staged(root: Path, voices: bool = False) -> list[tuple]:
@@ -1692,7 +1703,7 @@ def main(argv=None) -> int:
         if isinstance(e.code, str):
             log(e.code)
         code = e.code if isinstance(e.code, int) else 1
-    except words.VoiceError as e:  # plain one-line refusal from the voice layer (no key, bad alignment, HTTP/TLS)
+    except (words.VoiceError, frames.ToolChangedError) as e:  # plain one-line refusal (voice layer or replaced tool)
         log(f"film: {e}")
         code = 1
     except Exception as e:
