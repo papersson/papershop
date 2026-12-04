@@ -286,8 +286,11 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
     chars, starts, ends = al.get("characters"), al.get("character_start_times_seconds"), al.get("character_end_times_seconds")
     if not isinstance(chars, list) or not all(isinstance(c, str) for c in chars):
         raise VoiceError("ElevenLabs alignment characters have the wrong shape")
-    if (got := "".join(chars)) != text:
-        raise VoiceError(f"ElevenLabs aligned {got[:120]!r} instead of {text[:120]!r}")
+    got = "".join(chars)
+    if got != text:
+        raise VoiceError(
+            f"ElevenLabs alignment text does not match the sentence sent (got {len(got)} chars, expected {len(text)})"
+        )
     if not isinstance(starts, list) or not isinstance(ends, list) or len(starts) != len(chars) or len(ends) != len(chars):
         raise VoiceError("ElevenLabs alignment timestamps do not match its characters")
     try:

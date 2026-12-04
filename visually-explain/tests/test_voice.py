@@ -482,14 +482,33 @@ def test_secrecy_sentinel_echoed_error_unusable_key_and_failing_sops(monkeypatch
     assert "42" in err and "STDOUT" not in err and "STDERR" not in err
     _assert_sentinel_absent(sentinel, out, err, ds)
 
-    # 5. Successful render with sentinel key leaves sentinel absent from stdout, stderr, both caches, and times.jsonl
+    # 5. HTTP 200 whose alignment.characters are the sentinel key leaks sentinel nowhere (Fix B)
     monkeypatch.setenv("ELEVENLABS_API_KEY", sentinel)
     class OkResp:
-        def __init__(self, body): self._b = body
-        def read(self): return json.dumps(eleven_reply(json.loads(self._b)["text"])).encode()
+        def __init__(self, payload_bytes): self._b = payload_bytes
+        def read(self): return self._b
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=300, context=None: OkResp(req.data))
+
+    d_align_leak = _make_disk_film(tmp_path / "echo_align_200", {1: _sized_chapter(12, 10)}, voice=spuds)
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=60, context=None: OkResp(json.dumps(eleven_reply(
+            json.loads(req.data)["text"], align_text=sentinel
+        )).encode()),
+    )
+    code, out, err = _run_cli(monkeypatch, ["render", d_align_leak], capfd)
+    assert code == 1 and out == "" and "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert str(len(sentinel)) in err and "does not match" in err
+    _assert_sentinel_absent(sentinel, out, err, d_align_leak)
+
+    # 6. Successful render with sentinel key leaves sentinel absent from stdout, stderr, both caches, and times.jsonl
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=60, context=None: OkResp(json.dumps(eleven_reply(json.loads(req.data)["text"])).encode()),
+    )
     d_ok = _make_disk_film(tmp_path / "ok_secret", {1: _sized_chapter(12, 10)}, voice=spuds)
     code, out, err = _run_cli(monkeypatch, ["render", d_ok], capfd)
     assert code == 0 and (d_ok / "times.jsonl").is_file() and list((d_ok / "elevenlabs_cache").glob("*.json"))
