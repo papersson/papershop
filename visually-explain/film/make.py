@@ -149,6 +149,8 @@ class Film:
         self.plan, self.look = None, None
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
         self.window_sizes: dict[str, tuple[tuple[str, str], ...]] | None = None
+        self.chapter_sizes: dict[int, dict[str, tuple[tuple[str, str], ...]]] = {}
+        self.chapter_ready: dict[int, tuple[dict, list]] = {}
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
@@ -358,6 +360,26 @@ def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spok
     ]
 
 
+async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
+                           sizes: dict[str, tuple[tuple[str, str], ...]], fresh: bool) -> Path:
+    """Build or reuse chapter `n`'s cache entry and deliverable chN.mp4 for the given window `sizes`."""
+    film.chapter_sizes[n] = sizes
+    k = folder.key(
+        folder.code_for(*folder.FRAMES_CODE, *folder.SOUND_CODE),
+        folder.fonts_digest(),
+        folder.tool_id("film-raster"),
+        folder.tool_id("ffmpeg"),
+        *_chapter_inputs(film.plan, n, ch, got, spoken, film.look, sizes),
+    )
+    entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
+    if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
+        film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
+        await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
+                                                         film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
+        film.f.made(n, entry)
+    return entry
+
+
 async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, Path]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
     ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
@@ -373,20 +395,9 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
     said = asyncio.gather(*(film.say(n, t, p) for t, p in film.speaker.pairs(ch.sentences)))
     spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
                                        film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
+    film.chapter_ready[n] = (got, spoken)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
-    k = folder.key(
-        folder.code_for(*folder.FRAMES_CODE, *folder.SOUND_CODE),
-        folder.fonts_digest(),
-        folder.tool_id("film-raster"),
-        folder.tool_id("ffmpeg"),
-        *_chapter_inputs(film.plan, n, ch, got, spoken, film.look, sizes),
-    )
-    entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
-    if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
-        film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
-        await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
-                                                         film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
-        film.f.made(n, entry)
+    entry = await _produce_chapter(film, n, ch, got, spoken, sizes, fresh)
     return ch, entry
 
 
@@ -539,7 +550,25 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                         raise exc
             await tasks[0]
         say(f"first {film.f / 'ch1.mp4'}")
-        done = await asyncio.gather(*tasks)
+        done = list(await asyncio.gather(*tasks))
+        if len(done) > 1 and film.plan.screens:
+            film.every = tuple(c for ch, _ in done for s in ch.sentences for c in s.changes)
+            film.window_sizes = window_sizes(film.plan, film.every)
+            stale = [
+                (n, ch)
+                for n, (ch, _) in enumerate(done, 1)
+                if any(
+                    film.window_sizes.get(sid, ()) != film.chapter_sizes.get(n, {}).get(sid, ())
+                    for sid in (story.named(ch) & set(film.plan.screens))
+                )
+            ]
+            if stale:
+                refreshed = await asyncio.gather(*(
+                    _produce_chapter(film, n, ch, *film.chapter_ready[n], film.window_sizes, fresh=False)
+                    for n, ch in stale
+                ))
+                for (n, ch), entry in zip(stale, refreshed):
+                    done[n - 1] = (ch, entry)
         if len(done) > 1:
             try:
                 story.check_cast(film.plan, [story.named(ch) for ch, _ in done])

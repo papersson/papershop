@@ -318,3 +318,158 @@ def test_an_earlier_chapter_is_spoken_before_a_later_one_waiting_with_it(monkeyp
     order = [e for _, e in f.events if e.startswith("speak")]
     i = next(k for k, e in enumerate(order) if "table" in e)
     assert i < 15 and all("table" in e for e in order[i:i + 15])  # chapter 1 goes ahead of chapter 2's rest
+
+
+def test_make_reaches_renders_film_when_later_chapter_grows_a_shared_window(monkeypatch, tmp_path, capsys):
+    """Step 3: ch1 shows early on known window sizes; after all chapters finish, any chapter whose
+    shared window grew is re-staged and re-drawn so make matches render byte for byte and render rebuilds nothing."""
+    import hashlib
+    from pathlib import Path
+
+    loan_dir = Path(__file__).parent / "fixtures" / "loan"
+    plan_text = (loan_dir / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    ch1_text = (loan_dir / "ch1.txt").read_text()
+    long_val = "W" * 40
+    ch2_text = ch1_text.replace("*barcode*", "barcode").replace(
+        "> desk.barcode (31234000567) @barcode",
+        f"> desk.barcode ({long_val}) @barcode",
+    )
+
+    t0, events, lock = time.monotonic(), [], threading.Lock()
+    first_emitted = threading.Event()
+
+    def note(what):
+        with lock:
+            events.append((time.monotonic() - t0, what))
+
+    def fake_ask(text):
+        note(f"speak {text}")
+        ws = story.split_words(text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), tokens
+
+    def fake_plan(req, minutes, src=None, log=print, on_line=None, audience=None, warn=""):
+        for ln in plan_text.splitlines():
+            if on_line:
+                on_line(ln)
+        return story.parse_plan(plan_text, 2), plan_text
+
+    def fake_chapter(plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn=""):
+        txt = ch1_text if n == 1 else ch2_text
+        if n == 2:
+            assert first_emitted.wait(timeout=10.0), "first ch1.mp4 waited for ch2 writer"
+        for ln in txt.splitlines():
+            if on_line:
+                on_line(ln)
+        note(f"ch{n} write end")
+        return story.parse_chapter(txt, plan, n, on_disk=True), txt
+
+    orig_say = make.say
+
+    def spy_say(line: str):
+        if line.startswith("first "):
+            note("first")
+            first_emitted.set()
+        orig_say(line)
+
+    renders = []
+
+    def quick_render(tl, drawings, out):
+        holds = {sid: d.screen.holds for sid, d in drawings.items() if getattr(d, "screen", None) is not None}
+        renders.append(holds)
+        h = hashlib.sha256(repr(tl).encode())
+        h.update(repr(sorted(holds.items())).encode())
+        out.write_bytes(h.digest())
+
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(writers, "plan", fake_plan)
+    monkeypatch.setattr(writers, "chapter", fake_chapter)
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(make, "say", spy_say)
+    monkeypatch.setattr(frames, "render", quick_render)
+    monkeypatch.setattr(sound, "track", lambda tl, sp: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME, np.float32),) * 2)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+
+    made = tmp_path / "made"
+    run(make.make("library loan", 2, made), capsys)
+    at = lambda w: next(t for t, e in events if e == w)
+    assert at("first") < at("ch2 write end")  # ch1 file emitted before ch2 even finished writing
+    assert len(renders) == 3  # ch1 (ungrown), ch2 (grown), then ch1 refreshed (grown)
+    assert renders[-1]["desk"] == (("barcode", long_val),)
+    # Running render on the made folder rebuilds 0 chapters
+    renders.clear()
+    spoken_before = sum(1 for _, e in events if e.startswith("speak "))
+    run(make.render(made), capsys)
+    assert renders == []
+    assert sum(1 for _, e in events if e.startswith("speak ")) == spoken_before
+
+    # Clean render on a text-only copy produces the exact same files and cache keys
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    for name in ("plan.txt", "ch1.txt", "ch2.txt", "request.txt"):
+        (clean / name).write_text((made / name).read_text())
+    run(make.render(clean), capsys)
+    for name in ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json", ".cache/ch1.from", ".cache/ch2.from"):
+        assert (made / name).read_bytes() == (clean / name).read_bytes(), name
+
+
+def test_redo_reaches_renders_film_when_edited_chapter_grows_shared_window(monkeypatch, tmp_path, capsys):
+    """Step 3: redo updates any other chapter whose shared window grew, and a follow-up render rebuilds nothing."""
+    import hashlib
+    from pathlib import Path
+
+    loan_dir = Path(__file__).parent / "fixtures" / "loan"
+    plan_text = (loan_dir / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    ch1_text = (loan_dir / "ch1.txt").read_text()
+    ch2_short = ch1_text.replace("*barcode*", "barcode")
+    long_val = "W" * 40
+    ch2_long = ch2_short.replace("> desk.barcode (31234000567) @barcode", f"> desk.barcode ({long_val}) @barcode")
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), tokens
+
+    renders = []
+
+    def quick_render(tl, drawings, out):
+        holds = {sid: d.screen.holds for sid, d in drawings.items() if getattr(d, "screen", None) is not None}
+        renders.append(holds)
+        h = hashlib.sha256(repr(tl).encode())
+        h.update(repr(sorted(holds.items())).encode())
+        out.write_bytes(h.digest())
+
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", quick_render)
+    monkeypatch.setattr(sound, "track", lambda tl, sp: (np.zeros(frames.frame_count(tl) * frames.SAMPLES_PER_FRAME, np.float32),) * 2)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out: out.write_bytes(b"".join(p.read_bytes() for p in pics)))
+
+    film_dir = tmp_path / "film"
+    film_dir.mkdir()
+    (film_dir / "plan.txt").write_text(plan_text)
+    (film_dir / "ch1.txt").write_text(ch1_text)
+    (film_dir / "ch2.txt").write_text(ch2_short)
+    run(make.render(film_dir), capsys)
+    renders.clear()
+
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ch2_long, plan, n, on_disk=True),
+            ch2_long,
+        ),
+    )
+    run(make.redo(film_dir, 2, "use a longer barcode"), capsys)
+    assert len(renders) == 2  # ch2 (grown) and ch1 (rebuilt for grown desk)
+    assert all(r["desk"] == (("barcode", long_val),) for r in renders)
+    renders.clear()
+    run(make.render(film_dir), capsys)
+    assert renders == []
