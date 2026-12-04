@@ -609,6 +609,8 @@ def run_make_check(
 
                 n_runs = max(1, timing_runs)
                 for idx in range(n_runs):
+                    if idx > 0:
+                        check._wait_for_self_cooldown(load_gate, max_wait=90.0)
                     if idx == 0 and do_correctness:
                         ra0 = _run_correctness_case(
                             "unmod_screen", SCREEN_FIXTURE, inc_a, cln_a, delays, delay_scale, work_root / "a0",
@@ -630,6 +632,7 @@ def run_make_check(
                             first_unmod_res.render_after_make_minimal = False
                             first_unmod_res.render_after_make_reason += f"; run{idx} stray procs"
 
+                    check._wait_for_self_cooldown(load_gate, max_wait=90.0)
                     md_b = check._opaque_dir(work_root / f"tb_{idx}")
                     bc1, bfm, bl1, _ = _run_offline_make(
                         inc_b, SCREEN_FIXTURE, md_b, delays, delay_scale, work_root / f"tb_{idx}",

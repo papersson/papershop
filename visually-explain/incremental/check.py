@@ -289,6 +289,15 @@ def _communicate_with_rusage(p: subprocess.Popen, timeout: float) -> tuple[str, 
     return ("".join(out_buf), "".join(err_buf), cpu_secs)
 
 
+def _wait_for_self_cooldown(load_gate: float, max_wait: float = 120.0) -> None:
+    """After a heavy parallel correctness phase, wait briefly for our own 1m load EMA to settle."""
+    if load_gate < 1.0:
+        return
+    t0 = time.monotonic()
+    while os.getloadavg()[0] > load_gate and (time.monotonic() - t0) < max_wait:
+        time.sleep(5.0)
+
+
 def _loadavg() -> tuple[float, float, float]:
     return tuple(round(x, 2) for x in os.getloadavg())
 
@@ -5463,6 +5472,8 @@ def main(argv: list[str] | None = None) -> int:
 
             # Phase 2: budgeted scenarios, serially, under load gate
             if timed_scenarios:
+                if corr_scenarios:
+                    _wait_for_self_cooldown(args.load_gate)
                 t_t0 = time.monotonic()
                 time_rep = max(1, args.repeat) if args.repeat is not None else 5
                 for sc in timed_scenarios:
@@ -5487,6 +5498,8 @@ def main(argv: list[str] | None = None) -> int:
     make_report = None
     run_mc = (not args.skip_make_check) and (args.with_make_check or args.only is None)
     if run_mc:
+        if args.phase in ("all", "time") and (corr_scenarios or timed_scenarios):
+            _wait_for_self_cooldown(args.load_gate)
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         import make_check  # noqa: E402
