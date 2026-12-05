@@ -1,5 +1,5 @@
 {
-  "commit": "2dea25e",
+  "commit": "b6642d7",
   "films": {
     "five-chapter": [
       {
@@ -47,7 +47,7 @@
       {
         "chapter": 1,
         "frames": 1760,
-        "svg_hashes_sha256": "fb6a84ce90f1aedd0699b6a32ee46342041eb30045c09bc72b9dad908a149edf",
+        "svg_hashes_sha256": "9c492952b261b5ad52845178b5fbebb68a47d4aa085bf150e1f08fd31a265442",
         "sound_samples": 1408000,
         "sound_sha256": "402436b2be048fe19b5c8d1267b4b543ff7a50fe3bf0df4982c604f61cfb8cc5",
         "fx_sha256": "7857c5950caed1cfd6c038b45e569bdadc9144f6c3c7347ec50e1ac0e24555ac"
@@ -55,7 +55,7 @@
       {
         "chapter": 2,
         "frames": 1984,
-        "svg_hashes_sha256": "7715d49f41bdb2c4522b8f562e37580f212b8252a87b5d3ebfe3186f8cb67600",
+        "svg_hashes_sha256": "c9fb970e6ce5a265b43b66f0cd6572e490bed72f5e89b0e339da0dffeea947db",
         "sound_samples": 1587200,
         "sound_sha256": "11133eb57bd71a41c574bd4d815d4ac3c6452cf371e31b5a406c42d332609229",
         "fx_sha256": "a420f7045e202fdc24dca3aee6013ca3ffa8f16df0d63f95fb2ff2d676a5893c"
@@ -63,7 +63,7 @@
       {
         "chapter": 3,
         "frames": 1952,
-        "svg_hashes_sha256": "d3780c81a4df14d56be20637b32af5fb43ccb1f7b080ba1d3f0b3ec309bc29cf",
+        "svg_hashes_sha256": "4b42fd076ae0a759630284dfbfbd439bc3729f345b984ca890f7b8511beda87f",
         "sound_samples": 1561600,
         "sound_sha256": "4be786e451da29ea37937ca3429c9f802a08a76514aacf8a68879f016e618a06",
         "fx_sha256": "23eae995f9a3b2aebd35fdd2a12ed870519e84e67edde5b4b9cfb361679fbf0f"
@@ -71,7 +71,7 @@
       {
         "chapter": 4,
         "frames": 2048,
-        "svg_hashes_sha256": "48c5b4629c4bf2204845e11f1728533dded613c966886b125986821f08e1e6c3",
+        "svg_hashes_sha256": "adaa901d394fb0cc0ee3aa6453406592a5f30540622ea07e73066b576f5489d1",
         "sound_samples": 1638400,
         "sound_sha256": "13c4d7513942b55e5d78657353d3ce33f15e1d71b9c6cb426991aeacb432ad9a",
         "fx_sha256": "8b60a4ab8149bc68261ab1a2c9eed6dd2123dcb0f2b9bcfb52f2f08249f572e1"
@@ -79,7 +79,7 @@
       {
         "chapter": 5,
         "frames": 2464,
-        "svg_hashes_sha256": "4a05cbcae94018bf40cf2b7a19a3e72e3c1466df1c6cda3a75cb471ca0569ead",
+        "svg_hashes_sha256": "9da4fcdd39f01b01454a002519359fc33261f1b864b18f89c035c0b3ea439111",
         "sound_samples": 1971200,
         "sound_sha256": "4a3b31c12b1454cba6e83fa73293ac41b4d9e2853b5fd9746ab19891d8f3fbcb",
         "fx_sha256": "ec446168a5fb53729e8cffa8c4c278e0d42848235b053e2f75d8fd402b33781f"

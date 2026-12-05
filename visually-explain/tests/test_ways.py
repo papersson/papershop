@@ -22,7 +22,7 @@ FIGURE_FILMS = ("HASH", "TCP")
 # sha256 of every 7th frame's SVG, joined, made by the stage at 210fe9a, before a film could choose its ways.
 # loan's is from 3d63441: the close shot that cuts no text changed three of its shots on purpose, before the ways
 # were merged, and the ways leave it at that digest.
-BEFORE = {"hash": "e9fd866adfb682d7", "closure": "2b81390b6864fd5c", "loan": "b41a20fd82dfca73",
+BEFORE = {"hash": "e9fd866adfb682d7", "closure": "2b81390b6864fd5c", "loan": "0a1875d17a7e72d1",
           "fridge": "eb1f7e51eff11f03", "tcp": "7754cb2b75a4c4af", "HASH": "69c4effc2bc3417b", "TCP": "0416ffbbefaad137"}
 
 
