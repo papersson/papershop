@@ -1,7 +1,10 @@
 """The words, spoken. The fast tests use a stand-in voice; those marked slow speak through the real pool
 (it starts on first use, about 15 s, and stays warm). Fast subset: pytest -m "not slow"."""
+import hashlib
+import json
 import multiprocessing
 import os
+from pathlib import Path
 import shutil
 import socket
 import struct
@@ -494,3 +497,147 @@ def test_voice_index_avoids_reloading_npz_on_cache_hit_and_lazy_loads_samples(mo
     s3 = dataclasses.replace(s2, samples=np.pad(s2.samples, (0, 800)))
     assert abs(s3.seconds - (s2.seconds + 800 / words.RATE)) < 1e-9
     assert words.spoken_audio_digest(s3) != words.spoken_audio_digest(s2)
+
+
+def test_voice_index_records_written_file_stat_not_concurrent_replacement(monkeypatch, tmp_path):
+    """Brief 27 #1 (review 18a finding 1): replacing the `.npz` between writing A and recording
+    `.cache/index.json` must never pair A's metadata with B's stat."""
+    from film import story
+
+    text = "Hello."
+    ws = story.split_words(text)
+    audio_a = np.full(2400, 0.2, np.float32)  # 0.1 s
+    tokens_a = [("Hello", 0.0, 0.1)]
+    audio_b = np.full(4800, 0.3, np.float32)  # 0.2 s
+    tokens_b = [("Hello", 0.0, 0.2)]
+
+    keep = tmp_path / ".cache" / "voice"
+    orig_record = words._record_voice_index
+    replaced = []
+
+    def interleave_record(k, p, samples, tokens, *args, **kwargs):
+        # Simulate another process replacing `p` with valid B.npz right before index recording
+        b_tmp = tmp_path / "B.npz"
+        np.savez(b_tmp, audio=audio_b, tokens=json.dumps(tokens_b))
+        os.replace(b_tmp, p)
+        replaced.append(p)
+        return orig_record(k, p, samples, tokens, *args, **kwargs)
+
+    monkeypatch.setattr(words, "_ask", lambda s: (audio_a.copy(), list(tokens_a)))
+    monkeypatch.setattr(words, "_record_voice_index", interleave_record)
+    words.speak(text, ws, keep)
+    assert len(replaced) == 1
+
+    # Subsequent lookup must reject the stale A index entry against B's stat and load B
+    monkeypatch.setattr(words, "_record_voice_index", orig_record)
+    monkeypatch.setattr(words, "_ask", lambda s: pytest.fail("must load B from disk, not re-speak"))
+    assert words._lookup_voice_index(keep, replaced[0]) is None
+    got = words.speak(text, ws, keep)
+    assert len(got.samples) == 4800
+    assert got.seconds == pytest.approx(0.2)
+
+
+def test_lazy_spoken_rejects_replaced_npz_and_render_falls_back_unindexed(monkeypatch, tmp_path):
+    """Brief 27 #1 (review 18a finding 2): lazy loading validates size, mtime_ns, and audio digest,
+    refusing mismatched bytes; `make.render` falls back to the unindexed path so key, timeline, and
+    samples all come from the same bytes."""
+    import asyncio
+    import shutil
+    from film import make, sound, story, writers
+    from film.pictures import frames
+
+    text = "Hello."
+    ws = story.split_words(text)
+    audio_a = np.full(2400, 0.2, np.float32)  # 0.1 s
+    tokens_a = [("Hello", 0.0, 0.1)]
+    audio_b = np.full(4800, 0.3, np.float32)  # 0.2 s
+    tokens_b = [("Hello", 0.0, 0.2)]
+    audio_same_len = np.full(2400, 0.4, np.float32)
+
+    keep = tmp_path / "unit" / ".cache" / "voice"
+    monkeypatch.setattr(words, "_ask", lambda s: (audio_a.copy(), list(tokens_a)))
+    words.speak(text, ws, keep)
+    npz_path = next(keep.glob("*.npz"))
+
+    # 1. Size/mtime replacement raises VoiceCacheMismatch
+    lazy1 = words.speak(text, ws, keep)
+    np.savez(tmp_path / "b.npz", audio=audio_b, tokens=json.dumps(tokens_b))
+    os.replace(tmp_path / "b.npz", npz_path)
+    with pytest.raises(words.VoiceCacheMismatch):
+        _ = lazy1.samples
+
+    # 2. Even a same-size, same-mtime replacement with different PCM raises VoiceCacheMismatch
+    keep2 = tmp_path / "unit2" / ".cache" / "voice"
+    words.speak(text, ws, keep2)
+    npz2 = next(keep2.glob("*.npz"))
+    st_orig = npz2.stat()
+    lazy2 = words.speak(text, ws, keep2)
+    np.savez(tmp_path / "b2.npz", audio=audio_same_len, tokens=json.dumps(tokens_a))
+    os.replace(tmp_path / "b2.npz", npz2)
+    os.utime(npz2, ns=(st_orig.st_atime_ns, st_orig.st_mtime_ns))
+    assert npz2.stat().st_size == st_orig.st_size
+    with pytest.raises(words.VoiceCacheMismatch):
+        _ = lazy2.samples
+
+    # 3. End-to-end make.render: replace sentence 0's .npz after ch1 speak returns lazy A,
+    #    with a forced sound-cache miss -> render must fall back unindexed so timeline, sound key,
+    #    and encoded samples all match B.
+    fix = Path(__file__).parent / "fixtures" / "hash"
+    film_dir = tmp_path / "film"
+    shutil.copytree(fix, film_dir)
+
+    def synth(t):
+        w = story.split_words(t)
+        toks = [(tok, 0.05 + 0.25 * i, 0.25 + 0.25 * i) for i, tok in enumerate(w)]
+        return np.full(int((0.1 + 0.25 * len(w)) * words.RATE), 0.1, np.float32), toks
+
+    monkeypatch.setattr(words, "_ask", synth)
+    for name in ("ask", "plan", "chapter", "warm"):
+        monkeypatch.setattr(writers, name, lambda *a, **k: pytest.fail("must not call writers"))
+    monkeypatch.setattr(frames, "render", lambda tl, d, out: out.write_bytes(b"pic"))
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
+
+    asyncio.run(make.render(film_dir))
+    manifest_a = json.loads((film_dir / "film.json").read_text())
+    s0_text = manifest_a["sentences"][0]["text"]
+    s0_words = story.split_words(s0_text)
+    s0_path = film_dir / ".cache" / "voice" / f"{words.raw_key(s0_text)[:40]}.npz"
+    assert s0_path.is_file()
+
+    # Build a longer valid voice B for sentence 0 (+0.5 s longer)
+    b_toks = [(tok, 0.05 + 0.35 * i, 0.30 + 0.35 * i) for i, tok in enumerate(s0_words)]
+    b_audio = np.full(int((0.6 + 0.35 * len(s0_words)) * words.RATE), 0.22, np.float32)
+
+    # Force a sound-cache miss while keeping .cache/index.json; swap s0_path to B right after speak returns lazy A
+    shutil.rmtree(film_dir / ".cache" / "sound")
+    orig_sound_key = make.sound_key
+    swapped = []
+    recorded_tracks = []
+    orig_track = sound.track
+
+    def spy_sound_key(seconds, sentences, keys, spoken):
+        if not swapped:
+            swapped.append(True)
+            tmp_b = tmp_path / "swap_b.npz"
+            np.savez(tmp_b, audio=b_audio, tokens=json.dumps(b_toks))
+            os.replace(tmp_b, s0_path)
+        return orig_sound_key(seconds, sentences, keys, spoken)
+
+    def spy_track(tl, spoken):
+        recorded_tracks.append((tl.sentences[0], len(spoken[0].samples)))
+        return orig_track(tl, spoken)
+
+    monkeypatch.setattr(make, "sound_key", spy_sound_key)
+    monkeypatch.setattr(sound, "track", spy_track)
+    asyncio.run(make.render(film_dir))
+
+    manifest_b = json.loads((film_dir / "film.json").read_text())
+    expected_b_samples, _ = words.finish(b_audio, b_toks)
+    assert swapped == [True]
+    assert recorded_tracks and recorded_tracks[-1][1] == len(expected_b_samples)
+    # Timeline and manifest updated to B's longer duration, matching the encoded samples
+    s0_dur = manifest_b["sentences"][0]["end"] - manifest_b["sentences"][0]["start"]
+    assert s0_dur == pytest.approx(len(expected_b_samples) / words.RATE, abs=1e-3)
+    assert manifest_b["sentences"][0]["end"] > manifest_a["sentences"][0]["end"] + 0.4
+

@@ -87,13 +87,14 @@ class Speaker:
     def pairs(self, sentences) -> list[tuple[str, str | None]]:
         return [(s.text, None if self.voice.is_local or not i else sentences[i - 1].text) for i, s in enumerate(sentences)]
 
-    def speak(self, text: str, previous_text: str | None = None, on_miss=None) -> words.Spoken:
+    def speak(self, text: str, previous_text: str | None = None, on_miss=None, use_index: bool = True) -> words.Spoken:
         global _LIVE_ELEVEN
         miss_kw = {"on_miss": on_miss} if (on_miss is not None and _accepts_kw(words.speak, "on_miss")) else {}
+        idx_kw = {"use_index": False} if (not use_index and _accepts_kw(words.speak, "use_index")) else {}
         if on_miss is not None and not miss_kw:
             on_miss()  # monkeypatched words.speak without on_miss: treat as synthesized
         if self.voice.is_local:
-            return words.speak(text, story.split_words(text), self.f.cache / "voice", **miss_kw)
+            return words.speak(text, story.split_words(text), self.f.cache / "voice", **miss_kw, **idx_kw)
         with self._lock:
             if self._error is not None:
                 raise self._error
@@ -103,7 +104,7 @@ class Speaker:
         try:
             return words.speak(text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
                                previous_text=previous_text, eleven_cache=self.f.root / "elevenlabs_cache",
-                               on_paid=self._on_paid, key_fn=self._get_key, stop=self._fail, **miss_kw)
+                               on_paid=self._on_paid, key_fn=self._get_key, stop=self._fail, **miss_kw, **idx_kw)
         except Exception as e:
             self._fail(e)
             raise
@@ -634,6 +635,17 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
         raise
 
 
+def _materialize_spoken(spoken: list[words.Spoken]) -> list[int]:
+    """Load and validate any lazy Spoken samples before building sound; return stale sentence indices."""
+    bad = []
+    for idx, sp in enumerate(spoken):
+        try:
+            _ = sp.samples
+        except words.VoiceCacheMismatch:
+            bad.append(idx)
+    return bad
+
+
 async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
                            t_speak: asyncio.Future, t_cast: asyncio.Future,
                            sizes: dict[str, dict]) -> folder.ChapterRef:
@@ -642,72 +654,95 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
     prev_ref = film.f.made_from(n)
     prev_pic_meta = film.f.frames_meta(prev_ref.pic) if isinstance(prev_ref, folder.ChapterRef) else None
     prev_snd_meta = prev_ref.sound / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
-    pic_key_parts, pic_inputs = _pic_input_digests(film.plan, n, ch, got, spoken, film.look, sizes)
-    k_pic = folder.key(*pic_key_parts)
-    pic_entry = film.f.cached_frames(k_pic)
-    if pic_entry is not None:
-        t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
-        t_frames = film.note_cached(f"ch{n} frames", [t_stage])
-        meta = film.f.frames_meta(pic_entry)
-        assert meta is not None
-        seconds = meta.get("seconds", meta["frames"] / frames.FPS)
-        sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
-        keys = tuple(meta["keys"])
-        k_snd = sound_key(seconds, sentences, keys, spoken)
-        sound_entry = film.f.cached_sound(k_snd)
-        if sound_entry is None:
-            snd_inputs = _sound_input_digests(seconds, sentences, keys, spoken)
-            snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
-            tl_sound = stage.Timeline(seconds=seconds, sentences=sentences, keys=keys, look=film.look, tracks=())
-            t_audio = film.start_step(
-                f"ch{n} audio",
-                lambda: asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd, snd_inputs),
-                [t_speak],
-                meta={"cached": False, "reason": snd_reason},
-            )
-            sound_entry = await t_audio
+    spoken = list(spoken)
+    pairs = film.speaker.pairs(ch.sentences)
+
+    async def reload_stale(bad: list[int]) -> None:
+        for idx in bad:
+            t_text, prev_text = pairs[idx]
+            spoken[idx] = await asyncio.to_thread(film.speaker.speak, t_text, prev_text, use_index=False)
+        film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
+
+    while True:
+        pic_key_parts, pic_inputs = _pic_input_digests(film.plan, n, ch, got, spoken, film.look, sizes)
+        k_pic = folder.key(*pic_key_parts)
+        pic_entry = film.f.cached_frames(k_pic)
+        if pic_entry is not None:
+            meta = film.f.frames_meta(pic_entry)
+            assert meta is not None
+            seconds = meta.get("seconds", meta["frames"] / frames.FPS)
+            sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
+            keys = tuple(meta["keys"])
+            k_snd = sound_key(seconds, sentences, keys, spoken)
+            sound_entry = film.f.cached_sound(k_snd)
+            if sound_entry is None:
+                bad = await asyncio.to_thread(_materialize_spoken, spoken)
+                if bad:
+                    await reload_stale(bad)
+                    continue
+                t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
+                t_frames = film.note_cached(f"ch{n} frames", [t_stage])
+                snd_inputs = _sound_input_digests(seconds, sentences, keys, spoken)
+                snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
+                tl_sound = stage.Timeline(seconds=seconds, sentences=sentences, keys=keys, look=film.look, tracks=())
+                t_audio = film.start_step(
+                    f"ch{n} audio",
+                    lambda: asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd, snd_inputs),
+                    [t_speak],
+                    meta={"cached": False, "reason": snd_reason},
+                )
+                sound_entry = await t_audio
+            else:
+                t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
+                t_frames = film.note_cached(f"ch{n} frames", [t_stage])
+                t_audio = film.note_cached(f"ch{n} audio", [t_stage])
+            break
         else:
-            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
-    else:
-        pic_reason = _diff_inputs(prev_pic_meta, pic_inputs)
-        drawings = {i: d for i, (_, d) in got.items()}
-        t_stage = film.start_step(
-            f"ch{n} stage",
-            lambda: asyncio.to_thread(
-                stage.stage,
-                ch,
-                film.plan,
-                drawings,
-                spoken,
-                film.look,
-                *((film.every,) if (film.every and film.plan.screens) else ()),
-            ),
-            [t_speak, t_cast],
-            meta={"cached": False, "reason": pic_reason},
-        )
-        tl = await t_stage
-        k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
-        sound_entry = film.f.cached_sound(k_snd)
-        frame_info: dict = {"cached": False, "reason": pic_reason}
-        t_frames = film.start_step(
-            f"ch{n} frames",
-            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs, pic_reason, frame_info),
-            [t_stage],
-            meta=lambda: frame_info,
-        )
-        if sound_entry is None:
-            snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, spoken)
-            snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
-            t_audio = film.start_step(
-                f"ch{n} audio",
-                lambda: asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd, snd_inputs),
+            pic_reason = _diff_inputs(prev_pic_meta, pic_inputs)
+            drawings = {i: d for i, (_, d) in got.items()}
+            t_stage = film.start_step(
+                f"ch{n} stage",
+                lambda: asyncio.to_thread(
+                    stage.stage,
+                    ch,
+                    film.plan,
+                    drawings,
+                    spoken,
+                    film.look,
+                    *((film.every,) if (film.every and film.plan.screens) else ()),
+                ),
+                [t_speak, t_cast],
+                meta={"cached": False, "reason": pic_reason},
+            )
+            tl = await t_stage
+            k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
+            sound_entry = film.f.cached_sound(k_snd)
+            if sound_entry is None:
+                bad = await asyncio.to_thread(_materialize_spoken, spoken)
+                if bad:
+                    await reload_stale(bad)
+                    continue
+            frame_info: dict = {"cached": False, "reason": pic_reason}
+            t_frames = film.start_step(
+                f"ch{n} frames",
+                lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs, pic_reason, frame_info),
                 [t_stage],
-                meta={"cached": False, "reason": snd_reason},
+                meta=lambda: frame_info,
             )
-            pic_entry, sound_entry = await asyncio.gather(t_frames, t_audio)
-        else:
-            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
-            pic_entry = await t_frames
+            if sound_entry is None:
+                snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, spoken)
+                snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
+                t_audio = film.start_step(
+                    f"ch{n} audio",
+                    lambda: asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd, snd_inputs),
+                    [t_stage],
+                    meta={"cached": False, "reason": snd_reason},
+                )
+                pic_entry, sound_entry = await asyncio.gather(t_frames, t_audio)
+            else:
+                t_audio = film.note_cached(f"ch{n} audio", [t_stage])
+                pic_entry = await t_frames
+            break
     ref = folder.ChapterRef(pic_entry, sound_entry)
     file_info = {"cached": True, "reason": "cached"}
 
