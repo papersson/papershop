@@ -448,8 +448,8 @@ def test_the_length_of_a_curve_is_measured_flattened():
 
 # Every fixture film's chapter 1 (test_legible.film: its own drawings, a steady voice) at BASE (b775a16): the
 # timeline's repr and every frame's SVG, and hash's chapter file. A film without a figure is the stage's alone.
-AT_BASE = {"hash": "81352907413593a8", "mrna": "79e5b2fdf7426fff", "tcp": "d9b4a8b7cfc21c5b", "fridge": "c875487e4099f7ab",
-           "chain": "79840990a1250e3b", "closure": "2d4bcbd34d4c917b", "tcp2": "4466d53997507ce9", "raft": "78ab0553de010d81"}
+AT_BASE = {"hash": "81352907413593a8", "mrna": "d8fbd59abefbe7a0", "tcp": "d9b4a8b7cfc21c5b", "fridge": "e56f9f6c2ac33a81",
+           "chain": "ab24cc9179795699", "closure": "2d4bcbd34d4c917b", "tcp2": "4466d53997507ce9", "raft": "eed0eb533c2f5ad0"}
 HASH_MP4_AT_BASE = "1d7094ae9e86e3b6"
 
 

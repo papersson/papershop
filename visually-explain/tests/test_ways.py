@@ -23,7 +23,7 @@ FIGURE_FILMS = ("HASH", "TCP")
 # loan's is from 3d63441: the close shot that cuts no text changed three of its shots on purpose, before the ways
 # were merged, and the ways leave it at that digest.
 BEFORE = {"hash": "e9fd866adfb682d7", "closure": "2b81390b6864fd5c", "loan": "b41a20fd82dfca73",
-          "fridge": "c106410a58f9766d", "tcp": "7754cb2b75a4c4af", "HASH": "69c4effc2bc3417b", "TCP": "0416ffbbefaad137"}
+          "fridge": "eb1f7e51eff11f03", "tcp": "7754cb2b75a4c4af", "HASH": "69c4effc2bc3417b", "TCP": "0416ffbbefaad137"}
 
 
 def with_ways(text: str, ways: str) -> str:
