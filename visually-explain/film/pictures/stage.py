@@ -533,7 +533,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     for a in order:  # a window comes in the pause before the sentence that first names it, as room is made for it
         k = next(k for k, s in enumerate(chapter.sentences) for c in s.changes if a in _named(c))
         if a in plan.screens and k and chapter.sentences[k - 1].beat == chapter.sentences[k].beat:
-            enter[a] = min(enter[a], spans[k][0] - GAP + 0.05 + ENTER / 2)
+            enter[a] = min(enter[a], spans[k][0] - GAP + 0.06 + ENTER / 2)
     # Never an empty screen under speech: when a sentence starts on an empty stage, the first member it
     # names is already there as its first word is said; its change still lands on its own word.
     for k, sen in enumerate(chapter.sentences):
@@ -638,10 +638,10 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 reframe(s.beat, spans[k][0], until, t0, spans[k][0] - 0.1, focus, named)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
-                t0 = min(spans[k][0] - GAP + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
+                t0 = min(spans[k][0] - GAP + 0.06, arrive - ENTER / 2)  # so it never fades in over one of them
                 reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named)
             elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
-                t0 = spans[k][0] - GAP + 0.05
+                t0 = spans[k][0] - GAP + 0.06
                 reframe(s.beat, spans[k][0], until, t0, t0 + CAMERA, focus, named)  # with the camera, as one movement
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
@@ -889,7 +889,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         (host, fields), *_ = about.items()
         if not screen(host):
             return [(fields[-1][0] + LAND, aim(fields[-1][0] + CAMERA, host, [fields[-1][1]]))]  # after it lands
-        ps = max(spans[k][0] - GAP + 0.05, last[0] if last else 0.0)
+        ps = max(spans[k][0] - GAP + 0.06, last[0] if last else 0.0)
         glide = [m for a in tracks for m in a.moves if m.t1 > ps - 0.05 and m.t0 < spans[k][1]]
         travel = 0.0 if len(about) == 2 else CAMERA
         t = max([ps] + [m.t1 - travel for m in glide] + [byid[h].enter + ENTER - travel for h in about])
@@ -915,8 +915,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
         out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + (0.06 if on and len(on) == 2 else 0.05),
-                                          out[-1][0] if out else 0.0), home)]
+            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + 0.06, out[-1][0] if out else 0.0), home)]
             sc = h is not None and all(map(screen, h))
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
