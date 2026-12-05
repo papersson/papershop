@@ -479,14 +479,19 @@ def _hash_part(val) -> str:
     return hashlib.sha256(json.dumps(val).encode()).hexdigest()[:16]
 
 
-def _diff_inputs(prev_meta_path: Path | None, cur: dict[str, str]) -> str:
-    """Compare named input digests against the previous cache entry's meta.json to report why a step ran."""
-    if prev_meta_path is None or not prev_meta_path.is_file():
+def _diff_inputs(prev_meta: Path | dict | None, cur: dict[str, str]) -> str:
+    """Compare named input digests against the previous cache entry's metadata to report why a step ran."""
+    if prev_meta is None:
         return "missing"
-    try:
-        prev = json.loads(prev_meta_path.read_text()).get("inputs")
-    except (OSError, ValueError):
-        return "missing"
+    if isinstance(prev_meta, dict):
+        prev = prev_meta.get("inputs")
+    else:
+        if not prev_meta.is_file():
+            return "missing"
+        try:
+            prev = json.loads(prev_meta.read_text()).get("inputs")
+        except (OSError, ValueError):
+            return "missing"
     if not isinstance(prev, dict):
         return "missing"
     changed = [name for name, val in cur.items() if prev.get(name) != val]
@@ -569,34 +574,8 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
                         pic_inputs: dict[str, str], pic_reason: str, frame_info: dict) -> Path:
     """Render any uncached sentence pieces (or pic.mp4 when frames.render is stubbed) and commit a
     picture cache entry with its chapter metadata."""
-    work = film.f.begin_frames(k_pic)
-    try:
-        piece_keys: list[str] | None = None
-        if _accepts_kw(frames.render, "piece_cache"):
-            env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
-            async with film.cores:
-                piece_keys, rendered_ranges = await asyncio.to_thread(
-                    frames.render_pieces, tl, drawings, film.f.cache / "segments", env_key,
-                )
-            frame_info.clear()
-            if rendered_ranges:
-                frame_info.update({
-                    "cached": False,
-                    "frame_ranges": [[lo, hi] for lo, hi in rendered_ranges],
-                    "reason": pic_reason,
-                })
-            else:
-                frame_info.update({"cached": True, "reason": "all pieces cached"})
-        else:
-            frame_info.clear()
-            frame_info.update({
-                "cached": False,
-                "frame_ranges": [[0, frames.frame_count(tl)]],
-                "reason": pic_reason,
-            })
-            async with film.cores:
-                await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
-        meta = {
+    def _meta(piece_keys: list[str] | None) -> dict:
+        return {
             "frames": frames.frame_count(tl),
             "seconds": tl.seconds,
             "keys": list(tl.keys),
@@ -621,7 +600,35 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
                 if (labels := screens.labels(drawings[who.split(":")[0]].screen))
             ],
         }
-        return film.f.commit_frames(work, k_pic, meta)
+
+    if _accepts_kw(frames.render, "piece_cache"):
+        env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
+        async with film.cores:
+            piece_keys, rendered_ranges = await asyncio.to_thread(
+                frames.render_pieces, tl, drawings, film.f.cache / "segments", env_key,
+            )
+        frame_info.clear()
+        if rendered_ranges:
+            frame_info.update({
+                "cached": False,
+                "frame_ranges": [[lo, hi] for lo, hi in rendered_ranges],
+                "reason": pic_reason,
+            })
+        else:
+            frame_info.update({"cached": True, "reason": "all pieces cached"})
+        return film.f.commit_frames_pieces(k_pic, _meta(piece_keys))
+
+    work = film.f.begin_frames(k_pic)
+    try:
+        frame_info.clear()
+        frame_info.update({
+            "cached": False,
+            "frame_ranges": [[0, frames.frame_count(tl)]],
+            "reason": pic_reason,
+        })
+        async with film.cores:
+            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+        return film.f.commit_frames(work, k_pic, _meta(None))
     except BaseException:
         film.f.discard_work(work)
         raise
@@ -633,7 +640,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
     """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     film.chapter_sizes[n] = sizes
     prev_ref = film.f.made_from(n)
-    prev_pic_meta = prev_ref.pic / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
+    prev_pic_meta = film.f.frames_meta(prev_ref.pic) if isinstance(prev_ref, folder.ChapterRef) else None
     prev_snd_meta = prev_ref.sound / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
     pic_key_parts, pic_inputs = _pic_input_digests(film.plan, n, ch, got, spoken, film.look, sizes)
     k_pic = folder.key(*pic_key_parts)
@@ -641,7 +648,8 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
     if pic_entry is not None:
         t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
         t_frames = film.note_cached(f"ch{n} frames", [t_stage])
-        meta = json.loads((pic_entry / "meta.json").read_text())
+        meta = film.f.frames_meta(pic_entry)
+        assert meta is not None
         seconds = meta.get("seconds", meta["frames"] / frames.FPS)
         sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
         keys = tuple(meta["keys"])
@@ -722,7 +730,9 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             file_info["reason"] = file_reason
             frames.verify_pinned_tools()
             film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
-            n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
+            pic_meta = film.f.frames_meta(pic_entry)
+            assert pic_meta is not None
+            n_frames = pic_meta["frames"]
             vids = film.f.chapter_videos(ref, n=n, prefer_chapter_file=False)
             if len(vids) == 1 and (pic_entry / "pic.mp4").is_file():
                 join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
@@ -1514,7 +1524,7 @@ def _built_chapter_ref(f: Folder, n: int) -> folder.ChapterRef | None:
         snd = f.cache / "sound" / data["sound"]
     except (OSError, ValueError, TypeError):
         return None
-    if not (f._entry_complete(pic, "frames") and f._entry_complete(snd, "sound")):
+    if not (f.frames_entry_complete(pic) and f._entry_complete(snd, "sound")):
         return None
     return folder.ChapterRef(pic, snd)
 
@@ -1580,7 +1590,9 @@ def inspect_film(root: Path, only: int | None = None) -> None:
             raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
 
         _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes)
-        pic_meta = json.loads((ref.pic / "meta.json").read_text())
+        pic_meta = f.frames_meta(ref.pic)
+        if pic_meta is None:
+            raise refused(f"chapter {n} is missing cached metadata; run: film render {root}")
         if diff := _input_diff(pic_meta.get("inputs"), pic_inputs, {"film-raster", "ffmpeg"}):
             raise refused(
                 f"chapter {n} is not built for the current text ({', '.join(diff)} changed); run: film render {root}"

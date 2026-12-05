@@ -187,12 +187,17 @@ def _piece_key(env_key: str, svgs: list[str]) -> str:
     return h.hexdigest()[:32]
 
 
+BEAT_TAIL = round((stage.EXIT + stage.BREATH) * FPS)  # 27 frames: beat exit + next beat reframe/enter
+
+
 def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
     """Content-determined video piece boundaries for `timeline`: (body_pieces, tail).
 
-    Boundaries fall at sentence start frames (plus lead-in before the first sentence and the ALIGN
-    padding tail after the last sentence's HOLD), with each span cut at most SEGMENT (60) frames
-    counted from its start. When the timeline has no sentences, falls back to fixed SEGMENT chunks."""
+    Boundaries fall at sentence start frames, each sentence's speech end (separating the speech
+    span from its trailing pause so edits to sentence length never strand an unchanged trailing
+    pause sliver), the last sentence's GAP and HOLD ends, and the ALIGN padding tail, with each
+    span cut at most SEGMENT (60) frames counted from its start. When the timeline has no
+    sentences, falls back to fixed SEGMENT chunks."""
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
@@ -206,13 +211,26 @@ def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, 
     body: list[tuple[int, int]] = []
     body.extend(cut(0, starts[0]))
     for k in range(len(starts) - 1):
-        body.extend(cut(starts[k], starts[k + 1]))
+        a, b = starts[k], starts[k + 1]
+        speech_end = max(a, min(b, math.ceil(timeline.sentences[k][1] * FPS - stage.EPS)))
+        body.extend(cut(a, speech_end))
+        if b - speech_end > SEGMENT:
+            beat_cut = max(speech_end, b - BEAT_TAIL)
+            body.extend(cut(speech_end, beat_cut))
+            body.extend(cut(beat_cut, b))
+        else:
+            body.extend(cut(speech_end, b))
     last_start = starts[-1]
-    tail_start = min(n, max(last_start, math.ceil((timeline.sentences[-1][1] + stage.HOLD) * FPS - stage.EPS)))
-    body.extend(cut(last_start, tail_start))
-    if tail_start < n and (n - tail_start) <= SEGMENT:
-        return body, (tail_start, n)
-    body.extend(cut(tail_start, n))
+    last_end_s = timeline.sentences[-1][1]
+    speech_end = max(last_start, min(n, math.ceil(last_end_s * FPS - stage.EPS)))
+    gap_end = max(speech_end, min(n, math.ceil((last_end_s + stage.GAP) * FPS - stage.EPS)))
+    hold_end = max(gap_end, min(n, math.ceil((last_end_s + stage.HOLD) * FPS - stage.EPS)))
+    body.extend(cut(last_start, speech_end))
+    body.extend(cut(speech_end, gap_end))
+    body.extend(cut(gap_end, hold_end))
+    if hold_end < n and (n - hold_end) <= SEGMENT:
+        return body, (hold_end, n)
+    body.extend(cut(hold_end, n))
     return body, None
 
 

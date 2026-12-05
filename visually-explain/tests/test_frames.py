@@ -314,17 +314,30 @@ def test_parallel_adts_encode_is_deterministic_click_free_and_joins_directly(tmp
 
 
 def test_piece_ranges_cut_at_sentence_starts_and_at_most_60_frames():
-    """Piece boundaries sit at sentence starts (plus lead-in and ALIGN padding tail) and never exceed 60 frames."""
-    # Sentences starting at frames 18, 113 (len 95), 158 (len 45); last ends at 218 -> HOLD (+60) = 278; n = 288 (9*32)
+    """Piece boundaries sit at sentence starts, speech ends (separating pauses), last-sentence GAP/HOLD
+    ends, and the ALIGN padding tail, and never exceed 60 frames."""
+    # s0: [18, 96) speech + [96, 113) gap (17f); s1: [113, 141) speech + [141, 158) gap (17f);
+    # s2 (last): [158, 218) speech + [218, 235) gap (ceil(218+16.5)=235) + [235, 278) hold (+60) + [278, 288) tail
     sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
     tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
     body, tail = frames.piece_ranges(tl)
-    assert body == [(0, 18), (18, 78), (78, 113), (113, 158), (158, 218), (218, 278)]
+    assert body == [
+        (0, 18),
+        (18, 78), (78, 96), (96, 113),
+        (113, 141), (141, 158),
+        (158, 218), (218, 235), (235, 278),
+    ]
     assert tail == (278, 288)
     all_ranges = [*body, tail]
     assert all(0 < hi - lo <= frames.SEGMENT for lo, hi in all_ranges)
     assert all(a[1] == b[0] for a, b in zip(all_ranges, all_ranges[1:]))
     assert all_ranges[0][0] == 0 and all_ranges[-1][1] == 288
+
+    # Inter-beat pause (75 frames) splits at b - BEAT_TAIL (27 frames before next beat)
+    tl_beat = Timeline(seconds=192 / frames.FPS, sentences=((18 / 30, 48 / 30), (123 / 30, 130 / 30)),
+                       keys=(), look=LOOK, tracks=())
+    body_b, tail_b = frames.piece_ranges(tl_beat)
+    assert (48, 96) in body_b and (96, 123) in body_b
 
 
 def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_byte_for_byte(tmp_path):
@@ -353,23 +366,23 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
             return svg_for("sentence-two", min(i - s1, 45))
         return _frame
 
-    # Base: s0=[18, 88), s1=[88, 178) -> s1 speech ends at 118 (+60 HOLD = 178), n = 192 (6*32), tail = [178, 192) (14f)
+    # Base: s0 speech [18, 71) + gap [71, 88), s1 speech [88, 118) + gap [118, 135) + hold [135, 178), tail [178, 192)
     tl_base = Timeline(seconds=192 / 30, sentences=((18 / 30, 71 / 30), (88 / 30, 118 / 30)), keys=(), look=LOOK, tracks=())
-    # Edited: s0 grew by +17 frames -> s1 shifts to 105, speech ends at 135 (+60 HOLD = 195), n = 224 (7*32), tail = [195, 224) (29f)
+    # Edited: s0 grew by +17f -> s0 speech [18, 88) + gap [88, 105), s1 shifts +17f, tail [195, 224) (29f)
     tl_edit = Timeline(seconds=224 / 30, sentences=((18 / 30, 88 / 30), (105 / 30, 135 / 30)), keys=(), look=LOOK, tracks=())
 
     inc_cache = tmp_path / "inc_segments"
     keys_base, rendered_base = frames.render_pieces(tl_base, {}, inc_cache, env_key, frame=mk_frame("s0-old"))
     assert rendered_base  # cold build rendered everything
 
-    # Incremental build after editing s0: only s0's pieces [18, 78) and [78, 105) should render!
+    # Incremental build after editing s0: only s0's speech [18, 78), [78, 88) and gap [88, 105) should render!
     keys_inc, rendered_inc = frames.render_pieces(tl_edit, {}, inc_cache, env_key, frame=mk_frame("s0-new"))
-    assert rendered_inc == [(18, 78), (78, 105)]
-    # Lead-in [0, 18), sentence 1 pieces, and static tail key are all reused verbatim despite +17f shift and tail resize (14 -> 29)
+    assert rendered_inc == [(18, 78), (78, 88), (88, 105)]
+    # Lead-in [0, 18), sentence 1 (speech + gap + hold), and static tail key are all reused verbatim despite +17f shift
     assert keys_inc[0] == keys_base[0]
-    assert keys_inc[3:5] == keys_base[3:5]
-    assert keys_inc[5] == keys_base[5]
-    assert len(keys_inc) == 5 + 29
+    assert keys_inc[4:7] == keys_base[3:6]
+    assert keys_inc[7] == keys_base[6]
+    assert len(keys_inc) == 7 + 29
 
     # Clean build of tl_edit into a fresh cache must yield identical piece keys and byte-identical joined MP4
     clean_cache = tmp_path / "clean_segments"

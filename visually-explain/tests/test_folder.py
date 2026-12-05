@@ -706,9 +706,11 @@ def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segmen
         "pieces": ["keep_seg"],
         "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
     }
-    work = f.begin_frames("pic_pieces")
-    pic_entry = f.commit_frames(work, "pic_pieces", meta)
+    pic_entry = f.commit_frames_pieces("pic_pieces", meta)
+    assert not pic_entry.exists()  # stored in .cache/frames/index.json, no per-key directory
+    assert (f.cache / "frames" / "index.json").is_file()
     assert f.cached_frames("pic_pieces") == pic_entry
+    assert f.frames_meta(pic_entry) == meta
 
     # Removing a referenced segment makes the entry incomplete
     seg_keep.unlink()

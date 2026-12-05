@@ -151,6 +151,37 @@ def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
     return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
 
 
+def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict], dict[str, float]]:
+    """Read `.cache/frames/index.json`, returning (entries_by_key, touched_by_key)."""
+    idx = frames_dir / "index.json"
+    if not idx.is_file():
+        return {}, {}
+    try:
+        data = json.loads(idx.read_text())
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    entries = data.get("entries")
+    touched = data.get("touched")
+    if not isinstance(entries, dict):
+        return {}, {}
+    return entries, touched if isinstance(touched, dict) else {}
+
+
+def _entry_meta_bytes(e: Path | ChapterRef) -> bytes:
+    """Canonical metadata bytes for a chapter entry (from legacy `meta.json` or `.cache/frames/index.json`)."""
+    meta_p, _, _, _ = _entry_paths(e)
+    if meta_p.is_file():
+        return meta_p.read_bytes()
+    if isinstance(e, ChapterRef):
+        entries, _ = _read_frames_index(e.pic.parent)
+        meta = entries.get(e.pic.name)
+        if isinstance(meta, dict):
+            return json.dumps(meta, sort_keys=True).encode()
+    raise FileNotFoundError(f"missing chapter metadata for {e}")
+
+
 def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
@@ -346,6 +377,40 @@ class Folder:
     def segment_path(self, k: str) -> Path:
         return self.cache / "segments" / f"{k}.mp4"
 
+    def frames_meta(self, entry: Path | ChapterRef) -> dict | None:
+        """Read-only lookup of a frames cache entry's metadata (from legacy dir or `index.json`)."""
+        pic = entry.pic if isinstance(entry, ChapterRef) else entry
+        meta_p = pic / "meta.json"
+        if meta_p.is_file():
+            try:
+                data = json.loads(meta_p.read_text())
+                return data if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                return None
+        entries, _ = _read_frames_index(self.cache / "frames")
+        meta = entries.get(pic.name)
+        return meta if isinstance(meta, dict) else None
+
+    def _pieces_present(self, meta: dict) -> bool:
+        pieces = meta.get("pieces")
+        if not pieces:
+            return False
+        for pk in set(pieces):
+            sp = self.segment_path(pk)
+            try:
+                if not (sp.is_file() and sp.stat().st_size > 0):
+                    return False
+            except OSError:
+                return False
+        return True
+
+    def frames_entry_complete(self, entry: Path) -> bool:
+        """Read-only completeness check for either a legacy frames directory or an indexed piece entry."""
+        if entry.is_dir():
+            return self._entry_complete(entry, "frames")
+        meta = self.frames_meta(entry)
+        return meta is not None and _valid_frames_meta(meta) and self._pieces_present(meta)
+
     def chapter_videos(
         self,
         entry: Path | ChapterRef,
@@ -355,14 +420,16 @@ class Folder:
     ) -> list[Path]:
         """Video input file(s) for a chapter entry: legacy `pic.mp4`, the already-published
         `chN.mp4` (when `prefer_chapter_file` and `made_from(n) == entry`), or its piece `.mp4`s."""
-        meta_p, pic_p, _, _ = _entry_paths(entry)
+        _, pic_p, _, _ = _entry_paths(entry)
         if pic_p.is_file():
             return [pic_p]
         if prefer_chapter_file and n is not None:
             ch_mp4 = self.root / f"ch{n}.mp4"
             if ch_mp4.is_file() and self.made_from(n) == entry:
                 return [ch_mp4]
-        meta = json.loads(meta_p.read_text())
+        meta = self.frames_meta(entry)
+        if not meta or "pieces" not in meta:
+            raise FileNotFoundError(f"missing piece metadata for {entry}")
         return [self.segment_path(pk) for pk in meta["pieces"]]
 
     def _entry_complete(self, entry: Path, bucket: str) -> bool:
@@ -377,17 +444,7 @@ class Folder:
                 return False
             if (entry / "pic.mp4").is_file():
                 return True
-            pieces = meta.get("pieces")
-            if not pieces:
-                return False
-            for pk in set(pieces):
-                sp = self.segment_path(pk)
-                try:
-                    if not (sp.is_file() and sp.stat().st_size > 0):
-                        return False
-                except OSError:
-                    return False
-            return True
+            return self._pieces_present(meta)
         if bucket == "sound":
             ok, needs_fx = _valid_sound_meta(meta)
             if not ok or not (entry / "sound.aac").is_file():
@@ -471,13 +528,33 @@ class Folder:
             self._release_work_lock(work)
 
     def cached_frames(self, k: str) -> Path | None:
-        return self._cached_entry("frames", k)
+        hit = self._cached_entry("frames", k)
+        if hit is not None:
+            return hit
+        entry = self.cache / "frames" / k
+        return entry if self.frames_entry_complete(entry) else None
 
     def begin_frames(self, k: str) -> Path:
         return self._begin_entry("frames", k)
 
     def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
         return self._commit_entry("frames", work, k, meta)
+
+    def commit_frames_pieces(self, k: str, meta: dict) -> Path:
+        """Record a piece-backed frames entry in `.cache/frames/index.json` without creating a
+        per-key directory under `.cache/frames/` (all media lives in `.cache/segments/`)."""
+        frames.verify_pinned_tools()
+        if not (_valid_frames_meta(meta) and self._pieces_present(meta)):
+            raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
+        frames_dir = self.cache / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        with self.publish_lock():
+            entries, touched = _read_frames_index(frames_dir)
+            if entries.get(k) != meta:
+                entries[k] = meta
+                touched[k] = time.time()
+                put(frames_dir / "index.json", json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
+        return frames_dir / k
 
     def cached_sound(self, k: str) -> Path | None:
         return self._cached_entry("sound", k)
@@ -521,7 +598,7 @@ class Folder:
                 (
                     (p, s)
                     for p in root.iterdir()
-                    if p not in used and not p.name.startswith(_INIT_PREFIX) and (s := seen(p))
+                    if p.is_dir() and p not in used and not p.name.startswith(_INIT_PREFIX) and (s := seen(p))
                 ),
                 key=lambda e: -e[1][0],
             )
@@ -534,10 +611,31 @@ class Folder:
                 if count[n] > keep and when < cut:
                     shutil.rmtree(p, ignore_errors=True)
 
+        frames_root = self.cache / "frames"
+        idx_path = frames_root / "index.json"
+        if idx_path.is_file():
+            with self.publish_lock():
+                entries, touched = _read_frames_index(frames_root)
+                used_keys = {p.name for p in used if p.parent == frames_root}
+                spare_idx = sorted(
+                    ((k, float(touched.get(k, 0.0)), m.get("chapter")) for k, m in entries.items() if k not in used_keys),
+                    key=lambda e: -e[1],
+                )
+                count_idx: dict = {}
+                drop: list[str] = []
+                for k, when, ch_n in spare_idx:
+                    count_idx[ch_n] = count_idx.get(ch_n, 0) + 1
+                    if count_idx[ch_n] > keep and when < cut:
+                        drop.append(k)
+                if drop:
+                    for k in drop:
+                        entries.pop(k, None)
+                        touched.pop(k, None)
+                    put(idx_path, json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
+
         seg_root = self.cache / "segments"
         if seg_root.is_dir():
             used_segments: set[str] = set()
-            frames_root = self.cache / "frames"
             if frames_root.is_dir():
                 for p in frames_root.iterdir():
                     if not p.is_dir():
@@ -547,6 +645,11 @@ class Folder:
                     except (OSError, ValueError):
                         continue
                     pieces = meta.get("pieces")
+                    if isinstance(pieces, list):
+                        used_segments.update(pk for pk in pieces if isinstance(pk, str))
+                idx_entries, _ = _read_frames_index(frames_root)
+                for meta in idx_entries.values():
+                    pieces = meta.get("pieces") if isinstance(meta, dict) else None
                     if isinstance(pieces, list):
                         used_segments.update(pk for pk in pieces if isinstance(pk, str))
             for p in list(seg_root.iterdir()):
@@ -562,8 +665,7 @@ class Folder:
 
 def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
-    parts = [_entry_paths(e) for e in entries]
-    meta_bytes = [meta_p.read_bytes() for meta_p, _, _, _ in parts]
+    meta_bytes = [_entry_meta_bytes(e) for e in entries]
     metas = [json.loads(b) for b in meta_bytes]
     has_sfx = any(m.get("keys") for m in metas)
     media = key(
@@ -584,7 +686,7 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
     """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first.
     When `join_media` is False, updates only film.json/sfx.wav and leaves film.mp4 untouched."""
     parts = [_entry_paths(e) for e in entries]
-    metas = [json.loads(meta_p.read_text()) for meta_p, _, _, _ in parts]
+    metas = [json.loads(_entry_meta_bytes(e)) for e in entries]
     chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
         chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
