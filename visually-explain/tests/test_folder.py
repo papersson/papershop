@@ -785,3 +785,132 @@ def test_frames_index_ignores_legacy_sentences_entries(tmp_path):
     written = json.loads(idx_path.read_text())
     assert "sentences" not in written
     assert set(written["entries"]) == {"pic_a", "pic_b"}
+
+
+def test_tidy_segments_holds_publish_lock_refreshes_reused_and_protects_live_temp(monkeypatch, tmp_path):
+    """Brief 27 #3 (review 18a finding 4): Folder.tidy takes the segment reference snapshot and
+    unlinks under publish_lock, reuse refreshes piece mtime, and locked live temp files survive tidy."""
+    import fcntl
+    import threading
+    import time
+
+    f = folder.Folder(tmp_path / "film")
+    (f.cache / "frames").mkdir(parents=True)
+    seg_dir = f.cache / "segments"
+    orphan = _write_piece(seg_dir, "orphan_race", b"h264-orphan-race", 32)
+    orphan_meta = seg_dir / "orphan_race.json"
+    ancient = time.time() - 3600
+    os.utime(orphan, (ancient, ancient))
+    os.utime(orphan_meta, (ancient, ancient))
+
+    # 1. Protected live temp file: aged past old=600, but flock held by a live worker
+    live_tmp = seg_dir / ".seg.live.4242.tmp"
+    live_tmp.write_bytes(b"encoding-in-progress")
+    os.utime(live_tmp, (ancient, ancient))
+    live_fd = os.open(live_tmp, os.O_RDWR)
+    try:
+        fcntl.flock(live_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # 2. Verify tidy holds publish_lock during segment snapshot and unlink, so a concurrent
+        #    commit_frames_pieces cannot slip between snapshot and unlink to leave a dangling ref.
+        meta_race = {
+            "frames": 32,
+            "seconds": 32 / frames.FPS,
+            "keys": [],
+            "chapter": 1,
+            "pieces": ["orphan_race"],
+            "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+        }
+        orig_read = folder._read_frames_index
+        snap_done = threading.Event()
+        resume_tidy = threading.Event()
+        lock_held_at_snapshot = []
+
+        def spy_read(frames_dir):
+            res = orig_read(frames_dir)
+            if not snap_done.is_set():
+                # Probe whether publish_lock is currently held by tidy
+                lock_p = f.cache / ".publish.lock"
+                held = False
+                if lock_p.exists():
+                    pfd = os.open(lock_p, os.O_RDONLY)
+                    try:
+                        try:
+                            fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            fcntl.flock(pfd, fcntl.LOCK_UN)
+                        except BlockingIOError:
+                            held = True
+                    finally:
+                        os.close(pfd)
+                lock_held_at_snapshot.append(held)
+                snap_done.set()
+                resume_tidy.wait(timeout=5)
+            return res
+
+        monkeypatch.setattr(folder, "_read_frames_index", spy_read)
+        tidy_err = []
+
+        def run_tidy():
+            try:
+                f.tidy(chapters=1, keep=3, old=600)
+            except BaseException as exc:
+                tidy_err.append(exc)
+
+        t_tidy = threading.Thread(target=run_tidy)
+        t_tidy.start()
+        assert snap_done.wait(timeout=5)
+
+        commit_result = []
+
+        def run_commit():
+            try:
+                commit_result.append(("ok", f.commit_frames_pieces("pic_race", meta_race)))
+            except ValueError as exc:
+                commit_result.append(("rejected", exc))
+
+        t_commit = threading.Thread(target=run_commit)
+        t_commit.start()
+        # Give commit_frames_pieces a moment to attempt acquiring publish_lock while tidy is paused
+        time.sleep(0.05)
+        resume_tidy.set()
+        t_tidy.join(timeout=5)
+        t_commit.join(timeout=5)
+        assert not tidy_err
+        assert lock_held_at_snapshot == [True]
+        # Either tidy deleted the orphan before commit ran (so commit rejected it) or orphan survived;
+        # never a committed index entry pointing at a missing piece!
+        if commit_result and commit_result[0][0] == "ok":
+            assert f.cached_frames("pic_race") is not None
+            assert orphan.is_file()
+        else:
+            assert commit_result and commit_result[0][0] == "rejected"
+            assert f.cached_frames("pic_race") is None
+
+        # Live locked temp file must have survived tidy despite being 1 hour old
+        assert live_tmp.is_file()
+    finally:
+        os.close(live_fd)
+
+    # Once the worker releases its flock, tidy removes the aged temp file
+    monkeypatch.undo()
+    f.tidy(chapters=1, keep=3, old=600)
+    assert not live_tmp.exists()
+
+    # 3. Reusing a piece via cached_frames refreshes its mtime
+    reused = _write_piece(seg_dir, "reused_seg", b"h264-reused", 32)
+    reused_meta = seg_dir / "reused_seg.json"
+    meta_reuse = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": ["reused_seg"],
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    pic_r = f.commit_frames_pieces("pic_reuse", meta_reuse)
+    os.utime(reused, (ancient, ancient))
+    os.utime(reused_meta, (ancient, ancient))
+    assert f.cached_frames("pic_reuse") == pic_r
+    assert reused.stat().st_mtime > ancient + 1000
+    assert reused_meta.stat().st_mtime > ancient + 1000
+

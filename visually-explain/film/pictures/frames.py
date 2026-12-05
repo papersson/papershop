@@ -10,6 +10,7 @@ The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
 from __future__ import annotations
 
 import contextvars
+import fcntl
 import hashlib
 import json
 import math
@@ -580,12 +581,29 @@ def piece_valid(cache_dir: Path, key: str, *, expected_frames: int | None = None
     return piece_meta(cache_dir, key, expected_frames=expected_frames) is not None
 
 
+@contextmanager
+def _locked_temp_file(path: Path):
+    """Create/open `path` and hold an exclusive flock on it while a worker writes and publishes it,
+    so Folder.tidy never removes a live worker's temp file regardless of age."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            yield path
+        finally:
+            path.unlink(missing_ok=True)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _publish_piece(tmp: Path, target: Path, n_frames: int) -> None:
     """Atomically publish a completed piece `.h264` and its sidecar `.json` (byte length and frame
     count), preserving an existing valid target's inode/mtime and replacing any invalid target."""
     if not isinstance(n_frames, int) or isinstance(n_frames, bool) or n_frames <= 0:
         raise ValueError(f"frames: invalid piece frame count {n_frames!r}")
-    meta_tmp: Path | None = None
     try:
         size = tmp.stat().st_size
         if size <= 0:
@@ -601,13 +619,11 @@ def _publish_piece(tmp: Path, target: Path, n_frames: int) -> None:
         meta_path = target.with_suffix(".json")
         payload = json.dumps({"bytes": size, "frames": n_frames}, sort_keys=True).encode()
         meta_tmp = target.parent / f".segmeta.{target.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
-        meta_tmp.write_bytes(payload)
-        os.replace(meta_tmp, meta_path)
-        meta_tmp = None
+        with _locked_temp_file(meta_tmp):
+            meta_tmp.write_bytes(payload)
+            os.replace(meta_tmp, meta_path)
     finally:
         tmp.unlink(missing_ok=True)
-        if meta_tmp is not None:
-            meta_tmp.unlink(missing_ok=True)
 
 
 FRAME_BYTES = WIDTH * HEIGHT * 3 // 2  # yuv420p bytes per 1920x1080 frame
@@ -621,6 +637,12 @@ def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) ->
             svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
             key = _piece_key(env_key, svgs)
             cached = piece_valid(cache_dir, key, expected_frames=hi - lo)
+            if cached:
+                try:
+                    os.utime(cache_dir / f"{key}.h264")
+                    os.utime(cache_dir / f"{key}.json")
+                except OSError:
+                    cached = False
             out.append((idx, key, (lo, hi), cached))
         report.send(out)
         report.close()
@@ -649,7 +671,7 @@ def _draw_batch(
         key, lo, hi = batch[0]
         target = cache_dir / f"{key}.h264"
         tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
-        try:
+        with _locked_temp_file(tmp):
             _draw(
                 (frame(timeline, drawings, i) for i in range(lo, hi)),
                 [],
@@ -659,10 +681,6 @@ def _draw_batch(
             )
             verify_pinned_tools()
             _publish_piece(tmp, target, hi - lo)
-            tmp = None
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
         return
 
     raster = subprocess.Popen(
@@ -693,41 +711,38 @@ def _draw_batch(
     feeder.start()
     buf = bytearray(1 << 20)
     mv = memoryview(buf)
-    tmp: Path | None = None
     try:
         for key, lo, hi in batch:
             target = cache_dir / f"{key}.h264"
             tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
-            ffmpeg = subprocess.Popen(
-                [*_ffmpeg_cmd(ffmpeg_bin), *RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", str(tmp)],
-                stdin=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            need = (hi - lo) * FRAME_BYTES
-            try:
-                while need > 0:
-                    n_read = raster.stdout.readinto(mv[:min(need, len(buf))])
-                    if not n_read:
-                        raise RuntimeError("frames: film-raster ended early")
-                    ffmpeg.stdin.write(mv[:n_read])
-                    need -= n_read
-            except BrokenPipeError:
-                pass
-            finally:
+            with _locked_temp_file(tmp):
+                ffmpeg = subprocess.Popen(
+                    [*_ffmpeg_cmd(ffmpeg_bin), *RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", str(tmp)],
+                    stdin=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                need = (hi - lo) * FRAME_BYTES
                 try:
-                    ffmpeg.stdin.close()
+                    while need > 0:
+                        n_read = raster.stdout.readinto(mv[:min(need, len(buf))])
+                        if not n_read:
+                            raise RuntimeError("frames: film-raster ended early")
+                        ffmpeg.stdin.write(mv[:n_read])
+                        need -= n_read
                 except BrokenPipeError:
                     pass
-                ff_err = ffmpeg.stderr.read().decode().strip()
-                ff_code = ffmpeg.wait()
-            if ff_code != 0:
-                raise RuntimeError(f"frames: {ff_err or f'ffmpeg exited with {ff_code}'}")
-            verify_pinned_tools()
-            _publish_piece(tmp, target, hi - lo)
-            tmp = None
+                finally:
+                    try:
+                        ffmpeg.stdin.close()
+                    except BrokenPipeError:
+                        pass
+                    ff_err = ffmpeg.stderr.read().decode().strip()
+                    ff_code = ffmpeg.wait()
+                if ff_code != 0:
+                    raise RuntimeError(f"frames: {ff_err or f'ffmpeg exited with {ff_code}'}")
+                verify_pinned_tools()
+                _publish_piece(tmp, target, hi - lo)
     except BaseException:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         try:
             raster.kill()
         except OSError:

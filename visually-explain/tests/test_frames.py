@@ -690,3 +690,36 @@ def test_corrupt_or_empty_piece_is_missed_and_repaired(tmp_path):
     assert json.loads(p0_meta.read_text()) == {"bytes": len(orig_bytes), "frames": 18}
     assert f.cached_frames("pic_corrupt") == pic_entry
 
+
+def test_render_pieces_refreshes_reused_piece_mtime(tmp_path):
+    """Brief 27 #3 (review 18a finding 4): reusing a cached piece in render_pieces refreshes
+    both its `.h264` and sidecar `.json` mtimes so concurrent tidy does not treat it as stale."""
+    import os
+    import time
+
+    def mk_svg(tl: Timeline, drawings: dict, i: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 8 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
+        )
+
+    seg_dir = tmp_path / "segments"
+    env_key = frames.piece_env_key("c1", "f1")
+    tl = Timeline(seconds=32 / 30, sentences=((18 / 30, 30 / 30),), keys=(), look=LOOK, tracks=())
+    keys, rendered = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys and rendered
+
+    ancient = time.time() - 3600
+    for k in keys:
+        os.utime(seg_dir / f"{k}.h264", (ancient, ancient))
+        os.utime(seg_dir / f"{k}.json", (ancient, ancient))
+
+    keys2, rendered2 = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys2 == keys
+    assert rendered2 == []
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").stat().st_mtime > ancient + 1000
+        assert (seg_dir / f"{k}.json").stat().st_mtime > ancient + 1000
+
+

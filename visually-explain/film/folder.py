@@ -261,6 +261,28 @@ def _try_remove_work(p: Path, when: float, cut: float) -> None:
             pass
 
 
+def _try_unlink_temp(p: Path) -> None:
+    """Remove an abandoned segment temp file iff no live worker holds an flock on it."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -539,7 +561,18 @@ class Folder:
         if hit is not None:
             return hit
         entry = self.cache / "frames" / k
-        return entry if self.frames_entry_complete(entry) else None
+        if not self.frames_entry_complete(entry):
+            return None
+        meta = self.frames_meta(entry)
+        if meta and isinstance(meta.get("pieces"), list):
+            seg_dir = self.cache / "segments"
+            for pk in set(meta["pieces"]):
+                try:
+                    os.utime(seg_dir / f"{pk}.h264")
+                    os.utime(seg_dir / f"{pk}.json")
+                except OSError:
+                    return None
+        return entry
 
     def begin_frames(self, k: str) -> Path:
         return self._begin_entry("frames", k)
@@ -551,11 +584,20 @@ class Folder:
         """Record a piece-backed frames entry in `.cache/frames/index.json` without creating a
         per-key directory under `.cache/frames/` (all media lives in `.cache/segments/`)."""
         frames.verify_pinned_tools()
-        if not (_valid_frames_meta(meta) and self._pieces_present(meta)):
+        if not _valid_frames_meta(meta):
             raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
         frames_dir = self.cache / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
+        seg_dir = self.cache / "segments"
         with self.publish_lock():
+            if not self._pieces_present(meta):
+                raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
+            for pk in set(meta.get("pieces") or ()):
+                try:
+                    os.utime(seg_dir / f"{pk}.h264")
+                    os.utime(seg_dir / f"{pk}.json")
+                except OSError:
+                    raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}") from None
             entries, touched = _read_frames_index(frames_dir)
             if entries.get(k) != meta:
                 entries[k] = meta
@@ -620,54 +662,63 @@ class Folder:
 
         frames_root = self.cache / "frames"
         idx_path = frames_root / "index.json"
-        if idx_path.is_file():
-            with self.publish_lock():
-                entries, touched = _read_frames_index(frames_root)
-                used_keys = {p.name for p in used if p.parent == frames_root}
-                spare_idx = sorted(
-                    ((k, float(touched.get(k, 0.0)), m.get("chapter")) for k, m in entries.items() if k not in used_keys),
-                    key=lambda e: -e[1],
-                )
-                count_idx: dict = {}
-                drop: list[str] = []
-                for k, when, ch_n in spare_idx:
-                    count_idx[ch_n] = count_idx.get(ch_n, 0) + 1
-                    if count_idx[ch_n] > keep and when < cut:
-                        drop.append(k)
-                if drop:
-                    for k in drop:
-                        entries.pop(k, None)
-                        touched.pop(k, None)
-                    put(idx_path, json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
-
         seg_root = self.cache / "segments"
-        if seg_root.is_dir():
-            used_segments: set[str] = set()
-            if frames_root.is_dir():
-                for p in frames_root.iterdir():
-                    if not p.is_dir():
-                        continue
-                    try:
-                        meta = json.loads((p / "meta.json").read_text())
-                    except (OSError, ValueError):
-                        continue
-                    pieces = meta.get("pieces")
-                    if isinstance(pieces, list):
-                        used_segments.update(pk for pk in pieces if isinstance(pk, str))
-                idx_entries, _ = _read_frames_index(frames_root)
-                for meta in idx_entries.values():
-                    pieces = meta.get("pieces") if isinstance(meta, dict) else None
-                    if isinstance(pieces, list):
-                        used_segments.update(pk for pk in pieces if isinstance(pk, str))
-            for p in list(seg_root.iterdir()):
-                try:
-                    when = p.stat().st_mtime
-                except OSError:
-                    continue
-                if when >= cut:
-                    continue
-                if p.name.startswith(".") or (p.suffix in (".h264", ".mp4", ".json") and p.stem not in used_segments):
-                    p.unlink(missing_ok=True)
+        if idx_path.is_file() or seg_root.is_dir():
+            with self.publish_lock():
+                locked_used: set[Path] = set()
+                for n in range(1, chapters + 1):
+                    ref = self.made_from(n)
+                    if isinstance(ref, ChapterRef):
+                        locked_used.add(ref.pic)
+                    elif ref is not None:
+                        locked_used.add(ref)
+                if idx_path.is_file():
+                    entries, touched = _read_frames_index(frames_root)
+                    used_keys = {p.name for p in locked_used if p.parent == frames_root}
+                    spare_idx = sorted(
+                        ((k, float(touched.get(k, 0.0)), m.get("chapter")) for k, m in entries.items() if k not in used_keys),
+                        key=lambda e: -e[1],
+                    )
+                    count_idx: dict = {}
+                    drop: list[str] = []
+                    for k, when, ch_n in spare_idx:
+                        count_idx[ch_n] = count_idx.get(ch_n, 0) + 1
+                        if count_idx[ch_n] > keep and when < cut:
+                            drop.append(k)
+                    if drop:
+                        for k in drop:
+                            entries.pop(k, None)
+                            touched.pop(k, None)
+                        put(idx_path, json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
+                if seg_root.is_dir():
+                    used_segments: set[str] = set()
+                    if frames_root.is_dir():
+                        for p in frames_root.iterdir():
+                            if not p.is_dir():
+                                continue
+                            try:
+                                meta = json.loads((p / "meta.json").read_text())
+                            except (OSError, ValueError):
+                                continue
+                            pieces = meta.get("pieces")
+                            if isinstance(pieces, list):
+                                used_segments.update(pk for pk in pieces if isinstance(pk, str))
+                        idx_entries, _ = _read_frames_index(frames_root)
+                        for meta in idx_entries.values():
+                            pieces = meta.get("pieces") if isinstance(meta, dict) else None
+                            if isinstance(pieces, list):
+                                used_segments.update(pk for pk in pieces if isinstance(pk, str))
+                    for p in list(seg_root.iterdir()):
+                        try:
+                            when = p.stat().st_mtime
+                        except OSError:
+                            continue
+                        if when >= cut:
+                            continue
+                        if p.name.startswith("."):
+                            _try_unlink_temp(p)
+                        elif p.suffix in (".h264", ".mp4", ".json") and p.stem not in used_segments:
+                            p.unlink(missing_ok=True)
 
 
 def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
