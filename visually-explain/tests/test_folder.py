@@ -737,3 +737,40 @@ def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segmen
     assert seg_keep.is_file()
     assert not seg_orphan.exists()
     assert not seg_tmp.exists()
+
+
+def test_frames_index_ignores_legacy_sentences_entries(tmp_path):
+    """An old `.cache/frames/index.json` that still holds a `sentences` table is read without error
+    and the legacy table is ignored and dropped on the next index write."""
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    seg_dir.mkdir(parents=True)
+    (seg_dir / "seg_a.h264").write_bytes(b"h264-a")
+    (seg_dir / "seg_b.h264").write_bytes(b"h264-b")
+
+    meta_a = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": ["seg_a"],
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    meta_b = {**meta_a, "pieces": ["seg_b"]}
+
+    frames_dir = f.cache / "frames"
+    frames_dir.mkdir(parents=True)
+    idx_path = frames_dir / "index.json"
+    idx_path.write_text(json.dumps({
+        "entries": {"pic_a": meta_a},
+        "touched": {"pic_a": 1.0},
+        "sentences": {"legacy_sk": ["seg_a"], "bad": 123},
+    }))
+
+    assert f.cached_frames("pic_a") == frames_dir / "pic_a"
+    assert f.frames_meta(frames_dir / "pic_a") == meta_a
+
+    f.commit_frames_pieces("pic_b", meta_b)
+    written = json.loads(idx_path.read_text())
+    assert "sentences" not in written
+    assert set(written["entries"]) == {"pic_a", "pic_b"}

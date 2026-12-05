@@ -570,7 +570,7 @@ def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spok
         raise
 
 
-async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict, spoken: list,
+async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict,
                         k_pic: str, pic_inputs: dict[str, str], pic_reason: str, frame_info: dict) -> Path:
     """Render any uncached sentence pieces (or pic.mp4 when frames.render is stubbed) and commit a
     picture cache entry with its chapter metadata."""
@@ -602,23 +602,10 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
         }
 
     if _accepts_kw(frames.render, "piece_cache"):
-        fonts_h = folder.fonts_digest()
-        env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), fonts_h)
-        sent_env = frames.sentence_env_key(folder.code_for(*folder.FRAMES_CODE), fonts_h)
-        sent_cache = film.f.sentence_index()
-        spoken_digests = [words.spoken_digest(s) for s in spoken]
-        new_sents: dict[str, list[str]] = {}
+        env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
         async with film.cores:
             piece_keys, rendered_ranges = await asyncio.to_thread(
-                frames.render_pieces,
-                tl,
-                drawings,
-                film.f.cache / "segments",
-                env_key,
-                sentence_cache=sent_cache,
-                sent_env=sent_env,
-                spoken_digests=spoken_digests,
-                new_sentences=new_sents,
+                frames.render_pieces, tl, drawings, film.f.cache / "segments", env_key,
             )
         frame_info.clear()
         if rendered_ranges:
@@ -629,7 +616,7 @@ async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timelin
             })
         else:
             frame_info.update({"cached": True, "reason": "all pieces cached"})
-        return film.f.commit_frames_pieces(k_pic, _meta(piece_keys), sentences=new_sents)
+        return film.f.commit_frames_pieces(k_pic, _meta(piece_keys))
 
     work = film.f.begin_frames(k_pic)
     try:
@@ -704,7 +691,7 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
         frame_info: dict = {"cached": False, "reason": pic_reason}
         t_frames = film.start_step(
             f"ch{n} frames",
-            lambda: _build_frames(film, n, ch, tl, drawings, spoken, k_pic, pic_inputs, pic_reason, frame_info),
+            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs, pic_reason, frame_info),
             [t_stage],
             meta=lambda: frame_info,
         )

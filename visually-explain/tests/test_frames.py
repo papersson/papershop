@@ -499,152 +499,11 @@ def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tm
     assert out_inc.read_bytes() == out_clean.read_bytes()
 
 
-def test_sentence_key_skips_svgs_and_matches_clean_build_byte_for_byte(tmp_path):
-    """Brief 19 #2: unchanged shifted sentences hit the sentence-level cache (skipping SVG
-    generation) and produce piece keys and joined MP4 byte-identical to a clean build."""
-    from film import words
-    from film.pictures import stage
-    import test_stage as ts
-
-    sp0 = [ts.speak(s) for s in ts.CHAPTER.sentences]
-    tl0 = stage.stage(ts.CHAPTER, ts.PLAN, dict(ts.DRAWINGS), sp0, ts.LOOK)
-    s0 = sp0[0]
-    sp1 = [words.Spoken(np.pad(s0.samples, (0, 1397)), s0.starts, s0.ends), *sp0[1:]]
-    tl1 = stage.stage(ts.CHAPTER, ts.PLAN, dict(ts.DRAWINGS), sp1, ts.LOOK)
-
-    env_key = frames.piece_env_key("seg_code_v1", "fonts_v1")
-    sent_env = frames.sentence_env_key("frames_code_v1", "fonts_v1")
-    inc_cache, clean_cache = tmp_path / "inc", tmp_path / "clean"
-    sent_cache: dict[str, list[str]] = {}
-
-    # Cold build populates sentence cache
-    new_s0: dict[str, list[str]] = {}
-    frames.render_pieces(
-        tl0, dict(ts.DRAWINGS), inc_cache, env_key,
-        sentence_cache=sent_cache, sent_env=sent_env,
-        spoken_digests=[words.spoken_digest(s) for s in sp0],
-        new_sentences=new_s0,
-    )
-    sent_cache.update(new_s0)
-    assert len(sent_cache) >= len(ts.CHAPTER.sentences)
-
-    # Incremental build after shifting s0: later sentences hit sent_cache (never call stage.frame)
-    new_s1: dict[str, list[str]] = {}
-    keys_inc, rendered_inc = frames.render_pieces(
-        tl1, dict(ts.DRAWINGS), inc_cache, env_key,
-        sentence_cache=sent_cache, sent_env=sent_env,
-        spoken_digests=[words.spoken_digest(s) for s in sp1],
-        new_sentences=new_s1,
-    )
-    s1_start = round(tl1.sentences[1][0] * frames.FPS)
-    last_hold = round((tl1.sentences[-1][1] + stage.HOLD) * frames.FPS)
-    # None of the middle unchanged sentences [s1_start, last_hold) were rastered
-    assert all(hi <= s1_start or lo >= last_hold for lo, hi in rendered_inc), rendered_inc
-
-    # Clean build without sentence cache must produce identical piece keys and byte-identical MP4
-    keys_clean, _ = frames.render_pieces(tl1, dict(ts.DRAWINGS), clean_cache, env_key)
-    assert keys_inc == keys_clean
-    nf = frames.frame_count(tl1)
-    aac = tmp_path / "sound.aac"
-    frames.encode_audio(np.zeros(nf * frames.SAMPLES_PER_FRAME, np.float32), aac)
-    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
-    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[nf])
-    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[nf])
-    assert out_inc.read_bytes() == out_clean.read_bytes()
-
-
-def test_sentence_key_misses_on_every_input_change(monkeypatch):
-    """Brief 19 #2: changing each input of the sentence key (pose in force, drawing shown, window
-    geometry, look, spoken digest, relative times, fonts, tool identity, frames code) misses."""
-    import dataclasses
-    from film import screens, story, words
-    from film.pictures import stage
-    import test_screens as tscr
-    import test_stage as ts
-
-    # Build a 2-sentence timeline with a drawing member and a screen window
-    scr = tscr.plan().screens["desk"]
-    scr_grown = dataclasses.replace(scr, holds=(("barcode", "A very long grown value for testing"),))
-    plan = dataclasses.replace(
-        ts.PLAN,
-        cast={**ts.PLAN.cast, "win": story.Member("win", "a window", scr.parts, ("shown",), "screen")},
-        screens={"win": scr},
-    )
-    ch = story.Chapter(1, ("one",), (
-        ts.sentence("The table starts here.", 0, ts.C("pose", "table", "a", word=1), ts.C("point", "win", "barcode", word=3)),
-        ts.sentence("The table stays visible.", 0, ts.C("point", "win", "barcode", word=2)),
-    ))
-    drawings = {**ts.DRAWINGS, "win": screens.drawing(scr)}
-    sp = [ts.speak(s) for s in ch.sentences]
-    tl = stage.stage(ch, plan, dict(drawings), sp, ts.LOOK)
-    spans = frames._sentence_spans(tl)
-    _, pcs_s1 = next((idx, pcs) for idx, pcs in spans if idx == 1)
-    sent_env = frames.sentence_env_key("frames_code_v1", "fonts_v1")
-    sp_d = words.spoken_digest(sp[1])
-
-    base_k = frames.sentence_key(tl, drawings, pcs_s1, sent_env, spoken_digest=sp_d)
-    assert base_k is not None
-
-    # 1. Pose in force (change s0's pose on table from "a" to "b")
-    ch_pose = story.Chapter(1, ("one",), (
-        ts.sentence("The table starts here.", 0, ts.C("pose", "table", "b", word=1), ts.C("point", "win", "barcode", word=3)),
-        ch.sentences[1],
-    ))
-    tl_pose = stage.stage(ch_pose, plan, dict(drawings), sp, ts.LOOK)
-    assert frames.sentence_key(tl_pose, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
-
-    # 2. Drawing shown (modify table's part SVG)
-    d_mod = dict(drawings)
-    d_mod["table"] = dataclasses.replace(
-        drawings["table"],
-        parts={**drawings["table"].parts, "row": '<rect x="0" y="0" width="290" height="90" fill="accent"/>'},
-    )
-    assert frames.sentence_key(tl, d_mod, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
-
-    # 3. Window geometry (grow screen window holds)
-    d_win = dict(drawings)
-    d_win["win"] = screens.drawing(scr_grown)
-    assert frames.sentence_key(tl, d_win, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
-
-    # 4. Look (change stroke/colour)
-    tl_look = dataclasses.replace(tl, look=dataclasses.replace(tl.look, stroke=tl.look.stroke + 1.0))
-    assert frames.sentence_key(tl_look, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
-
-    # 5. Sentence's spoken digest
-    sp_d_mod = [sp_d[0] + 0.01, sp_d[1], sp_d[2]]
-    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env, spoken_digest=sp_d_mod) != base_k
-
-    # 6. Relative times (shift point onset inside s1 by 0.1 s without changing spoken_digest)
-    tracks_rel = []
-    for a in tl.tracks:
-        if a.id == "win":
-            pts = tuple((s + 0.1, e + 0.1, p, v) if s >= tl.sentences[1][0] - 0.1 else (s, e, p, v) for s, e, p, v in a.points)
-            a = dataclasses.replace(a, points=pts)
-        tracks_rel.append(a)
-    tl_rel = dataclasses.replace(tl, tracks=tuple(tracks_rel))
-    assert frames.sentence_key(tl_rel, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
-
-    # 7. Fonts digest
-    sent_env_fonts = frames.sentence_env_key("frames_code_v1", "fonts_v2")
-    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_fonts, spoken_digest=sp_d) != base_k
-
-    # 8. Tool identity (film-raster or ffmpeg)
-    orig_tool_id = frames.tool_id
-    monkeypatch.setattr(frames, "tool_id", lambda name: "other-raster" if name == "film-raster" else orig_tool_id(name))
-    sent_env_tool = frames.sentence_env_key("frames_code_v1", "fonts_v1")
-    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_tool, spoken_digest=sp_d) != base_k
-    monkeypatch.setattr(frames, "tool_id", orig_tool_id)
-
-    # 9. Frames code digest
-    sent_env_code = frames.sentence_env_key("frames_code_v2", "fonts_v1")
-    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_code, spoken_digest=sp_d) != base_k
-
-
-def test_sentence_skip_matches_forced_off_across_fixtures_and_edits(monkeypatch, tmp_path):
-    """Build each of the three incremental fixtures with sentence-level skip ON vs forced OFF,
-    both initially (with warm sentence cache) and after one edit of every kind the fixtures allow
-    (a word, a pose line, a drawing in cast/, the plan's look, a figure SVG, a code block).
-    Every chapter's piece/frame SVG hashes and final chN.mp4 bytes must match identically."""
+def test_incremental_matches_clean_across_fixtures_and_edits(monkeypatch, tmp_path):
+    """Build each of the three incremental fixtures incrementally (warm cache) vs cleanly (fresh
+    folder, no cache) after each of the 11 edits across all edit kinds the fixtures allow (a word,
+    a pose line, a drawing in cast/, the plan's look, a figure SVG, a code block). Every chapter's
+    piece/frame SVG hashes and final chN.mp4 bytes must match identically."""
     import asyncio
     import json
     import shutil
@@ -665,45 +524,41 @@ def test_sentence_skip_matches_forced_off_across_fixtures_and_edits(monkeypatch,
     monkeypatch.setattr(words, "start", lambda: None)
     monkeypatch.setattr(words, "speak", fake_speak)
 
-    orig_sentence_key = frames.sentence_key
-    orig_commit = folder.Folder.commit_frames_pieces
-    committed: dict[Path, dict[int, list[str]]] = {}
-
-    def spy_commit(self, k, meta, sentences=None):
-        res = orig_commit(self, k, meta, sentences=sentences)
-        if "chapter" in meta and "pieces" in meta:
-            committed.setdefault(self.root, {})[int(meta["chapter"])] = list(meta["pieces"])
-        return res
-
-    monkeypatch.setattr(folder.Folder, "commit_frames_pieces", spy_commit)
-
-    def copy_fixture(src: Path, dst: Path) -> None:
-        shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".cache"))
+    def copy_sources(src: Path, dst: Path) -> None:
+        shutil.copytree(
+            src,
+            dst,
+            ignore=shutil.ignore_patterns(".cache", "*.mp4", "film.json", "sfx.wav", "times.jsonl"),
+        )
 
     def chapter_files(root: Path) -> list[Path]:
         return sorted(root.glob("ch*.mp4"), key=lambda p: int(p.stem[2:]))
 
-    def render_on(root: Path) -> None:
-        monkeypatch.setattr(frames, "sentence_key", orig_sentence_key)
-        asyncio.run(make.render(root))
+    def chapter_pieces(root: Path, chs: list[Path]) -> dict[int, list[str]]:
+        f = folder.Folder(root)
+        out: dict[int, list[str]] = {}
+        for p in chs:
+            n = int(p.stem[2:])
+            ref = f.made_from(n)
+            assert ref is not None
+            meta = f.frames_meta(ref)
+            assert meta is not None and "pieces" in meta
+            out[n] = list(meta["pieces"])
+        return out
 
-    def render_off(root: Path) -> None:
-        monkeypatch.setattr(frames, "sentence_key", lambda *a, **k: None)
-        asyncio.run(make.render(root))
-
-    def assert_equal_outputs(label: str, on_dir: Path, off_dir: Path) -> dict[int, bytes]:
-        on_chs = chapter_files(on_dir)
-        off_chs = chapter_files(off_dir)
-        assert [p.name for p in on_chs] == [p.name for p in off_chs], label
-        on_pcs = committed.get(on_dir.resolve(), {})
-        off_pcs = committed.get(off_dir.resolve(), {})
-        assert on_pcs == off_pcs and len(on_pcs) == len(on_chs), f"{label}: piece/frame SVG hashes differ"
+    def assert_equal_outputs(label: str, inc_dir: Path, clean_dir: Path) -> dict[int, bytes]:
+        inc_chs = chapter_files(inc_dir)
+        clean_chs = chapter_files(clean_dir)
+        assert [p.name for p in inc_chs] == [p.name for p in clean_chs], label
+        inc_pcs = chapter_pieces(inc_dir, inc_chs)
+        clean_pcs = chapter_pieces(clean_dir, clean_chs)
+        assert inc_pcs == clean_pcs and len(inc_pcs) == len(inc_chs), f"{label}: piece/frame SVG hashes differ"
         out_bytes: dict[int, bytes] = {}
-        for p_on, p_off in zip(on_chs, off_chs):
-            b_on = p_on.read_bytes()
-            b_off = p_off.read_bytes()
-            assert b_on == b_off, f"{label}: {p_on.name} bytes differ"
-            out_bytes[int(p_on.stem[2:])] = b_on
+        for p_inc, p_clean in zip(inc_chs, clean_chs):
+            b_inc = p_inc.read_bytes()
+            b_clean = p_clean.read_bytes()
+            assert b_inc == b_clean, f"{label}: {p_inc.name} bytes differ"
+            out_bytes[int(p_inc.stem[2:])] = b_inc
         return out_bytes
 
     def apply_edit(root: Path, rel: str, old: str, new: str) -> None:
@@ -742,29 +597,19 @@ def test_sentence_skip_matches_forced_off_across_fixtures_and_edits(monkeypatch,
     ]
 
     for fname, edits in scenarios:
-        on_dir = tmp_path / f"{fname}_on"
-        off_dir = tmp_path / f"{fname}_off"
-        copy_fixture(fix_root / fname, on_dir)
-        copy_fixture(fix_root / fname, off_dir)
+        inc_dir = tmp_path / f"{fname}_inc"
+        copy_sources(fix_root / fname, inc_dir)
+        asyncio.run(make.render(inc_dir))
+        idx_data = json.loads((inc_dir / ".cache" / "frames" / "index.json").read_text())
+        assert "sentences" not in idx_data, f"{fname}: unexpected sentences table in frames index"
+        prev_bytes = {int(p.stem[2:]): p.read_bytes() for p in chapter_files(inc_dir)}
 
-        # Initial build: populate sentence cache in on_dir, then clear chapter entries (keeping
-        # sentences & segments) so sentence-level skip actually fires on every chapter, and compare
-        # against off_dir where sentence_key is forced off.
-        render_on(on_dir)
-        idx_p = on_dir / ".cache" / "frames" / "index.json"
-        idx_data = json.loads(idx_p.read_text())
-        assert idx_data.get("sentences"), f"{fname}: sentence cache not populated"
-        idx_p.write_text(json.dumps({"entries": {}, "touched": {}, "sentences": idx_data["sentences"]}))
-        render_on(on_dir)
-        render_off(off_dir)
-        prev_bytes = assert_equal_outputs(f"{fname}:initial", on_dir, off_dir)
-
-        # Apply each edit kind to both dirs and verify skip-ON matches skip-OFF
-        for edit_name, rel, old, new in edits:
-            apply_edit(on_dir, rel, old, new)
-            apply_edit(off_dir, rel, old, new)
-            render_on(on_dir)
-            render_off(off_dir)
-            cur_bytes = assert_equal_outputs(f"{fname}:{edit_name}", on_dir, off_dir)
+        for edit_idx, (edit_name, rel, old, new) in enumerate(edits):
+            apply_edit(inc_dir, rel, old, new)
+            asyncio.run(make.render(inc_dir))
+            clean_dir = tmp_path / f"{fname}_clean_{edit_idx}_{edit_name}"
+            copy_sources(inc_dir, clean_dir)
+            asyncio.run(make.render(clean_dir))
+            cur_bytes = assert_equal_outputs(f"{fname}:{edit_name}", inc_dir, clean_dir)
             assert cur_bytes != prev_bytes, f"{fname}:{edit_name} produced no change"
             prev_bytes = cur_bytes
