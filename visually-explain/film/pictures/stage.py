@@ -1465,16 +1465,14 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
     points = {}
     for s, e, p, _ in a.points:
         if s - FADE < t < e + FADE:
-            w = _window(t, s, e)
-            if w > 0:
-                points[p] = max(points.get(p, 0.0), w)
+            points[p] = max(points.get(p, 0.0), _window(t, s, e))
     level = max(points.values(), default=0.0)
     rest = 1 - (1 - _pointed(look)) * level
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
     if dark(look):  # set back under a veil of the ground, never faded into it
         op, over_rest, over_all = veils(a, t, op, level, look)
         patch = tuple((x - PATCH, y - PATCH, w + 2 * PATCH, h + 2 * PATCH, u) for p, u in points.items()
-                      for x, y, w, h in [_extent(d, p)]) if "strong" in look.ways else ()
+                      if u > 0 for x, y, w, h in [_extent(d, p)]) if "strong" in look.ways else ()
         window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all),
                              **({"patch": patch} if patch else {}))
     else:
@@ -1493,8 +1491,9 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
                 out.append(_underline(box[0] + wx * k, box[1] + (wy + 0.22 * size) * k, ww * k, r, ink, op * u,
                                       _drawn(a.points, part, t), f"{a.id}.{part}"))
                 continue
-        out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
-                   f'stroke="{look.colours.get("field", look.colours["accent"])}" stroke-width="{r}" opacity="{op * u:.3f}"/>')  # on the window, not the ground
+        if op * u > 0:
+            out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
+                       f'stroke="{look.colours.get("field", look.colours["accent"])}" stroke-width="{r}" opacity="{op * u:.3f}"/>')  # on the window, not the ground
     return "".join(out)
 
 
