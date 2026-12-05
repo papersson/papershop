@@ -622,7 +622,7 @@ class TestExternalEvidence(unittest.TestCase):
 
         # Running ffmpeg join when only film.json changed fails
         ws = check.WrapperSummary(file_join_invocations=1)
-        ch_errs, _ = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+        ch_errs, _, _ = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
         self.assertTrue(any("ffmpeg join invoked 1 times > permitted 0" in e for e in ch_errs), ch_errs)
 
     def test_duplicates_ignore_cached_and_bookkeeping_and_voice_index_allowed(self) -> None:
@@ -706,7 +706,7 @@ class TestExternalEvidence(unittest.TestCase):
     def test_wrapper_evidence_catches_hidden_work_and_over_encode(self) -> None:
         derived_none = _make_derived()
         ws = check.WrapperSummary(raster_invocations=2, video_encode_invocations=2, video_encoded_frames=120)
-        ch_errs, _ = check._check_wrapper_evidence(ws, derived_none, [])
+        ch_errs, _, _ = check._check_wrapper_evidence(ws, derived_none, [])
         self.assertTrue(any("film-raster invoked 2 times" in e for e in ch_errs), ch_errs)
 
         derived_some = _make_derived(
@@ -716,12 +716,12 @@ class TestExternalEvidence(unittest.TestCase):
             film_changed=True,
         )
         ws_hidden = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs2, _ = check._check_wrapper_evidence(ws_hidden, derived_some, [])
+        ch_errs2, _, _ = check._check_wrapper_evidence(ws_hidden, derived_some, [])
         self.assertTrue(any("hidden frame raster/encode" in e for e in ch_errs2), ch_errs2)
 
         ws_over = check.WrapperSummary(raster_invocations=10, video_encode_invocations=10, video_encoded_frames=600)
         recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]], "unit_frames": 60}]
-        _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
+        _, _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
         self.assertTrue(any("encoded 600 frames > permitted" in e for e in s_errs), s_errs)
         self.assertTrue(any("encoded 600 frames > reported" in e for e in s_errs), s_errs)
 
@@ -741,21 +741,22 @@ class TestExternalEvidence(unittest.TestCase):
             ws = check._parse_wrapper_log(log)
             self.assertEqual(ws.audio_encode_invocations, 17)
             self.assertEqual(ws.audio_encoded_packets, 1400)
-            ch_errs, _ = check._check_wrapper_evidence(ws, derived_aud, recs)
+            ch_errs, ch_only_errs, _ = check._check_wrapper_evidence(ws, derived_aud, recs)
             self.assertEqual(ch_errs, [])
+            self.assertEqual(ch_only_errs, [])
 
             # Encoding an extra piece (+80 packets -> 1480 > 1400): FAIL
             lines.append("1.0\tffmpeg\t-\t82\t-f\x1ff32le\x1f-i\x1f-\x1f-c:a\x1faac\x1f-f\x1fadts\x1f-")
             log.write_text("\n".join(lines) + "\n")
             ws_over = check._parse_wrapper_log(log)
             self.assertEqual(ws_over.audio_encoded_packets, 1480)
-            ch_errs2, _ = check._check_wrapper_evidence(ws_over, derived_aud, recs)
+            ch_errs2, _, _ = check._check_wrapper_evidence(ws_over, derived_aud, recs)
             self.assertTrue(any("audio packets > permitted 1400" in e for e in ch_errs2), ch_errs2)
 
         # When 0 chapters changed sound, even 1 audio encode fails
         derived_none = _make_derived()
         ws_sneak = check.WrapperSummary(audio_encode_invocations=1, audio_encoded_packets=1)
-        ch_errs3, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
+        ch_errs3, _, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
         self.assertTrue(any("ffmpeg audio encode invoked 1 times" in e for e in ch_errs3), ch_errs3)
 
     def test_wrapper_parser_recognises_all_forms_and_fails_closed(self) -> None:
@@ -796,7 +797,7 @@ class TestExternalEvidence(unittest.TestCase):
             # Missing wrapper log fails closed
             ws_missing = check._parse_wrapper_log(td / "missing.log")
             self.assertTrue(ws_missing.parse_errors)
-            ch_e, _ = check._check_wrapper_evidence(ws_missing, _make_derived(), [])
+            ch_e, _, _ = check._check_wrapper_evidence(ws_missing, _make_derived(), [])
             self.assertTrue(any("missing wrapper log" in e for e in ch_e), ch_e)
 
             # Malformed line fails closed
@@ -804,7 +805,7 @@ class TestExternalEvidence(unittest.TestCase):
             bad_log.write_text("not-a-valid-line\n")
             ws_bad = check._parse_wrapper_log(bad_log)
             self.assertTrue(ws_bad.parse_errors)
-            ch_e2, _ = check._check_wrapper_evidence(ws_bad, _make_derived(), [])
+            ch_e2, _, _ = check._check_wrapper_evidence(ws_bad, _make_derived(), [])
             self.assertTrue(any("malformed wrapper log" in e for e in ch_e2), ch_e2)
 
             # Unmeasured video encode fails closed
@@ -812,7 +813,7 @@ class TestExternalEvidence(unittest.TestCase):
             unm_log.write_text("1.0\tffmpeg\t-\t-\t-f\x1frawvideo\x1f-i\x1f-\x1f-vcodec\x1flibx264\x1fpipe:1\n")
             ws_unm = check._parse_wrapper_log(unm_log)
             self.assertTrue(ws_unm.unmeasured_encodes)
-            ch_e3, _ = check._check_wrapper_evidence(
+            ch_e3, _, _ = check._check_wrapper_evidence(
                 ws_unm, _make_derived(nec_frames={1: [0]}), [{"step": "ch1 frames", "frame_ranges": [[0, 60]]}]
             )
             self.assertTrue(any("unmeasured ffmpeg encode" in e for e in ch_e3), ch_e3)
@@ -822,7 +823,7 @@ class TestExternalEvidence(unittest.TestCase):
             unk_log.write_text("1.0\tffmpeg\t-\t-\t-version\n")
             ws_unk = check._parse_wrapper_log(unk_log)
             self.assertTrue(ws_unk.unclassifiable_calls)
-            ch_e4, _ = check._check_wrapper_evidence(ws_unk, _make_derived(), [])
+            ch_e4, _, _ = check._check_wrapper_evidence(ws_unk, _make_derived(), [])
             self.assertTrue(any("unclassifiable ffmpeg call" in e for e in ch_e4), ch_e4)
 
     def test_raster_starts_bounded_rejects_million_invocations(self) -> None:
@@ -830,21 +831,166 @@ class TestExternalEvidence(unittest.TestCase):
         derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
         recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}]
         ws_million = check.WrapperSummary(raster_invocations=1_000_000, video_encode_invocations=1, video_encoded_frames=1)
-        ch_errs, s_errs = check._check_wrapper_evidence(ws_million, derived, recs)
-        self.assertTrue(any("film-raster invoked 1000000 times > chapter max" in e for e in ch_errs), ch_errs)
+        shared_errs, ch_only_errs, s_errs = check._check_wrapper_evidence(ws_million, derived, recs)
+        self.assertEqual(shared_errs, [])
+        self.assertTrue(any("film-raster invoked 1000000 times > chapter max" in e for e in ch_only_errs), ch_only_errs)
         self.assertTrue(any("film-raster invoked 1000000 times > permitted 1" in e for e in s_errs), s_errs)
 
         # Honest 1 raster invocation for 1 range with 1 necessary frame passes
         ws_ok = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs2, s_errs2 = check._check_wrapper_evidence(ws_ok, derived, recs)
-        self.assertEqual(ch_errs2, [])
+        shared_errs2, ch_only_errs2, s_errs2 = check._check_wrapper_evidence(ws_ok, derived, recs)
+        self.assertEqual(shared_errs2, [])
+        self.assertEqual(ch_only_errs2, [])
         self.assertEqual(s_errs2, [])
 
         # 2 raster invocations for 1 range with 1 necessary frame fails sentence bound (1 + 1//60 = 1)
         ws_two = check.WrapperSummary(raster_invocations=2, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs3, s_errs3 = check._check_wrapper_evidence(ws_two, derived, recs)
-        self.assertEqual(ch_errs3, [])
+        shared_errs3, ch_only_errs3, s_errs3 = check._check_wrapper_evidence(ws_two, derived, recs)
+        self.assertEqual(shared_errs3, [])
+        self.assertEqual(ch_only_errs3, [])
         self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in s_errs3), s_errs3)
+
+    def test_chapter_raster_bound_does_not_fail_sentence_verdict(self) -> None:
+        # 288-frame chapter with 10 valid disjoint ranges:
+        # chapter raster bound = 1 + 288 // 60 = 5; sentence raster bound = 10 + 288 // 60 = 14.
+        derived = _make_derived(
+            nec_frames={1: list(range(0, 288))},
+            total_frames={1: 288},
+            file_changed=[1],
+            film_changed=True,
+        )
+        ranges = [[i * 30, min(288, (i + 1) * 30)] for i in range(10)]
+        recs = [
+            {"step": "ch1 frames", "frame_ranges": ranges},
+            {"step": "ch1 file"},
+            {"step": "film"},
+        ]
+
+        def _judge(
+            ws: check.WrapperSummary,
+            run_recs: list[dict],
+            der: check.DerivedPermission = derived,
+            max_multiplier: int = 1,
+        ) -> tuple[bool, bool, list[str], list[str]]:
+            _, _, _, _, _, _, r_ch_min, r_sent_min, r_sent_reason = check._evaluate_minimality(
+                run_recs, der, {}, {}, 1, max_multiplier=max_multiplier,
+            )
+            shared_errs, ch_only_errs, s_errs = check._check_wrapper_evidence(
+                ws, der, run_recs, max_multiplier=max_multiplier,
+            )
+            return check._apply_evidence_errors(
+                r_ch_min, r_sent_min, r_sent_reason, shared_errs, ch_only_errs, s_errs,
+            )
+
+        # (a) 10 raster starts: exceeds chapter bound (5), within sentence bound (14).
+        ws_over_ch = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+        )
+        ch_min, sent_min, ev_fails, sent_bits = _judge(ws_over_ch, recs)
+        self.assertFalse(ch_min, "exceeding chapter raster bound must fail chapter-minimal")
+        self.assertTrue(sent_min, f"chapter-only raster bound must NOT fail sentence-minimal: {sent_bits}")
+        self.assertEqual(sent_bits, [])
+        self.assertTrue(any("film-raster invoked 10 times > chapter max 5" in e for e in ev_fails), ev_fails)
+        res_a = _make_result(chapter_minimal=ch_min, sentence_minimal=sent_min, consistent=True)
+        self.assertEqual(check.exit_verdict([res_a], unit="chapter")[0], 1)
+        self.assertEqual(check.exit_verdict([res_a], unit="sentence")[0], 0)
+
+        # (a, concurrent path max_multiplier=2): 20 raster starts exceeds 2*5=10, within 2*14=28.
+        recs_2x = recs + recs
+        ws_over_ch_2x = check.WrapperSummary(
+            raster_invocations=20,
+            video_encode_invocations=20,
+            video_encoded_frames=576,
+            file_join_invocations=4,
+        )
+        ch_min_2x, sent_min_2x, ev_fails_2x, sent_bits_2x = _judge(ws_over_ch_2x, recs_2x, max_multiplier=2)
+        self.assertFalse(ch_min_2x)
+        self.assertTrue(sent_min_2x, sent_bits_2x)
+        self.assertEqual(sent_bits_2x, [])
+        self.assertTrue(any("film-raster invoked 20 times > chapter max 10" in e for e in ev_fails_2x), ev_fails_2x)
+
+        # (b) Over the sentence raster bound fails sentence-minimal:
+        # both when also over chapter bound (15 > 14 and 15 > 5) ...
+        ws_over_sent = check.WrapperSummary(
+            raster_invocations=15,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+        )
+        ch_min_b1, sent_min_b1, ev_fails_b1, sent_bits_b1 = _judge(ws_over_sent, recs)
+        self.assertFalse(ch_min_b1)
+        self.assertFalse(sent_min_b1)
+        self.assertTrue(any("film-raster invoked 15 times > permitted 14" in e for e in sent_bits_b1), sent_bits_b1)
+        self.assertTrue(any("film-raster invoked 15 times > chapter max 5" in e for e in ev_fails_b1), ev_fails_b1)
+
+        # ... and when within chapter bound (total=600 => ch max 11; 1 range, 1 nec frame => sent max 1; 2 starts).
+        der_small = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
+        recs_small = [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}, {"step": "ch1 file"}, {"step": "film"}]
+        ws_over_sent_only = check.WrapperSummary(
+            raster_invocations=2,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+            file_join_invocations=2,
+        )
+        ch_min_b2, sent_min_b2, _, sent_bits_b2 = _judge(ws_over_sent_only, recs_small, der=der_small)
+        self.assertTrue(ch_min_b2)
+        self.assertFalse(sent_min_b2)
+        self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in sent_bits_b2), sent_bits_b2)
+        res_b2 = _make_result(chapter_minimal=ch_min_b2, sentence_minimal=sent_min_b2, consistent=True)
+        self.assertEqual(check.exit_verdict([res_b2], unit="chapter")[0], 0)
+        self.assertEqual(check.exit_verdict([res_b2], unit="sentence")[0], 1)
+
+        # (c) Shared evidence errors still fail both chapter-minimal and sentence-minimal.
+        ws_malformed = check.WrapperSummary(
+            raster_invocations=1,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+            file_join_invocations=2,
+            parse_errors=("malformed wrapper log line 1",),
+        )
+        ch_min_c1, sent_min_c1, _, sent_bits_c1 = _judge(ws_malformed, recs)
+        self.assertFalse(ch_min_c1)
+        self.assertFalse(sent_min_c1)
+        self.assertTrue(any("wrapper log error" in e for e in sent_bits_c1), sent_bits_c1)
+
+        ws_hidden = check.WrapperSummary(
+            raster_invocations=1,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+        )
+        ch_min_c2, sent_min_c2, _, sent_bits_c2 = _judge(ws_hidden, [])
+        self.assertFalse(ch_min_c2)
+        self.assertFalse(sent_min_c2)
+        self.assertTrue(any("hidden frame raster/encode" in e for e in sent_bits_c2), sent_bits_c2)
+
+        ws_over_enc = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=289,
+            file_join_invocations=2,
+        )
+        ch_min_c3, sent_min_c3, _, sent_bits_c3 = _judge(ws_over_enc, recs)
+        self.assertFalse(ch_min_c3)
+        self.assertFalse(sent_min_c3)
+        self.assertTrue(any("encoded 289 frames > chapter max 288" in e for e in sent_bits_c3), sent_bits_c3)
+
+        ws_unclass = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+            unclassifiable_calls=("ffmpeg -version",),
+        )
+        ch_min_c4, sent_min_c4, _, sent_bits_c4 = _judge(ws_unclass, recs)
+        self.assertFalse(ch_min_c4)
+        self.assertFalse(sent_min_c4)
+        self.assertTrue(any("unclassifiable ffmpeg call" in e for e in sent_bits_c4), sent_bits_c4)
+        res_c = _make_result(chapter_minimal=ch_min_c4, sentence_minimal=sent_min_c4, consistent=True)
+        self.assertEqual(check.exit_verdict([res_c], unit="chapter")[0], 1)
+        self.assertEqual(check.exit_verdict([res_c], unit="sentence")[0], 1)
 
     def test_concurrent_multiplier_allows_2x_and_rejects_3x_or_unpermitted(self) -> None:
         derived = _make_derived(
@@ -881,8 +1027,9 @@ class TestExternalEvidence(unittest.TestCase):
             audio_encoded_packets=200,
             file_join_invocations=4,
         )
-        ch_e, s_e = check._check_wrapper_evidence(ws_2x, derived, recs_2x, max_multiplier=2)
+        ch_e, ch_only_e, s_e = check._check_wrapper_evidence(ws_2x, derived, recs_2x, max_multiplier=2)
         self.assertEqual(ch_e, [])
+        self.assertEqual(ch_only_e, [])
         self.assertEqual(s_e, [])
 
         # 3x audio packets fails even under max_multiplier=2
@@ -894,7 +1041,7 @@ class TestExternalEvidence(unittest.TestCase):
             audio_encoded_packets=250,
             file_join_invocations=2,
         )
-        ch_e3, _ = check._check_wrapper_evidence(ws_3x, derived, recs_2x, max_multiplier=2)
+        ch_e3, _, _ = check._check_wrapper_evidence(ws_3x, derived, recs_2x, max_multiplier=2)
         self.assertTrue(any("audio packets > permitted 200" in e for e in ch_e3), ch_e3)
 
         # 3 runs of ch1 frames fails duplicate check under max_multiplier=2
@@ -1113,14 +1260,16 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             log.write_text("1.0\tffmpeg\t-\t-\t-i\x1fa.mp4\x1f-vf\x1fscale=1:1\x1fb.mp4\n")
             ws = check._parse_wrapper_log(log)
             derived = _make_derived(file_changed=[1], film_changed=True)
-            ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
-            return not (ch_e or s_e)
+            ch_e, ch_only_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+            return not (ch_e or ch_only_e or s_e)
 
     def _fault_wrapper_raster_overflow(self) -> bool:
         derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600})
         ws = check.WrapperSummary(raster_invocations=500, video_encode_invocations=1, video_encoded_frames=60)
-        ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}])
-        return not (ch_e or s_e)
+        ch_e, ch_only_e, s_e = check._check_wrapper_evidence(
+            ws, derived, [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}],
+        )
+        return not (ch_e or ch_only_e or s_e)
 
     def _fault_strict_noop_bytes_differ(self) -> bool:
         import tempfile
@@ -1227,7 +1376,7 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             (
                 "wrapper evidence raster/encode bounds",
                 check, "_check_wrapper_evidence",
-                lambda *a, **kw: ([], []),
+                lambda *a, **kw: ([], [], []),
                 self._fault_wrapper_raster_overflow,
             ),
             (
@@ -1334,6 +1483,452 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             cpu_light = f_light.result()
         self.assertGreater(cpu_heavy, 0.05)
         self.assertLess(cpu_light, 0.15)
+
+
+class TestLoadGateWait(unittest.TestCase):
+    """Verify per-repetition load-gate waiting, timeout, wall-time exclusion, and >30s logging."""
+
+    def _make_fake_clock(self, start: float = 100.0):
+        now = [start]
+        sleeps: list[float] = []
+
+        def fake_monotonic() -> float:
+            return now[0]
+
+        def fake_sleep(dt: float) -> None:
+            sleeps.append(dt)
+            now[0] += dt
+
+        return now, sleeps, fake_monotonic, fake_sleep
+
+    def _make_load_reader(self, loads: list[float]):
+        seq = list(loads)
+        idx = [0]
+
+        def fake_getloadavg() -> tuple[float, float, float]:
+            val = seq[min(idx[0], len(seq) - 1)]
+            idx[0] += 1
+            return (val, val, val)
+
+        return fake_getloadavg
+
+    def _make_dummy_checkout(self, root: Path) -> Path:
+        co = root / "co"
+        bf = co / "visually-explain" / "bin" / "film"
+        bf.parent.mkdir(parents=True)
+        bf.write_text("#!/usr/bin/env bash\nexit 0\n")
+        bf.chmod(0o755)
+        return co
+
+    def test_wait_for_self_cooldown_polls_and_prints_only_over_30s(self) -> None:
+        import io
+        from unittest import mock
+
+        # Short wait (10s <= 30s): drops to gate, prints nothing
+        _, sleeps1, mono1, sleep1 = self._make_fake_clock()
+        loads1 = self._make_load_reader([12.0, 9.5, 8.0])
+        buf1 = io.StringIO()
+        with (
+            mock.patch.object(check.os, "getloadavg", loads1),
+            mock.patch.object(check.time, "monotonic", mono1),
+            mock.patch.object(check.time, "sleep", sleep1),
+            mock.patch.object(check.sys, "stderr", buf1),
+        ):
+            final1 = check._wait_for_self_cooldown(8.0, label="a rep 1/5")
+        self.assertEqual(final1, 8.0)
+        self.assertEqual(sleeps1, [5.0, 5.0])
+        self.assertEqual(buf1.getvalue(), "")
+
+        # Long wait (35s > 30s): drops below gate, prints exactly one line
+        _, sleeps2, mono2, sleep2 = self._make_fake_clock()
+        loads2 = self._make_load_reader([15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 7.5])
+        buf2 = io.StringIO()
+        with (
+            mock.patch.object(check.os, "getloadavg", loads2),
+            mock.patch.object(check.time, "monotonic", mono2),
+            mock.patch.object(check.time, "sleep", sleep2),
+            mock.patch.object(check.sys, "stderr", buf2),
+        ):
+            final2 = check._wait_for_self_cooldown(8.0, label="a rep 2/5")
+        self.assertEqual(final2, 7.5)
+        self.assertEqual(sleeps2, [5.0] * 7)
+        lines2 = [ln for ln in buf2.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines2), 1, lines2)
+        self.assertIn("35.0s", lines2[0])
+
+        # Gate <= 0 returns immediately without sleeping
+        _, sleeps3, mono3, sleep3 = self._make_fake_clock()
+        loads3 = self._make_load_reader([2.5])
+        with (
+            mock.patch.object(check.os, "getloadavg", loads3),
+            mock.patch.object(check.time, "monotonic", mono3),
+            mock.patch.object(check.time, "sleep", sleep3),
+        ):
+            final3 = check._wait_for_self_cooldown(0.0)
+        self.assertEqual(final3, 2.5)
+        self.assertEqual(sleeps3, [])
+
+    def test_render_observed_drops_below_gate_is_timed_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+
+        now, sleeps, fake_mono, fake_sleep = self._make_fake_clock(start=50.0)
+        loads = self._make_load_reader([14.0, 12.0, 10.5, 9.2, 8.6, 8.1, 8.05, 7.9])
+        stderr_buf = io.StringIO()
+
+        class _FakeProc:
+            pid = 424242
+            returncode = 0
+
+        def fake_comm(proc, timeout):
+            now[0] += 0.42
+            return ("", "", 0.1)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            film_dir = td_path / "film"
+            film_dir.mkdir()
+            (film_dir / "plan.txt").write_text("T test\n")
+            runner = check.ToolRunner(co)
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads),
+                mock.patch.object(check.time, "monotonic", fake_mono),
+                mock.patch.object(check.time, "sleep", fake_sleep),
+                mock.patch.object(check.subprocess, "Popen", return_value=_FakeProc()),
+                mock.patch.object(check, "_communicate_with_rusage", side_effect=fake_comm),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr_buf),
+            ):
+                ev = runner.render_observed(film_dir, wait_load_gate=8.0, wait_label="a rep 1/5")
+
+        self.assertEqual(sleeps, [5.0] * 7)
+        self.assertEqual(ev.start_load1, 7.9)
+        self.assertAlmostEqual(ev.wall_seconds, 0.42, places=6)
+        budget = check._parse_budget(None, unit="sentence")
+        d_one = _make_derived(spoken={3: [0]}, file_changed=[3], film_changed=True)
+        ok, status, limit = check._evaluate_time_budget(
+            "a", 5, d_one, ev.wall_seconds, [ev.start_load1], 0.5, budget, load_gate=8.0,
+        )
+        self.assertTrue(ok, status)
+        self.assertEqual(status, "ok")
+        self.assertEqual(limit, 4.0)
+        lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("35.0s", lines[0])
+
+    def test_render_observed_never_drops_reports_not_timed_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+
+        now, sleeps, fake_mono, fake_sleep = self._make_fake_clock(start=10.0)
+        loads = self._make_load_reader([15.0])
+        stderr_buf = io.StringIO()
+
+        class _FakeProc:
+            pid = 424243
+            returncode = 0
+
+        def fake_comm(proc, timeout):
+            now[0] += 0.35
+            return ("", "", 0.05)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            film_dir = td_path / "film"
+            film_dir.mkdir()
+            (film_dir / "plan.txt").write_text("T test\n")
+            runner = check.ToolRunner(co)
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads),
+                mock.patch.object(check.time, "monotonic", fake_mono),
+                mock.patch.object(check.time, "sleep", fake_sleep),
+                mock.patch.object(check.subprocess, "Popen", return_value=_FakeProc()),
+                mock.patch.object(check, "_communicate_with_rusage", side_effect=fake_comm),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr_buf),
+            ):
+                ev = runner.render_observed(film_dir, wait_load_gate=8.0, wait_label="l rep 1/5")
+
+        self.assertEqual(len(sleeps), 120)
+        self.assertEqual(sum(sleeps), 600.0)
+        self.assertEqual(ev.start_load1, 15.0)
+        self.assertAlmostEqual(ev.wall_seconds, 0.35, places=6)
+        budget = check._parse_budget(None, unit="sentence")
+        ok, status, limit = check._evaluate_time_budget(
+            "l", 5, _make_derived(), ev.wall_seconds, [ev.start_load1], 0.5, budget, load_gate=8.0,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(status, "not timed: load 15.00")
+        self.assertEqual(limit, 1.0)
+        lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("600.0s", lines[0])
+        self.assertIn("timed out", lines[0])
+
+    def test_make_check_waits_before_each_timed_run_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+        import make_check
+
+        class _NoopThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self) -> None:
+                pass
+
+            def join(self, timeout=None) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            runner = check.ToolRunner(co)
+            delays = make_check.load_delays_from_times_jsonl(make_check.DEFAULT_DELAYS)
+
+            # (a) + (c): load drops after 8 polls (40s) -> timed, 40s wait excluded from ch1/film times
+            now1, sleeps1, mono1, sleep1 = self._make_fake_clock(start=20.0)
+            loads1 = self._make_load_reader([13.0, 12.0, 11.0, 10.0, 9.5, 9.0, 8.5, 8.2, 7.5])
+            stderr1 = io.StringIO()
+
+            class _FakeProc1:
+                pid = 515151
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    now1[0] += 2.25
+                    return ("", "")
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads1),
+                mock.patch.object(check.time, "monotonic", mono1),
+                mock.patch.object(check.time, "sleep", sleep1),
+                mock.patch.object(make_check.time, "monotonic", mono1),
+                mock.patch.object(make_check.subprocess, "Popen", return_value=_FakeProc1()),
+                mock.patch.object(make_check.threading, "Thread", _NoopThread),
+                mock.patch.object(make_check, "_probe_usable_chapter", return_value=True),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr1),
+            ):
+                ch1_s, film_s, start_l1, _ = make_check._run_offline_make(
+                    runner, make_check.SCREEN_FIXTURE, td_path / "m1", delays, 0.0, td_path / "w1",
+                    wait_load_gate=8.0, wait_label="make_check tool run 1/3",
+                )
+            self.assertEqual(sleeps1, [5.0] * 8)
+            self.assertEqual(start_l1, 7.5)
+            self.assertAlmostEqual(ch1_s, 2.25, places=6)
+            self.assertAlmostEqual(film_s, 2.25, places=6)
+            self.assertEqual(len([ln for ln in stderr1.getvalue().splitlines() if ln.strip()]), 1)
+
+            # (b) + (c): load never drops -> waits 600s, still excludes wait, reports load > gate
+            now2, sleeps2, mono2, sleep2 = self._make_fake_clock(start=20.0)
+            loads2 = self._make_load_reader([12.5])
+            stderr2 = io.StringIO()
+
+            class _FakeProc2:
+                pid = 515152
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    now2[0] += 2.25
+                    return ("", "")
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads2),
+                mock.patch.object(check.time, "monotonic", mono2),
+                mock.patch.object(check.time, "sleep", sleep2),
+                mock.patch.object(make_check.time, "monotonic", mono2),
+                mock.patch.object(make_check.subprocess, "Popen", return_value=_FakeProc2()),
+                mock.patch.object(make_check.threading, "Thread", _NoopThread),
+                mock.patch.object(make_check, "_probe_usable_chapter", return_value=True),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr2),
+            ):
+                ch1_s2, film_s2, start_l2, _ = make_check._run_offline_make(
+                    runner, make_check.SCREEN_FIXTURE, td_path / "m2", delays, 0.0, td_path / "w2",
+                    wait_load_gate=8.0, wait_label="make_check base run 1/3",
+                )
+            self.assertEqual(len(sleeps2), 120)
+            self.assertEqual(sum(sleeps2), 600.0)
+            self.assertEqual(start_l2, 12.5)
+            self.assertAlmostEqual(ch1_s2, 2.25, places=6)
+            self.assertAlmostEqual(film_s2, 2.25, places=6)
+            self.assertEqual(len([ln for ln in stderr2.getvalue().splitlines() if ln.strip()]), 1)
+
+            # run_make_check passes wait_load_gate to EVERY timed make run including run 0
+            seen_gates: list[tuple[float | None, str]] = []
+
+            def fake_make(*args, wait_load_gate=None, wait_label="", **kwargs):
+                seen_gates.append((wait_load_gate, wait_label))
+                return (60.0, 85.0, 7.5, [])
+
+            with (
+                mock.patch.object(make_check, "_resolve_baseline", return_value=(co, None, "mock")),
+                mock.patch.object(make_check, "_run_offline_make", side_effect=fake_make),
+                mock.patch.object(check, "_loadavg", return_value=(1.0, 1.0, 1.0)),
+                mock.patch.object(make_check.sys, "stderr", io.StringIO()),
+            ):
+                rep_ok = make_check.run_make_check(
+                    tool=co, against=co, delay_scale=0.0, timing_runs=2, load_gate=8.0, phase="time",
+                )
+            self.assertTrue(rep_ok.passed, rep_ok.summary)
+            self.assertTrue(rep_ok.regression_ok, rep_ok.regression_detail)
+            self.assertEqual([g for g, _ in seen_gates], [8.0, 8.0, 8.0, 8.0])
+
+            def fake_make_high_load(*args, wait_load_gate=None, wait_label="", **kwargs):
+                return (60.0, 85.0, 12.5, [])
+
+            with (
+                mock.patch.object(make_check, "_resolve_baseline", return_value=(co, None, "mock")),
+                mock.patch.object(make_check, "_run_offline_make", side_effect=fake_make_high_load),
+                mock.patch.object(check, "_loadavg", return_value=(12.5, 12.5, 12.5)),
+                mock.patch.object(make_check.sys, "stderr", io.StringIO()),
+            ):
+                rep_notmd = make_check.run_make_check(
+                    tool=co, against=co, delay_scale=0.0, timing_runs=2, load_gate=8.0, phase="time",
+                )
+            self.assertFalse(rep_notmd.passed)
+            self.assertFalse(rep_notmd.regression_ok)
+            self.assertEqual(rep_notmd.regression_detail, "not timed: load 12.50 > 8.00")
+
+    def test_run_scenario_passes_load_gate_to_every_timed_repetition_only(self) -> None:
+        import subprocess
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            runner = check.ToolRunner(co)
+
+            fixture = td_path / "fx"
+            fixture.mkdir()
+            (fixture / "plan.txt").write_text("T Test\nH 1 Ch1\n")
+            (fixture / "ch1.txt").write_text("S hello\n")
+
+            base_dir = td_path / "base"
+            base_dir.mkdir()
+            (base_dir / "plan.txt").write_text("T Test\nH 1 Ch1\n")
+            (base_dir / "ch1.txt").write_text("S hello\n")
+            for name in ("ch1.mp4", "film.mp4", "film.json", "sfx.wav"):
+                (base_dir / name).write_bytes(b"same")
+            base_insp = {
+                "chapters": [{
+                    "chapter": 1, "frames": 2, "svg_hashes": ["a" * 16, "b" * 16],
+                    "sound_samples": 1600, "sound_sha256": "0" * 64, "fx_sha256": "1" * 64,
+                }]
+            }
+            base_dec = {
+                "ch1.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+                "film.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+            }
+            cache_key = (fixture.resolve(), "plain")
+            base_cache = {
+                cache_key: {
+                    "dir": base_dir,
+                    "inspect": base_insp,
+                    "inspect_errs": [],
+                    "decoded": base_dec,
+                    "decoded_errs": [],
+                    "noop_cpu": 0.1,
+                    "noop_wall": 0.2,
+                }
+            }
+            clean_base_cache = {
+                cache_key: {
+                    "dir": base_dir,
+                    "inspect": base_insp,
+                    "inspect_errs": [],
+                    "decoded": base_dec,
+                    "decoded_errs": [],
+                }
+            }
+            sc_refusal = {
+                "id": "r",
+                "name": "missing chapter file refused",
+                "fixture": fixture,
+                "variant": "missing ch1",
+                "expectation": check.Expectation("refuse", "refuse", frozenset(), expect_differs_from_base=False),
+                "expect_refusal": True,
+                "apply": lambda d: (d / "ch1.txt").unlink(),
+            }
+            sc_noop = {
+                "id": "l",
+                "name": "no-op second render",
+                "fixture": fixture,
+                "variant": "noop",
+                "expectation": check.Expectation("none", "none", frozenset(), expect_differs_from_base=False),
+                "strict_noop": True,
+                "apply": lambda d: None,
+            }
+
+            seen_gates: list[tuple[str, float | None]] = []
+
+            def make_fake_render(rc: int):
+                def _fake(film_dir, **kwargs):
+                    seen_gates.append((kwargs.get("wait_label", ""), kwargs.get("wait_load_gate")))
+                    snap = check._full_folder_snapshot(film_dir)
+                    return check.RenderEvidence(
+                        wall_seconds=0.25,
+                        cpu_seconds=0.05,
+                        start_load1=7.5,
+                        pgid=999999,
+                        stray_procs=[],
+                        immediate_out_snap=check._delivered_outputs_snapshot(film_dir),
+                        proc=subprocess.CompletedProcess(["film"], rc, "", ""),
+                        records=[],
+                        times_append_ok=True,
+                        before_full_snap=snap,
+                        after_full_snap=snap,
+                        wrapper=check.WrapperSummary(),
+                    )
+                return _fake
+
+            with (
+                mock.patch.object(runner, "render_observed", side_effect=make_fake_render(1)),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+            ):
+                res_timed, _ = check._run_scenario(
+                    sc_refusal, runner, runner, base_cache, clean_base_cache, td_path / "work_rt",
+                    repeat=3, require_inspect=True, load_gate=8.0, check_time=True, keep_inc_dir=False,
+                )
+                res_untimed, _ = check._run_scenario(
+                    sc_refusal, runner, runner, base_cache, clean_base_cache, td_path / "work_ru",
+                    repeat=2, require_inspect=True, load_gate=8.0, check_time=False, keep_inc_dir=False,
+                )
+
+            self.assertTrue(res_timed.time_ok, res_timed.time_status)
+            self.assertEqual([g for _, g in seen_gates[:3]], [8.0, 8.0, 8.0])
+            self.assertEqual([g for _, g in seen_gates[3:]], [None, None])
+            self.assertEqual(res_untimed.time_status, "untimed")
+
+            seen_gates.clear()
+            with (
+                mock.patch.object(runner, "render_observed", side_effect=make_fake_render(0)),
+                mock.patch.object(runner, "inspect_verified", return_value=(base_insp, [])),
+                mock.patch.object(check, "_decode_all_mp4s", return_value=(base_dec, [])),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+            ):
+                res_l_timed, _ = check._run_scenario(
+                    sc_noop, runner, runner, base_cache, clean_base_cache, td_path / "work_lt",
+                    repeat=3, require_inspect=True, load_gate=8.0, check_time=True, keep_inc_dir=False,
+                )
+                res_l_untimed, _ = check._run_scenario(
+                    sc_noop, runner, runner, base_cache, clean_base_cache, td_path / "work_lu",
+                    repeat=2, require_inspect=True, load_gate=8.0, check_time=False, keep_inc_dir=False,
+                )
+
+            self.assertTrue(res_l_timed.time_ok, res_l_timed.time_status)
+            self.assertEqual([g for _, g in seen_gates[:3]], [8.0, 8.0, 8.0])
+            self.assertEqual([g for _, g in seen_gates[3:]], [None, None])
+            self.assertEqual(res_l_untimed.time_status, "untimed")
 
 
 if __name__ == "__main__":
