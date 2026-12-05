@@ -622,7 +622,7 @@ class TestExternalEvidence(unittest.TestCase):
 
         # Running ffmpeg join when only film.json changed fails
         ws = check.WrapperSummary(file_join_invocations=1)
-        ch_errs, _ = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+        ch_errs, _, _ = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
         self.assertTrue(any("ffmpeg join invoked 1 times > permitted 0" in e for e in ch_errs), ch_errs)
 
     def test_duplicates_ignore_cached_and_bookkeeping_and_voice_index_allowed(self) -> None:
@@ -706,7 +706,7 @@ class TestExternalEvidence(unittest.TestCase):
     def test_wrapper_evidence_catches_hidden_work_and_over_encode(self) -> None:
         derived_none = _make_derived()
         ws = check.WrapperSummary(raster_invocations=2, video_encode_invocations=2, video_encoded_frames=120)
-        ch_errs, _ = check._check_wrapper_evidence(ws, derived_none, [])
+        ch_errs, _, _ = check._check_wrapper_evidence(ws, derived_none, [])
         self.assertTrue(any("film-raster invoked 2 times" in e for e in ch_errs), ch_errs)
 
         derived_some = _make_derived(
@@ -716,12 +716,12 @@ class TestExternalEvidence(unittest.TestCase):
             film_changed=True,
         )
         ws_hidden = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs2, _ = check._check_wrapper_evidence(ws_hidden, derived_some, [])
+        ch_errs2, _, _ = check._check_wrapper_evidence(ws_hidden, derived_some, [])
         self.assertTrue(any("hidden frame raster/encode" in e for e in ch_errs2), ch_errs2)
 
         ws_over = check.WrapperSummary(raster_invocations=10, video_encode_invocations=10, video_encoded_frames=600)
         recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]], "unit_frames": 60}]
-        _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
+        _, _, s_errs = check._check_wrapper_evidence(ws_over, derived_some, recs)
         self.assertTrue(any("encoded 600 frames > permitted" in e for e in s_errs), s_errs)
         self.assertTrue(any("encoded 600 frames > reported" in e for e in s_errs), s_errs)
 
@@ -741,21 +741,22 @@ class TestExternalEvidence(unittest.TestCase):
             ws = check._parse_wrapper_log(log)
             self.assertEqual(ws.audio_encode_invocations, 17)
             self.assertEqual(ws.audio_encoded_packets, 1400)
-            ch_errs, _ = check._check_wrapper_evidence(ws, derived_aud, recs)
+            ch_errs, ch_only_errs, _ = check._check_wrapper_evidence(ws, derived_aud, recs)
             self.assertEqual(ch_errs, [])
+            self.assertEqual(ch_only_errs, [])
 
             # Encoding an extra piece (+80 packets -> 1480 > 1400): FAIL
             lines.append("1.0\tffmpeg\t-\t82\t-f\x1ff32le\x1f-i\x1f-\x1f-c:a\x1faac\x1f-f\x1fadts\x1f-")
             log.write_text("\n".join(lines) + "\n")
             ws_over = check._parse_wrapper_log(log)
             self.assertEqual(ws_over.audio_encoded_packets, 1480)
-            ch_errs2, _ = check._check_wrapper_evidence(ws_over, derived_aud, recs)
+            ch_errs2, _, _ = check._check_wrapper_evidence(ws_over, derived_aud, recs)
             self.assertTrue(any("audio packets > permitted 1400" in e for e in ch_errs2), ch_errs2)
 
         # When 0 chapters changed sound, even 1 audio encode fails
         derived_none = _make_derived()
         ws_sneak = check.WrapperSummary(audio_encode_invocations=1, audio_encoded_packets=1)
-        ch_errs3, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
+        ch_errs3, _, _ = check._check_wrapper_evidence(ws_sneak, derived_none, [])
         self.assertTrue(any("ffmpeg audio encode invoked 1 times" in e for e in ch_errs3), ch_errs3)
 
     def test_wrapper_parser_recognises_all_forms_and_fails_closed(self) -> None:
@@ -796,7 +797,7 @@ class TestExternalEvidence(unittest.TestCase):
             # Missing wrapper log fails closed
             ws_missing = check._parse_wrapper_log(td / "missing.log")
             self.assertTrue(ws_missing.parse_errors)
-            ch_e, _ = check._check_wrapper_evidence(ws_missing, _make_derived(), [])
+            ch_e, _, _ = check._check_wrapper_evidence(ws_missing, _make_derived(), [])
             self.assertTrue(any("missing wrapper log" in e for e in ch_e), ch_e)
 
             # Malformed line fails closed
@@ -804,7 +805,7 @@ class TestExternalEvidence(unittest.TestCase):
             bad_log.write_text("not-a-valid-line\n")
             ws_bad = check._parse_wrapper_log(bad_log)
             self.assertTrue(ws_bad.parse_errors)
-            ch_e2, _ = check._check_wrapper_evidence(ws_bad, _make_derived(), [])
+            ch_e2, _, _ = check._check_wrapper_evidence(ws_bad, _make_derived(), [])
             self.assertTrue(any("malformed wrapper log" in e for e in ch_e2), ch_e2)
 
             # Unmeasured video encode fails closed
@@ -812,7 +813,7 @@ class TestExternalEvidence(unittest.TestCase):
             unm_log.write_text("1.0\tffmpeg\t-\t-\t-f\x1frawvideo\x1f-i\x1f-\x1f-vcodec\x1flibx264\x1fpipe:1\n")
             ws_unm = check._parse_wrapper_log(unm_log)
             self.assertTrue(ws_unm.unmeasured_encodes)
-            ch_e3, _ = check._check_wrapper_evidence(
+            ch_e3, _, _ = check._check_wrapper_evidence(
                 ws_unm, _make_derived(nec_frames={1: [0]}), [{"step": "ch1 frames", "frame_ranges": [[0, 60]]}]
             )
             self.assertTrue(any("unmeasured ffmpeg encode" in e for e in ch_e3), ch_e3)
@@ -822,7 +823,7 @@ class TestExternalEvidence(unittest.TestCase):
             unk_log.write_text("1.0\tffmpeg\t-\t-\t-version\n")
             ws_unk = check._parse_wrapper_log(unk_log)
             self.assertTrue(ws_unk.unclassifiable_calls)
-            ch_e4, _ = check._check_wrapper_evidence(ws_unk, _make_derived(), [])
+            ch_e4, _, _ = check._check_wrapper_evidence(ws_unk, _make_derived(), [])
             self.assertTrue(any("unclassifiable ffmpeg call" in e for e in ch_e4), ch_e4)
 
     def test_raster_starts_bounded_rejects_million_invocations(self) -> None:
@@ -830,21 +831,166 @@ class TestExternalEvidence(unittest.TestCase):
         derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
         recs = [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}]
         ws_million = check.WrapperSummary(raster_invocations=1_000_000, video_encode_invocations=1, video_encoded_frames=1)
-        ch_errs, s_errs = check._check_wrapper_evidence(ws_million, derived, recs)
-        self.assertTrue(any("film-raster invoked 1000000 times > chapter max" in e for e in ch_errs), ch_errs)
+        shared_errs, ch_only_errs, s_errs = check._check_wrapper_evidence(ws_million, derived, recs)
+        self.assertEqual(shared_errs, [])
+        self.assertTrue(any("film-raster invoked 1000000 times > chapter max" in e for e in ch_only_errs), ch_only_errs)
         self.assertTrue(any("film-raster invoked 1000000 times > permitted 1" in e for e in s_errs), s_errs)
 
         # Honest 1 raster invocation for 1 range with 1 necessary frame passes
         ws_ok = check.WrapperSummary(raster_invocations=1, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs2, s_errs2 = check._check_wrapper_evidence(ws_ok, derived, recs)
-        self.assertEqual(ch_errs2, [])
+        shared_errs2, ch_only_errs2, s_errs2 = check._check_wrapper_evidence(ws_ok, derived, recs)
+        self.assertEqual(shared_errs2, [])
+        self.assertEqual(ch_only_errs2, [])
         self.assertEqual(s_errs2, [])
 
         # 2 raster invocations for 1 range with 1 necessary frame fails sentence bound (1 + 1//60 = 1)
         ws_two = check.WrapperSummary(raster_invocations=2, video_encode_invocations=1, video_encoded_frames=60)
-        ch_errs3, s_errs3 = check._check_wrapper_evidence(ws_two, derived, recs)
-        self.assertEqual(ch_errs3, [])
+        shared_errs3, ch_only_errs3, s_errs3 = check._check_wrapper_evidence(ws_two, derived, recs)
+        self.assertEqual(shared_errs3, [])
+        self.assertEqual(ch_only_errs3, [])
         self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in s_errs3), s_errs3)
+
+    def test_chapter_raster_bound_does_not_fail_sentence_verdict(self) -> None:
+        # 288-frame chapter with 10 valid disjoint ranges:
+        # chapter raster bound = 1 + 288 // 60 = 5; sentence raster bound = 10 + 288 // 60 = 14.
+        derived = _make_derived(
+            nec_frames={1: list(range(0, 288))},
+            total_frames={1: 288},
+            file_changed=[1],
+            film_changed=True,
+        )
+        ranges = [[i * 30, min(288, (i + 1) * 30)] for i in range(10)]
+        recs = [
+            {"step": "ch1 frames", "frame_ranges": ranges},
+            {"step": "ch1 file"},
+            {"step": "film"},
+        ]
+
+        def _judge(
+            ws: check.WrapperSummary,
+            run_recs: list[dict],
+            der: check.DerivedPermission = derived,
+            max_multiplier: int = 1,
+        ) -> tuple[bool, bool, list[str], list[str]]:
+            _, _, _, _, _, _, r_ch_min, r_sent_min, r_sent_reason = check._evaluate_minimality(
+                run_recs, der, {}, {}, 1, max_multiplier=max_multiplier,
+            )
+            shared_errs, ch_only_errs, s_errs = check._check_wrapper_evidence(
+                ws, der, run_recs, max_multiplier=max_multiplier,
+            )
+            return check._apply_evidence_errors(
+                r_ch_min, r_sent_min, r_sent_reason, shared_errs, ch_only_errs, s_errs,
+            )
+
+        # (a) 10 raster starts: exceeds chapter bound (5), within sentence bound (14).
+        ws_over_ch = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+        )
+        ch_min, sent_min, ev_fails, sent_bits = _judge(ws_over_ch, recs)
+        self.assertFalse(ch_min, "exceeding chapter raster bound must fail chapter-minimal")
+        self.assertTrue(sent_min, f"chapter-only raster bound must NOT fail sentence-minimal: {sent_bits}")
+        self.assertEqual(sent_bits, [])
+        self.assertTrue(any("film-raster invoked 10 times > chapter max 5" in e for e in ev_fails), ev_fails)
+        res_a = _make_result(chapter_minimal=ch_min, sentence_minimal=sent_min, consistent=True)
+        self.assertEqual(check.exit_verdict([res_a], unit="chapter")[0], 1)
+        self.assertEqual(check.exit_verdict([res_a], unit="sentence")[0], 0)
+
+        # (a, concurrent path max_multiplier=2): 20 raster starts exceeds 2*5=10, within 2*14=28.
+        recs_2x = recs + recs
+        ws_over_ch_2x = check.WrapperSummary(
+            raster_invocations=20,
+            video_encode_invocations=20,
+            video_encoded_frames=576,
+            file_join_invocations=4,
+        )
+        ch_min_2x, sent_min_2x, ev_fails_2x, sent_bits_2x = _judge(ws_over_ch_2x, recs_2x, max_multiplier=2)
+        self.assertFalse(ch_min_2x)
+        self.assertTrue(sent_min_2x, sent_bits_2x)
+        self.assertEqual(sent_bits_2x, [])
+        self.assertTrue(any("film-raster invoked 20 times > chapter max 10" in e for e in ev_fails_2x), ev_fails_2x)
+
+        # (b) Over the sentence raster bound fails sentence-minimal:
+        # both when also over chapter bound (15 > 14 and 15 > 5) ...
+        ws_over_sent = check.WrapperSummary(
+            raster_invocations=15,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+        )
+        ch_min_b1, sent_min_b1, ev_fails_b1, sent_bits_b1 = _judge(ws_over_sent, recs)
+        self.assertFalse(ch_min_b1)
+        self.assertFalse(sent_min_b1)
+        self.assertTrue(any("film-raster invoked 15 times > permitted 14" in e for e in sent_bits_b1), sent_bits_b1)
+        self.assertTrue(any("film-raster invoked 15 times > chapter max 5" in e for e in ev_fails_b1), ev_fails_b1)
+
+        # ... and when within chapter bound (total=600 => ch max 11; 1 range, 1 nec frame => sent max 1; 2 starts).
+        der_small = _make_derived(nec_frames={1: [100]}, total_frames={1: 600}, file_changed=[1], film_changed=True)
+        recs_small = [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}, {"step": "ch1 file"}, {"step": "film"}]
+        ws_over_sent_only = check.WrapperSummary(
+            raster_invocations=2,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+            file_join_invocations=2,
+        )
+        ch_min_b2, sent_min_b2, _, sent_bits_b2 = _judge(ws_over_sent_only, recs_small, der=der_small)
+        self.assertTrue(ch_min_b2)
+        self.assertFalse(sent_min_b2)
+        self.assertTrue(any("film-raster invoked 2 times > permitted 1" in e for e in sent_bits_b2), sent_bits_b2)
+        res_b2 = _make_result(chapter_minimal=ch_min_b2, sentence_minimal=sent_min_b2, consistent=True)
+        self.assertEqual(check.exit_verdict([res_b2], unit="chapter")[0], 0)
+        self.assertEqual(check.exit_verdict([res_b2], unit="sentence")[0], 1)
+
+        # (c) Shared evidence errors still fail both chapter-minimal and sentence-minimal.
+        ws_malformed = check.WrapperSummary(
+            raster_invocations=1,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+            file_join_invocations=2,
+            parse_errors=("malformed wrapper log line 1",),
+        )
+        ch_min_c1, sent_min_c1, _, sent_bits_c1 = _judge(ws_malformed, recs)
+        self.assertFalse(ch_min_c1)
+        self.assertFalse(sent_min_c1)
+        self.assertTrue(any("wrapper log error" in e for e in sent_bits_c1), sent_bits_c1)
+
+        ws_hidden = check.WrapperSummary(
+            raster_invocations=1,
+            video_encode_invocations=1,
+            video_encoded_frames=60,
+        )
+        ch_min_c2, sent_min_c2, _, sent_bits_c2 = _judge(ws_hidden, [])
+        self.assertFalse(ch_min_c2)
+        self.assertFalse(sent_min_c2)
+        self.assertTrue(any("hidden frame raster/encode" in e for e in sent_bits_c2), sent_bits_c2)
+
+        ws_over_enc = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=289,
+            file_join_invocations=2,
+        )
+        ch_min_c3, sent_min_c3, _, sent_bits_c3 = _judge(ws_over_enc, recs)
+        self.assertFalse(ch_min_c3)
+        self.assertFalse(sent_min_c3)
+        self.assertTrue(any("encoded 289 frames > chapter max 288" in e for e in sent_bits_c3), sent_bits_c3)
+
+        ws_unclass = check.WrapperSummary(
+            raster_invocations=10,
+            video_encode_invocations=10,
+            video_encoded_frames=288,
+            file_join_invocations=2,
+            unclassifiable_calls=("ffmpeg -version",),
+        )
+        ch_min_c4, sent_min_c4, _, sent_bits_c4 = _judge(ws_unclass, recs)
+        self.assertFalse(ch_min_c4)
+        self.assertFalse(sent_min_c4)
+        self.assertTrue(any("unclassifiable ffmpeg call" in e for e in sent_bits_c4), sent_bits_c4)
+        res_c = _make_result(chapter_minimal=ch_min_c4, sentence_minimal=sent_min_c4, consistent=True)
+        self.assertEqual(check.exit_verdict([res_c], unit="chapter")[0], 1)
+        self.assertEqual(check.exit_verdict([res_c], unit="sentence")[0], 1)
 
     def test_concurrent_multiplier_allows_2x_and_rejects_3x_or_unpermitted(self) -> None:
         derived = _make_derived(
@@ -881,8 +1027,9 @@ class TestExternalEvidence(unittest.TestCase):
             audio_encoded_packets=200,
             file_join_invocations=4,
         )
-        ch_e, s_e = check._check_wrapper_evidence(ws_2x, derived, recs_2x, max_multiplier=2)
+        ch_e, ch_only_e, s_e = check._check_wrapper_evidence(ws_2x, derived, recs_2x, max_multiplier=2)
         self.assertEqual(ch_e, [])
+        self.assertEqual(ch_only_e, [])
         self.assertEqual(s_e, [])
 
         # 3x audio packets fails even under max_multiplier=2
@@ -894,7 +1041,7 @@ class TestExternalEvidence(unittest.TestCase):
             audio_encoded_packets=250,
             file_join_invocations=2,
         )
-        ch_e3, _ = check._check_wrapper_evidence(ws_3x, derived, recs_2x, max_multiplier=2)
+        ch_e3, _, _ = check._check_wrapper_evidence(ws_3x, derived, recs_2x, max_multiplier=2)
         self.assertTrue(any("audio packets > permitted 200" in e for e in ch_e3), ch_e3)
 
         # 3 runs of ch1 frames fails duplicate check under max_multiplier=2
@@ -1113,14 +1260,16 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             log.write_text("1.0\tffmpeg\t-\t-\t-i\x1fa.mp4\x1f-vf\x1fscale=1:1\x1fb.mp4\n")
             ws = check._parse_wrapper_log(log)
             derived = _make_derived(file_changed=[1], film_changed=True)
-            ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
-            return not (ch_e or s_e)
+            ch_e, ch_only_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "film"}])
+            return not (ch_e or ch_only_e or s_e)
 
     def _fault_wrapper_raster_overflow(self) -> bool:
         derived = _make_derived(nec_frames={1: [100]}, total_frames={1: 600})
         ws = check.WrapperSummary(raster_invocations=500, video_encode_invocations=1, video_encoded_frames=60)
-        ch_e, s_e = check._check_wrapper_evidence(ws, derived, [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}])
-        return not (ch_e or s_e)
+        ch_e, ch_only_e, s_e = check._check_wrapper_evidence(
+            ws, derived, [{"step": "ch1 frames", "frame_ranges": [[60, 120]]}],
+        )
+        return not (ch_e or ch_only_e or s_e)
 
     def _fault_strict_noop_bytes_differ(self) -> bool:
         import tempfile
@@ -1227,7 +1376,7 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
             (
                 "wrapper evidence raster/encode bounds",
                 check, "_check_wrapper_evidence",
-                lambda *a, **kw: ([], []),
+                lambda *a, **kw: ([], [], []),
                 self._fault_wrapper_raster_overflow,
             ),
             (

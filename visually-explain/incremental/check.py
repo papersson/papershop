@@ -996,12 +996,13 @@ def _check_wrapper_evidence(
     derived: DerivedPermission,
     records: list[dict],
     max_multiplier: int = 1,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], list[str]]:
     """Compare observed ffmpeg/film-raster wrapper counts against derived permission and logged steps.
 
-    Returns (chapter_errs, sentence_errs).
+    Returns (shared_errs, chapter_only_errs, sentence_errs).
     """
     ch_errs: list[str] = []
+    ch_only_errs: list[str] = []
     s_errs: list[str] = []
     if ws.seam_blocked:
         ch_errs.append("checkout .cache/tools shadows PATH wrappers (bin/film:11 seam)")
@@ -1059,7 +1060,7 @@ def _check_wrapper_evidence(
             sent_max_frames += min(total, len(nec) + (MAX_UNIT_FRAMES - 1) * n_ranges_per_run) * max_multiplier
             sent_max_rasters += (n_ranges_per_run + (len(nec) // 60)) * max_multiplier
         if ws.raster_invocations > ch_max_rasters:
-            ch_errs.append(
+            ch_only_errs.append(
                 f"film-raster invoked {ws.raster_invocations} times > chapter max {ch_max_rasters}"
             )
         if ws.raster_invocations > sent_max_rasters:
@@ -1114,7 +1115,39 @@ def _check_wrapper_evidence(
             )
         elif not has_join_step:
             ch_errs.append("hidden audio copy extract occurred without non-cached chN file/film record")
-    return ch_errs, s_errs
+    return ch_errs, ch_only_errs, s_errs
+
+
+def _apply_evidence_errors(
+    r_ch_min: bool,
+    r_sent_min: bool,
+    r_sent_reason: str,
+    shared_errs: list[str],
+    ch_only_errs: list[str],
+    s_errs: list[str],
+) -> tuple[bool, bool, list[str], list[str]]:
+    """Apply shared, chapter-only, and sentence-only evidence errors to minimality verdicts.
+
+    Returns (ch_min, sent_min, new_ev_fails, sent_reason_bits).
+    """
+    new_ev_fails: list[str] = []
+    if shared_errs:
+        r_ch_min = False
+        r_sent_min = False
+        new_ev_fails.extend(shared_errs)
+    if ch_only_errs:
+        r_ch_min = False
+        new_ev_fails.extend(ch_only_errs)
+    if s_errs:
+        r_sent_min = False
+        new_ev_fails.extend(s_errs)
+    sent_bits: list[str] = []
+    if not r_sent_min:
+        if r_sent_reason and r_sent_reason != "ok":
+            sent_bits.append(r_sent_reason)
+        sent_bits.extend(shared_errs)
+        sent_bits.extend(s_errs)
+    return r_ch_min, r_sent_min, new_ev_fails, sent_bits
 
 
 def _first_byte_diff(a: Path, b: Path) -> str | None:
@@ -4521,8 +4554,9 @@ def _run_scenario(
 
                 mut_errs = _check_folder_mutations(ev.before_full_snap, ev.after_full_snap, der_ref, chapters)
                 rep_errs.extend(mut_errs)
-                w_ch_errs, w_s_errs = _check_wrapper_evidence(ev.wrapper, der_ref, ev.records)
+                w_ch_errs, w_ch_only_errs, w_s_errs = _check_wrapper_evidence(ev.wrapper, der_ref, ev.records)
                 rep_errs.extend(w_ch_errs)
+                rep_errs.extend(w_ch_only_errs)
                 rep_errs.extend(w_s_errs)
                 if ev.cpu_seconds > cpu_limit:
                     rep_errs.append(
@@ -4746,26 +4780,19 @@ def _run_scenario(
                         ev.before_full_snap, ev.after_full_snap, derived, chapters, max_multiplier=2,
                     )
                 )
-                w_ch, w_s = _check_wrapper_evidence(ev.wrapper, derived, ev.records, max_multiplier=2)
+                w_ch, w_ch_only, w_s = _check_wrapper_evidence(ev.wrapper, derived, ev.records, max_multiplier=2)
                 rep_ch_errs.extend(w_ch)
                 rep_s_errs.extend(w_s)
 
-                if rep_ch_errs:
-                    r_ch_min = False
-                    r_sent_min = False
-                    for e in rep_ch_errs:
-                        ev_fails.append(f"{rep_tag}{e}")
-                if rep_s_errs:
-                    r_sent_min = False
-                    for e in rep_s_errs:
-                        ev_fails.append(f"{rep_tag}{e}")
+                r_ch_min, r_sent_min, new_ev_fails, bits = _apply_evidence_errors(
+                    r_ch_min, r_sent_min, r_sent_reason, rep_ch_errs, w_ch_only, rep_s_errs,
+                )
+                for e in new_ev_fails:
+                    ev_fails.append(f"{rep_tag}{e}")
                 if not r_ch_min:
                     all_ch_min = False
                 if not r_sent_min:
                     all_sent_min = False
-                    bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
-                    bits.extend(rep_ch_errs)
-                    bits.extend(rep_s_errs)
                     if bits:
                         sent_reasons.append(f"{rep_tag}{'; '.join(bits)}")
 
@@ -5045,6 +5072,7 @@ def _run_scenario(
             all_unobs.update(r_unobs)
 
             rep_ev_ch_errs: list[str] = []
+            rep_ev_ch_only_errs: list[str] = []
             rep_ev_s_errs: list[str] = []
 
             if not ev.times_append_ok:
@@ -5079,8 +5107,9 @@ def _run_scenario(
             )
             rep_ev_ch_errs.extend(mut_errs)
 
-            wrap_ch_errs, wrap_s_errs = _check_wrapper_evidence(ev.wrapper, derived, ev.records)
+            wrap_ch_errs, wrap_ch_only_errs, wrap_s_errs = _check_wrapper_evidence(ev.wrapper, derived, ev.records)
             rep_ev_ch_errs.extend(wrap_ch_errs)
+            rep_ev_ch_only_errs.extend(wrap_ch_only_errs)
             rep_ev_s_errs.extend(wrap_s_errs)
 
             if not derived.permitted_costly and ev.cpu_seconds > cpu_limit:
@@ -5100,23 +5129,16 @@ def _run_scenario(
                     all_consistent = False
                     rep_ev_ch_errs.append(f"unexpected paid ElevenLabs output: {ev.proc.stdout.strip()}")
 
-            if rep_ev_ch_errs:
-                r_ch_min = False
-                r_sent_min = False
-                for e in rep_ev_ch_errs:
-                    evidence_failures.append(f"{rep_tag}{e}")
-            if rep_ev_s_errs:
-                r_sent_min = False
-                for e in rep_ev_s_errs:
-                    evidence_failures.append(f"{rep_tag}{e}")
+            r_ch_min, r_sent_min, new_ev_fails, reason_bits = _apply_evidence_errors(
+                r_ch_min, r_sent_min, r_sent_reason, rep_ev_ch_errs, rep_ev_ch_only_errs, rep_ev_s_errs,
+            )
+            for e in new_ev_fails:
+                evidence_failures.append(f"{rep_tag}{e}")
 
             if not r_ch_min:
                 all_ch_min = False
             if not r_sent_min:
                 all_sent_min = False
-                reason_bits = [r_sent_reason] if r_sent_reason and r_sent_reason != "ok" else []
-                reason_bits.extend(rep_ev_ch_errs)
-                reason_bits.extend(rep_ev_s_errs)
                 if reason_bits:
                     sent_reasons.append(f"{rep_tag}{'; '.join(reason_bits)}")
 

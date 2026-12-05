@@ -429,8 +429,9 @@ def _evaluate_render_after_make_noop(
 
     mut_errs = check._check_folder_mutations(ev.before_full_snap, ev.after_full_snap, empty_derived, chapters)
     reasons.extend(mut_errs)
-    w_ch_errs, w_s_errs = check._check_wrapper_evidence(ev.wrapper, empty_derived, ev.records)
+    w_ch_errs, w_ch_only_errs, w_s_errs = check._check_wrapper_evidence(ev.wrapper, empty_derived, ev.records)
     reasons.extend(w_ch_errs)
+    reasons.extend(w_ch_only_errs)
     reasons.extend(w_s_errs)
 
     if ev.cpu_seconds > check.NOOP_CPU_ABS_CAP:
