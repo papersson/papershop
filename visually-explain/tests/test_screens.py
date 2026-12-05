@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from pathlib import Path
 
 import numpy as np
@@ -381,7 +382,9 @@ def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
             a = next(a for a in tl.tracks if a.id == c.who)
             x, y, w, h = stage._extent(drawings[a.member], c.what)
             # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable
-            ts = [onset + stage.FADE + j / stage.FPS for j in range(0, round((s1 - onset) * stage.FPS), 3)]
+            start = math.floor((onset + stage.FADE) * stage.FPS + stage.EPS)
+            end = math.ceil((s1 + stage.FADE) * stage.FPS - stage.EPS)
+            ts = [i / stage.FPS for i in range(start, end)]
             assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.what)
 
 
