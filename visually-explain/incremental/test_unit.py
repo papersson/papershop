@@ -1485,5 +1485,451 @@ class TestDedicatedFaultsAndMutationTable(unittest.TestCase):
         self.assertLess(cpu_light, 0.15)
 
 
+class TestLoadGateWait(unittest.TestCase):
+    """Verify per-repetition load-gate waiting, timeout, wall-time exclusion, and >30s logging."""
+
+    def _make_fake_clock(self, start: float = 100.0):
+        now = [start]
+        sleeps: list[float] = []
+
+        def fake_monotonic() -> float:
+            return now[0]
+
+        def fake_sleep(dt: float) -> None:
+            sleeps.append(dt)
+            now[0] += dt
+
+        return now, sleeps, fake_monotonic, fake_sleep
+
+    def _make_load_reader(self, loads: list[float]):
+        seq = list(loads)
+        idx = [0]
+
+        def fake_getloadavg() -> tuple[float, float, float]:
+            val = seq[min(idx[0], len(seq) - 1)]
+            idx[0] += 1
+            return (val, val, val)
+
+        return fake_getloadavg
+
+    def _make_dummy_checkout(self, root: Path) -> Path:
+        co = root / "co"
+        bf = co / "visually-explain" / "bin" / "film"
+        bf.parent.mkdir(parents=True)
+        bf.write_text("#!/usr/bin/env bash\nexit 0\n")
+        bf.chmod(0o755)
+        return co
+
+    def test_wait_for_self_cooldown_polls_and_prints_only_over_30s(self) -> None:
+        import io
+        from unittest import mock
+
+        # Short wait (10s <= 30s): drops to gate, prints nothing
+        _, sleeps1, mono1, sleep1 = self._make_fake_clock()
+        loads1 = self._make_load_reader([12.0, 9.5, 8.0])
+        buf1 = io.StringIO()
+        with (
+            mock.patch.object(check.os, "getloadavg", loads1),
+            mock.patch.object(check.time, "monotonic", mono1),
+            mock.patch.object(check.time, "sleep", sleep1),
+            mock.patch.object(check.sys, "stderr", buf1),
+        ):
+            final1 = check._wait_for_self_cooldown(8.0, label="a rep 1/5")
+        self.assertEqual(final1, 8.0)
+        self.assertEqual(sleeps1, [5.0, 5.0])
+        self.assertEqual(buf1.getvalue(), "")
+
+        # Long wait (35s > 30s): drops below gate, prints exactly one line
+        _, sleeps2, mono2, sleep2 = self._make_fake_clock()
+        loads2 = self._make_load_reader([15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 7.5])
+        buf2 = io.StringIO()
+        with (
+            mock.patch.object(check.os, "getloadavg", loads2),
+            mock.patch.object(check.time, "monotonic", mono2),
+            mock.patch.object(check.time, "sleep", sleep2),
+            mock.patch.object(check.sys, "stderr", buf2),
+        ):
+            final2 = check._wait_for_self_cooldown(8.0, label="a rep 2/5")
+        self.assertEqual(final2, 7.5)
+        self.assertEqual(sleeps2, [5.0] * 7)
+        lines2 = [ln for ln in buf2.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines2), 1, lines2)
+        self.assertIn("35.0s", lines2[0])
+
+        # Gate <= 0 returns immediately without sleeping
+        _, sleeps3, mono3, sleep3 = self._make_fake_clock()
+        loads3 = self._make_load_reader([2.5])
+        with (
+            mock.patch.object(check.os, "getloadavg", loads3),
+            mock.patch.object(check.time, "monotonic", mono3),
+            mock.patch.object(check.time, "sleep", sleep3),
+        ):
+            final3 = check._wait_for_self_cooldown(0.0)
+        self.assertEqual(final3, 2.5)
+        self.assertEqual(sleeps3, [])
+
+    def test_render_observed_drops_below_gate_is_timed_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+
+        now, sleeps, fake_mono, fake_sleep = self._make_fake_clock(start=50.0)
+        loads = self._make_load_reader([14.0, 12.0, 10.5, 9.2, 8.6, 8.1, 8.05, 7.9])
+        stderr_buf = io.StringIO()
+
+        class _FakeProc:
+            pid = 424242
+            returncode = 0
+
+        def fake_comm(proc, timeout):
+            now[0] += 0.42
+            return ("", "", 0.1)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            film_dir = td_path / "film"
+            film_dir.mkdir()
+            (film_dir / "plan.txt").write_text("T test\n")
+            runner = check.ToolRunner(co)
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads),
+                mock.patch.object(check.time, "monotonic", fake_mono),
+                mock.patch.object(check.time, "sleep", fake_sleep),
+                mock.patch.object(check.subprocess, "Popen", return_value=_FakeProc()),
+                mock.patch.object(check, "_communicate_with_rusage", side_effect=fake_comm),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr_buf),
+            ):
+                ev = runner.render_observed(film_dir, wait_load_gate=8.0, wait_label="a rep 1/5")
+
+        self.assertEqual(sleeps, [5.0] * 7)
+        self.assertEqual(ev.start_load1, 7.9)
+        self.assertAlmostEqual(ev.wall_seconds, 0.42, places=6)
+        budget = check._parse_budget(None, unit="sentence")
+        d_one = _make_derived(spoken={3: [0]}, file_changed=[3], film_changed=True)
+        ok, status, limit = check._evaluate_time_budget(
+            "a", 5, d_one, ev.wall_seconds, [ev.start_load1], 0.5, budget, load_gate=8.0,
+        )
+        self.assertTrue(ok, status)
+        self.assertEqual(status, "ok")
+        self.assertEqual(limit, 4.0)
+        lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("35.0s", lines[0])
+
+    def test_render_observed_never_drops_reports_not_timed_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+
+        now, sleeps, fake_mono, fake_sleep = self._make_fake_clock(start=10.0)
+        loads = self._make_load_reader([15.0])
+        stderr_buf = io.StringIO()
+
+        class _FakeProc:
+            pid = 424243
+            returncode = 0
+
+        def fake_comm(proc, timeout):
+            now[0] += 0.35
+            return ("", "", 0.05)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            film_dir = td_path / "film"
+            film_dir.mkdir()
+            (film_dir / "plan.txt").write_text("T test\n")
+            runner = check.ToolRunner(co)
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads),
+                mock.patch.object(check.time, "monotonic", fake_mono),
+                mock.patch.object(check.time, "sleep", fake_sleep),
+                mock.patch.object(check.subprocess, "Popen", return_value=_FakeProc()),
+                mock.patch.object(check, "_communicate_with_rusage", side_effect=fake_comm),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr_buf),
+            ):
+                ev = runner.render_observed(film_dir, wait_load_gate=8.0, wait_label="l rep 1/5")
+
+        self.assertEqual(len(sleeps), 120)
+        self.assertEqual(sum(sleeps), 600.0)
+        self.assertEqual(ev.start_load1, 15.0)
+        self.assertAlmostEqual(ev.wall_seconds, 0.35, places=6)
+        budget = check._parse_budget(None, unit="sentence")
+        ok, status, limit = check._evaluate_time_budget(
+            "l", 5, _make_derived(), ev.wall_seconds, [ev.start_load1], 0.5, budget, load_gate=8.0,
+        )
+        self.assertFalse(ok)
+        self.assertEqual(status, "not timed: load 15.00")
+        self.assertEqual(limit, 1.0)
+        lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("600.0s", lines[0])
+        self.assertIn("timed out", lines[0])
+
+    def test_make_check_waits_before_each_timed_run_and_excludes_wait(self) -> None:
+        import io
+        import tempfile
+        from unittest import mock
+        import make_check
+
+        class _NoopThread:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def start(self) -> None:
+                pass
+
+            def join(self, timeout=None) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            runner = check.ToolRunner(co)
+            delays = make_check.load_delays_from_times_jsonl(make_check.DEFAULT_DELAYS)
+
+            # (a) + (c): load drops after 8 polls (40s) -> timed, 40s wait excluded from ch1/film times
+            now1, sleeps1, mono1, sleep1 = self._make_fake_clock(start=20.0)
+            loads1 = self._make_load_reader([13.0, 12.0, 11.0, 10.0, 9.5, 9.0, 8.5, 8.2, 7.5])
+            stderr1 = io.StringIO()
+
+            class _FakeProc1:
+                pid = 515151
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    now1[0] += 2.25
+                    return ("", "")
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads1),
+                mock.patch.object(check.time, "monotonic", mono1),
+                mock.patch.object(check.time, "sleep", sleep1),
+                mock.patch.object(make_check.time, "monotonic", mono1),
+                mock.patch.object(make_check.subprocess, "Popen", return_value=_FakeProc1()),
+                mock.patch.object(make_check.threading, "Thread", _NoopThread),
+                mock.patch.object(make_check, "_probe_usable_chapter", return_value=True),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr1),
+            ):
+                ch1_s, film_s, start_l1, _ = make_check._run_offline_make(
+                    runner, make_check.SCREEN_FIXTURE, td_path / "m1", delays, 0.0, td_path / "w1",
+                    wait_load_gate=8.0, wait_label="make_check tool run 1/3",
+                )
+            self.assertEqual(sleeps1, [5.0] * 8)
+            self.assertEqual(start_l1, 7.5)
+            self.assertAlmostEqual(ch1_s, 2.25, places=6)
+            self.assertAlmostEqual(film_s, 2.25, places=6)
+            self.assertEqual(len([ln for ln in stderr1.getvalue().splitlines() if ln.strip()]), 1)
+
+            # (b) + (c): load never drops -> waits 600s, still excludes wait, reports load > gate
+            now2, sleeps2, mono2, sleep2 = self._make_fake_clock(start=20.0)
+            loads2 = self._make_load_reader([12.5])
+            stderr2 = io.StringIO()
+
+            class _FakeProc2:
+                pid = 515152
+                returncode = 0
+
+                def communicate(self, timeout=None):
+                    now2[0] += 2.25
+                    return ("", "")
+
+            with (
+                mock.patch.object(check.os, "getloadavg", loads2),
+                mock.patch.object(check.time, "monotonic", mono2),
+                mock.patch.object(check.time, "sleep", sleep2),
+                mock.patch.object(make_check.time, "monotonic", mono2),
+                mock.patch.object(make_check.subprocess, "Popen", return_value=_FakeProc2()),
+                mock.patch.object(make_check.threading, "Thread", _NoopThread),
+                mock.patch.object(make_check, "_probe_usable_chapter", return_value=True),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+                mock.patch.object(check.sys, "stderr", stderr2),
+            ):
+                ch1_s2, film_s2, start_l2, _ = make_check._run_offline_make(
+                    runner, make_check.SCREEN_FIXTURE, td_path / "m2", delays, 0.0, td_path / "w2",
+                    wait_load_gate=8.0, wait_label="make_check base run 1/3",
+                )
+            self.assertEqual(len(sleeps2), 120)
+            self.assertEqual(sum(sleeps2), 600.0)
+            self.assertEqual(start_l2, 12.5)
+            self.assertAlmostEqual(ch1_s2, 2.25, places=6)
+            self.assertAlmostEqual(film_s2, 2.25, places=6)
+            self.assertEqual(len([ln for ln in stderr2.getvalue().splitlines() if ln.strip()]), 1)
+
+            # run_make_check passes wait_load_gate to EVERY timed make run including run 0
+            seen_gates: list[tuple[float | None, str]] = []
+
+            def fake_make(*args, wait_load_gate=None, wait_label="", **kwargs):
+                seen_gates.append((wait_load_gate, wait_label))
+                return (60.0, 85.0, 7.5, [])
+
+            with (
+                mock.patch.object(make_check, "_resolve_baseline", return_value=(co, None, "mock")),
+                mock.patch.object(make_check, "_run_offline_make", side_effect=fake_make),
+                mock.patch.object(check, "_loadavg", return_value=(1.0, 1.0, 1.0)),
+                mock.patch.object(make_check.sys, "stderr", io.StringIO()),
+            ):
+                rep_ok = make_check.run_make_check(
+                    tool=co, against=co, delay_scale=0.0, timing_runs=2, load_gate=8.0, phase="time",
+                )
+            self.assertTrue(rep_ok.passed, rep_ok.summary)
+            self.assertTrue(rep_ok.regression_ok, rep_ok.regression_detail)
+            self.assertEqual([g for g, _ in seen_gates], [8.0, 8.0, 8.0, 8.0])
+
+            def fake_make_high_load(*args, wait_load_gate=None, wait_label="", **kwargs):
+                return (60.0, 85.0, 12.5, [])
+
+            with (
+                mock.patch.object(make_check, "_resolve_baseline", return_value=(co, None, "mock")),
+                mock.patch.object(make_check, "_run_offline_make", side_effect=fake_make_high_load),
+                mock.patch.object(check, "_loadavg", return_value=(12.5, 12.5, 12.5)),
+                mock.patch.object(make_check.sys, "stderr", io.StringIO()),
+            ):
+                rep_notmd = make_check.run_make_check(
+                    tool=co, against=co, delay_scale=0.0, timing_runs=2, load_gate=8.0, phase="time",
+                )
+            self.assertFalse(rep_notmd.passed)
+            self.assertFalse(rep_notmd.regression_ok)
+            self.assertEqual(rep_notmd.regression_detail, "not timed: load 12.50 > 8.00")
+
+    def test_run_scenario_passes_load_gate_to_every_timed_repetition_only(self) -> None:
+        import subprocess
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            co = self._make_dummy_checkout(td_path)
+            runner = check.ToolRunner(co)
+
+            fixture = td_path / "fx"
+            fixture.mkdir()
+            (fixture / "plan.txt").write_text("T Test\nH 1 Ch1\n")
+            (fixture / "ch1.txt").write_text("S hello\n")
+
+            base_dir = td_path / "base"
+            base_dir.mkdir()
+            (base_dir / "plan.txt").write_text("T Test\nH 1 Ch1\n")
+            (base_dir / "ch1.txt").write_text("S hello\n")
+            for name in ("ch1.mp4", "film.mp4", "film.json", "sfx.wav"):
+                (base_dir / name).write_bytes(b"same")
+            base_insp = {
+                "chapters": [{
+                    "chapter": 1, "frames": 2, "svg_hashes": ["a" * 16, "b" * 16],
+                    "sound_samples": 1600, "sound_sha256": "0" * 64, "fx_sha256": "1" * 64,
+                }]
+            }
+            base_dec = {
+                "ch1.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+                "film.mp4": ([("0", "p0"), ("1", "p1")], "MD5=same"),
+            }
+            cache_key = (fixture.resolve(), "plain")
+            base_cache = {
+                cache_key: {
+                    "dir": base_dir,
+                    "inspect": base_insp,
+                    "inspect_errs": [],
+                    "decoded": base_dec,
+                    "decoded_errs": [],
+                    "noop_cpu": 0.1,
+                    "noop_wall": 0.2,
+                }
+            }
+            clean_base_cache = {
+                cache_key: {
+                    "dir": base_dir,
+                    "inspect": base_insp,
+                    "inspect_errs": [],
+                    "decoded": base_dec,
+                    "decoded_errs": [],
+                }
+            }
+            sc_refusal = {
+                "id": "r",
+                "name": "missing chapter file refused",
+                "fixture": fixture,
+                "variant": "missing ch1",
+                "expectation": check.Expectation("refuse", "refuse", frozenset(), expect_differs_from_base=False),
+                "expect_refusal": True,
+                "apply": lambda d: (d / "ch1.txt").unlink(),
+            }
+            sc_noop = {
+                "id": "l",
+                "name": "no-op second render",
+                "fixture": fixture,
+                "variant": "noop",
+                "expectation": check.Expectation("none", "none", frozenset(), expect_differs_from_base=False),
+                "strict_noop": True,
+                "apply": lambda d: None,
+            }
+
+            seen_gates: list[tuple[str, float | None]] = []
+
+            def make_fake_render(rc: int):
+                def _fake(film_dir, **kwargs):
+                    seen_gates.append((kwargs.get("wait_label", ""), kwargs.get("wait_load_gate")))
+                    snap = check._full_folder_snapshot(film_dir)
+                    return check.RenderEvidence(
+                        wall_seconds=0.25,
+                        cpu_seconds=0.05,
+                        start_load1=7.5,
+                        pgid=999999,
+                        stray_procs=[],
+                        immediate_out_snap=check._delivered_outputs_snapshot(film_dir),
+                        proc=subprocess.CompletedProcess(["film"], rc, "", ""),
+                        records=[],
+                        times_append_ok=True,
+                        before_full_snap=snap,
+                        after_full_snap=snap,
+                        wrapper=check.WrapperSummary(),
+                    )
+                return _fake
+
+            with (
+                mock.patch.object(runner, "render_observed", side_effect=make_fake_render(1)),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+            ):
+                res_timed, _ = check._run_scenario(
+                    sc_refusal, runner, runner, base_cache, clean_base_cache, td_path / "work_rt",
+                    repeat=3, require_inspect=True, load_gate=8.0, check_time=True, keep_inc_dir=False,
+                )
+                res_untimed, _ = check._run_scenario(
+                    sc_refusal, runner, runner, base_cache, clean_base_cache, td_path / "work_ru",
+                    repeat=2, require_inspect=True, load_gate=8.0, check_time=False, keep_inc_dir=False,
+                )
+
+            self.assertTrue(res_timed.time_ok, res_timed.time_status)
+            self.assertEqual([g for _, g in seen_gates[:3]], [8.0, 8.0, 8.0])
+            self.assertEqual([g for _, g in seen_gates[3:]], [None, None])
+            self.assertEqual(res_untimed.time_status, "untimed")
+
+            seen_gates.clear()
+            with (
+                mock.patch.object(runner, "render_observed", side_effect=make_fake_render(0)),
+                mock.patch.object(runner, "inspect_verified", return_value=(base_insp, [])),
+                mock.patch.object(check, "_decode_all_mp4s", return_value=(base_dec, [])),
+                mock.patch.object(check, "_stray_pgrp_processes", return_value=[]),
+            ):
+                res_l_timed, _ = check._run_scenario(
+                    sc_noop, runner, runner, base_cache, clean_base_cache, td_path / "work_lt",
+                    repeat=3, require_inspect=True, load_gate=8.0, check_time=True, keep_inc_dir=False,
+                )
+                res_l_untimed, _ = check._run_scenario(
+                    sc_noop, runner, runner, base_cache, clean_base_cache, td_path / "work_lu",
+                    repeat=2, require_inspect=True, load_gate=8.0, check_time=False, keep_inc_dir=False,
+                )
+
+            self.assertTrue(res_l_timed.time_ok, res_l_timed.time_status)
+            self.assertEqual([g for _, g in seen_gates[:3]], [8.0, 8.0, 8.0])
+            self.assertEqual([g for _, g in seen_gates[3:]], [None, None])
+            self.assertEqual(res_l_untimed.time_status, "untimed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

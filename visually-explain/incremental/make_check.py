@@ -267,6 +267,9 @@ def _run_offline_make(
     delays: dict[str, tuple[float, float]],
     delay_scale: float,
     work_root: Path,
+    *,
+    wait_load_gate: float | None = None,
+    wait_label: str = "",
 ) -> tuple[float, float, float, list[tuple[int, str]]]:
     """Run real `bin/film make` subprocess with verifier-owned fake `claude` first on PATH.
 
@@ -310,7 +313,10 @@ def _run_offline_make(
     ch1_path = made_dir / "ch1.mp4"
     ch1_seen_at: list[float] = []
     stop_watch = threading.Event()
-    start_load1 = os.getloadavg()[0]
+    if wait_load_gate is not None:
+        start_load1 = check._wait_for_self_cooldown(wait_load_gate, label=wait_label)
+    else:
+        start_load1 = os.getloadavg()[0]
     t0 = time.monotonic()
 
     def _watch_ch1() -> None:
@@ -382,7 +388,12 @@ def _evaluate_render_after_make_noop(
     """Run `bin/film render` immediately in the SAME `made_dir` and judge by ordinary strict no-op rules."""
     before_mp4_snap = check._mp4_snapshot(made_dir, chapters)
     wlog = check._opaque_dir(work_root) / "w.log"
-    ev = inc_runner.render_observed(made_dir, wrapper_log=wlog)
+    ev = inc_runner.render_observed(
+        made_dir,
+        wrapper_log=wlog,
+        wait_load_gate=(load_gate if budget_nothing is not None else None),
+        wait_label="make_check render-after-make",
+    )
     after_mp4_snap = check._mp4_snapshot(made_dir, chapters)
 
     empty_derived = check.DerivedPermission(
@@ -498,6 +509,9 @@ def _run_correctness_case(
     delay_scale: float,
     work_root: Path,
     require_inspect: bool = True,
+    *,
+    wait_load_gate: float | None = None,
+    wait_label: str = "",
 ) -> MakeCaseResult:
     """Run one `make`, immediately run no-op `render` in the SAME folder, then verify against isolated clean render."""
     meta = check._parse_plan_meta(src_fixture)
@@ -508,6 +522,8 @@ def _run_correctness_case(
     try:
         ch1_secs, film_secs, start_l1, make_strays = _run_offline_make(
             inc_runner, src_fixture, made_dir, delays, delay_scale, work_root,
+            wait_load_gate=wait_load_gate,
+            wait_label=wait_label,
         )
         la = check._loadavg()
 
@@ -614,12 +630,14 @@ def run_make_check(
 
                 n_runs = max(1, timing_runs)
                 for idx in range(n_runs):
-                    if idx > 0:
-                        check._wait_for_self_cooldown(load_gate, max_wait=90.0)
+                    tool_label = f"make_check tool run {idx + 1}/{n_runs}"
+                    base_label = f"make_check base run {idx + 1}/{n_runs}"
                     if idx == 0 and do_correctness:
                         ra0 = _run_correctness_case(
                             "unmod_screen", SCREEN_FIXTURE, inc_a, cln_a, delays, delay_scale, work_root / "a0",
                             require_inspect=True,
+                            wait_load_gate=load_gate,
+                            wait_label=tool_label,
                         )
                         first_unmod_res = ra0
                         a_ch1s.append(ra0.ch1_file_seconds)
@@ -631,6 +649,8 @@ def run_make_check(
                         try:
                             c1, fm, l1, st_a = _run_offline_make(
                                 inc_a, SCREEN_FIXTURE, md_a, delays, delay_scale, ta_root,
+                                wait_load_gate=load_gate,
+                                wait_label=tool_label,
                             )
                         finally:
                             shutil.rmtree(ta_root, ignore_errors=True)
@@ -641,12 +661,13 @@ def run_make_check(
                             first_unmod_res.render_after_make_minimal = False
                             first_unmod_res.render_after_make_reason += f"; run{idx} stray procs"
 
-                    check._wait_for_self_cooldown(load_gate, max_wait=90.0)
                     tb_root = work_root / f"tb_{idx}"
                     md_b = check._opaque_dir(tb_root)
                     try:
                         bc1, bfm, bl1, _ = _run_offline_make(
                             inc_b, SCREEN_FIXTURE, md_b, delays, delay_scale, tb_root,
+                            wait_load_gate=load_gate,
+                            wait_label=base_label,
                         )
                     finally:
                         shutil.rmtree(tb_root, ignore_errors=True)

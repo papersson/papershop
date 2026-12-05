@@ -80,6 +80,9 @@ DEFAULT_BUDGET_BY_UNIT: dict[str, dict[str, float]] = {
 DEFAULT_BUDGET = dict(DEFAULT_BUDGET_BY_UNIT["sentence"])
 BUDGETED_SCENARIO_IDS = frozenset({"a", "d", "g", "i", "l", "r", "w"})
 LOAD_GATE = 8.0
+LOAD_WAIT_POLL_SECONDS = 5.0
+LOAD_WAIT_MAX_SECONDS = 600.0
+LOAD_WAIT_LOG_SECONDS = 30.0
 
 # Duration-matched word swaps measured with local Kokoro-82M (all <= 25 ms delta, < 1 frame at 30 fps):
 #   five-chapter: makes->forms (0.0ms), wrong->bad (0.0ms), round->trial (0.1ms ch1, 4.8ms ch3),
@@ -289,13 +292,42 @@ def _communicate_with_rusage(p: subprocess.Popen, timeout: float) -> tuple[str, 
     return ("".join(out_buf), "".join(err_buf), cpu_secs)
 
 
-def _wait_for_self_cooldown(load_gate: float, max_wait: float = 120.0) -> None:
-    """After a heavy parallel correctness phase, wait briefly for our own 1m load EMA to settle."""
-    if load_gate < 1.0:
-        return
+def _wait_for_self_cooldown(
+    load_gate: float,
+    max_wait: float = LOAD_WAIT_MAX_SECONDS,
+    *,
+    poll_interval: float = LOAD_WAIT_POLL_SECONDS,
+    warn_after: float = LOAD_WAIT_LOG_SECONDS,
+    label: str = "",
+) -> float:
+    """Wait until the 1-minute load average is at or under `load_gate`, polling every 5 s up to 600 s.
+
+    Returns the 1-minute load average observed when the wait finishes (or immediately if no wait was needed).
+    Prints one line to stderr when a wait exceeds `warn_after` seconds.
+    """
+    load = os.getloadavg()[0]
+    if load_gate <= 0.0 or load <= load_gate:
+        return load
+    start_load = load
     t0 = time.monotonic()
-    while os.getloadavg()[0] > load_gate and (time.monotonic() - t0) < max_wait:
-        time.sleep(5.0)
+    while load > load_gate:
+        elapsed = time.monotonic() - t0
+        remaining = max_wait - elapsed
+        if remaining <= 0.0:
+            break
+        time.sleep(min(poll_interval, remaining))
+        load = os.getloadavg()[0]
+    waited = time.monotonic() - t0
+    if waited > warn_after:
+        tag = f" ({label})" if label else ""
+        status = "timed out" if load > load_gate else "ready"
+        print(
+            f"[load gate{tag}] waited {waited:.1f}s for 1m load <= {load_gate:.2f}: "
+            f"{status} (load {start_load:.2f} -> {load:.2f})",
+            file=sys.stderr,
+            flush=True,
+        )
+    return load
 
 
 def _loadavg() -> tuple[float, float, float]:
@@ -1506,6 +1538,8 @@ class ToolRunner:
         wrapper_log: Path | None = None,
         allow_nonzero: bool = False,
         netns_proxy_log: Path | None = None,
+        wait_load_gate: float | None = None,
+        wait_label: str = "",
     ) -> RenderEvidence:
         """Run `bin/film render` in its own process group with snapshots, wrappers, CPU, load, and stray-proc check."""
         before_snap = _full_folder_snapshot(film_dir)
@@ -1524,7 +1558,10 @@ class ToolRunner:
         if netns_proxy_log is not None:
             cmd = _wrap_cmd_netns_proxy(cmd, netns_proxy_log)
         try:
-            start_load1 = os.getloadavg()[0]
+            if wait_load_gate is not None:
+                start_load1 = _wait_for_self_cooldown(wait_load_gate, label=wait_label)
+            else:
+                start_load1 = os.getloadavg()[0]
             t0 = time.monotonic()
             p = subprocess.Popen(
                 cmd,
@@ -1588,6 +1625,8 @@ class ToolRunner:
         extra_env: dict[str, str] | None = None,
         unset_env: set[str] | None = None,
         timeout: int = 600,
+        wait_load_gate: float | None = None,
+        wait_label: str = "",
     ) -> tuple[RenderEvidence, int, int, tuple[int, int]]:
         """Run two `bin/film render` processes simultaneously on `film_dir` with full common observation."""
         before_snap = _full_folder_snapshot(film_dir)
@@ -1600,7 +1639,10 @@ class ToolRunner:
             wlog2.write_text("")
             env1 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog1)}, unset_env, use_wrappers=True)
             env2 = self._env({**(extra_env or {}), "VE_WRAPPER_LOG": str(wlog2)}, unset_env, use_wrappers=True)
-            start_load1 = os.getloadavg()[0]
+            if wait_load_gate is not None:
+                start_load1 = _wait_for_self_cooldown(wait_load_gate, label=wait_label)
+            else:
+                start_load1 = os.getloadavg()[0]
             t0 = time.monotonic()
             p1 = subprocess.Popen(
                 cmd, cwd=str(self.checkout), env=env1,
@@ -4511,6 +4553,8 @@ def _run_scenario(
                 ev = active_inc_runner.render_observed(
                     inc_dir, extra_env=extra_env, unset_env=unset_env,
                     wrapper_log=wlog, allow_nonzero=True,
+                    wait_load_gate=(load_gate if check_time else None),
+                    wait_label=f"{sc['id']} rep {rep + 1}/{repeat}",
                 )
                 after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
                 wall_times.append(ev.wall_seconds)
@@ -4693,6 +4737,8 @@ def _run_scenario(
                 before_mp4_snap = _mp4_snapshot(inc_dir, chapters)
                 ev, rc1, rc2, (pg1, pg2) = active_inc_runner.render_concurrent_observed(
                     inc_dir, extra_env=extra_env, unset_env=unset_env,
+                    wait_load_gate=(load_gate if check_time else None),
+                    wait_label=f"{sc['id']} rep {rep + 1}/{repeat}",
                 )
                 after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
                 wall_times.append(ev.wall_seconds)
@@ -4890,6 +4936,8 @@ def _run_scenario(
             ev = active_inc_runner.render_observed(
                 inc_dir, extra_env=extra_env, unset_env=unset_env,
                 wrapper_log=wlog, netns_proxy_log=netns_proxy_log,
+                wait_load_gate=(load_gate if check_time else None),
+                wait_label=f"{sc['id']} rep {rep + 1}/{repeat}",
             )
             after_mp4_snap = _mp4_snapshot(inc_dir, chapters)
             rep_runs.append((inc_dir, ev, before_mp4_snap, after_mp4_snap))
@@ -5563,7 +5611,7 @@ def main(argv: list[str] | None = None) -> int:
             # Phase 2: budgeted scenarios, serially, under load gate
             if timed_scenarios:
                 if corr_scenarios:
-                    _wait_for_self_cooldown(args.load_gate)
+                    _wait_for_self_cooldown(args.load_gate, label="phase time")
                 t_t0 = time.monotonic()
                 time_rep = max(1, args.repeat) if args.repeat is not None else 5
                 for sc in timed_scenarios:
@@ -5589,7 +5637,7 @@ def main(argv: list[str] | None = None) -> int:
     run_mc = (not args.skip_make_check) and (args.with_make_check or args.only is None)
     if run_mc:
         if args.phase in ("all", "time") and (corr_scenarios or timed_scenarios):
-            _wait_for_self_cooldown(args.load_gate)
+            _wait_for_self_cooldown(args.load_gate, label="make_check")
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
         import make_check  # noqa: E402
