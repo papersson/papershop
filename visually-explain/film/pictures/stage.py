@@ -917,7 +917,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
         out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(max(spans[k - 1][1] + 0.05, out[-1][0] if out else 0.0), home)]
+            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + 0.05, out[-1][0] if out else 0.0), home)]
             sc = h is not None and all(map(screen, h))
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
@@ -941,7 +941,7 @@ def camera(timeline: Timeline, t: float) -> tuple:
     there: no type is seen at two sizes at once."""
     at, frm, to, start = (WIDTH / 2, HEIGHT / 2, 1.0), None, None, 0.0
     for when, aim in timeline.camera:
-        if when > t + EPS:
+        if when > t + EPS or (to is not None and len(to) == 2 and len(aim) == 3 and when >= t - EPS):
             break
         if to is not None:  # a new aim before the last was reached starts from where the camera is
             at = _toward(frm, to, ease((when - start) / CAMERA))

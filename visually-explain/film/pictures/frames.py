@@ -392,7 +392,7 @@ def sentence_key(
         start = 0.0
         cam_future = []
         for w, aim in timeline.camera:
-            if w <= lo_t + eps:
+            if w < lo_t - eps:
                 if to is not None:
                     at = stage._toward(frm, to, stage.ease((w - start) / stage.CAMERA))
                 if len(at) == len(aim):
