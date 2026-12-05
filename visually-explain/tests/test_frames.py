@@ -692,10 +692,13 @@ def test_corrupt_or_empty_piece_is_missed_and_repaired(tmp_path):
 
 
 def test_render_pieces_refreshes_reused_piece_mtime(tmp_path):
-    """Brief 27 #3 (review 18a finding 4): reusing a cached piece in render_pieces refreshes
-    both its `.h264` and sidecar `.json` mtimes so concurrent tidy does not treat it as stale."""
+    """Brief 27 #3 + Brief 31: reusing an unreferenced orphan piece in render_pieces refreshes
+    both its `.h264` and sidecar `.json` mtimes so concurrent tidy cannot age it out before commit;
+    once a committed entry in `.cache/frames/index.json` references the piece, reusing it leaves
+    its inode, size, and mtime_ns unchanged while tidy still keeps it."""
     import os
     import time
+    from film import folder
 
     def mk_svg(tl: Timeline, drawings: dict, i: int) -> str:
         return (
@@ -704,12 +707,14 @@ def test_render_pieces_refreshes_reused_piece_mtime(tmp_path):
             f'<circle cx="{200 + 8 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
         )
 
-    seg_dir = tmp_path / "segments"
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
     env_key = frames.piece_env_key("c1", "f1")
     tl = Timeline(seconds=32 / 30, sentences=((18 / 30, 30 / 30),), keys=(), look=LOOK, tracks=())
     keys, rendered = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
     assert keys and rendered
 
+    # 1. Orphan case (not referenced in frames/index.json): reuse refreshes mtime and survives tidy
     ancient = time.time() - 3600
     for k in keys:
         os.utime(seg_dir / f"{k}.h264", (ancient, ancient))
@@ -721,5 +726,50 @@ def test_render_pieces_refreshes_reused_piece_mtime(tmp_path):
     for k in keys:
         assert (seg_dir / f"{k}.h264").stat().st_mtime > ancient + 1000
         assert (seg_dir / f"{k}.json").stat().st_mtime > ancient + 1000
+    f.tidy(chapters=1, keep=3, old=600)
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").is_file()
+        assert (seg_dir / f"{k}.json").is_file()
+
+    # 2. Committed case (referenced in frames/index.json): reuse must NOT touch inode, size, or mtime_ns
+    meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": list(keys),
+        "sentences": [{"text": "Hi.", "start": 18 / 30, "end": 30 / 30, "introduces": []}],
+    }
+    f.commit_frames_pieces("pic_committed", meta)
+    for k in keys:
+        os.utime(seg_dir / f"{k}.h264", (ancient, ancient))
+        os.utime(seg_dir / f"{k}.json", (ancient, ancient))
+    before = {
+        (k, ext): (
+            (seg_dir / f"{k}.{ext}").stat().st_ino,
+            (seg_dir / f"{k}.{ext}").stat().st_size,
+            (seg_dir / f"{k}.{ext}").stat().st_mtime_ns,
+        )
+        for k in keys
+        for ext in ("h264", "json")
+    }
+
+    keys3, rendered3 = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys3 == keys
+    assert rendered3 == []
+    after = {
+        (k, ext): (
+            (seg_dir / f"{k}.{ext}").stat().st_ino,
+            (seg_dir / f"{k}.{ext}").stat().st_size,
+            (seg_dir / f"{k}.{ext}").stat().st_mtime_ns,
+        )
+        for k in keys
+        for ext in ("h264", "json")
+    }
+    assert after == before
+    f.tidy(chapters=1, keep=3, old=600)
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").is_file()
+        assert (seg_dir / f"{k}.json").is_file()
 
 

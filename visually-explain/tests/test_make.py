@@ -793,3 +793,70 @@ def test_render_picture_only_change_leaves_film_json_and_sfx_wav_untouched(monke
     voice_before = snap("voice.txt")
     run(make.render(film_dir, voice="local"), capsys)
     assert snap("voice.txt") == voice_before
+
+
+def test_noop_render_leaves_frame_and_segment_caches_untouched(monkeypatch, tmp_path, capsys):
+    """Brief 31: after a full piece-backed build, a second identical build must leave inode, size,
+    and mtime_ns of every file under .cache/segments/ and .cache/frames/ unchanged."""
+    import os
+
+    orig_render = frames.render
+    orig_render_pieces = frames.render_pieces
+    orig_encode_audio = frames.encode_audio
+    orig_join = frames.join
+    f = Film(monkeypatch, tmp_path, chapters=1)
+    monkeypatch.setattr(frames, "render", orig_render)
+    monkeypatch.setattr(frames, "encode_audio", orig_encode_audio)
+    monkeypatch.setattr(frames, "join", orig_join)
+
+    def short_stage(ch, plan, drawings, spoken, look):
+        f.note(f"stage {ch.n}")
+        spans = tuple((0.1 + 0.05 * k, 0.14 + 0.05 * k) for k in range(len(ch.sentences)))
+        return stage.Timeline(seconds=32 / frames.FPS, sentences=spans, keys=(), look=look, tracks=())
+
+    def simple_frame(tl, drawings, i):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 8 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
+        )
+
+    monkeypatch.setattr(stage, "stage", short_stage)
+    monkeypatch.setattr(
+        frames,
+        "render_pieces",
+        lambda tl, drawings, cache_dir, env_key, **kw: orig_render_pieces(
+            tl, drawings, cache_dir, env_key, frame=simple_frame, **kw
+        ),
+    )
+
+    film_dir = tmp_path / "film"
+    run(make.make("table collisions", 1, film_dir), capsys)
+
+    seg_dir = film_dir / ".cache" / "segments"
+    frames_dir = film_dir / ".cache" / "frames"
+    assert list(seg_dir.glob("*.h264"))
+    assert list(seg_dir.glob("*.json"))
+    assert (frames_dir / "index.json").is_file()
+
+    def cache_snap():
+        snap = {}
+        for sub in (seg_dir, frames_dir):
+            if not sub.is_dir():
+                continue
+            for p in sorted(sub.rglob("*")):
+                if p.is_file():
+                    st = p.stat()
+                    snap[str(p.relative_to(film_dir))] = (st.st_ino, st.st_size, st.st_mtime_ns)
+        return snap
+
+    old_ns = 1_700_000_000_000_000_000
+    for rel in cache_snap():
+        os.utime(film_dir / rel, ns=(old_ns, old_ns))
+    before = cache_snap()
+
+    run(make.render(film_dir), capsys)
+
+    after = cache_snap()
+    assert after == before
+

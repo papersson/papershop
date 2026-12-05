@@ -251,12 +251,46 @@ def _pack_batches(items: list, size_fn, max_workers: int) -> list[list]:
     return [b for b in buckets if b]
 
 
+def _committed_segments(cache_dir: Path) -> frozenset[str]:
+    """Piece keys already referenced by committed entries in sibling `frames/` (`index.json` or
+    legacy `meta.json` dirs). Those pieces are kept by Folder.tidy and must not be touched."""
+    frames_dir = cache_dir.parent / "frames"
+    if not frames_dir.is_dir():
+        return frozenset()
+    refs: set[str] = set()
+    idx_path = frames_dir / "index.json"
+    if idx_path.is_file():
+        try:
+            data = json.loads(idx_path.read_text())
+        except (OSError, ValueError):
+            data = None
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if isinstance(entries, dict):
+            for meta in entries.values():
+                pieces = meta.get("pieces") if isinstance(meta, dict) else None
+                if isinstance(pieces, list):
+                    refs.update(pk for pk in pieces if isinstance(pk, str))
+    for p in frames_dir.iterdir():
+        if not p.is_dir():
+            continue
+        try:
+            meta = json.loads((p / "meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        pieces = meta.get("pieces") if isinstance(meta, dict) else None
+        if isinstance(pieces, list):
+            refs.update(pk for pk in pieces if isinstance(pk, str))
+    return frozenset(refs)
+
+
 def render_pieces(
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
     cache_dir: Path,
     env_key: str,
     frame=stage.frame,
+    *,
+    referenced: frozenset[str] | set[str] | None = None,
 ) -> tuple[list[str], list[tuple[int, int]]]:
     """Ensure every video piece of `timeline` exists as a closed-GOP `.h264` in `cache_dir`,
     hashing every piece's frame SVGs in parallel and rendering only unique cache misses on the
@@ -268,6 +302,7 @@ def render_pieces(
     body, tail = piece_ranges(timeline)
     cache_dir.mkdir(parents=True, exist_ok=True)
     raster_bin, ffmpeg_bin = tool_path("film-raster"), tool_path("ffmpeg")
+    ref_keys = _committed_segments(cache_dir) if referenced is None else frozenset(referenced)
     items = list(body)
     if tail is not None:
         items.append(tail)
@@ -275,7 +310,7 @@ def render_pieces(
     # Pass 1: hash all pieces in parallel across balanced worker batches and identify unique cache misses.
     indexed = [(idx, lo, hi) for idx, (lo, hi) in enumerate(items)]
     hash_batches = _pack_batches(indexed, lambda x: x[2] - x[1], WORKERS)
-    batch_results = _run_fork(hash_batches, _hash_batch_worker, (timeline, drawings, frame, cache_dir, env_key))
+    batch_results = _run_fork(hash_batches, _hash_batch_worker, (timeline, drawings, frame, cache_dir, env_key, ref_keys))
     hashed_by_idx: dict[int, tuple[str, tuple[int, int], bool]] = {}
     for batch_res in batch_results:
         for idx, key, enc_range, is_cached in batch_res:
@@ -630,14 +665,14 @@ FRAME_BYTES = WIDTH * HEIGHT * 3 // 2  # yuv420p bytes per 1920x1080 frame
 
 
 def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) -> None:
-    timeline, drawings, frame, cache_dir, env_key = job
+    timeline, drawings, frame, cache_dir, env_key, referenced = job
     try:
         out = []
         for idx, lo, hi in batch:
             svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
             key = _piece_key(env_key, svgs)
             cached = piece_valid(cache_dir, key, expected_frames=hi - lo)
-            if cached:
+            if cached and key not in referenced:
                 try:
                     os.utime(cache_dir / f"{key}.h264")
                     os.utime(cache_dir / f"{key}.json")
