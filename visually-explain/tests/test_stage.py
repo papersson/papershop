@@ -465,3 +465,21 @@ def test_a1_snap_off_matches_step1_figure_ways_and_emits_no_zero_op_ghosts(monke
                     points=((1.0, 2.0, next(iter(d_tag.nesting)), ""),), poses=((-1.0, "a", "a"),))
     svg = stage._member(a, 2.1, (0, 0, 100, 150), 1.0, d_tag, LOOK, {})
     assert 'opacity="0.000"' not in svg
+
+
+def test_camera_exits_split_on_exact_cut_frame():
+    """Brief 27 #6 (review 26 finding 2): leaving a split cuts to whole stage on the cut frame itself,
+    never holding an extra visible split frame on a frame-aligned exit."""
+    split = ((480.0, 540.0, 2.0), (1440.0, 540.0, 2.0))
+    home = (stage.WIDTH / 2, stage.HEIGHT / 2, 1.0)
+    tl = stage.Timeline(
+        seconds=10.0,
+        sentences=(),
+        keys=(),
+        look=LOOK,
+        tracks=(),
+        camera=((187 / FPS, split), (251 / FPS, home)),
+    )
+    assert stage.camera(tl, 250 / FPS) == split
+    assert stage.camera(tl, 251 / FPS) == home
+

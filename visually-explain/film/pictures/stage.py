@@ -941,7 +941,7 @@ def camera(timeline: Timeline, t: float) -> tuple:
     there: no type is seen at two sizes at once."""
     at, frm, to, start = (WIDTH / 2, HEIGHT / 2, 1.0), None, None, 0.0
     for when, aim in timeline.camera:
-        if when > t + EPS or (to is not None and len(to) == 2 and len(aim) == 3 and when >= t - EPS):
+        if when > t + EPS:
             break
         if to is not None:  # a new aim before the last was reached starts from where the camera is
             at = _toward(frm, to, ease((when - start) / CAMERA))
