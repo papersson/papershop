@@ -197,27 +197,35 @@ def _piece_key(env_key: str, svgs: list[str]) -> str:
 
 
 def _qtime(dt: float):
-    """Quantize a relative time offset (seconds) to integer nanoseconds so IEEE-754 shift noise
-    (~1e-12 s) never causes spurious cache misses while staying 40,000x finer than 1 audio sample."""
+    """Quantize a relative time offset (seconds) to 10 ps (1e-11 s) so IEEE-754 shift noise
+    (~1e-13 s) never causes spurious cache misses while staying 100x finer than stage.EPS (1e-9 s)."""
     if math.isinf(dt):
         return "inf" if dt > 0 else "-inf"
-    return round(dt * 1_000_000_000)
+    return round(dt * 100_000_000_000)
 
 
 def _drawing_digest_for_key(d: cast.Drawing) -> str:
-    """Canonical digest of a Drawing (including screen window geometry, poses, parts, and box)."""
+    """Canonical digest of a Drawing (preserving dict order, including screen window geometry,
+    poses, parts, pivots, nesting, label, manner, and box)."""
+    if d.screen is None:
+        screen_val = None
+    elif dataclasses.is_dataclass(d.screen):
+        screen_val = dataclasses.asdict(d.screen)
+    else:
+        screen_val = repr(d.screen)
     payload = {
         "member": d.member,
         "box": list(d.box),
-        "parts": sorted(d.parts.items()),
-        "pivots": sorted((k, list(v)) for k, v in d.pivots.items()),
-        "nesting": sorted(d.nesting.items()),
-        "poses": sorted(
-            (pose, sorted((part, list(dataclasses.astuple(sh))) for part, sh in m.items()))
+        "parts": list(d.parts.items()),
+        "pivots": [[k, list(v)] for k, v in d.pivots.items()],
+        "nesting": list(d.nesting.items()),
+        "poses": [
+            [pose, [[part, list(dataclasses.astuple(sh))] for part, sh in m.items()]]
             for pose, m in d.poses.items()
-        ),
+        ],
         "label": list(d.label) if d.label is not None else None,
-        "screen": repr(d.screen) if d.screen is not None else None,
+        "screen": screen_val,
+        "manner": d.manner,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:32]
 
@@ -254,6 +262,21 @@ def _sentence_spans(timeline: Timeline) -> list[tuple[int | None, list[tuple[int
     return spans
 
 
+def _light_state(light_events: tuple[tuple[float, float], ...], lo_t: float, hi_t: float, t_ref: float, eps: float):
+    """Exact projection of an actor's light track over [lo_t, hi_t], or None if unsorted."""
+    for idx in range(1, len(light_events)):
+        if light_events[idx][0] < light_events[idx - 1][0]:
+            return None
+    settled = 1.0
+    active = []
+    for at, to in light_events:
+        if at <= lo_t - eps:
+            settled = to
+        elif at <= hi_t + stage.FOCUS + eps:
+            active.append([_qtime(at - t_ref), to])
+    return [settled, active]
+
+
 def sentence_key(
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
@@ -265,185 +288,53 @@ def sentence_key(
 ) -> str | None:
     """Sound position-independent key for a contiguous span of pieces `[lo, hi)` relative to `lo`.
 
-    Hashes every input `stage.frame` (and `figure.frame`) reads over `[lo, hi)`: look, drawings
-    (including window geometry), camera state and moves, every active actor's state in force at
-    `lo` and transitions during `[lo, hi)` (poses, moves, points, values, links, fills, marks,
-    lights, typed code), figure overlays/tracks, piece lengths, environment key (frames code,
-    fonts, tool identities, x264 flags), and optional spoken timing digest. Returns None when a
-    figure overlay holds a stage frame from before `lo` (falls back to SVG hashing)."""
+    Hashes every input `stage.frame` (and `figure.framed` / `figure.draw`) reads over `[lo, hi)`:
+    all fields of `look`, drawings (preserving dict order and screen geometry), exact camera state
+    and moves, every active actor's state in force at `lo` and transitions during `[lo, hi)`
+    (enter, leave, away, moves, poses, pieces, points, part words, label words/line, underlines,
+    values, light, fills, marks, typed code), active links and docked-host lights, figure/card
+    overlays and figure tracks, piece lengths, environment key (all `FRAMES_CODE`, fonts, tool
+    identities, x264 flags), and optional spoken timing digest. Returns None on hold-boundary
+    spans or unsorted tracks (falls back to direct SVG hashing)."""
     lo, hi = span_pieces[0][0], span_pieces[-1][1]
     t_ref = lo / FPS
     lo_t, hi_t = t_ref, (hi - 1) / FPS
     eps = stage.EPS
-    dd = drawing_digests if drawing_digests is not None else {k: _drawing_digest_for_key(v) for k, v in drawings.items()}
+    margin = 1e-6
 
-    # 1. Camera state at lo_t plus any moves starting before hi_t
-    cam_prior = [(w, aim) for w, aim in timeline.camera if w <= lo_t + eps]
-    cam_state: list = []
-    if cam_prior:
-        last_settled = -1
-        for idx, (w, aim) in enumerate(cam_prior):
-            is_split = isinstance(aim, tuple) and len(aim) == 2
-            if is_split or w + stage.CAMERA <= lo_t - eps:
-                last_settled = idx
-        if last_settled >= 0:
-            cam_state.append(["S", cam_prior[last_settled][1]])
-            for w, aim in cam_prior[last_settled + 1:]:
-                cam_state.append([_qtime(w - t_ref), aim])
-        else:
-            for w, aim in cam_prior:
-                cam_state.append([_qtime(w - t_ref), aim])
-    for w, aim in timeline.camera:
-        if lo_t + eps < w <= hi_t + eps:
-            cam_state.append([_qtime(w - t_ref), aim])
+    look = timeline.look
+    if len(dataclasses.fields(look)) != 11:
+        return None
 
-    # 2. Active actors in timeline.tracks order
-    actors_state = []
-    for a in timeline.tracks:
-        if a.enter > hi_t + eps or a.leave < lo_t - eps:
-            continue
-        d = drawings.get(a.member) if a.kind == "drawing" else None
-        enter_s = "S" if a.enter + stage.ENTER <= lo_t - eps else _qtime(a.enter - t_ref)
-        leave_s = "L" if a.leave - stage.EXIT > hi_t + eps else _qtime(a.leave - t_ref)
-        away_s = []
-        for t0, t1 in a.away:
-            if t1 + stage.ENTER <= lo_t - eps or t0 - stage.EXIT > hi_t + eps:
-                continue
-            if t0 <= lo_t - eps and t1 >= hi_t + eps:
-                away_s.append("C")
-            else:
-                away_s.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref)])
-
-        # Moves: last settled move before lo_t + any move overlapping [lo_t, hi_t]
-        moves_s = []
-        settled_move = None
-        for m in a.moves:
-            if m.t1 <= lo_t - eps:
-                settled_move = [list(m.b), m.dock]
-            elif m.t0 <= hi_t + eps:
-                moves_s.append([_qtime(m.t0 - t_ref), _qtime(m.t1 - t_ref), list(m.a), list(m.b), m.dock])
-
-        # Poses: last settled pose before lo_t + active poses
-        poses_s = []
-        settled_pose = None
-        for start, frm, to in a.poses:
-            if start + stage.POSE <= lo_t - eps:
-                settled_pose = to
-            elif start <= hi_t + eps:
-                poses_s.append([_qtime(start - t_ref), frm, to])
-
-        # Piece reveals (_pieces)
-        pieces_s = []
-        if d is not None:
-            for p, s in sorted(stage._pieces(a, d).items()):
-                after = next((start for start, _, _ in a.poses if start > s), math.inf)
-                if after <= lo_t - eps:
-                    continue
-                s_val = "S" if s + stage.FADE <= lo_t - eps else _qtime(s - t_ref)
-                a_val = "L" if after > hi_t + eps else _qtime(after - t_ref)
-                pieces_s.append([p, s_val, a_val])
-
-        # Points: settled persistent state + any point active in [lo_t - FADE, hi_t + FADE]
-        part_words_settled: dict[str, str] = {}
-        label_line_settled = None
-        drawn_settled: set[str] = set()
-        active_points = []
-        fade_margin = max(stage.FADE, stage.UNDERLINE)
-        for s, e, p, v in a.points:
-            in_window = (e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps)
-            still_fading = (s + fade_margin > lo_t - eps and s - stage.FADE < hi_t + eps)
-            if in_window or still_fading:
-                active_points.append([_qtime(s - t_ref), _qtime(e - t_ref), p, v])
-            elif s <= lo_t + eps:
-                if v and (d is None or not stage._in_label(d, p)):
-                    part_words_settled[p] = v
-                if d is not None and stage._in_label(d, p):
-                    label_line_settled = [p, v]
-                if s + stage.UNDERLINE <= lo_t - eps:
-                    drawn_settled.add(p)
-
-        # Label words settled state at lo_t
-        label_settled = None
-        if d is not None and d.label:
-            s_lw, v_lw = 0.0, ""
-            for s1, v1 in sorted(
-                [(s, v) for s, _, v in a.values] +
-                [(s, v) for s, _, p, v in a.points if v and stage._in_label(d, p)]
-            ):
-                if s1 <= lo_t + eps and not set(v1.split()) <= set(v_lw.split()):
-                    s_lw, v_lw = s1, v1
-            label_settled = [v_lw, "S" if s_lw + stage.FADE <= lo_t - eps else _qtime(s_lw - t_ref)]
-
-        # Values: active values overlapping [lo_t - FADE, hi_t + FADE]
-        active_values = []
-        for s, e, text in a.values:
-            if (e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps) or (
-                s + stage.FADE > lo_t - eps and s <= hi_t + eps
-            ):
-                active_values.append([_qtime(s - t_ref), _qtime(e - t_ref), text])
-
-        # Light: settled level at lo_t + transitions up to hi_t + FOCUS
-        light_settled = 1.0
-        light_active = []
-        for at, to in a.light:
-            if at <= lo_t - eps:
-                light_settled = to
-            elif at <= hi_t + stage.FOCUS + eps:
-                light_active.append([_qtime(at - t_ref), to])
-
-        # Fills (screen): settled + active
-        fills_settled: dict[str, str] = {}
-        fills_active = []
-        for s, part, text in a.fills:
-            if s + stage.TYPE_FIELD <= lo_t - eps:
-                fills_settled[part] = text
-            elif s <= hi_t + eps:
-                fills_active.append([_qtime(s - t_ref), part, text])
-
-        # Marks (code): latest mark <= lo_t + active marks
-        marks_prior = [m for m in a.marks if m[0] <= lo_t + eps]
-        marks_s = []
-        if marks_prior:
-            m = marks_prior[-1]
-            if len(m) == 2 and m[0] + stage.FADE <= lo_t - eps:
-                marks_s.append(["S", m[1]])
-            else:
-                marks_s.append([_qtime(m[0] - t_ref), m[1], *(_qtime(x - t_ref) for x in m[2:])])
-        for m in a.marks:
-            if lo_t + eps < m[0] <= hi_t + eps:
-                marks_s.append([_qtime(m[0] - t_ref), m[1], *(_qtime(x - t_ref) for x in m[2:])])
-
-        # Typed (code): count typed before lo + relative offsets inside [lo, hi)
-        typed_s = [[sum(1 for c in row if c < lo), [c - lo for c in row if lo <= c < hi]] for row in a.typed]
-
-        actors_state.append([
-            a.id, a.member, a.kind, list(a.home), list(a.ends), list(a.lines),
-            dd.get(a.member) if d is not None else None,
-            enter_s, leave_s, away_s,
-            settled_move, moves_s,
-            settled_pose, poses_s, pieces_s,
-            sorted(part_words_settled.items()), label_line_settled, sorted(drawn_settled), active_points,
-            label_settled, active_values,
-            light_settled, light_active,
-            sorted(fills_settled.items()), fills_active,
-            marks_s, typed_s,
-        ])
-
-    # 3. Figure / card overlays and figure tracks (if figure.Timeline)
+    # 1. Figure / card overlays and figure tracks (if figure.Timeline)
     overlays_all = getattr(timeline, "overlays", ())
     overlays_s = []
     fig_state = []
+    fully_veiled = False
     if overlays_all:
         shown_figs: set[str] = set()
         for o in overlays_all:
-            if o.hold - eps <= hi_t and o.t0 - eps > lo_t and round(o.hold * FPS) < lo:
-                return None  # cross-boundary stage hold references a frame before lo; hash SVGs directly
+            if o.hold - eps <= hi_t and lo_t < o.t0 - eps:
+                # Stage hold freezes frames at round(o.hold * FPS); fall back to direct SVG hashing.
+                return None
+            if o.t0 <= lo_t - margin and o.t1 + o.fade_out + stage.EXIT >= hi_t + margin:
+                fully_veiled = True
             if o.t0 - stage.EXIT - eps <= hi_t and o.t1 + o.fade_out + stage.EXIT + stage.BREATH + eps >= lo_t:
+                t0_tok = (
+                    "IN"
+                    if o.t0 <= lo_t - margin and o.t0 + max(o.fade_in, 0.0) <= lo_t - margin
+                    else _qtime(o.t0 - t_ref)
+                )
+                t1_tok = "OUT" if o.t1 >= hi_t + margin else _qtime(o.t1 - t_ref)
                 overlays_s.append([
-                    o.kind, o.what, _qtime(o.t0 - t_ref), _qtime(o.t1 - t_ref),
-                    o.fade_in, o.fade_out, _qtime(o.hold - t_ref),
+                    o.kind,
+                    o.what,
+                    t0_tok,
+                    t1_tok,
+                    None if t0_tok == "IN" else o.fade_in,
+                    None if t1_tok == "OUT" else o.fade_out,
                 ])
-                if o.kind == "figure":
+                if o.kind == "figure" and o.t0 - eps <= hi_t and o.t1 + o.fade_out + eps >= lo_t:
                     shown_figs.add(o.what)
         if shown_figs:
             figs_map = dict(getattr(timeline, "figures", ()))
@@ -454,36 +345,355 @@ def sentence_key(
                 if fig is None or tr is None:
                     return None
                 tracks_s = []
-                at_settled: list[tuple[float, str]] = []
+                at_at_lo: list[tuple[float, str]] = []
                 for (prop, part), es in sorted(tr.tracks.items()):
-                    settled_v = None
-                    active_es = []
-                    last_at = None
+                    for idx in range(1, len(es)):
+                        if es[idx][0] < es[idx - 1][0]:
+                            return None
+                    e_lo = None
+                    future_es = []
                     for t0, t1, frm, to in es:
-                        if t1 <= lo_t - eps:
-                            settled_v = to
-                            if prop == "at":
-                                last_at = t0
+                        if t0 <= lo_t + eps:
+                            e_lo = (t0, t1, frm, to)
                         elif t0 <= hi_t + eps:
-                            active_es.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref), frm, to])
-                    if prop == "at" and last_at is not None:
-                        at_settled.append((last_at, part))
-                    tracks_s.append([prop, part, settled_v, active_es])
-                at_order = [p for _, p in sorted(at_settled)]
+                            future_es.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref), frm, to])
+                    if e_lo is None:
+                        settled_e = None
+                    elif e_lo[1] <= lo_t - margin:
+                        settled_e = ["S", e_lo[3]]
+                    else:
+                        settled_e = ["A", _qtime(e_lo[0] - t_ref), _qtime(e_lo[1] - t_ref), e_lo[2], e_lo[3]]
+                    if prop == "at" and e_lo is not None:
+                        at_at_lo.append((e_lo[0], part))
+                    tracks_s.append([prop, part, settled_e, future_es])
+                at_order = [p for _, p in sorted(at_at_lo)]
                 looks_s = [
-                    [_qtime(t0 - t_ref), _qtime(t1 - t_ref), list(parts)]
+                    [
+                        "S" if t0 + stage.FOCUS <= lo_t - margin else _qtime(t0 - t_ref),
+                        "L" if t1 - stage.FOCUS >= hi_t + margin else _qtime(t1 - t_ref),
+                        list(parts),
+                    ]
                     for t0, t1, parts in tr.looks
                     if t1 >= lo_t - eps and t0 <= hi_t + eps
                 ]
-                fig_state.append([fid, repr(fig), sorted(tr.written), repr(tr.init), tracks_s, at_order, looks_s])
+                fig_state.append([fid, fig.source, sorted(tr.written), tracks_s, at_order, looks_s])
 
-    look = timeline.look
+    # 2. Camera and stage actors (skipped when an opaque overlay veil hides the stage completely)
+    cam_state: list = []
+    actors_state: list = []
+    host_lights: list = []
+    if not fully_veiled:
+        for idx in range(1, len(timeline.camera)):
+            if timeline.camera[idx][0] < timeline.camera[idx - 1][0]:
+                return None
+        at = (stage.WIDTH / 2, stage.HEIGHT / 2, 1.0)
+        frm = None
+        to = None
+        start = 0.0
+        cam_future = []
+        for w, aim in timeline.camera:
+            if w <= lo_t + eps:
+                if to is not None:
+                    at = stage._toward(frm, to, stage.ease((w - start) / stage.CAMERA))
+                if len(at) == len(aim):
+                    frm = at
+                elif len(aim) == 2:
+                    frm = aim
+                else:
+                    frm = (stage.WIDTH / 2, stage.HEIGHT / 2, 1.0)
+                to, start = aim, w
+            elif w <= hi_t + eps:
+                cam_future.append([_qtime(w - t_ref), aim])
+        if to is None:
+            cam_init = ["S", at]
+        elif lo_t - start >= stage.CAMERA + margin:
+            cam_init = ["S", to]
+        else:
+            cam_init = ["M", frm, to, _qtime(start - t_ref)]
+        cam_state = [cam_init, cam_future]
+
+        dd = (
+            drawing_digests
+            if drawing_digests is not None
+            else {k: _drawing_digest_for_key(v) for k, v in drawings.items()}
+        )
+        byid = {a.id: a for a in timeline.tracks}
+        active_non_link: set[str] = set()
+        for a in timeline.tracks:
+            if a.kind != "link" and a.enter <= hi_t + eps and a.leave >= lo_t - eps:
+                active_non_link.add(a.id)
+
+        extra_hosts: set[str] = set()
+        for a in timeline.tracks:
+            if a.id not in active_non_link:
+                continue
+            last_dock = ""
+            for m in a.moves:
+                if m.t0 <= lo_t + eps:
+                    last_dock = m.dock
+                elif m.t0 <= hi_t + eps:
+                    if m.dock:
+                        h = m.dock.split(".")[0]
+                        if h in byid and h not in active_non_link:
+                            extra_hosts.add(h)
+            if last_dock:
+                h = last_dock.split(".")[0]
+                if h in byid and h not in active_non_link:
+                    extra_hosts.add(h)
+
+        for hid in sorted(extra_hosts):
+            ls = _light_state(byid[hid].light, lo_t, hi_t, t_ref, eps)
+            if ls is None:
+                return None
+            host_lights.append([hid, ls])
+
+        for a in timeline.tracks:
+            if a.kind == "link":
+                if not (a.ends and a.ends[0] in active_non_link and a.ends[1] in active_non_link):
+                    continue
+            elif a.id not in active_non_link:
+                continue
+
+            d = drawings.get(a.member) if a.kind == "drawing" else None
+            if a.kind == "link":
+                if a.enter + stage.LINK <= lo_t - margin:
+                    enter_s = "S"
+                elif a.enter >= hi_t + margin:
+                    enter_s = "N"
+                else:
+                    enter_s = _qtime(a.enter - t_ref)
+            else:
+                enter_s = "S" if a.enter + stage.ENTER <= lo_t - margin else _qtime(a.enter - t_ref)
+
+            if a.leave - stage.EXIT >= hi_t + margin:
+                leave_s = "L"
+            elif a.leave <= lo_t - margin:
+                leave_s = "G"
+            else:
+                leave_s = _qtime(a.leave - t_ref)
+
+            away_s = []
+            for t0, t1 in a.away:
+                if t1 <= lo_t - margin or t0 >= hi_t + margin:
+                    continue
+                if t0 + stage.EXIT <= lo_t - margin and t1 - stage.ENTER >= hi_t + margin:
+                    away_s.append("C")
+                else:
+                    away_s.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref)])
+
+            # Moves: exact settled destination + active/future moves (with resolved overlap starts)
+            for idx in range(1, len(a.moves)):
+                if a.moves[idx].t0 < a.moves[idx - 1].t0:
+                    return None
+            settled_move = None
+            moves_s = []
+            for idx, m in enumerate(a.moves):
+                if m.t0 > hi_t + eps:
+                    break
+                if m.t1 <= lo_t - margin and not moves_s:
+                    settled_move = [list(m.b), m.dock]
+                else:
+                    eff_a = m.a
+                    if idx and a.moves[idx - 1].t1 > m.t0:
+                        px, py, pw, ph = stage.place(dataclasses.replace(a, moves=a.moves[:idx]), m.t0)
+                        eff_a = (px + pw / 2, py + ph / 2, pw)
+                    moves_s.append([
+                        _qtime(m.t0 - t_ref),
+                        _qtime(m.t1 - t_ref),
+                        list(eff_a),
+                        list(m.b),
+                        m.dock,
+                    ])
+
+            # Poses: exact stage.shifts state at lo_t + transitions in (lo_t, hi_t]
+            pose_init = None
+            poses_future = []
+            if a.poses:
+                p_frm, p_to = a.poses[0][1], a.poses[0][2]
+                p_start = None
+                for start_p, pf, pt in a.poses:
+                    if start_p > hi_t + eps:
+                        break
+                    if start_p <= lo_t + eps:
+                        p_frm, p_to, p_start = pf, pt, start_p
+                    else:
+                        poses_future.append([_qtime(start_p - t_ref), pf, pt])
+                if p_start is None or p_start + stage.POSE <= lo_t - margin:
+                    pose_init = ["S", p_to]
+                else:
+                    pose_init = ["M", _qtime(p_start - t_ref), p_frm, p_to]
+
+            # Piece reveals (_pieces)
+            pieces_s = []
+            if d is not None:
+                for p, s in sorted(stage._pieces(a, d).items()):
+                    after = next((start_p for start_p, _, _ in a.poses if start_p > s), math.inf)
+                    if after <= lo_t - margin:
+                        continue
+                    if s + stage.FADE <= lo_t - margin:
+                        s_val = "S"
+                    elif s >= hi_t + margin:
+                        s_val = "N"
+                    else:
+                        s_val = _qtime(s - t_ref)
+                    a_val = "L" if after >= hi_t + margin else _qtime(after - t_ref)
+                    pieces_s.append([p, s_val, a_val])
+
+            # Points: active windows (for point ring/highlight), _drawn, _part_words, _label_line
+            active_win_points = []
+            for s, e, p, _ in a.points:
+                if e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps:
+                    s_tok = "S" if s + stage.FADE <= lo_t - margin else _qtime(s - t_ref)
+                    e_tok = "L" if e - stage.FADE >= hi_t + margin else _qtime(e - t_ref)
+                    active_win_points.append([s_tok, e_tok, p])
+
+            drawn_settled = sorted({p for s, _, p, _ in a.points if s + stage.UNDERLINE <= lo_t - margin})
+            drawn_active = [
+                [_qtime(s - t_ref), p]
+                for s, _, p, _ in a.points
+                if s + stage.UNDERLINE > lo_t - margin and s <= hi_t + eps
+            ]
+
+            pw_pre: dict[str, str] = {}
+            pw_post: list = []
+            if d is not None:
+                split = len(a.points)
+                for idx, (s, _, p, v) in enumerate(a.points):
+                    if v and not stage._in_label(d, p) and s > lo_t - stage.FADE - margin:
+                        split = idx
+                        break
+                for s, _, p, v in a.points[:split]:
+                    if v and not stage._in_label(d, p):
+                        pw_pre[p] = v
+                for s, _, p, v in a.points[split:]:
+                    if v and not stage._in_label(d, p) and s < hi_t + stage.FADE + eps:
+                        s_tok = "S" if s <= lo_t - stage.FADE - margin else _qtime(s - t_ref)
+                        pw_post.append([s_tok, p, v])
+
+            ll_state = None
+            if d is not None and d.label:
+                idx_lo = None
+                for idx, (s, _, p, _) in enumerate(a.points):
+                    if stage._in_label(d, p) and s <= lo_t - eps:
+                        idx_lo = idx
+                ll_init = [a.points[idx_lo][2], a.points[idx_lo][3]] if idx_lo is not None else None
+                start_idx = idx_lo + 1 if idx_lo is not None else 0
+                ll_after = [
+                    [_qtime(s - t_ref), p, v]
+                    for s, _, p, v in a.points[start_idx:]
+                    if stage._in_label(d, p) and s <= hi_t + eps
+                ]
+                ll_state = [ll_init, ll_after]
+
+            # Label words (_label_words)
+            label_state = None
+            if d is not None and d.label:
+                merged = sorted(
+                    [(s, v) for s, _, v in a.values]
+                    + [(s, v) for s, _, p, v in a.points if v and stage._in_label(d, p)]
+                )
+                s_lw, v_lw = 0.0, ""
+                lw_after = []
+                for s1, v1 in merged:
+                    if s1 <= lo_t - eps:
+                        if not set(v1.split()) <= set(v_lw.split()):
+                            s_lw, v_lw = s1, v1
+                    elif s1 <= hi_t + eps:
+                        lw_after.append([_qtime(s1 - t_ref), v1])
+                s_lw_tok = "S" if s_lw + stage.FADE <= lo_t - margin else _qtime(s_lw - t_ref)
+                label_state = [[v_lw, s_lw_tok], lw_after]
+
+            # Unlabelled values
+            unlabelled_values = []
+            if d is None or not d.label:
+                for s, e, text in a.values:
+                    if e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps:
+                        s_tok = "S" if s + stage.FADE <= lo_t - margin else _qtime(s - t_ref)
+                        e_tok = "L" if e - stage.FADE >= hi_t + margin else _qtime(e - t_ref)
+                        unlabelled_values.append([s_tok, e_tok, text])
+
+            # Light
+            light_s = _light_state(a.light, lo_t, hi_t, t_ref, eps)
+            if light_s is None:
+                return None
+
+            # Fills (screen): maximal settled prefix + remaining active in order
+            fills_pre: dict[str, str] = {}
+            fills_post: list = []
+            if d is not None and d.screen is not None:
+                fsplit = len(a.fills)
+                for idx, (s, _, _) in enumerate(a.fills):
+                    if s + stage.TYPE_FIELD > lo_t - margin:
+                        fsplit = idx
+                        break
+                for _, part, text in a.fills[:fsplit]:
+                    fills_pre[part] = text
+                for s, part, text in a.fills[fsplit:]:
+                    if s <= hi_t + eps:
+                        s_tok = "S" if s + stage.TYPE_FIELD <= lo_t - margin else _qtime(s - t_ref)
+                        fills_post.append([s_tok, part, text])
+
+            # Marks (code): exact suffix from last mark with m[0] <= lo_t - eps
+            marks_s = []
+            if a.marks:
+                m_lo = None
+                for idx, m in enumerate(a.marks):
+                    if m[0] <= lo_t - eps:
+                        m_lo = idx
+                m_start = m_lo if m_lo is not None else 0
+                mark_fade = max(stage.FADE, stage.UNDERLINE)
+                for m in a.marks[m_start:]:
+                    if m[0] > hi_t + eps:
+                        continue
+                    s_tok = "S" if m[0] + mark_fade <= lo_t - margin else _qtime(m[0] - t_ref)
+                    if len(m) == 2:
+                        marks_s.append([s_tok, m[1]])
+                    else:
+                        if m[2] <= lo_t - margin:
+                            e_tok = "E"
+                        elif m[2] - stage.FADE >= hi_t + margin:
+                            e_tok = "L"
+                        else:
+                            e_tok = _qtime(m[2] - t_ref)
+                        marks_s.append([s_tok, m[1], e_tok])
+
+            # Typed (code): count typed before lo + relative offsets inside [lo, hi)
+            typed_s = [[sum(1 for c in row if c < lo), [c - lo for c in row if lo <= c < hi]] for row in a.typed]
+
+            actors_state.append([
+                a.id, a.member, a.kind, list(a.home), list(a.ends), list(a.lines),
+                dd.get(a.member) if d is not None else None,
+                enter_s, leave_s, away_s,
+                settled_move, moves_s,
+                pose_init, poses_future, pieces_s,
+                active_win_points, drawn_settled, drawn_active,
+                list(pw_pre.items()), pw_post, ll_state,
+                label_state, unlabelled_values,
+                light_s,
+                sorted(fills_pre.items()), fills_post,
+                marks_s, typed_s,
+            ])
+
+    look_s = [
+        look.stroke,
+        look.wobble,
+        look.fill,
+        look.corner,
+        look.shadow,
+        look.tint,
+        look.manner,
+        look.seed,
+        look.quiet,
+        list(look.ways),
+        sorted(look.colours.items()),
+    ]
     payload = [
         sent_env,
         [p_hi - p_lo for p_lo, p_hi in span_pieces],
-        [look.stroke, look.wobble, look.fill, look.seed, look.quiet, list(look.ways), sorted(look.colours.items())],
+        look_s,
         cam_state,
         actors_state,
+        host_lights,
         overlays_s,
         fig_state,
         spoken_digest,
