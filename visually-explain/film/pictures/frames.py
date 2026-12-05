@@ -1,11 +1,11 @@
 """Frames: a timeline to pixels to a chapter's video, on every core, with no browser.
 
-A chapter is cut at sentence boundaries (plus lead-in, pauses, and tail) into pieces of at most
-two seconds (60 frames). Each piece is keyed on its frames' SVGs (with fonts, tool identities,
-and encoder flags); pure-static pieces compress to a single reusable 1-frame closed-GOP H.264
-elementary stream (`.h264`). Cache misses run in parallel through `film-raster` (resvg, fonts in
-memory) into x264 closed-GOP `.h264`, and the chapter's pieces concatenate as raw bytes and mux
-once with stream copy. The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
+A chapter is cut only at sentence start frames (plus chapter lead-in and alignment tail) and every
+two seconds (60 frames) counted from each sentence's start. Each piece is keyed on its frames' SVGs
+(with fonts, tool identities, and encoder flags) and stored as a closed-GOP H.264 elementary stream
+(`.h264`). Cache misses run in parallel through `film-raster` (resvg, fonts in memory) into x264
+closed-GOP `.h264`, and the chapter's pieces concatenate as raw bytes and mux once with stream copy.
+The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
 """
 from __future__ import annotations
 
@@ -188,17 +188,13 @@ def _piece_key(env_key: str, svgs: list[str]) -> str:
     return h.hexdigest()[:32]
 
 
-BEAT_TAIL = round((stage.EXIT + stage.BREATH) * FPS)  # 27 frames: beat exit + next beat reframe/enter
-
-
 def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
     """Content-determined video piece boundaries for `timeline`: (body_pieces, tail).
 
-    Boundaries fall at sentence start frames, each sentence's speech end (separating the speech
-    span from its trailing pause so edits to sentence length never strand an unchanged trailing
-    pause sliver), the last sentence's GAP and HOLD ends, and the ALIGN padding tail, with each
-    span cut at most SEGMENT (60) frames counted from its start. When the timeline has no
-    sentences, falls back to fixed SEGMENT chunks."""
+    Boundaries fall only at sentence start frames (plus chapter lead-in before the first sentence
+    and the ALIGN padding tail after the last sentence's hold), and every SEGMENT (60) frames
+    counted from each sentence's start. When the timeline has no sentences, falls back to fixed
+    SEGMENT chunks."""
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
@@ -212,23 +208,10 @@ def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, 
     body: list[tuple[int, int]] = []
     body.extend(cut(0, starts[0]))
     for k in range(len(starts) - 1):
-        a, b = starts[k], starts[k + 1]
-        speech_end = max(a, min(b, math.ceil(timeline.sentences[k][1] * FPS - stage.EPS)))
-        body.extend(cut(a, speech_end))
-        if b - speech_end > SEGMENT:
-            beat_cut = max(speech_end, b - BEAT_TAIL)
-            body.extend(cut(speech_end, beat_cut))
-            body.extend(cut(beat_cut, b))
-        else:
-            body.extend(cut(speech_end, b))
+        body.extend(cut(starts[k], starts[k + 1]))
     last_start = starts[-1]
-    last_end_s = timeline.sentences[-1][1]
-    speech_end = max(last_start, min(n, math.ceil(last_end_s * FPS - stage.EPS)))
-    gap_end = max(speech_end, min(n, math.ceil((last_end_s + stage.GAP) * FPS - stage.EPS)))
-    hold_end = max(gap_end, min(n, math.ceil((last_end_s + stage.HOLD) * FPS - stage.EPS)))
-    body.extend(cut(last_start, speech_end))
-    body.extend(cut(speech_end, gap_end))
-    body.extend(cut(gap_end, hold_end))
+    hold_end = max(last_start, min(n, math.ceil((timeline.sentences[-1][1] + stage.HOLD) * FPS - stage.EPS)))
+    body.extend(cut(last_start, hold_end))
     if hold_end < n and (n - hold_end) <= SEGMENT:
         return body, (hold_end, n)
     body.extend(cut(hold_end, n))
@@ -262,9 +245,6 @@ def render_pieces(
     """Ensure every video piece of `timeline` exists as a closed-GOP `.h264` in `cache_dir`,
     rendering only unique cache misses in parallel on the worker pool.
 
-    Pure-static pieces (every frame in the piece identical) compress to repeated references to a
-    1-frame content-keyed piece, so length changes to static holds never trigger re-encoding.
-
     Returns (piece_keys, rendered_ranges): `piece_keys` lists the content keys to concatenate in
     order; `rendered_ranges` lists the sorted disjoint `[lo, hi)` frame ranges actually rastered
     and encoded in this call (empty when every piece hit the cache)."""
@@ -280,8 +260,8 @@ def render_pieces(
     piece_keys: list[str] = []
     seen_miss: set[str] = set()
     todo: list[tuple[str, int, int]] = []
-    for key, repeat, enc_range, is_cached in hashed:
-        piece_keys.extend([key] * repeat)
+    for key, enc_range, is_cached in hashed:
+        piece_keys.append(key)
         if not is_cached and key not in seen_miss:
             seen_miss.add(key)
             todo.append((key, enc_range[0], enc_range[1]))
@@ -557,17 +537,13 @@ def _hash_piece_worker(item: tuple[int, int], job: tuple, report) -> None:
     timeline, drawings, frame, cache_dir, env_key = job
     try:
         svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
-        if len(svgs) > 1 and all(s == svgs[0] for s in svgs[1:]):
-            enc_svgs, enc_range, repeat = [svgs[0]], (lo, lo + 1), len(svgs)
-        else:
-            enc_svgs, enc_range, repeat = svgs, (lo, hi), 1
-        key = _piece_key(env_key, enc_svgs)
+        key = _piece_key(env_key, svgs)
         target = cache_dir / f"{key}.h264"
         try:
             cached = target.is_file() and target.stat().st_size > 0
         except OSError:
             cached = False
-        report.send((key, repeat, enc_range, cached))
+        report.send((key, (lo, hi), cached))
         report.close()
     except BaseException as e:
         try:

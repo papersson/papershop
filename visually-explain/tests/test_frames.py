@@ -314,35 +314,93 @@ def test_parallel_adts_encode_is_deterministic_click_free_and_joins_directly(tmp
 
 
 def test_piece_ranges_cut_at_sentence_starts_and_at_most_60_frames():
-    """Piece boundaries sit at sentence starts, speech ends (separating pauses), last-sentence GAP/HOLD
-    ends, and the ALIGN padding tail, and never exceed 60 frames."""
-    # s0: [18, 96) speech + [96, 113) gap (17f); s1: [113, 141) speech + [141, 158) gap (17f);
-    # s2 (last): [158, 218) speech + [218, 235) gap (ceil(218+16.5)=235) + [235, 278) hold (+60) + [278, 288) tail
+    """Piece boundaries sit only at sentence starts (plus lead-in and ALIGN padding tail) and every
+    60 frames counted from each sentence's start — no speech/pause cuts and no single-frame splits."""
+    # lead [0, 18); s0 [18, 113) -> [18, 78), [78, 113); s1 [113, 158) -> [113, 158);
+    # s2 [158, 278) (218 + 2.0*30) -> [158, 218), [218, 278); tail [278, 288)
     sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
     tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
     body, tail = frames.piece_ranges(tl)
     assert body == [
         (0, 18),
-        (18, 78), (78, 96), (96, 113),
-        (113, 141), (141, 158),
-        (158, 218), (218, 235), (235, 278),
+        (18, 78), (78, 113),
+        (113, 158),
+        (158, 218), (218, 278),
     ]
     assert tail == (278, 288)
     all_ranges = [*body, tail]
     assert all(0 < hi - lo <= frames.SEGMENT for lo, hi in all_ranges)
     assert all(a[1] == b[0] for a, b in zip(all_ranges, all_ranges[1:]))
     assert all_ranges[0][0] == 0 and all_ranges[-1][1] == 288
+    assert len(all_ranges) <= len(sents) + 288 // 60 + 2
 
-    # Inter-beat pause (75 frames) splits at b - BEAT_TAIL (27 frames before next beat)
+    # Inter-beat pause (75 frames) stays part of s0 and cuts only at 60-frame multiples from s0 start
     tl_beat = Timeline(seconds=192 / frames.FPS, sentences=((18 / 30, 48 / 30), (123 / 30, 130 / 30)),
                        keys=(), look=LOOK, tracks=())
     body_b, tail_b = frames.piece_ranges(tl_beat)
-    assert (48, 96) in body_b and (96, 123) in body_b
+    assert body_b == [(0, 18), (18, 78), (78, 123), (123, 183), (183, 190)]
+    assert tail_b == (190, 192)
+
+
+def test_fixture_chapters_satisfy_keyframe_bound(tmp_path):
+    """Brief 19 #1: for every chapter of the three fixtures, keyframes <= sentences + frames // 60 + 2,
+    and an encoded chapter's actual ffprobe keyframe count matches its piece count."""
+    from pathlib import Path
+    from film import folder, make, screens, story, words
+    from film.pictures import stage
+
+    fix_root = Path(__file__).parents[1] / "incremental" / "fixtures"
+    if not fix_root.is_dir():
+        pytest.skip("incremental fixtures not present")
+
+    def fake_speak(text: str) -> words.Spoken:
+        ws = story.split_words(text)
+        starts = tuple(0.05 + 0.25 * k for k in range(len(ws)))
+        ends = tuple(0.05 + 0.25 * k + 0.2 for k in range(len(ws)))
+        return words.Spoken(np.zeros(int((0.1 + 0.25 * len(ws)) * words.RATE), np.float32), starts, ends)
+
+    checked = 0
+    for fname in ("five-chapter", "five-chapter-screen", "figure"):
+        f = folder.Folder(fix_root / fname)
+        plan, chs, drawn = make.from_disk(f)
+        look = cast.look(plan)
+        every = make._every(chs) if plan.screens else None
+        for n, (ch, _) in sorted(chs.items()):
+            ids = sorted(story.named(ch) & set(plan.cast))
+            drawings = {
+                i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i])
+                for i in ids
+            }
+            spoken = [fake_speak(s.text) for s in ch.sentences]
+            tl = stage.stage(ch, plan, drawings, spoken, look, *((every,) if every else ()))
+            body, tail = frames.piece_ranges(tl)
+            n_pieces = len(body) + (1 if tail else 0)
+            nf = frames.frame_count(tl)
+            limit = len(tl.sentences) + nf // 60 + 2
+            assert n_pieces <= limit, f"{fname} ch{n}: {n_pieces} > {limit}"
+            checked += 1
+    assert checked == 11
+
+    # Also verify actual ffprobe keyframe count on a rendered multi-sentence chapter
+    sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
+    tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
+    body, tail = frames.piece_ranges(tl)
+    n_pieces = len(body) + (1 if tail else 0)
+    out = tmp_path / "kf.mp4"
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><rect width="1920" height="1080" fill="#fff"/></svg>'
+    frames.render(tl, {}, out, frame=lambda t, d, i: svg)
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+         "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(out)],
+        capture_output=True, text=True, check=True,
+    )
+    keyframes = len([line for line in r.stdout.splitlines() if line.strip()])
+    assert keyframes == n_pieces <= len(sents) + 288 // 60 + 2
 
 
 def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_byte_for_byte(tmp_path):
-    """Shifting sentence 1 by an integer number of frames reuses all of sentence 1 and the static tail
-    with zero re-encoding, and joining incremental pieces is byte-equal to a clean build."""
+    """Shifting sentence 1 by an integer number of frames reuses all of sentence 1 with zero
+    re-encoding, and joining incremental pieces is byte-equal to a clean build."""
     env_key = frames.piece_env_key("code_v1", "fonts_v1")
     assert env_key != frames.piece_env_key("code_v2", "fonts_v1")
     assert env_key != frames.piece_env_key("code_v1", "fonts_v2")
@@ -366,23 +424,22 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
             return svg_for("sentence-two", min(i - s1, 45))
         return _frame
 
-    # Base: s0 speech [18, 71) + gap [71, 88), s1 speech [88, 118) + gap [118, 135) + hold [135, 178), tail [178, 192)
+    # Base: lead [0, 18), s0 [18, 88) -> [18, 78), [78, 88); s1 [88, 178) -> [88, 148), [148, 178); tail [178, 192)
     tl_base = Timeline(seconds=192 / 30, sentences=((18 / 30, 71 / 30), (88 / 30, 118 / 30)), keys=(), look=LOOK, tracks=())
-    # Edited: s0 grew by +17f -> s0 speech [18, 88) + gap [88, 105), s1 shifts +17f, tail [195, 224) (29f)
+    # Edited: s0 grew by +17f -> s0 [18, 105) -> [18, 78), [78, 105); s1 [105, 195) -> [105, 165), [165, 195); tail [195, 224)
     tl_edit = Timeline(seconds=224 / 30, sentences=((18 / 30, 88 / 30), (105 / 30, 135 / 30)), keys=(), look=LOOK, tracks=())
 
     inc_cache = tmp_path / "inc_segments"
     keys_base, rendered_base = frames.render_pieces(tl_base, {}, inc_cache, env_key, frame=mk_frame("s0-old"))
     assert rendered_base  # cold build rendered everything
 
-    # Incremental build after editing s0: only s0's speech [18, 78), [78, 88) and gap [88, 105) should render!
-    # Notice [78, 88) and [88, 105) are pure-static (offset >= 40), so they share ONE 1-frame piece rendered at (78, 79)!
+    # Incremental build after editing s0: only s0's pieces [18, 78), [78, 105) and the resized tail [195, 224) render!
     keys_inc, rendered_inc = frames.render_pieces(tl_edit, {}, inc_cache, env_key, frame=mk_frame("s0-new"))
-    assert rendered_inc == [(18, 78), (78, 79)]
-    # Lead-in [0, 18), sentence 1 (speech + gap + hold), and static tail key are all reused verbatim despite +17f shift
+    assert rendered_inc == [(18, 78), (78, 105), (195, 224)]
+    # Lead-in [0, 18) and both pieces of sentence 1 are reused verbatim despite +17f shift
     assert keys_inc[0] == keys_base[0]
-    assert keys_inc[-1] == keys_base[-1]
-    assert len(keys_inc) == 1 + 1 + 10 + 17 + 1 + 1 + 43 + 29  # animated pieces + 1-frame pure-static runs
+    assert keys_inc[3:5] == keys_base[3:5]
+    assert len(keys_inc) == 6
 
     # Clean build of tl_edit into a fresh cache must yield identical piece keys and byte-identical joined MP4
     clean_cache = tmp_path / "clean_segments"
