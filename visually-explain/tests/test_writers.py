@@ -280,3 +280,137 @@ def test_a_process_that_cannot_start_fails_the_write(procs, monkeypatch):
     monkeypatch.setattr(writers, "start", start)
     got = bounded(lambda: writers.write("p", lambda t: t, 0.1, "plan", lambda e: None))
     assert isinstance(got, OSError) and "no claude" in str(got)
+
+
+def test_bin_film_inspect_creates_nothing_in_temp_or_film_folder(monkeypatch, tmp_path):
+    """Brief 12 #4 (review 9): writers.py creates its temp directory lazily on first real use;
+    running `bin/film inspect` in a subprocess creates nothing in TMPDIR or the film folder."""
+    import asyncio
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+    import numpy as np
+    from film import make, words
+    from film.pictures import frames
+
+    ve_root = Path(writers.__file__).parents[1]
+    bin_film = ve_root / "bin" / "film"
+    fixture_hash = Path(__file__).parent / "fixtures" / "hash"
+
+    # 1. Prepare a built film folder (fast stubbed voice/media) and a cold folder
+    built = tmp_path / "built"
+    cold = tmp_path / "cold"
+    shutil.copytree(fixture_hash, built)
+    shutil.copytree(fixture_hash, cold)
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), toks
+
+    with monkeypatch.context() as m:
+        m.setattr(words, "_ask", fake_ask)
+        m.setattr(frames, "render", lambda tl, d, out: out.write_bytes(b"pic"))
+        m.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(b"aac"))
+        m.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
+        asyncio.run(make.render(built))
+
+    def snapshot(root: Path) -> dict:
+        out = {}
+        for p in sorted(root.rglob("*")):
+            rel = str(p.relative_to(root))
+            if p.is_file():
+                out[rel] = ("file", p.read_bytes(), p.stat().st_mtime_ns)
+            elif p.is_dir():
+                out[rel] = ("dir",)
+        return out
+
+    temp_dir = tmp_path / "isolated_tmp"
+    temp_dir.mkdir()
+    ro_temp_dir = tmp_path / "readonly_tmp"
+    ro_temp_dir.mkdir()
+    ro_temp_dir.chmod(0o555)
+    try:
+        built_before = snapshot(built)
+        cold_before = snapshot(cold)
+
+        # 2a. Subprocess `python -m film.make inspect` with a read-only TMPDIR: creates literally nothing anywhere
+        py_env = {
+            **os.environ,
+            "PYTHONPATH": str(ve_root),
+            "TMPDIR": str(ro_temp_dir),
+            "TEMP": str(ro_temp_dir),
+            "TMP": str(ro_temp_dir),
+        }
+        r_ro = subprocess.run(
+            [sys.executable, "-m", "film.make", "inspect", str(built), "--chapter", "1"],
+            cwd=str(ve_root.parent),
+            env=py_env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r_ro.returncode == 0, r_ro.stderr
+        data = json.loads(r_ro.stdout)
+        assert len(data["chapters"]) == 1 and data["chapters"][0]["chapter"] == 1
+        assert snapshot(ro_temp_dir) == {}
+        assert snapshot(built) == built_before
+
+        # 2b. Subprocess `bin/film inspect` on built film (--chapter 1 and whole) and cold film
+        env = {**os.environ, "TMPDIR": str(temp_dir), "TEMP": str(temp_dir), "TMP": str(temp_dir)}
+        r_ch = subprocess.run(
+            [str(bin_film), "inspect", str(built), "--chapter", "1"],
+            cwd=str(ve_root.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r_ch.returncode == 0, r_ch.stderr
+        assert json.loads(r_ch.stdout) == data
+
+        r_all = subprocess.run(
+            [str(bin_film), "inspect", str(built)],
+            cwd=str(ve_root.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r_all.returncode == 0, r_all.stderr
+
+        r_cold = subprocess.run(
+            [str(bin_film), "inspect", str(cold)],
+            cwd=str(ve_root.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r_cold.returncode != 0
+
+        # uv run itself creates a 0-byte uv-<hash>.lock in TMPDIR; film must create nothing at all
+        non_uv_tmp = {
+            k: v for k, v in snapshot(temp_dir).items()
+            if not (k.startswith("uv-") and k.endswith(".lock"))
+        }
+        assert non_uv_tmp == {}
+        assert snapshot(built) == built_before
+        assert snapshot(cold) == cold_before
+    finally:
+        ro_temp_dir.chmod(0o755)
+
+    # 3. Direct lazy check: _empty_dir() creates on first real use and reuses until _close()
+    import tempfile
+    writers._close()
+    assert writers._empty is None
+    with monkeypatch.context() as m:
+        m.setattr(tempfile, "tempdir", str(temp_dir))
+        d1 = writers._empty_dir()
+        d2 = writers._empty_dir()
+        assert d1 == d2 and Path(d1).is_dir() and Path(d1).parent == temp_dir
+        assert Path(d1).name.startswith("writers-")
+        writers._close()
+        assert writers._empty is None and not Path(d1).exists()

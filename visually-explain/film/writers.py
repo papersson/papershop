@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -33,14 +34,25 @@ SLACK = 1.6  # a call this many times its expected length is stuck, not slow: st
 TRIES = 3  # deadlines a write may take in all: the second attempt starts after one, and may need a repair turn
 SILENT = 60.0  # s without a line from a process is stuck: its first text comes in 7-13 s, then many a second
 PROMPTS = Path(__file__).parent / "prompts"
-EMPTY = tempfile.mkdtemp(prefix="writers-")  # nothing in the writer's directory to read
+_empty: str | None = None
+_empty_lock = threading.Lock()
+
+
+def _empty_dir() -> str:
+    """An empty temporary directory for claude subprocesses, created lazily on first real use."""
+    global _empty
+    if _empty is None:
+        with _empty_lock:
+            if _empty is None:
+                _empty = tempfile.mkdtemp(prefix="writers-")  # nothing in the writer's directory to read
+    return _empty
 
 
 def start(model: str) -> subprocess.Popen:
     """A lean claude process waiting on stdin for its prompt."""
     return subprocess.Popen(
         ["claude", "-p", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
-         "--verbose", "--include-partial-messages", *LEAN], cwd=EMPTY, env={**os.environ, "MAX_THINKING_TOKENS": "0"},
+         "--verbose", "--include-partial-messages", *LEAN], cwd=_empty_dir(), env={**os.environ, "MAX_THINKING_TOKENS": "0"},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -62,9 +74,14 @@ def warm(model: str = MODEL, take: bool = False):
 
 @atexit.register
 def _close():
+    global _empty
     for p in _owned:
         p.kill()
         p.wait()
+    with _empty_lock:
+        if _empty is not None:
+            shutil.rmtree(_empty, ignore_errors=True)
+            _empty = None
 
 
 class Writer:

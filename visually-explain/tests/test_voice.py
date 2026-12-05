@@ -1374,7 +1374,7 @@ def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch,
     capsys.readouterr()
     assert starts == ["local"] and not (out / "voice.txt").exists()
     s0 = "The tag and the table rest here for sentence number 0."
-    expected_key = hashlib.sha256(json.dumps([s0, words.VOICE, words.SPEED, words.ONNX_REV, words.KOKORO_REV]).encode()).hexdigest()[:40]
+    expected_key = words.raw_key(s0)[:40]
     assert (out / ".cache" / "voice" / f"{expected_key}.npz").is_file()
 
     asyncio.run(make.render(out))

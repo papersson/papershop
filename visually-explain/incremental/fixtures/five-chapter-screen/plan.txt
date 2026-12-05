@@ -1,0 +1,34 @@
+T How the visually-explain codebase works: one request's path to a film
+R Models write only small, checkable text, a strict parser refuses what is wrong, and from accepted text onward code with no model decides everything, so the same text gives the same frames.
+X The one run: visually-explain/bin/film make --request "How a hash table handles collisions" --minutes 1 --out /tmp/f. Step 1: bin/film runs film.make, so make.py takes over. Step 2: writers.py fills a prompt from prompts and a model writes the plan text. Step 3: story.py, the strict parser, checks the plan; a refusal names the line and the reason and gets one repair turn. Each C line starts that cast member's drawing the moment it arrives, while the plan is still streaming. Step 4: a model writes each drawing, which cast.py compiles; a screen is typeset by screens.py. One minute means 1 chapter, written by one model call and checked by story.py (longer films write their chapters in parallel). Each S line, a spoken sentence, goes to the voice as it streams: words.py runs Kokoro, a local voice, which returns audio and word times. Step 5, no model from the accepted text and its voice onward: stage.py makes the timeline (who is where, when); the seam, the last line of stage.py, wraps it with pictures/figure.py, which adds figures and cards; then in parallel frames.py draws the video frames and sound.py mixes the voice and key sounds. Step 6: folder.py hashes the texts into a key for the cache; a matching entry is reused, otherwise the chapter is assembled and stored. The chapter is written as ch1.mp4, then the film is delivered as /tmp/f/film.mp4. Same text, same frames, bit for bit. The code is a pure function of the text from stage.py on.
+L | precise, calm
+C model | a language model that only writes text | pen, page_out | idle, writing, rewriting | small
+C sheet | the small text a model writes: plan, chapter or drawing | top_line, c_line, s_line, bad_line | blank, filling, refused, accepted | medium
+C gate | the strict parser that lets only correct text through | slot, bar, reason_tag | closed, refusing, open | medium
+C stage | the code with no model that places everything in time | text_slot, timeline, picture_track, sound_track | still, running | medium
+C reel | the finished video | strip, label | empty, filling, done | small
+K command bash
+ visually-explain/bin/film make \
+  --request "How a hash table handles collisions" \
+  --minutes 1 --out /tmp/f
+W map | which file to open for each step of the path | windows
+ title visually-explain/film
+ heading To change a step, open its file
+ column
+ field start | Command and build | readonly |
+ field asking | Model calls | readonly |
+ field wording | What models are told | readonly |
+ field checking | Plan and chapter checks | readonly |
+ field drawings | Drawings and windows | readonly |
+ field voice | Voice | readonly |
+ column
+ field timing | Timeline, layout, camera | readonly |
+ field figures | Figures and cards | readonly |
+ field video | Frames | readonly |
+ field audio | Sound | readonly |
+ field storing | Cache and delivery | readonly |
+H 1 In the visually-explain codebase, one command hands your sentence to make.py, and what a model gives back is only text. | visually-explain codebase, bin/film, make.py, writers.py, prompts | opens: the command block alone on an empty screen, its request being typed | closes: model writing beside sheet filling; map with start showing "bin/film, make.py", asking "writers.py", wording "prompts"
+H 2 No model text goes further until the strict parser accepts it, and a refusal names the line and reason for one repair turn. | strict parser, story.py, repair turn, C line | opens: model writing beside sheet filling; map with start "bin/film, make.py", asking "writers.py", wording "prompts" | closes: gate open with sheet accepted, its c_line lit; map with checking showing "story.py"
+H 3 While text is still streaming, work starts on it: each C line starts a drawing and each S line goes to the voice. | cast.py, screens.py, S line, words.py, Kokoro | opens: gate open with sheet accepted, its c_line lit; map with checking "story.py" | closes: sheet accepted with s_line lit; map with drawings showing "cast.py, screens.py" and voice "words.py"
+H 4 Past the accepted text no model decides anything: stage.py is a pure function that fixes who is where and when, and code renders it. | pure function, stage.py, seam, pictures/figure.py, frames.py, sound.py | opens: sheet accepted with s_line lit; map with drawings "cast.py, screens.py" and voice "words.py" | closes: stage running with picture_track and sound_track lit; map with timing "stage.py", figures "pictures/figure.py", video "frames.py", audio "sound.py"
+H 5 Because the same text gives the same frames, folder.py can reuse a stored chapter, and the whole path is one you can open file by file. | folder.py, cache, ch1.mp4, film.mp4 | opens: stage running with picture_track and sound_track lit; map with timing "stage.py", figures "pictures/figure.py", video "frames.py", audio "sound.py" | closes: model idle, sheet accepted, gate open, stage still and reel done labelled "film.mp4" in a row of the path, above map with start "bin/film, make.py", asking "writers.py", wording "prompts", checking "story.py", drawings "cast.py, screens.py", voice "words.py", timing "stage.py", figures "pictures/figure.py", video "frames.py", audio "sound.py", storing "folder.py"

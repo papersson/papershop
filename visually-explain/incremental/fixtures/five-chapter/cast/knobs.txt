@@ -1,0 +1,46 @@
+# drawn for: night
+rect 14 44 172 112 r10 f=accent2
+circle 25 55 3 s=muted
+circle 175 55 3 s=muted
+circle 25 145 3 s=muted
+circle 175 145 3 s=muted
+line 100 58 100 142 s=muted
+arc 58 100 37 135 405 s=muted
+line 32 126 28 130 s=muted
+line 84 126 88 130 s=muted
+line 58 63 58 58 s=muted
+line 21 100 16 100 s=muted
+line 95 100 100 100 s=muted
+arc 122 76 18 135 405 s=muted
+arc 160 76 18 135 405 s=muted
+arc 122 124 18 135 405 s=muted
+arc 160 124 18 135 405 s=muted
+part step_knob pivot 58 100
+ circle 58 100 29
+ ring 24 58 100 line 58 71 58 75 thin
+ circle 58 100 20
+ line 58 100 58 82 thick
+ circle 58 86 3 f=paper
+end
+part order_knob pivot 122 76
+ circle 122 76 13
+ circle 122 76 8
+ line 122 76 122 65 thick
+end
+part threshold_knob pivot 160 76
+ circle 160 76 13
+ circle 160 76 8
+ line 160 76 160 65 thick
+end
+part licence_knob pivot 122 124
+ circle 122 124 13
+ circle 122 124 8
+ line 122 124 122 113 thick
+end
+part budget_knob pivot 160 124
+ circle 160 124 13
+ circle 160 124 8
+ line 160 124 160 113 thick
+end
+pose resting
+pose turned | step_knob r=75 s=accent | threshold_knob r=-40 | budget_knob r=30

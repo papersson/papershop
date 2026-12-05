@@ -15,9 +15,11 @@ import contextlib
 import difflib
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import os
+import pickle
 import re
 import sys
 import threading
@@ -85,10 +87,13 @@ class Speaker:
     def pairs(self, sentences) -> list[tuple[str, str | None]]:
         return [(s.text, None if self.voice.is_local or not i else sentences[i - 1].text) for i, s in enumerate(sentences)]
 
-    def speak(self, text: str, previous_text: str | None = None) -> words.Spoken:
+    def speak(self, text: str, previous_text: str | None = None, on_miss=None) -> words.Spoken:
         global _LIVE_ELEVEN
+        miss_kw = {"on_miss": on_miss} if (on_miss is not None and _accepts_kw(words.speak, "on_miss")) else {}
+        if on_miss is not None and not miss_kw:
+            on_miss()  # monkeypatched words.speak without on_miss: treat as synthesized
         if self.voice.is_local:
-            return words.speak(text, story.split_words(text), self.f.cache / "voice")
+            return words.speak(text, story.split_words(text), self.f.cache / "voice", **miss_kw)
         with self._lock:
             if self._error is not None:
                 raise self._error
@@ -98,7 +103,7 @@ class Speaker:
         try:
             return words.speak(text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
                                previous_text=previous_text, eleven_cache=self.f.root / "elevenlabs_cache",
-                               on_paid=self._on_paid, key_fn=self._get_key, stop=self._fail)
+                               on_paid=self._on_paid, key_fn=self._get_key, stop=self._fail, **miss_kw)
         except Exception as e:
             self._fail(e)
             raise
@@ -142,11 +147,17 @@ class Speaker:
 class Film:
     """What one film's steps share: its folder, its clock, its drawings, the voice and the cores."""
 
-    def __init__(self, root: Path, voice: words.VoiceConfig = words.LOCAL):
-        self.f, self.steps, self.drawings = Folder(root), {}, {}
+    def __init__(self, root: Path, voice: words.VoiceConfig = words.LOCAL, f: Folder | None = None):
+        self.f, self.steps, self.drawings = f if f is not None else Folder(root), {}, {}
         self.speaker, self.voice = Speaker(self.f, voice), voice
         self.plan, self.look = None, None
+        self.plan_step: asyncio.Future | None = None
+        self.file_steps: dict[int, asyncio.Future] = {}
         self.every = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
+        self.window_sizes: dict[str, dict] | None = None
+        self.chapter_sizes: dict[int, dict[str, dict]] = {}
+        self.chapter_ready: dict[int, tuple[dict, list, asyncio.Future, asyncio.Future]] = {}
+        self.newly_spoken: set = set()
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
@@ -160,21 +171,57 @@ class Film:
             v.cancel()
         self.speaker.drain()
 
-    async def step(self, name: str, work, after=()):
+    def start_step(self, name: str, work, after=(), *, meta=None) -> asyncio.Task:
+        """Launch `step` as a named Task handle so downstream steps can await it and derive `after` from it."""
+        task = asyncio.ensure_future(self.step(name, work, after=after, meta=meta))
+        task._step_name = name
+        return task
+
+    async def step(self, name: str, work, after=(), *, meta=None):
+        """Run a step after awaiting every prerequisite step handle in `after`, deriving the
+        recorded `after` list solely from the step handles that were actually awaited."""
+        deps = [d for d in after if isinstance(d, asyncio.Future)]
+        if deps:
+            await asyncio.gather(*deps)
+        dep_names = [d._step_name for d in deps if hasattr(d, "_step_name")]
         start = time.monotonic()
         try:
-            return await work
+            coro = work() if callable(work) else work
+            return await coro
         finally:
-            self.steps[name] = (start, time.monotonic(), list(after))
-            self.f.time(name, start, self.steps[name][1], self.steps[name][2])
+            end = time.monotonic()
+            extra = dict(meta() if callable(meta) else (meta or {}))
+            cached = bool(extra.get("cached", False))
+            self.steps[name] = (start, end, dep_names, cached)
+            self.f.time(name, start, end, dep_names, **extra)
+
+    def note_cached(self, name: str, after=(), *, reason: str = "cached") -> asyncio.Future:
+        """Record a cached step whose `after` list is derived from already-completed prerequisite handles."""
+        dep_names = [d._step_name for d in after if isinstance(d, asyncio.Future) and hasattr(d, "_step_name")]
+        now = time.monotonic()
+        self.steps[name] = (now, now, dep_names, True)
+        self.f.time(name, now, now, dep_names, cached=True, reason=reason)
+        done = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        done._step_name = name
+        return done
 
     def waited_on(self, last: str) -> str:
         """Back from the last step, always through what it waited for longest; the longest step on that path."""
+        elapsed = time.monotonic() - self.f.t0
+        non_cached = [s for s, info in self.steps.items() if not info[3]]
+        if not non_cached:
+            return f"the film waited longest on nothing (cached): 0.0 s of {elapsed:.1f} s (path: cached)"
+        if last not in self.steps or self.steps[last][3]:
+            last = max(non_cached, key=lambda s: self.steps[s][1])
         path, name = [], last
         while name in self.steps:
             path.append(name)
-            name = max((a for a in self.steps[name][2] if a in self.steps), key=lambda a: self.steps[a][1], default=None)
-        took = lambda s: self.steps[s][1] - self.steps[s][0]
+            deps = [a for a in self.steps[name][2] if a in self.steps]
+            live = [a for a in deps if not self.steps[a][3]]
+            pool = live or deps
+            name = max(pool, key=lambda a: self.steps[a][1], default=None)
+        took = lambda s: 0.0 if self.steps[s][3] else self.steps[s][1] - self.steps[s][0]
         worst = max(path, key=took)
         return (f"the film waited longest on {worst}: {took(worst):.1f} s of {self.steps[last][1] - self.f.t0:.1f} s "
                 f"(path: {' < '.join(path)})")
@@ -186,7 +233,7 @@ class Film:
         key = text if self.voice.is_local else (text, prev)
         if key not in self.said:
             self.said[key] = asyncio.get_running_loop().create_future()
-            self.sentences.put_nowait((n, len(self.said), text, prev, self.said[key]))
+            self.sentences.put_nowait((n, len(self.said), key, text, prev, self.said[key]))
         return self.said[key]
 
     def line(self, n: int, line: str) -> None:
@@ -197,9 +244,17 @@ class Film:
 
     async def _voice(self):
         while True:
-            *_, text, prev, done = await self.sentences.get()
+            _, _, key, text, prev, done = await self.sentences.get()
+            missed = False
+
+            def mark_miss():
+                nonlocal missed
+                missed = True
+
             try:
-                res = await asyncio.to_thread(self.speaker.speak, text, prev)
+                res = await asyncio.to_thread(self.speaker.speak, text, prev, mark_miss)
+                if missed:
+                    self.newly_spoken.add(key)
                 if not done.cancelled():
                     done.set_result(res)
             except Exception as e:
@@ -214,16 +269,24 @@ class Film:
             if member.id in plan.screens:  # a screen is typeset from its own lines: nobody draws it
                 sc = plan.screens[member.id]
                 work = asyncio.to_thread(lambda: ("\n".join(sc.source) + "\n", screens.drawing(sc)))
+                meta = {"cached": True, "reason": "screen typeset from plan"}
+            elif text is None:
+                work = drawing(self.f, member, plan)
+                meta = {"cached": False, "reason": "drawn by model"}
             else:
-                work = (drawing(self.f, member, plan) if text is None
-                        else asyncio.to_thread(lambda: (text, self.f.drawing(text, member))))
-            self.drawings[member, plan.look] = asyncio.ensure_future(self.step(f"draw {member.id}", work))
+                k = self.f.drawing_key(text, member)
+                work = asyncio.to_thread(lambda: (text, self.f.drawing(text, member)))
+                meta = lambda k=k: (
+                    {"cached": False, "reason": "drawing changed"}
+                    if k in self.f.compiled_drawings
+                    else {"cached": True, "reason": "cached"}
+                )
+            self.drawings[member, plan.look] = self.start_step(f"draw {member.id}", work, meta=meta)
 
     async def cast_of(self, ids) -> dict[str, tuple[str, cast.Drawing]]:
         got = dict(zip(ids, await asyncio.gather(*(self.drawings[self.plan.cast[i], self.plan.look] for i in ids))))
         for i, (text, _) in got.items():
-            if not (self.f / f"cast/{i}.txt").exists() or (self.f / f"cast/{i}.txt").read_text() != text:
-                self.f.write(f"cast/{i}.txt", text)
+            self.f.write(f"cast/{i}.txt", text)
         return got
 
 
@@ -297,9 +360,370 @@ async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter
     return chapter
 
 
-async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, Path]:
+def _window_geometry(g: screens.Screen) -> dict:
+    """Resulting layout geometry of a grown window: box size, part boxes, value slots, wrapped parts,
+    and base chrome. Excludes other chapters' literal text values so equal layouts cut off."""
+    lay = screens.laid(g)
+    return {
+        "width": lay.width,
+        "height": lay.height,
+        "boxes": sorted((k, list(v)) for k, v in lay.boxes.items()),
+        "slots": sorted((k, list(v)) for k, v in lay.slots.items()),
+        "wrapped": sorted(part for part, _ in g.holds),
+        "base": [[part, svg] for part, svg in lay.base],
+    }
+
+
+def window_sizes(plan: story.Plan, changes) -> dict[str, dict]:
+    """Resulting layout geometry for every W window in `plan`, computed from `changes`."""
+    out: dict[str, dict] = {}
+    for sid, sc in plan.screens.items():
+        pointed: dict[str, list[str]] = {}
+        for c in changes:
+            if c.verb == "point" and c.who.split(":")[0] == sid:
+                pointed.setdefault(c.what, []).append(c.value)
+        g = screens.grown(sc, pointed) if pointed else sc
+        out[sid] = _window_geometry(g)
+    return out
+
+
+def effective_look(look: cast.Look, ch: story.Chapter, used_cast: list[str], plan: story.Plan) -> dict:
+    """The Look as it takes effect in chapter `ch`: drops `seed` unless wobble or K typing uses it."""
+    uses_typing = any(c.verb == "type" for s in ch.sentences for c in s.changes)
+    uses_wobble = look.wobble != 0 and any(i not in plan.screens for i in used_cast)
+    d = dataclasses.asdict(look)
+    if not (uses_typing or uses_wobble):
+        d.pop("seed", None)
+    return d
+
+
+def drawing_digest(d) -> str:
+    """Canonical SHA-256 digest of a compiled cast.Drawing, independent of dict insertion order / PYTHONHASHSEED."""
+    if isinstance(d, cast.Drawing):
+        payload = [
+            d.member,
+            list(d.box),
+            sorted(d.parts.items()),
+            sorted((k, list(v)) for k, v in d.pivots.items()),
+            sorted(d.nesting.items()),
+            sorted(
+                (pose, sorted((part, list(dataclasses.astuple(sh))) for part, sh in shifts.items()))
+                for pose, shifts in d.poses.items()
+            ),
+            list(d.label) if d.label is not None else None,
+            dataclasses.asdict(d.screen) if d.screen is not None else None,
+            d.manner,
+        ]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(pickle.dumps(d)).hexdigest()
+
+
+def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
+                    sizes: dict[str, dict]) -> list:
+    """Exact stage/frame inputs for chapter `n`: parsed chapter, effective look, used plan lines,
+    used compiled drawing digests, used window layout geometry, later chapter terms, and spoken digests."""
+    used_all = story.named(ch)
+    used_cast = sorted(used_all & set(plan.cast))
+    used_screens = sorted(used_all & set(plan.screens))
+    used_code = sorted(used_all & set(plan.code))
+    used_figures = sorted(set(ch.figures) - {""})
+    later_terms = sorted({t.lower() for h in plan.heads if h.n > n for t in h.terms})
+    chapter_spec = [
+        ch.n,
+        len(ch.beats),
+        [
+            [s.text, list(s.words), list(s.introduces), [list(dataclasses.astuple(c)) for c in s.changes], s.beat]
+            for s in ch.sentences
+        ],
+        list(ch.figures),
+        [list(c) for c in ch.cards],
+    ]
+    return [
+        chapter_spec,
+        effective_look(look, ch, used_cast, plan),
+        [[i, dataclasses.asdict(plan.cast[i])] for i in used_cast],
+        [[i, drawing_digest(got[i][1])] for i in used_cast if i not in plan.screens],
+        [
+            [sid, plan.screens[sid].app, list(plan.screens[sid].source), sizes.get(sid)]
+            for sid in used_screens
+        ],
+        [[cid, dataclasses.asdict(plan.code[cid])] for cid in used_code],
+        [[fid, plan.figures[fid].source] for fid in used_figures],
+        later_terms,
+        [words.spoken_digest(s) for s in spoken],
+    ]
+
+
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def sound_key(seconds: float, sentences, keys, spoken: list[words.Spoken]) -> str:
+    """Cache key for a chapter's sound (sound.aac + fx.npy): depends only on sound code, ffmpeg,
+    timeline length, sentence positions, key clicks, and spoken sample digests — nothing about look,
+    drawings, windows, or fonts."""
+    return folder.key(
+        folder.code_for(*folder.SOUND_CODE),
+        folder.tool_id("ffmpeg"),
+        seconds,
+        [[a, b] for a, b in sentences],
+        list(keys),
+        [words.spoken_audio_digest(s) for s in spoken],
+    )
+
+
+def _hash_part(val) -> str:
+    return hashlib.sha256(json.dumps(val).encode()).hexdigest()[:16]
+
+
+def _diff_inputs(prev_meta_path: Path | None, cur: dict[str, str]) -> str:
+    """Compare named input digests against the previous cache entry's meta.json to report why a step ran."""
+    if prev_meta_path is None or not prev_meta_path.is_file():
+        return "missing"
+    try:
+        prev = json.loads(prev_meta_path.read_text()).get("inputs")
+    except (OSError, ValueError):
+        return "missing"
+    if not isinstance(prev, dict):
+        return "missing"
+    changed = [name for name, val in cur.items() if prev.get(name) != val]
+    return (", ".join(changed) + " changed") if changed else "cache miss"
+
+
+def _pic_input_digests(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
+                       sizes: dict[str, dict]) -> tuple[list, dict[str, str]]:
+    """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
+    code_h = folder.code_for(*folder.FRAMES_CODE)
+    speech_code_h = words.stage_speech_code()
+    fonts_h = folder.fonts_digest()
+    raster_id = folder.tool_id("film-raster")
+    ffmpeg_id = folder.tool_id("ffmpeg")
+    parts = _chapter_inputs(plan, n, ch, got, spoken, look, sizes)
+    (
+        chapter_spec,
+        eff_look,
+        cast_specs,
+        drawing_digests,
+        screen_specs,
+        code_blocks,
+        figure_sources,
+        later_terms,
+        spoken_digests,
+    ) = parts
+    screen_base = [[sid, app, src] for sid, app, src, _ in screen_specs]
+    screen_holds = [[sid, holds] for sid, _, _, holds in screen_specs]
+    digests = {
+        "code": code_h,
+        "speech_code": speech_code_h,
+        "fonts": fonts_h,
+        "film-raster": _hash_part(raster_id),
+        "ffmpeg": _hash_part(ffmpeg_id),
+        "chapter": _hash_part(chapter_spec),
+        "look": _hash_part(eff_look),
+        "cast": _hash_part(cast_specs),
+        "drawings": _hash_part(drawing_digests),
+        "screens": _hash_part(screen_base),
+        "window_sizes": _hash_part(screen_holds),
+        "code_blocks": _hash_part(code_blocks),
+        "figures": _hash_part(figure_sources),
+        "later_terms": _hash_part(later_terms),
+        "spoken": _hash_part(spoken_digests),
+    }
+    return [code_h, speech_code_h, fonts_h, raster_id, ffmpeg_id, *parts], digests
+
+
+def _sound_input_digests(seconds: float, sentences, keys, spoken: list[words.Spoken]) -> dict[str, str]:
+    return {
+        "code": folder.code_for(*folder.SOUND_CODE),
+        "ffmpeg": _hash_part(folder.tool_id("ffmpeg")),
+        "seconds": _hash_part(seconds),
+        "sentences": _hash_part([[a, b] for a, b in sentences]),
+        "keys": _hash_part(list(keys)),
+        "spoken": _hash_part([words.spoken_audio_digest(s) for s in spoken]),
+    }
+
+
+def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spoken], k_snd: str,
+                 snd_inputs: dict[str, str]) -> Path:
+    """Mix, encode in parallel silence-cut ADTS pieces, and commit a sound cache entry."""
+    work = film.f.begin_sound(k_snd)
+    try:
+        mix, fx = sound.track(tl, spoken)
+        if tl.keys:
+            np.save(work / "fx.npy", fx)
+        cuts = frames.audio_cuts(tl.sentences, tl.keys, len(mix))
+        if _accepts_kw(frames.encode_audio, "cuts"):
+            frames.encode_audio(mix, work / "sound.aac", cuts=cuts)
+        else:
+            frames.encode_audio(mix, work / "sound.aac")
+        return film.f.commit_sound(work, k_snd, {"chapter": n, "samples": len(mix), "keys": len(tl.keys), "inputs": snd_inputs})
+    except BaseException:
+        film.f.discard_work(work)
+        raise
+
+
+async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict, k_pic: str,
+                        pic_inputs: dict[str, str]) -> Path:
+    """Render pic.mp4 and commit a picture cache entry with its chapter metadata."""
+    work = film.f.begin_frames(k_pic)
+    try:
+        async with film.cores:
+            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+        meta = {
+            "frames": frames.frame_count(tl),
+            "seconds": tl.seconds,
+            "keys": list(tl.keys),
+            "chapter": n,
+            "inputs": pic_inputs,
+            "sentences": [
+                {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
+                for s, (a, b) in zip(ch.sentences, tl.sentences)
+            ],
+            "screens": [
+                {
+                    "start": a,
+                    "end": b,
+                    "box": list(box),
+                    "labels": list(labels),
+                    "window": who,
+                    **({"view": list(view)} if view else {}),
+                    **({"to": list(to)} if to else {}),
+                }
+                for who, a, b, box, view, to in stage.standing(tl, drawings)
+                if (labels := screens.labels(drawings[who.split(":")[0]].screen))
+            ],
+        }
+        return film.f.commit_frames(work, k_pic, meta)
+    except BaseException:
+        film.f.discard_work(work)
+        raise
+
+
+async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spoken: list,
+                           t_speak: asyncio.Future, t_cast: asyncio.Future,
+                           sizes: dict[str, dict]) -> folder.ChapterRef:
+    """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
+    film.chapter_sizes[n] = sizes
+    prev_ref = film.f.made_from(n)
+    prev_pic_meta = prev_ref.pic / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
+    prev_snd_meta = prev_ref.sound / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
+    pic_key_parts, pic_inputs = _pic_input_digests(film.plan, n, ch, got, spoken, film.look, sizes)
+    k_pic = folder.key(*pic_key_parts)
+    pic_entry = film.f.cached_frames(k_pic)
+    if pic_entry is not None:
+        t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
+        t_frames = film.note_cached(f"ch{n} frames", [t_stage])
+        meta = json.loads((pic_entry / "meta.json").read_text())
+        seconds = meta.get("seconds", meta["frames"] / frames.FPS)
+        sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
+        keys = tuple(meta["keys"])
+        k_snd = sound_key(seconds, sentences, keys, spoken)
+        sound_entry = film.f.cached_sound(k_snd)
+        if sound_entry is None:
+            snd_inputs = _sound_input_digests(seconds, sentences, keys, spoken)
+            snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
+            tl_sound = stage.Timeline(seconds=seconds, sentences=sentences, keys=keys, look=film.look, tracks=())
+            t_audio = film.start_step(
+                f"ch{n} audio",
+                lambda: asyncio.to_thread(_build_sound, film, n, tl_sound, spoken, k_snd, snd_inputs),
+                [t_speak],
+                meta={"cached": False, "reason": snd_reason},
+            )
+            sound_entry = await t_audio
+        else:
+            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
+    else:
+        pic_reason = _diff_inputs(prev_pic_meta, pic_inputs)
+        drawings = {i: d for i, (_, d) in got.items()}
+        t_stage = film.start_step(
+            f"ch{n} stage",
+            lambda: asyncio.to_thread(
+                stage.stage,
+                ch,
+                film.plan,
+                drawings,
+                spoken,
+                film.look,
+                *((film.every,) if (film.every and film.plan.screens) else ()),
+            ),
+            [t_speak, t_cast],
+            meta={"cached": False, "reason": pic_reason},
+        )
+        tl = await t_stage
+        n_frames = frames.frame_count(tl)
+        k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
+        sound_entry = film.f.cached_sound(k_snd)
+        t_frames = film.start_step(
+            f"ch{n} frames",
+            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs),
+            [t_stage],
+            meta={"cached": False, "frame_ranges": [[0, n_frames]], "reason": pic_reason},
+        )
+        if sound_entry is None:
+            snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, spoken)
+            snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
+            t_audio = film.start_step(
+                f"ch{n} audio",
+                lambda: asyncio.to_thread(_build_sound, film, n, tl, spoken, k_snd, snd_inputs),
+                [t_stage],
+                meta={"cached": False, "reason": snd_reason},
+            )
+            pic_entry, sound_entry = await asyncio.gather(t_frames, t_audio)
+        else:
+            t_audio = film.note_cached(f"ch{n} audio", [t_stage])
+            pic_entry = await t_frames
+    ref = folder.ChapterRef(pic_entry, sound_entry)
+    file_info = {"cached": True, "reason": "cached"}
+
+    def publish_chapter() -> None:
+        with film.f.publish_lock():
+            cur_ref = film.f.made_from(n)
+            if cur_ref == ref:
+                frames.verify_pinned_tools()
+                return
+            if not isinstance(cur_ref, folder.ChapterRef):
+                file_reason = "missing"
+            else:
+                file_parts = []
+                if cur_ref.pic != pic_entry:
+                    file_parts.append("frames")
+                if cur_ref.sound != sound_entry:
+                    file_parts.append("audio")
+                file_reason = (", ".join(file_parts) + " changed") if file_parts else "mux changed"
+            file_info["cached"] = False
+            file_info["reason"] = file_reason
+            frames.verify_pinned_tools()
+            film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
+            n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
+            join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
+            join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
+            frames.join(*join_args, **join_kw)
+            frames.verify_pinned_tools()
+            film.f.made(n, ref)
+
+    t_file = film.start_step(
+        f"ch{n} file",
+        lambda: asyncio.to_thread(publish_chapter),
+        [t_frames, t_audio],
+        meta=lambda: file_info,
+    )
+    await t_file
+    film.file_steps[n] = t_file
+    return ref
+
+
+async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.Chapter, folder.ChapterRef]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
-    ch, text = await film.step(f"ch{n} write", asyncio.to_thread(write), ["plan"])
+    t_write = film.start_step(
+        f"ch{n} write",
+        lambda: asyncio.to_thread(write),
+        [film.plan_step],
+        meta={"cached": not fresh, "reason": "written by model" if fresh else "cached"},
+    )
+    ch, text = await t_write
     if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
         # a member the one chapter told its story without is left out of the plan, not written in (writers.kept)
         log({"what": "cast", "left out": story.left_out(film.plan, left)})
@@ -309,53 +733,74 @@ async def chapter(film: Film, n: int, write, fresh: bool = True) -> tuple[story.
         film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(film.plan, ch)
     ids = sorted(story.named(ch) & set(film.plan.cast))
-    said = asyncio.gather(*(film.say(n, t, p) for t, p in film.speaker.pairs(ch.sentences)))
-    spoken, got = await asyncio.gather(film.step(f"ch{n} speak", said, [f"ch{n} write"]),
-                                       film.step(f"ch{n} cast", film.cast_of(ids), [f"draw {i}" for i in ids]))
-    k = folder.key(story.plan_text(film.plan), str(n), text, *(got[i][0] for i in ids),
-                   *(film.plan.figures[f].source for f in sorted(set(ch.figures) - {""})),  # a figure's drawing too
-                   *([typed] if (typed := repr(sorted({(c.who, c.what, c.value) for c in film.every if c.verb == "point"
-                                                       and c.who.split(":")[0] in film.plan.screens}))) != "[]" else []),
-                   *(() if film.voice.is_local else (film.voice.cache_id(),)))
-    entry = film.f.cached_chapter(k) or await assemble(film, n, ch, {i: d for i, (_, d) in got.items()}, spoken, k)
-    if fresh or entry != film.f.made_from(n):  # a chapter whose text was edited is made again, even when kept
-        film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
-        await film.step(f"ch{n} file", asyncio.to_thread(frames.join, [entry / "pic.mp4"], [entry / "sound.m4a"],
-                                                         film.f / f"ch{n}.mp4"), [f"ch{n} frames", f"ch{n} audio"])
-        film.f.made(n, entry)
-    return ch, entry
+    pairs = film.speaker.pairs(ch.sentences)
+    said = asyncio.gather(*(film.say(n, t, p) for t, p in pairs))
+
+    def speak_meta() -> dict:
+        indices = sorted(
+            idx for idx, (t, p) in enumerate(pairs)
+            if (t if film.voice.is_local else (t, p)) in film.newly_spoken
+        )
+        if not indices:
+            return {"cached": True, "reason": "cached"}
+        return {
+            "cached": False,
+            "sentences": indices,
+            "reason": f"voice or sentence changed ({len(indices)} sentences)",
+        }
+
+    def cast_meta() -> dict:
+        all_cached = all(film.steps.get(f"draw {i}", (0, 0, [], False))[3] for i in ids)
+        return {"cached": all_cached, "reason": "cached" if all_cached else "cast compiled"}
+
+    draw_tasks = [film.drawings[film.plan.cast[i], film.plan.look] for i in ids]
+    t_speak = film.start_step(f"ch{n} speak", said, [t_write], meta=speak_meta)
+    t_cast = film.start_step(f"ch{n} cast", lambda: film.cast_of(ids), draw_tasks, meta=cast_meta)
+    spoken, got = await asyncio.gather(t_speak, t_cast)
+    film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
+    sizes = film.window_sizes if film.window_sizes is not None else window_sizes(film.plan, _every({n: (ch, text)}))
+    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes)
+    return ch, ref
 
 
-async def assemble(film: Film, n: int, ch, drawings, spoken, k: str) -> Path:
-    """Stage, then the picture and the sound at once, into a cache entry."""
-    tl = await film.step(f"ch{n} stage", asyncio.to_thread(stage.stage, ch, film.plan, drawings, spoken, film.look, *((film.every,) if film.every else ())),
-                         [f"ch{n} speak", f"ch{n} cast"])
-    work = film.f.begin_chapter(k)
+async def finish(film: Film, entries: list[Path | folder.ChapterRef]) -> None:
+    titles = [h.point for h in film.plan.heads]
+    want = folder.film_inputs(entries, titles)
+    after = [film.file_steps[k] for k in range(1, len(entries) + 1) if k in film.file_steps]
+    film_info = {"cached": True, "reason": "cached"}
 
-    async def picture():
-        async with film.cores:
-            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+    def publish_film() -> Path:
+        with film.f.publish_lock():
+            cur = film.f.film_made_from()
+            if cur == want:
+                frames.verify_pinned_tools()
+                return film.f / "film.mp4"
+            need_media = cur is None or cur.get("media") != want["media"]
+            if cur is None:
+                film_reason = "missing"
+            else:
+                changed = []
+                if cur.get("media") != want["media"]:
+                    changed.append("chapters")
+                if cur.get("manifest") != want["manifest"]:
+                    changed.append("manifest")
+                film_reason = (", ".join(changed) + " changed") if changed else "changed"
+            film_info["cached"] = False
+            film_info["reason"] = film_reason
+            frames.verify_pinned_tools()
+            film.f.film_made(None)
+            path = folder.deliver(film.f, entries, titles, join_media=need_media)
+            frames.verify_pinned_tools()
+            film.f.film_made(want)
+            return path
 
-    def audio():
-        mix, fx = sound.track(tl, spoken)
-        np.save(work / "fx.npy", fx)
-        frames.encode_audio(mix, work / "sound.m4a")
-
-    await asyncio.gather(film.step(f"ch{n} frames", picture(), [f"ch{n} stage"]),
-                         film.step(f"ch{n} audio", asyncio.to_thread(audio), [f"ch{n} stage"]))
-    return film.f.commit_chapter(work, k, {
-        "frames": frames.frame_count(tl), "keys": list(tl.keys), "chapter": n,  # chapter: for Folder.tidy
-        "sentences": [{"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
-                      for s, (a, b) in zip(ch.sentences, tl.sentences)],
-        "screens": [{"start": a, "end": b, "box": list(box), "labels": list(labels),
-                     "window": who, **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
-                    for who, a, b, box, view, to in stage.standing(tl, drawings)
-                    if (labels := screens.labels(drawings[who.split(":")[0]].screen))]})  # a window of no labels excuses none
-
-
-async def finish(film: Film, entries: list[Path]) -> None:
-    path = await film.step("film", asyncio.to_thread(folder.deliver, film.f, entries, [h.point for h in film.plan.heads]),
-                           [f"ch{k} file" for k in range(1, len(entries) + 1)])
+    t_film = film.start_step(
+        "film",
+        lambda: asyncio.to_thread(publish_film),
+        after,
+        meta=lambda: film_info,
+    )
+    path = await t_film
     say(f"film {path}")
     log(film.waited_on("film"))
 
@@ -409,8 +854,11 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
     voice_ = voice_of(voice)
     warm(voice_)
-    film, loop = Film(out, voice_), asyncio.get_running_loop()
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film, loop = Film(out, voice_), asyncio.get_running_loop()
         # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
         film.f.write("request.txt", request + "\n")
         if voice is not None:
@@ -429,8 +877,12 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
         heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
         try:
-            film.plan, text = await film.step("plan", asyncio.to_thread(once_more, lambda **k: writers.plan(
-                request, minutes, source, log=log, on_line=on_line, audience=audience, **k), "plan"))
+            film.plan_step = film.start_step(
+                "plan",
+                lambda: asyncio.to_thread(once_more, lambda **k: writers.plan(
+                    request, minutes, source, log=log, on_line=on_line, audience=audience, **k), "plan"),
+            )
+            film.plan, text = await film.plan_step
         except story.Refusal as r:
             raise given_up("the plan's", r) from None
         film.plan, text = writers.named_look(film.plan, text, minutes, request)  # as Reading read it: a drawing begun is kept
@@ -463,8 +915,27 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                     if (exc := t.exception()) is not None:
                         raise exc
             await tasks[0]
+        frames.verify_pinned_tools()
         say(f"first {film.f / 'ch1.mp4'}")
-        done = await asyncio.gather(*tasks)
+        done = list(await asyncio.gather(*tasks))
+        if len(done) > 1 and film.plan.screens:
+            film.every = tuple(c for ch, _ in done for s in ch.sentences for c in s.changes)
+            film.window_sizes = window_sizes(film.plan, film.every)
+            stale = [
+                (n, ch)
+                for n, (ch, _) in enumerate(done, 1)
+                if any(
+                    film.window_sizes.get(sid) != film.chapter_sizes.get(n, {}).get(sid)
+                    for sid in (story.named(ch) & set(film.plan.screens))
+                )
+            ]
+            if stale:
+                refreshed = await asyncio.gather(*(
+                    _produce_chapter(film, n, ch, *film.chapter_ready[n], film.window_sizes)
+                    for n, ch in stale
+                ))
+                for (n, ch), entry in zip(stale, refreshed):
+                    done[n - 1] = (ch, entry)
         if len(done) > 1:
             try:
                 story.check_cast(film.plan, [story.named(ch) for ch, _ in done])
@@ -478,7 +949,10 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
         if not film.voice.is_local:
             log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
     finally:
-        film.close()
+        exc = sys.exc_info()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(*exc)
 
 
 FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
@@ -690,8 +1164,11 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     folder_of(root)  # no folder: one line, before a writer is started
     voice_ = folder_voice(root)
     warm(voice_)
-    film = Film(root, voice_)
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film = Film(root, voice_)
         plan = film.plan = film.f.plan()
         if not 1 <= n <= len(plan.heads):
             raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
@@ -756,6 +1233,7 @@ async def redo(root: Path, n: int, note: str | None) -> None:
         if lints:  # the last line: `film lint` of the film as written, beside the chapters' second production
             line = asyncio.ensure_future(asyncio.to_thread(summary, lints, ch, said))
         film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
+        film.window_sizes = window_sizes(film.plan, film.every)
         done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
         await finish(film, [e for _, e in done])
         if not film.voice.is_local:
@@ -764,7 +1242,10 @@ async def redo(root: Path, n: int, note: str | None) -> None:
             say(await line)
             lints.flush()
     finally:
-        film.close()
+        exc = sys.exc_info()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(*exc)
 
 
 def _first(e: BaseException) -> str:
@@ -789,7 +1270,7 @@ def summary(lints: Lints, ch: story.Chapter, said: dict) -> str:
     return " | ".join(parts).replace("\n", " ")
 
 
-def from_disk(f: Folder, only: int | None = None, held: bool = False):
+def from_disk(f: Folder, only: int | None = None, held: bool = False, compile_drawings: bool = True):
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
     with the parser's message and its line, before anything is written. `held` (render) holds the film to
@@ -843,7 +1324,10 @@ def from_disk(f: Folder, only: int | None = None, held: bool = False):
             except story.Refusal as r:
                 log(f"film: note: {r.reason}")
     used = set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)
-    drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+    if compile_drawings:
+        drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+    else:
+        drawn = {i: read(f"cast/{i}.txt") for i in sorted(used - set(plan.screens))}
     return plan, chapters, drawn
 
 
@@ -885,16 +1369,22 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
     else:
         voice_ = folder_voice(root)
     plan, chapters, drawn = from_disk(f, only, held=True)
-    film = Film(root, voice_)
+    tools_cm = frames.pin_tools()
+    tools_cm.__enter__()
+    film = None
     try:
+        film = Film(root, voice_, f=f)
         film.plan, film.look = plan, cast.look(plan)
         film.every = _every(from_disk(film.f)[1] if only else chapters)
+        film.window_sizes = window_sizes(plan, film.every)
         for i in sorted(set().union(*(story.named(ch) for ch, _ in chapters.values())) & set(plan.cast)):
             film.draw(plan.cast[i], plan, drawn.get(i))
         done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
         if voice is not None and only is None:
+            frames.verify_pinned_tools()
             film.f.write("voice.txt", voice_.format() + "\n")
         if only:
+            frames.verify_pinned_tools()
             say(f"chapter {film.f / f'ch{only}.mp4'}")
         else:
             await finish(film, [e for _, e in done])
@@ -902,7 +1392,10 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             say(f"elevenlabs characters newly paid for: {film.speaker.paid}")
         film.f.tidy(len(plan.heads))
     finally:
-        film.close()
+        exc = sys.exc_info()
+        if film is not None:
+            film.close()
+        tools_cm.__exit__(*exc)
 
 
 def staged(root: Path, voices: bool = False) -> list[tuple]:
@@ -979,6 +1472,126 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     say(f"still {out}")
 
 
+def _built_chapter_ref(f: Folder, n: int) -> folder.ChapterRef | None:
+    """Read-only lookup of the ChapterRef chN.mp4 was built from, without mutating mtimes or requiring matching tool wrappers."""
+    p = f.cache / f"ch{n}.from"
+    if not (p.is_file() and (f.root / f"ch{n}.mp4").is_file()):
+        return None
+    try:
+        data = json.loads(p.read_text())
+        if not isinstance(data, dict) or "pic" not in data or "sound" not in data:
+            return None
+        pic = f.cache / "frames" / data["pic"]
+        snd = f.cache / "sound" / data["sound"]
+    except (OSError, ValueError, TypeError):
+        return None
+    if not (f._entry_complete(pic, "frames") and f._entry_complete(snd, "sound")):
+        return None
+    return folder.ChapterRef(pic, snd)
+
+
+def _cached_drawing_readonly(f: Folder, text: str, member: story.Member) -> cast.Drawing | None:
+    """Read a compiled drawing from .cache/drawings without ever compiling or writing."""
+    path = f.cache / "drawings" / f"{f.drawing_key(text, member)}.pickle"
+    if not path.is_file():
+        return None
+    try:
+        return pickle.loads(path.read_bytes())
+    except (OSError, pickle.UnpicklingError, EOFError):
+        return None
+
+
+def _input_diff(recorded: object, current: dict[str, str], ignore: set[str]) -> list[str]:
+    if not isinstance(recorded, dict):
+        return ["metadata"]
+    return [k for k, v in current.items() if k not in ignore and recorded.get(k) != v]
+
+
+def inspect_film(root: Path, only: int | None = None) -> None:
+    """Strictly read-only JSON dump of per-frame SVG digests and sound sample digests for built chapters.
+    Speaks nothing, compiles nothing into .cache, writes nothing, and refuses plainly if not built for current text."""
+    f = folder_of(root)
+    voice = folder_voice(root)
+    plan, chapters, drawn = from_disk(f, only, compile_drawings=False)
+    if only is not None and plan.screens:
+        all_chapters = from_disk(f, None, compile_drawings=False)[1]
+    else:
+        all_chapters = chapters
+    look = cast.look(plan)
+    every = _every(all_chapters) if plan.screens else ()
+    sizes = window_sizes(plan, every) if plan.screens else {}
+    speaker = Speaker(f, voice)
+
+    out_chapters, refs = [], []
+    for n, (ch, _) in chapters.items():
+        used = sorted(story.named(ch) & set(plan.cast))
+        d: dict[str, cast.Drawing] = {}
+        got: dict[str, tuple[str, cast.Drawing]] = {}
+        for i in used:
+            if i in plan.screens:
+                sc_d = screens.drawing(plan.screens[i])
+                d[i], got[i] = sc_d, ("\n".join(plan.screens[i].source) + "\n", sc_d)
+            else:
+                compiled = _cached_drawing_readonly(f, drawn[i], plan.cast[i])
+                if compiled is None:
+                    raise refused(f"chapter {n} is missing cached drawing for {i}; run: film render {root}")
+                d[i], got[i] = compiled, (drawn[i], compiled)
+
+        said: list[words.Spoken] = []
+        for idx, (text, prev) in enumerate(speaker.pairs(ch.sentences)):
+            sp = words.load_cached_speech(
+                text, story.split_words(text), f.cache / "voice", voice=voice, previous_text=prev,
+            )
+            if sp is None:
+                raise refused(f"chapter {n} sentence {idx + 1} has no cached speech; run: film render {root}")
+            said.append(sp)
+
+        ref = _built_chapter_ref(f, n)
+        if ref is None:
+            raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
+
+        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes)
+        pic_meta = json.loads((ref.pic / "meta.json").read_text())
+        if diff := _input_diff(pic_meta.get("inputs"), pic_inputs, {"film-raster", "ffmpeg"}):
+            raise refused(
+                f"chapter {n} is not built for the current text ({', '.join(diff)} changed); run: film render {root}"
+            )
+
+        stage_drawings = dict(d)
+        tl = stage.stage(ch, plan, stage_drawings, said, look, *((every,) if (every and plan.screens) else ()))
+        snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, said)
+        snd_meta = json.loads((ref.sound / "meta.json").read_text())
+        if diff := _input_diff(snd_meta.get("inputs"), snd_inputs, {"ffmpeg"}):
+            raise refused(
+                f"chapter {n} sound is not built for the current text ({', '.join(diff)} changed); run: film render {root}"
+            )
+
+        count = frames.frame_count(tl)
+        svg_hashes = [
+            hashlib.sha256(stage.frame(tl, stage_drawings, i).encode()).hexdigest()[:16]
+            for i in range(count)
+        ]
+        mix, fx = sound.track(tl, said)
+        out_chapters.append({
+            "chapter": ch.n,
+            "frames": count,
+            "svg_hashes": svg_hashes,
+            "sound_samples": len(mix),
+            "sound_sha256": hashlib.sha256(mix.tobytes()).hexdigest(),
+            "fx_sha256": hashlib.sha256(fx.tobytes()).hexdigest(),
+        })
+        refs.append(ref)
+
+    if only is None:
+        titles = [h.point for h in plan.heads]
+        want = folder.film_inputs(refs, titles)
+        prev = f.film_made_from()
+        if prev is None or prev.get("manifest") != want["manifest"] or prev.get("has_sfx") != want["has_sfx"]:
+            raise refused(f"film is not built for the current text (film.mp4/film.json missing or stale); run: film render {root}")
+
+    say(json.dumps({"chapters": out_chapters}))
+
+
 def _leave(code: int) -> None:
     """Flush output, run exit hooks, and exit without waiting on stalled threads."""
     sys.stdout.flush()
@@ -1019,6 +1632,9 @@ def main(argv=None) -> int:
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--json", action="store_true", help="the findings as a list of objects")
+    r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
     r = sub.add_parser("score", help="lint's findings and measured numbers in eight dimensions, and what the film "
                                      "shows; with --against, better, same or worse than a saved card. Exit 0 same or "
                                      "better, 1 worse or shows less, 2 could not compare")
@@ -1090,6 +1706,8 @@ def main(argv=None) -> int:
             await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":
             await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
+        elif a.command == "inspect":
+            await asyncio.to_thread(inspect_film, a.film, a.chapter)
         else:
             await redo(a.film, a.chapter, a.note)
 
@@ -1100,7 +1718,7 @@ def main(argv=None) -> int:
         if isinstance(e.code, str):
             log(e.code)
         code = e.code if isinstance(e.code, int) else 1
-    except words.VoiceError as e:  # plain one-line refusal from the voice layer (no key, bad alignment, HTTP/TLS)
+    except (words.VoiceError, frames.ToolChangedError) as e:  # plain one-line refusal (voice layer or replaced tool)
         log(f"film: {e}")
         code = 1
     except Exception as e:

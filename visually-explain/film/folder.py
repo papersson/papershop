@@ -8,16 +8,24 @@ keyed by the text they were made from and the code that made them. It lives in t
 """
 from __future__ import annotations
 
+import contextlib
+import errno
+import fcntl
 import functools
 import hashlib
+import inspect
+import io
 import json
 import math
 import os
 import pickle
 import shutil
+import stat
 import tempfile
+import threading
 import time
 import wave
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -28,26 +36,192 @@ from .pictures import frames
 HELPERS = ["voice pool (film.words) kept warm between films, idle for at most 30 minutes"]
 _CODE = Path(__file__).parent
 
+DRAWING_CODE = ("cast.py", "story.py")
+FRAMES_CODE = (
+    "cast.py",
+    "figure.py",
+    "pictures/figure.py",
+    "pictures/frames.py",
+    "pictures/raster.c",
+    "pictures/stage.py",
+    "screens.py",
+    "story.py",
+)
+SOUND_CODE = ("pictures/frames.py", "sound.py")
+JOIN_CODE = ("pictures/frames.py",)
+FILM_CODE = ("folder.py", "pictures/frames.py")
+
 
 @functools.cache
-def code() -> str:
-    """What the pictures and sound are made by: a cached chapter from older code is not reused."""
+def code_for(*relpaths: str) -> str:
+    """SHA-256[:16] of the named source files under film/: each result hashes only what it runs."""
     h = hashlib.sha256()
-    for p in sorted([*_CODE.rglob("*.py"), _CODE / "pictures" / "raster.c"]):
-        h.update(p.name.encode() + p.read_bytes())
+    for rel in sorted(set(relpaths)):
+        p = _CODE / rel
+        h.update(rel.encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()[:16]
 
 
-def key(*texts: str) -> str:
-    return hashlib.sha256(json.dumps([code(), *texts]).encode()).hexdigest()[:32]
+@functools.cache
+def fonts_digest(names: tuple[str, ...] | None = None) -> str:
+    """SHA-256[:16] of the film's font bytes (all .otf under film/fonts/ unless named)."""
+    fonts_dir = _CODE / "fonts"
+    paths = [fonts_dir / n for n in sorted(names)] if names is not None else sorted(fonts_dir.glob("*.otf"))
+    h = hashlib.sha256()
+    for p in paths:
+        h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def tool_id(name: str) -> str:
+    """Cheap stable identity of an external binary (film-raster, ffmpeg), pinned once per build
+    to the same resolved absolute path that frames executes."""
+    return frames.tool_id(name)
+
+
+tool_id.cache_clear = frames.clear_tool_cache
+
+
+@functools.cache
+def code() -> str:
+    """Render-path code fingerprint (excludes judge, score, lint, checked, writers, prompts)."""
+    return code_for(*FRAMES_CODE, *SOUND_CODE, "folder.py")
+
+
+def key(*parts: object) -> str:
+    return hashlib.sha256(json.dumps(list(parts)).encode()).hexdigest()[:32]
+
+
+def _same_bytes(path: Path, raw: bytes) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size != len(raw):
+        return False
+    try:
+        return path.read_bytes() == raw
+    except OSError:
+        return False
 
 
 def put(path: Path, data: bytes | str) -> Path:
+    raw = data.encode() if isinstance(data, str) else data
+    if _same_bytes(path, raw):
+        return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_bytes(data.encode() if isinstance(data, str) else data)
-    os.replace(tmp, path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
+
+
+def _accepts_kw(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _mux_key() -> str:
+    return key(code_for(*JOIN_CODE), tool_id("ffmpeg"))
+
+
+@dataclass(frozen=True)
+class ChapterRef:
+    """Separate kept picture and sound cache entries for one chapter."""
+    pic: Path
+    sound: Path
+
+    @property
+    def name(self) -> str:
+        return json.dumps({"mux": _mux_key(), "pic": self.pic.name, "sound": self.sound.name}, sort_keys=True)
+
+
+def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
+    """Return (meta_path, pic_path, audio_path, fx_path) for either a ChapterRef or a legacy chapter Path."""
+    if isinstance(e, ChapterRef):
+        return e.pic / "meta.json", e.pic / "pic.mp4", e.sound / "sound.aac", e.sound / "fx.npy"
+    audio = e / "sound.aac" if (e / "sound.aac").exists() else e / "sound.m4a"
+    return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _valid_frames_meta(meta: object) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    if not (_is_int(meta.get("frames")) and meta["frames"] >= 1):
+        return False
+    if "seconds" in meta and not (_is_num(meta["seconds"]) and meta["seconds"] > 0):
+        return False
+    keys = meta.get("keys")
+    if not isinstance(keys, list) or not all(_is_num(k) for k in keys):
+        return False
+    sents = meta.get("sentences")
+    if not isinstance(sents, list):
+        return False
+    for s in sents:
+        if not isinstance(s, dict):
+            return False
+        if not isinstance(s.get("text"), str) or not _is_num(s.get("start")) or not _is_num(s.get("end")):
+            return False
+        if not isinstance(s.get("introduces"), list):
+            return False
+    if "screens" in meta and not isinstance(meta["screens"], list):
+        return False
+    return True
+
+
+def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
+    """Return (valid, needs_fx) for a sound cache entry's metadata."""
+    if not isinstance(meta, dict):
+        return False, False
+    if not (_is_int(meta.get("samples")) and meta["samples"] >= 0):
+        return False, False
+    keys = meta.get("keys")
+    if _is_int(keys) and keys >= 0:
+        return True, keys > 0
+    return False, False
+
+
+_INIT_PREFIX = ".init-"
+_WORK_PREFIX = ".work-"
+
+
+def _try_remove_work(p: Path, when: float, cut: float) -> None:
+    """Remove an abandoned work directory iff no live process holds its flock.
+    Age alone never marks a locked work directory as abandoned."""
+    lock_path = p / ".lock"
+    try:
+        lf = open(lock_path, "r+b")
+    except FileNotFoundError:
+        if when < cut:
+            shutil.rmtree(p, ignore_errors=True)
+        return
+    except OSError:
+        return
+    try:
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        shutil.rmtree(p, ignore_errors=True)
+    finally:
+        try:
+            lf.close()
+        except OSError:
+            pass
 
 
 class Folder:
@@ -56,6 +230,9 @@ class Folder:
         self.root.mkdir(parents=True, exist_ok=True)
         self.cache = self.root / ".cache"
         self.t0 = time.monotonic()
+        self.compiled_drawings: set[str] = set()
+        self._work_locks: dict[Path, object] = {}
+        self._work_lock_guard = threading.Lock()
 
     def __truediv__(self, name: str) -> Path:
         return self.root / name
@@ -63,11 +240,28 @@ class Folder:
     def write(self, name: str, text: str) -> Path:
         return put(self.root / name, text)
 
-    def time(self, step: str, start: float, end: float, after: list[str]) -> None:
-        """One line of times.jsonl: seconds since the film began, and the steps this one waited for."""
+    @contextlib.contextmanager
+    def publish_lock(self):
+        """Serialize chapter and film publication transactions on this film folder via flock in .cache/."""
+        self.cache.mkdir(parents=True, exist_ok=True)
+        with open(self.cache / ".publish.lock", "a+b") as lf:
+            fcntl.flock(lf, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+
+    def time(self, step: str, start: float, end: float, after: list[str], **extra) -> None:
+        """One line of times.jsonl: seconds since the film began, dependencies, and optional work metadata."""
+        rec = {
+            "step": step,
+            "start": round(start - self.t0, 3),
+            "end": round(end - self.t0, 3),
+            "after": after,
+            **extra,
+        }
         with open(self.root / "times.jsonl", "a") as f:
-            f.write(json.dumps({"step": step, "start": round(start - self.t0, 3), "end": round(end - self.t0, 3),
-                                "after": after}) + "\n")
+            f.write(json.dumps(rec) + "\n")
 
     def plan(self) -> story.Plan:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
@@ -76,10 +270,14 @@ class Folder:
         drawings = {p.stem: p.read_bytes().decode() for p in sorted((self.root / "cast").glob("*.svg"))}  # CRLF kept, as from_disk
         return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
 
+    def drawing_key(self, text: str, member: story.Member) -> str:
+        return key(code_for(*DRAWING_CODE), text, repr(member))
+
     def drawing(self, text: str, member: story.Member) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
         is accepted here: the drawing works, and nobody waits for a better one."""
-        path = self.cache / "drawings" / f"{key(text, repr(member))}.pickle"
+        k = self.drawing_key(text, member)
+        path = self.cache / "drawings" / f"{k}.pickle"
         try:
             return pickle.loads(path.read_bytes())
         except (OSError, pickle.UnpicklingError, EOFError):
@@ -91,72 +289,236 @@ class Folder:
                 raise
             d = r.drawing
         put(path, pickle.dumps(d))
+        self.compiled_drawings.add(k)
         return d
 
-    def made(self, n: int, entry: Path | None) -> None:
+    def made(self, n: int, entry: Path | ChapterRef | None) -> None:
         """Record the entry chN.mp4 is made from; None, before it is replaced, so that a run killed while
         replacing it leaves no record, and the next run makes it again."""
         put(self.cache / f"ch{n}.from", entry.name if entry else "")
 
-    def made_from(self, n: int) -> Path | None:
-        """The cache entry chN.mp4 was last made from, if the file is there and was made whole."""
+    def made_from(self, n: int) -> Path | ChapterRef | None:
+        """The cache entry chN.mp4 was last made from, if the file is there and was made whole
+        with the current mux code and ffmpeg."""
         p = self.cache / f"ch{n}.from"
         name = p.read_text() if p.exists() and (self.root / f"ch{n}.mp4").exists() else ""
-        return self.cache / "chapters" / name if name else None
+        if not name:
+            return None
+        if name.startswith("{"):
+            try:
+                data = json.loads(name)
+                if data.get("mux") != _mux_key():
+                    return None
+                return ChapterRef(self.cache / "frames" / data["pic"], self.cache / "sound" / data["sound"])
+            except (ValueError, KeyError, TypeError):
+                return None
+        return self.cache / "chapters" / name
 
-    def cached_chapter(self, k: str) -> Path | None:
-        entry = self.cache / "chapters" / k
+    def film_made(self, record: dict | None) -> None:
+        """Record what film.mp4, film.json and sfx.wav were made from; None while replacing them."""
+        put(self.cache / "film.from", json.dumps(record, sort_keys=True) if record else "")
+
+    def film_made_from(self) -> dict | None:
+        """The record film.mp4 and film.json were last made from, if all expected outputs exist."""
+        p = self.cache / "film.from"
+        if not (p.exists() and (self.root / "film.mp4").exists() and (self.root / "film.json").exists()):
+            return None
+        raw = p.read_text()
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if data.get("has_sfx") and not (self.root / "sfx.wav").exists():
+            return None
+        if not data.get("has_sfx") and (self.root / "sfx.wav").exists():
+            return None
+        return data
+
+    def _entry_complete(self, entry: Path, bucket: str) -> bool:
+        if not entry.is_dir():
+            return False
+        try:
+            meta = json.loads((entry / "meta.json").read_text())
+        except (OSError, ValueError):
+            return False
+        if bucket == "frames":
+            return (entry / "pic.mp4").is_file() and _valid_frames_meta(meta)
+        if bucket == "sound":
+            ok, needs_fx = _valid_sound_meta(meta)
+            if not ok or not (entry / "sound.aac").is_file():
+                return False
+            return (entry / "fx.npy").is_file() if needs_fx else True
+        return False
+
+    def _cached_entry(self, bucket: str, k: str) -> Path | None:
+        entry = self.cache / bucket / k
         try:
             os.utime(entry)  # in use: the newest are what `tidy` keeps
         except FileNotFoundError:  # never made, or removed by another run meanwhile: made (again) here
             return None
-        return entry if (entry / "meta.json").exists() else None
+        return entry if self._entry_complete(entry, bucket) else None
 
-    def begin_chapter(self, k: str) -> Path:
-        """A fresh folder for a chapter's pic.mp4, sound.m4a, fx.npy and meta.json; commit_chapter makes
-        it the cache entry in one rename."""
-        (self.cache / "chapters").mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix=f".{k}.", dir=self.cache / "chapters"))
+    def _begin_entry(self, bucket: str, k: str) -> Path:
+        bucket_dir = self.cache / bucket
+        bucket_dir.mkdir(parents=True, exist_ok=True)
+        init_work = Path(tempfile.mkdtemp(prefix=f"{_INIT_PREFIX}{k}.", dir=bucket_dir))
+        lf = None
+        try:
+            lf = open(init_work / ".lock", "wb")
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            work = init_work.with_name(f"{_WORK_PREFIX}{init_work.name.removeprefix(_INIT_PREFIX)}")
+            os.rename(init_work, work)
+        except BaseException:
+            if lf is not None:
+                try:
+                    lf.close()
+                except OSError:
+                    pass
+            shutil.rmtree(init_work, ignore_errors=True)
+            raise
+        with self._work_lock_guard:
+            self._work_locks[work] = lf
+        return work
+
+    def _release_work_lock(self, work: Path, unlink_under: Path | None = None) -> None:
+        with self._work_lock_guard:
+            lf = self._work_locks.pop(work, None)
+        if unlink_under is not None:
+            try:
+                (unlink_under / ".lock").unlink(missing_ok=True)
+            except OSError:
+                pass
+        if lf is not None:
+            try:
+                lf.close()
+            except OSError:
+                pass
+
+    def discard_work(self, work: Path) -> None:
+        """Delete an uncommitted work directory while still holding its lock, then release the lock."""
+        shutil.rmtree(work, ignore_errors=True)
+        self._release_work_lock(work)
+
+    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
+        try:
+            frames.verify_pinned_tools()
+            put(work / "meta.json", json.dumps(meta))
+            if not self._entry_complete(work, bucket):
+                shutil.rmtree(work, ignore_errors=True)
+                raise ValueError(f"cannot commit incomplete {bucket} cache entry {k}")
+            final = self.cache / bucket / k
+            try:
+                os.rename(work, final)
+            except OSError as e:
+                shutil.rmtree(work, ignore_errors=True)
+                if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+                # A second run on this folder may have won the rename; accept it only if it is complete.
+                if not self._entry_complete(final, bucket):
+                    raise RuntimeError(f"cache entry {final} already exists but is incomplete") from e
+                return final
+            self._release_work_lock(work, unlink_under=final)
+            return final
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)
+            raise
+        finally:
+            self._release_work_lock(work)
+
+    def cached_frames(self, k: str) -> Path | None:
+        return self._cached_entry("frames", k)
+
+    def begin_frames(self, k: str) -> Path:
+        return self._begin_entry("frames", k)
+
+    def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
+        return self._commit_entry("frames", work, k, meta)
+
+    def cached_sound(self, k: str) -> Path | None:
+        return self._cached_entry("sound", k)
+
+    def begin_sound(self, k: str) -> Path:
+        return self._begin_entry("sound", k)
+
+    def commit_sound(self, work: Path, k: str, meta: dict) -> Path:
+        return self._commit_entry("sound", work, k, meta)
 
     def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
-        """What runs leave behind in the chapter cache: a killed run's work folders, and entries no chapter
+        """What runs leave behind in the caches: a killed run's work folders, and entries no chapter
         file is made from, beyond the `keep` newest of each chapter (an edit is often taken back). Only what
         has not been touched for `old` seconds, so a run beside this one keeps what it is making or using; a
         folder another run removes meanwhile is passed over."""
-        root, cut = self.cache / "chapters", time.time() - old
-        used = {self.made_from(n) for n in range(1, chapters + 1)}
+        cut = time.time() - old
+        used: set[Path] = set()
+        for n in range(1, chapters + 1):
+            ref = self.made_from(n)
+            if isinstance(ref, ChapterRef):
+                used.add(ref.pic)
+                used.add(ref.sound)
+            elif ref is not None:
+                used.add(ref)
 
         def seen(p):  # (when last touched, its chapter), or None for a folder gone meanwhile
             try:
                 when = p.stat().st_mtime
             except OSError:
                 return None
-            try:  # an entry says its chapter (make.assemble); one from before that is counted on its own
+            try:
                 return when, None if p.name.startswith(".") else json.loads((p / "meta.json").read_text()).get("chapter")
             except (OSError, ValueError):
                 return when, None
 
-        spare = sorted(((p, s) for p in (root.iterdir() if root.is_dir() else ()) if p not in used and (s := seen(p))),
-                       key=lambda e: -e[1][0])
-        count = {}
-        for p, (when, n) in spare:
-            count[n] = count.get(n, 0) + (not p.name.startswith("."))
-            if (p.name.startswith(".") or count[n] > keep) and when < cut:
-                shutil.rmtree(p, ignore_errors=True)
+        for bucket in ("chapters", "frames", "sound"):
+            root = self.cache / bucket
+            if not root.is_dir():
+                continue
+            spare = sorted(
+                (
+                    (p, s)
+                    for p in root.iterdir()
+                    if p not in used and not p.name.startswith(_INIT_PREFIX) and (s := seen(p))
+                ),
+                key=lambda e: -e[1][0],
+            )
+            count = {}
+            for p, (when, n) in spare:
+                if p.name.startswith("."):
+                    _try_remove_work(p, when, cut)
+                    continue
+                count[n] = count.get(n, 0) + 1
+                if count[n] > keep and when < cut:
+                    shutil.rmtree(p, ignore_errors=True)
 
-    def commit_chapter(self, work: Path, k: str, meta: dict) -> Path:
-        put(work / "meta.json", json.dumps(meta))
-        final = self.cache / "chapters" / k
-        try:
-            os.rename(work, final)
-        except OSError:  # a second run on this folder made the same chapter first; it is the same
-            shutil.rmtree(work)
-        return final
+
+def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
+    """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
+    parts = [_entry_paths(e) for e in entries]
+    meta_bytes = [meta_p.read_bytes() for meta_p, _, _, _ in parts]
+    metas = [json.loads(b) for b in meta_bytes]
+    has_sfx = any(m.get("keys") for m in metas)
+    media = key(
+        code_for(*JOIN_CODE),
+        tool_id("ffmpeg"),
+        [[e.pic.name, e.sound.name] if isinstance(e, ChapterRef) else [e.name] for e in entries],
+    )
+    manifest = key(
+        code_for(*FILM_CODE),
+        [hashlib.sha256(b).hexdigest() for b in meta_bytes],
+        [e.sound.name if isinstance(e, ChapterRef) else e.name for e in entries] if has_sfx else [],
+        list(titles),
+    )
+    return {"media": media, "manifest": manifest, "has_sfx": has_sfx}
 
 
-def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
-    """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first."""
-    metas = [json.loads((e / "meta.json").read_text()) for e in entries]
+def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str], *, join_media: bool = True) -> Path:
+    """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first.
+    When `join_media` is False, updates only film.json/sfx.wav and leaves film.mp4 untouched."""
+    parts = [_entry_paths(e) for e in entries]
+    metas = [json.loads(meta_p.read_text()) for meta_p, _, _, _ in parts]
     chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
         chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
@@ -166,18 +528,38 @@ def deliver(folder: Folder, entries: list[Path], titles: list[str]) -> Path:
         shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
         # them on whole frames
         t += m["frames"] / frames.FPS
-    fx = np.concatenate([_fit(np.load(e / "fx.npy"), m["frames"]) for e, m in zip(entries, metas)])
     if sounds:
+        fx_parts = []
+        for (_, _, _, fx_p), m in zip(parts, metas):
+            if m["keys"]:
+                if not fx_p.is_file():
+                    raise FileNotFoundError(f"missing key-click effects track {fx_p}")
+                fx_parts.append(_fit(np.load(fx_p), m["frames"]))
+            else:
+                fx_parts.append(np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32))
+        fx = np.concatenate(fx_parts)
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
-        tmp = folder / ".sfx.wav.tmp"
-        with wave.open(str(tmp), "wb") as w:
-            w.setnchannels(1), w.setsampwidth(2), w.setframerate(words.RATE), w.writeframes(pcm)
-        os.replace(tmp, folder / "sfx.wav")
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(words.RATE)
+            w.writeframes(pcm)
+        put(folder / "sfx.wav", buf.getvalue())
+    else:
+        (folder / "sfx.wav").unlink(missing_ok=True)
     manifest = {"chapters": chapters, "sentences": sentences, "sounds": sounds, "helpers": HELPERS}
     if shown := windows(shown):  # a film without a window writes exactly what it did before
         manifest["screens"] = shown
     folder.write("film.json", json.dumps(manifest, indent=1))
-    frames.join([e / "pic.mp4" for e in entries], [e / "sound.m4a" for e in entries], folder / "film.mp4")
+    if join_media:
+        pics = [pic_p for _, pic_p, _, _ in parts]
+        auds = [aud_p for _, _, aud_p, _ in parts]
+        counts = [m["frames"] for m in metas]
+        if _accepts_kw(frames.join, "frame_counts"):
+            frames.join(pics, auds, folder / "film.mp4", frame_counts=counts)
+        else:
+            frames.join(pics, auds, folder / "film.mp4")
     return folder / "film.mp4"
 
 

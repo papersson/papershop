@@ -1,0 +1,15 @@
+title visually-explain/film
+heading To change a step, open its file
+column
+field start | Command and build | readonly |
+field asking | Model calls | readonly |
+field wording | What models are told | readonly |
+field checking | Plan and chapter checks | readonly |
+field drawings | Drawings and windows | readonly |
+field voice | Voice | readonly |
+column
+field timing | Timeline, layout, camera | readonly |
+field figures | Figures and cards | readonly |
+field video | Frames | readonly |
+field audio | Sound | readonly |
+field storing | Cache and delivery | readonly |

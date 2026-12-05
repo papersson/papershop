@@ -217,3 +217,233 @@ def test_a_pool_whose_voice_cannot_start_says_so(monkeypatch):
         words.SOCKET.unlink(missing_ok=True)
         pool.kill()
         shutil.rmtree(tmp_path)
+
+
+def test_pool_socket_depends_only_on_pool_code(tmp_path):
+    """Editing finish/align or ElevenLabs helpers keeps the pool socket name; editing pool code changes it."""
+    import importlib.util
+
+    def load_code(src_text: str, name: str) -> str:
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            return mod.CODE
+        finally:
+            sys.modules.pop(name, None)
+
+    orig = words.Path(words.__file__).read_text()
+    base = load_code(orig, "words_base")
+    assert base == words.CODE
+
+    # Changing non-pool code (finish/align / ElevenLabs) leaves CODE unchanged
+    edited_non_pool = orig.replace("ELEVEN_DEFAULT = \"spuds\"", "ELEVEN_DEFAULT = \"spuds\"  # edited", 1)
+    edited_non_pool = edited_non_pool.replace("LAG = 0.040", "LAG = 0.045", 1)
+    assert load_code(edited_non_pool, "words_non_pool") == base
+
+    # Changing pool code (SPEED or Voice) changes CODE
+    edited_pool = orig.replace("SPEED = 0.95", "SPEED = 0.96", 1)
+    assert load_code(edited_pool, "words_pool") != base
+
+
+def test_raw_speech_ignores_finish_align_while_processed_speech_follows_it(monkeypatch, tmp_path):
+    """Raw speech cache key stays fixed when finish/align changes; processed key and spoken digest change."""
+    calls = fake_voice(monkeypatch, tmp_path / "pool")
+    keep = tmp_path / "film" / ".cache" / "voice"
+    text, ws = "one two three", ("one", "two", "three")
+    raw_before = words.raw_key(text)
+    proc_before = words.processed_key(text)
+    s1 = words.speak(text, ws, keep)
+    d1 = words.spoken_digest(s1)
+    assert calls == [text]
+
+    monkeypatch.setattr(words, "LAG", words.LAG + 0.015)
+    words.process_code.cache_clear()
+    try:
+        assert words.raw_key(text) == raw_before
+        assert words.processed_key(text) != proc_before
+        s2 = words.speak(text, ws, keep)
+        assert calls == [text]  # raw audio reused without calling the voice pool
+        assert words.spoken_digest(s2) != d1
+    finally:
+        words.process_code.cache_clear()
+
+
+def test_local_raw_key_tracks_synth_constants_and_voice_source_only(monkeypatch, tmp_path):
+    """Local raw_key tracks STEP, RATE, and Voice source, but ignores unrelated edits to words.py."""
+    import importlib.util
+
+    def eval_mod(src_text: str, name: str, fn):
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            return fn(mod)
+        finally:
+            sys.modules.pop(name, None)
+
+    text = "Two keys share one slot."
+    base_key = words.raw_key(text)
+
+    monkeypatch.setattr(words, "STEP", words.STEP + 100)
+    assert words.raw_key(text) != base_key
+    monkeypatch.undo()
+
+    monkeypatch.setattr(words, "RATE", words.RATE + 1000)
+    assert words.raw_key(text) != base_key
+    monkeypatch.undo()
+
+    orig = words.Path(words.__file__).read_text()
+    assert eval_mod(orig, "words_rk_base", lambda m: m.raw_key(text)) == base_key
+
+    # Unrelated edits to words.py (ElevenLabs constants, LAG) do not change local raw_key
+    unrelated = orig.replace('ELEVEN_DEFAULT = "spuds"', 'ELEVEN_DEFAULT = "spuds"  # comment', 1)
+    unrelated = unrelated.replace("LAG = 0.040", "LAG = 0.055", 1)
+    assert eval_mod(unrelated, "words_rk_unrelated", lambda m: m.raw_key(text)) == base_key
+
+    # Editing Voice.__call__ changes local raw_key
+    edited_voice = orig.replace("edge = np.cumsum(", "edge = np.cumsum(  # changed\n            ", 1)
+    assert eval_mod(edited_voice, "words_rk_voice", lambda m: m.raw_key(text)) != base_key
+
+
+def test_local_raw_key_covers_worker_and_transport_code(tmp_path):
+    """Brief 12 #1 (review 1): local raw_key includes everything _pool_code() includes (including _say, _warm, serve)
+    plus client transport (_ask), so changing _say() invalidates cached .npz entries."""
+    import importlib.util
+
+    def load_mod(src_text: str, name: str):
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    orig = words.Path(words.__file__).read_text()
+    text = "Two keys share one slot."
+    ws = tuple(text.split())
+    base_mod = load_mod(orig, "words_r1_base")
+    try:
+        base_key = base_mod.raw_key(text)
+
+        # Reviewer's reproduction: shift token timestamps in _say() by +100 ms
+        edited_say = orig.replace(
+            "return audio.tobytes(), tokens",
+            "return audio.tobytes(), [(t, s + 0.1, e + 0.1) for t, s, e in tokens]",
+            1,
+        )
+        assert edited_say != orig
+        say_mod = load_mod(edited_say, "words_r1_say")
+        try:
+            assert say_mod.CODE != base_mod.CODE
+            assert say_mod.raw_key(text) != base_key
+
+            # End-to-end cache check with real _say() driving _ask() into a shared .cache/voice
+            def fake_voice_fn(s):
+                return burst(1.0), [(w, 0.35 + 0.1 * i, 0.45 + 0.1 * i) for i, w in enumerate(s.split())]
+
+            for mod in (base_mod, say_mod):
+                mod._voice = fake_voice_fn
+
+                def wire(s, m=mod):
+                    raw_audio, toks = m._say(s)
+                    return np.frombuffer(raw_audio, np.float32).copy(), [tuple(t) for t in toks]
+
+                mod._ask = wire
+
+            shared = tmp_path / "shared_cache"
+            clean = tmp_path / "clean_cache"
+            s_orig = base_mod.speak(text, ws, shared)
+            s_after = say_mod.speak(text, ws, shared)
+            s_clean = say_mod.speak(text, ws, clean)
+            assert s_after.starts == s_clean.starts and s_after.ends == s_clean.ends
+            assert s_after.starts != s_orig.starts
+        finally:
+            sys.modules.pop("words_r1_say", None)
+
+        # Editing _warm, serve, or _ask also changes local raw_key
+        for tag, old, new in (
+            ("warm", 'global _voice', 'global _voice  # changed'),
+            ("serve", 'seen = [time.monotonic()]', 'seen = [time.monotonic()]  # changed'),
+            ("ask", 'n, m = struct.unpack("<II", read(8))', 'n, m = struct.unpack("<II", read(8))  # changed'),
+        ):
+            edited = orig.replace(old, new, 1)
+            assert edited != orig
+            mod = load_mod(edited, f"words_r1_{tag}")
+            try:
+                assert mod.raw_key(text) != base_key, tag
+            finally:
+                sys.modules.pop(f"words_r1_{tag}", None)
+    finally:
+        sys.modules.pop("words_r1_base", None)
+
+
+def test_eleven_paid_key_matches_kept_dns_cache_and_npz_tracks_decoder(monkeypatch, tmp_path):
+    """ElevenLabs paid JSON key stays identical to kept dns cache; decoded .npz follows LAG and _decode_eleven."""
+    import importlib.util
+    from pathlib import Path
+    from film import story
+
+    dns_dir = Path.home() / "drafts" / "studio-rewrite" / "build" / "eleven" / "dns"
+    if not (dns_dir / "elevenlabs_cache").is_dir():
+        pytest.skip("kept dns ElevenLabs cache not present on this machine")
+
+    voice = words.read_voice(dns_dir)
+    text = "Say you want to open a page in your browser."
+    ws = story.split_words(text)
+    paid_key = words.eleven_cache_key(voice.voice_id, words.eleven_body(voice, text, None))
+    assert paid_key == "704ec4d22def766a"
+    kept_json = dns_dir / "elevenlabs_cache" / f"{paid_key}.json"
+    assert kept_json.is_file()
+
+    # Copy only the retained paid JSON answer; forbid any paid HTTP/key access
+    ec = tmp_path / "elevenlabs_cache"
+    ec.mkdir()
+    shutil.copy2(kept_json, ec / kept_json.name)
+    monkeypatch.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("must not make paid HTTP call"))
+    forbid_key = lambda: pytest.fail("must not read API key when paid JSON is cached")
+
+    keep = tmp_path / "keep"
+    s1 = words.speak(text, ws, keep, voice=voice, eleven_cache=ec, key_fn=forbid_key)
+    assert len(s1.starts) == len(ws)
+
+    # Changing LAG must invalidate the decoded .npz while still reusing the retained paid JSON answer
+    monkeypatch.setattr(words, "LAG", 0.055)
+    s2 = words.speak(text, ws, keep, voice=voice, eleven_cache=ec, key_fn=forbid_key)
+    s_clean = words.speak(text, ws, tmp_path / "keep_clean", voice=voice, eleven_cache=ec, key_fn=forbid_key)
+    assert s2.starts == s_clean.starts and s2.ends == s_clean.ends
+
+    # Editing _decode_eleven changes ElevenLabs raw_key without changing eleven_cache_key; editing Voice leaves it alone
+    orig = words.Path(words.__file__).read_text()
+
+    def eval_mod(src_text: str, name: str, fn):
+        p = tmp_path / f"{name}.py"
+        p.write_text(src_text)
+        spec = importlib.util.spec_from_file_location(name, p)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        try:
+            spec.loader.exec_module(mod)
+            return fn(mod)
+        finally:
+            sys.modules.pop(name, None)
+
+    base_raw = eval_mod(orig, "words_el_base", lambda m: m.raw_key(text, voice=voice))
+    edited_dec = orig.replace("toks.append((text[i:j],", "toks.append((text[i:j],  # changed\n                    ", 1)
+    dec_paid, dec_raw = eval_mod(
+        edited_dec,
+        "words_el_dec",
+        lambda m: (m.eleven_cache_key(voice.voice_id, m.eleven_body(voice, text, None)), m.raw_key(text, voice=voice)),
+    )
+    assert dec_paid == paid_key
+    assert dec_raw != base_raw
+
+    edited_local = orig.replace("STEP = 600", "STEP = 601", 1)
+    assert eval_mod(edited_local, "words_el_local", lambda m: m.raw_key(text, voice=voice)) == base_raw

@@ -1,0 +1,47 @@
+B A small loss in breath, our seconds of rest a minute.
+S This round fixes one eye finding, and sync stays clean.
+> scorecard.eye (3 → 2) @eye
+> scorecard.sync (0 → 0) @sync
+S But the rest in each minute slips from 9.0 seconds to 8.7.
+> film.changed
+> scorecard.breath (9.0 → 8.7 s) @slips
+S Breath has a *step* of half a second, the smallest difference that counts.
+> scorecard.breath (step 0.5 s) @step
+S A change counts as *shown* only when it's at least that big.
+> scorecard.breath (not shown) @shown
+S This drop is just 0.3, so it reads as the same.
+> scorecard.breath (drop 0.3: same) @0.3
+B A passing round raises the bar, but the first card stays.
+S Nothing's worse, so the round passes and the change stays.
+> scorecard.verdict (exit 0) @passes
+> film.kept @stays
+S Only now does the baseline move up, to 8.7 seconds of rest.
+> flags.baseline_flag (rest 8.7 s) @8.7
+S The very first card stays planted too. That's the *origin*, still at 9.0 seconds.
+> flags.origin_flag (rest 9.0 s) @origin
+B The next round loses another small slice.
+S The next change takes eye from two findings to one.
+> film.changed
+> scorecard.eye (2 → 1) @two
+S Rest slips again, from 8.7 to 8.4.
+> scorecard.breath (8.7 → 8.4 s) @8.4
+S Against the baseline, that's only 0.3. Same.
+> flags.baseline_flag (rest 8.7 s) @baseline
+> scorecard.breath (drop 0.3: same) @0.3
+B The first card catches it.
+S But every round is also held to the origin.
+> flags.origin_flag @origin
+S From there, the drop is 0.6, more than the step.
+> scorecard.breath (drop 0.6) @0.6
+S So the loss is shown, and breath is worse.
+> scorecard.worse
+> scorecard.breath (8.7 → 8.4 s) @breath
+S The round fails with exit one, even though eye improved.
+> scorecard.verdict (exit 1) @exit
+> scorecard.eye (2 → 1) @eye
+S The change is taken back, so small losses can't quietly pile up against that first 9.0, or the 8.7 baseline.
+> film.taken_back @taken
+> flags.refused (rest 9.0 s) @9.0
+S Both flags hold.
+> flags.baseline_flag (rest 8.7 s) @Both
+> flags.origin_flag (rest 9.0 s) @hold

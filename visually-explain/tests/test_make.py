@@ -137,10 +137,36 @@ def test_a_repaired_chapter_speaks_only_the_sentences_that_changed(monkeypatch, 
 
 def test_first_comes_before_film_and_before_the_last_chapter_is_written(monkeypatch, tmp_path, capsys):
     f = Film(monkeypatch, tmp_path, chapters=2, slow_chapter=2)
+    orig_chapter = f.chapter
+
+    def delayed_chapter(plan, n, log=print, on_line=None, request="", audience=None):
+        res = orig_chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience)
+        if n == 2:
+            time.sleep(0.6)  # delay later chapter completion so first-chapter arrival time is measurably earlier
+            f.note("ch2 delayed end")
+        return res
+
+    monkeypatch.setattr(writers, "chapter", delayed_chapter)
+    orig_say = make.say
+    emitted: dict[str, float] = {}
+
+    def spy_say(line: str):
+        tag = line.split()[0]
+        if tag == "first":
+            assert (tmp_path / "film" / "ch1.mp4").is_file()
+            emitted["first"] = time.monotonic() - f.t0
+        elif tag == "film":
+            emitted["film"] = time.monotonic() - f.t0
+        orig_say(line)
+
+    monkeypatch.setattr(make, "say", spy_say)
     out = run(make.make("hash collisions", 2, tmp_path / "film"), capsys).out.splitlines()
     assert [line.split()[0] for line in out] == ["first", "film"]
     assert out[0] == f"first {tmp_path / 'film' / 'ch1.mp4'}"
     assert f.at("ch1 start") < f.at("ch2 end") and f.at("ch2 start") < f.at("ch1 end")  # written side by side
+    # First-chapter file appears measurably before chapter 2 finishes writing and before film.mp4
+    assert emitted["first"] < f.at("ch2 delayed end") - 0.3
+    assert emitted["first"] < emitted["film"] - 0.3
 
 
 def test_the_manifest_and_the_effects_follow_each_chapter_in_place(monkeypatch, tmp_path, capsys):
@@ -318,3 +344,452 @@ def test_an_earlier_chapter_is_spoken_before_a_later_one_waiting_with_it(monkeyp
     order = [e for _, e in f.events if e.startswith("speak")]
     i = next(k for k, e in enumerate(order) if "table" in e)
     assert i < 15 and all("table" in e for e in order[i:i + 15])  # chapter 1 goes ahead of chapter 2's rest
+
+
+def test_make_reaches_renders_film_when_later_chapter_grows_a_shared_window(monkeypatch, tmp_path, capsys):
+    """Step 3: ch1 shows early on known window sizes; after all chapters finish, any chapter whose
+    shared window grew is re-staged and re-drawn so make matches render byte for byte and render rebuilds nothing."""
+    import hashlib
+    from pathlib import Path
+
+    loan_dir = Path(__file__).parent / "fixtures" / "loan"
+    plan_text = (loan_dir / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    ch1_text = (loan_dir / "ch1.txt").read_text()
+    long_val = "W" * 40
+    ch2_text = ch1_text.replace("*barcode*", "barcode").replace(
+        "> desk.barcode (31234000567) @barcode",
+        f"> desk.barcode ({long_val}) @barcode",
+    )
+
+    t0, events, lock = time.monotonic(), [], threading.Lock()
+    first_emitted = threading.Event()
+
+    def note(what):
+        with lock:
+            events.append((time.monotonic() - t0, what))
+
+    def fake_ask(text):
+        note(f"speak {text}")
+        ws = story.split_words(text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), tokens
+
+    def fake_plan(req, minutes, src=None, log=print, on_line=None, audience=None, warn=""):
+        for ln in plan_text.splitlines():
+            if on_line:
+                on_line(ln)
+        return story.parse_plan(plan_text, 2), plan_text
+
+    def fake_chapter(plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn=""):
+        txt = ch1_text if n == 1 else ch2_text
+        if n == 2:
+            assert first_emitted.wait(timeout=10.0), "first ch1.mp4 waited for ch2 writer"
+        for ln in txt.splitlines():
+            if on_line:
+                on_line(ln)
+        note(f"ch{n} write end")
+        return story.parse_chapter(txt, plan, n, on_disk=True), txt
+
+    orig_say = make.say
+
+    def spy_say(line: str):
+        if line.startswith("first "):
+            note("first")
+            first_emitted.set()
+        orig_say(line)
+
+    renders = []
+
+    def quick_render(tl, drawings, out):
+        holds = {sid: d.screen.holds for sid, d in drawings.items() if getattr(d, "screen", None) is not None}
+        renders.append(holds)
+        h = hashlib.sha256(repr(tl).encode())
+        h.update(repr(sorted(holds.items())).encode())
+        out.write_bytes(h.digest())
+
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(writers, "plan", fake_plan)
+    monkeypatch.setattr(writers, "chapter", fake_chapter)
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(make, "say", spy_say)
+    monkeypatch.setattr(frames, "render", quick_render)
+    # Use REAL sound.track and include both picture and encoded audio bytes in join (so broken audio fails equality)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        ),
+    )
+
+    made = tmp_path / "made"
+    run(make.make("library loan", 2, made), capsys)
+    at = lambda w: next(t for t, e in events if e == w)
+    assert at("first") < at("ch2 write end")  # ch1 file emitted before ch2 even finished writing
+    assert len(renders) == 3  # ch1 (ungrown), ch2 (grown), then ch1 refreshed (grown)
+    assert renders[-1]["desk"] == (("barcode", long_val),)
+    # Running render on the made folder rebuilds 0 chapters
+    renders.clear()
+    spoken_before = sum(1 for _, e in events if e.startswith("speak "))
+    run(make.render(made), capsys)
+    assert renders == []
+    assert sum(1 for _, e in events if e.startswith("speak ")) == spoken_before
+
+    # Clean render on a text-only copy produces the exact same files and cache keys
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    for name in ("plan.txt", "ch1.txt", "ch2.txt", "request.txt"):
+        (clean / name).write_text((made / name).read_text())
+    run(make.render(clean), capsys)
+    for name in ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json", ".cache/ch1.from", ".cache/ch2.from"):
+        assert (made / name).read_bytes() == (clean / name).read_bytes(), name
+
+
+def test_redo_reaches_renders_film_when_edited_chapter_grows_shared_window(monkeypatch, tmp_path, capsys):
+    """Step 3: redo updates any other chapter whose shared window grew, and a follow-up render rebuilds nothing."""
+    import hashlib
+    from pathlib import Path
+
+    loan_dir = Path(__file__).parent / "fixtures" / "loan"
+    plan_text = (loan_dir / "plan.txt").read_text().rstrip("\n")
+    plan_text += "\nH 2 Checking the same loan again. | | opens: the loan screen | closes: both agree\n"
+    ch1_text = (loan_dir / "ch1.txt").read_text()
+    ch2_short = ch1_text.replace("*barcode*", "barcode")
+    long_val = "W" * 40
+    ch2_long = ch2_short.replace("> desk.barcode (31234000567) @barcode", f"> desk.barcode ({long_val}) @barcode")
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), tokens
+
+    renders = []
+
+    def quick_render(tl, drawings, out):
+        holds = {sid: d.screen.holds for sid, d in drawings.items() if getattr(d, "screen", None) is not None}
+        renders.append(holds)
+        h = hashlib.sha256(repr(tl).encode())
+        h.update(repr(sorted(holds.items())).encode())
+        out.write_bytes(h.digest())
+
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", quick_render)
+    # Use REAL sound.track and include both picture and encoded audio bytes in join (so broken audio fails equality)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        ),
+    )
+
+    film_dir = tmp_path / "film"
+    film_dir.mkdir()
+    (film_dir / "plan.txt").write_text(plan_text)
+    (film_dir / "ch1.txt").write_text(ch1_text)
+    (film_dir / "ch2.txt").write_text(ch2_short)
+    run(make.render(film_dir), capsys)
+    renders.clear()
+
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ch2_long, plan, n, on_disk=True),
+            ch2_long,
+        ),
+    )
+    run(make.redo(film_dir, 2, "use a longer barcode"), capsys)
+    assert len(renders) == 2  # ch2 (grown) and ch1 (rebuilt for grown desk)
+    assert all(r["desk"] == (("barcode", long_val),) for r in renders)
+    renders.clear()
+    run(make.render(film_dir), capsys)
+    assert renders == []
+
+
+def test_film_step_schedules_by_after_and_derives_recorded_deps(tmp_path):
+    """Step 7: Film.step awaits its `after` step handles before running work and derives recorded `after` from them."""
+    order = []
+
+    async def exercise():
+        film = make.Film(tmp_path / "f")
+        try:
+            async def work_a():
+                order.append("a start")
+                await asyncio.sleep(0.05)
+                order.append("a end")
+                return "A"
+
+            async def work_b():
+                order.append("b start")
+                return "B"
+
+            ta = film.start_step("step_a", work_a)
+            tb = film.start_step("step_b", work_b, after=[ta])
+            res = await asyncio.gather(tb, ta)
+            assert res == ["B", "A"]
+        finally:
+            film.close()
+
+    asyncio.run(exercise())
+    assert order == ["a start", "a end", "b start"]
+    recs = {json.loads(ln)["step"]: json.loads(ln) for ln in (tmp_path / "f" / "times.jsonl").read_text().splitlines()}
+    assert recs["step_a"]["after"] == []
+    assert recs["step_b"]["after"] == ["step_a"]
+    assert recs["step_b"]["start"] >= recs["step_a"]["end"]
+
+
+def test_unchanged_redo_rewrites_no_output_file(monkeypatch, tmp_path, capsys):
+    """Brief 8 #8: redo whose writer returns the same chapter (or only parser-ignored whitespace changes)
+    rewrites no chapter or film file (same bytes, inode, mtime; zero joins)."""
+    f = Film(monkeypatch, tmp_path, chapters=2)
+    film = tmp_path / "film"
+    run(make.make("hash collisions", 2, film), capsys)
+
+    joins = []
+    orig_join = frames.join
+
+    def spy_join(pics, audio, out, *a, **k):
+        joins.append(out.name)
+        return orig_join(pics, audio, out)
+
+    monkeypatch.setattr(frames, "join", spy_join)
+    ch1_orig = (film / "ch1.txt").read_text()
+
+    def snap(names):
+        return {
+            name: ((film / name).read_bytes(), (film / name).stat().st_ino, (film / name).stat().st_mtime_ns)
+            for name in names
+        }
+
+    media_files = ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json")
+    before = snap(("ch1.txt", *media_files))
+
+    # 1. Writer returns the exact same chapter text: not even ch1.txt or ch1.mp4 is rewritten
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ch1_orig, plan, n, on_disk=True),
+            ch1_orig,
+        ),
+    )
+    f.renders.clear()
+    run(make.redo(film, 1, "keep it as is"), capsys)
+    assert joins == [] and f.renders == []
+    assert snap(("ch1.txt", *media_files)) == before
+
+    # 2. Writer returns text differing only in parser-ignored blank lines / trailing spaces: no output file rewritten
+    ws_only = "\n\n" + ch1_orig.replace("\n", "   \n") + "\n\n"
+    monkeypatch.setattr(
+        writers,
+        "chapter",
+        lambda plan, n, log=print, on_line=None, request="", audience=None, pace=1.0, warn="": (
+            story.parse_chapter(ws_only, plan, n, on_disk=True),
+            ws_only,
+        ),
+    )
+    run(make.redo(film, 1, "whitespace only"), capsys)
+    assert joins == [] and f.renders == []
+    assert snap(media_files) == {k: before[k] for k in media_files}
+
+
+@pytest.mark.parametrize("pause_target", ["ch1.mp4", "film.mp4"])
+def test_concurrent_publication_of_different_texts_never_mismatches_media_and_ref(pause_target, monkeypatch, tmp_path, capsys):
+    """Brief 12 #5 (review 10): chapter and film publication each run as one transaction under
+    .cache/.publish.lock so two concurrent builds of different texts X and Y can never pair X's
+    reference with Y's media."""
+    import hashlib
+    import shutil
+    from pathlib import Path
+
+    fixture_hash = Path(__file__).parent / "fixtures" / "hash"
+    film_dir = tmp_path / "film"
+    clean_x = tmp_path / "clean_x"
+    shutil.copytree(fixture_hash, film_dir)
+    shutil.copytree(fixture_hash, clean_x)
+
+    ch1_x = (film_dir / "ch1.txt").read_text()
+    first_s = next(ln for ln in ch1_x.splitlines() if ln.startswith("S "))
+    ch1_y = ch1_x.replace(first_s, first_s.rstrip(".") + ", edited.", 1)
+    assert ch1_y != ch1_x
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+        freq = 220.0 + (sum(map(ord, text)) % 200)
+        t = np.arange(n_samp, dtype=np.float32) / words.RATE
+        return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), toks
+
+    def quick_render(tl, drawings, out):
+        out.write_bytes(hashlib.sha256(repr(tl).encode()).digest())
+
+    def quick_join(pics, audio, out, frame_counts=None):
+        out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        )
+
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", quick_render)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()))
+    monkeypatch.setattr(frames, "join", quick_join)
+
+    # Clean reference for text X
+    run(make.render(clean_x), capsys)
+
+    # Interleaving: pause render A (text X) right after join writes pause_target, before .from is recorded;
+    # edit chapter to Y and start render B (text Y); wait until B reaches publication, then resume A.
+    a_paused = threading.Event()
+    b_at_publish = threading.Event()
+    resume_a = threading.Event()
+    b_done = threading.Event()
+    errors: list[BaseException] = []
+    paused_once = [False]
+
+    orig_publish_lock = folder.Folder.publish_lock
+
+    def tracked_publish_lock(self):
+        if a_paused.is_set() and not resume_a.is_set():
+            b_at_publish.set()
+        return orig_publish_lock(self)
+
+    monkeypatch.setattr(folder.Folder, "publish_lock", tracked_publish_lock)
+
+    def hooked_join(pics, audio, out, frame_counts=None):
+        quick_join(pics, audio, out, frame_counts=frame_counts)
+        if out.name == pause_target and not paused_once[0]:
+            paused_once[0] = True
+            a_paused.set()
+            assert resume_a.wait(timeout=10.0), "timed out waiting to resume render A"
+
+    monkeypatch.setattr(frames, "join", hooked_join)
+
+    def run_render(is_b: bool = False):
+        try:
+            asyncio.run(make.render(film_dir))
+        except BaseException as e:
+            errors.append(e)
+        finally:
+            if is_b:
+                b_done.set()
+
+    ta = threading.Thread(target=run_render, daemon=True)
+    ta.start()
+    assert a_paused.wait(timeout=10.0), f"render A never reached {pause_target} join"
+
+    # Edit chapter to Y and launch render B while A is paused mid-publication
+    (film_dir / "ch1.txt").write_text(ch1_y)
+    tb = threading.Thread(target=run_render, args=(True,), daemon=True)
+    tb.start()
+
+    # Wait until B finishes building Y and enters publish_lock()
+    assert b_at_publish.wait(timeout=15.0), "render B never reached publication"
+    # Give B time to complete publication if it is NOT blocked by the lock
+    b_done.wait(timeout=0.5)
+    resume_a.set()
+
+    ta.join(timeout=15.0)
+    tb.join(timeout=15.0)
+    assert not ta.is_alive() and not tb.is_alive()
+    assert not errors, errors
+
+    # Lock file lives inside .cache/, never beside the user's text
+    assert (film_dir / ".cache" / ".publish.lock").is_file()
+    assert not any(p.name.endswith(".lock") for p in film_dir.iterdir())
+
+    # Restore text X and render again: must produce the exact clean X bytes (never stale Y media)
+    monkeypatch.setattr(frames, "join", quick_join)
+    (film_dir / "ch1.txt").write_text(ch1_x)
+    run(make.render(film_dir), capsys)
+    for name in ("ch1.mp4", "film.mp4", "film.json"):
+        assert (film_dir / name).read_bytes() == (clean_x / name).read_bytes(), (pause_target, name)
+
+
+def test_render_picture_only_change_leaves_film_json_and_sfx_wav_untouched(monkeypatch, tmp_path, capsys):
+    """Brief 14: after a pose change that alters pictures but not sound effects or film.json content,
+    ch1.mp4 and film.mp4 update inside publish_lock while film.json and sfx.wav keep their inode and mtime_ns."""
+    import os
+
+    f = Film(monkeypatch, tmp_path, chapters=2)
+    render_count = [0]
+
+    def unique_render(tl, drawings, out):
+        render_count[0] += 1
+        f.renders.append(sorted(drawings))
+        out.write_bytes(f"pic-{render_count[0]}".encode())
+
+    monkeypatch.setattr(frames, "render", unique_render)
+    film_dir = tmp_path / "film"
+    run(make.make("hash collisions", 2, film_dir), capsys)
+
+    old_ns = 1_700_000_000_000_000_000
+    for name in ("film.json", "sfx.wav", "ch1.mp4", "ch2.mp4", "film.mp4"):
+        os.utime(film_dir / name, ns=(old_ns, old_ns))
+
+    def snap(name: str):
+        p = film_dir / name
+        st = p.stat()
+        return p.read_bytes(), st.st_ino, st.st_mtime_ns
+
+    before = {name: snap(name) for name in ("film.json", "sfx.wav", "ch1.mp4", "ch2.mp4", "film.mp4")}
+
+    # Track that deliver() runs inside publish_lock
+    in_lock = [0]
+    deliver_locked = []
+    orig_lock = folder.Folder.publish_lock
+    orig_deliver = folder.deliver
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def spy_lock(self):
+        with orig_lock(self):
+            in_lock[0] += 1
+            try:
+                yield
+            finally:
+                in_lock[0] -= 1
+
+    def spy_deliver(*a, **k):
+        deliver_locked.append(in_lock[0] > 0)
+        return orig_deliver(*a, **k)
+
+    monkeypatch.setattr(folder.Folder, "publish_lock", spy_lock)
+    monkeypatch.setattr(folder, "deliver", spy_deliver)
+
+    # Edit a pose line in ch1.txt: alters pictures, keeps sentences and key-click sound effects identical
+    ch1 = film_dir / "ch1.txt"
+    ch1_text = ch1.read_text()
+    assert "> tag.rest\n" in ch1_text
+    ch1.write_text(ch1_text.replace("> tag.rest\n", "> tag.slide\n", 1))
+    f.renders.clear()
+
+    run(make.render(film_dir), capsys)
+
+    assert len(f.renders) == 1
+    assert deliver_locked == [True]
+    assert snap("ch1.mp4")[0] != before["ch1.mp4"][0]
+    assert snap("film.mp4")[0] != before["film.mp4"][0]
+    assert snap("ch2.mp4") == before["ch2.mp4"]
+    assert snap("film.json") == before["film.json"]
+    assert snap("sfx.wav") == before["sfx.wav"]
+
+    # Passing --voice with an already-matching voice.txt leaves voice.txt untouched
+    run(make.render(film_dir, voice="local"), capsys)
+    os.utime(film_dir / "voice.txt", ns=(old_ns, old_ns))
+    voice_before = snap("voice.txt")
+    run(make.render(film_dir, voice="local"), capsys)
+    assert snap("voice.txt") == voice_before

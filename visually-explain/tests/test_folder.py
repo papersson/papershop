@@ -51,15 +51,45 @@ def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch, film):
 
 
 def test_a_chapter_enters_the_cache_whole_or_not_at_all(film, tmp_path):
-    work = film.begin_chapter("k1")
-    (work / "pic.mp4").write_bytes(b"pic")
-    assert film.cached_chapter("k1") is None  # half made: not there
-    entry = film.commit_chapter(work, "k1", {"frames": 32})
-    assert film.cached_chapter("k1") == entry and json.loads((entry / "meta.json").read_text()) == {"frames": 32}
-    assert entry.is_relative_to(film.root / ".cache")
-    again = film.begin_chapter("k1")  # a second run on this folder made the same chapter meanwhile
-    assert film.commit_chapter(again, "k1", {"frames": 32}) == entry and not again.exists()
-    assert folder.Folder(tmp_path / "next").cached_chapter("k1") is None  # the next film starts with nothing
+    """Both picture and sound entries enter the cache whole (with media + valid metadata + fx.npy when keys > 0) or not at all."""
+    assert not hasattr(film, "commit_chapter")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [0.5],
+        "chapter": 1,
+        "sentences": [{"text": "One.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    work_p = film.begin_frames("k1")
+    (work_p / "pic.mp4").write_bytes(b"pic")
+    assert film.cached_frames("k1") is None  # half made: not there
+    pic_entry = film.commit_frames(work_p, "k1", pic_meta)
+    assert film.cached_frames("k1") == pic_entry and json.loads((pic_entry / "meta.json").read_text()) == pic_meta
+    assert pic_entry.is_relative_to(film.root / ".cache")
+    again_p = film.begin_frames("k1")  # a second run on this folder made the same entry meanwhile
+    (again_p / "pic.mp4").write_bytes(b"pic")
+    assert film.commit_frames(again_p, "k1", pic_meta) == pic_entry and not again_p.exists()
+    assert folder.Folder(tmp_path / "next").cached_frames("k1") is None  # the next film starts with nothing
+
+    snd_meta = {"chapter": 1, "samples": 32 * frames.SAMPLES_PER_FRAME, "keys": 1}
+    work_s = film.begin_sound("s1")
+    (work_s / "sound.aac").write_bytes(b"aac")
+    assert film.cached_sound("s1") is None
+    # Missing fx.npy when keys > 0 must refuse commit
+    with pytest.raises(ValueError, match="incomplete"):
+        film.commit_sound(work_s, "s1", snd_meta)
+    assert not work_s.exists() and film.cached_sound("s1") is None
+
+    work_s2 = film.begin_sound("s1")
+    (work_s2 / "sound.aac").write_bytes(b"aac")
+    np.save(work_s2 / "fx.npy", np.zeros(32 * frames.SAMPLES_PER_FRAME, np.float32))
+    snd_entry = film.commit_sound(work_s2, "s1", snd_meta)
+    assert film.cached_sound("s1") == snd_entry and snd_entry.is_relative_to(film.root / ".cache")
+    again_s = film.begin_sound("s1")
+    (again_s / "sound.aac").write_bytes(b"aac")
+    np.save(again_s / "fx.npy", np.zeros(32 * frames.SAMPLES_PER_FRAME, np.float32))
+    assert film.commit_sound(again_s, "s1", snd_meta) == snd_entry and not again_s.exists()
+    assert folder.Folder(tmp_path / "next").cached_sound("s1") is None
 
 
 def test_files_are_written_whole_under_a_temporary_name(tmp_path):
@@ -69,16 +99,32 @@ def test_files_are_written_whole_under_a_temporary_name(tmp_path):
     assert sorted(os.listdir(tmp_path / "cast")) == ["tag.txt"]
 
 
-def entry(f: folder.Folder, k: str, n_frames: int, keys, sentences) -> object:
-    work = f.begin_chapter(k)
-    (work / "pic.mp4").write_bytes(k.encode())
-    (work / "sound.m4a").write_bytes(b"")
-    fx = np.zeros(n_frames * frames.SAMPLES_PER_FRAME, np.float32)
-    for t in keys:
-        fx[round(t * frames.SR)] = 0.1
-    np.save(work / "fx.npy", fx)
-    return f.commit_chapter(work, k, {"frames": n_frames, "keys": keys, "sentences": [
-        {"text": text, "start": a, "end": b, "introduces": terms} for text, a, b, terms in sentences]})
+def entry(f: folder.Folder, k: str, n_frames: int, keys, sentences) -> folder.ChapterRef:
+    work_p = f.begin_frames(k)
+    (work_p / "pic.mp4").write_bytes(k.encode())
+    pic_entry = f.commit_frames(
+        work_p,
+        k,
+        {
+            "frames": n_frames,
+            "seconds": n_frames / frames.FPS,
+            "keys": keys,
+            "chapter": 1,
+            "sentences": [
+                {"text": text, "start": a, "end": b, "introduces": terms}
+                for text, a, b, terms in sentences
+            ],
+        },
+    )
+    work_s = f.begin_sound(k)
+    (work_s / "sound.aac").write_bytes(b"")
+    if keys:
+        fx = np.zeros(n_frames * frames.SAMPLES_PER_FRAME, np.float32)
+        for t in keys:
+            fx[round(t * frames.SR)] = 0.1
+        np.save(work_s / "fx.npy", fx)
+    snd_entry = f.commit_sound(work_s, k, {"chapter": 1, "samples": n_frames * frames.SAMPLES_PER_FRAME, "keys": len(keys)})
+    return folder.ChapterRef(pic_entry, snd_entry)
 
 
 def test_the_manifest_places_each_chapter_after_the_last(monkeypatch, tmp_path):
@@ -109,3 +155,531 @@ def test_a_film_without_sounds_has_no_effects_track(monkeypatch, tmp_path):
     folder.deliver(f, [entry(f, "c", 32, [], [("Quiet.", 0.6, 1.0, [])])], ["One"])
     assert not (tmp_path / "sfx.wav").exists()
     assert json.loads((tmp_path / "film.json").read_text())["sounds"] == []
+
+
+def test_render_keys_use_narrow_sources_and_exclude_non_render_files(monkeypatch, tmp_path):
+    import shutil
+
+    non_render = {"judge.py", "score.py", "lint.py", "checked.py", "writers.py"}
+    all_sets = (folder.DRAWING_CODE, folder.FRAMES_CODE, folder.SOUND_CODE, folder.JOIN_CODE, folder.FILM_CODE)
+    for code_set in all_sets:
+        assert non_render.isdisjoint(code_set)
+        assert not any(rel.startswith("prompts/") for rel in code_set)
+
+    src_copy = tmp_path / "film_copy"
+    shutil.copytree(folder._CODE, src_copy, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(folder, "_CODE", src_copy)
+    folder.code_for.cache_clear()
+    folder.fonts_digest.cache_clear()
+    folder.code.cache_clear()
+    try:
+        base_draw = folder.code_for(*folder.DRAWING_CODE)
+        base_frames = folder.code_for(*folder.FRAMES_CODE)
+        base_sound = folder.code_for(*folder.SOUND_CODE)
+        base_code = folder.code()
+        base_fonts = folder.fonts_digest()
+
+        # Non-render edits change no key
+        for name in ("judge.py", "score.py", "lint.py", "checked.py", "writers.py"):
+            p = src_copy / name
+            p.write_text(p.read_text() + "\n# harmless comment\n")
+        prompt = src_copy / "prompts" / "plan.md"
+        prompt.write_text(prompt.read_text() + "\n# comment\n")
+        folder.code_for.cache_clear()
+        folder.code.cache_clear()
+        assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+        assert folder.code_for(*folder.SOUND_CODE) == base_sound
+        assert folder.code() == base_code
+
+        # Editing sound.py changes only SOUND_CODE
+        (src_copy / "sound.py").write_text((src_copy / "sound.py").read_text() + "\n# sound edit\n")
+        folder.code_for.cache_clear()
+        assert folder.code_for(*folder.SOUND_CODE) != base_sound
+        assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+
+        # Editing cast.py changes DRAWING_CODE and FRAMES_CODE, not SOUND_CODE
+        sound_after = folder.code_for(*folder.SOUND_CODE)
+        (src_copy / "cast.py").write_text((src_copy / "cast.py").read_text() + "\n# cast edit\n")
+        folder.code_for.cache_clear()
+        assert folder.code_for(*folder.DRAWING_CODE) != base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) != base_frames
+        assert folder.code_for(*folder.SOUND_CODE) == sound_after
+
+        # Editing a font file changes fonts_digest
+        font = src_copy / "fonts" / "Geist-Regular.otf"
+        font.write_bytes(font.read_bytes() + b"\x00")
+        folder.fonts_digest.cache_clear()
+        assert folder.fonts_digest() != base_fonts
+    finally:
+        folder.code_for.cache_clear()
+        folder.fonts_digest.cache_clear()
+        folder.code.cache_clear()
+
+
+def test_tool_id_tracks_binary_without_invoking_it(monkeypatch, tmp_path):
+    """Brief 8 #5: tool_id detects replaced or edited binaries without manual cache_clear, and never executes them."""
+    marker = tmp_path / "invoked"
+    dir1, dir2 = tmp_path / "bin1", tmp_path / "bin2"
+    dir1.mkdir(), dir2.mkdir()
+    tool1 = dir1 / "film-raster"
+    tool1.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    tool1.chmod(0o755)
+    tool2 = dir2 / "film-raster"
+    tool2.write_text(f"#!/bin/sh\ntouch {marker}\n# other wrapper\n")
+    tool2.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{dir1}:{os.environ.get('PATH', '')}")
+    id1 = folder.tool_id("film-raster")
+    assert not marker.exists()
+
+    # Overwriting the binary in place updates tool_id with NO cache_clear()
+    tool1.write_text(f"#!/bin/sh\ntouch {marker}\n# v2\n")
+    id2 = folder.tool_id("film-raster")
+    assert id2 != id1 and not marker.exists()
+
+    # Putting another wrapper first on PATH honours PATH order with NO cache_clear()
+    monkeypatch.setenv("PATH", f"{dir2}:{dir1}:{os.environ.get('PATH', '')}")
+    id3 = folder.tool_id("film-raster")
+    assert id3 != id2 and id3 != id1 and not marker.exists()
+
+
+def test_tools_pinned_once_per_build_for_identity_and_execution(monkeypatch, tmp_path):
+    """Brief 8 #5: within a build, ffmpeg and film-raster are resolved once to absolute paths;
+    mid-build PATH or symlink changes do not split identity from execution."""
+    import subprocess
+
+    bin_a, bin_b, link_dir = tmp_path / "a", tmp_path / "b", tmp_path / "link"
+    for d in (bin_a, bin_b, link_dir):
+        d.mkdir()
+    for d, tag in ((bin_a, "v1"), (bin_b, "v2")):
+        for name in ("ffmpeg", "film-raster", "ffprobe"):
+            p = d / name
+            p.write_text(f"#!/bin/sh\n# {tag}\nexit 0\n")
+            p.chmod(0o755)
+    for name in ("ffmpeg", "film-raster", "ffprobe"):
+        (link_dir / name).symlink_to(bin_a / name)
+
+    monkeypatch.setenv("PATH", f"{link_dir}:{os.environ.get('PATH', '')}")
+    seen_cmds = []
+    orig_run = subprocess.run
+
+    def fake_run(cmd, *a, **k):
+        seen_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    with frames.pin_tools():
+        id_before = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+        # Retarget symlink and prepend bin_b on PATH mid-build
+        for name in ("ffmpeg", "film-raster", "ffprobe"):
+            (link_dir / name).unlink()
+            (link_dir / name).symlink_to(bin_b / name)
+        monkeypatch.setenv("PATH", f"{bin_b}:{link_dir}:{os.environ.get('PATH', '')}")
+        id_during = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+
+    assert id_during == id_before
+    assert seen_cmds[0][0] == str((bin_a / "ffmpeg").resolve())
+    assert seen_cmds[1][0] == str((bin_a / "ffmpeg").resolve())
+
+    # A new build picks up the new PATH / symlink target for both identity and execution
+    seen_cmds.clear()
+    with frames.pin_tools():
+        id_next = folder.tool_id("ffmpeg")
+        frames._ffmpeg("-version")
+    assert id_next != id_before
+    assert seen_cmds[0][0] == str((bin_b / "ffmpeg").resolve())
+
+
+def test_replaced_tool_inside_pinned_build_fails_and_publishes_nothing(monkeypatch, tmp_path):
+    """Brief 12 #2 (review 5): replacing a pinned binary at the same resolved path during a build
+    fails with one clear line and publishes nothing further under the old identity."""
+    import asyncio
+    from film import make, words
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("ffmpeg", "film-raster", "ffprobe"):
+        p = bin_dir / name
+        p.write_text("#!/bin/sh\n# v1\nexit 0\n")
+        p.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+
+    def replace_binary(name: str, tag: str) -> None:
+        tmp_bin = bin_dir / f".{name}.new"
+        tmp_bin.write_text(f"#!/bin/sh\n# {tag}\nexit 0\n")
+        tmp_bin.chmod(0o755)
+        os.replace(tmp_bin, bin_dir / name)
+
+    # 1. Replacement inside a pinned context fails commit_frames and leaves nothing published in .cache
+    f = folder.Folder(tmp_path / "film_cache")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    with pytest.raises(frames.ToolChangedError) as exc_commit:
+        with frames.pin_tools():
+            work = f.begin_frames("k_replaced")
+            (work / "pic.mp4").write_bytes(b"pic")
+            replace_binary("film-raster", "v2-replaced")
+            f.commit_frames(work, "k_replaced", pic_meta)
+    msg = str(exc_commit.value)
+    assert "\n" not in msg and "film-raster" in msg and "changed" in msg
+    assert f.cached_frames("k_replaced") is None
+    assert not work.exists()
+
+    # 2. Replacement inside a bare pin_tools() context fails on context exit before reporting success
+    with pytest.raises(frames.ToolChangedError) as exc_exit:
+        with frames.pin_tools():
+            replace_binary("ffmpeg", "v2-replaced")
+    msg2 = str(exc_exit.value)
+    assert "\n" not in msg2 and "ffmpeg" in msg2 and "changed" in msg2
+
+    # 3. End-to-end make.render: replacing film-raster during frames.render fails render and publishes nothing
+    import shutil
+    from pathlib import Path
+
+    film_dir = tmp_path / "hash_film"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "hash", film_dir)
+
+    def fake_ask(text):
+        ws = story.split_words(text)
+        toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        return np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, np.float32), toks
+
+    def render_that_replaces_tool(tl, drawings, out):
+        replace_binary("film-raster", "v3-mid-render")
+        out.write_bytes(b"tainted-pic")
+
+    monkeypatch.setattr(words, "_ask", fake_ask)
+    monkeypatch.setattr(frames, "render", render_that_replaces_tool)
+    monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(b"aac"))
+    monkeypatch.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
+
+    with pytest.raises(frames.ToolChangedError) as exc_render:
+        asyncio.run(make.render(film_dir))
+    assert "\n" not in str(exc_render.value) and "film-raster" in str(exc_render.value)
+    assert not (film_dir / "ch1.mp4").exists()
+    assert not (film_dir / "film.mp4").exists()
+    assert not (film_dir / ".cache" / "ch1.from").exists()
+    assert not (film_dir / ".cache" / "film.from").exists()
+    frames_dir = film_dir / ".cache" / "frames"
+    assert not frames_dir.exists() or list(frames_dir.iterdir()) == []
+
+
+def test_commit_entry_checks_errno_and_winner_completeness(monkeypatch, film):
+    """Brief 8 #6: commit_frames/commit_sound treat only EEXIST/ENOTEMPTY as another build winning and require a complete winner."""
+    import errno
+
+    valid_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    # 1. Incomplete winners (no meta.json, or valid meta.json with missing media) raise RuntimeError
+    broken = film.cache / "frames" / "k_broken"
+    broken.mkdir(parents=True)
+    (broken / "partial").write_bytes(b"x")  # non-empty so os.rename raises ENOTEMPTY/EEXIST
+    work1 = film.begin_frames("k_broken")
+    (work1 / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(work1, "k_broken", valid_meta)
+    assert not work1.exists()
+
+    broken_media = film.cache / "frames" / "k_nomedia"
+    broken_media.mkdir(parents=True)
+    (broken_media / "meta.json").write_text(json.dumps(valid_meta))  # valid metadata, missing pic.mp4
+    work1b = film.begin_frames("k_nomedia")
+    (work1b / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(work1b, "k_nomedia", valid_meta)
+    assert not work1b.exists()
+
+    # 2. Non-existence OSError (e.g. EACCES) is re-raised, never swallowed as another build winning
+    work2 = film.begin_frames("k_err")
+    (work2 / "pic.mp4").write_bytes(b"pic")
+
+    def deny(src, dst):
+        raise OSError(errno.EACCES, "permission denied")
+
+    monkeypatch.setattr(os, "rename", deny)
+    with pytest.raises(OSError) as exc:
+        film.commit_frames(work2, "k_err", valid_meta)
+    assert exc.value.errno == errno.EACCES and not work2.exists()
+
+
+def test_entries_require_media_valid_metadata_and_fx_for_keys(film):
+    """Brief 8 #6: frames/sound entries are complete only with media, valid metadata, and fx.npy when keys > 0."""
+    good_pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    # 1. Frames target with {} metadata + pic.mp4 is incomplete
+    bad_meta = film.cache / "frames" / "f_badmeta"
+    bad_meta.mkdir(parents=True)
+    (bad_meta / "pic.mp4").write_bytes(b"pic")
+    (bad_meta / "meta.json").write_text("{}")
+    assert film.cached_frames("f_badmeta") is None
+    w = film.begin_frames("f_badmeta")
+    (w / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(w, "f_badmeta", good_pic_meta)
+
+    # 2. Frames target with valid metadata but missing pic.mp4 is incomplete
+    no_media = film.cache / "frames" / "f_nomedia"
+    no_media.mkdir(parents=True)
+    (no_media / "meta.json").write_text(json.dumps(good_pic_meta))
+    assert film.cached_frames("f_nomedia") is None
+    w2 = film.begin_frames("f_nomedia")
+    (w2 / "pic.mp4").write_bytes(b"pic")
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_frames(w2, "f_nomedia", good_pic_meta)
+
+    # 3. Sound target with keys > 0 and sound.aac but missing fx.npy is incomplete
+    snd_meta = {"chapter": 1, "samples": 24000, "keys": 2}
+    no_fx = film.cache / "sound" / "s_nofx"
+    no_fx.mkdir(parents=True)
+    (no_fx / "sound.aac").write_bytes(b"aac")
+    (no_fx / "meta.json").write_text(json.dumps(snd_meta))
+    assert film.cached_sound("s_nofx") is None
+    w3 = film.begin_sound("s_nofx")
+    (w3 / "sound.aac").write_bytes(b"aac")
+    np.save(w3 / "fx.npy", np.zeros(800, np.float32))
+    with pytest.raises(RuntimeError, match="incomplete"):
+        film.commit_sound(w3, "s_nofx", snd_meta)
+
+    # 4. Sound entry with keys == 0 does not need fx.npy; with keys > 0 + fx.npy it succeeds
+    w4 = film.begin_sound("s_nokeys")
+    (w4 / "sound.aac").write_bytes(b"aac")
+    e4 = film.commit_sound(w4, "s_nokeys", {"chapter": 1, "samples": 24000, "keys": 0})
+    assert film.cached_sound("s_nokeys") == e4
+
+    w5 = film.begin_sound("s_withkeys")
+    (w5 / "sound.aac").write_bytes(b"aac")
+    np.save(w5 / "fx.npy", np.zeros(800, np.float32))
+    e5 = film.commit_sound(w5, "s_withkeys", snd_meta)
+    assert film.cached_sound("s_withkeys") == e5
+
+
+def test_tidy_respects_flock_not_age_for_live_and_killed_work(tmp_path):
+    """Brief 8 #7: tidy never deletes a live process's work dir even when aged past `old`,
+    and deletes a killed process's abandoned work dir even when brand new."""
+    import signal
+    import subprocess
+    import sys
+
+    root = tmp_path / "film"
+    f = folder.Folder(root)
+    pkg_root = str(folder._CODE.parent)
+    env = {**os.environ, "PYTHONPATH": pkg_root}
+
+    # 1. Live subprocess creates a work dir, ages it to year 2001 (far older than old=600), and waits
+    ready_file = tmp_path / "live_work.txt"
+    go_file = tmp_path / "go.txt"
+    live_script = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "from film import folder\n"
+        "from film.pictures import frames\n"
+        f"f = folder.Folder(Path({str(root)!r}))\n"
+        "w = f.begin_frames('live_k')\n"
+        "(w / 'pic.mp4').write_bytes(b'pic')\n"
+        "os.utime(w, (1e9, 1e9))\n"
+        f"Path({str(ready_file)!r}).write_text(str(w))\n"
+        f"while not Path({str(go_file)!r}).exists():\n"
+        "    time.sleep(0.02)\n"
+        "f.commit_frames(w, 'live_k', {'frames': 32, 'seconds': 32 / frames.FPS, 'keys': [], 'chapter': 1, "
+        "'sentences': [{'text': 'Hi.', 'start': 0.6, 'end': 1.0, 'introduces': []}]})\n"
+    )
+    proc_live = subprocess.Popen([sys.executable, "-c", live_script], cwd=pkg_root, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        while not ready_file.exists():
+            assert proc_live.poll() is None, proc_live.communicate()
+            import time
+            time.sleep(0.02)
+        live_work = folder.Path(ready_file.read_text())
+        assert live_work.is_dir()
+
+        # Run tidy with both default old=600 and old=0: live work must survive despite ancient mtime
+        f.tidy(chapters=1, old=600)
+        assert live_work.is_dir()
+        f.tidy(chapters=1, old=0)
+        assert live_work.is_dir()
+
+        # Release subprocess to finish committing
+        go_file.write_text("go")
+        out, err = proc_live.communicate(timeout=30)
+        assert proc_live.returncode == 0, err
+        assert f.cached_frames("live_k") is not None
+    finally:
+        if proc_live.poll() is None:
+            proc_live.kill()
+            proc_live.wait(timeout=10)
+
+    # 2. Subprocess creates a work dir and is SIGKILLed while brand new; tidy must clean it without waiting for age
+    dead_file = tmp_path / "dead_work.txt"
+    dead_script = (
+        "import time\n"
+        "from pathlib import Path\n"
+        "from film import folder\n"
+        f"f = folder.Folder(Path({str(root)!r}))\n"
+        "w = f.begin_frames('dead_k')\n"
+        f"Path({str(dead_file)!r}).write_text(str(w))\n"
+        "time.sleep(60)\n"
+    )
+    proc_dead = subprocess.Popen([sys.executable, "-c", dead_script], cwd=pkg_root, env=env)
+    try:
+        while not dead_file.exists():
+            assert proc_dead.poll() is None
+            import time
+            time.sleep(0.02)
+        dead_work = folder.Path(dead_file.read_text())
+        os.kill(proc_dead.pid, signal.SIGKILL)
+        proc_dead.wait(timeout=10)
+    finally:
+        if proc_dead.poll() is None:
+            proc_dead.kill()
+            proc_dead.wait(timeout=10)
+
+    assert dead_work.is_dir()
+    f.tidy(chapters=1, old=600)
+    assert not dead_work.exists()
+
+
+def test_tidy_never_removes_work_dir_between_create_and_flock(monkeypatch, tmp_path):
+    """Brief 12 #3 (review 7): if tidy() runs between creating .lock and calling flock(),
+    the work directory is under a name tidy ignores and survives until locked, renamed, and committed."""
+    import fcntl
+
+    root = tmp_path / "film"
+    fa = folder.Folder(root)
+    fb = folder.Folder(root)
+    orig_flock = fcntl.flock
+    ran_tidy = []
+
+    def interleaved_flock(fd, op):
+        if not ran_tidy:
+            ran_tidy.append(True)
+            # Render B runs tidy() while render A has opened .lock but has not acquired flock() yet
+            fb.tidy(chapters=1, old=600)
+            fb.tidy(chapters=1, old=0)
+        return orig_flock(fd, op)
+
+    monkeypatch.setattr(folder.fcntl, "flock", interleaved_flock)
+
+    work = fa.begin_frames("race_k")
+    assert ran_tidy == [True]
+    assert work.is_dir()
+
+    # Still protected after begin_frames returns (now renamed into tidy's work namespace and locked)
+    fb.tidy(chapters=1, old=0)
+    assert work.is_dir()
+
+    (work / "pic.mp4").write_bytes(b"pic")
+    pic_meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    committed = fa.commit_frames(work, "race_k", pic_meta)
+    assert fa.cached_frames("race_k") == committed
+
+
+def test_deliver_leaves_identical_film_json_and_sfx_wav_untouched(monkeypatch, tmp_path):
+    """Brief 14: deliver() leaves film.json and sfx.wav untouched (inode and mtime_ns) when bytes do not change,
+    while still publishing atomically when bytes differ."""
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(b"".join(p.read_bytes() for p in pics)),
+    )
+    f = folder.Folder(tmp_path / "film")
+    a = entry(f, "a", 64, [1.5], [("A slot holds a key.", 0.6, 2.0, ["slot"])])
+    b = entry(f, "b", 50, [0.25, 0.5], [("Two keys share it.", 0.6, 1.9, [])])
+    folder.deliver(f, [a, b], ["One", "Two"])
+
+    old_ns = 1_700_000_000_000_000_000
+    for name in ("film.json", "sfx.wav", "film.mp4"):
+        os.utime(f / name, ns=(old_ns, old_ns))
+
+    def snap(name: str):
+        p = f / name
+        st = p.stat()
+        return p.read_bytes(), st.st_ino, st.st_mtime_ns
+
+    before_json = snap("film.json")
+    before_sfx = snap("sfx.wav")
+    before_mp4 = snap("film.mp4")
+
+    # Picture-only change: new pic.mp4 bytes, identical manifest metadata and identical sound/key clicks
+    work_p2 = f.begin_frames("a_pic2")
+    (work_p2 / "pic.mp4").write_bytes(b"a-recolored")
+    pic2 = f.commit_frames(work_p2, "a_pic2", json.loads((a.pic / "meta.json").read_text()))
+    a2 = folder.ChapterRef(pic2, a.sound)
+
+    folder.deliver(f, [a2, b], ["One", "Two"])
+
+    assert (f / "film.mp4").read_bytes() == b"a-recoloredb"
+    assert snap("film.mp4") != before_mp4
+    assert snap("film.json") == before_json
+    assert snap("sfx.wav") == before_sfx
+    assert not any(p.name.endswith(".tmp") for p in f.root.iterdir())
+
+    # Manifest-only change (title changed): film.json updates atomically, sfx.wav stays untouched
+    folder.deliver(f, [a2, b], ["One (renamed)", "Two"], join_media=False)
+    assert json.loads((f / "film.json").read_text())["chapters"][0]["title"] == "One (renamed)"
+    assert snap("film.json")[1:] != before_json[1:]
+    assert snap("sfx.wav") == before_sfx
+    assert not any(p.name.endswith(".tmp") for p in f.root.iterdir())
+
+
+def test_put_and_replace_if_changed_preserve_identical_files(tmp_path):
+    """Brief 14: folder.put and frames._replace_if_changed leave identical files alone and replace differing ones atomically."""
+    p = tmp_path / "note.txt"
+    folder.put(p, "hello\n")
+    old_ns = 1_700_000_000_000_000_000
+    os.utime(p, ns=(old_ns, old_ns))
+    st_before = p.stat()
+
+    folder.put(p, "hello\n")
+    st_same = p.stat()
+    assert (st_same.st_ino, st_same.st_mtime_ns) == (st_before.st_ino, st_before.st_mtime_ns)
+    assert sorted(os.listdir(tmp_path)) == ["note.txt"]
+
+    folder.put(p, "changed\n")
+    st_diff = p.stat()
+    assert p.read_text() == "changed\n"
+    assert st_diff.st_ino != st_before.st_ino
+    assert sorted(os.listdir(tmp_path)) == ["note.txt"]
+
+    dst = tmp_path / "media.bin"
+    dst.write_bytes(b"same-bytes")
+    os.utime(dst, ns=(old_ns, old_ns))
+    dst_before = dst.stat()
+    src_same = tmp_path / "src_same.bin"
+    src_same.write_bytes(b"same-bytes")
+    frames._replace_if_changed(src_same, dst)
+    dst_after_same = dst.stat()
+    assert (dst_after_same.st_ino, dst_after_same.st_mtime_ns) == (dst_before.st_ino, dst_before.st_mtime_ns)
+
+    src_diff = tmp_path / "src_diff.bin"
+    src_diff.write_bytes(b"new-bytes")
+    frames._replace_if_changed(src_diff, dst)
+    assert dst.read_bytes() == b"new-bytes"
+    assert dst.stat().st_ino != dst_before.st_ino
+    assert not src_diff.exists()

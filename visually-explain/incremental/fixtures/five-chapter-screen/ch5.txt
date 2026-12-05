@@ -1,0 +1,44 @@
+B The accepted text and its voice go in, and a key comes out.
+S Same text, same frames, bit for bit.
+> stage.running @frames
+S So *folder.py* hashes the texts into a key for the *cache*, a store of finished chapters.
+> map.storing (folder.py) @folder.py
+S When an entry matches that key, the stored chapter gets reused.
+> reel.filling @reused
+S When nothing matches, the chapter is assembled and then stored.
+> reel.strip @assembled
+
+B The chapter becomes a file, and the film is delivered.
+S Our one-minute run has a single chapter, and it's written as *ch1.mp4*.
+> reel.label (ch1.mp4) @ch1.mp4
+S Then the film itself is delivered as *film.mp4*, in the output folder we named.
+> reel.done (film.mp4) @film.mp4
+> command.mark 3 @folder
+
+B The whole path stands in one row, with its files underneath.
+S For the hash table request, a model wrote small text into each sheet.
+> model.idle @model
+> sheet.accepted @sheet
+S The parser let that text through, in story.py.
+> gate.open @through
+> map.checking (story.py) @story.py
+S The command entered through bin/film and make.py, and writers.py filled each prompt from prompts.
+> map.start (bin/film, make.py) @bin/film
+> map.asking (writers.py) @writers.py
+S The wording in prompts shaped what the model read, while cast.py and screens.py built the drawings.
+> map.wording (prompts) @prompts
+> map.drawings (cast.py, screens.py) @cast.py
+
+B Each remaining step has its own file too.
+S Then words.py voiced the sentences, and stage.py placed everything in time.
+> map.voice (words.py) @words.py
+> map.timing (stage.py) @stage.py
+S With pictures/figure.py adding figures, frames.py drew the frames and sound.py mixed the audio.
+> map.figures (pictures/figure.py) @pictures/figure.py
+> map.video (frames.py) @frames.py
+S The sound came from sound.py, the stage held still, and folder.py delivered film.mp4.
+> map.audio (sound.py) @sound.py
+> stage.still @still
+S That film about hash table collisions now sits finished in the folder we named, ready for us to play.
+> reel.done (film.mp4) @finished
+> map.storing (folder.py) @ready

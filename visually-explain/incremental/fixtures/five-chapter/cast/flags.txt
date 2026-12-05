@@ -1,0 +1,26 @@
+# drawn for: night
+part slope pivot 100 150
+ path M10 170 Q80 150 120 110 Q150 80 190 70 L190 190 L10 190 Z f=accent2 s=ink
+ curve 24 176 70 166 112 136 150 108 186 98 s=muted dash
+end
+part origin_flag pivot 50 156
+ ellipse 50 157 9 3 s=muted
+ line 50 157 50 90
+ circle 50 88 3
+ rect 52 96 40 30 r3 f=accent2
+ line 50 100 54 100 s=muted
+ line 50 122 54 122 s=muted
+ pline 84 96 92 104 s=muted
+end
+part baseline_flag pivot 139 94
+ ellipse 139 95 9 3 s=muted
+ line 139 95 139 28
+ circle 139 26 3
+ rect 141 34 40 30 r3 f=accent2
+ line 139 38 143 38 s=muted
+ line 139 60 143 60 s=muted
+ pline 173 34 181 42 s=muted
+end
+pose planted | origin_flag s=0.8 | baseline_flag s=0.8
+pose raised | baseline_flag y=-4
+pose refused | origin_flag r=-8 s=accent | baseline_flag r=6

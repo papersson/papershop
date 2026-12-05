@@ -239,3 +239,75 @@ def test_a_raster_failure_reaps_both_children(tmp_path):
     with pytest.raises(KeyError):
         frames._draw(svgs(), [], [*frames.RAW, "-pix_fmt", "yuv420p", "-i", "-", "-f", "null", "-"])
     assert _children() == []
+
+
+def test_audio_cuts_respect_silence_grid_and_key_clicks():
+    """Step 4: cuts sit on the 1,024-sample grid in inter-sentence silence and stay >= 1,024 samples from key clicks."""
+    sentences = ((0.5, 2.0), (2.6, 4.1), (4.7, 6.2))
+    n_samples = 224 * frames.SAMPLES_PER_FRAME  # 224 = 7 * ALIGN -> exact multiple of 1024
+    cuts = frames.audio_cuts(sentences, (), n_samples)
+    assert len(cuts) == 3
+    for a, b in cuts[:-1]:
+        assert b % frames.AAC == 0
+    for (_, s_end), (s_start, _), (_, cut) in zip(sentences, sentences[1:], cuts[:-1]):
+        assert round(s_end * frames.SR) + frames.AAC <= cut <= round(s_start * frames.SR) - frames.AAC
+
+    # Place a key click squarely on the first gap's midpoint: cut must move clear of [k_start, k_end) +/- AAC
+    mid1 = (sentences[0][1] + sentences[1][0]) / 2.0
+    cuts_k = frames.audio_cuts(sentences, (mid1,), n_samples)
+    k_start = round(mid1 * frames.SR)
+    k_end = k_start + frames.KEY_SAMPLES
+    for _, cut in cuts_k[:-1]:
+        assert cut % frames.AAC == 0
+        assert cut <= k_start - frames.AAC or cut >= k_end + frames.AAC
+
+    # Fill the entire first gap with dense key clicks so no safe cut exists in gap 1 -> only gap 2 is cut
+    dense_keys = tuple(sentences[0][1] + 0.05 * i for i in range(13))
+    cuts_dense = frames.audio_cuts(sentences, dense_keys, n_samples)
+    assert len(cuts_dense) == 2
+
+
+def test_parallel_adts_encode_is_deterministic_click_free_and_joins_directly(tmp_path):
+    """Step 4: parallel silence-cut ADTS encode produces deterministic click-free sound that joins without _adts."""
+    rng = np.random.default_rng(123)
+    n_frames = frames.ALIGN * 6  # 192 frames = 6.4 s = 153,600 samples = 150 AAC packets
+    n_samples = n_frames * frames.SAMPLES_PER_FRAME
+    samples = np.zeros(n_samples, np.float32)
+    sentences = ((0.3, 1.5), (2.2, 3.6), (4.4, 5.8))
+    for a, b in sentences:
+        i0, i1 = round(a * frames.SR), round(b * frames.SR)
+        t = np.arange(i1 - i0) / frames.SR
+        samples[i0:i1] = (0.25 * np.sin(2 * np.pi * 220 * t) + 0.05 * rng.standard_normal(i1 - i0)).astype(np.float32)
+    cuts = frames.audio_cuts(sentences, (), n_samples)
+    assert len(cuts) == 3
+
+    aac1, aac2 = tmp_path / "s1.aac", tmp_path / "s2.aac"
+    frames.encode_audio(samples, aac1, cuts=cuts)
+    frames.encode_audio(samples, aac2, cuts=cuts)
+    assert aac1.read_bytes() == aac2.read_bytes()
+    assert len(frames._parse_adts(aac1.read_bytes())) == n_samples // frames.AAC
+
+    pic = tmp_path / "pic.mp4"
+    frames.render(timeline(n_frames), {}, pic, frame=scene)
+    out_adts = tmp_path / "out_adts.mp4"
+    frames.join([pic], [aac1], out_adts, frame_counts=[n_frames])
+    assert decodes_clean(out_adts)
+
+    # Compare decoded PCM around interior cuts against a single-chunk reference m4a: 0 clicks
+    ref_m4a = tmp_path / "ref.m4a"
+    frames.encode_audio(samples, ref_m4a)
+    out_ref = tmp_path / "out_ref.mp4"
+    frames.join([pic], [ref_m4a], out_ref)
+
+    def decode(path):
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "f32le", "-ar", str(frames.SR), "-ac", "1", "-"],
+            capture_output=True, check=True,
+        ).stdout
+        return np.frombuffer(raw, "<f4")
+
+    pcm_adts, pcm_ref = decode(out_adts), decode(out_ref)
+    assert len(pcm_adts) == len(pcm_ref)
+    for _, cut in cuts[:-1]:
+        lo, hi = max(0, cut - frames.AAC), min(len(pcm_adts), cut + frames.AAC)
+        assert float(np.abs(pcm_adts[lo:hi] - pcm_ref[lo:hi]).max()) < 1e-3

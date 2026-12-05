@@ -1,0 +1,29 @@
+# drawn for: night
+part stage_body pivot 100 106
+ rect 18 34 164 146 r8 f=accent2
+ path M32 176 L32 72 Q100 48 168 72 L168 176 Z f=paper
+ curve 32 72 66 86 100 66 134 86 168 72 s=muted
+ curve 32 72 42 104 38 140 34 176 s=muted
+ curve 168 72 158 104 162 140 166 176 s=muted
+ line 32 168 168 168 s=muted
+ line 44 94 156 94 s=muted
+ rep 8 16 0 line 44 89 44 94 thin s=muted
+end
+part text_slot pivot 100 23
+ rect 62 10 76 26 r5 f=accent2
+ rect 70 16 60 14 r3 f=paper
+end
+part picture_track pivot 100 116
+ rect 44 104 112 24 r3
+ rep 5 22 0 rect 48 108 18 16 r2
+end
+part sound_track pivot 100 148
+ rect 44 136 112 24 r3
+ curve 48 148 56 141 64 155 72 142 80 153 88 139 96 157 104 143 112 151 120 140 128 156 136 145 144 151 152 148
+end
+part timeline pivot 56 84
+ poly 49 78 63 78 56 88
+ line 56 88 56 164
+end
+pose still
+pose running | timeline x=80 s=accent

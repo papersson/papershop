@@ -1,0 +1,1 @@
+Explain how the visually-explain codebase works: the few core ideas it is built on, and the path one request takes through the code to become a film, so that its owner can find his way in it and knows which file to open to change a thing.

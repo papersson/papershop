@@ -1,0 +1,51 @@
+B A name goes in, and an address has to come out.
+S Say you want to open a page in your browser.
+> browser.shown
+S You type www.example.com, but your computer needs a numeric address before the page can load.
+> browser.address_bar (www.example.com) @type
+
+B Someone has to ask.
+S *DNS* is the internet's system that finds the address for a name.
+> dns.draw typed @DNS
+S The asking is done by a *resolver*, and ours has nothing saved yet.
+> dns.show resolver_label @asking
+> dns.look resolver, resolver_label @asking
+
+B The first question goes to the top.
+S It starts at the top of the name tree, with a *root server*.
+> dns.draw to_root @starts
+> dns.show root_label @top
+> dns.look root, root_label, to_root @top
+S The root gives no address, only a *referral*: ask the servers for com.
+> dns.draw from_root
+> dns.show note @root
+> dns.look root, note, from_root @root
+S So the resolver asks a *.com server*, one that handles names ending in com.
+> dns.draw to_com @So
+> dns.show com_label @asks
+> dns.look com, com_label, to_com @asks
+S That server refers it again, one level lower, to example.com itself.
+> dns.draw from_com
+> dns.write note (ask example.com) @server
+> dns.look com, note, from_com @server
+
+B The last stop knows.
+S Next comes example.com's own *name server*, called ns, which holds that domain's records.
+> dns.draw to_auth @Next
+> dns.show auth_label @comes
+> dns.look auth, auth_label, to_auth @comes
+S It answers: 192 dot 0 dot 2 dot 7.
+> dns.draw from_auth
+> dns.write note (192.0.2.7) @answers
+> dns.look auth, note, from_auth @answers
+
+T Three questions, one answer
+
+B The whole trip.
+S Three questions went down the tree: two servers pointed lower, and the last one knew.
+> dns.look to_root, to_com, to_auth
+> dns.look from_root, from_com, from_auth @two
+S Now the resolver holds 192 dot 0 dot 2 dot 7, and the page can load.
+> dns.look resolver, note, bar
+S That's the whole trip, start to finish, so thanks for listening, and happy browsing.
+> hold

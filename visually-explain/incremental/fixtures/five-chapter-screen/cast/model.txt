@@ -1,0 +1,28 @@
+# drawn for: night
+part model pivot 100 100
+ part chip pivot 75 75
+  line 45 30 45 18 s=muted
+  rep 4 20 0 line 45 30 45 18 s=muted
+  rep 4 20 0 line 45 120 45 132 s=muted
+  rep 4 0 20 line 30 45 18 45 s=muted
+  rep 4 0 20 line 120 45 132 45 s=muted
+  rect 30 30 90 90 r8 f=accent2
+  rect 52 52 46 46 r4
+  circle 75 75 9
+  circle 40 40 3
+ end
+ part page_out pivot 150 148 hidden
+  path M118 112 L166 112 L182 128 L182 184 L118 184 Z f=paper
+  pline 166 112 166 128 182 128 s=muted
+ end
+ part pen pivot 128 92
+  poly 134 76 160 50 170 60 144 86 f=paper
+  poly 160 50 166 44 176 54 170 60
+  poly 128 92 134 76 144 86
+  line 128 92 137 83 thin
+  circle 139 81 2
+ end
+end
+pose idle
+pose writing | page_out o=1 | pen x=12 y=50 r=-10
+pose rewriting | page_out o=1 r=-6 | pen x=24 y=30 r=-20

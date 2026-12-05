@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="ink"/>
+    </marker>
+  </defs>
+  <g id="bar">
+    <rect x="140" y="130" width="520" height="110" rx="55" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="400" y="203" font-family="Geist Mono" font-size="48" text-anchor="middle">www.example.com</text>
+  </g>
+  <path id="typed" data-draw="" d="M 400 245 L 400 395" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <g id="resolver">
+    <rect x="140" y="410" width="520" height="270" rx="40" fill="accent2" stroke="ink" stroke-width="5"/>
+    <text x="400" y="515" font-family="Geist Mono" font-size="48" text-anchor="middle">www.example.com?</text>
+  </g>
+  <text id="note" data-hidden="" x="400" y="625" font-family="Geist Mono" font-size="50" text-anchor="middle">ask com</text>
+  <text id="resolver_label" data-hidden="" x="400" y="770" font-family="Geist" font-size="52" text-anchor="middle">resolver</text>
+  <path id="trunk_top" d="M 1250 265 L 1250 465" fill="none" stroke="muted" stroke-width="6" data-quiet=""/>
+  <path id="trunk_low" d="M 1250 615 L 1250 815" fill="none" stroke="muted" stroke-width="6" data-quiet=""/>
+  <g id="root" data-quiet="">
+    <rect x="1040" y="115" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="212" font-family="Geist Mono" font-size="64" text-anchor="middle">root</text>
+  </g>
+  <g id="com" data-quiet="">
+    <rect x="1040" y="465" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="562" font-family="Geist Mono" font-size="64" text-anchor="middle">com</text>
+  </g>
+  <g id="auth" data-quiet="">
+    <rect x="1040" y="815" width="420" height="150" rx="14" fill="paper" stroke="ink" stroke-width="5"/>
+    <text x="1250" y="910" font-family="Geist Mono" font-size="54" text-anchor="middle">example.com</text>
+  </g>
+  <text id="root_label" data-hidden="" x="1500" y="208" font-family="Geist" font-size="52">root server</text>
+  <text id="com_label" data-hidden="" x="1500" y="558" font-family="Geist" font-size="52">.com server</text>
+  <text id="auth_label" data-hidden="" x="1500" y="908" font-family="Geist" font-size="52">name server</text>
+  <path id="to_root" data-draw="" d="M 670 470 L 1020 210" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="to_com" data-draw="" d="M 670 545 L 1020 545" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="to_auth" data-draw="" d="M 670 620 L 1020 880" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="from_root" data-draw="" d="M 1030 134 L 690 387" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="from_com" data-draw="" d="M 1030 600 L 690 600" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+  <path id="from_auth" data-draw="" d="M 1030 956 L 690 703" fill="none" stroke="ink" stroke-width="6" marker-end="url(#tip)"/>
+</svg>
