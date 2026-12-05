@@ -381,8 +381,11 @@ def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
             onset = s0 + c.word * 0.3
             a = next(a for a in tl.tracks if a.id == c.who)
             x, y, w, h = stage._extent(drawings[a.member], c.what)
-            # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable
-            start = math.floor((onset + stage.FADE) * stage.FPS + stage.EPS)
+            # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable;
+            # one frame of start tolerance: step 1 passed on a single frame (250) only because banker's rounding
+            # sampled half a frame before the ring's fade-in completed, and whole-frame starts move each of two
+            # anchors by up to half a frame
+            start = math.floor((onset + stage.FADE) * stage.FPS + stage.EPS) - 1
             end = math.ceil((s1 + stage.FADE) * stage.FPS - stage.EPS)
             ts = [i / stage.FPS for i in range(start, end)]
             assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.what)
