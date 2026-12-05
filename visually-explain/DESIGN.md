@@ -53,11 +53,11 @@ outlives a film, holding its loaded model and no audio.
 | **`drawing`** (`cast.Drawing`) | `cast/<id>.txt`, `plan.cast[id]` | `cast.py`, `story.py`, `cast/<id>.txt`, `plan.cast[id]` | cast member | `.cache/drawings/<k>.pickle` | Unchanged drawings stay cached; downstream keys hash the compiled `Drawing` digest |
 | **`window sizes`** (`screens.grown` per `W`) | `plan.screens[sid]`, all `point` changes targeting `sid` across all chapters, `Geist-SemiBold.otf` | `screens.py`, `Geist-SemiBold.otf` bytes, `plan.screens[sid]`, all pointed `(part, value)` pairs | `W` window (`sid`) | no (<5 ms) | Outputs `holds` per `W`; each chapter depends only on `holds` of the `W` windows it shows, never on non-growing values or unused windows |
 | **`spoken`** (`words.Spoken`) | `S` sentence text (unmarked), `voice.txt`, preceding `S` text (ElevenLabs only), Kokoro revs or `elevenlabs_cache/` | Raw: `[text, VOICE, SPEED, ONNX_REV, KOKORO_REV]` (local) or `["elevenlabs", voice_id, model, stability, similarity_boost, text, previous_text]`. Processed: raw key + `words.py` (`finish`/`spans`/`align`) | sentence | `elevenlabs_cache/*.json`, `.cache/voice/<k>.npz` (raw) | Downstream keys hash `(sha256(samples), starts, ends)` (or `sha256(samples)` for `sound`) |
-| **`stage`** (`stage.Timeline`, `standing`) | `chapter`, `spoken[chN]`, effective `look`, used `drawing`s, used `window sizes`, used `C`/`K`/`F` lines, `later_terms` (`h.terms` for `h.n > n`) | Skipped when `frames` hits `.cache/frames/<k_pic>/` (sound inputs read from `meta.json`) | chapter | no (~90 ms) | Splits into independent **`frames`** and **`sound`**; edits leaving `(seconds, sentences, keys, spoken samples)` unchanged skip **`sound`** |
-| **`frames`** (`pic.mp4`, `meta.json`) | `stage`, used `drawing`s + `window sizes`, `film/fonts/*.otf`, `film-raster`, `ffmpeg` | `cast.py`, `figure.py`, `pictures/figure.py`, `pictures/frames.py`, `pictures/raster.c`, `pictures/stage.py`, `screens.py`, `story.py`, all `film/fonts/*.otf` bytes, `film-raster` id, `ffmpeg` id, parsed `Chapter`, effective `look`, used `C`/`W`/`K`/`F` specs, compiled drawing digests, used window `holds`, `later_terms`, spoken digests | chapter | `.cache/frames/<k_pic>/{pic.mp4,meta.json}` | Kept independently of `sound`; skipped when only sound changes |
+| **`stage`** (`stage.Timeline`, `standing`) | `chapter`, `spoken[chN]`, effective `look`, used `drawing`s, used `window sizes`, used `C`/`K`/`F` lines, `later_terms` (`h.terms` for `h.n > n`) | Skipped when `frames` hits `.cache/frames/` (index or entry; sound inputs read from `meta.json`) | chapter | no (~90 ms) | Splits into independent **`frames`** and **`sound`**; edits leaving `(seconds, sentences, keys, spoken samples)` unchanged skip **`sound`** |
+| **`frames` (pieces)** (`<k>.h264`, `index.json`) | `stage`, used `drawing`s + `window sizes`, `film/fonts/*.otf`, `film-raster`, `ffmpeg` | Chapter key `k_pic`: same inputs as before (`cast.py`, `figure.py`, `pictures/{figure,frames,raster.c,stage}.py`, `screens.py`, `story.py`, fonts, `film-raster`/`ffmpeg` ids, parsed `Chapter`, effective `look`, used `C`/`W`/`K`/`F`, drawing digests, used `holds`, `later_terms`, spoken digests). Piece key `k_seg`: `[piece_env_key, sha256(svg_0), …]` (position- and time-independent) | sentence sub-segment (`<= 60` frames; pure-static runs as 1-frame `.h264` repeated) | `.cache/segments/<k_seg>.h264`, `.cache/frames/index.json` | Sentence starts snap to whole frames, so editing an earlier sentence's words leaves later sentences' frame SVGs byte-equal and reuses their `.h264` pieces without re-rasterising; clean and incremental builds cut at the same content boundaries and produce byte-equal output |
 | **`sound`** (`sound.aac`, optional `fx.npy`, `meta.json`) | `tl.seconds`, `tl.sentences`, `tl.keys`, `spoken[chN]` samples, `ffmpeg` | `pictures/frames.py`, `sound.py`, `ffmpeg` id, `tl.seconds`, `tl.sentences`, `tl.keys`, `[sha256(s.samples)]` — no look, drawings, windows, fonts, or `film-raster` | chapter (parallel silence-cut ADTS on 1,024-sample grid, clear of key clicks) | `.cache/sound/<k_snd>/{sound.aac,fx.npy,meta.json}` | Stored priming-stripped as raw ADTS `sound.aac` (`fx.npy` omitted when `keys` is empty); skipped on all visual-only edits |
-| **`chapter` file** (`chN.mp4`) | `pic.mp4`, `sound.aac`, `meta.json["frames"]`, `ffmpeg` | `k_pic`, `k_snd`, `pictures/frames.py`, `ffmpeg` id | chapter | `chN.mp4`, `.cache/chN.from` | Skipped (bytes, inode, mtime untouched) when `.cache/chN.from` matches and `chN.mp4` exists |
-| **`film`** (`film.mp4`, `film.json`, `sfx.wav`) | All chapters' `(pic.mp4, sound.aac, fx.npy, meta.json)` + `[h.point for h in plan.heads]` | Media: `pictures/frames.py`, `ffmpeg` id, `[(k_pic, k_snd)]`. Manifest: `folder.py`, `pictures/frames.py`, `[sha256(meta.json)]`, sound keys (when `keys` non-empty), `[h.point]` | film | `film.mp4`, `film.json`, `sfx.wav`, `.cache/film.from` | Skipped completely (bytes, inode, mtime untouched) when `.cache/film.from` matches; `film.mp4` join skipped when only `h.point`/manifest changed; `sfx.wav` omitted when `keys` is empty |
+| **`chapter` file** (`chN.mp4`) | `.cache/segments/<k_seg>.h264` list, `sound.aac`, `meta["frames"]`, `ffmpeg` | `k_pic`, `k_snd`, `pictures/frames.py`, `ffmpeg` id | chapter | `chN.mp4`, `.cache/chN.from` | Raw closed-GOP `.h264` pieces are concatenated and muxed with `sound.aac` via stream copy; skipped (bytes, inode, mtime untouched) when `.cache/chN.from` matches and `chN.mp4` exists |
+| **`film`** (`film.mp4`, `film.json`, `sfx.wav`) | All chapters' `(chN.mp4, sound.aac, fx.npy, meta)` + `[h.point for h in plan.heads]` | Media: `pictures/frames.py`, `ffmpeg` id, `[(k_pic, k_snd)]`. Manifest: `folder.py`, `pictures/frames.py`, `[sha256(meta)]`, sound keys (when `keys` non-empty), `[h.point]` | film | `film.mp4`, `film.json`, `sfx.wav`, `.cache/film.from` | Stream-copies already-published `chN.mp4` video with `sound.aac`; skipped completely (bytes, inode, mtime untouched) when `.cache/film.from` matches; `film.mp4` join skipped when only `h.point`/manifest changed; `sfx.wav` omitted when `keys` is empty |
 
 ## The plan (`plan.txt`)
 
@@ -303,10 +303,19 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   writes `film.json` as before.
 - **Motion.** A change eases; a move travels on an arc and arrives on its word.
 - **Room to breathe.** A short gap after a sentence, a longer rest after a beat, and the last picture
-  held for a breath.
+  held for a breath. Each sentence's start snaps up to a whole frame (`1/30 s`, adding at most one frame
+  of silence so speech never overlaps); beat clearings follow the next beat's snapped start minus `BREATH`,
+  intra-beat pause transitions anchor to `spans[k][0] - GAP`, and code typing counts frames from the
+  sentence's start frame. Editing an earlier sentence's words shifts every later sentence by a whole
+  number of frames, leaving its frame SVGs byte-equal so its cached video pieces are reused verbatim.
 - **Sound.** Typing makes one list of key events; the picture and the sound are both made from it.
+  Sound stays per chapter (loudness is measured per chapter) and encodes in parallel across cuts in
+  silence on the 1,024-sample AAC grid, clear of key clicks.
 - **Seams.** A chapter's length is a multiple of 32 frames and it begins and ends in a twentieth of a
-  second of quiet, so chapters join without their sound being encoded again (`frames.ALIGN`).
+  second of quiet, so chapters join without their sound being encoded again (`frames.ALIGN`). Inside a
+  chapter, video pieces cut at content boundaries (lead-in, each sentence's speech and pause, last-sentence
+  gap/hold, and alignment tail), each at most 60 frames long, encoded closed-GOP as raw Annex-B H.264
+  (pure-static pieces deduplicated to a single 1-frame piece repeated) and joined by stream copy.
 
 Every number behind these lives in one table in `pictures/stage.py` with its reason beside it.
 
@@ -529,11 +538,12 @@ which calls a writer or a drawer:
   written after, so a render killed in between leaves no record and the next one makes the file
   again. With `--chapter N` only that chapter is made, and the film is not joined. A refused render
   changes nothing of the film, though it may add entries to `.cache` (they are keyed by content).
-  After a render, `.cache/chapters` keeps the entries the chapter files are made from and the three
-  newest others of each chapter (an entry's `meta.json` says its chapter; an edit is often taken
-  back); a killed run's work folders and older entries go once nothing has touched them for ten
-  minutes, so a render running beside it keeps its own, and a folder another run removes meanwhile
-  is passed over. An entry is 15 to 20 MB for a one-minute chapter.
+  After a render, `.cache/frames/` and `.cache/sound/` keep the entries the chapter files are made from
+  and the three newest others of each chapter (an entry's metadata says its chapter; an edit is often
+  taken back), and `.cache/segments/` keeps every `.h264` piece referenced by a kept frames entry (plus
+  recent pieces); a killed run's work folders and older entries go once nothing has touched them for ten
+  minutes, so a render running beside it keeps its own, and a folder another run removes meanwhile is
+  passed over.
 - `bin/film sheet DIR [--out PNG]` draws one numbered still per sentence, nine to a sheet of the
   frame's size (each a third of the frame, the size a phone shows, which the stage keeps legible),
   as `NAME-1.png`, `NAME-2.png`… (one page too is `-1`), and prints which file holds which
