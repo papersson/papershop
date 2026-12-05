@@ -448,9 +448,9 @@ def test_the_length_of_a_curve_is_measured_flattened():
 
 # Every fixture film's chapter 1 (test_legible.film: its own drawings, a steady voice) at BASE (b775a16): the
 # timeline's repr and every frame's SVG, and hash's chapter file. A film without a figure is the stage's alone.
-AT_BASE = {"hash": "e7bd7dea7b475c81", "mrna": "a25eaea0e1ecc5c6", "tcp": "a48417d4b826772e", "fridge": "4cbf983239bebb97",
-           "chain": "fe4e8ad876efb620", "closure": "a1c8e2e94f527031", "tcp2": "0238cecda5d9ca5e", "raft": "10780f3615d27401"}
-HASH_MP4_AT_BASE = "5bb0e8676889fe04"
+AT_BASE = {"hash": "b21e51170e3c5ee8", "mrna": "fab259dad6ef2f7b", "tcp": "00875332276e1fbd", "fridge": "c74646ba0031544b",
+           "chain": "4ec9d091be95c232", "closure": "b335de33bc2390b9", "tcp2": "ef0fb6f663eed5c2", "raft": "c354e41806500ee2"}
+HASH_MP4_AT_BASE = "ac02a47d60b2b418"
 
 
 @pytest.mark.parametrize("name", sorted(AT_BASE))

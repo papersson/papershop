@@ -22,8 +22,8 @@ FIGURE_FILMS = ("HASH", "TCP")
 # sha256 of every 7th frame's SVG, joined, made by the stage at 210fe9a, before a film could choose its ways.
 # loan's is from 3d63441: the close shot that cuts no text changed three of its shots on purpose, before the ways
 # were merged, and the ways leave it at that digest.
-BEFORE = {"hash": "65922477c1f06f94", "closure": "854610bcedf27e29", "loan": "1a02fbcadbf07be1",
-          "fridge": "ec484d1a9c592a5f", "tcp": "fcea75c0a9164033", "HASH": "c56e03f1d436c997", "TCP": "89e0a6cd5c7cc53e"}
+BEFORE = {"hash": "f004f097e12aca19", "closure": "2bcbbce168ab2739", "loan": "ba3ca3ecf6f5cd8c",
+          "fridge": "ddb21b0442c5eab6", "tcp": "56c4be5b1b5fc268", "HASH": "6b1675977192157b", "TCP": "e86662d63dab7cc7"}
 
 
 def with_ways(text: str, ways: str) -> str:

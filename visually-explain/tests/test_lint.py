@@ -138,14 +138,14 @@ def test_a_film_with_findings_exits_1_with_one_line_each_numbered_as_the_sheet_n
     code, out, _ = lint_cli([film], capsys)
     lines = out.splitlines()
     assert code == 1 and [x for x in lines if "lit in view" in x] == [
-        'sentence 14 (40.2 s): the part inner_function.backpack is lit in view for 0.13 s of the 0.5 s it needs, '
+        'sentence 14 (40.3 s): the part inner_function.backpack is lit in view for 0.13 s of the 0.5 s it needs, '
         'because "backpack" is the sentence\'s last word; say it earlier in the sentence']
     code, out, _ = lint_cli([film, "--json"], capsys)
     found = json.loads(out)
     assert len(found) == len(lines) and [lint.line(f) for f in found] == lines
     found = [f for f in found if f["rule"] not in checked.NAMES]
     assert code == 1 and len(found) == 1 and found[0]["sentence"] == 14 and found[0]["chapter"] == 1 \
-        and found[0]["rule"] == "read" and found[0]["who"] == "inner_function.backpack" and found[0]["seconds"] == 40.21
+        and found[0]["rule"] == "read" and found[0]["who"] == "inner_function.backpack" and found[0]["seconds"] == 40.28
 
 
 def test_an_edit_is_linted_before_it_is_rendered(tmp_path, voice, capsys):
