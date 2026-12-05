@@ -178,17 +178,19 @@ def _window(t: float, t0: float, t1: float) -> float:
 # Time ---------------------------------------------------------------------------------------------
 
 def _snap(t: float) -> float:
-    """Snap a time up to a whole frame boundary (multiple of 1/FPS), ignoring float noise."""
-    return math.ceil(t * FPS - EPS) / FPS
+    """Snap a time to the nearest whole frame boundary (multiple of 1/FPS), rounding halves up
+    so snapping is strictly translation-invariant across whole-frame shifts."""
+    return math.floor(t * FPS + 0.5 + EPS) / FPS
 
 
 def _times(chapter: story.Chapter, spoken: list[words.Spoken]):
     """Each sentence's speech (start, end), when each beat's stage is cleared, and the chapter's length.
-    Every sentence starts on a whole frame (rounded up so speech never overlaps the previous sentence)."""
+    Every sentence starts on a whole frame (rounded to the nearest frame; the gap prevents overlap)."""
     from . import frames  # frames imports this module; ALIGN is its business
     spans, beat_out, t, ss = [], {}, LEAD_IN, chapter.sentences
     for k, (s, sp) in enumerate(zip(ss, spoken)):
         t = _snap(t)
+        assert not spans or t >= spans[-1][1], f"sentence {k} start {t} overlaps previous end {spans[-1][1]}"
         spans.append((t, t + sp.seconds))
         same = k + 1 < len(ss) and ss[k + 1].beat == s.beat
         t_next = spans[-1][1] + (GAP if same else REST + EXIT + BREATH)
@@ -533,7 +535,7 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     for a in order:  # a window comes in the pause before the sentence that first names it, as room is made for it
         k = next(k for k, s in enumerate(chapter.sentences) for c in s.changes if a in _named(c))
         if a in plan.screens and k and chapter.sentences[k - 1].beat == chapter.sentences[k].beat:
-            enter[a] = min(enter[a], spans[k][0] - GAP + 0.06 + ENTER / 2)
+            enter[a] = min(enter[a], spans[k][0] - GAP + 0.05 + ENTER / 2)
     # Never an empty screen under speech: when a sentence starts on an empty stage, the first member it
     # names is already there as its first word is said; its change still lands on its own word.
     for k, sen in enumerate(chapter.sentences):
@@ -638,10 +640,10 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 reframe(s.beat, spans[k][0], until, t0, spans[k][0] - 0.1, focus, named)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
-                t0 = min(spans[k][0] - GAP + 0.06, arrive - ENTER / 2)  # so it never fades in over one of them
+                t0 = min(spans[k][0] - GAP + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
                 reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named)
             elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
-                t0 = spans[k][0] - GAP + 0.06
+                t0 = spans[k][0] - GAP + 0.05
                 reframe(s.beat, spans[k][0], until, t0, t0 + CAMERA, focus, named)  # with the camera, as one movement
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
@@ -761,7 +763,7 @@ def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
         x, y, w, h = _said(d, part, text, k)
         box = _union(box, (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
     for s, e, text in () if d.label else a.values:
-        if s + EPS < t < e - EPS:
+        if s - FADE < t < e + FADE:
             pw = len(text) * MONO * VALUE_FONT + VALUE_FONT
             box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, VALUE_FONT * 1.5))
     return box
@@ -889,7 +891,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         (host, fields), *_ = about.items()
         if not screen(host):
             return [(fields[-1][0] + LAND, aim(fields[-1][0] + CAMERA, host, [fields[-1][1]]))]  # after it lands
-        ps = max(spans[k][0] - GAP + 0.06, last[0] if last else 0.0)
+        ps = max(spans[k][0] - GAP + 0.05, last[0] if last else 0.0)
         glide = [m for a in tracks for m in a.moves if m.t1 > ps - 0.05 and m.t0 < spans[k][1]]
         travel = 0.0 if len(about) == 2 else CAMERA
         t = max([ps] + [m.t1 - travel for m in glide] + [byid[h].enter + ENTER - travel for h in about])
@@ -915,7 +917,7 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
         out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + 0.06, out[-1][0] if out else 0.0), home)]
+            h, home_ = hits.get(k), [(max(spans[k - 1][1] + 0.05, out[-1][0] if out else 0.0), home)]
             sc = h is not None and all(map(screen, h))
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
@@ -1133,7 +1135,7 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
             d = drawings.get(a.member)
             if a.kind != "drawing" or d is None or d.screen is None or op <= SEEN:
                 continue
-            level = max((_window(t, s, e) for s, e, _, _ in a.points if s + EPS < t < e - EPS), default=0.0)
+            level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
             strong = outline_step(timeline.look, d.screen.app, a, t, op, level) >= OUTLINE
             rise = RISE * (1 - ease((t - a.enter) / ENTER))
             for j, (cx, cy, z) in enumerate(views):
@@ -1312,7 +1314,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
     sh = shifts(a, t, d)
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f}) ' \
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
-    point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s + EPS < t < e - EPS), None)
+    point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - _pointed(look)) * point[1]) if point else op
     words, taken = _label_words(a, t, d) if d.label else None, [] if taken is None else taken
     cut = ""
@@ -1337,35 +1339,40 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
                 f'stroke="{col["accent"]}" stroke-width="{RING}"/>')
         if not (under and lit_words):  # not the label's words: the stage's own close ring, as without the ways (a
             # value said of the part is underlined on its pill, below, as well)
-            out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>{ring}</g>')
+            if op * u > 0:
+                out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>{ring}</g>')
         else:  # text: the part whole from the first frame of its pointing, so its words never dip, and underlined
             out.append(f'<g opacity="{op:.3f}" transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>')
-            out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
+            if op * u > 0:
+                out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
         x, y, w, h = _said(d, part, text, k, any(_overlaps(px(_said(d, part, text, k)), q) for q in taken))
         taken.append(px((x, y, w, h)))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
-        pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s + EPS < t < e - EPS), default=0.0)
+        pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
         o = rest if "strong" in look.ways and point and pu <= 0 else op  # words of a part not pointed at: held back
-        pill = held(_pill(cx, cy, text, o * u, col), o)
+        pill = held(_pill(cx, cy, text, o * u, col), o) if o * u > 0 else ""
         if under and pu > 0:  # the value said of a part pointed at: underlined
             tw = len(text) * MONO * VALUE_FONT
             pill += _underline(cx - tw / 2, cy + VALUE_FONT * 1.25, tw, LINE_MIN * 2, _seen_accent(look), op * pu,
                                _drawn(a.points, part, t), f"{a.id}.{part}")
-        (out if top is None else top).append(pill)
+        if pill:
+            (out if top is None else top).append(pill)
     numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]  # bucket_3, not line_to_s3
     for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and (point[0] == p or bool(look.ways) and any(  # with the ways: every part pointed at
-            q == p and s + EPS < t < e - EPS for s, e, q, _ in a.points))
+            q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))
         o = rest if "strong" in look.ways and point and not lit else op  # under strong, held back with the other parts
         out.append(held(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
                    f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
                    f'fill="{col["accent"] if lit else col["ink"]}" opacity="{o:.3f}">{re.search(r"\d+$", p)[0]}</text>', o))
     for s, e, text in () if d.label else a.values:  # it rides under the member wherever it goes
-        if s + EPS < t < e - EPS:
-            out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, op * _window(t, s, e), col))
+        if s - FADE < t < e + FADE:
+            w = op * _window(t, s, e)
+            if w > 0:
+                out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, w, col))
     return "".join(out)
 
 
@@ -1457,8 +1464,10 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
     # every part a sentence points at is lit at once: "these two" shows both
     points = {}
     for s, e, p, _ in a.points:
-        if s + EPS < t < e - EPS:
-            points[p] = max(points.get(p, 0.0), _window(t, s, e))
+        if s - FADE < t < e + FADE:
+            w = _window(t, s, e)
+            if w > 0:
+                points[p] = max(points.get(p, 0.0), w)
     level = max(points.values(), default=0.0)
     rest = 1 - (1 - _pointed(look)) * level
     at = f'translate({box[0]:.2f} {box[1] + RISE * (1 - ease((t - a.enter) / ENTER)):.2f}) scale({k:.4f})'
@@ -1519,7 +1528,7 @@ def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, flo
     the member is, until a later value on the same part replaces them."""
     out = {}
     for s, _, p, v in a.points:
-        if v and s + EPS < t and not _in_label(d, p):
+        if v and s - FADE < t and not _in_label(d, p):
             out[p] = (p, v, ease((t - s) / FADE))
     return list(out.values())
 

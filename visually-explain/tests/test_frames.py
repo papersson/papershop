@@ -397,3 +397,46 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
     assert hashlib.sha256(out_inc.read_bytes()).hexdigest() == hashlib.sha256(out_clean.read_bytes()).hexdigest()
     assert int(probe(out_inc)["streams"][0]["nb_frames"]) == 224
     assert decodes_clean(out_inc)
+
+
+def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tmp_path):
+    """A4: when typing from an earlier sentence runs past its sentence boundary into the next
+    sentence, changing the earlier sentence's duration legitimately changes the later sentence's
+    frames; incremental rendering redraws the affected pieces and matches a clean build byte for byte."""
+    from film import story, words
+    from film.pictures import stage
+
+    long_line = "x = " + "a" * 116
+    plan = story.Plan("Typing boundary", "one rule", "example", "warm / loose / ink",
+                      {}, {"editor": story.Code("editor", "python", (long_line,))}, ())
+    ch = story.Chapter(1, ("one",), (
+        story.Sentence("Short first sentence.", ("Short", "first", "sentence"), (),
+                       (story.Change("type", "editor", "1", word=1),), 0),
+        story.Sentence("Hold second sentence.", ("Hold", "second", "sentence"), (), (), 0),
+    ))
+    look = cast.look(plan)
+    sp0_a = words.Spoken(np.zeros(int(1.0 * words.RATE), np.float32), (0.1, 0.4, 0.7), (0.3, 0.6, 0.9))
+    sp0_b = words.Spoken(np.zeros(int(1.5 * words.RATE), np.float32), (0.1, 0.5, 0.9), (0.4, 0.8, 1.3))
+    sp1 = words.Spoken(np.zeros(int(2.0 * words.RATE), np.float32), (0.1, 0.6, 1.2), (0.5, 1.0, 1.8))
+
+    tl_a = stage.stage(ch, plan, {}, [sp0_a, sp1], look)
+    tl_b = stage.stage(ch, plan, {}, [sp0_b, sp1], look)
+    s1_a, s1_b = round(tl_a.sentences[1][0] * frames.FPS), round(tl_b.sentences[1][0] * frames.FPS)
+    # Confirm typing spans the boundary so s1's frames genuinely differ
+    assert stage.frame(tl_a, {}, s1_a) != stage.frame(tl_b, {}, s1_b)
+
+    env_key = frames.piece_env_key("a4code", "a4fonts")
+    inc_cache, clean_cache = tmp_path / "inc", tmp_path / "clean"
+    frames.render_pieces(tl_a, {}, inc_cache, env_key)
+    keys_inc, rendered_inc = frames.render_pieces(tl_b, {}, inc_cache, env_key)
+    keys_clean, _ = frames.render_pieces(tl_b, {}, clean_cache, env_key)
+
+    assert rendered_inc  # changed pieces in s0 and s1 were redrawn
+    assert keys_inc == keys_clean
+    aac = tmp_path / "sound.aac"
+    nf = frames.frame_count(tl_b)
+    frames.encode_audio(np.zeros(nf * frames.SAMPLES_PER_FRAME, np.float32), aac)
+    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
+    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[nf])
+    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[nf])
+    assert out_inc.read_bytes() == out_clean.read_bytes()

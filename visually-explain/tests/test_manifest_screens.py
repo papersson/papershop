@@ -213,11 +213,11 @@ def _label_places(s, d):
     return out
 
 
-def _ink_box(img, r, op=1.0):
+def _ink_box(img, r):
     # a little round the place, and no more: a field's ring sits a few px outside its label
     x0, y0, x1, y1 = (int(round(v)) for v in (r[0], r[1] - 0.1 * r[3], r[0] + r[2], r[1] + 1.1 * r[3]))
     crop = img[max(0, y0):y1, max(0, x0):x1]
-    ys, xs = np.nonzero(crop < crop.max() - 60 * op)
+    ys, xs = np.nonzero(crop < crop.max() - 60)
     if not len(xs):
         return None
     return (max(0, x0) + xs.min(), max(0, y0) + ys.min(), xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)
@@ -242,7 +242,7 @@ def _samples(declared):
     return out
 
 
-def _in_place(img, s, t, d, change=lambda b: b, op=1.0):
+def _in_place(img, s, t, d, change=lambda b: b):
     """Of the labels the entry's box (at t, changed) puts wholly inside its view, those drawn there, and all of them."""
     v = s.get("view", (0, 0, 1920, 1080))
     places = {t_: r for t_, r in _label_places({**s, "box": change(at(s, t))}, d).items()
@@ -251,7 +251,7 @@ def _in_place(img, s, t, d, change=lambda b: b, op=1.0):
     # compared (its middle, for a centred label), and its middle down the frame
     across = lambda b, r: b[0] - r[0] if r[4] == "start" else b[0] + b[2] / 2 - r[0] - r[2] / 2
     near = lambda r: LABEL_OFF[0] + LABEL_OFF[1] * r[3]
-    return sum((b := _ink_box(img, r, op)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(r)
+    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(r)
                and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(r) for r in places.values()), len(places)
 
 
@@ -264,8 +264,7 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
     (ch, tl, drawings), = make.staged(loan)
     passed_changed = []
     for kind, s, t in _samples(declared):
-        op = next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"])
-        if op < 0.3:
+        if next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"]) < 0.3:
             continue  # too faint for this ink count; the reader's own test above covers the faint frames
         img, d = _grey(tl, drawings, t, tmp_path), drawings[s["window"]]
         if folder.whole(s):
@@ -274,11 +273,11 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
             sides = [g[y - 6:y + 7, x + 16:x + w - 16].T, g[y + h - 6:y + h + 7, x + 16:x + w - 16].T,
                      g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
             assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
-        found, n = _in_place(img, s, t, d, op=op)
+        found, n = _in_place(img, s, t, d)
         assert n and found >= 0.9 * n, (kind, round(t, 2), s, found, n)
         for how, change in (("moved 12 px", lambda b: [b[0] + 12, b[1] + 12, b[2], b[3]]),
                             ("grown 5 %", lambda b: [b[0], b[1], b[2] * 1.05, b[3] * 1.05])):
-            f, m = _in_place(img, s, t, d, change, op=op)
+            f, m = _in_place(img, s, t, d, change)
             if m >= 3 and f >= 0.9 * m:
                 passed_changed.append((kind, round(t, 2), how, f, m))
     assert passed_changed == []  # a box moved or grown a little puts too many labels where they are not

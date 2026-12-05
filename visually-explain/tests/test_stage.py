@@ -95,7 +95,7 @@ def test_time_rests_and_seams(tl):
         gap = tl.sentences[k][0] - tl.sentences[k - 1][1]
         new_beat = CHAPTER.sentences[k].beat != CHAPTER.sentences[k - 1].beat
         base = stage.REST + stage.EXIT + stage.BREATH if new_beat else stage.GAP
-        assert base - 1e-9 <= gap < base + 1 / FPS + 1e-9
+        assert base - 0.5 / FPS - 1e-9 <= gap <= base + 0.5 / FPS + 1e-9
         assert gap >= (1.0 if new_beat else 0.25)  # a rest is felt, a pause is heard
 
 
@@ -395,3 +395,73 @@ def test_sentences_start_on_whole_frames_and_later_sentences_are_shift_invariant
             svgs0 = [stage.frame(tl0, DRAWINGS, i) for i in range(a0, b0)]
             svgs1 = [stage.frame(tl1, DRAWINGS, i) for i in range(a1, b1)]
             assert svgs0 == svgs1, f"sentence {k} differed for extra_samples={extra_samples}"
+
+
+def test_snap_is_nearest_frame_and_translation_invariant():
+    """A2: _snap rounds to the nearest frame (<= 0.5/FPS) and is strictly translation-invariant
+    across integer-frame shifts, including exact .5 half-frame boundaries."""
+    for base_f in range(0, 200):
+        for frac in (0.0, 0.25, 0.499, 0.5, 0.501, 0.75):
+            t = (base_f + frac) / FPS
+            snapped = stage._snap(t)
+            assert abs(snapped * FPS - round(snapped * FPS)) < 1e-9
+            assert abs(snapped - t) <= 0.5 / FPS + 1e-9
+            for shift in (1, 2, 7):
+                assert abs(stage._snap(t + shift / FPS) - (snapped + shift / FPS)) < 1e-9
+
+
+def test_a1_fade_windows_preserve_selection_colour_value_and_reach_without_zero_op_ghosts():
+    """A1: restore exact 248b121 selection, numbered-part accent colour, _part_words value timing,
+    and _reach bounds across (s - FADE, e + FADE), omitting only zero-opacity ghost SVG elements."""
+    # 1. _reach includes value pill during (s - FADE, e + FADE) even when _window == 0
+    d_tag = DRAWINGS["tag"]
+    a_val = stage.Actor("tag", "tag", "drawing", (0, 0, 600, 300), 0.0, 10.0,
+                        values=((2.0, 3.0, "hello"),), poses=((-1.0, "a", "a"),))
+    r_before = stage._reach(a_val, 1.8, (0, 0, 600, 300), d_tag)
+    r_after = stage._reach(a_val, 3.2, (0, 0, 600, 300), d_tag)
+    r_far = stage._reach(a_val, 1.0, (0, 0, 600, 300), d_tag)
+    assert r_before[3] > r_far[3] and r_after[3] > r_far[3]
+    # Yet _member must not emit a zero-opacity ghost pill at t=1.8 or t=3.2
+    svg_val = stage._member(a_val, 1.8, (0, 0, 600, 300), 1.0, d_tag, LOOK, {})
+    assert 'opacity="0.000"' not in svg_val
+
+    # 2. Numbered part keeps accent colour during (s - FADE, e + FADE), without zero-opacity <g>
+    d_num = dataclasses.replace(
+        d_tag,
+        parts={"": '<g data-part="bucket_1"/><g data-part="bucket_2"/>',
+               "bucket_1": '<rect x="0" y="0" width="40" height="40"/>',
+               "bucket_2": '<rect x="60" y="0" width="40" height="40"/>'},
+        pivots={"": (50.0, 20.0), "bucket_1": (20.0, 20.0), "bucket_2": (80.0, 20.0)},
+        nesting={"bucket_1": "", "bucket_2": ""},
+    )
+    a_num = stage.Actor("bins", "bins", "drawing", (0, 0, 200, 100), 0.0, 10.0,
+                        points=((2.0, 3.0, "bucket_1", ""),), poses=((-1.0, "a", "a"),))
+    for t_check in (1.8, 3.2):
+        svg_num = stage._member(a_num, t_check, (0, 0, 200, 100), 1.0, d_num, LOOK, {})
+        assert f'fill="{LOOK.colours["accent"]}"' in svg_num
+        assert 'opacity="0.000"' not in svg_num
+
+    # 3. _part_words replaces an earlier value at s - FADE < t (not s < t), without zero-opacity pill
+    a_rep = stage.Actor("bins", "bins", "drawing", (0, 0, 200, 100), 0.0, 10.0,
+                        points=((0.5, 1.5, "bucket_1", "old"), (2.0, 3.0, "bucket_1", "new")),
+                        poses=((-1.0, "a", "a"),))
+    pw = stage._part_words(a_rep, 1.8, d_num)
+    assert pw == [("bucket_1", "new", 0.0)]
+    svg_rep = stage._member(a_rep, 1.8, (0, 0, 200, 100), 1.0, d_num, LOOK, {})
+    assert ">old</text>" not in svg_rep and ">new</text>" not in svg_rep and 'opacity="0.000"' not in svg_rep
+
+
+def test_a1_snap_off_matches_step1_figure_ways_and_emits_no_zero_op_ghosts(monkeypatch):
+    """A1: with _snap disabled, figure test_ways films match 248b121 hashes byte-for-byte, and
+    _member never emits a point overlay when its point window is identically zero."""
+    import test_ways as tw
+
+    monkeypatch.setattr(stage, "_snap", lambda t: t)
+    assert tw.digest("HASH") == "c56e03f1d436c997"
+    assert tw.digest("TCP") == "89e0a6cd5c7cc53e"
+    # Verify on a stage actor with an expired point (t in [e, e + FADE)) that no overlay <g> is emitted
+    d_tag = DRAWINGS["tag"]
+    a = stage.Actor("tag", "tag", "drawing", (0, 0, 100, 150), 0.0, 9.0,
+                    points=((1.0, 2.0, next(iter(d_tag.nesting)), ""),), poses=((-1.0, "a", "a"),))
+    svg = stage._member(a, 2.1, (0, 0, 100, 150), 1.0, d_tag, LOOK, {})
+    assert 'opacity="0.000"' not in svg

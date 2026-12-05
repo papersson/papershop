@@ -502,8 +502,9 @@ def test_a_card_is_a_beat_of_silence_between_the_stages_own_rests():
     assert isinstance(tl, runtime.Timeline)
     spans, rest = tl.sentences, stage.REST + stage.EXIT + stage.BREATH
     first = [k for k, s in enumerate(ch.sentences) if s.beat == 3][0]  # after the card between beats
-    assert abs(spans[first][0] - stage._snap(spans[first - 1][1] + 2 * rest + runtime.CARD_SILENCE)) < 1e-6
-    assert abs(spans[0][0] - stage._snap(stage.LEAD_IN + runtime.CARD_SILENCE + rest)) < 1e-6  # the card at the start
+    card_start = stage._snap(spans[first - 1][1] + rest)
+    assert abs(spans[first][0] - stage._snap(card_start + runtime.CARD_SILENCE + rest)) < 1e-6
+    assert abs(spans[0][0] - stage._snap(stage._snap(stage.LEAD_IN) + runtime.CARD_SILENCE + rest)) < 1e-6  # the card at the start
     assert all(abs((e - s) - sp.seconds) < 1e-3 for (s, e), sp in zip(spans, spoken))
     assert round(tl.seconds * stage.FPS) % frames.ALIGN == 0
     card = next(o for o in tl.overlays if o.kind == "card" and o.t0 > 0)
