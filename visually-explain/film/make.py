@@ -734,12 +734,9 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             assert pic_meta is not None
             n_frames = pic_meta["frames"]
             vids = film.f.chapter_videos(ref, n=n, prefer_chapter_file=False)
-            if len(vids) == 1 and (pic_entry / "pic.mp4").is_file():
-                join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
-                frames.join(vids, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", **join_kw)
-            else:
-                frames.join([], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4",
-                            frame_counts=[n_frames], video_pieces=[vids])
+            join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
+            chapter_arg = vids if (len(vids) == 1 and (pic_entry / "pic.mp4").is_file()) else [vids]
+            frames.join(chapter_arg, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", **join_kw)
             frames.verify_pinned_tools()
             film.f.made(n, ref)
 

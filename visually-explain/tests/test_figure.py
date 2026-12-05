@@ -502,8 +502,8 @@ def test_a_card_is_a_beat_of_silence_between_the_stages_own_rests():
     assert isinstance(tl, runtime.Timeline)
     spans, rest = tl.sentences, stage.REST + stage.EXIT + stage.BREATH
     first = [k for k, s in enumerate(ch.sentences) if s.beat == 3][0]  # after the card between beats
-    assert abs(spans[first][0] - spans[first - 1][1] - (2 * rest + runtime.CARD_SILENCE)) < 1e-3
-    assert abs(spans[0][0] - (stage.LEAD_IN + runtime.CARD_SILENCE + rest)) < 1e-3  # the card at the start
+    assert abs(spans[first][0] - stage._snap(spans[first - 1][1] + 2 * rest + runtime.CARD_SILENCE)) < 1e-6
+    assert abs(spans[0][0] - stage._snap(stage.LEAD_IN + runtime.CARD_SILENCE + rest)) < 1e-6  # the card at the start
     assert all(abs((e - s) - sp.seconds) < 1e-3 for (s, e), sp in zip(spans, spoken))
     assert round(tl.seconds * stage.FPS) % frames.ALIGN == 0
     card = next(o for o in tl.overlays if o.kind == "card" and o.t0 > 0)
@@ -1082,4 +1082,32 @@ def test_a_part_can_start_quiet_and_a_figure_can_be_seen_whole(tmp_path):
     assert re.search(r'<g id="hashing-table" opacity="0\.\d+"', svg_)
     runtime.whole(fig, cast.look(plan), tmp_path / "whole.png")
     assert (tmp_path / "whole.png").read_bytes()[:4] == b"\x89PNG"
+
+
+def test_figure_sentences_start_on_whole_frames_and_later_sentences_are_shift_invariant():
+    """Snapping sentence starts to whole frames makes later figure sentences byte-identical when an
+    earlier sentence changes duration by a non-integer number of frames."""
+    plan = plan_of(HASH_PLAN)
+    ch = story.parse_chapter(HASH, plan, 1)
+    drawings = drawings_for(plan)
+    look = cast.look(plan)
+    spoken_a = [speak(s) for s in ch.sentences]
+    # Shift sentence 0's duration by a non-integer frame delta (0.143 s = 4.29 frames)
+    s0 = spoken_a[0]
+    pad = np.zeros(round(0.143 * words.RATE), np.float32)
+    spoken_b = [dataclasses.replace(s0, samples=np.concatenate([s0.samples, pad])), *spoken_a[1:]]
+    tl_a = stage.stage(ch, plan, drawings, spoken_a, look)
+    tl_b = stage.stage(ch, plan, drawings, spoken_b, look)
+    for spans in (tl_a.sentences, tl_b.sentences):
+        for s_start, _ in spans:
+            assert abs(s_start * stage.FPS - round(s_start * stage.FPS)) < 1e-6
+    for k in range(1, len(ch.sentences)):
+        a0, b0 = round(tl_a.sentences[k][0] * stage.FPS), round(tl_b.sentences[k][0] * stage.FPS)
+        a1 = round(tl_a.sentences[k + 1][0] * stage.FPS) if k + 1 < len(ch.sentences) else frames.frame_count(tl_a)
+        b1 = round(tl_b.sentences[k + 1][0] * stage.FPS) if k + 1 < len(ch.sentences) else frames.frame_count(tl_b)
+        n = min(a1 - a0, b1 - b0)
+        assert [stage.frame(tl_a, drawings, a0 + j) for j in range(n)] == [
+            stage.frame(tl_b, drawings, b0 + j) for j in range(n)
+        ], f"figure sentence {k} differed after earlier duration shift"
+
 

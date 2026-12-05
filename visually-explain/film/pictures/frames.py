@@ -449,21 +449,19 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
 
 
 def join(
-    chapters: list[Path],
+    chapters: list[Path | list[Path]],
     audio: list[Path],
     out: Path,
     frame_counts: list[int] | None = None,
-    *,
-    video_pieces: list[list[Path]] | None = None,
 ) -> None:
     """The chapters end to end with their audio, as one mp4 with one video and one audio stream,
-    nothing re-encoded.
+    nothing re-encoded. Each chapter entry may be a single video file or a list of closed-GOP pieces.
 
     Every AAC file starts with one packet of encoder priming, and audio can only be cut between
     packets. Kept `.aac` files are already priming-stripped ADTS; `.m4a` inputs have their priming
     packet dropped here. Each chapter but the last must be a whole number of ALIGN frames so every
     chapter's sound starts on the sample its picture does."""
-    sources = video_pieces if video_pieces is not None else [[c] for c in chapters]
+    sources = [list(c) if isinstance(c, (list, tuple)) else [c] for c in chapters]
     if len(sources) != len(audio) or not sources or any(not v for v in sources):
         raise ValueError(f"join needs one audio file per chapter: {len(sources)} chapters, {len(audio)} audio")
     if frame_counts is not None and len(frame_counts) != len(sources):

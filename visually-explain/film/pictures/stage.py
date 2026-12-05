@@ -915,7 +915,8 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
         k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
         out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + 0.05, out[-1][0] if out else 0.0), home)]
+            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + (0.06 if on and len(on) == 2 else 0.05),
+                                          out[-1][0] if out else 0.0), home)]
             sc = h is not None and all(map(screen, h))
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
@@ -1246,7 +1247,7 @@ def still(timeline: Timeline, k: int) -> tuple[Timeline, int]:
     # A later sentence may set off before this one's last change does (its light, a newcomer's entrance, the
     # room made for it): its light is told apart by when it is reached, after these words; the rest by time.
     stop = max(min((r[1] for r in timeline.rests[k + 1:]), default=math.inf), started + 1e-3)
-    i = min(max(math.ceil(b * FPS) - 1, math.ceil(landed * FPS - 1e-6)), n - 1)
+    i = min(max(math.floor(b * FPS + EPS), math.ceil(landed * FPS - 1e-6)), n - 1)
     return timeline.stopped(stop, b, i), i
 
 

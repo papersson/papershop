@@ -724,14 +724,11 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         video_sources = [folder.chapter_videos(e, n=k, prefer_chapter_file=True) for k, e in enumerate(entries, 1)]
         auds = [aud_p for _, _, aud_p, _ in parts]
         counts = [m["frames"] for m in metas]
-        if all(len(v) == 1 for v in video_sources):
-            pics = [v[0] for v in video_sources]
-            if _accepts_kw(frames.join, "frame_counts"):
-                frames.join(pics, auds, folder / "film.mp4", frame_counts=counts)
-            else:
-                frames.join(pics, auds, folder / "film.mp4")
+        chapters_arg = [v[0] if len(v) == 1 else v for v in video_sources]
+        if _accepts_kw(frames.join, "frame_counts"):
+            frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts)
         else:
-            frames.join([], auds, folder / "film.mp4", frame_counts=counts, video_pieces=video_sources)
+            frames.join(chapters_arg, auds, folder / "film.mp4")
     return folder / "film.mp4"
 
 

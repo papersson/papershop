@@ -392,8 +392,8 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
     aac = tmp_path / "sound.aac"
     frames.encode_audio(np.zeros(224 * frames.SAMPLES_PER_FRAME, np.float32), aac)
     out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
-    frames.join([], [aac], out_inc, frame_counts=[224], video_pieces=[[inc_cache / f"{k}.h264" for k in keys_inc]])
-    frames.join([], [aac], out_clean, frame_counts=[224], video_pieces=[[clean_cache / f"{k}.h264" for k in keys_clean]])
+    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[224])
+    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[224])
     assert hashlib.sha256(out_inc.read_bytes()).hexdigest() == hashlib.sha256(out_clean.read_bytes()).hexdigest()
     assert int(probe(out_inc)["streams"][0]["nb_frames"]) == 224
     assert decodes_clean(out_inc)
