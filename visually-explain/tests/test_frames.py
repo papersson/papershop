@@ -497,3 +497,144 @@ def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tm
     frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[nf])
     frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[nf])
     assert out_inc.read_bytes() == out_clean.read_bytes()
+
+
+def test_sentence_key_skips_svgs_and_matches_clean_build_byte_for_byte(tmp_path):
+    """Brief 19 #2: unchanged shifted sentences hit the sentence-level cache (skipping SVG
+    generation) and produce piece keys and joined MP4 byte-identical to a clean build."""
+    from film import words
+    from film.pictures import stage
+    import test_stage as ts
+
+    sp0 = [ts.speak(s) for s in ts.CHAPTER.sentences]
+    tl0 = stage.stage(ts.CHAPTER, ts.PLAN, dict(ts.DRAWINGS), sp0, ts.LOOK)
+    s0 = sp0[0]
+    sp1 = [words.Spoken(np.pad(s0.samples, (0, 1397)), s0.starts, s0.ends), *sp0[1:]]
+    tl1 = stage.stage(ts.CHAPTER, ts.PLAN, dict(ts.DRAWINGS), sp1, ts.LOOK)
+
+    env_key = frames.piece_env_key("seg_code_v1", "fonts_v1")
+    sent_env = frames.sentence_env_key("frames_code_v1", "fonts_v1")
+    inc_cache, clean_cache = tmp_path / "inc", tmp_path / "clean"
+    sent_cache: dict[str, list[str]] = {}
+
+    # Cold build populates sentence cache
+    new_s0: dict[str, list[str]] = {}
+    frames.render_pieces(
+        tl0, dict(ts.DRAWINGS), inc_cache, env_key,
+        sentence_cache=sent_cache, sent_env=sent_env,
+        spoken_digests=[words.spoken_digest(s) for s in sp0],
+        new_sentences=new_s0,
+    )
+    sent_cache.update(new_s0)
+    assert len(sent_cache) >= len(ts.CHAPTER.sentences)
+
+    # Incremental build after shifting s0: later sentences hit sent_cache (never call stage.frame)
+    new_s1: dict[str, list[str]] = {}
+    keys_inc, rendered_inc = frames.render_pieces(
+        tl1, dict(ts.DRAWINGS), inc_cache, env_key,
+        sentence_cache=sent_cache, sent_env=sent_env,
+        spoken_digests=[words.spoken_digest(s) for s in sp1],
+        new_sentences=new_s1,
+    )
+    s1_start = round(tl1.sentences[1][0] * frames.FPS)
+    last_hold = round((tl1.sentences[-1][1] + stage.HOLD) * frames.FPS)
+    # None of the middle unchanged sentences [s1_start, last_hold) were rastered
+    assert all(hi <= s1_start or lo >= last_hold for lo, hi in rendered_inc), rendered_inc
+
+    # Clean build without sentence cache must produce identical piece keys and byte-identical MP4
+    keys_clean, _ = frames.render_pieces(tl1, dict(ts.DRAWINGS), clean_cache, env_key)
+    assert keys_inc == keys_clean
+    nf = frames.frame_count(tl1)
+    aac = tmp_path / "sound.aac"
+    frames.encode_audio(np.zeros(nf * frames.SAMPLES_PER_FRAME, np.float32), aac)
+    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
+    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[nf])
+    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[nf])
+    assert out_inc.read_bytes() == out_clean.read_bytes()
+
+
+def test_sentence_key_misses_on_every_input_change(monkeypatch):
+    """Brief 19 #2: changing each input of the sentence key (pose in force, drawing shown, window
+    geometry, look, spoken digest, relative times, fonts, tool identity, frames code) misses."""
+    import dataclasses
+    from film import screens, story, words
+    from film.pictures import stage
+    import test_screens as tscr
+    import test_stage as ts
+
+    # Build a 2-sentence timeline with a drawing member and a screen window
+    scr = tscr.plan().screens["desk"]
+    scr_grown = dataclasses.replace(scr, holds=(("barcode", "A very long grown value for testing"),))
+    plan = dataclasses.replace(
+        ts.PLAN,
+        cast={**ts.PLAN.cast, "win": story.Member("win", "a window", scr.parts, ("shown",), "screen")},
+        screens={"win": scr},
+    )
+    ch = story.Chapter(1, ("one",), (
+        ts.sentence("The table starts here.", 0, ts.C("pose", "table", "a", word=1), ts.C("point", "win", "barcode", word=3)),
+        ts.sentence("The table stays visible.", 0, ts.C("point", "win", "barcode", word=2)),
+    ))
+    drawings = {**ts.DRAWINGS, "win": screens.drawing(scr)}
+    sp = [ts.speak(s) for s in ch.sentences]
+    tl = stage.stage(ch, plan, dict(drawings), sp, ts.LOOK)
+    spans = frames._sentence_spans(tl)
+    _, pcs_s1 = next((idx, pcs) for idx, pcs in spans if idx == 1)
+    sent_env = frames.sentence_env_key("frames_code_v1", "fonts_v1")
+    sp_d = words.spoken_digest(sp[1])
+
+    base_k = frames.sentence_key(tl, drawings, pcs_s1, sent_env, spoken_digest=sp_d)
+    assert base_k is not None
+
+    # 1. Pose in force (change s0's pose on table from "a" to "b")
+    ch_pose = story.Chapter(1, ("one",), (
+        ts.sentence("The table starts here.", 0, ts.C("pose", "table", "b", word=1), ts.C("point", "win", "barcode", word=3)),
+        ch.sentences[1],
+    ))
+    tl_pose = stage.stage(ch_pose, plan, dict(drawings), sp, ts.LOOK)
+    assert frames.sentence_key(tl_pose, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
+
+    # 2. Drawing shown (modify table's part SVG)
+    d_mod = dict(drawings)
+    d_mod["table"] = dataclasses.replace(
+        drawings["table"],
+        parts={**drawings["table"].parts, "row": '<rect x="0" y="0" width="290" height="90" fill="accent"/>'},
+    )
+    assert frames.sentence_key(tl, d_mod, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
+
+    # 3. Window geometry (grow screen window holds)
+    d_win = dict(drawings)
+    d_win["win"] = screens.drawing(scr_grown)
+    assert frames.sentence_key(tl, d_win, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
+
+    # 4. Look (change stroke/colour)
+    tl_look = dataclasses.replace(tl, look=dataclasses.replace(tl.look, stroke=tl.look.stroke + 1.0))
+    assert frames.sentence_key(tl_look, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
+
+    # 5. Sentence's spoken digest
+    sp_d_mod = [sp_d[0] + 0.01, sp_d[1], sp_d[2]]
+    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env, spoken_digest=sp_d_mod) != base_k
+
+    # 6. Relative times (shift point onset inside s1 by 0.1 s without changing spoken_digest)
+    tracks_rel = []
+    for a in tl.tracks:
+        if a.id == "win":
+            pts = tuple((s + 0.1, e + 0.1, p, v) if s >= tl.sentences[1][0] - 0.1 else (s, e, p, v) for s, e, p, v in a.points)
+            a = dataclasses.replace(a, points=pts)
+        tracks_rel.append(a)
+    tl_rel = dataclasses.replace(tl, tracks=tuple(tracks_rel))
+    assert frames.sentence_key(tl_rel, drawings, pcs_s1, sent_env, spoken_digest=sp_d) != base_k
+
+    # 7. Fonts digest
+    sent_env_fonts = frames.sentence_env_key("frames_code_v1", "fonts_v2")
+    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_fonts, spoken_digest=sp_d) != base_k
+
+    # 8. Tool identity (film-raster or ffmpeg)
+    orig_tool_id = frames.tool_id
+    monkeypatch.setattr(frames, "tool_id", lambda name: "other-raster" if name == "film-raster" else orig_tool_id(name))
+    sent_env_tool = frames.sentence_env_key("frames_code_v1", "fonts_v1")
+    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_tool, spoken_digest=sp_d) != base_k
+    monkeypatch.setattr(frames, "tool_id", orig_tool_id)
+
+    # 9. Frames code digest
+    sent_env_code = frames.sentence_env_key("frames_code_v2", "fonts_v1")
+    assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_code, spoken_digest=sp_d) != base_k

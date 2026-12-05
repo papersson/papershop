@@ -151,22 +151,33 @@ def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
     return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
 
 
-def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict], dict[str, float]]:
-    """Read `.cache/frames/index.json`, returning (entries_by_key, touched_by_key)."""
+def _read_frames_index_full(frames_dir: Path) -> tuple[dict[str, dict], dict[str, float], dict[str, list[str]]]:
+    """Read `.cache/frames/index.json`, returning (entries_by_key, touched_by_key, sentences_by_key)."""
     idx = frames_dir / "index.json"
     if not idx.is_file():
-        return {}, {}
+        return {}, {}, {}
     try:
         data = json.loads(idx.read_text())
     except (OSError, ValueError):
-        return {}, {}
+        return {}, {}, {}
     if not isinstance(data, dict):
-        return {}, {}
+        return {}, {}, {}
     entries = data.get("entries")
     touched = data.get("touched")
+    sentences = data.get("sentences")
     if not isinstance(entries, dict):
-        return {}, {}
-    return entries, touched if isinstance(touched, dict) else {}
+        return {}, {}, {}
+    clean_sents = (
+        {k: v for k, v in sentences.items() if isinstance(k, str) and isinstance(v, list) and all(isinstance(p, str) and p for p in v)}
+        if isinstance(sentences, dict) else {}
+    )
+    return entries, touched if isinstance(touched, dict) else {}, clean_sents
+
+
+def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict], dict[str, float]]:
+    """Read `.cache/frames/index.json`, returning (entries_by_key, touched_by_key)."""
+    entries, touched, _ = _read_frames_index_full(frames_dir)
+    return entries, touched
 
 
 def _entry_meta_bytes(e: Path | ChapterRef) -> bytes:
@@ -540,20 +551,41 @@ class Folder:
     def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
         return self._commit_entry("frames", work, k, meta)
 
-    def commit_frames_pieces(self, k: str, meta: dict) -> Path:
-        """Record a piece-backed frames entry in `.cache/frames/index.json` without creating a
-        per-key directory under `.cache/frames/` (all media lives in `.cache/segments/`)."""
+    def sentence_index(self) -> dict[str, list[str]]:
+        """Read-only lookup of the sentence-key -> piece-keys table in `.cache/frames/index.json`."""
+        _, _, sentences = _read_frames_index_full(self.cache / "frames")
+        return sentences
+
+    def commit_frames_pieces(
+        self,
+        k: str,
+        meta: dict,
+        sentences: dict[str, list[str]] | None = None,
+    ) -> Path:
+        """Record a piece-backed frames entry (and optional sentence-key mappings) in
+        `.cache/frames/index.json` without creating a per-key directory under `.cache/frames/`
+        (all media lives in `.cache/segments/`)."""
         frames.verify_pinned_tools()
         if not (_valid_frames_meta(meta) and self._pieces_present(meta)):
             raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
         frames_dir = self.cache / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
         with self.publish_lock():
-            entries, touched = _read_frames_index(frames_dir)
-            if entries.get(k) != meta:
+            entries, touched, sent_map = _read_frames_index_full(frames_dir)
+            changed = entries.get(k) != meta
+            if changed:
                 entries[k] = meta
                 touched[k] = time.time()
-                put(frames_dir / "index.json", json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
+            if sentences:
+                for sk, pks in sentences.items():
+                    if sent_map.get(sk) != pks:
+                        sent_map[sk] = pks
+                        changed = True
+            if changed:
+                payload = {"entries": entries, "touched": touched}
+                if sent_map:
+                    payload["sentences"] = sent_map
+                put(frames_dir / "index.json", json.dumps(payload, sort_keys=True))
         return frames_dir / k
 
     def cached_sound(self, k: str) -> Path | None:
@@ -615,7 +647,7 @@ class Folder:
         idx_path = frames_root / "index.json"
         if idx_path.is_file():
             with self.publish_lock():
-                entries, touched = _read_frames_index(frames_root)
+                entries, touched, sent_map = _read_frames_index_full(frames_root)
                 used_keys = {p.name for p in used if p.parent == frames_root}
                 spare_idx = sorted(
                     ((k, float(touched.get(k, 0.0)), m.get("chapter")) for k, m in entries.items() if k not in used_keys),
@@ -631,7 +663,18 @@ class Folder:
                     for k in drop:
                         entries.pop(k, None)
                         touched.pop(k, None)
-                    put(idx_path, json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
+                    payload = {"entries": entries, "touched": touched}
+                    if sent_map:
+                        live_segs = {
+                            pk
+                            for m in entries.values()
+                            if isinstance(m, dict) and isinstance(m.get("pieces"), list)
+                            for pk in m["pieces"]
+                        }
+                        kept_sents = {sk: pks for sk, pks in sent_map.items() if all(pk in live_segs for pk in pks)}
+                        if kept_sents:
+                            payload["sentences"] = kept_sents
+                    put(idx_path, json.dumps(payload, sort_keys=True))
 
         seg_root = self.cache / "segments"
         if seg_root.is_dir():

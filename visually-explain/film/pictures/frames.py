@@ -10,6 +10,7 @@ The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import hashlib
 import json
 import math
@@ -19,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -177,6 +179,12 @@ def piece_env_key(code_digest: str, fonts_digest: str) -> str:
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:32]
 
 
+def sentence_env_key(frames_code_digest: str, fonts_digest: str) -> str:
+    """Environment digest for sentence-level SVG-skip caching: includes ALL frames/staging/drawing
+    code (`folder.FRAMES_CODE`) plus everything in `piece_env_key`."""
+    return piece_env_key(frames_code_digest, fonts_digest)
+
+
 def _piece_key(env_key: str, svgs: list[str]) -> str:
     """Content key for one video piece from its environment key and length-prefixed frame SVGs."""
     h = hashlib.sha256()
@@ -186,6 +194,301 @@ def _piece_key(env_key: str, svgs: list[str]) -> str:
         h.update(len(b).to_bytes(4, "little"))
         h.update(b)
     return h.hexdigest()[:32]
+
+
+def _qtime(dt: float):
+    """Quantize a relative time offset (seconds) to integer nanoseconds so IEEE-754 shift noise
+    (~1e-12 s) never causes spurious cache misses while staying 40,000x finer than 1 audio sample."""
+    if math.isinf(dt):
+        return "inf" if dt > 0 else "-inf"
+    return round(dt * 1_000_000_000)
+
+
+def _drawing_digest_for_key(d: cast.Drawing) -> str:
+    """Canonical digest of a Drawing (including screen window geometry, poses, parts, and box)."""
+    payload = {
+        "member": d.member,
+        "box": list(d.box),
+        "parts": sorted(d.parts.items()),
+        "pivots": sorted((k, list(v)) for k, v in d.pivots.items()),
+        "nesting": sorted(d.nesting.items()),
+        "poses": sorted(
+            (pose, sorted((part, list(dataclasses.astuple(sh))) for part, sh in m.items()))
+            for pose, m in d.poses.items()
+        ),
+        "label": list(d.label) if d.label is not None else None,
+        "screen": repr(d.screen) if d.screen is not None else None,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def _sentence_spans(timeline: Timeline) -> list[tuple[int | None, list[tuple[int, int]]]]:
+    """Group `piece_ranges(timeline)` by logical span: lead-in (`None`), each sentence (`0..S-1`),
+    and the ALIGN padding tail (`None`). Concatenating all piece lists matches `piece_ranges`."""
+    n = frame_count(timeline)
+    if n < 1:
+        raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
+    if not timeline.sentences:
+        return [(None, [(lo, min(lo + SEGMENT, n)) for lo in range(0, n, SEGMENT)])]
+
+    def cut(a: int, b: int) -> list[tuple[int, int]]:
+        return [(lo, min(lo + SEGMENT, b)) for lo in range(a, b, SEGMENT)] if b > a else []
+
+    starts = [max(0, min(n, round(a * FPS))) for a, _ in timeline.sentences]
+    spans: list[tuple[int | None, list[tuple[int, int]]]] = []
+    lead = cut(0, starts[0])
+    if lead:
+        spans.append((None, lead))
+    for k in range(len(starts) - 1):
+        pcs = cut(starts[k], starts[k + 1])
+        if pcs:
+            spans.append((k, pcs))
+    last_start = starts[-1]
+    hold_end = max(last_start, min(n, math.ceil((timeline.sentences[-1][1] + stage.HOLD) * FPS - stage.EPS)))
+    last_pcs = cut(last_start, hold_end)
+    if last_pcs:
+        spans.append((len(starts) - 1, last_pcs))
+    if hold_end < n:
+        tail_pcs = [(hold_end, n)] if (n - hold_end) <= SEGMENT else cut(hold_end, n)
+        spans.append((None, tail_pcs))
+    return spans
+
+
+def sentence_key(
+    timeline: Timeline,
+    drawings: dict[str, cast.Drawing],
+    span_pieces: list[tuple[int, int]],
+    sent_env: str,
+    *,
+    spoken_digest=None,
+    drawing_digests: dict[str, str] | None = None,
+) -> str | None:
+    """Sound position-independent key for a contiguous span of pieces `[lo, hi)` relative to `lo`.
+
+    Hashes every input `stage.frame` (and `figure.frame`) reads over `[lo, hi)`: look, drawings
+    (including window geometry), camera state and moves, every active actor's state in force at
+    `lo` and transitions during `[lo, hi)` (poses, moves, points, values, links, fills, marks,
+    lights, typed code), figure overlays/tracks, piece lengths, environment key (frames code,
+    fonts, tool identities, x264 flags), and optional spoken timing digest. Returns None when a
+    figure overlay holds a stage frame from before `lo` (falls back to SVG hashing)."""
+    lo, hi = span_pieces[0][0], span_pieces[-1][1]
+    t_ref = lo / FPS
+    lo_t, hi_t = t_ref, (hi - 1) / FPS
+    eps = stage.EPS
+    dd = drawing_digests if drawing_digests is not None else {k: _drawing_digest_for_key(v) for k, v in drawings.items()}
+
+    # 1. Camera state at lo_t plus any moves starting before hi_t
+    cam_prior = [(w, aim) for w, aim in timeline.camera if w <= lo_t + eps]
+    cam_state: list = []
+    if cam_prior:
+        last_settled = -1
+        for idx, (w, aim) in enumerate(cam_prior):
+            is_split = isinstance(aim, tuple) and len(aim) == 2
+            if is_split or w + stage.CAMERA <= lo_t - eps:
+                last_settled = idx
+        if last_settled >= 0:
+            cam_state.append(["S", cam_prior[last_settled][1]])
+            for w, aim in cam_prior[last_settled + 1:]:
+                cam_state.append([_qtime(w - t_ref), aim])
+        else:
+            for w, aim in cam_prior:
+                cam_state.append([_qtime(w - t_ref), aim])
+    for w, aim in timeline.camera:
+        if lo_t + eps < w <= hi_t + eps:
+            cam_state.append([_qtime(w - t_ref), aim])
+
+    # 2. Active actors in timeline.tracks order
+    actors_state = []
+    for a in timeline.tracks:
+        if a.enter > hi_t + eps or a.leave < lo_t - eps:
+            continue
+        d = drawings.get(a.member) if a.kind == "drawing" else None
+        enter_s = "S" if a.enter + stage.ENTER <= lo_t - eps else _qtime(a.enter - t_ref)
+        leave_s = "L" if a.leave - stage.EXIT > hi_t + eps else _qtime(a.leave - t_ref)
+        away_s = []
+        for t0, t1 in a.away:
+            if t1 + stage.ENTER <= lo_t - eps or t0 - stage.EXIT > hi_t + eps:
+                continue
+            if t0 <= lo_t - eps and t1 >= hi_t + eps:
+                away_s.append("C")
+            else:
+                away_s.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref)])
+
+        # Moves: last settled move before lo_t + any move overlapping [lo_t, hi_t]
+        moves_s = []
+        settled_move = None
+        for m in a.moves:
+            if m.t1 <= lo_t - eps:
+                settled_move = [list(m.b), m.dock]
+            elif m.t0 <= hi_t + eps:
+                moves_s.append([_qtime(m.t0 - t_ref), _qtime(m.t1 - t_ref), list(m.a), list(m.b), m.dock])
+
+        # Poses: last settled pose before lo_t + active poses
+        poses_s = []
+        settled_pose = None
+        for start, frm, to in a.poses:
+            if start + stage.POSE <= lo_t - eps:
+                settled_pose = to
+            elif start <= hi_t + eps:
+                poses_s.append([_qtime(start - t_ref), frm, to])
+
+        # Piece reveals (_pieces)
+        pieces_s = []
+        if d is not None:
+            for p, s in sorted(stage._pieces(a, d).items()):
+                after = next((start for start, _, _ in a.poses if start > s), math.inf)
+                if after <= lo_t - eps:
+                    continue
+                s_val = "S" if s + stage.FADE <= lo_t - eps else _qtime(s - t_ref)
+                a_val = "L" if after > hi_t + eps else _qtime(after - t_ref)
+                pieces_s.append([p, s_val, a_val])
+
+        # Points: settled persistent state + any point active in [lo_t - FADE, hi_t + FADE]
+        part_words_settled: dict[str, str] = {}
+        label_line_settled = None
+        drawn_settled: set[str] = set()
+        active_points = []
+        fade_margin = max(stage.FADE, stage.UNDERLINE)
+        for s, e, p, v in a.points:
+            in_window = (e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps)
+            still_fading = (s + fade_margin > lo_t - eps and s - stage.FADE < hi_t + eps)
+            if in_window or still_fading:
+                active_points.append([_qtime(s - t_ref), _qtime(e - t_ref), p, v])
+            elif s <= lo_t + eps:
+                if v and (d is None or not stage._in_label(d, p)):
+                    part_words_settled[p] = v
+                if d is not None and stage._in_label(d, p):
+                    label_line_settled = [p, v]
+                if s + stage.UNDERLINE <= lo_t - eps:
+                    drawn_settled.add(p)
+
+        # Label words settled state at lo_t
+        label_settled = None
+        if d is not None and d.label:
+            s_lw, v_lw = 0.0, ""
+            for s1, v1 in sorted(
+                [(s, v) for s, _, v in a.values] +
+                [(s, v) for s, _, p, v in a.points if v and stage._in_label(d, p)]
+            ):
+                if s1 <= lo_t + eps and not set(v1.split()) <= set(v_lw.split()):
+                    s_lw, v_lw = s1, v1
+            label_settled = [v_lw, "S" if s_lw + stage.FADE <= lo_t - eps else _qtime(s_lw - t_ref)]
+
+        # Values: active values overlapping [lo_t - FADE, hi_t + FADE]
+        active_values = []
+        for s, e, text in a.values:
+            if (e + stage.FADE > lo_t - eps and s - stage.FADE < hi_t + eps) or (
+                s + stage.FADE > lo_t - eps and s <= hi_t + eps
+            ):
+                active_values.append([_qtime(s - t_ref), _qtime(e - t_ref), text])
+
+        # Light: settled level at lo_t + transitions up to hi_t + FOCUS
+        light_settled = 1.0
+        light_active = []
+        for at, to in a.light:
+            if at <= lo_t - eps:
+                light_settled = to
+            elif at <= hi_t + stage.FOCUS + eps:
+                light_active.append([_qtime(at - t_ref), to])
+
+        # Fills (screen): settled + active
+        fills_settled: dict[str, str] = {}
+        fills_active = []
+        for s, part, text in a.fills:
+            if s + stage.TYPE_FIELD <= lo_t - eps:
+                fills_settled[part] = text
+            elif s <= hi_t + eps:
+                fills_active.append([_qtime(s - t_ref), part, text])
+
+        # Marks (code): latest mark <= lo_t + active marks
+        marks_prior = [m for m in a.marks if m[0] <= lo_t + eps]
+        marks_s = []
+        if marks_prior:
+            m = marks_prior[-1]
+            if len(m) == 2 and m[0] + stage.FADE <= lo_t - eps:
+                marks_s.append(["S", m[1]])
+            else:
+                marks_s.append([_qtime(m[0] - t_ref), m[1], *(_qtime(x - t_ref) for x in m[2:])])
+        for m in a.marks:
+            if lo_t + eps < m[0] <= hi_t + eps:
+                marks_s.append([_qtime(m[0] - t_ref), m[1], *(_qtime(x - t_ref) for x in m[2:])])
+
+        # Typed (code): count typed before lo + relative offsets inside [lo, hi)
+        typed_s = [[sum(1 for c in row if c < lo), [c - lo for c in row if lo <= c < hi]] for row in a.typed]
+
+        actors_state.append([
+            a.id, a.member, a.kind, list(a.home), list(a.ends), list(a.lines),
+            dd.get(a.member) if d is not None else None,
+            enter_s, leave_s, away_s,
+            settled_move, moves_s,
+            settled_pose, poses_s, pieces_s,
+            sorted(part_words_settled.items()), label_line_settled, sorted(drawn_settled), active_points,
+            label_settled, active_values,
+            light_settled, light_active,
+            sorted(fills_settled.items()), fills_active,
+            marks_s, typed_s,
+        ])
+
+    # 3. Figure / card overlays and figure tracks (if figure.Timeline)
+    overlays_all = getattr(timeline, "overlays", ())
+    overlays_s = []
+    fig_state = []
+    if overlays_all:
+        shown_figs: set[str] = set()
+        for o in overlays_all:
+            if o.hold - eps <= hi_t and o.t0 - eps > lo_t and round(o.hold * FPS) < lo:
+                return None  # cross-boundary stage hold references a frame before lo; hash SVGs directly
+            if o.t0 - stage.EXIT - eps <= hi_t and o.t1 + o.fade_out + stage.EXIT + stage.BREATH + eps >= lo_t:
+                overlays_s.append([
+                    o.kind, o.what, _qtime(o.t0 - t_ref), _qtime(o.t1 - t_ref),
+                    o.fade_in, o.fade_out, _qtime(o.hold - t_ref),
+                ])
+                if o.kind == "figure":
+                    shown_figs.add(o.what)
+        if shown_figs:
+            figs_map = dict(getattr(timeline, "figures", ()))
+            trs_map = dict(getattr(timeline, "tracks_of", ()))
+            for fid in sorted(shown_figs):
+                fig = figs_map.get(fid)
+                tr = trs_map.get(fid)
+                if fig is None or tr is None:
+                    return None
+                tracks_s = []
+                at_settled: list[tuple[float, str]] = []
+                for (prop, part), es in sorted(tr.tracks.items()):
+                    settled_v = None
+                    active_es = []
+                    last_at = None
+                    for t0, t1, frm, to in es:
+                        if t1 <= lo_t - eps:
+                            settled_v = to
+                            if prop == "at":
+                                last_at = t0
+                        elif t0 <= hi_t + eps:
+                            active_es.append([_qtime(t0 - t_ref), _qtime(t1 - t_ref), frm, to])
+                    if prop == "at" and last_at is not None:
+                        at_settled.append((last_at, part))
+                    tracks_s.append([prop, part, settled_v, active_es])
+                at_order = [p for _, p in sorted(at_settled)]
+                looks_s = [
+                    [_qtime(t0 - t_ref), _qtime(t1 - t_ref), list(parts)]
+                    for t0, t1, parts in tr.looks
+                    if t1 >= lo_t - eps and t0 <= hi_t + eps
+                ]
+                fig_state.append([fid, repr(fig), sorted(tr.written), repr(tr.init), tracks_s, at_order, looks_s])
+
+    look = timeline.look
+    payload = [
+        sent_env,
+        [p_hi - p_lo for p_lo, p_hi in span_pieces],
+        [look.stroke, look.wobble, look.fill, look.seed, look.quiet, list(look.ways), sorted(look.colours.items())],
+        cam_state,
+        actors_state,
+        overlays_s,
+        fig_state,
+        spoken_digest,
+    ]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:32]
 
 
 def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, int] | None]:
@@ -235,43 +538,115 @@ def _concat_h264(paths: list[Path], out: Path) -> None:
             dst.write(data)
 
 
+def _pack_batches(items: list, size_fn, max_workers: int) -> list[list]:
+    """Pack `items` into up to `max_workers` balanced batches (LPT scheduling)."""
+    if not items:
+        return []
+    n_buckets = min(max_workers, len(items))
+    buckets: list[list] = [[] for _ in range(n_buckets)]
+    loads = [0] * n_buckets
+    for item in sorted(items, key=size_fn, reverse=True):
+        best = min(range(n_buckets), key=loads.__getitem__)
+        buckets[best].append(item)
+        loads[best] += size_fn(item)
+    return [b for b in buckets if b]
+
+
 def render_pieces(
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
     cache_dir: Path,
     env_key: str,
     frame=stage.frame,
+    *,
+    sentence_cache: dict[str, list[str]] | None = None,
+    sent_env: str = "",
+    spoken_digests: list | None = None,
+    new_sentences: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], list[tuple[int, int]]]:
     """Ensure every video piece of `timeline` exists as a closed-GOP `.h264` in `cache_dir`,
-    rendering only unique cache misses in parallel on the worker pool.
+    skipping SVG generation for sentences that hit `sentence_cache` and rendering only unique
+    cache misses in parallel on the worker pool.
 
     Returns (piece_keys, rendered_ranges): `piece_keys` lists the content keys to concatenate in
     order; `rendered_ranges` lists the sorted disjoint `[lo, hi)` frame ranges actually rastered
     and encoded in this call (empty when every piece hit the cache)."""
-    body, tail = piece_ranges(timeline)
+    spans = _sentence_spans(timeline)
     cache_dir.mkdir(parents=True, exist_ok=True)
     raster_bin, ffmpeg_bin = tool_path("film-raster"), tool_path("ffmpeg")
-    items = list(body)
-    if tail is not None:
-        items.append(tail)
+    use_sent = frame is stage.frame and sentence_cache is not None and bool(sent_env)
+    dd = {k: _drawing_digest_for_key(v) for k, v in drawings.items()} if use_sent else None
 
-    # Pass 1: hash all pieces in parallel and identify unique cache misses.
-    hashed = _run_fork(items, _hash_piece_worker, (timeline, drawings, frame, cache_dir, env_key))
-    piece_keys: list[str] = []
+    all_pieces: list[tuple[int, int]] = []
+    piece_keys: list[str | None] = []
+    span_records: list[tuple[str | None, int, int]] = []  # (sent_key, start_idx, end_idx)
+    unmatched: list[tuple[int, int, int]] = []  # (piece_idx, lo, hi)
+
+    for sent_idx, pcs in spans:
+        start_idx = len(all_pieces)
+        all_pieces.extend(pcs)
+        end_idx = len(all_pieces)
+        sk: str | None = None
+        hit_keys: list[str] | None = None
+        if use_sent:
+            sp_d = spoken_digests[sent_idx] if (spoken_digests is not None and sent_idx is not None and sent_idx < len(spoken_digests)) else None
+            sk = sentence_key(timeline, drawings, pcs, sent_env, spoken_digest=sp_d, drawing_digests=dd)
+            if sk is not None:
+                cand = sentence_cache.get(sk)
+                if isinstance(cand, list) and len(cand) == len(pcs):
+                    ok = True
+                    for pk in set(cand):
+                        sp = cache_dir / f"{pk}.h264"
+                        try:
+                            if not (sp.is_file() and sp.stat().st_size > 0):
+                                ok = False
+                                break
+                        except OSError:
+                            ok = False
+                            break
+                    if ok:
+                        hit_keys = cand
+        if hit_keys is not None:
+            piece_keys.extend(hit_keys)
+        else:
+            for offset, (lo, hi) in enumerate(pcs):
+                unmatched.append((start_idx + offset, lo, hi))
+            piece_keys.extend([None] * len(pcs))
+        span_records.append((sk, start_idx, end_idx))
+
+    # Pass 1: hash only unmatched pieces in parallel across balanced worker batches.
     seen_miss: set[str] = set()
     todo: list[tuple[str, int, int]] = []
-    for key, enc_range, is_cached in hashed:
-        piece_keys.append(key)
-        if not is_cached and key not in seen_miss:
-            seen_miss.add(key)
-            todo.append((key, enc_range[0], enc_range[1]))
+    if unmatched:
+        hash_batches = _pack_batches(unmatched, lambda x: x[2] - x[1], WORKERS)
+        batch_results = _run_fork(hash_batches, _hash_batch_worker, (timeline, drawings, frame, cache_dir, env_key))
+        hashed_by_idx: dict[int, tuple[str, tuple[int, int], bool]] = {}
+        for batch_res in batch_results:
+            for idx, key, enc_range, is_cached in batch_res:
+                hashed_by_idx[idx] = (key, enc_range, is_cached)
+        for idx, lo, hi in unmatched:
+            key, enc_range, is_cached = hashed_by_idx[idx]
+            piece_keys[idx] = key
+            if not is_cached and key not in seen_miss:
+                seen_miss.add(key)
+                todo.append((key, enc_range[0], enc_range[1]))
 
-    # Pass 2: raster and encode only unique uncached pieces in parallel.
+    # Pass 2: raster and encode only unique uncached pieces in LPT-balanced batches (1 film-raster per batch).
     if todo:
-        _run_fork(todo, _encode_piece_worker, (timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin))
+        total_miss_frames = sum(hi - lo for _, lo, hi in todo)
+        n_enc_workers = min(WORKERS, len(todo), max(1, (total_miss_frames + SEGMENT - 1) // SEGMENT))
+        enc_batches = _pack_batches(todo, lambda x: x[2] - x[1], n_enc_workers)
+        _run_fork(enc_batches, _encode_batch_worker, (timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin))
     verify_pinned_tools()
+
+    final_keys = [k for k in piece_keys if k is not None]
+    assert len(final_keys) == len(all_pieces)
+    if new_sentences is not None and use_sent:
+        for sk, start_idx, end_idx in span_records:
+            if sk is not None:
+                new_sentences[sk] = final_keys[start_idx:end_idx]
     rendered_ranges = sorted((lo, hi) for _, lo, hi in todo)
-    return piece_keys, rendered_ranges
+    return final_keys, rendered_ranges
 
 
 def render(
@@ -509,7 +884,8 @@ def _run_fork(items: list, worker_fn, job: tuple) -> list:
                     if isinstance(res, tuple) and len(res) == 2 and res[0] == "ToolChangedError":
                         raise ToolChangedError(res[1])
                     why = res if isinstance(res, str) else f"its process ended with {p.exitcode}"
-                    lo, hi = (item[1], item[2]) if len(item) == 3 else (item[0], item[1])
+                    first = item[0] if isinstance(item, list) and item else item
+                    lo, hi = (first[1], first[2]) if len(first) == 3 else (first[0], first[1])
                     raise RuntimeError(f"frames {lo}-{hi - 1}: {why}")
                 results[idx] = res
     finally:
@@ -532,18 +908,23 @@ def _publish_piece(tmp: Path, target: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _hash_piece_worker(item: tuple[int, int], job: tuple, report) -> None:
-    lo, hi = item
+FRAME_BYTES = WIDTH * HEIGHT * 3 // 2  # yuv420p bytes per 1920x1080 frame
+
+
+def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) -> None:
     timeline, drawings, frame, cache_dir, env_key = job
     try:
-        svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
-        key = _piece_key(env_key, svgs)
-        target = cache_dir / f"{key}.h264"
-        try:
-            cached = target.is_file() and target.stat().st_size > 0
-        except OSError:
-            cached = False
-        report.send((key, (lo, hi), cached))
+        out = []
+        for idx, lo, hi in batch:
+            svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
+            key = _piece_key(env_key, svgs)
+            target = cache_dir / f"{key}.h264"
+            try:
+                cached = target.is_file() and target.stat().st_size > 0
+            except OSError:
+                cached = False
+            out.append((idx, key, (lo, hi), cached))
+        report.send(out)
         report.close()
     except BaseException as e:
         try:
@@ -555,28 +936,124 @@ def _hash_piece_worker(item: tuple[int, int], job: tuple, report) -> None:
     os._exit(0)
 
 
-def _encode_piece_worker(item: tuple[str, int, int], job: tuple, report) -> None:
-    key, lo, hi = item
-    timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin = job
-    tmp: Path | None = None
-    try:
+def _draw_batch(
+    batch: list[tuple[str, int, int]],
+    timeline: Timeline,
+    drawings: dict[str, cast.Drawing],
+    frame,
+    cache_dir: Path,
+    raster_bin: str,
+    ffmpeg_bin: str,
+) -> None:
+    """Raster and encode a batch of pieces using one persistent `film-raster` process and one
+    closed-GOP `ffmpeg` per piece, publishing each piece atomically."""
+    if len(batch) == 1:
+        key, lo, hi = batch[0]
         target = cache_dir / f"{key}.h264"
         tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
-        _draw(
-            (frame(timeline, drawings, i) for i in range(lo, hi)),
-            [],
-            [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", tmp],
-            raster_bin=raster_bin,
-            ffmpeg_bin=ffmpeg_bin,
-        )
-        verify_pinned_tools()
-        _publish_piece(tmp, target)
-        tmp = None
-        report.send(key)
-        report.close()
-    except ToolChangedError as e:
+        try:
+            _draw(
+                (frame(timeline, drawings, i) for i in range(lo, hi)),
+                [],
+                [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", tmp],
+                raster_bin=raster_bin,
+                ffmpeg_bin=ffmpeg_bin,
+            )
+            verify_pinned_tools()
+            _publish_piece(tmp, target)
+            tmp = None
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+        return
+
+    raster = subprocess.Popen(
+        [raster_bin, str(FONTS)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    feed_err: list[BaseException] = []
+
+    def feed() -> None:
+        try:
+            for _, lo, hi in batch:
+                for i in range(lo, hi):
+                    b = frame(timeline, drawings, i).encode()
+                    raster.stdin.write(len(b).to_bytes(4, "little") + b)
+        except BrokenPipeError:
+            pass
+        except BaseException as exc:
+            feed_err.append(exc)
+        finally:
+            try:
+                raster.stdin.close()
+            except BrokenPipeError:
+                pass
+
+    feeder = threading.Thread(target=feed, daemon=True)
+    feeder.start()
+    tmp: Path | None = None
+    try:
+        for key, lo, hi in batch:
+            target = cache_dir / f"{key}.h264"
+            tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
+            ffmpeg = subprocess.Popen(
+                [*_ffmpeg_cmd(ffmpeg_bin), *RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", str(tmp)],
+                stdin=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            need = (hi - lo) * FRAME_BYTES
+            try:
+                while need > 0:
+                    chunk = raster.stdout.read(min(need, 1 << 20))
+                    if not chunk:
+                        raise RuntimeError("frames: film-raster ended early")
+                    ffmpeg.stdin.write(chunk)
+                    need -= len(chunk)
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    ffmpeg.stdin.close()
+                except BrokenPipeError:
+                    pass
+                ff_err = ffmpeg.stderr.read().decode().strip()
+                ff_code = ffmpeg.wait()
+            if ff_code != 0:
+                raise RuntimeError(f"frames: {ff_err or f'ffmpeg exited with {ff_code}'}")
+            verify_pinned_tools()
+            _publish_piece(tmp, target)
+            tmp = None
+    except BaseException:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+        try:
+            raster.kill()
+        except OSError:
+            pass
+        raise
+    finally:
+        try:
+            raster.stdout.close()
+        except OSError:
+            pass
+        feeder.join(timeout=5)
+        r_err = raster.stderr.read().decode().strip()
+        r_code = raster.wait()
+    if feed_err:
+        raise feed_err[0]
+    if r_code != 0:
+        raise RuntimeError(f"frames: {r_err or f'film-raster exited with {r_code}'}")
+
+
+def _encode_batch_worker(batch: list[tuple[str, int, int]], job: tuple, report) -> None:
+    timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin = job
+    try:
+        _draw_batch(batch, timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin)
+        report.send([k for k, _, _ in batch])
+        report.close()
+    except ToolChangedError as e:
         try:
             report.send(("ToolChangedError", str(e)))
             report.close()
@@ -584,8 +1061,6 @@ def _encode_piece_worker(item: tuple[str, int, int], job: tuple, report) -> None
             pass
         os._exit(1)
     except BaseException as e:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
         try:
             report.send(f"{type(e).__name__}: {e}")
             report.close()
