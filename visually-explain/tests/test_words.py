@@ -447,3 +447,50 @@ def test_eleven_paid_key_matches_kept_dns_cache_and_npz_tracks_decoder(monkeypat
 
     edited_local = orig.replace("STEP = 600", "STEP = 601", 1)
     assert eval_mod(edited_local, "words_el_local", lambda m: m.raw_key(text, voice=voice)) == base_raw
+
+
+def test_voice_index_avoids_reloading_npz_on_cache_hit_and_lazy_loads_samples(monkeypatch, tmp_path):
+    """Cached speech metadata in .cache/voice/index.json avoids re-reading .npz on hits while
+    lazily loading exact samples when `.samples` is accessed and invalidating on any .npz change."""
+    from film import story
+
+    text = "Cached speech stays fast."
+    ws = story.split_words(text)
+    raw_audio = np.full(int(1.2 * words.RATE), 0.15, np.float32)
+    raw_tokens = [(w, 0.05 + 0.25 * i, 0.25 + 0.25 * i) for i, w in enumerate(ws)]
+    monkeypatch.setattr(words, "_ask", lambda s: (raw_audio.copy(), list(raw_tokens)))
+
+    keep = tmp_path / ".cache" / "voice"
+    idx_file = tmp_path / ".cache" / "index.json"
+    s1 = words.speak(text, ws, keep)
+    assert idx_file.is_file()
+    assert len(list(keep.iterdir())) == 1  # .cache/voice stays strictly .npz-only
+    idx_before = idx_file.stat()
+
+    # On a cache hit, neither _ask nor _load_voice_cache should run until `.samples` is accessed
+    monkeypatch.setattr(words, "_ask", lambda s: pytest.fail("must not re-speak cached sentence"))
+    loads = []
+    orig_load = words._load_voice_cache
+
+    def spy_load(p):
+        loads.append(p)
+        return orig_load(p)
+
+    monkeypatch.setattr(words, "_load_voice_cache", spy_load)
+    s2 = words.speak(text, ws, keep)
+    assert loads == []
+    assert idx_file.stat().st_mtime_ns == idx_before.st_mtime_ns  # zero writes on hit
+    assert s2.seconds == s1.seconds and s2.starts == s1.starts and s2.ends == s1.ends
+    assert words.spoken_digest(s2) == words.spoken_digest(s1)
+    assert words.spoken_audio_digest(s2) == words.spoken_audio_digest(s1)
+    assert loads == []
+
+    # Accessing `.samples` lazily loads the exact processed audio
+    assert np.array_equal(s2.samples, s1.samples)
+    assert len(loads) == 1
+
+    # Replacing `.samples` via dataclasses.replace updates seconds and audio digest cleanly
+    import dataclasses
+    s3 = dataclasses.replace(s2, samples=np.pad(s2.samples, (0, 800)))
+    assert abs(s3.seconds - (s2.seconds + 800 / words.RATE)) < 1e-9
+    assert words.spoken_audio_digest(s3) != words.spoken_audio_digest(s2)
