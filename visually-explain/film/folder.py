@@ -177,6 +177,29 @@ def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict], dict[str, flo
     return entries, touched if isinstance(touched, dict) else {}
 
 
+def _referenced_segments(frames_root: Path) -> set[str]:
+    """Return every segment piece key referenced by a committed frames entry (`index.json` or legacy dir)."""
+    used_segments: set[str] = set()
+    if not frames_root.is_dir():
+        return used_segments
+    for p in frames_root.iterdir():
+        if not p.is_dir():
+            continue
+        try:
+            meta = json.loads((p / "meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        pieces = meta.get("pieces")
+        if isinstance(pieces, list):
+            used_segments.update(pk for pk in pieces if isinstance(pk, str))
+    idx_entries, _ = _read_frames_index(frames_root)
+    for meta in idx_entries.values():
+        pieces = meta.get("pieces") if isinstance(meta, dict) else None
+        if isinstance(pieces, list):
+            used_segments.update(pk for pk in pieces if isinstance(pk, str))
+    return used_segments
+
+
 def _entry_meta_bytes(e: Path | ChapterRef) -> bytes:
     """Canonical metadata bytes for a chapter entry (from legacy `meta.json` or `.cache/frames/index.json`)."""
     meta_p, _, _, _ = _entry_paths(e)
@@ -568,18 +591,7 @@ class Folder:
         if hit is not None:
             return hit
         entry = self.cache / "frames" / k
-        if not self.frames_entry_complete(entry):
-            return None
-        meta = self.frames_meta(entry)
-        if meta and isinstance(meta.get("pieces"), list):
-            seg_dir = self.cache / "segments"
-            for pk in set(meta["pieces"]):
-                try:
-                    os.utime(seg_dir / f"{pk}.h264")
-                    os.utime(seg_dir / f"{pk}.json")
-                except OSError:
-                    return None
-        return entry
+        return entry if self.frames_entry_complete(entry) else None
 
     def begin_frames(self, k: str) -> Path:
         return self._begin_entry("frames", k)
@@ -595,16 +607,9 @@ class Folder:
             raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
         frames_dir = self.cache / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
-        seg_dir = self.cache / "segments"
         with self.publish_lock():
             if not self._pieces_present(meta):
                 raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
-            for pk in set(meta.get("pieces") or ()):
-                try:
-                    os.utime(seg_dir / f"{pk}.h264")
-                    os.utime(seg_dir / f"{pk}.json")
-                except OSError:
-                    raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}") from None
             entries, touched = _read_frames_index(frames_dir)
             if entries.get(k) != meta:
                 entries[k] = meta
@@ -698,23 +703,7 @@ class Folder:
                             touched.pop(k, None)
                         put(idx_path, json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
                 if seg_root.is_dir():
-                    used_segments: set[str] = set()
-                    if frames_root.is_dir():
-                        for p in frames_root.iterdir():
-                            if not p.is_dir():
-                                continue
-                            try:
-                                meta = json.loads((p / "meta.json").read_text())
-                            except (OSError, ValueError):
-                                continue
-                            pieces = meta.get("pieces")
-                            if isinstance(pieces, list):
-                                used_segments.update(pk for pk in pieces if isinstance(pk, str))
-                        idx_entries, _ = _read_frames_index(frames_root)
-                        for meta in idx_entries.values():
-                            pieces = meta.get("pieces") if isinstance(meta, dict) else None
-                            if isinstance(pieces, list):
-                                used_segments.update(pk for pk in pieces if isinstance(pk, str))
+                    used_segments = _referenced_segments(frames_root)
                     for p in list(seg_root.iterdir()):
                         try:
                             when = p.stat().st_mtime

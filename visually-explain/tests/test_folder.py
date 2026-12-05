@@ -896,7 +896,8 @@ def test_tidy_segments_holds_publish_lock_refreshes_reused_and_protects_live_tem
     f.tidy(chapters=1, keep=3, old=600)
     assert not live_tmp.exists()
 
-    # 3. Reusing a piece via cached_frames refreshes its mtime
+    # 3. A piece already referenced by a committed index entry is kept by tidy without
+    #    mutating its inode, size, or mtime_ns on reuse via cached_frames or commit_frames_pieces.
     reused = _write_piece(seg_dir, "reused_seg", b"h264-reused", 32)
     reused_meta = seg_dir / "reused_seg.json"
     meta_reuse = {
@@ -910,9 +911,14 @@ def test_tidy_segments_holds_publish_lock_refreshes_reused_and_protects_live_tem
     pic_r = f.commit_frames_pieces("pic_reuse", meta_reuse)
     os.utime(reused, (ancient, ancient))
     os.utime(reused_meta, (ancient, ancient))
+    before_h264 = (reused.stat().st_ino, reused.stat().st_size, reused.stat().st_mtime_ns)
+    before_json = (reused_meta.stat().st_ino, reused_meta.stat().st_size, reused_meta.stat().st_mtime_ns)
     assert f.cached_frames("pic_reuse") == pic_r
-    assert reused.stat().st_mtime > ancient + 1000
-    assert reused_meta.stat().st_mtime > ancient + 1000
+    assert f.commit_frames_pieces("pic_reuse", meta_reuse) == pic_r
+    assert (reused.stat().st_ino, reused.stat().st_size, reused.stat().st_mtime_ns) == before_h264
+    assert (reused_meta.stat().st_ino, reused_meta.stat().st_size, reused_meta.stat().st_mtime_ns) == before_json
+    f.tidy(chapters=1, keep=3, old=600)
+    assert reused.is_file() and reused_meta.is_file()
 
 
 def test_fonts_digest_hashes_otf_and_ttf_in_fixed_order(monkeypatch, tmp_path):
