@@ -638,3 +638,133 @@ def test_sentence_key_misses_on_every_input_change(monkeypatch):
     # 9. Frames code digest
     sent_env_code = frames.sentence_env_key("frames_code_v2", "fonts_v1")
     assert frames.sentence_key(tl, drawings, pcs_s1, sent_env_code, spoken_digest=sp_d) != base_k
+
+
+def test_sentence_skip_matches_forced_off_across_fixtures_and_edits(monkeypatch, tmp_path):
+    """Build each of the three incremental fixtures with sentence-level skip ON vs forced OFF,
+    both initially (with warm sentence cache) and after one edit of every kind the fixtures allow
+    (a word, a pose line, a drawing in cast/, the plan's look, a figure SVG, a code block).
+    Every chapter's piece/frame SVG hashes and final chN.mp4 bytes must match identically."""
+    import asyncio
+    import json
+    import shutil
+    from pathlib import Path
+    from film import folder, make, words
+
+    fix_root = Path(__file__).parents[1] / "incremental" / "fixtures"
+    if not fix_root.is_dir():
+        pytest.skip("incremental fixtures not present")
+
+    def fake_speak(text, ws, keep, **kw):
+        ws = tuple(ws)
+        starts = tuple(0.05 + 0.22 * k for k in range(len(ws)))
+        ends = tuple(0.05 + 0.22 * k + 0.17 for k in range(len(ws)))
+        n_samp = max(1, int((0.1 + 0.22 * len(ws)) * words.RATE))
+        return words.Spoken(np.zeros(n_samp, np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(words, "speak", fake_speak)
+
+    orig_sentence_key = frames.sentence_key
+    orig_commit = folder.Folder.commit_frames_pieces
+    committed: dict[Path, dict[int, list[str]]] = {}
+
+    def spy_commit(self, k, meta, sentences=None):
+        res = orig_commit(self, k, meta, sentences=sentences)
+        if "chapter" in meta and "pieces" in meta:
+            committed.setdefault(self.root, {})[int(meta["chapter"])] = list(meta["pieces"])
+        return res
+
+    monkeypatch.setattr(folder.Folder, "commit_frames_pieces", spy_commit)
+
+    def copy_fixture(src: Path, dst: Path) -> None:
+        shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".cache"))
+
+    def chapter_files(root: Path) -> list[Path]:
+        return sorted(root.glob("ch*.mp4"), key=lambda p: int(p.stem[2:]))
+
+    def render_on(root: Path) -> None:
+        monkeypatch.setattr(frames, "sentence_key", orig_sentence_key)
+        asyncio.run(make.render(root))
+
+    def render_off(root: Path) -> None:
+        monkeypatch.setattr(frames, "sentence_key", lambda *a, **k: None)
+        asyncio.run(make.render(root))
+
+    def assert_equal_outputs(label: str, on_dir: Path, off_dir: Path) -> dict[int, bytes]:
+        on_chs = chapter_files(on_dir)
+        off_chs = chapter_files(off_dir)
+        assert [p.name for p in on_chs] == [p.name for p in off_chs], label
+        on_pcs = committed.get(on_dir.resolve(), {})
+        off_pcs = committed.get(off_dir.resolve(), {})
+        assert on_pcs == off_pcs and len(on_pcs) == len(on_chs), f"{label}: piece/frame SVG hashes differ"
+        out_bytes: dict[int, bytes] = {}
+        for p_on, p_off in zip(on_chs, off_chs):
+            b_on = p_on.read_bytes()
+            b_off = p_off.read_bytes()
+            assert b_on == b_off, f"{label}: {p_on.name} bytes differ"
+            out_bytes[int(p_on.stem[2:])] = b_on
+        return out_bytes
+
+    def apply_edit(root: Path, rel: str, old: str, new: str) -> None:
+        p = root / rel
+        txt = p.read_text()
+        assert old in txt, f"{rel} missing {old!r}"
+        p.write_text(txt.replace(old, new, 1))
+
+    scenarios = [
+        (
+            "figure",
+            [
+                ("word", "ch1.txt", "Say you want to open", "Say you really want to open"),
+                ("pose_line", "ch1.txt", "> dns.look resolver, resolver_label @asking", "> dns.look resolver @asking"),
+                ("figure_svg", "cast/dns.svg", 'rx="40"', 'rx="20"'),
+                ("look", "plan.txt", "L night | quiet, precise", "L paper | quiet, precise"),
+            ],
+        ),
+        (
+            "five-chapter",
+            [
+                ("word", "ch1.txt", "A finished film waits", "A finished explainer film waits"),
+                ("pose_line", "ch1.txt", "> film.changed @change", "> film.kept @change"),
+                ("cast_drawing", "cast/film.txt", "circle 90 90 6", "circle 95 90 8"),
+                ("look", "plan.txt", "L | precise, nocturnal climb", "L paper | warm, crisp"),
+            ],
+        ),
+        (
+            "five-chapter-screen",
+            [
+                ("word", "ch1.txt", "This one command asks", "This single short command asks"),
+                ("pose_line", "ch1.txt", "> model.writing @write", "> model.rewriting @write"),
+                ("code_block", "plan.txt", "  --minutes 1 --out /tmp/f", "  --minutes 2 --out /tmp/f"),
+            ],
+        ),
+    ]
+
+    for fname, edits in scenarios:
+        on_dir = tmp_path / f"{fname}_on"
+        off_dir = tmp_path / f"{fname}_off"
+        copy_fixture(fix_root / fname, on_dir)
+        copy_fixture(fix_root / fname, off_dir)
+
+        # Initial build: populate sentence cache in on_dir, then clear chapter entries (keeping
+        # sentences & segments) so sentence-level skip actually fires on every chapter, and compare
+        # against off_dir where sentence_key is forced off.
+        render_on(on_dir)
+        idx_p = on_dir / ".cache" / "frames" / "index.json"
+        idx_data = json.loads(idx_p.read_text())
+        assert idx_data.get("sentences"), f"{fname}: sentence cache not populated"
+        idx_p.write_text(json.dumps({"entries": {}, "touched": {}, "sentences": idx_data["sentences"]}))
+        render_on(on_dir)
+        render_off(off_dir)
+        prev_bytes = assert_equal_outputs(f"{fname}:initial", on_dir, off_dir)
+
+        # Apply each edit kind to both dirs and verify skip-ON matches skip-OFF
+        for edit_name, rel, old, new in edits:
+            apply_edit(on_dir, rel, old, new)
+            apply_edit(off_dir, rel, old, new)
+            render_on(on_dir)
+            render_off(off_dir)
+            cur_bytes = assert_equal_outputs(f"{fname}:{edit_name}", on_dir, off_dir)
+            assert cur_bytes != prev_bytes, f"{fname}:{edit_name} produced no change"
+            prev_bytes = cur_bytes
