@@ -375,7 +375,7 @@ class Folder:
         return data
 
     def segment_path(self, k: str) -> Path:
-        return self.cache / "segments" / f"{k}.mp4"
+        return self.cache / "segments" / f"{k}.h264"
 
     def frames_meta(self, entry: Path | ChapterRef) -> dict | None:
         """Read-only lookup of a frames cache entry's metadata (from legacy dir or `index.json`)."""
@@ -659,7 +659,7 @@ class Folder:
                     continue
                 if when >= cut:
                     continue
-                if p.name.startswith(".") or (p.suffix == ".mp4" and p.stem not in used_segments):
+                if p.name.startswith(".") or (p.suffix in (".h264", ".mp4") and p.stem not in used_segments):
                     p.unlink(missing_ok=True)
 
 

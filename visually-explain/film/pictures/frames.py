@@ -1,10 +1,11 @@
 """Frames: a timeline to pixels to a chapter's video, on every core, with no browser.
 
-A chapter is cut at sentence boundaries (plus lead-in and tail) into pieces of at most two seconds
-(60 frames). Each piece is one process that hashes its frames' SVGs (with fonts, tool identities,
-and encoder flags) and, on a cache miss, writes its SVGs through `film-raster` (resvg, fonts in
-memory) into its own closed-GOP x264 `.mp4` at PTS 0. The pieces join with stream copy without
-re-encoding. The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
+A chapter is cut at sentence boundaries (plus lead-in, pauses, and tail) into pieces of at most
+two seconds (60 frames). Each piece is keyed on its frames' SVGs (with fonts, tool identities,
+and encoder flags); pure-static pieces compress to a single reusable 1-frame closed-GOP H.264
+elementary stream (`.h264`). Cache misses run in parallel through `film-raster` (resvg, fonts in
+memory) into x264 closed-GOP `.h264`, and the chapter's pieces concatenate as raw bytes and mux
+once with stream copy. The measurements behind every choice: ~/drafts/studio-rewrite/spikes/raster.md.
 """
 from __future__ import annotations
 
@@ -238,6 +239,19 @@ def _concat_quote(path: Path) -> str:
     return "file '" + str(Path(path).resolve()).replace("'", "'\\''") + "'\n"
 
 
+def _concat_h264(paths: list[Path], out: Path) -> None:
+    """Concatenate raw closed-GOP Annex-B H.264 piece files into one elementary stream."""
+    cache: dict[Path, bytes] = {}
+    with open(out, "wb") as dst:
+        for p in paths:
+            data = cache.get(p)
+            if data is None:
+                data = p.read_bytes()
+                if len(data) <= 512 * 1024:  # cache small/repeated pieces (e.g. 1-frame statics) in memory
+                    cache[p] = data
+            dst.write(data)
+
+
 def render_pieces(
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
@@ -245,8 +259,11 @@ def render_pieces(
     env_key: str,
     frame=stage.frame,
 ) -> tuple[list[str], list[tuple[int, int]]]:
-    """Ensure every video piece of `timeline` exists as a closed-GOP PTS-0 `.mp4` in `cache_dir`,
-    rendering only cache misses in parallel on the worker pool.
+    """Ensure every video piece of `timeline` exists as a closed-GOP `.h264` in `cache_dir`,
+    rendering only unique cache misses in parallel on the worker pool.
+
+    Pure-static pieces (every frame in the piece identical) compress to repeated references to a
+    1-frame content-keyed piece, so length changes to static holds never trigger re-encoding.
 
     Returns (piece_keys, rendered_ranges): `piece_keys` lists the content keys to concatenate in
     order; `rendered_ranges` lists the sorted disjoint `[lo, hi)` frame ranges actually rastered
@@ -254,18 +271,26 @@ def render_pieces(
     body, tail = piece_ranges(timeline)
     cache_dir.mkdir(parents=True, exist_ok=True)
     raster_bin, ffmpeg_bin = tool_path("film-raster"), tool_path("ffmpeg")
-    items = [(lo, hi, False) for lo, hi in body]
+    items = list(body)
     if tail is not None:
-        items.append((tail[0], tail[1], True))
-    results = _run_pieces(items, (timeline, drawings, frame, cache_dir, env_key, raster_bin, ffmpeg_bin))
-    verify_pinned_tools()
+        items.append(tail)
+
+    # Pass 1: hash all pieces in parallel and identify unique cache misses.
+    hashed = _run_fork(items, _hash_piece_worker, (timeline, drawings, frame, cache_dir, env_key))
     piece_keys: list[str] = []
-    rendered_ranges: list[tuple[int, int]] = []
-    for key, repeat, enc_range in results:
+    seen_miss: set[str] = set()
+    todo: list[tuple[str, int, int]] = []
+    for key, repeat, enc_range, is_cached in hashed:
         piece_keys.extend([key] * repeat)
-        if enc_range is not None:
-            rendered_ranges.append(enc_range)
-    rendered_ranges.sort()
+        if not is_cached and key not in seen_miss:
+            seen_miss.add(key)
+            todo.append((key, enc_range[0], enc_range[1]))
+
+    # Pass 2: raster and encode only unique uncached pieces in parallel.
+    if todo:
+        _run_fork(todo, _encode_piece_worker, (timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin))
+    verify_pinned_tools()
+    rendered_ranges = sorted((lo, hi) for _, lo, hi in todo)
     return piece_keys, rendered_ranges
 
 
@@ -279,8 +304,8 @@ def render(
     piece_env: str = "",
 ) -> None:
     """Write the chapter's picture to `out` (H.264, 1920x1080, a constant 30 frames a second, no
-    audio). Pieces are cut at sentence boundaries (at most 60 frames each), encoded closed-GOP at
-    PTS 0, and joined with stream copy. The same timeline gives the same file."""
+    audio). Pieces are cut at sentence boundaries (at most 60 frames each), encoded closed-GOP as
+    Annex-B H.264, concatenated as raw bytes, and muxed once with stream copy."""
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
@@ -289,10 +314,10 @@ def render(
         cache_dir = piece_cache if piece_cache is not None else (work / "pieces")
         env_key = piece_env if piece_cache is not None else "standalone"
         piece_keys, _ = render_pieces(timeline, drawings, cache_dir, env_key, frame=frame)
-        paths = [cache_dir / f"{k}.mp4" for k in piece_keys]
-        (work / "list.txt").write_text("".join(_concat_quote(p) for p in paths))
+        paths = [cache_dir / f"{k}.h264" for k in piece_keys]
+        _concat_h264(paths, work / "video.h264")
         _ffmpeg(
-            "-f", "concat", "-safe", "0", "-i", work / "list.txt",
+            "-r", str(FPS), "-f", "h264", "-i", work / "video.h264",
             "-map", "0:v", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "chapter.mp4",
             ffmpeg_bin=ffmpeg_bin,
         )
@@ -463,31 +488,37 @@ def join(
                 raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / FPS:.2f} s of picture")
             packets.append(b"".join(have[:need]))
     all_vids = [v for vids in sources for v in vids]
+    all_h264 = all(v.suffix == ".h264" for v in all_vids)
     with _work(out) as work:
         (work / "audio.aac").write_bytes(b"".join(packets))
-        # The concat list quotes each path; a quote inside one closes, escapes and reopens it.
-        (work / "list.txt").write_text("".join(_concat_quote(v) for v in all_vids))
-        _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
-                "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+        if all_h264:
+            _concat_h264(all_vids, work / "video.h264")
+            _ffmpeg("-r", str(FPS), "-f", "h264", "-i", work / "video.h264", "-f", "aac", "-i", work / "audio.aac",
+                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+        else:
+            # The concat list quotes each path; a quote inside one closes, escapes and reopens it.
+            (work / "list.txt").write_text("".join(_concat_quote(v) for v in all_vids))
+            _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
+                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
         verify_pinned_tools()
         _replace_if_changed(work / "film.mp4", out)
 
 
-def _run_pieces(items: list[tuple[int, int, bool]], job: tuple) -> list[tuple[str, int, tuple[int, int] | None]]:
-    """Hash and render missing pieces in parallel, WORKERS at a time, forked so workers inherit the
-    timeline, drawings, and frame function without pickling them. Not a Pool or an executor: a Pool
-    waits forever for a worker the kernel killed, and an executor's forked workers run the parent's
-    exit hooks, which hang on a lock another render's thread held at the fork."""
+def _run_fork(items: list, worker_fn, job: tuple) -> list:
+    """Run `worker_fn(item, job, report)` across `items`, WORKERS at a time, forked so workers
+    inherit the timeline, drawings, and frame function without pickling them. Not a Pool or an
+    executor: a Pool waits forever for a worker the kernel killed, and an executor's forked workers
+    run the parent's exit hooks, which hang on a lock another render's thread held at the fork."""
     fork = mp.get_context("fork")
     todo = list(enumerate(items))
     running = {}
-    results: list[tuple[str, int, tuple[int, int] | None] | None] = [None] * len(items)
+    results: list = [None] * len(items)
     try:
         while todo or running:
             while todo and len(running) < WORKERS:
                 idx, item = todo.pop(0)
                 read, write = mp.Pipe(duplex=False)
-                p = fork.Process(target=_piece_worker, args=(item, job, write))
+                p = fork.Process(target=worker_fn, args=(item, job, write))
                 p.start()
                 write.close()
                 running[p.sentinel] = (p, read, idx, item)
@@ -500,18 +531,19 @@ def _run_pieces(items: list[tuple[int, int, bool]], job: tuple) -> list[tuple[st
                     if isinstance(res, tuple) and len(res) == 2 and res[0] == "ToolChangedError":
                         raise ToolChangedError(res[1])
                     why = res if isinstance(res, str) else f"its process ended with {p.exitcode}"
-                    raise RuntimeError(f"frames {item[0]}-{item[1] - 1}: {why}")
+                    lo, hi = (item[1], item[2]) if len(item) == 3 else (item[0], item[1])
+                    raise RuntimeError(f"frames {lo}-{hi - 1}: {why}")
                 results[idx] = res
     finally:
         for p, read, _, _ in running.values():
             p.kill()
             read.close()
             p.join()
-    return results  # type: ignore[return-value]
+    return results
 
 
 def _publish_piece(tmp: Path, target: Path) -> None:
-    """Atomically publish a completed piece `.mp4` without disturbing an existing entry's inode/mtime."""
+    """Atomically publish a completed piece `.h264` without disturbing an existing entry's inode/mtime."""
     try:
         os.link(tmp, target)
     except FileExistsError:
@@ -522,38 +554,51 @@ def _publish_piece(tmp: Path, target: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def _piece_worker(item: tuple[int, int, bool], job: tuple, report) -> None:
-    lo, hi, is_tail = item
-    timeline, drawings, frame, cache_dir, env_key, raster_bin, ffmpeg_bin = job
-    tmp: Path | None = None
+def _hash_piece_worker(item: tuple[int, int], job: tuple, report) -> None:
+    lo, hi = item
+    timeline, drawings, frame, cache_dir, env_key = job
     try:
         svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
-        if is_tail and len(svgs) > 1 and all(s == svgs[0] for s in svgs[1:]):
+        if len(svgs) > 1 and all(s == svgs[0] for s in svgs[1:]):
             enc_svgs, enc_range, repeat = [svgs[0]], (lo, lo + 1), len(svgs)
         else:
             enc_svgs, enc_range, repeat = svgs, (lo, hi), 1
         key = _piece_key(env_key, enc_svgs)
-        target = cache_dir / f"{key}.mp4"
+        target = cache_dir / f"{key}.h264"
         try:
             cached = target.is_file() and target.stat().st_size > 0
         except OSError:
             cached = False
-        if cached:
-            report.send((key, repeat, None))
+        report.send((key, repeat, enc_range, cached))
+        report.close()
+    except BaseException as e:
+        try:
+            report.send(f"{type(e).__name__}: {e}")
             report.close()
-            os._exit(0)
+        except Exception:
+            pass
+        os._exit(1)
+    os._exit(0)
+
+
+def _encode_piece_worker(item: tuple[str, int, int], job: tuple, report) -> None:
+    key, lo, hi = item
+    timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin = job
+    tmp: Path | None = None
+    try:
+        target = cache_dir / f"{key}.h264"
         tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
         _draw(
-            enc_svgs,
+            (frame(timeline, drawings, i) for i in range(lo, hi)),
             [],
-            [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "mp4", tmp],
+            [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", tmp],
             raster_bin=raster_bin,
             ffmpeg_bin=ffmpeg_bin,
         )
         verify_pinned_tools()
         _publish_piece(tmp, target)
         tmp = None
-        report.send((key, repeat, enc_range))
+        report.send(key)
         report.close()
     except ToolChangedError as e:
         if tmp is not None:
@@ -573,7 +618,7 @@ def _piece_worker(item: tuple[int, int, bool], job: tuple, report) -> None:
         except Exception:
             pass
         os._exit(1)
-    os._exit(0)  # skips the exit hooks inherited from the parent; see _run_pieces
+    os._exit(0)  # skips the exit hooks inherited from the parent; see _run_fork
 
 
 def _draw(svgs, flags: list[str], encode: list, *, raster_bin: str | None = None, ffmpeg_bin: str | None = None) -> None:

@@ -691,10 +691,10 @@ def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segmen
     f = folder.Folder(tmp_path / "film")
     seg_dir = f.cache / "segments"
     seg_dir.mkdir(parents=True)
-    seg_keep = seg_dir / "keep_seg.mp4"
-    seg_keep.write_bytes(b"mp4-keep")
-    seg_orphan = seg_dir / "orphan_seg.mp4"
-    seg_orphan.write_bytes(b"mp4-orphan")
+    seg_keep = seg_dir / "keep_seg.h264"
+    seg_keep.write_bytes(b"h264-keep")
+    seg_orphan = seg_dir / "orphan_seg.h264"
+    seg_orphan.write_bytes(b"h264-orphan")
     seg_tmp = seg_dir / ".seg.dead.123.tmp"
     seg_tmp.write_bytes(b"partial")
 

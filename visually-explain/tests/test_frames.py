@@ -376,13 +376,13 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
     assert rendered_base  # cold build rendered everything
 
     # Incremental build after editing s0: only s0's speech [18, 78), [78, 88) and gap [88, 105) should render!
+    # Notice [78, 88) and [88, 105) are pure-static (offset >= 40), so they share ONE 1-frame piece rendered at (78, 79)!
     keys_inc, rendered_inc = frames.render_pieces(tl_edit, {}, inc_cache, env_key, frame=mk_frame("s0-new"))
-    assert rendered_inc == [(18, 78), (78, 88), (88, 105)]
+    assert rendered_inc == [(18, 78), (78, 79)]
     # Lead-in [0, 18), sentence 1 (speech + gap + hold), and static tail key are all reused verbatim despite +17f shift
     assert keys_inc[0] == keys_base[0]
-    assert keys_inc[4:7] == keys_base[3:6]
-    assert keys_inc[7] == keys_base[6]
-    assert len(keys_inc) == 7 + 29
+    assert keys_inc[-1] == keys_base[-1]
+    assert len(keys_inc) == 1 + 1 + 10 + 17 + 1 + 1 + 43 + 29  # animated pieces + 1-frame pure-static runs
 
     # Clean build of tl_edit into a fresh cache must yield identical piece keys and byte-identical joined MP4
     clean_cache = tmp_path / "clean_segments"
@@ -392,8 +392,8 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
     aac = tmp_path / "sound.aac"
     frames.encode_audio(np.zeros(224 * frames.SAMPLES_PER_FRAME, np.float32), aac)
     out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
-    frames.join([], [aac], out_inc, frame_counts=[224], video_pieces=[[inc_cache / f"{k}.mp4" for k in keys_inc]])
-    frames.join([], [aac], out_clean, frame_counts=[224], video_pieces=[[clean_cache / f"{k}.mp4" for k in keys_clean]])
+    frames.join([], [aac], out_inc, frame_counts=[224], video_pieces=[[inc_cache / f"{k}.h264" for k in keys_inc]])
+    frames.join([], [aac], out_clean, frame_counts=[224], video_pieces=[[clean_cache / f"{k}.h264" for k in keys_clean]])
     assert hashlib.sha256(out_inc.read_bytes()).hexdigest() == hashlib.sha256(out_clean.read_bytes()).hexdigest()
     assert int(probe(out_inc)["streams"][0]["nb_frames"]) == 224
     assert decodes_clean(out_inc)
