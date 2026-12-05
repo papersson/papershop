@@ -631,11 +631,10 @@ def render_pieces(
                 seen_miss.add(key)
                 todo.append((key, enc_range[0], enc_range[1]))
 
-    # Pass 2: raster and encode only unique uncached pieces in LPT-balanced batches (1 film-raster per batch).
+    # Pass 2: raster and encode only unique uncached pieces in LPT-balanced batches (up to WORKERS
+    # parallel processes; 1 piece per worker uses zero-copy pipe directly into ffmpeg).
     if todo:
-        total_miss_frames = sum(hi - lo for _, lo, hi in todo)
-        n_enc_workers = min(WORKERS, len(todo), max(1, (total_miss_frames + SEGMENT - 1) // SEGMENT))
-        enc_batches = _pack_batches(todo, lambda x: x[2] - x[1], n_enc_workers)
+        enc_batches = _pack_batches(todo, lambda x: x[2] - x[1], WORKERS)
         _run_fork(enc_batches, _encode_batch_worker, (timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin))
     verify_pinned_tools()
 
@@ -993,6 +992,8 @@ def _draw_batch(
 
     feeder = threading.Thread(target=feed, daemon=True)
     feeder.start()
+    buf = bytearray(1 << 20)
+    mv = memoryview(buf)
     tmp: Path | None = None
     try:
         for key, lo, hi in batch:
@@ -1006,11 +1007,11 @@ def _draw_batch(
             need = (hi - lo) * FRAME_BYTES
             try:
                 while need > 0:
-                    chunk = raster.stdout.read(min(need, 1 << 20))
-                    if not chunk:
+                    n_read = raster.stdout.readinto(mv[:min(need, len(buf))])
+                    if not n_read:
                         raise RuntimeError("frames: film-raster ended early")
-                    ffmpeg.stdin.write(chunk)
-                    need -= len(chunk)
+                    ffmpeg.stdin.write(mv[:n_read])
+                    need -= n_read
             except BrokenPipeError:
                 pass
             finally:
