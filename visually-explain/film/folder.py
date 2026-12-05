@@ -47,6 +47,7 @@ FRAMES_CODE = (
     "screens.py",
     "story.py",
 )
+SEGMENT_CODE = ("pictures/frames.py", "pictures/raster.c")
 SOUND_CODE = ("pictures/frames.py", "sound.py")
 JOIN_CODE = ("pictures/frames.py",)
 FILM_CODE = ("folder.py", "pictures/frames.py")
@@ -180,6 +181,10 @@ def _valid_frames_meta(meta: object) -> bool:
             return False
     if "screens" in meta and not isinstance(meta["screens"], list):
         return False
+    if "pieces" in meta:
+        pieces = meta["pieces"]
+        if not isinstance(pieces, list) or not pieces or not all(isinstance(p, str) and p for p in pieces):
+            return False
     return True
 
 
@@ -338,6 +343,28 @@ class Folder:
             return None
         return data
 
+    def segment_path(self, k: str) -> Path:
+        return self.cache / "segments" / f"{k}.mp4"
+
+    def chapter_videos(
+        self,
+        entry: Path | ChapterRef,
+        n: int | None = None,
+        *,
+        prefer_chapter_file: bool = False,
+    ) -> list[Path]:
+        """Video input file(s) for a chapter entry: legacy `pic.mp4`, the already-published
+        `chN.mp4` (when `prefer_chapter_file` and `made_from(n) == entry`), or its piece `.mp4`s."""
+        meta_p, pic_p, _, _ = _entry_paths(entry)
+        if pic_p.is_file():
+            return [pic_p]
+        if prefer_chapter_file and n is not None:
+            ch_mp4 = self.root / f"ch{n}.mp4"
+            if ch_mp4.is_file() and self.made_from(n) == entry:
+                return [ch_mp4]
+        meta = json.loads(meta_p.read_text())
+        return [self.segment_path(pk) for pk in meta["pieces"]]
+
     def _entry_complete(self, entry: Path, bucket: str) -> bool:
         if not entry.is_dir():
             return False
@@ -346,7 +373,21 @@ class Folder:
         except (OSError, ValueError):
             return False
         if bucket == "frames":
-            return (entry / "pic.mp4").is_file() and _valid_frames_meta(meta)
+            if not _valid_frames_meta(meta):
+                return False
+            if (entry / "pic.mp4").is_file():
+                return True
+            pieces = meta.get("pieces")
+            if not pieces:
+                return False
+            for pk in set(pieces):
+                sp = self.segment_path(pk)
+                try:
+                    if not (sp.is_file() and sp.stat().st_size > 0):
+                        return False
+                except OSError:
+                    return False
+            return True
         if bucket == "sound":
             ok, needs_fx = _valid_sound_meta(meta)
             if not ok or not (entry / "sound.aac").is_file():
@@ -493,6 +534,31 @@ class Folder:
                 if count[n] > keep and when < cut:
                     shutil.rmtree(p, ignore_errors=True)
 
+        seg_root = self.cache / "segments"
+        if seg_root.is_dir():
+            used_segments: set[str] = set()
+            frames_root = self.cache / "frames"
+            if frames_root.is_dir():
+                for p in frames_root.iterdir():
+                    if not p.is_dir():
+                        continue
+                    try:
+                        meta = json.loads((p / "meta.json").read_text())
+                    except (OSError, ValueError):
+                        continue
+                    pieces = meta.get("pieces")
+                    if isinstance(pieces, list):
+                        used_segments.update(pk for pk in pieces if isinstance(pk, str))
+            for p in list(seg_root.iterdir()):
+                try:
+                    when = p.stat().st_mtime
+                except OSError:
+                    continue
+                if when >= cut:
+                    continue
+                if p.name.startswith(".") or (p.suffix == ".mp4" and p.stem not in used_segments):
+                    p.unlink(missing_ok=True)
+
 
 def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
@@ -553,13 +619,17 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         manifest["screens"] = shown
     folder.write("film.json", json.dumps(manifest, indent=1))
     if join_media:
-        pics = [pic_p for _, pic_p, _, _ in parts]
+        video_sources = [folder.chapter_videos(e, n=k, prefer_chapter_file=True) for k, e in enumerate(entries, 1)]
         auds = [aud_p for _, _, aud_p, _ in parts]
         counts = [m["frames"] for m in metas]
-        if _accepts_kw(frames.join, "frame_counts"):
-            frames.join(pics, auds, folder / "film.mp4", frame_counts=counts)
+        if all(len(v) == 1 for v in video_sources):
+            pics = [v[0] for v in video_sources]
+            if _accepts_kw(frames.join, "frame_counts"):
+                frames.join(pics, auds, folder / "film.mp4", frame_counts=counts)
+            else:
+                frames.join(pics, auds, folder / "film.mp4")
         else:
-            frames.join(pics, auds, folder / "film.mp4")
+            frames.join([], auds, folder / "film.mp4", frame_counts=counts, video_pieces=video_sources)
     return folder / "film.mp4"
 
 

@@ -566,18 +566,43 @@ def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spok
 
 
 async def _build_frames(film: Film, n: int, ch: story.Chapter, tl: stage.Timeline, drawings: dict, k_pic: str,
-                        pic_inputs: dict[str, str]) -> Path:
-    """Render pic.mp4 and commit a picture cache entry with its chapter metadata."""
+                        pic_inputs: dict[str, str], pic_reason: str, frame_info: dict) -> Path:
+    """Render any uncached sentence pieces (or pic.mp4 when frames.render is stubbed) and commit a
+    picture cache entry with its chapter metadata."""
     work = film.f.begin_frames(k_pic)
     try:
-        async with film.cores:
-            await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
+        piece_keys: list[str] | None = None
+        if _accepts_kw(frames.render, "piece_cache"):
+            env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
+            async with film.cores:
+                piece_keys, rendered_ranges = await asyncio.to_thread(
+                    frames.render_pieces, tl, drawings, film.f.cache / "segments", env_key,
+                )
+            frame_info.clear()
+            if rendered_ranges:
+                frame_info.update({
+                    "cached": False,
+                    "frame_ranges": [[lo, hi] for lo, hi in rendered_ranges],
+                    "reason": pic_reason,
+                })
+            else:
+                frame_info.update({"cached": True, "reason": "all pieces cached"})
+        else:
+            frame_info.clear()
+            frame_info.update({
+                "cached": False,
+                "frame_ranges": [[0, frames.frame_count(tl)]],
+                "reason": pic_reason,
+            })
+            async with film.cores:
+                await asyncio.to_thread(frames.render, tl, drawings, work / "pic.mp4")
         meta = {
             "frames": frames.frame_count(tl),
             "seconds": tl.seconds,
             "keys": list(tl.keys),
             "chapter": n,
             "inputs": pic_inputs,
+            **({"pieces": piece_keys} if piece_keys is not None else {}),
             "sentences": [
                 {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
                 for s, (a, b) in zip(ch.sentences, tl.sentences)
@@ -653,14 +678,14 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             meta={"cached": False, "reason": pic_reason},
         )
         tl = await t_stage
-        n_frames = frames.frame_count(tl)
         k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
         sound_entry = film.f.cached_sound(k_snd)
+        frame_info: dict = {"cached": False, "reason": pic_reason}
         t_frames = film.start_step(
             f"ch{n} frames",
-            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs),
+            lambda: _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs, pic_reason, frame_info),
             [t_stage],
-            meta={"cached": False, "frame_ranges": [[0, n_frames]], "reason": pic_reason},
+            meta=lambda: frame_info,
         )
         if sound_entry is None:
             snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, spoken)
@@ -698,9 +723,13 @@ async def _produce_chapter(film: Film, n: int, ch: story.Chapter, got: dict, spo
             frames.verify_pinned_tools()
             film.f.made(n, None)  # no record while the file is being replaced: a run killed now is repaired by the next
             n_frames = json.loads((pic_entry / "meta.json").read_text())["frames"]
-            join_args = ([pic_entry / "pic.mp4"], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
-            join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
-            frames.join(*join_args, **join_kw)
+            vids = film.f.chapter_videos(ref, n=n, prefer_chapter_file=False)
+            if len(vids) == 1 and (pic_entry / "pic.mp4").is_file():
+                join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
+                frames.join(vids, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", **join_kw)
+            else:
+                frames.join([], [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4",
+                            frame_counts=[n_frames], video_pieces=[vids])
             frames.verify_pinned_tools()
             film.f.made(n, ref)
 

@@ -311,3 +311,76 @@ def test_parallel_adts_encode_is_deterministic_click_free_and_joins_directly(tmp
     for _, cut in cuts[:-1]:
         lo, hi = max(0, cut - frames.AAC), min(len(pcm_adts), cut + frames.AAC)
         assert float(np.abs(pcm_adts[lo:hi] - pcm_ref[lo:hi]).max()) < 1e-3
+
+
+def test_piece_ranges_cut_at_sentence_starts_and_at_most_60_frames():
+    """Piece boundaries sit at sentence starts (plus lead-in and ALIGN padding tail) and never exceed 60 frames."""
+    # Sentences starting at frames 18, 113 (len 95), 158 (len 45); last ends at 218 -> HOLD (+60) = 278; n = 288 (9*32)
+    sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
+    tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
+    body, tail = frames.piece_ranges(tl)
+    assert body == [(0, 18), (18, 78), (78, 113), (113, 158), (158, 218), (218, 278)]
+    assert tail == (278, 288)
+    all_ranges = [*body, tail]
+    assert all(0 < hi - lo <= frames.SEGMENT for lo, hi in all_ranges)
+    assert all(a[1] == b[0] for a, b in zip(all_ranges, all_ranges[1:]))
+    assert all_ranges[0][0] == 0 and all_ranges[-1][1] == 288
+
+
+def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_byte_for_byte(tmp_path):
+    """Shifting sentence 1 by an integer number of frames reuses all of sentence 1 and the static tail
+    with zero re-encoding, and joining incremental pieces is byte-equal to a clean build."""
+    env_key = frames.piece_env_key("code_v1", "fonts_v1")
+    assert env_key != frames.piece_env_key("code_v2", "fonts_v1")
+    assert env_key != frames.piece_env_key("code_v1", "fonts_v2")
+
+    def svg_for(label: str, offset: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 8 * min(offset, 40)}" cy="540" r="80" fill="#e4572e"/>'
+            f'<text x="120" y="180" font-family="Geist" font-size="64" fill="#1d2433">{label}</text></svg>'
+        )
+
+    def mk_frame(s0_label: str):
+        def _frame(tl: Timeline, drawings: dict, i: int) -> str:
+            s0 = round(tl.sentences[0][0] * frames.FPS)
+            s1 = round(tl.sentences[1][0] * frames.FPS)
+            if i < s0:
+                return svg_for("lead", i)
+            if i < s1:
+                return svg_for(s0_label, i - s0)
+            return svg_for("sentence-two", min(i - s1, 45))
+        return _frame
+
+    # Base: s0=[18, 88), s1=[88, 178) -> s1 speech ends at 118 (+60 HOLD = 178), n = 192 (6*32), tail = [178, 192) (14f)
+    tl_base = Timeline(seconds=192 / 30, sentences=((18 / 30, 71 / 30), (88 / 30, 118 / 30)), keys=(), look=LOOK, tracks=())
+    # Edited: s0 grew by +17 frames -> s1 shifts to 105, speech ends at 135 (+60 HOLD = 195), n = 224 (7*32), tail = [195, 224) (29f)
+    tl_edit = Timeline(seconds=224 / 30, sentences=((18 / 30, 88 / 30), (105 / 30, 135 / 30)), keys=(), look=LOOK, tracks=())
+
+    inc_cache = tmp_path / "inc_segments"
+    keys_base, rendered_base = frames.render_pieces(tl_base, {}, inc_cache, env_key, frame=mk_frame("s0-old"))
+    assert rendered_base  # cold build rendered everything
+
+    # Incremental build after editing s0: only s0's pieces [18, 78) and [78, 105) should render!
+    keys_inc, rendered_inc = frames.render_pieces(tl_edit, {}, inc_cache, env_key, frame=mk_frame("s0-new"))
+    assert rendered_inc == [(18, 78), (78, 105)]
+    # Lead-in [0, 18), sentence 1 pieces, and static tail key are all reused verbatim despite +17f shift and tail resize (14 -> 29)
+    assert keys_inc[0] == keys_base[0]
+    assert keys_inc[3:5] == keys_base[3:5]
+    assert keys_inc[5] == keys_base[5]
+    assert len(keys_inc) == 5 + 29
+
+    # Clean build of tl_edit into a fresh cache must yield identical piece keys and byte-identical joined MP4
+    clean_cache = tmp_path / "clean_segments"
+    keys_clean, _ = frames.render_pieces(tl_edit, {}, clean_cache, env_key, frame=mk_frame("s0-new"))
+    assert keys_inc == keys_clean
+
+    aac = tmp_path / "sound.aac"
+    frames.encode_audio(np.zeros(224 * frames.SAMPLES_PER_FRAME, np.float32), aac)
+    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
+    frames.join([], [aac], out_inc, frame_counts=[224], video_pieces=[[inc_cache / f"{k}.mp4" for k in keys_inc]])
+    frames.join([], [aac], out_clean, frame_counts=[224], video_pieces=[[clean_cache / f"{k}.mp4" for k in keys_clean]])
+    assert hashlib.sha256(out_inc.read_bytes()).hexdigest() == hashlib.sha256(out_clean.read_bytes()).hexdigest()
+    assert int(probe(out_inc)["streams"][0]["nb_frames"]) == 224
+    assert decodes_clean(out_inc)
