@@ -914,3 +914,47 @@ def test_tidy_segments_holds_publish_lock_refreshes_reused_and_protects_live_tem
     assert reused.stat().st_mtime > ancient + 1000
     assert reused_meta.stat().st_mtime > ancient + 1000
 
+
+def test_fonts_digest_hashes_otf_and_ttf_in_fixed_order(monkeypatch, tmp_path):
+    """Brief 27 #4 (review 18a finding 5): fonts_digest hashes every .otf and .ttf file that
+    film-raster loads (len >= 5, matching raster.c), in a fixed sorted order."""
+    import hashlib
+    src_copy = tmp_path / "film_fonts"
+    fonts_dir = src_copy / "fonts"
+    fonts_dir.mkdir(parents=True)
+    (fonts_dir / "A.otf").write_bytes(b"otf-bytes")
+    (fonts_dir / "B.ttf").write_bytes(b"ttf-v1")
+    (fonts_dir / "OFL.txt").write_text("license")
+    (fonts_dir / ".ttf").write_bytes(b"ignored-too-short")
+
+    monkeypatch.setattr(folder, "_CODE", src_copy)
+    folder.fonts_digest.cache_clear()
+    try:
+        d1 = folder.fonts_digest()
+        # Modifying a .ttf file must change fonts_digest
+        (fonts_dir / "B.ttf").write_bytes(b"ttf-v2")
+        folder.fonts_digest.cache_clear()
+        d2 = folder.fonts_digest()
+        assert d2 != d1
+
+        # Renaming an .otf to .ttf (same bytes, different filename) must change fonts_digest
+        (fonts_dir / "A.otf").rename(fonts_dir / "A.ttf")
+        folder.fonts_digest.cache_clear()
+        d3 = folder.fonts_digest()
+        assert d3 != d2
+
+        # Editing non-font files or 4-char ".ttf" (skipped by raster.c len < 5) must not change digest
+        (fonts_dir / "OFL.txt").write_text("license-changed")
+        (fonts_dir / ".ttf").write_bytes(b"still-ignored")
+        folder.fonts_digest.cache_clear()
+        assert folder.fonts_digest() == d3
+
+        # Digest matches fixed sorted order of (name + \0 + bytes + \0)
+        h = hashlib.sha256()
+        for name in ("A.ttf", "B.ttf"):
+            h.update(name.encode() + b"\0" + (fonts_dir / name).read_bytes() + b"\0")
+        assert d3 == h.hexdigest()[:16]
+    finally:
+        folder.fonts_digest.cache_clear()
+
+

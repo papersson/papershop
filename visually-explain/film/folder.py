@@ -65,9 +65,16 @@ def code_for(*relpaths: str) -> str:
 
 @functools.cache
 def fonts_digest(names: tuple[str, ...] | None = None) -> str:
-    """SHA-256[:16] of the film's font bytes (all .otf under film/fonts/ unless named)."""
+    """SHA-256[:16] of the film's font bytes (all .otf and .ttf under film/fonts/ unless named)."""
     fonts_dir = _CODE / "fonts"
-    paths = [fonts_dir / n for n in sorted(names)] if names is not None else sorted(fonts_dir.glob("*.otf"))
+    if names is not None:
+        paths = [fonts_dir / n for n in sorted(names)]
+    else:
+        paths = sorted(
+            (p for p in fonts_dir.iterdir()
+             if len(p.name) >= 5 and p.name.endswith((".otf", ".ttf")) and p.is_file()),
+            key=lambda p: p.name,
+        )
     h = hashlib.sha256()
     for p in paths:
         h.update(p.name.encode() + b"\0" + p.read_bytes() + b"\0")
