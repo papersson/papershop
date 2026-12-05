@@ -693,14 +693,19 @@ _VOICE_INDEX_LOCK = threading.Lock()
 _VOICE_INDEX_MEM: dict[Path, tuple[int, int, dict[str, dict]]] = {}
 
 
-@functools.cache
-def _finish_src_digest() -> str:
-    return _source_digest(finish)
+@functools.lru_cache(maxsize=8)
+def _finish_src_digest(fn) -> str:
+    try:
+        return _source_digest(fn)
+    except (OSError, TypeError):
+        return f"dynamic:{id(fn)}"
 
 
 def _voice_index_code() -> str:
-    """Fingerprint of `finish` and its DSP constants; invalidates `.cache/voice/index.json` if DSP changes."""
-    return hashlib.sha256(json.dumps([RATE, QUIET, LAG, FALL, HOP, _finish_src_digest()]).encode()).hexdigest()[:16]
+    """Fingerprint of `finish` and its DSP constants; invalidates `.cache/index.json` if DSP changes."""
+    return hashlib.sha256(
+        json.dumps([RATE, QUIET, LAG, FALL, HOP, _finish_src_digest(finish)]).encode()
+    ).hexdigest()[:16]
 
 
 def _voice_index_path(keep: Path) -> Path | None:
