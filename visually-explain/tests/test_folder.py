@@ -685,16 +685,24 @@ def test_put_and_replace_if_changed_preserve_identical_files(tmp_path):
     assert not src_diff.exists()
 
 
+def _write_piece(seg_dir: Path, key: str, data: bytes, n_frames: int) -> Path:
+    """Publish a synthetic piece `.h264` + sidecar `.json` in `seg_dir`."""
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    p = seg_dir / f"{key}.h264"
+    p.write_bytes(data)
+    (seg_dir / f"{key}.json").write_text(json.dumps({"bytes": len(data), "frames": n_frames}))
+    return p
+
+
 def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segments(tmp_path):
     """Piece-backed frames entries validate all referenced segments, and tidy keeps referenced
     segments while pruning old unreferenced segments and stale temporary files."""
     f = folder.Folder(tmp_path / "film")
     seg_dir = f.cache / "segments"
-    seg_dir.mkdir(parents=True)
-    seg_keep = seg_dir / "keep_seg.h264"
-    seg_keep.write_bytes(b"h264-keep")
-    seg_orphan = seg_dir / "orphan_seg.h264"
-    seg_orphan.write_bytes(b"h264-orphan")
+    seg_keep = _write_piece(seg_dir, "keep_seg", b"h264-keep", 32)
+    seg_keep_meta = seg_dir / "keep_seg.json"
+    seg_orphan = _write_piece(seg_dir, "orphan_seg", b"h264-orphan", 32)
+    seg_orphan_meta = seg_dir / "orphan_seg.json"
     seg_tmp = seg_dir / ".seg.dead.123.tmp"
     seg_tmp.write_bytes(b"partial")
 
@@ -712,10 +720,12 @@ def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segmen
     assert f.cached_frames("pic_pieces") == pic_entry
     assert f.frames_meta(pic_entry) == meta
 
-    # Removing a referenced segment makes the entry incomplete
+    # Removing or truncating a referenced segment makes the entry incomplete
     seg_keep.unlink()
     assert f.cached_frames("pic_pieces") is None
-    seg_keep.write_bytes(b"mp4-keep")
+    seg_keep.write_bytes(b"x")
+    assert f.cached_frames("pic_pieces") is None
+    seg_keep.write_bytes(b"h264-keep")
     assert f.cached_frames("pic_pieces") == pic_entry
 
     # Publish chapter 1 so chapter_videos prefers ch1.mp4 when made_from matches
@@ -728,14 +738,16 @@ def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segmen
     assert f.chapter_videos(ref, n=1, prefer_chapter_file=True) == [f / "ch1.mp4"]
     assert f.chapter_videos(ref, n=1, prefer_chapter_file=False) == [seg_keep]
 
-    # Age all segment files past old=600: tidy must keep keep_seg.mp4 and remove orphan_seg.mp4 and .seg.dead.123.tmp
+    # Age all segment files past old=600: tidy must keep keep_seg.{h264,json} and remove orphan_seg.{h264,json} and .seg.dead.123.tmp
     import time
     ancient = time.time() - 3600
-    for p in (seg_keep, seg_orphan, seg_tmp):
+    for p in (seg_keep, seg_keep_meta, seg_orphan, seg_orphan_meta, seg_tmp):
         os.utime(p, (ancient, ancient))
     f.tidy(chapters=1, keep=3, old=600)
     assert seg_keep.is_file()
+    assert seg_keep_meta.is_file()
     assert not seg_orphan.exists()
+    assert not seg_orphan_meta.exists()
     assert not seg_tmp.exists()
 
 
@@ -744,9 +756,8 @@ def test_frames_index_ignores_legacy_sentences_entries(tmp_path):
     and the legacy table is ignored and dropped on the next index write."""
     f = folder.Folder(tmp_path / "film")
     seg_dir = f.cache / "segments"
-    seg_dir.mkdir(parents=True)
-    (seg_dir / "seg_a.h264").write_bytes(b"h264-a")
-    (seg_dir / "seg_b.h264").write_bytes(b"h264-b")
+    _write_piece(seg_dir, "seg_a", b"h264-a", 32)
+    _write_piece(seg_dir, "seg_b", b"h264-b", 32)
 
     meta_a = {
         "frames": 32,

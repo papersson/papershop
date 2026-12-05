@@ -613,3 +613,80 @@ def test_incremental_matches_clean_across_fixtures_and_edits(monkeypatch, tmp_pa
             cur_bytes = assert_equal_outputs(f"{fname}:{edit_name}", inc_dir, clean_dir)
             assert cur_bytes != prev_bytes, f"{fname}:{edit_name} produced no change"
             prev_bytes = cur_bytes
+
+
+def test_corrupt_or_empty_piece_is_missed_and_repaired(tmp_path):
+    """Brief 27 #2 (review 18a finding 3): truncated (1-byte), empty (0-byte), or wrong-length
+    pieces are treated as missing by both Folder.cached_frames and render_pieces, and _publish_piece
+    replaces an existing invalid target instead of keeping it."""
+    import os
+    from film import folder
+
+    def mk_svg(tl: Timeline, drawings: dict, i: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 10 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
+        )
+
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    env_key = frames.piece_env_key("c1", "f1")
+    tl = Timeline(seconds=64 / 30, sentences=((18 / 30, 50 / 30),), keys=(), look=LOOK, tracks=())
+    keys, rendered = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert len(keys) >= 2 and rendered
+
+    meta = {
+        "frames": 64,
+        "seconds": 64 / 30,
+        "keys": [],
+        "chapter": 1,
+        "pieces": keys,
+        "sentences": [{"text": "Hi.", "start": 18 / 30, "end": 50 / 30, "introduces": []}],
+    }
+    pic_entry = f.commit_frames_pieces("pic_corrupt", meta)
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    p0 = seg_dir / f"{keys[0]}.h264"
+    orig_bytes = p0.read_bytes()
+    assert len(orig_bytes) > 10
+
+    # 1. Nonempty truncation (1 byte): must fail completeness and be repaired by render_pieces
+    os.truncate(p0, 1)
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 2. Empty file (0 bytes): _publish_piece must replace the invalid empty target, not discard the good tmp
+    os.truncate(p0, 0)
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 3. Different-length replacement (e.g. another piece copied over p0): must be missed and repaired
+    p0.write_bytes(orig_bytes + b"\x00")
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 4. Wrong recorded frame count (or missing sidecar): must be missed and repaired
+    import json
+    p0_meta = seg_dir / f"{keys[0]}.json"
+    p0_meta.write_text(json.dumps({"bytes": len(orig_bytes), "frames": 99}))
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert json.loads(p0_meta.read_text()) == {"bytes": len(orig_bytes), "frames": 18}
+    assert f.cached_frames("pic_corrupt") == pic_entry
+

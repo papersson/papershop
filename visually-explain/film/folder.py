@@ -396,13 +396,19 @@ class Folder:
         pieces = meta.get("pieces")
         if not pieces:
             return False
-        for pk in set(pieces):
-            sp = self.segment_path(pk)
-            try:
-                if not (sp.is_file() and sp.stat().st_size > 0):
+        seg_dir = self.cache / "segments"
+        checked: dict[str, int] = {}
+        total_frames = 0
+        for pk in pieces:
+            if pk not in checked:
+                pm = frames.piece_meta(seg_dir, pk)
+                if pm is None:
                     return False
-            except OSError:
-                return False
+                checked[pk] = pm["frames"]
+            total_frames += checked[pk]
+        expected = meta.get("frames")
+        if _is_int(expected) and total_frames != expected:
+            return False
         return True
 
     def frames_entry_complete(self, entry: Path) -> bool:
@@ -660,7 +666,7 @@ class Folder:
                     continue
                 if when >= cut:
                     continue
-                if p.name.startswith(".") or (p.suffix in (".h264", ".mp4") and p.stem not in used_segments):
+                if p.name.startswith(".") or (p.suffix in (".h264", ".mp4", ".json") and p.stem not in used_segments):
                     p.unlink(missing_ok=True)
 
 

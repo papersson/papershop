@@ -547,16 +547,67 @@ def _run_fork(items: list, worker_fn, job: tuple) -> list:
     return results
 
 
-def _publish_piece(tmp: Path, target: Path) -> None:
-    """Atomically publish a completed piece `.h264` without disturbing an existing entry's inode/mtime."""
+def piece_meta(cache_dir: Path, key: str, *, expected_frames: int | None = None) -> dict | None:
+    """Validate a published piece `<key>.h264` against its sidecar `<key>.json` (positive byte
+    length and frame count). Returns the parsed sidecar dict iff valid, else None."""
+    meta_path = cache_dir / f"{key}.json"
     try:
-        os.link(tmp, target)
-    except FileExistsError:
-        pass
+        data = json.loads(meta_path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    n_bytes = data.get("bytes")
+    n_frames = data.get("frames")
+    if (
+        not isinstance(n_bytes, int) or isinstance(n_bytes, bool) or n_bytes <= 0
+        or not isinstance(n_frames, int) or isinstance(n_frames, bool) or n_frames <= 0
+    ):
+        return None
+    if expected_frames is not None and n_frames != expected_frames:
+        return None
+    target = cache_dir / f"{key}.h264"
+    try:
+        st = target.stat()
     except OSError:
-        os.replace(tmp, target)
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size != n_bytes:
+        return None
+    return data
+
+
+def piece_valid(cache_dir: Path, key: str, *, expected_frames: int | None = None) -> bool:
+    return piece_meta(cache_dir, key, expected_frames=expected_frames) is not None
+
+
+def _publish_piece(tmp: Path, target: Path, n_frames: int) -> None:
+    """Atomically publish a completed piece `.h264` and its sidecar `.json` (byte length and frame
+    count), preserving an existing valid target's inode/mtime and replacing any invalid target."""
+    if not isinstance(n_frames, int) or isinstance(n_frames, bool) or n_frames <= 0:
+        raise ValueError(f"frames: invalid piece frame count {n_frames!r}")
+    meta_tmp: Path | None = None
+    try:
+        size = tmp.stat().st_size
+        if size <= 0:
+            raise RuntimeError(f"frames: encoded piece {target.name} is empty")
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            if piece_valid(target.parent, target.stem, expected_frames=n_frames):
+                return
+            os.replace(tmp, target)
+        except OSError:
+            os.replace(tmp, target)
+        meta_path = target.with_suffix(".json")
+        payload = json.dumps({"bytes": size, "frames": n_frames}, sort_keys=True).encode()
+        meta_tmp = target.parent / f".segmeta.{target.stem}.{os.getpid()}.{threading.get_ident()}.tmp"
+        meta_tmp.write_bytes(payload)
+        os.replace(meta_tmp, meta_path)
+        meta_tmp = None
     finally:
         tmp.unlink(missing_ok=True)
+        if meta_tmp is not None:
+            meta_tmp.unlink(missing_ok=True)
 
 
 FRAME_BYTES = WIDTH * HEIGHT * 3 // 2  # yuv420p bytes per 1920x1080 frame
@@ -569,11 +620,7 @@ def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) ->
         for idx, lo, hi in batch:
             svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
             key = _piece_key(env_key, svgs)
-            target = cache_dir / f"{key}.h264"
-            try:
-                cached = target.is_file() and target.stat().st_size > 0
-            except OSError:
-                cached = False
+            cached = piece_valid(cache_dir, key, expected_frames=hi - lo)
             out.append((idx, key, (lo, hi), cached))
         report.send(out)
         report.close()
@@ -611,7 +658,7 @@ def _draw_batch(
                 ffmpeg_bin=ffmpeg_bin,
             )
             verify_pinned_tools()
-            _publish_piece(tmp, target)
+            _publish_piece(tmp, target, hi - lo)
             tmp = None
         finally:
             if tmp is not None:
@@ -676,7 +723,7 @@ def _draw_batch(
             if ff_code != 0:
                 raise RuntimeError(f"frames: {ff_err or f'ffmpeg exited with {ff_code}'}")
             verify_pinned_tools()
-            _publish_piece(tmp, target)
+            _publish_piece(tmp, target, hi - lo)
             tmp = None
     except BaseException:
         if tmp is not None:
