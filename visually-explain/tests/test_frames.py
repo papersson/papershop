@@ -311,3 +311,465 @@ def test_parallel_adts_encode_is_deterministic_click_free_and_joins_directly(tmp
     for _, cut in cuts[:-1]:
         lo, hi = max(0, cut - frames.AAC), min(len(pcm_adts), cut + frames.AAC)
         assert float(np.abs(pcm_adts[lo:hi] - pcm_ref[lo:hi]).max()) < 1e-3
+
+
+def test_piece_ranges_cut_at_sentence_starts_and_at_most_60_frames():
+    """Piece boundaries sit only at sentence starts (plus lead-in and ALIGN padding tail) and every
+    60 frames counted from each sentence's start — no speech/pause cuts and no single-frame splits."""
+    # lead [0, 18); s0 [18, 113) -> [18, 78), [78, 113); s1 [113, 158) -> [113, 158);
+    # s2 [158, 278) (218 + 2.0*30) -> [158, 218), [218, 278); tail [278, 288)
+    sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
+    tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
+    body, tail = frames.piece_ranges(tl)
+    assert body == [
+        (0, 18),
+        (18, 78), (78, 113),
+        (113, 158),
+        (158, 218), (218, 278),
+    ]
+    assert tail == (278, 288)
+    all_ranges = [*body, tail]
+    assert all(0 < hi - lo <= frames.SEGMENT for lo, hi in all_ranges)
+    assert all(a[1] == b[0] for a, b in zip(all_ranges, all_ranges[1:]))
+    assert all_ranges[0][0] == 0 and all_ranges[-1][1] == 288
+    assert len(all_ranges) <= len(sents) + 288 // 60 + 2
+
+    # Inter-beat pause (75 frames) stays part of s0 and cuts only at 60-frame multiples from s0 start
+    tl_beat = Timeline(seconds=192 / frames.FPS, sentences=((18 / 30, 48 / 30), (123 / 30, 130 / 30)),
+                       keys=(), look=LOOK, tracks=())
+    body_b, tail_b = frames.piece_ranges(tl_beat)
+    assert body_b == [(0, 18), (18, 78), (78, 123), (123, 183), (183, 190)]
+    assert tail_b == (190, 192)
+
+
+def test_fixture_chapters_satisfy_keyframe_bound(tmp_path):
+    """Brief 19 #1: for every chapter of the three fixtures, keyframes <= sentences + frames // 60 + 2,
+    and an encoded chapter's actual ffprobe keyframe count matches its piece count."""
+    from pathlib import Path
+    from film import folder, make, screens, story, words
+    from film.pictures import stage
+
+    fix_root = Path(__file__).parents[1] / "incremental" / "fixtures"
+    if not fix_root.is_dir():
+        pytest.skip("incremental fixtures not present")
+
+    def fake_speak(text: str) -> words.Spoken:
+        ws = story.split_words(text)
+        starts = tuple(0.05 + 0.25 * k for k in range(len(ws)))
+        ends = tuple(0.05 + 0.25 * k + 0.2 for k in range(len(ws)))
+        return words.Spoken(np.zeros(int((0.1 + 0.25 * len(ws)) * words.RATE), np.float32), starts, ends)
+
+    checked = 0
+    for fname in ("five-chapter", "five-chapter-screen", "figure"):
+        f = folder.Folder(fix_root / fname)
+        plan, chs, drawn = make.from_disk(f)
+        look = cast.look(plan)
+        every = make._every(chs) if plan.screens else None
+        for n, (ch, _) in sorted(chs.items()):
+            ids = sorted(story.named(ch) & set(plan.cast))
+            drawings = {
+                i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i])
+                for i in ids
+            }
+            spoken = [fake_speak(s.text) for s in ch.sentences]
+            tl = stage.stage(ch, plan, drawings, spoken, look, *((every,) if every else ()))
+            body, tail = frames.piece_ranges(tl)
+            n_pieces = len(body) + (1 if tail else 0)
+            nf = frames.frame_count(tl)
+            limit = len(tl.sentences) + nf // 60 + 2
+            assert n_pieces <= limit, f"{fname} ch{n}: {n_pieces} > {limit}"
+            checked += 1
+    assert checked == 11
+
+    # Also verify actual ffprobe keyframe count on a rendered multi-sentence chapter
+    sents = ((18 / 30, 96 / 30), (113 / 30, 141 / 30), (158 / 30, 218 / 30))
+    tl = Timeline(seconds=288 / frames.FPS, sentences=sents, keys=(), look=LOOK, tracks=())
+    body, tail = frames.piece_ranges(tl)
+    n_pieces = len(body) + (1 if tail else 0)
+    out = tmp_path / "kf.mp4"
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><rect width="1920" height="1080" fill="#fff"/></svg>'
+    frames.render(tl, {}, out, frame=lambda t, d, i: svg)
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey",
+         "-show_entries", "frame=pts_time", "-of", "csv=p=0", str(out)],
+        capture_output=True, text=True, check=True,
+    )
+    keyframes = len([line for line in r.stdout.splitlines() if line.strip()])
+    assert keyframes == n_pieces <= len(sents) + 288 // 60 + 2
+
+
+def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_byte_for_byte(tmp_path):
+    """Shifting sentence 1 by an integer number of frames reuses all of sentence 1 with zero
+    re-encoding, and joining incremental pieces is byte-equal to a clean build."""
+    env_key = frames.piece_env_key("code_v1", "fonts_v1")
+    assert env_key != frames.piece_env_key("code_v2", "fonts_v1")
+    assert env_key != frames.piece_env_key("code_v1", "fonts_v2")
+
+    def svg_for(label: str, offset: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 8 * min(offset, 40)}" cy="540" r="80" fill="#e4572e"/>'
+            f'<text x="120" y="180" font-family="Geist" font-size="64" fill="#1d2433">{label}</text></svg>'
+        )
+
+    def mk_frame(s0_label: str):
+        def _frame(tl: Timeline, drawings: dict, i: int) -> str:
+            s0 = round(tl.sentences[0][0] * frames.FPS)
+            s1 = round(tl.sentences[1][0] * frames.FPS)
+            if i < s0:
+                return svg_for("lead", i)
+            if i < s1:
+                return svg_for(s0_label, i - s0)
+            return svg_for("sentence-two", min(i - s1, 45))
+        return _frame
+
+    # Base: lead [0, 18), s0 [18, 88) -> [18, 78), [78, 88); s1 [88, 178) -> [88, 148), [148, 178); tail [178, 192)
+    tl_base = Timeline(seconds=192 / 30, sentences=((18 / 30, 71 / 30), (88 / 30, 118 / 30)), keys=(), look=LOOK, tracks=())
+    # Edited: s0 grew by +17f -> s0 [18, 105) -> [18, 78), [78, 105); s1 [105, 195) -> [105, 165), [165, 195); tail [195, 224)
+    tl_edit = Timeline(seconds=224 / 30, sentences=((18 / 30, 88 / 30), (105 / 30, 135 / 30)), keys=(), look=LOOK, tracks=())
+
+    inc_cache = tmp_path / "inc_segments"
+    keys_base, rendered_base = frames.render_pieces(tl_base, {}, inc_cache, env_key, frame=mk_frame("s0-old"))
+    assert rendered_base  # cold build rendered everything
+
+    # Incremental build after editing s0: only s0's pieces [18, 78), [78, 105) and the resized tail [195, 224) render!
+    keys_inc, rendered_inc = frames.render_pieces(tl_edit, {}, inc_cache, env_key, frame=mk_frame("s0-new"))
+    assert rendered_inc == [(18, 78), (78, 105), (195, 224)]
+    # Lead-in [0, 18) and both pieces of sentence 1 are reused verbatim despite +17f shift
+    assert keys_inc[0] == keys_base[0]
+    assert keys_inc[3:5] == keys_base[3:5]
+    assert len(keys_inc) == 6
+
+    # Clean build of tl_edit into a fresh cache must yield identical piece keys and byte-identical joined MP4
+    clean_cache = tmp_path / "clean_segments"
+    keys_clean, _ = frames.render_pieces(tl_edit, {}, clean_cache, env_key, frame=mk_frame("s0-new"))
+    assert keys_inc == keys_clean
+
+    aac = tmp_path / "sound.aac"
+    frames.encode_audio(np.zeros(224 * frames.SAMPLES_PER_FRAME, np.float32), aac)
+    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
+    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[224])
+    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[224])
+    assert hashlib.sha256(out_inc.read_bytes()).hexdigest() == hashlib.sha256(out_clean.read_bytes()).hexdigest()
+    assert int(probe(out_inc)["streams"][0]["nb_frames"]) == 224
+    assert decodes_clean(out_inc)
+
+
+def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tmp_path):
+    """A4: when typing from an earlier sentence runs past its sentence boundary into the next
+    sentence, changing the earlier sentence's duration legitimately changes the later sentence's
+    frames; incremental rendering redraws the affected pieces and matches a clean build byte for byte."""
+    from film import story, words
+    from film.pictures import stage
+
+    long_line = "x = " + "a" * 116
+    plan = story.Plan("Typing boundary", "one rule", "example", "warm / loose / ink",
+                      {}, {"editor": story.Code("editor", "python", (long_line,))}, ())
+    ch = story.Chapter(1, ("one",), (
+        story.Sentence("Short first sentence.", ("Short", "first", "sentence"), (),
+                       (story.Change("type", "editor", "1", word=1),), 0),
+        story.Sentence("Hold second sentence.", ("Hold", "second", "sentence"), (), (), 0),
+    ))
+    look = cast.look(plan)
+    sp0_a = words.Spoken(np.zeros(int(1.0 * words.RATE), np.float32), (0.1, 0.4, 0.7), (0.3, 0.6, 0.9))
+    sp0_b = words.Spoken(np.zeros(int(1.5 * words.RATE), np.float32), (0.1, 0.5, 0.9), (0.4, 0.8, 1.3))
+    sp1 = words.Spoken(np.zeros(int(2.0 * words.RATE), np.float32), (0.1, 0.6, 1.2), (0.5, 1.0, 1.8))
+
+    tl_a = stage.stage(ch, plan, {}, [sp0_a, sp1], look)
+    tl_b = stage.stage(ch, plan, {}, [sp0_b, sp1], look)
+    s1_a, s1_b = round(tl_a.sentences[1][0] * frames.FPS), round(tl_b.sentences[1][0] * frames.FPS)
+    # Confirm typing spans the boundary so s1's frames genuinely differ
+    assert stage.frame(tl_a, {}, s1_a) != stage.frame(tl_b, {}, s1_b)
+
+    env_key = frames.piece_env_key("a4code", "a4fonts")
+    inc_cache, clean_cache = tmp_path / "inc", tmp_path / "clean"
+    frames.render_pieces(tl_a, {}, inc_cache, env_key)
+    keys_inc, rendered_inc = frames.render_pieces(tl_b, {}, inc_cache, env_key)
+    keys_clean, _ = frames.render_pieces(tl_b, {}, clean_cache, env_key)
+
+    assert rendered_inc  # changed pieces in s0 and s1 were redrawn
+    assert keys_inc == keys_clean
+    aac = tmp_path / "sound.aac"
+    nf = frames.frame_count(tl_b)
+    frames.encode_audio(np.zeros(nf * frames.SAMPLES_PER_FRAME, np.float32), aac)
+    out_inc, out_clean = tmp_path / "inc.mp4", tmp_path / "clean.mp4"
+    frames.join([[inc_cache / f"{k}.h264" for k in keys_inc]], [aac], out_inc, frame_counts=[nf])
+    frames.join([[clean_cache / f"{k}.h264" for k in keys_clean]], [aac], out_clean, frame_counts=[nf])
+    assert out_inc.read_bytes() == out_clean.read_bytes()
+
+
+def test_incremental_matches_clean_across_fixtures_and_edits(monkeypatch, tmp_path):
+    """Build each of the three incremental fixtures incrementally (warm cache) vs cleanly (fresh
+    folder, no cache) after each of the 11 edits across all edit kinds the fixtures allow (a word,
+    a pose line, a drawing in cast/, the plan's look, a figure SVG, a code block). Every chapter's
+    piece/frame SVG hashes and final chN.mp4 bytes must match identically."""
+    import asyncio
+    import json
+    import shutil
+    from pathlib import Path
+    from film import folder, make, words
+
+    fix_root = Path(__file__).parents[1] / "incremental" / "fixtures"
+    if not fix_root.is_dir():
+        pytest.skip("incremental fixtures not present")
+
+    def fake_speak(text, ws, keep, **kw):
+        ws = tuple(ws)
+        starts = tuple(0.05 + 0.22 * k for k in range(len(ws)))
+        ends = tuple(0.05 + 0.22 * k + 0.17 for k in range(len(ws)))
+        n_samp = max(1, int((0.1 + 0.22 * len(ws)) * words.RATE))
+        return words.Spoken(np.zeros(n_samp, np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(words, "speak", fake_speak)
+
+    def copy_sources(src: Path, dst: Path) -> None:
+        shutil.copytree(
+            src,
+            dst,
+            ignore=shutil.ignore_patterns(".cache", "*.mp4", "film.json", "sfx.wav", "times.jsonl"),
+        )
+
+    def chapter_files(root: Path) -> list[Path]:
+        return sorted(root.glob("ch*.mp4"), key=lambda p: int(p.stem[2:]))
+
+    def chapter_pieces(root: Path, chs: list[Path]) -> dict[int, list[str]]:
+        f = folder.Folder(root)
+        out: dict[int, list[str]] = {}
+        for p in chs:
+            n = int(p.stem[2:])
+            ref = f.made_from(n)
+            assert ref is not None
+            meta = f.frames_meta(ref)
+            assert meta is not None and "pieces" in meta
+            out[n] = list(meta["pieces"])
+        return out
+
+    def assert_equal_outputs(label: str, inc_dir: Path, clean_dir: Path) -> dict[int, bytes]:
+        inc_chs = chapter_files(inc_dir)
+        clean_chs = chapter_files(clean_dir)
+        assert [p.name for p in inc_chs] == [p.name for p in clean_chs], label
+        inc_pcs = chapter_pieces(inc_dir, inc_chs)
+        clean_pcs = chapter_pieces(clean_dir, clean_chs)
+        assert inc_pcs == clean_pcs and len(inc_pcs) == len(inc_chs), f"{label}: piece/frame SVG hashes differ"
+        out_bytes: dict[int, bytes] = {}
+        for p_inc, p_clean in zip(inc_chs, clean_chs):
+            b_inc = p_inc.read_bytes()
+            b_clean = p_clean.read_bytes()
+            assert b_inc == b_clean, f"{label}: {p_inc.name} bytes differ"
+            out_bytes[int(p_inc.stem[2:])] = b_inc
+        return out_bytes
+
+    def apply_edit(root: Path, rel: str, old: str, new: str) -> None:
+        p = root / rel
+        txt = p.read_text()
+        assert old in txt, f"{rel} missing {old!r}"
+        p.write_text(txt.replace(old, new, 1))
+
+    scenarios = [
+        (
+            "figure",
+            [
+                ("word", "ch1.txt", "Say you want to open", "Say you really want to open"),
+                ("pose_line", "ch1.txt", "> dns.look resolver, resolver_label @asking", "> dns.look resolver @asking"),
+                ("figure_svg", "cast/dns.svg", 'rx="40"', 'rx="20"'),
+                ("look", "plan.txt", "L night | quiet, precise", "L paper | quiet, precise"),
+            ],
+        ),
+        (
+            "five-chapter",
+            [
+                ("word", "ch1.txt", "A finished film waits", "A finished explainer film waits"),
+                ("pose_line", "ch1.txt", "> film.changed @change", "> film.kept @change"),
+                ("cast_drawing", "cast/film.txt", "circle 90 90 6", "circle 95 90 8"),
+                ("look", "plan.txt", "L | precise, nocturnal climb", "L paper | warm, crisp"),
+            ],
+        ),
+        (
+            "five-chapter-screen",
+            [
+                ("word", "ch1.txt", "This one command asks", "This single short command asks"),
+                ("pose_line", "ch1.txt", "> model.writing @write", "> model.rewriting @write"),
+                ("code_block", "plan.txt", "  --minutes 1 --out /tmp/f", "  --minutes 2 --out /tmp/f"),
+            ],
+        ),
+    ]
+
+    for fname, edits in scenarios:
+        inc_dir = tmp_path / f"{fname}_inc"
+        copy_sources(fix_root / fname, inc_dir)
+        asyncio.run(make.render(inc_dir))
+        idx_data = json.loads((inc_dir / ".cache" / "frames" / "index.json").read_text())
+        assert "sentences" not in idx_data, f"{fname}: unexpected sentences table in frames index"
+        prev_bytes = {int(p.stem[2:]): p.read_bytes() for p in chapter_files(inc_dir)}
+
+        for edit_idx, (edit_name, rel, old, new) in enumerate(edits):
+            apply_edit(inc_dir, rel, old, new)
+            asyncio.run(make.render(inc_dir))
+            clean_dir = tmp_path / f"{fname}_clean_{edit_idx}_{edit_name}"
+            copy_sources(inc_dir, clean_dir)
+            asyncio.run(make.render(clean_dir))
+            cur_bytes = assert_equal_outputs(f"{fname}:{edit_name}", inc_dir, clean_dir)
+            assert cur_bytes != prev_bytes, f"{fname}:{edit_name} produced no change"
+            prev_bytes = cur_bytes
+
+
+def test_corrupt_or_empty_piece_is_missed_and_repaired(tmp_path):
+    """Brief 27 #2 (review 18a finding 3): truncated (1-byte), empty (0-byte), or wrong-length
+    pieces are treated as missing by both Folder.cached_frames and render_pieces, and _publish_piece
+    replaces an existing invalid target instead of keeping it."""
+    import os
+    from film import folder
+
+    def mk_svg(tl: Timeline, drawings: dict, i: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 10 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
+        )
+
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    env_key = frames.piece_env_key("c1", "f1")
+    tl = Timeline(seconds=64 / 30, sentences=((18 / 30, 50 / 30),), keys=(), look=LOOK, tracks=())
+    keys, rendered = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert len(keys) >= 2 and rendered
+
+    meta = {
+        "frames": 64,
+        "seconds": 64 / 30,
+        "keys": [],
+        "chapter": 1,
+        "pieces": keys,
+        "sentences": [{"text": "Hi.", "start": 18 / 30, "end": 50 / 30, "introduces": []}],
+    }
+    pic_entry = f.commit_frames_pieces("pic_corrupt", meta)
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    p0 = seg_dir / f"{keys[0]}.h264"
+    orig_bytes = p0.read_bytes()
+    assert len(orig_bytes) > 10
+
+    # 1. Nonempty truncation (1 byte): must fail completeness and be repaired by render_pieces
+    os.truncate(p0, 1)
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 2. Empty file (0 bytes): _publish_piece must replace the invalid empty target, not discard the good tmp
+    os.truncate(p0, 0)
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 3. Different-length replacement (e.g. another piece copied over p0): must be missed and repaired
+    p0.write_bytes(orig_bytes + b"\x00")
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+    # 4. Wrong recorded frame count (or missing sidecar): must be missed and repaired
+    import json
+    p0_meta = seg_dir / f"{keys[0]}.json"
+    p0_meta.write_text(json.dumps({"bytes": len(orig_bytes), "frames": 99}))
+    assert f.cached_frames("pic_corrupt") is None
+    keys_after, rendered_after = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys_after == keys
+    assert rendered_after == [(0, 18)]
+    assert p0.read_bytes() == orig_bytes
+    assert json.loads(p0_meta.read_text()) == {"bytes": len(orig_bytes), "frames": 18}
+    assert f.cached_frames("pic_corrupt") == pic_entry
+
+
+def test_render_pieces_refreshes_reused_piece_mtime(tmp_path):
+    """Brief 27 #3 + Brief 31: reusing an unreferenced orphan piece in render_pieces refreshes
+    both its `.h264` and sidecar `.json` mtimes so concurrent tidy cannot age it out before commit;
+    once a committed entry in `.cache/frames/index.json` references the piece, reusing it leaves
+    its inode, size, and mtime_ns unchanged while tidy still keeps it."""
+    import os
+    import time
+    from film import folder
+
+    def mk_svg(tl: Timeline, drawings: dict, i: int) -> str:
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+            '<rect width="1920" height="1080" fill="#f6f3ec"/>'
+            f'<circle cx="{200 + 8 * i}" cy="540" r="80" fill="#e4572e"/></svg>'
+        )
+
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    env_key = frames.piece_env_key("c1", "f1")
+    tl = Timeline(seconds=32 / 30, sentences=((18 / 30, 30 / 30),), keys=(), look=LOOK, tracks=())
+    keys, rendered = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys and rendered
+
+    # 1. Orphan case (not referenced in frames/index.json): reuse refreshes mtime and survives tidy
+    ancient = time.time() - 3600
+    for k in keys:
+        os.utime(seg_dir / f"{k}.h264", (ancient, ancient))
+        os.utime(seg_dir / f"{k}.json", (ancient, ancient))
+
+    keys2, rendered2 = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys2 == keys
+    assert rendered2 == []
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").stat().st_mtime > ancient + 1000
+        assert (seg_dir / f"{k}.json").stat().st_mtime > ancient + 1000
+    f.tidy(chapters=1, keep=3, old=600)
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").is_file()
+        assert (seg_dir / f"{k}.json").is_file()
+
+    # 2. Committed case (referenced in frames/index.json): reuse must NOT touch inode, size, or mtime_ns
+    meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": list(keys),
+        "sentences": [{"text": "Hi.", "start": 18 / 30, "end": 30 / 30, "introduces": []}],
+    }
+    f.commit_frames_pieces("pic_committed", meta)
+    for k in keys:
+        os.utime(seg_dir / f"{k}.h264", (ancient, ancient))
+        os.utime(seg_dir / f"{k}.json", (ancient, ancient))
+    before = {
+        (k, ext): (
+            (seg_dir / f"{k}.{ext}").stat().st_ino,
+            (seg_dir / f"{k}.{ext}").stat().st_size,
+            (seg_dir / f"{k}.{ext}").stat().st_mtime_ns,
+        )
+        for k in keys
+        for ext in ("h264", "json")
+    }
+
+    keys3, rendered3 = frames.render_pieces(tl, {}, seg_dir, env_key, frame=mk_svg)
+    assert keys3 == keys
+    assert rendered3 == []
+    after = {
+        (k, ext): (
+            (seg_dir / f"{k}.{ext}").stat().st_ino,
+            (seg_dir / f"{k}.{ext}").stat().st_size,
+            (seg_dir / f"{k}.{ext}").stat().st_mtime_ns,
+        )
+        for k in keys
+        for ext in ("h264", "json")
+    }
+    assert after == before
+    f.tidy(chapters=1, keep=3, old=600)
+    for k in keys:
+        assert (seg_dir / f"{k}.h264").is_file()
+        assert (seg_dir / f"{k}.json").is_file()
+
+

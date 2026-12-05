@@ -29,7 +29,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -205,15 +205,53 @@ def read_voice(root: Path) -> VoiceConfig:
         raise VoiceError(f"{p} cannot be read as text; {VOICE_LINE}; {fix}") from None
 
 
+class VoiceCacheMismatch(RuntimeError):
+    """A lazily-loaded `.cache/voice/*.npz` no longer matches the metadata index entry it was built from."""
+
+
 @dataclass(frozen=True)
 class Spoken:
-    samples: np.ndarray  # mono float32 at RATE, starting at the first sound and ending at the last
+    samples: np.ndarray | None  # mono float32 at RATE; loaded lazily from `_path` when None
     starts: tuple[float, ...]  # one per word of the sentence, seconds from the first sample
     ends: tuple[float, ...]
+    _n_samples: int = field(default=-1, repr=False, compare=False)
+    _audio_digest: str = field(default="", repr=False, compare=False)
+    _path: Path | None = field(default=None, repr=False, compare=False)
+    _size: int = field(default=-1, repr=False, compare=False)
+    _mtime_ns: int = field(default=-1, repr=False, compare=False)
+
+    def __getattribute__(self, name: str):
+        val = object.__getattribute__(self, name)
+        if name == "samples" and val is None:
+            path = object.__getattribute__(self, "_path")
+            if path is not None:
+                exp_size = object.__getattribute__(self, "_size")
+                exp_mtime = object.__getattribute__(self, "_mtime_ns")
+                exp_n = object.__getattribute__(self, "_n_samples")
+                exp_digest = object.__getattribute__(self, "_audio_digest")
+                try:
+                    st = path.stat()
+                except OSError as e:
+                    raise VoiceCacheMismatch(f"cached voice entry unavailable: {path}") from e
+                if st.st_size != exp_size or st.st_mtime_ns != exp_mtime:
+                    raise VoiceCacheMismatch(f"cached voice entry changed: {path}")
+                cached = _load_voice_cache(path)
+                if cached is None:
+                    raise VoiceCacheMismatch(f"cached voice entry unavailable: {path}")
+                samples, _ = finish(*cached)
+                digest = hashlib.sha256(np.ascontiguousarray(samples, dtype="<f4").tobytes()).hexdigest()
+                if len(samples) != exp_n or not exp_digest or digest != exp_digest:
+                    raise VoiceCacheMismatch(f"cached voice entry digest mismatch: {path}")
+                object.__setattr__(self, "samples", samples)
+                return samples
+        return val
 
     @property
     def seconds(self) -> float:
-        return len(self.samples) / RATE
+        raw = object.__getattribute__(self, "samples")
+        if raw is not None:
+            return len(raw) / RATE
+        return object.__getattribute__(self, "_n_samples") / RATE
 
 
 def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict:
@@ -476,15 +514,19 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
     return _voice_boundary(run)
 
 
-def _write_cache(path: Path, write_fn) -> None:
-    """Write a cache entry atomically; any OS error becomes a plain one-line VoiceError."""
+def _write_cache(path: Path, write_fn) -> os.stat_result:
+    """Write a cache entry atomically and return the written temp file's stat before rename;
+    any OS error becomes a plain one-line VoiceError."""
     tmp = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
         with open(tmp, "wb") as f:
             write_fn(f)
+            f.flush()
+            st = os.fstat(f.fileno())
         os.replace(tmp, path)
+        return st
     except OSError as e:
         if tmp is not None:
             try:
@@ -550,14 +592,15 @@ def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
 
 
 def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_dir: Path,
-                on_paid=None, key_fn=None, stop=None, voice_cache_path: Path | None = None) -> tuple[np.ndarray, list, bool]:
+                on_paid=None, key_fn=None, stop=None,
+                voice_cache_path: Path | None = None) -> tuple[np.ndarray, list, os.stat_result | None]:
     """One sentence spoken by ElevenLabs, locked per key across processes and cached as raw JSON.
-    Returns (audio, tokens, wrote_voice_cache)."""
+    Returns (audio, tokens, wrote_voice_stat)."""
     body = eleven_body(voice, text, previous_text)
     cf = cache_dir / f"{eleven_cache_key(voice.voice_id, body)}.json"
     if cf.is_file():
         audio, tokens = _read_eleven_cache(text, cf)
-        return audio, tokens, False
+        return audio, tokens, None
     _stopped(stop)
     with _guarded_acquire(_lock_for(_CACHE_LOCKS, cf.resolve()), stop):
         try:
@@ -569,18 +612,17 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
             _acquire_flock(lf, cache_dir, stop=stop)
             if cf.is_file():
                 audio, tokens = _read_eleven_cache(text, cf)
-                return audio, tokens, False
+                return audio, tokens, None
 
-            def consume(resp: dict) -> tuple[np.ndarray, list, bool]:
+            def consume(resp: dict) -> tuple[np.ndarray, list, os.stat_result | None]:
                 audio, tokens = _decode_eleven(text, resp)
                 _write_cache(cf, lambda f: f.write(json.dumps(resp).encode()))
-                wrote_npz = False
+                wrote_stat = None
                 if voice_cache_path is not None:
-                    _write_cache(voice_cache_path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
-                    wrote_npz = True
+                    wrote_stat = _write_cache(voice_cache_path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
                 if on_paid:
                     on_paid(len(text))
-                return audio, tokens, wrote_npz
+                return audio, tokens, wrote_stat
 
             return _eleven_request(voice, body, key_fn=key_fn, stop=stop, consume=consume)
 
@@ -657,6 +699,10 @@ def stage_speech_code() -> str:
 
 def spoken_audio_digest(spoken: Spoken) -> str:
     """SHA-256 of a Spoken sentence's mono float32 samples (for sound cache keys)."""
+    raw = object.__getattribute__(spoken, "samples")
+    cached_d = object.__getattribute__(spoken, "_audio_digest")
+    if raw is None and cached_d:
+        return cached_d
     pcm = np.ascontiguousarray(spoken.samples, dtype="<f4").tobytes()
     return hashlib.sha256(pcm).hexdigest()
 
@@ -664,6 +710,121 @@ def spoken_audio_digest(spoken: Spoken) -> str:
 def spoken_digest(spoken: Spoken) -> list:
     """Content digest of a processed Spoken sentence for stage/picture keys: effective duration and word times."""
     return [float(spoken.seconds), list(spoken.starts), list(spoken.ends)]
+
+
+_VOICE_INDEX_LOCK = threading.Lock()
+_VOICE_INDEX_MEM: dict[Path, tuple[int, int, dict[str, dict]]] = {}
+
+
+@functools.lru_cache(maxsize=8)
+def _finish_src_digest(fn) -> str:
+    try:
+        return _source_digest(fn)
+    except (OSError, TypeError):
+        return f"dynamic:{id(fn)}"
+
+
+def _voice_index_code() -> str:
+    """Fingerprint of `finish` and its DSP constants; invalidates `.cache/index.json` if DSP changes."""
+    return hashlib.sha256(
+        json.dumps([RATE, QUIET, LAG, FALL, HOP, _finish_src_digest(finish)]).encode()
+    ).hexdigest()[:16]
+
+
+def _voice_index_path(keep: Path) -> Path | None:
+    """Top-level `.cache/index.json` beside `.cache/voice/` (keeps `.cache/voice/` strictly `.npz`-only)."""
+    return keep.parent / "index.json" if keep.name == "voice" and keep.parent.name == ".cache" else None
+
+
+def _read_voice_index(keep: Path) -> dict[str, dict]:
+    """Read `.cache/index.json` (cached in-memory by mtime_ns and size)."""
+    idx = _voice_index_path(keep)
+    if idx is None:
+        return {}
+    try:
+        st = idx.stat()
+    except OSError:
+        return {}
+    sig = (st.st_mtime_ns, st.st_size)
+    with _VOICE_INDEX_LOCK:
+        hit = _VOICE_INDEX_MEM.get(idx)
+        if hit is not None and (hit[0], hit[1]) == sig:
+            return hit[2]
+    try:
+        data = json.loads(idx.read_text())
+    except (OSError, ValueError):
+        return {}
+    entries = data.get("voice") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    with _VOICE_INDEX_LOCK:
+        _VOICE_INDEX_MEM[idx] = (sig[0], sig[1], entries)
+    return entries
+
+
+def _lookup_voice_index(keep: Path, path: Path) -> dict | None:
+    """Validate and return the metadata index entry for `path`, or None on any mismatch."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    entry = _read_voice_index(keep).get(path.name)
+    if not isinstance(entry, dict):
+        return None
+    if (
+        entry.get("size") != st.st_size
+        or entry.get("mtime_ns") != st.st_mtime_ns
+        or entry.get("code") != _voice_index_code()
+    ):
+        return None
+    n_samples = entry.get("n_samples")
+    audio_digest = entry.get("audio_digest")
+    tokens = entry.get("tokens")
+    if (
+        not isinstance(n_samples, int) or n_samples <= 0
+        or not isinstance(audio_digest, str) or len(audio_digest) != 64
+        or not isinstance(tokens, list)
+    ):
+        return None
+    return entry
+
+
+def _record_voice_index(keep: Path, path: Path, samples: np.ndarray, tokens: list,
+                        stat_result: os.stat_result | None = None) -> str:
+    """Record processed voice metadata for a newly-written `.npz` in `.cache/index.json`
+    using the stat of the file descriptor written before rename (never re-stating the pathname)."""
+    audio_digest = hashlib.sha256(np.ascontiguousarray(samples, dtype="<f4").tobytes()).hexdigest()
+    idx = _voice_index_path(keep)
+    if idx is None or stat_result is None:
+        return audio_digest
+    rec = {
+        "code": _voice_index_code(),
+        "size": stat_result.st_size,
+        "mtime_ns": stat_result.st_mtime_ns,
+        "n_samples": int(len(samples)),
+        "audio_digest": audio_digest,
+        "tokens": [[tok, float(s), float(e)] for tok, s, e in tokens],
+    }
+    with _lock_for(_CACHE_LOCKS, idx):
+        entries = dict(_read_voice_index(keep))
+        entries[path.name] = rec
+        payload = json.dumps({"voice": entries}, sort_keys=True).encode()
+        if len(payload) <= 1024 * 1024:  # stay under 1 MiB bookkeeping cap
+            tmp = idx.parent / f".index.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(payload)
+                    f.flush()
+                    st_idx = os.fstat(f.fileno())
+                os.replace(tmp, idx)
+                with _VOICE_INDEX_LOCK:
+                    _VOICE_INDEX_MEM[idx] = (st_idx.st_mtime_ns, st_idx.st_size, entries)
+            except OSError:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return audio_digest
 
 
 def _read_voice_cache_readonly(path: Path) -> tuple[np.ndarray, list] | None:
@@ -716,7 +877,7 @@ def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
           previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None,
-          stop=None, on_miss=None) -> Spoken:
+          stop=None, on_miss=None, use_index: bool = True) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
     The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
     cache) under a key made from the engine, text, voice and settings (or model revisions for local),
@@ -726,6 +887,23 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     path = keep / f"{key[:40]}.npz"
 
     def run_speak() -> Spoken:
+        if use_index:
+            indexed = _lookup_voice_index(keep, path)
+            if indexed is not None:
+                try:
+                    starts, ends = align(text, words, indexed["tokens"])
+                    return Spoken(
+                        None,
+                        starts,
+                        ends,
+                        _n_samples=indexed["n_samples"],
+                        _audio_digest=indexed["audio_digest"],
+                        _path=path,
+                        _size=indexed["size"],
+                        _mtime_ns=indexed["mtime_ns"],
+                    )
+                except Exception:
+                    pass
         cached = _load_voice_cache(path)
         if cached is not None:
             try:
@@ -741,18 +919,19 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
             on_miss()
         if is_local:
             audio, tokens = _ask(text)
-            wrote_npz = False
+            wrote_stat = None
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
-            audio, tokens, wrote_npz = _ask_eleven(
+            audio, tokens, wrote_stat = _ask_eleven(
                 text, voice, previous_text, cache_dir,
                 on_paid=on_paid, key_fn=key_fn, stop=stop, voice_cache_path=path,
             )
-        if not wrote_npz:
-            _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
+        if wrote_stat is None:
+            wrote_stat = _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
         samples, tokens = finish(audio, tokens)
         starts, ends = align(text, words, tokens)
-        return Spoken(samples, starts, ends)
+        audio_digest = _record_voice_index(keep, path, samples, tokens, stat_result=wrote_stat)
+        return Spoken(samples, starts, ends, _audio_digest=audio_digest)
 
     if is_local:
         return run_speak()

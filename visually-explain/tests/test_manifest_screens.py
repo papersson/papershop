@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import re
 import subprocess
 import sys
@@ -228,17 +229,23 @@ def _iou(p, q):
     return i / (p[2] * p[3] + q[2] * q[3] - i)
 
 
-def _samples(declared):
+def _samples(declared, tl):
     """Moments to look at: the middle of two entries of each kind, and, inside entries of three frames or more (never
-    at their ends), the window's first one (rising and fading in) and moving ones spread over the film."""
+    at their ends), the window's first one (rising and fading in) and moving ones spread over the film (sampling an
+    entering segment once entered rather than at its faint midpoint)."""
     k, out = kinds(declared), []
+    entered = {a.id: a.enter + stage.ENTER for a in tl.tracks}
     for kind in ("whole", "still", "split"):
         out += [(kind, s, (s["start"] + s["end"]) / 2) for s in k[kind][:2]]
     long = [s for s in k["moving"] if round((s["end"] - s["start"]) * FPS) >= 3]
     for w in ("desk", "catalogue"):  # 0.3 s into its entrance, rising and most of the way in (a window is declared
         at = min(s["start"] for s in declared if s["window"] == w) + round(0.3 * FPS) / FPS  # from its first faint
         out += [("coming in", s, at) for s in declared if s["window"] == w and s["start"] <= at < s["end"]][:1]  # frame)
-    out += [("moving", s, s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS) for s in long[::max(1, len(long) // 6)]]
+    for s in long[::max(1, len(long) // 6)]:
+        t = s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS
+        if t < entered[s["window"]]:
+            t = min((round(s["end"] * FPS) - 1) / FPS, math.ceil(entered[s["window"]] * FPS) / FPS)
+        out.append(("moving", s, t))
     return out
 
 
@@ -263,7 +270,7 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
     declared = json.loads((loan / "film.json").read_text())["screens"]
     (ch, tl, drawings), = make.staged(loan)
     passed_changed = []
-    for kind, s, t in _samples(declared):
+    for kind, s, t in _samples(declared, tl):
         if next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"]) < 0.3:
             continue  # too faint for this ink count; the reader's own test above covers the faint frames
         img, d = _grey(tl, drawings, t, tmp_path), drawings[s["window"]]

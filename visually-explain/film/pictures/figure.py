@@ -45,19 +45,19 @@ class Overlay:
     hold: float = math.inf  # after a stage beat: the stage holds as its last sentence left it from here until covered
 
     def alpha(self, t: float) -> float:
-        if t < self.t0 or t >= self.t1 + self.fade_out:
+        if t < self.t0 - stage.EPS or t >= self.t1 + self.fade_out - stage.EPS:
             return 0.0
         a = 1.0 if self.fade_in <= 0 else stage.ease((t - self.t0) / self.fade_in)
-        return a * (1.0 if t < self.t1 else stage.ease(1 - (t - self.t1) / self.fade_out))
+        return a * (1.0 if t < self.t1 - stage.EPS else stage.ease(1 - (t - self.t1) / self.fade_out))
 
     def veil(self, t: float) -> float:
         """How much of the stage the paper covers for this picture: wholly before it comes, and after it has gone
         until the stage's members have left and the next ones come (the breath before the next voice)."""
         lift = self.t1 + self.fade_out + stage.EXIT
-        if t < self.t0 - stage.EXIT or t >= lift + stage.BREATH:
+        if t < self.t0 - stage.EXIT - stage.EPS or t >= lift + stage.BREATH - stage.EPS:
             return 0.0
         a = stage.ease((t - self.t0 + stage.EXIT) / stage.EXIT)
-        return a * (1.0 if t < lift else stage.ease(1 - (t - lift) / stage.BREATH))
+        return a * (1.0 if t < lift - stage.EPS else stage.ease(1 - (t - lift) / stage.BREATH))
 
 
 @dataclass(frozen=True)
@@ -182,18 +182,18 @@ def _settled(entries, init, t):
     """A discrete value (a colour's name, a text) at t: the last change's end once it is half done."""
     v = init
     for t0, t1, frm, to in entries:
-        if t < t0:
+        if t < t0 - stage.EPS:
             break
-        v = to if t >= t0 + (t1 - t0) / 2 else frm
+        v = to if t >= t0 + (t1 - t0) / 2 - stage.EPS else frm
     return v
 
 
 def _fold(entries, init, t, mix):
     v = init
     for t0, t1, frm, to in entries:
-        if t < t0:
+        if t < t0 - stage.EPS:
             break
-        v = mix(frm, to, 1.0 if t >= t1 else stage.ease((t - t0) / (t1 - t0)))
+        v = mix(frm, to, 1.0 if t >= t1 - stage.EPS else stage.ease((t - t0) / (t1 - t0)))
     return v
 
 
@@ -217,7 +217,7 @@ def _home(fig: notation.Figure, part: str):
 def _moves(fig: notation.Figure, T: dict, t: float) -> dict:
     """Each moved part's absolute map at t, on its way between two places or resting in one, each place where its
     holder is at t: what has arrived goes with the place's holder until it is moved again."""
-    where = {p: _discrete(es, "home", t) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t}
+    where = {p: _discrete(es, "home", t) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t + stage.EPS}
     moves = {}
     for _ in range(2):  # holders first, then again with them
         m = notation.matrices(fig, moves)
@@ -264,9 +264,9 @@ def _discrete(entries, init, t):
     """(from, to, how far) of a colour's name or a text at t."""
     frm, to, u = init, init, 1.0
     for t0, t1, f, g in entries:
-        if t < t0:
+        if t < t0 - stage.EPS:
             break
-        frm, to, u = f, g, 1.0 if t >= t1 else stage.ease((t - t0) / (t1 - t0))
+        frm, to, u = f, g, 1.0 if t >= t1 - stage.EPS else stage.ease((t - t0) / (t1 - t0))
     return frm, to, u
 
 
@@ -288,14 +288,14 @@ def moment(fig: notation.Figure, tr: Tracks, t: float) -> Moment:
     shown = {p: _fold(T.get(("shown", p), ()), init.shown[p], t, _lerp) for p in fig.parts}
     level = {p: _fold(T.get(("level", p), ()), 1.0, t, _lerp) for p in fig.parts}
     drawn = {p: _fold(T.get(("drawn", p), ()), 0.0, t, _lerp) for p in fig.drawn}
-    tint = {p: _discrete(e, None, t) for (prop, p), e in T.items() if prop == "tint" and t >= e[0][0]}
+    tint = {p: _discrete(e, None, t) for (prop, p), e in T.items() if prop == "tint" and t >= e[0][0] - stage.EPS}
     text = {p: _discrete(T.get(("text", p), ()), init.text[p], t) for p in tr.written}
     lit, look = (), 0.0
     for t0, t1, parts in tr.looks:
-        u = stage.ease((t - t0) / stage.FOCUS) * stage.ease((t1 - t) / stage.FOCUS) if t0 <= t <= t1 else 0.0
+        u = stage.ease((t - t0) / stage.FOCUS) * stage.ease((t1 - t) / stage.FOCUS) if t0 - stage.EPS <= t <= t1 + stage.EPS else 0.0
         if u > 0:
             lit, look = parts, u
-    last = {p: max(e[0] for e in es if e[0] <= t) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t}
+    last = {p: max(e[0] for e in es if e[0] <= t + stage.EPS) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t + stage.EPS}
     at = {p: _discrete(T[("at", p)], "home", t)[1] for p in sorted(last, key=lambda p: (last[p], p))}
     return Moment(shown, level, drawn, _moves(fig, T, t), tint, text, lit, look, notation.ranked(fig, at))
 
@@ -515,7 +515,7 @@ def seam(stage_fn, frame_fn, standing_fn):
         t, look = i / FPS, timeline.look
         live = [(o, a) for o in timeline.overlays if (a := o.alpha(t)) > 0]
         veil = max((o.veil(t) for o in timeline.overlays), default=0.0)
-        held = next((round(o.hold * FPS) for o in timeline.overlays if o.hold <= t < o.t0), i)  # still until covered
+        held = next((round(o.hold * FPS) for o in timeline.overlays if o.hold - stage.EPS <= t < o.t0 - stage.EPS), i)  # still until covered
         doc = frame_fn(timeline, drawings, held) if veil < 0.999 else (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}"></svg>')
         figs, trs = dict(timeline.figures), dict(timeline.tracks_of)

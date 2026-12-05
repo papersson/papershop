@@ -683,3 +683,284 @@ def test_put_and_replace_if_changed_preserve_identical_files(tmp_path):
     assert dst.read_bytes() == b"new-bytes"
     assert dst.stat().st_ino != dst_before.st_ino
     assert not src_diff.exists()
+
+
+def _write_piece(seg_dir: Path, key: str, data: bytes, n_frames: int) -> Path:
+    """Publish a synthetic piece `.h264` + sidecar `.json` in `seg_dir`."""
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    p = seg_dir / f"{key}.h264"
+    p.write_bytes(data)
+    (seg_dir / f"{key}.json").write_text(json.dumps({"bytes": len(data), "frames": n_frames}))
+    return p
+
+
+def test_piece_backed_frames_entry_completeness_and_tidy_keeps_referenced_segments(tmp_path):
+    """Piece-backed frames entries validate all referenced segments, and tidy keeps referenced
+    segments while pruning old unreferenced segments and stale temporary files."""
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    seg_keep = _write_piece(seg_dir, "keep_seg", b"h264-keep", 32)
+    seg_keep_meta = seg_dir / "keep_seg.json"
+    seg_orphan = _write_piece(seg_dir, "orphan_seg", b"h264-orphan", 32)
+    seg_orphan_meta = seg_dir / "orphan_seg.json"
+    seg_tmp = seg_dir / ".seg.dead.123.tmp"
+    seg_tmp.write_bytes(b"partial")
+
+    meta = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": ["keep_seg"],
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    pic_entry = f.commit_frames_pieces("pic_pieces", meta)
+    assert not pic_entry.exists()  # stored in .cache/frames/index.json, no per-key directory
+    assert (f.cache / "frames" / "index.json").is_file()
+    assert f.cached_frames("pic_pieces") == pic_entry
+    assert f.frames_meta(pic_entry) == meta
+
+    # Removing or truncating a referenced segment makes the entry incomplete
+    seg_keep.unlink()
+    assert f.cached_frames("pic_pieces") is None
+    seg_keep.write_bytes(b"x")
+    assert f.cached_frames("pic_pieces") is None
+    seg_keep.write_bytes(b"h264-keep")
+    assert f.cached_frames("pic_pieces") == pic_entry
+
+    # Publish chapter 1 so chapter_videos prefers ch1.mp4 when made_from matches
+    work_s = f.begin_sound("snd_pieces")
+    (work_s / "sound.aac").write_bytes(b"aac")
+    snd_entry = f.commit_sound(work_s, "snd_pieces", {"chapter": 1, "samples": 32 * frames.SAMPLES_PER_FRAME, "keys": 0})
+    ref = folder.ChapterRef(pic_entry, snd_entry)
+    (f / "ch1.mp4").write_bytes(b"ch1-bytes")
+    f.made(1, ref)
+    assert f.chapter_videos(ref, n=1, prefer_chapter_file=True) == [f / "ch1.mp4"]
+    assert f.chapter_videos(ref, n=1, prefer_chapter_file=False) == [seg_keep]
+
+    # Age all segment files past old=600: tidy must keep keep_seg.{h264,json} and remove orphan_seg.{h264,json} and .seg.dead.123.tmp
+    import time
+    ancient = time.time() - 3600
+    for p in (seg_keep, seg_keep_meta, seg_orphan, seg_orphan_meta, seg_tmp):
+        os.utime(p, (ancient, ancient))
+    f.tidy(chapters=1, keep=3, old=600)
+    assert seg_keep.is_file()
+    assert seg_keep_meta.is_file()
+    assert not seg_orphan.exists()
+    assert not seg_orphan_meta.exists()
+    assert not seg_tmp.exists()
+
+
+def test_frames_index_ignores_legacy_sentences_entries(tmp_path):
+    """An old `.cache/frames/index.json` that still holds a `sentences` table is read without error
+    and the legacy table is ignored and dropped on the next index write."""
+    f = folder.Folder(tmp_path / "film")
+    seg_dir = f.cache / "segments"
+    _write_piece(seg_dir, "seg_a", b"h264-a", 32)
+    _write_piece(seg_dir, "seg_b", b"h264-b", 32)
+
+    meta_a = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": ["seg_a"],
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    meta_b = {**meta_a, "pieces": ["seg_b"]}
+
+    frames_dir = f.cache / "frames"
+    frames_dir.mkdir(parents=True)
+    idx_path = frames_dir / "index.json"
+    idx_path.write_text(json.dumps({
+        "entries": {"pic_a": meta_a},
+        "touched": {"pic_a": 1.0},
+        "sentences": {"legacy_sk": ["seg_a"], "bad": 123},
+    }))
+
+    assert f.cached_frames("pic_a") == frames_dir / "pic_a"
+    assert f.frames_meta(frames_dir / "pic_a") == meta_a
+
+    f.commit_frames_pieces("pic_b", meta_b)
+    written = json.loads(idx_path.read_text())
+    assert "sentences" not in written
+    assert set(written["entries"]) == {"pic_a", "pic_b"}
+
+
+def test_tidy_segments_holds_publish_lock_refreshes_reused_and_protects_live_temp(monkeypatch, tmp_path):
+    """Brief 27 #3 (review 18a finding 4): Folder.tidy takes the segment reference snapshot and
+    unlinks under publish_lock, reuse refreshes piece mtime, and locked live temp files survive tidy."""
+    import fcntl
+    import threading
+    import time
+
+    f = folder.Folder(tmp_path / "film")
+    (f.cache / "frames").mkdir(parents=True)
+    seg_dir = f.cache / "segments"
+    orphan = _write_piece(seg_dir, "orphan_race", b"h264-orphan-race", 32)
+    orphan_meta = seg_dir / "orphan_race.json"
+    ancient = time.time() - 3600
+    os.utime(orphan, (ancient, ancient))
+    os.utime(orphan_meta, (ancient, ancient))
+
+    # 1. Protected live temp file: aged past old=600, but flock held by a live worker
+    live_tmp = seg_dir / ".seg.live.4242.tmp"
+    live_tmp.write_bytes(b"encoding-in-progress")
+    os.utime(live_tmp, (ancient, ancient))
+    live_fd = os.open(live_tmp, os.O_RDWR)
+    try:
+        fcntl.flock(live_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # 2. Verify tidy holds publish_lock during segment snapshot and unlink, so a concurrent
+        #    commit_frames_pieces cannot slip between snapshot and unlink to leave a dangling ref.
+        meta_race = {
+            "frames": 32,
+            "seconds": 32 / frames.FPS,
+            "keys": [],
+            "chapter": 1,
+            "pieces": ["orphan_race"],
+            "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+        }
+        orig_read = folder._read_frames_index
+        snap_done = threading.Event()
+        resume_tidy = threading.Event()
+        lock_held_at_snapshot = []
+
+        def spy_read(frames_dir):
+            res = orig_read(frames_dir)
+            if not snap_done.is_set():
+                # Probe whether publish_lock is currently held by tidy
+                lock_p = f.cache / ".publish.lock"
+                held = False
+                if lock_p.exists():
+                    pfd = os.open(lock_p, os.O_RDONLY)
+                    try:
+                        try:
+                            fcntl.flock(pfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            fcntl.flock(pfd, fcntl.LOCK_UN)
+                        except BlockingIOError:
+                            held = True
+                    finally:
+                        os.close(pfd)
+                lock_held_at_snapshot.append(held)
+                snap_done.set()
+                resume_tidy.wait(timeout=5)
+            return res
+
+        monkeypatch.setattr(folder, "_read_frames_index", spy_read)
+        tidy_err = []
+
+        def run_tidy():
+            try:
+                f.tidy(chapters=1, keep=3, old=600)
+            except BaseException as exc:
+                tidy_err.append(exc)
+
+        t_tidy = threading.Thread(target=run_tidy)
+        t_tidy.start()
+        assert snap_done.wait(timeout=5)
+
+        commit_result = []
+
+        def run_commit():
+            try:
+                commit_result.append(("ok", f.commit_frames_pieces("pic_race", meta_race)))
+            except ValueError as exc:
+                commit_result.append(("rejected", exc))
+
+        t_commit = threading.Thread(target=run_commit)
+        t_commit.start()
+        # Give commit_frames_pieces a moment to attempt acquiring publish_lock while tidy is paused
+        time.sleep(0.05)
+        resume_tidy.set()
+        t_tidy.join(timeout=5)
+        t_commit.join(timeout=5)
+        assert not tidy_err
+        assert lock_held_at_snapshot == [True]
+        # Either tidy deleted the orphan before commit ran (so commit rejected it) or orphan survived;
+        # never a committed index entry pointing at a missing piece!
+        if commit_result and commit_result[0][0] == "ok":
+            assert f.cached_frames("pic_race") is not None
+            assert orphan.is_file()
+        else:
+            assert commit_result and commit_result[0][0] == "rejected"
+            assert f.cached_frames("pic_race") is None
+
+        # Live locked temp file must have survived tidy despite being 1 hour old
+        assert live_tmp.is_file()
+    finally:
+        os.close(live_fd)
+
+    # Once the worker releases its flock, tidy removes the aged temp file
+    monkeypatch.undo()
+    f.tidy(chapters=1, keep=3, old=600)
+    assert not live_tmp.exists()
+
+    # 3. A piece already referenced by a committed index entry is kept by tidy without
+    #    mutating its inode, size, or mtime_ns on reuse via cached_frames or commit_frames_pieces.
+    reused = _write_piece(seg_dir, "reused_seg", b"h264-reused", 32)
+    reused_meta = seg_dir / "reused_seg.json"
+    meta_reuse = {
+        "frames": 32,
+        "seconds": 32 / frames.FPS,
+        "keys": [],
+        "chapter": 1,
+        "pieces": ["reused_seg"],
+        "sentences": [{"text": "Hi.", "start": 0.6, "end": 1.0, "introduces": []}],
+    }
+    pic_r = f.commit_frames_pieces("pic_reuse", meta_reuse)
+    os.utime(reused, (ancient, ancient))
+    os.utime(reused_meta, (ancient, ancient))
+    before_h264 = (reused.stat().st_ino, reused.stat().st_size, reused.stat().st_mtime_ns)
+    before_json = (reused_meta.stat().st_ino, reused_meta.stat().st_size, reused_meta.stat().st_mtime_ns)
+    assert f.cached_frames("pic_reuse") == pic_r
+    assert f.commit_frames_pieces("pic_reuse", meta_reuse) == pic_r
+    assert (reused.stat().st_ino, reused.stat().st_size, reused.stat().st_mtime_ns) == before_h264
+    assert (reused_meta.stat().st_ino, reused_meta.stat().st_size, reused_meta.stat().st_mtime_ns) == before_json
+    f.tidy(chapters=1, keep=3, old=600)
+    assert reused.is_file() and reused_meta.is_file()
+
+
+def test_fonts_digest_hashes_otf_and_ttf_in_fixed_order(monkeypatch, tmp_path):
+    """Brief 27 #4 (review 18a finding 5): fonts_digest hashes every .otf and .ttf file that
+    film-raster loads (len >= 5, matching raster.c), in a fixed sorted order."""
+    import hashlib
+    src_copy = tmp_path / "film_fonts"
+    fonts_dir = src_copy / "fonts"
+    fonts_dir.mkdir(parents=True)
+    (fonts_dir / "A.otf").write_bytes(b"otf-bytes")
+    (fonts_dir / "B.ttf").write_bytes(b"ttf-v1")
+    (fonts_dir / "OFL.txt").write_text("license")
+    (fonts_dir / ".ttf").write_bytes(b"ignored-too-short")
+
+    monkeypatch.setattr(folder, "_CODE", src_copy)
+    folder.fonts_digest.cache_clear()
+    try:
+        d1 = folder.fonts_digest()
+        # Modifying a .ttf file must change fonts_digest
+        (fonts_dir / "B.ttf").write_bytes(b"ttf-v2")
+        folder.fonts_digest.cache_clear()
+        d2 = folder.fonts_digest()
+        assert d2 != d1
+
+        # Renaming an .otf to .ttf (same bytes, different filename) must change fonts_digest
+        (fonts_dir / "A.otf").rename(fonts_dir / "A.ttf")
+        folder.fonts_digest.cache_clear()
+        d3 = folder.fonts_digest()
+        assert d3 != d2
+
+        # Editing non-font files or 4-char ".ttf" (skipped by raster.c len < 5) must not change digest
+        (fonts_dir / "OFL.txt").write_text("license-changed")
+        (fonts_dir / ".ttf").write_bytes(b"still-ignored")
+        folder.fonts_digest.cache_clear()
+        assert folder.fonts_digest() == d3
+
+        # Digest matches fixed sorted order of (name + \0 + bytes + \0)
+        h = hashlib.sha256()
+        for name in ("A.ttf", "B.ttf"):
+            h.update(name.encode() + b"\0" + (fonts_dir / name).read_bytes() + b"\0")
+        assert d3 == h.hexdigest()[:16]
+    finally:
+        folder.fonts_digest.cache_clear()
+
+

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from pathlib import Path
 
 import numpy as np
@@ -380,8 +381,13 @@ def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
             onset = s0 + c.word * 0.3
             a = next(a for a in tl.tracks if a.id == c.who)
             x, y, w, h = stage._extent(drawings[a.member], c.what)
-            # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable
-            ts = [onset + stage.FADE + j / stage.FPS for j in range(0, round((s1 - onset) * stage.FPS), 3)]
+            # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable;
+            # one frame of start tolerance: step 1 passed on a single frame (250) only because banker's rounding
+            # sampled half a frame before the ring's fade-in completed, and whole-frame starts move each of two
+            # anchors by up to half a frame
+            start = math.floor((onset + stage.FADE) * stage.FPS + stage.EPS) - 1
+            end = math.ceil((s1 + stage.FADE) * stage.FPS - stage.EPS)
+            ts = [i / stage.FPS for i in range(start, end)]
             assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.what)
 
 
@@ -880,3 +886,124 @@ def test_a_fixture_whose_pointed_texts_fit_keeps_the_very_same_windows(plan_file
     stage._grow(changes, p, drawings)
     assert any(c.verb == "point" and c.who in p.screens for c in changes)
     assert all(drawings[i] is kept[i] for i in kept)
+
+
+def _strip_zero_opacity(svg: str) -> str:
+    """Delete ONLY elements whose own `opacity` attribute is zero, preserving order and all other bytes."""
+    import re
+    tag_re = re.compile(r"<(/?)([A-Za-z_][\w:.-]*)([^>]*?)(/?)>")
+    op_re = re.compile(r'(?<![\w-])opacity="([^"]+)"')
+    out, pos, skip = [], 0, 0
+    for m in tag_re.finditer(svg):
+        closing, attrs, self_closing = m.group(1), m.group(3), m.group(4)
+        if skip > 0:
+            if closing:
+                skip -= 1
+                if skip == 0:
+                    pos = m.end()
+            elif not self_closing:
+                skip += 1
+            continue
+        if not closing and (om := op_re.search(attrs)) is not None:
+            try:
+                if float(om.group(1)) == 0.0:
+                    out.append(svg[pos:m.start()])
+                    if self_closing:
+                        pos = m.end()
+                    else:
+                        skip = 1
+            except ValueError:
+                pass
+    if skip == 0:
+        out.append(svg[pos:])
+    return "".join(out)
+
+
+def _step1_screen(a: stage.Actor, t: float, box, op: float, d: cast.Drawing, look: cast.Look, k: float, sight) -> str:
+    """Verbatim step-1 (248b121) stage._screen for regression comparison of zero-weight point layering."""
+    values = {}
+    for s, part, text in a.fills:
+        if t >= s:
+            values[part] = (text, min(1.0, (t - s) / stage.TYPE_FIELD))
+    points = {}
+    for s, e, p, _ in a.points:
+        if s - stage.FADE < t < e + stage.FADE:
+            points[p] = max(points.get(p, 0.0), stage._window(t, s, e))
+    level = max(points.values(), default=0.0)
+    rest = 1 - (1 - stage._pointed(look)) * level
+    at = f'translate({box[0]:.2f} {box[1] + stage.RISE * (1 - stage.ease((t - a.enter) / stage.ENTER)):.2f}) scale({k:.4f})'
+    if stage.dark(look):
+        op, over_rest, over_all = stage.veils(a, t, op, level, look)
+        patch = tuple((x - stage.PATCH, y - stage.PATCH, w + 2 * stage.PATCH, h + 2 * stage.PATCH, u) for p, u in points.items()
+                      for x, y, w, h in [stage._extent(d, p)]) if "strong" in look.ways else ()
+        window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all),
+                             **({"patch": patch} if patch else {}))
+    else:
+        window = screens.svg(d.screen, values, tuple(points), rest)
+    out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']
+    for part, u in points.items():
+        x, y, w, h = stage._extent(d, part)
+        r = stage.SCREEN_RING
+        x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
+        u *= stage.ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))
+        if "underline" in look.ways:
+            ink = stage._accent_on(look.colours.get("field", look.colours["accent"]), screens.PALETTES[d.screen.app]["body"])
+            said = screens.words_at(d.screen, values, part)
+            if said is not None:
+                wx, wy, ww, size = said
+                out.append(stage._underline(box[0] + wx * k, box[1] + (wy + 0.22 * size) * k, ww * k, r, ink, op * u,
+                                            stage._drawn(a.points, part, t), f"{a.id}.{part}"))
+                continue
+        out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{r}" fill="none" '
+                   f'stroke="{look.colours.get("field", look.colours["accent"])}" stroke-width="{r}" opacity="{op * u:.3f}"/>')
+    return "".join(out)
+
+
+@pytest.mark.parametrize("case", ["desk_pre_fade", "desk_expired_with_active", "excel_row_order"])
+@pytest.mark.parametrize("ways", [(), ("strong",)])
+def test_screen_zero_weight_points_preserve_step1_layering_and_dimming(case, ways):
+    """Brief 27 #5 (review 26 finding 1): zero-weight screen points inside (s-FADE, e+FADE) keep step 1's
+    `lit` membership, DOM layering, and dimming escape; only zero-opacity rings/patches may be omitted."""
+    if case == "excel_row_order":
+        p = story.parse_plan(
+            PLAN.replace("L paper", "L night | calm").replace(
+                "H 1 Typing",
+                "W sheet | a spreadsheet | excel\n title Book.xlsx\n row r1 | Alpha | | 10\n row r2 | Beta | | 20\nH 1 Typing",
+            ),
+            1,
+        )
+        member = "sheet"
+        pts = ((2.0, 3.0, "r1", ""),)
+        t = 1.8
+    else:
+        p = story.parse_plan(PLAN.replace("L paper", "L night | calm"), 1)
+        member = "desk"
+        if case == "desk_pre_fade":
+            pts = ((2.0, 3.0, "branch", ""),)
+            t = 1.8
+        else:
+            pts = ((2.0, 3.0, "branch", ""), (3.0, 4.0, "barcode", ""))
+            t = 3.2
+    look = dataclasses.replace(cast.look(p), ways=ways)
+    d = screens.drawing(p.screens[member])
+    box = (160.0, 120.0, 1600.0, 1600.0 * d.box[3] / d.box[2])
+    k = box[2] / d.box[2]
+    sight = (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT))
+    actor = stage.Actor(
+        id=member,
+        member=member,
+        kind="screen",
+        enter=0.0,
+        leave=10.0,
+        home=box,
+        poses=((0.0, "shown", "shown"),),
+        moves=(),
+        points=pts,
+        values=(),
+        light=(),
+        fills=(),
+    )
+    want = _strip_zero_opacity(_step1_screen(actor, t, box, 1.0, d, look, k, sight))
+    got = stage._screen(actor, t, box, 1.0, d, look, k, sight)
+    assert got == want
+
