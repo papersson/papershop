@@ -15,12 +15,34 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
 import test_legible as legible
 from film import cast, make, screens, sound, story, words, writers
+from film.direction import (
+    Dim,
+    Dock,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from film.pictures import figure, frames, stage
 from test_make import Film, run
 
@@ -414,20 +436,40 @@ def left_behind(root: Path):
             stop = tl.sentences[k + 1][0] if k + 1 < len(tl.sentences) else tl.seconds
             film = [shown(stage.frame(tl, d, j)) for j in range(round(tl.sentences[k][0] * stage.FPS),
                                                                     round(stop * stage.FPS), 3)] if s.changes else []
-            for c in s.changes:  # a value the film shows (one holding a later chapter's term never is)
-                if c.value and any(max(c.value.split(), key=len) in f for f in film):
-                    assert max(c.value.split(), key=len) in words_, f"{where}: {c.value!r} is not in its still"
-            rings = {(a.id, p) for a in st.tracks for s0, e, p, _ in a.points if s0 <= t < e}
-            assert rings == {(c.who, c.what) for c in s.changes if c.verb == "point"}, where
-            for c in s.changes:  # typing is one of its changes: every line it types is there whole
-                if c.verb == "type":
-                    lo, _, hi = c.what.partition("-")
-                    code = next(a for a in st.tracks if a.id == c.who)
-                    assert all(x <= i for r in range(int(lo) - 1, int(hi or lo)) for x in code.typed[r]), \
-                        f"{where}: {c.who} is typed only in part"
+            expected_rings: set[tuple[str, str]] = set()
             for c in s.changes:
-                if c.verb == "move":
-                    rests[c.who] = "" if c.what == "home" else c.what
+                match c:
+                    case Pose(value=value):
+                        if value and any(max(value.split(), key=len) in f for f in film):
+                            assert max(value.split(), key=len) in words_, f"{where}: {value!r} is not in its still"
+                    case Light(who=who, part=part, value=value):
+                        expected_rings.add((str(who), part))
+                        if value and any(max(value.split(), key=len) in f for f in film):
+                            assert max(value.split(), key=len) in words_, f"{where}: {value!r} is not in its still"
+                    case Write(text=value):
+                        if value and any(max(value.split(), key=len) in f for f in film):
+                            assert max(value.split(), key=len) in words_, f"{where}: {value!r} is not in its still"
+                    case Tint(colour=value):
+                        if value and any(max(value.split(), key=len) in f for f in film):
+                            assert max(value.split(), key=len) in words_, f"{where}: {value!r} is not in its still"
+                    case Type(who=who, first=first_line, last=last_line):
+                        code = next(a for a in st.tracks if a.id == str(who))
+                        assert all(x <= i for r in range(first_line - 1, last_line) for x in code.typed[r]), \
+                            f"{where}: {who} is typed only in part"
+                    case Move(who=who, to=to):
+                        match to:
+                            case Home():
+                                rests[str(who)] = ""
+                            case Dock():
+                                rests[str(who)] = str(to)
+                            case _ as never_to:
+                                assert_never(never_to)
+                    case Link() | Exit() | Mark() | Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram():
+                        pass
+                    case _ as never:
+                        assert_never(never)
+            rings = {(a.id, p) for a in st.tracks for s0, e, p, _ in a.points if s0 <= t < e}
+            assert rings == expected_rings, where
             here = {a.id: a for a, _, op in stage.scene(st, t)}
             assert not [a for a in here if first.get(a, 0) > k], f"{where}: a later sentence's member is on stage"
             for a, dock in rests.items():
@@ -438,9 +480,16 @@ def left_behind(root: Path):
             if fig := (ch.figures[s.beat] if ch.figures else ""):  # a figure's sentence: its changes there, landed
                 mine = [e for e in st.events if e.sentence == k]
                 assert all(e.sentence <= k for e in st.events if e.t0 <= t), f"{where}: a later sentence's change began"
-                assert all(e.t1 <= t + 1e-6 for e in mine if e.verb != "look"), f"{where}: a change of its own has not landed"
+                looks: list[tuple[PartName, ...]] = []
+                for e in mine:
+                    match e.direction:
+                        case LightInDiagram(parts=parts):
+                            looks.append(parts)
+                        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+                            assert e.t1 <= t + 1e-6, f"{where}: a change of its own has not landed"
+                        case _ as never:
+                            assert_never(never)
                 tr = dict(st.tracks_of)[fig]
-                looks = [e.parts for e in mine if e.verb == "look"]
                 assert figure.moment(dict(st.figures)[fig], tr, t).lit == (looks[-1] if looks else ()), f"{where}: look"
                 assert max(o.alpha(t) for o in st.overlays if o.what == fig) == 1.0, f"{where}: the figure is not shown"
                 continue  # the stage under it is veiled and changes nothing
@@ -751,7 +800,7 @@ def test_title_unused_plan_lines_and_whitespace_cut_off_when_effective_look_is_u
     c_look = cast.Look(colours=orig_look.colours, stroke=3.0, seed=42, wobble=0.0)
     assert "seed" in make.effective_look(c_look, c_ch, c_cast, c_plan)
     no_type_ch = dataclasses.replace(c_ch, sentences=tuple(
-        dataclasses.replace(s, changes=tuple(c for c in s.changes if c.verb != "type")) for s in c_ch.sentences
+        dataclasses.replace(s, changes=tuple(c for c in s.changes if not make._is_type(c))) for s in c_ch.sentences
     ))
     assert "seed" not in make.effective_look(c_look, no_type_ch, c_cast, c_plan)
     wobbly_look = dataclasses.replace(c_look, wobble=0.5)

@@ -12,10 +12,12 @@ import functools
 import math
 import random
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import assert_never
 from xml.sax.saxutils import escape
 
-from .. import cast, screens, story, words
+from .. import cast, direction, screens, story, words
 
 FPS = 30
 WIDTH, HEIGHT = 1920, 1080
@@ -102,6 +104,15 @@ CUT = 14            # px of ground around a flat member resting in another: the 
 LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each member's box it stops
 
 
+type Box = tuple[float, float, float, float]
+type PosePoint = tuple[float, float, float]  # centre x, centre y, width
+type View = tuple[float, float, float]  # centre x, centre y, zoom
+type Aim = View | tuple[View, View]  # single view, or two halves of a split
+type Rest = tuple[float, float, float, tuple[float, str]]  # (landed, begun, started, (when, what))
+type Mark = tuple[float, int] | tuple[float, int, float]
+type Standing = tuple[str, float, float, Box, Box | None, Box | None]
+
+
 @dataclass(frozen=True)
 class Timeline:
     """A chapter with every time filled in. `frame(i)` is a pure function of this and nothing else."""
@@ -109,14 +120,14 @@ class Timeline:
     sentences: tuple[tuple[float, float], ...]  # when each sentence's speech starts and ends
     keys: tuple[float, ...]  # when each typed character appears and is heard
     look: cast.Look
-    tracks: tuple  # Actor per member on stage, code block or link
-    camera: tuple = ()  # (from, (centre x, centre y, zoom) or two, a half each): where it heads; none: the whole stage
+    tracks: tuple[Actor, ...]  # Actor per member on stage, code block or link
+    camera: tuple[tuple[float, Aim], ...] = ()  # (from, (centre x, centre y, zoom) or two, a half each): where it heads; none: the whole stage
     # per sentence (landed, begun, started, (when, what)): when all its own changes have landed, when it first changes
     # anything, when the last of its own changes sets off, and which change the text wrote lands last; for stills and
     # lint, and nothing a frame is drawn from (so not in its repr)
-    rests: tuple = dataclasses.field(default=(), repr=False)
+    rests: tuple[Rest, ...] = dataclasses.field(default=(), repr=False)
 
-    def stopped(self, stop: float, b: float, i: int) -> "Timeline":
+    def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
         that too."""
         return _stopped(self, stop, b, i)
@@ -126,9 +137,10 @@ class Timeline:
 class Move:
     t0: float
     t1: float
-    a: tuple[float, float, float]  # centre x, centre y, width
-    b: tuple[float, float, float]
+    a: PosePoint  # centre x, centre y, width
+    b: PosePoint
     dock: str = ""  # "table.slot2" while resting in a part after this move; "" at home
+    dock_to: direction.Dock | None = dataclasses.field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -136,7 +148,7 @@ class Actor:
     id: str  # "tag:guy", a code block's id, or "a--b" for a link
     member: str  # the drawing or code block it shows
     kind: str  # "drawing", "code" or "link"
-    home: tuple[float, float, float, float]  # x, y, w, h on screen
+    home: Box  # x, y, w, h on screen
     enter: float  # fades in from here, for ENTER
     leave: float  # gone at this time, faded out over the EXIT before it
     moves: tuple[Move, ...] = ()
@@ -145,11 +157,23 @@ class Actor:
     points: tuple[tuple[float, float, str, str], ...] = ()  # (starts, ends, part, value)
     light: tuple[tuple[float, float], ...] = ()  # (reached at, level); starts lit
     typed: tuple[tuple[int, ...], ...] = ()  # code: per line, the frame each character first shows on
-    marks: tuple[tuple[float, int], ...] = ()  # code: (starts, line index)
-    ends: tuple[str, str] = ()  # link: from, to
+    marks: tuple[Mark, ...] = ()  # code: (starts, line index[, ends])
+    ends: tuple[str, str] | tuple[()] = ()  # link: from, to
     lines: tuple[str, ...] = ()  # code: its text
     fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
     away: tuple[tuple[float, float], ...] = ()  # (from, until): stepped out while the stage is too crowded for it
+    name: str | None = dataclasses.field(default=None, repr=False)  # instance name ("guy" for "tag:guy")
+
+
+@dataclass
+class _Track:
+    moves: list[Move] = dataclasses.field(default_factory=list)
+    poses: list[tuple[float, str, str]] = dataclasses.field(default_factory=list)
+    values: list[tuple[float, float, str]] = dataclasses.field(default_factory=list)
+    points: list[tuple[float, float, str, str]] = dataclasses.field(default_factory=list)
+    typed: tuple[tuple[int, ...], ...] | None = None
+    marks: list[Mark] = dataclasses.field(default_factory=list)
+    fills: list[tuple[float, str, str]] = dataclasses.field(default_factory=list)
 
 
 def _thin(value: str) -> str:
@@ -183,11 +207,13 @@ def _snap(t: float) -> float:
     return math.floor(t * FPS + 0.5 + EPS) / FPS
 
 
-def _times(chapter: story.Chapter, spoken: list[words.Spoken]):
+def _times(chapter: story.Chapter, spoken: list[words.Spoken]) -> tuple[list[tuple[float, float]], dict[int, float], float]:
     """Each sentence's speech (start, end), when each beat's stage is cleared, and the chapter's length.
     Every sentence starts on a whole frame (rounded to the nearest frame; the gap prevents overlap)."""
     from . import frames  # frames imports this module; ALIGN is its business
-    spans, beat_out, t, ss = [], {}, LEAD_IN, chapter.sentences
+    spans: list[tuple[float, float]] = []
+    beat_out: dict[int, float] = {}
+    t, ss = LEAD_IN, chapter.sentences
     for k, (s, sp) in enumerate(zip(ss, spoken)):
         t = _snap(t)
         assert not spans or t >= spans[-1][1], f"sentence {k} start {t} overlaps previous end {spans[-1][1]}"
@@ -207,27 +233,88 @@ def _times(chapter: story.Chapter, spoken: list[words.Spoken]):
 
 # Who ----------------------------------------------------------------------------------------------
 
-def _named(c: story.Change) -> list[str]:
-    """The actors a change names: its subject, where it goes, what it links to."""
-    out = [c.who] if c.who else []
-    if c.verb == "move" and c.what != "home":
-        out.append(c.what.split(".")[0])
-    if c.verb == "link":
-        out.append(c.what)
-    return out
+def _named_instances(c: direction.Direction) -> list[direction.InstanceName]:
+    """The stage instances a direction names: its subject, where it goes, what it links to."""
+    match c:
+        case (
+            direction.Pose(who=who)
+            | direction.Light(who=who)
+            | direction.Exit(who=who)
+            | direction.Type(who=who)
+            | direction.Mark(who=who)
+        ):
+            return [who]
+        case direction.Move(who=who, to=to):
+            match to:
+                case direction.Home():
+                    return [who]
+                case direction.Dock(host=host):
+                    return [who, host]
+                case _ as never:
+                    assert_never(never)
+        case direction.Link(who=who, other=other):
+            return [who, other]
+        case (
+            direction.Hold()
+            | direction.Show()
+            | direction.Hide()
+            | direction.Dim()
+            | direction.LightInDiagram()
+            | direction.Draw()
+            | direction.MoveInDiagram()
+            | direction.Tint()
+            | direction.Write()
+        ):
+            return []
+        case _ as never:
+            assert_never(never)
 
 
-def _beats(chapter) -> tuple[list[str], dict[str, set]]:
+def _named(c: direction.Direction) -> list[str]:
+    """The actors a direction names: its subject, where it goes, what it links to."""
+    return [str(inst) for inst in _named_instances(c)]
+
+
+def _beats(chapter: story.Chapter) -> tuple[list[str], dict[str, set[int]]]:
     """Actors in order of first naming, and the beats that name each. A member resting in another is
     named whenever its host is, and the host whenever it is: they leave together."""
-    order, beats, dock = [], {}, {}
+    order: list[str] = []
+    beats: dict[str, set[int]] = {}
+    dock: dict[str, str] = {}
     for s in chapter.sentences:
         for c in s.changes:
             for a in _named(c):
                 order += [] if a in beats else [a]
                 beats.setdefault(a, set()).add(s.beat)
-            if c.verb == "move":
-                dock[c.who] = "" if c.what == "home" else c.what.split(".")[0]
+            match c:
+                case direction.Move(who=who, to=to):
+                    match to:
+                        case direction.Home():
+                            dock[str(who)] = ""
+                        case direction.Dock(host=host):
+                            dock[str(who)] = str(host)
+                        case _ as never:
+                            assert_never(never)
+                case (
+                    direction.Pose()
+                    | direction.Light()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
     for a, host in dock.items():
         if host:
             beats[a] = beats[host] = beats[a] | beats[host]
@@ -275,25 +362,26 @@ def _mul(m, n):
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
 
 
-def _seats(d: cast.Drawing, part: str, guests, k: float) -> list[tuple]:
+def _seats(d: cast.Drawing, part: str, guests: Sequence[tuple[float, float]], k: float) -> list[Box]:
     """Boxes, in the host's drawing units, of the members resting in one part, in order of arrival: side by
     side along the part's longer side, centred on its pivot, each as large as its share of the part allows
     and never under its own least size. `guests` are (least width in px, height / width); k is px a unit."""
-    _, _, pw, ph = _extent(d, part) if part else (0, 0, d.box[2] / 2, d.box[3] / 2)
+    _, _, pw, ph = _extent(d, part) if part else (0.0, 0.0, d.box[2] / 2, d.box[3] / 2)
     px, py = d.pivots[part] if part else (d.box[0] + d.box[2] / 2, d.box[1] + d.box[3] / 2)
     n, col = len(guests), ph > pw
     sizes = [(w := max(DOCK_FILL * (min(pw, ph / n / r) if col else min(pw / n, ph / r)), least / k), w * r)
              for least, r in guests]
     along = [h if col else w for w, h in sizes]
     gap = SEAT_GAP * sum(along) / n
-    at, out = (py if col else px) - (sum(along) + gap * (n - 1)) / 2, []
+    at = (py if col else px) - (sum(along) + gap * (n - 1)) / 2
+    out: list[Box] = []
     for (w, h), a in zip(sizes, along):
         out.append((px - w / 2, at, w, h) if col else (at, py - h / 2, w, h))
         at += a + gap
     return out
 
 
-def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -> tuple:
+def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -> Box:
     """Where a part's words sit, in the host's drawing units: a pill touching the part on the side away
     from the member's middle, so the words of neighbouring parts alternate rather than collide; on the
     other side when other words are already there (`flip`)."""
@@ -303,22 +391,25 @@ def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -
     return (x + w / 2 - pw / 2, y + h + 8 / k if below else y - 8 / k - ph, pw, ph)
 
 
-def _least(d: cast.Drawing, seated: dict, said: dict) -> float:
+type _SeatedGuest = tuple[str, float, float, cast.Drawing, dict[str, str]]
+
+
+def _least(d: cast.Drawing, seated: dict[str, list[_SeatedGuest]], said: dict[str, str]) -> float:
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
     size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
     k = 0.2
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
-        boxes = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [g[1:3] for g in guests], k))]
-        words = [(None, _said(d, part, text, k)) for part, text in said.items()]
-        for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in boxes:  # a guest's own words, where it rests
+        placed = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [(g[1], g[2]) for g in guests], k))]
+        word_boxes: list[tuple[str | None, Box]] = [(None, _said(d, part, text, k)) for part, text in said.items()]
+        for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in placed:  # a guest's own words, where it rests
             kg = bw * k / gd.box[2]
-            words += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
-                      for x, y, w, h in (_said(gd, p, text, kg) for p, text in gsaid.items())]
-        boxes = [b[:2] for b in boxes] + words
+            word_boxes += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
+                           for x, y, w, h in (_said(gd, p, text, kg) for p, text in gsaid.items())]
+        all_boxes: list[tuple[str | None, Box]] = [(g_id, b) for g_id, b, _ in placed] + word_boxes
         if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
-                   for i, (g, p) in enumerate(boxes) for h, q in boxes[i + 1:]):
+                   for i, (g, p) in enumerate(all_boxes) for h, q in all_boxes[i + 1:]):
             break
         k *= 1.04
     return k * d.box[2]
@@ -331,48 +422,73 @@ def _code_size(code: story.Code, w: float, h: float) -> tuple[float, float]:
     return ew * fs, eh * fs
 
 
-def _arrange(row, wide, nat, under, mode):
+def _arrange(
+    row: list[str],
+    wide: list[str],
+    nat: dict[str, tuple[float, float]],
+    under: float,
+    mode: str,
+) -> tuple[dict[str, Box], float, float]:
     """Cells in relative units, and the arrangement's width and height: the row in order of arrival, as
     a line above the band of wide members ("under"), a line beside it ("beside"), or a column beside it
     ("column"). A row member keeps `under` below it for its value."""
     n, col, side = len(row), mode == "column", mode != "under"
     ws, hs = [nat[a][0] for a in row], [nat[a][1] + under for a in row]
-    rw, rh = (max(ws, default=0), sum(hs) + GUTTER * max(0, n - 1)) if col else \
-        (sum(ws) + GUTTER * max(0, n - 1), max(hs, default=0))
-    bw, bh = max((nat[a][0] for a in wide), default=0), sum(nat[a][1] for a in wide) + GUTTER * max(0, len(wide) - 1)
-    gap = GUTTER if row and wide else 0
+    rw, rh = (max(ws, default=0.0), sum(hs) + GUTTER * max(0, n - 1)) if col else \
+        (sum(ws) + GUTTER * max(0, n - 1), max(hs, default=0.0))
+    bw, bh = max((nat[a][0] for a in wide), default=0.0), sum(nat[a][1] for a in wide) + GUTTER * max(0, len(wide) - 1)
+    gap = GUTTER if row and wide else 0.0
     aw, ah = (rw + gap + bw, max(rh, bh)) if side else (max(rw, bw), rh + gap + bh)
-    cells, at, (rx, ry) = {}, 0.0, ((0, (ah - rh) / 2) if side else ((aw - rw) / 2, 0))
+    cells: dict[str, Box] = {}
+    at = 0.0
+    rx, ry = (0.0, (ah - rh) / 2) if side else ((aw - rw) / 2, 0.0)
     for a, w, h in zip(row, ws, hs):
-        cells[a] = (rx + (rw - w) / 2, ry + at, *nat[a]) if col else (rx + at, ry + (rh - h) / 2, *nat[a])
+        cells[a] = (rx + (rw - w) / 2, ry + at, nat[a][0], nat[a][1]) if col else (rx + at, ry + (rh - h) / 2, nat[a][0], nat[a][1])
         at += (h if col else w) + GUTTER
     y = (ah - bh) / 2 if side else rh + gap
     for a in wide:
-        cells[a] = (rw + gap if side else (aw - nat[a][0]) / 2, y, *nat[a])
+        cells[a] = (rw + gap if side else (aw - nat[a][0]) / 2, y, nat[a][0], nat[a][1])
         y += nat[a][1] + GUTTER
     return cells, aw, ah
 
 
-def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), crowded=None) -> dict[str, tuple]:
+def _layout(
+    group: list[str],
+    plan: story.Plan,
+    drawings: dict[str, cast.Drawing],
+    need: dict[str, float],
+    waits: dict[str, direction.Dock],
+    home_time: dict[str, tuple[float, float]],
+    valued: frozenset[str] | set[str] = frozenset(),
+    crowded: list[bool] | None = None,
+    instances: dict[str, direction.InstanceName] | None = None,
+) -> dict[str, Box] | None:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
     scaled and centred to fill the safe area, so one member alone is large and in the middle; a member
     that needs more room (`need`, px wide: its words, or what rests in it) is grown inside it. A member
     that enters only to go into another waits above its destination instead of holding a cell, when there is room.
     Whoever is still short of its need is added to `crowded`."""
-    if any(t.split(".")[0] not in group or t.split(".")[0] in waits for t in waits.values()):
+    if any(str(t.host) not in group or str(t.host) in waits for t in waits.values()):
         return None  # a member waits above a host that is on stage, or not at all
+
+    def member_of(a: str) -> str:
+        return str(instances[a].member) if instances is not None and a in instances else a
+
     code = [a for a in group if a in plan.code]
-    size = lambda a: plan.cast[a.split(":")[0]].size
+
+    def size(a: str) -> str:
+        return plan.cast[member_of(a)].size
+
     wide = [a for a in group if a not in code and size(a) == "wide"]
     row = [a for a in group if a not in code and a not in wide and a not in waits]
-    nat = {}
+    nat: dict[str, tuple[float, float]] = {}
     for a in wide + row:
-        _, _, bw, bh = drawings[a.split(":")[0]].box
+        _, _, bw, bh = drawings[member_of(a)].box
         # screens share one scale, their own units: a narrow window is never shown in larger type than a wide one
         k = REL[size(a)] / (screens.W if size(a) == "screen" else bw if size(a) == "wide" else max(bw, bh))
         nat[a] = (bw * k, bh * k)
-    places = {}
+    places: dict[str, Box] = {}
     W, H = WIDTH * SAFE[0], HEIGHT * SAFE[1]
     x0, y0 = (WIDTH - W) / 2, (HEIGHT - H) / 2
     if code:  # one code block takes the side; a second goes under it
@@ -384,17 +500,20 @@ def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), c
             places[a], y = (cx, y, cw, h), y + h
         W = cx - x0 - 60  # px between the code and the drawings
     need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in need.items()}  # never more than the frame holds
-    under = VALUE_ROOM if any(a in valued and not drawings[a.split(":")[0]].label for a in row) else 0.0  # a labelled member's value is on it
-    best = None
+    under = VALUE_ROOM if any(a in valued and not drawings[member_of(a)].label for a in row) else 0.0  # a labelled member's value is on it
+    best: tuple[tuple[bool, bool, float], dict[str, Box], float, float, float] | None = None
     for mode in ("under", "beside", "column") if row and wide else ("under", "column"):  # wide windows stack
         g = dict(nat)
+        cells: dict[str, Box] = {}
+        aw, ah, s = 0.0, 0.0, 1.0
+        short: dict[str, float] = {}
         for _ in range(40):  # grow whoever is short of its need until it is met, or the arrangement can give no more
             cells, aw, ah = _arrange(row, wide, g, under, mode)
             s = min(W / aw, H / ah) if aw > 0 else 1.0
-            short = {a: need[a] / (g[a][0] * s) for a in g if need.get(a, 0) > g[a][0] * s + 0.01}
+            short = {a: need[a] / (g[a][0] * s) for a in g if need.get(a, 0.0) > g[a][0] * s + 0.01}
             if not short:
                 break
-            g = {a: tuple(v * short.get(a, 1.0) * 1.01 for v in g[a]) if a in short else g[a] for a in g}
+            g = {a: (g[a][0] * short[a] * 1.01, g[a][1] * short[a] * 1.01) if a in short else g[a] for a in g}
         fills = sorted((aw * s / WIDTH, ah * s / HEIGHT), reverse=True) >= [FILL[0], FILL[1]] or len(cells) < 2
         score = (not short, fills, sum(w * h for _, _, w, h in cells.values()) * s * s)  # needs met, the frame filled, the most drawn
         if best is None or score > best[0]:
@@ -407,11 +526,12 @@ def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), c
         for a, (x, y, w, h) in cells.items():
             places[a] = (left + x * s, top + y * s, w * s, h * s)
         for a, target in waits.items():  # above the part it will go into, at the size it will rest at
-            host, part = target.split(".", 1)
-            if host not in places:
+            host = str(target.host)
+            part = target.part
+            if host not in places or part is None:
                 return None
-            d, md, (hx, hy, hw, hh) = drawings[host.split(":")[0]], drawings[a.split(":")[0]], places[host]
-            w = max(DOCK_MIN, need.get(a, 0))
+            d, md, (hx, hy, hw, hh) = drawings[target.host.member], drawings[member_of(a)], places[host]
+            w = max(DOCK_MIN, need.get(a, 0.0))
             h = w * md.box[3] / md.box[2]
             px = hx + (d.pivots[part][0] - d.box[0]) * hw / d.box[2]
             places[a] = (px - w / 2, hy - GUTTER * s / 2 - h, w, h)
@@ -427,111 +547,273 @@ def _layout(group, plan, drawings, need, waits, home_time, valued=frozenset(), c
     return places
 
 
-def _overlaps(p, q) -> bool:
+def _overlaps(p: Box, q: Box) -> bool:
     return p[0] < q[0] + q[2] and q[0] < p[0] + p[2] and p[1] < q[1] + q[3] and q[1] < p[1] + p[3]
 
 
 # Motion: building the tracks ----------------------------------------------------------------------
 
-def _grow(changes, plan: story.Plan, drawings: dict[str, cast.Drawing]) -> None:
+def _grow(changes: Sequence[direction.Direction], plan: story.Plan, drawings: dict[str, cast.Drawing]) -> None:
     """Each window laid out to show whole every text a sentence points at or types (screens.grown), from the
     changes of the whole film where the caller has them, so a window keeps one shape across its chapters: its
     drawing in `drawings` is replaced, so the frames drawn from them show it too. Kept when all fit."""
-    for sid in {c.who.split(":")[0] for c in changes if c.verb == "point"} & set(plan.screens) & set(drawings):
-        pointed = {}
-        for c in changes:
-            if c.verb == "point" and c.who.split(":")[0] == sid:
-                pointed.setdefault(c.what, []).append(c.value)
+    by_screen: dict[str, dict[str, list[str]]] = {}
+    for c in changes:
+        match c:
+            case direction.Light(who=who, part=part, value=value):
+                sid = str(who.member)
+                if sid in plan.screens and sid in drawings:
+                    by_screen.setdefault(sid, {}).setdefault(str(part), []).append(value)
+            case (
+                direction.Pose()
+                | direction.Move()
+                | direction.Link()
+                | direction.Exit()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
+    for sid, pointed in by_screen.items():
         if (g := screens.grown(plan.screens[sid], pointed)) != drawings[sid].screen:
             drawings[sid] = screens.drawing(g)
 
 
-def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Drawing],
-          spoken: list[words.Spoken], look: cast.Look, film: tuple = ()) -> Timeline:
+def stage(
+    chapter: story.Chapter,
+    plan: story.Plan,
+    drawings: dict[str, cast.Drawing],
+    spoken: list[words.Spoken],
+    look: cast.Look,
+    film: Sequence[direction.Direction] = (),
+) -> Timeline:
     """`film`: the changes of every chapter, where the caller has them all, so windows are laid out once."""
     if len(spoken) != len(chapter.sentences):
         raise ValueError(f"stage: {len(chapter.sentences)} sentences but {len(spoken)} spoken")
     spans, beat_out, seconds = _times(chapter, spoken)
     order, beats = _beats(chapter)
-    changes = [(k, c) for k, s in enumerate(chapter.sentences) for c in s.changes]
+    changes: list[tuple[int, direction.Direction]] = [(k, c) for k, s in enumerate(chapter.sentences) for c in s.changes]
     _grow([c for _, c in changes] + list(film), plan, drawings)
 
     # When each change begins and lands, and when each actor arrives, leaves, and stops being at home.
-    onset, enter, first_move = {}, {}, {}
+    onset: dict[int, tuple[float, float]] = {}
+    enter: dict[str, float] = {}
+    first_move: dict[str, tuple[int, direction.Dock | direction.Home, float]] = {}
+    instances: dict[str, direction.InstanceName] = {}
     for k, c in changes:
-        t = spans[k][0] + (spoken[k].starts[c.word] if c.word is not None else 0.0)
-        t0 = min(max(t - MOVE, spans[k][0] - LEAD), t - MOVE_MIN) if c.verb == "move" else t
+        t = spans[k][0] + (spoken[k].starts[c.cue] if c.cue is not None else 0.0)
+        match c:
+            case direction.Move(who=who, to=to):
+                t0 = min(max(t - MOVE, spans[k][0] - LEAD), t - MOVE_MIN)
+                first_move.setdefault(str(who), (k, to, t0))
+            case (
+                direction.Pose()
+                | direction.Light()
+                | direction.Link()
+                | direction.Exit()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                t0 = t
+            case _ as never:
+                assert_never(never)
         onset[id(c)] = (t0, t)  # a move arrives on its word, so it sets off earlier
-        for a in _named(c):
+        for inst in _named_instances(c):
+            a = str(inst)
+            instances.setdefault(a, inst)
             enter[a] = min(enter.get(a, math.inf), t0 - ENTER)  # there before anything lands in it
-        if c.verb == "move":
-            first_move.setdefault(c.who, (k, c.what))
     # Who rests where, in order of arrival, and the least size each member is shown at. A member going to a
     # part of something that itself rests in another touches it instead (a finger on a card in a slot).
     # One going to a part of its own kind that rests somewhere joins it there, after it: a chain.
-    seats, touch, at, came, chain = {}, set(), {}, {}, {}
+    seats: dict[direction.Dock, list[str]] = {}
+    touch: set[tuple[str, direction.Dock]] = set()
+    at: dict[str, direction.Dock | None] = {}
+    came: dict[tuple[str, direction.Dock], float] = {}
+    chain: dict[int, direction.Dock] = {}
+    valued: set[str] = set()  # who shows a value under it
     for _, c in changes:
-        if c.verb != "move":
-            continue
-        target = c.what.split(".")[0]
-        if c.what != "home" and at.get(target) and target.split(":")[0] == c.who.split(":")[0]:
-            chain[id(c)] = at[target]
-        dock = chain.get(id(c), c.what)
-        if c.what != "home" and at.get(target) and id(c) not in chain:
-            touch.add((c.who, c.what))
-        elif c.what != "home" and c.who not in seats.setdefault(dock, []):
-            seats[dock].append(c.who)
-            came[c.who, dock] = onset[id(c)][0]
-        at[c.who] = "" if c.what == "home" else dock
-    valued = {c.who for _, c in changes if c.verb == "pose" and c.value}  # who shows a value under it
-    drawn = [a for a in order if "--" not in a and a.split(":")[0] not in plan.code]
-    def said(a, until=math.inf):
+        match c:
+            case direction.Move(who=who, to=to):
+                who_id = str(who)
+                match to:
+                    case direction.Home():
+                        at[who_id] = None
+                    case direction.Dock(host=host) as to_dock:
+                        target_id = str(host)
+                        host_dock = at.get(target_id)
+                        if host_dock is not None and host.member == who.member:
+                            chain[id(c)] = host_dock
+                        dock = chain.get(id(c), to_dock)
+                        if host_dock is not None and id(c) not in chain:
+                            touch.add((who_id, to_dock))
+                        elif who_id not in seats.setdefault(dock, []):
+                            seats[dock].append(who_id)
+                            came[who_id, dock] = onset[id(c)][0]
+                        at[who_id] = dock
+                    case _ as never:
+                        assert_never(never)
+            case direction.Pose(who=who, value=value):
+                if value:
+                    valued.add(str(who))
+            case (
+                direction.Light()
+                | direction.Link()
+                | direction.Exit()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
+    drawn = [a for a in order if instances[a].member not in plan.code]
+
+    def said(a: str, until: float = math.inf) -> dict[str, str]:
         """The words sentences put on a member's parts by `until`, the longest each part is given."""
-        d, out = drawings[a.split(":")[0]], {}
-        for _, c in changes if d.screen is None else ():  # a screen's values are typed into its own fields
-            if c.verb == "point" and c.who == a and c.value and not _in_label(d, c.what) and onset[id(c)][0] < until:
-                out[c.what] = max(out.get(c.what, ""), _thin(c.value), key=len)
+        d = drawings[instances[a].member]
+        out: dict[str, str] = {}
+        if d.screen is not None:  # a screen's values are typed into its own fields
+            return out
+        for _, c in changes:
+            match c:
+                case direction.Light(who=who, part=part, value=value):
+                    if str(who) == a and value and not _in_label(d, part) and onset[id(c)][0] < until:
+                        out[str(part)] = max(out.get(str(part), ""), _thin(value), key=len)
+                case (
+                    direction.Pose()
+                    | direction.Move()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
         return out
 
     # Never under an icon, its label's words at TEXT_MIN, and its parts' words apart wherever it goes
-    need = {a: max(DOCK_MIN, _legible(drawings[a.split(":")[0]], a, changes),
-                   _least(drawings[a.split(":")[0]], {}, said(a)) if said(a) else 0.0) for a in drawn}
-    guest = lambda a: (max(DOCK_MIN, need[a]), drawings[a.split(":")[0]].box[3] / drawings[a.split(":")[0]].box[2])
+    need: dict[str, float] = {
+        a: max(DOCK_MIN, _legible(drawings[instances[a].member], instances[a], changes),
+               _least(drawings[instances[a].member], {}, said(a)) if said(a) else 0.0)
+        for a in drawn
+    }
 
-    def needs(until, focus):
+    def guest(a: str) -> tuple[float, float]:
+        d = drawings[instances[a].member]
+        return (max(DOCK_MIN, need[a]), d.box[3] / d.box[2])
+
+    def needs(until: float, focus: set[str]) -> dict[str, float]:
         """Each member's least width while a layout lasts: its own words, and, for a host, what has come to
         rest in it by then and its parts' words, all apart. Growing the host is the first way to make room.
         A screen is read at SCREEN_TYPE while the sentences are about it; the other screen waits small."""
         out = dict(need)
         for a in drawn:
-            _, _, bw, bh = drawings[a.split(":")[0]].box
+            _, _, bw, bh = drawings[instances[a].member].box
             out[a] = max(out[a], MEMBER_MIN * bw / max(bw, bh))
         for a in focus & set(drawn):
-            if (d := drawings[a.split(":")[0]]).screen is not None:
+            if (d := drawings[instances[a].member]).screen is not None:
                 out[a] = SCREEN_SCALE * d.box[2]
         for a in drawn:
-            d, words = drawings[a.split(":")[0]], said(a, until)
-            seated = {dock.partition(".")[2]: [(g, *guest(g), drawings[g.split(":")[0]], said(g, until)) for g in gs if came[g, dock] < until]
-                      for dock, gs in seats.items() if dock.split(".")[0] == a}
-            if any(seated.values()) or words:
-                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, words))
+            d, part_words = drawings[instances[a].member], said(a, until)
+            seated: dict[str, list[_SeatedGuest]] = {
+                str(dock.part) if dock.part is not None else "": [
+                    (g, *guest(g), drawings[instances[g].member], said(g, until))
+                    for g in gs if came[g, dock] < until
+                ]
+                for dock, gs in seats.items() if str(dock.host) == a
+            }
+            if any(seated.values()) or part_words:
+                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, part_words))
         return out
 
-    def rest(who, dock, hp):
+    def rest(who: str, dock: direction.Dock, hp: PosePoint) -> PosePoint:
         """Where a member rests in a part of a host whose centre and width are hp: its seat there, or touching it."""
-        host, _, part = dock.partition(".")
-        d, md = drawings[host.split(":")[0]], drawings[who.split(":")[0]]
+        part = str(dock.part) if dock.part is not None else ""
+        d, md = drawings[dock.host.member], drawings[instances[who].member]
         k = hp[2] / d.box[2]
         x0, y0 = hp[0] - hp[2] / 2, hp[1] - d.box[3] * k / 2
         if (who, dock) in touch:
-            return _touch(d, part, md, plan.cast[who.split(":")[0]].parts[0], x0, y0, k, guest(who)[0])
+            return _touch(d, part, md, plan.cast[instances[who].member].parts[0], x0, y0, k, guest(who)[0])
         bx, by, bw, bh = _seats(d, part, [guest(g) for g in seats[dock]], k)[seats[dock].index(who)]
         return _framed(x0 + (bx + bw / 2 - d.box[0]) * k, y0 + (by + bh / 2 - d.box[1]) * k, bw * k, bh / bw)
 
     leave = {a: min(max(beat_out[b] for b in beats[a]), seconds + EXIT) for a in order}
+    comes_home: set[tuple[str, int]] = set()
+    ever_home: set[str] = set()
+    docks: set[int] = set()
+    move_end: dict[int, float] = {}
     for k, c in changes:
-        if c.verb == "exit":
-            leave[c.who] = onset[id(c)][0] + EXIT
+        match c:
+            case direction.Exit(who=who):
+                leave[str(who)] = onset[id(c)][0] + EXIT
+            case direction.Move(who=who, to=to):
+                move_end[k] = max(move_end.get(k, -math.inf), onset[id(c)][1])
+                match to:
+                    case direction.Home():
+                        who_id = str(who)
+                        comes_home.add((who_id, chapter.sentences[k].beat))
+                        ever_home.add(who_id)
+                    case direction.Dock(part=part):
+                        if part is not None:
+                            docks.add(k)
+                    case _ as never:
+                        assert_never(never)
+            case (
+                direction.Pose()
+                | direction.Light()
+                | direction.Link()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
     for a in order:  # a window comes in the pause before the sentence that first names it, as room is made for it
         k = next(k for k, s in enumerate(chapter.sentences) for c in s.changes if a in _named(c))
         if a in plan.screens and k and chapter.sentences[k - 1].beat == chapter.sentences[k].beat:
@@ -542,10 +824,9 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
         t, named = spans[k][0], [a for c in sen.changes for a in _named(c)]
         if named and not any(enter[a] + ENTER <= t < leave[a] for a in order):
             enter[named[0]] = min(enter[named[0]], t - ENTER)
-    actors = [a for a in order if "--" not in a]
-    home_time = {a: (enter[a], onset[id(next(c for _, c in changes if c.verb == "move" and c.who == a))][0]
-                     if a in first_move else leave[a]) for a in actors}
-    first_said = {}
+    actors = list(order)
+    home_time = {a: (enter[a], first_move[a][2] if a in first_move else leave[a]) for a in actors}
+    first_said: dict[str, int] = {}
     for k, c in changes:
         for a in _named(c):
             first_said.setdefault(a, k)
@@ -553,76 +834,106 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
     # For stills: when each sentence first changes anything (its changes, its newcomers, the room made for it,
     # its light), and when all its own changes have landed.
     begun, landed, started = [math.inf] * len(spans), [a for a, _ in spans], [a for a, _ in spans]
-    last_change = [(0.0, "")] * len(spans)  # (when, what): the sentence's own change that lands last
+    last_change: list[tuple[float, str]] = [(0.0, "")] * len(spans)  # (when, what): the sentence's own change that lands last
     for k, c in changes:
         begun[k] = min(begun[k], onset[id(c)][0])
         started[k] = max(started[k], onset[id(c)][0])
     for a in actors:
         begun[first_said[a]] = min(begun[first_said[a]], enter[a])
-    waits = {a: w for a, (k, w) in first_move.items() if "." in w and a not in plan.code
-             and plan.cast[a.split(":")[0]].size != "wide" and chapter.sentences[k].beat == first_beat[a]
-             and not any(c.who == a and c.what == "home" for _, c in changes)}
+    waits: dict[str, direction.Dock] = {}
+    for a, (k, target_to, _) in first_move.items():
+        match target_to:
+            case direction.Dock(part=part) as target_dock if part is not None:
+                if (
+                    a not in plan.code
+                    and plan.cast[instances[a].member].size != "wide"
+                    and chapter.sentences[k].beat == first_beat[a]
+                    and a not in ever_home
+                ):
+                    waits[a] = target_dock
+            case direction.Dock(part=None) | direction.Home():
+                pass
+            case _ as never:
+                assert_never(never)
 
     # A term's word is written no earlier than the sentence that introduces it: a value holding one waits.
     said_at = {t.lower(): math.inf for h in plan.heads if h.n > chapter.n for t in h.terms}
     for k, sen in enumerate(chapter.sentences):
         for term in sen.introduces:
             said_at.setdefault(term.lower(), spans[k][0])
-    wait = lambda text, t: max([t] + [said_at.get(w, said_at.get(w[:-1], -1)) for w in re.findall(r"[\w'-]+", text.lower())])
+
+    def wait(text: str, t: float) -> float:
+        return max([t] + [said_at.get(w, said_at.get(w[:-1], -1.0)) for w in re.findall(r"[\w'-]+", text.lower())])
 
     # Places are solved for each beat from who is on stage in it, and kept through the beat. In the
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
-    homes, first_home, pos = {}, {}, {}
-    tr = {a: dict(moves=[], poses=[], values=[], points=[], typed=None, marks=[], fills=[]) for a in actors}
-    lights, links, keys, away = {a: [] for a in actors}, {}, [], {a: [] for a in actors}
+    homes: dict[str, Box] = {}
+    first_home: dict[str, Box] = {}
+    pos: dict[str, tuple[float, float, float, direction.Dock | None]] = {}
+    tr: dict[str, _Track] = {a: _Track() for a in actors}
+    lights: dict[str, list[tuple[float, float]]] = {a: [] for a in actors}
+    links: dict[str, tuple[float, float, tuple[str, str]]] = {}
+    keys: list[float] = []
+    away: dict[str, list[tuple[float, float]]] = {a: [] for a in actors}
 
-    comes_home = {(c.who, s.beat) for s in chapter.sentences for c in s.changes if c.verb == "move" and c.what == "home"}
-
-    def carry(a, old, new, t0, t1):
+    def carry(a: str, old: PosePoint, new: PosePoint, t0: float, t1: float) -> None:
         """What rests in a member goes along when it moves, and what rests in that."""
         for o, q in list(pos.items()):
-            if q[3].split(".")[0] == a:
-                nq = rest(o, q[3], new)
-                tr[o]["moves"].append(Move(t0, t1, q[:3], nq, q[3]))
-                pos[o] = (*nq, q[3])
-                carry(o, q[:3], nq, t0, t1)
+            q_dock = q[3]
+            if q_dock is not None and str(q_dock.host) == a:
+                nq = rest(o, q_dock, new)
+                tr[o].moves.append(Move(t0, t1, (q[0], q[1], q[2]), nq, str(q_dock), q_dock))
+                pos[o] = (nq[0], nq[1], nq[2], q_dock)
+                carry(o, (q[0], q[1], q[2]), nq, t0, t1)
 
-    def reframe(b, start, until, t0, t1, focus, named, settle=False):
+    def reframe(
+        b: int,
+        start: float,
+        until: float,
+        t0: float,
+        t1: float,
+        focus: set[str],
+        named: set[str],
+        settle: bool = False,
+    ) -> None:
         # Who shares this beat's stage: not one already arriving for the next beat in this one's rest.
         here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
-                and (not (a in pos and pos[a][3]) or (a, b) in comes_home)]
-        w = {a: t for a, t in waits.items() if a in here and first_beat[a] == b}
+                and (not (a in pos and pos[a][3] is not None) or (a, b) in comes_home)]
+        w = {a: d_target for a, d_target in waits.items() if a in here and first_beat[a] == b}
+        places: dict[str, Box] = {}
         for _ in range(2):
-            crowded = []
-            while (places := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded)) is None:
+            crowded: list[bool] = []
+            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances)) is None:
                 w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
-            out = [a for a in here if crowded and a not in named and a not in plan.code and a not in w
-                   and not any(q[3].split(".")[0] == a for q in pos.values()) and not (a in pos and pos[a][3])]
-            if not out:
+            places = solved
+            out_actors = [a for a in here if crowded and a not in named and a not in plan.code and a not in w
+                          and not any(q[3] is not None and str(q[3].host) == a for q in pos.values())
+                          and not (a in pos and pos[a][3] is not None)]
+            if not out_actors:
                 break
-            for a in out:  # the frame cannot hold everyone readable: who these sentences do not name steps out
+            for a in out_actors:  # the frame cannot hold everyone readable: who these sentences do not name steps out
                 away[a].append((t0, until + MOVE_MIN))  # back after the next layout has made it room
-            here = [a for a in here if a not in out]
+            here = [a for a in here if a not in out_actors]
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
             return  # neither larger nor nearer the middle: moving would be motion for nothing
         for a, p in places.items():
             new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
-            if a in pos and pos[a][3]:  # resting in another, home later in this beat: a cell is kept to come back to
+            if a in pos and pos[a][3] is not None:  # resting in another, home later in this beat: a cell is kept to come back to
                 homes[a] = p
                 continue
             if a in pos and homes[a] != p:
-                tr[a]["moves"].append(Move(t0, t1, pos[a][:3], new))
-                carry(a, pos[a][:3], new, t0, t1)
+                prev_pos = (pos[a][0], pos[a][1], pos[a][2])
+                tr[a].moves.append(Move(t0, t1, prev_pos, new))
+                carry(a, prev_pos, new, t0, t1)
             if a not in pos or homes[a] != p:
-                pos[a] = (*new, "")
+                pos[a] = (new[0], new[1], new[2], None)
             homes[a] = p
             first_home.setdefault(a, p)
 
     # A beat is framed for who is on stage so far, and framed again when a sentence brings someone new:
     # what is there first is large while it is alone, and makes room as the others arrive.
-    docks = {k for k, s in enumerate(chapter.sentences) for c in s.changes if c.verb == "move" and "." in c.what}
-    shown = [{a for c in s.changes for a in _named(c) if a in drawn and drawings[a.split(":")[0]].screen is not None}
+    shown = [{a for c in s.changes for a in _named(c) if a in drawn and drawings[instances[a].member].screen is not None}
              for s in chapter.sentences]  # the screens each sentence is about: the one read takes the room
     news = [k for k, s in enumerate(chapter.sentences) if k == 0 or s.beat != chapter.sentences[k - 1].beat
             or any(first_said.get(a) == k for c in s.changes for a in _named(c) if a in tr) or k - 1 in docks
@@ -633,85 +944,148 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
             until = min([enter[a] for a in actors if first_said.get(a) == later[0]],
                         default=spans[later[0]][0]) if later else beat_out[s.beat]
             end = later[0] if later else max(j for j, o in enumerate(chapter.sentences) if o.beat == s.beat) + 1
-            focus = set().union(*shown[k:end])
-            named = {a for o in chapter.sentences[k:end] for c in o.changes for a in _named(c)}
+            focus: set[str] = set().union(*shown[k:end])
+            named_here = {a for o in chapter.sentences[k:end] for c in o.changes for a in _named(c)}
             if k == 0 or s.beat != chapter.sentences[k - 1].beat:
                 t0 = spans[k][0] - BREATH - EXIT
-                reframe(s.beat, spans[k][0], until, t0, spans[k][0] - 0.1, focus, named)
+                reframe(s.beat, spans[k][0], until, t0, spans[k][0] - 0.1, focus, named_here)
             elif any(first_said.get(a) == k for a in actors):  # the others make room in the pause before, begun
                 arrive = min(enter[a] for a in actors if first_said.get(a) == k)  # before the newcomer shows,
                 t0 = min(spans[k][0] - GAP + 0.05, arrive - ENTER / 2)  # so it never fades in over one of them
-                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named)
+                reframe(s.beat, arrive, until, t0, max(t0 + MOVE_MIN, arrive + ENTER), focus, named_here)
             elif k - 1 not in docks:  # the sentence is about another screen: it takes the room in the pause before
                 t0 = spans[k][0] - GAP + 0.05
-                reframe(s.beat, spans[k][0], until, t0, t0 + CAMERA, focus, named)  # with the camera, as one movement
+                reframe(s.beat, spans[k][0], until, t0, t0 + CAMERA, focus, named_here)  # with the camera, as one movement
             else:  # something went into another and left its place: what is left grows into the room as soon
                 # as it has landed, so the pair is large for the rest of the sentence that put it there
-                t0 = max(onset[id(c)][1] for c in chapter.sentences[k - 1].changes if c.verb == "move") + LAND
-                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, named, settle=True)
+                t0 = move_end[k - 1] + LAND
+                reframe(s.beat, spans[k][0], until, t0, t0 + MOVE, focus, named_here, settle=True)
                 landed[k - 1], started[k - 1] = max(landed[k - 1], t0 + MOVE), max(started[k - 1], t0)
                 t0 = math.inf  # the sentence before's, not this one's
             begun[k] = min(begun[k], t0)
-        now, out = set(), beat_out[s.beat]
+        now: set[str] = set()
+        beat_end = beat_out[s.beat]
         for c in s.changes:
-            (t0, t1), me = onset[id(c)], tr.get(c.who)
+            t0, t1 = onset[id(c)]
             now.update(_named(c))
-            if c.verb == "pose":
-                last = me["poses"][-1][2] if me["poses"] else None
-                if last is None and enter[c.who] + ENTER >= t0 - 1e-9:  # it arrives with this change, in this pose
-                    me["poses"].append((-1.0, c.what, c.what))
-                else:  # it was there already, in its plan's first pose: the change happens on its word
-                    me["poses"].append((t0, last or plan.cast[c.who.split(":")[0]].poses[0], c.what))
-            elif c.verb == "point":
-                typeset = drawings[c.who.split(":")[0]].screen is not None
-                if typeset and c.value:  # typed into the field, and it stays there
-                    me["fills"].append((wait(c.value, t0), c.what, c.value))
-                early = c.value and not typeset and wait(c.value, t0) > t0
-                me["points"].append((t0, spans[k][1] + FADE, c.what, "" if typeset or early else _thin(c.value)))
-                if early:  # the words alone, later: a point that never lights
-                    me["points"].append((wait(c.value, t0), -math.inf, c.what, _thin(c.value)))
-            elif c.verb == "move":
-                dock = chain.get(id(c), c.what)
-                host, (hx, hy, hw, hh) = dock.split(".")[0], homes[c.who]
-                hp = pos[host][:3] if host in pos else (hx + hw / 2, hy + hh / 2, hw) if host == "home" else \
-                    (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2])
-                b = hp if c.what == "home" else rest(c.who, dock, hp)
-                me["moves"].append(Move(t0, t1, pos[c.who][:3], b, "" if c.what == "home" else dock))
-                pos[c.who] = (*b, "" if c.what == "home" else dock)
-            elif c.verb == "link":
-                links[f"{c.who}--{c.what}"] = (t0, min(leave[c.who], leave[c.what]), (c.who, c.what))
-                lights[f"{c.who}--{c.what}"] = []
-                now.add(f"{c.who}--{c.what}")
-            elif c.verb == "type":
-                rel_t0 = spoken[k].starts[c.word] if c.word is not None else 0.0
-                me["typed"] = _type(plan.code[c.who], c.what, round(spans[k][0] * FPS), rel_t0,
-                                    spoken[k].seconds - TYPE_SLACK, me["typed"],
-                                    random.Random(f"{look.seed}:{c.who}:{k}"), keys)
-            elif c.verb == "mark":
-                me["marks"].append((t0, int(c.what) - 1) + ((spans[k][1] + FADE,) if look.ways else ()))  # with the
-                # ways, a mark ends with its sentence, as a point does: what an earlier sentence marked is not lit
-            if c.value and c.verb == "pose":  # a value lasts its beat, unless a later one replaces it
-                vs = me["values"]
-                if vs and vs[-1][1] > t0:
-                    vs[-1] = (vs[-1][0], t0, vs[-1][2])
-                if wait(c.value, t0) < out:
-                    vs.append((wait(c.value, t0), out, _thin(c.value)))
-            if c.verb == "type":  # the last of its characters shows on this frame, however far past its sentence
-                lo, _, hi = c.what.partition("-")
-                done = (max(me["typed"][r][-1] for r in range(int(lo) - 1, int(hi or lo)) if me["typed"][r]) + 1) / FPS
-            else:
-                done = t0 + EXIT if c.verb == "exit" else t1 + {"pose": POSE, "point": FADE, "link": LINK, "mark": FADE}.get(c.verb, 0.0)
-            if c.value and wait(c.value, t0) <= spans[k][1]:
-                done = max(done, wait(c.value, t0) + max(FADE, TYPE_FIELD))
+            val = ""
+            match c:
+                case direction.Pose(who=who, pose=pose, value=value):
+                    who_id = str(who)
+                    me = tr[who_id]
+                    last_pose = me.poses[-1][2] if me.poses else None
+                    if last_pose is None and enter[who_id] + ENTER >= t0 - 1e-9:  # it arrives with this change, in this pose
+                        me.poses.append((-1.0, str(pose), str(pose)))
+                    else:  # it was there already, in its plan's first pose: the change happens on its word
+                        me.poses.append((t0, last_pose or plan.cast[who.member].poses[0], str(pose)))
+                    if value:  # a value lasts its beat, unless a later one replaces it
+                        vs = me.values
+                        if vs and vs[-1][1] > t0:
+                            vs[-1] = (vs[-1][0], t0, vs[-1][2])
+                        if wait(value, t0) < beat_end:
+                            vs.append((wait(value, t0), beat_end, _thin(value)))
+                    done = t1 + POSE
+                    val = value
+                    label = f"{who_id}.{pose}" + (f" ({value})" if value else "")
+                case direction.Light(who=who, part=part, value=value):
+                    who_id = str(who)
+                    me = tr[who_id]
+                    typeset = drawings[who.member].screen is not None
+                    if typeset and value:  # typed into the field, and it stays there
+                        me.fills.append((wait(value, t0), str(part), value))
+                    early = bool(value) and not typeset and wait(value, t0) > t0
+                    me.points.append((t0, spans[k][1] + FADE, str(part), "" if typeset or early else _thin(value)))
+                    if early:  # the words alone, later: a point that never lights
+                        me.points.append((wait(value, t0), -math.inf, str(part), _thin(value)))
+                    done = t1 + FADE
+                    val = value
+                    label = f"{who_id}.{part}" + (f" ({value})" if value else "")
+                case direction.Move(who=who, to=to):
+                    who_id = str(who)
+                    me = tr[who_id]
+                    hx, hy, hw, hh = homes[who_id]
+                    cur_pos = (pos[who_id][0], pos[who_id][1], pos[who_id][2])
+                    match to:
+                        case direction.Home():
+                            b = (hx + hw / 2, hy + hh / 2, hw)
+                            me.moves.append(Move(t0, t1, cur_pos, b))
+                            pos[who_id] = (b[0], b[1], b[2], None)
+                            label = f"{who_id}.home"
+                        case direction.Dock() as to_dock:
+                            dock = chain.get(id(c), to_dock)
+                            host = str(dock.host)
+                            hp = (
+                                (pos[host][0], pos[host][1], pos[host][2])
+                                if host in pos
+                                else (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2])
+                            )
+                            b = rest(who_id, dock, hp)
+                            me.moves.append(Move(t0, t1, cur_pos, b, str(dock), dock))
+                            pos[who_id] = (b[0], b[1], b[2], dock)
+                            label = f"{who_id}.{to_dock}"
+                        case _ as never:
+                            assert_never(never)
+                    done = t1
+                case direction.Link(who=who, other=other):
+                    who_id, other_id = str(who), str(other)
+                    lid = f"{who_id}--{other_id}"
+                    links[lid] = (t0, min(leave[who_id], leave[other_id]), (who_id, other_id))
+                    lights[lid] = []
+                    now.add(lid)
+                    done = t1 + LINK
+                    label = f"{who_id}.{other_id}"
+                case direction.Exit(who=who):
+                    who_id = str(who)
+                    done = t0 + EXIT
+                    label = f"{who_id}.exit"
+                case direction.Type(who=who, first=first_line, last=last_line, written=written, cue=cue):
+                    who_id = str(who)
+                    me = tr[who_id]
+                    rel_t0 = spoken[k].starts[cue] if cue is not None else 0.0
+                    typed_now = _type(plan.code[who.member], first_line, last_line, round(spans[k][0] * FPS), rel_t0,
+                                      spoken[k].seconds - TYPE_SLACK, me.typed,
+                                      random.Random(f"{look.seed}:{who_id}:{k}"), keys)
+                    me.typed = typed_now
+                    # the last of its characters shows on this frame, however far past its sentence
+                    done = (max(typed_now[r][-1] for r in range(first_line - 1, last_line) if typed_now[r]) + 1) / FPS
+                    label = f"{who_id}.type {written}"
+                case direction.Mark(who=who, line=line_num):
+                    who_id = str(who)
+                    me = tr[who_id]
+                    # with the ways, a mark ends with its sentence, as a point does: what an earlier sentence marked is not lit
+                    if look.ways:
+                        me.marks.append((t0, line_num - 1, spans[k][1] + FADE))
+                    else:
+                        me.marks.append((t0, line_num - 1))
+                    done = t1 + FADE
+                    label = f"{who_id}.{line_num}"
+                case direction.Hold():
+                    done = t1
+                    label = "."
+                case (
+                    direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    done = t1
+                    label = ""
+                case _ as never:
+                    assert_never(never)
+            if val and wait(val, t0) <= spans[k][1]:
+                done = max(done, wait(val, t0) + max(FADE, TYPE_FIELD))
             landed[k] = max(landed[k], done)
             if done > last_change[k][0]:  # what the sentence wrote that lands last, for lint's `late`
-                last_change[k] = (done, f"{c.who}.{c.verb if c.verb in ('type', 'exit') else c.what}"
-                                        + (f" {c.what}" if c.verb == "type" else "") + (f" ({c.value})" if c.value else ""))
-            if c.value and wait(c.value, t0) <= spans[k][1]:  # one waiting for a later sentence's term is that one's
-                started[k] = max(started[k], wait(c.value, t0))
+                last_change[k] = (done, label)
+            if val and wait(val, t0) <= spans[k][1]:  # one waiting for a later sentence's term is that one's
+                started[k] = max(started[k], wait(val, t0))
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
         if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
-            t0 = max(onset[id(c)][1] for c in s.changes if c.verb == "move") + LAND
+            t0 = move_end[k] + LAND
             reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), set(actors), settle=True)
             landed[k], started[k] = max(landed[k], t0 + MOVE), max(started[k], t0)
         if not now and "strong" in look.ways:  # a sentence that singles nothing out (a hold, a summing-up) holds
@@ -719,44 +1093,71 @@ def stage(chapter: story.Chapter, plan: story.Plan, drawings: dict[str, cast.Dra
                 if (ev[-1][1] if ev else 1.0) != 1.0:
                     ev.append((spans[k][0], 1.0))
         if now:  # this sentence's changes are lit, with whatever rests in them; the rest go quiet
-            lit = now | {a for a, p in pos.items() if p[3].split(".")[0] in now}
+            lit = now | {a for a, p in pos.items() if p[3] is not None and str(p[3].host) in now}
             if "strong" in look.ways:  # each member by whether the sentence is about it: named, or resting in the
-                pointed = {f"{c.who}.{c.what}" for c in s.changes if c.verb == "point"}  # very part pointed at
+                pointed: set[direction.Dock] = set()  # very part pointed at
+                for c in s.changes:
+                    match c:
+                        case direction.Light(who=who, part=part):
+                            pointed.add(direction.Dock(who, part))
+                        case (
+                            direction.Pose()
+                            | direction.Move()
+                            | direction.Link()
+                            | direction.Exit()
+                            | direction.Type()
+                            | direction.Mark()
+                            | direction.Hold()
+                            | direction.Show()
+                            | direction.Hide()
+                            | direction.Dim()
+                            | direction.LightInDiagram()
+                            | direction.Draw()
+                            | direction.MoveInDiagram()
+                            | direction.Tint()
+                            | direction.Write()
+                        ):
+                            pass
+                        case _ as never:
+                            assert_never(never)
                 lit = now | {a for a, p in pos.items() if p[3] in pointed}
-            focus = min(onset[id(c)][0] for c in s.changes)
-            begun[k] = min(begun[k], focus - FOCUS)
+            focus_at = min(onset[id(c)][0] for c in s.changes)
+            begun[k] = min(begun[k], focus_at - FOCUS)
             for a, ev in lights.items():
                 level = 1.0 if a in lit else look.quiet
                 if (ev[-1][1] if ev else 1.0) != level:
-                    ev.append((focus, level))
+                    ev.append((focus_at, level))
 
-    out = []
+    out: list[Actor] = []
     for a in actors:
-        me, member = tr[a], a.split(":")[0]
+        me = tr[a]
+        inst = instances[a]
+        member = str(inst.member)
         if member in plan.code:
             lines = plan.code[member].lines
+            typed_rows = me.typed if me.typed is not None else tuple(() for _ in lines)
             typed = tuple(f if f else (0,) * len(lines[r])  # lines nobody types are there from the start
-                          for r, f in enumerate(me["typed"] or [()] * len(lines)))
-            out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], tuple(me["moves"]), light=tuple(lights[a]),
-                             typed=typed, marks=tuple(me["marks"]), lines=lines))
+                          for r, f in enumerate(typed_rows))
+            out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], tuple(me.moves), light=tuple(lights[a]),
+                             typed=typed, marks=tuple(me.marks), lines=lines, name=inst.name))
         else:
             first = plan.cast[member].poses[0]
-            out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me["moves"]),
-                             tuple(me["poses"]) or ((-1.0, first, first),), tuple(me["values"]),
-                             tuple(me["points"]), tuple(lights[a]), fills=tuple(me["fills"]), away=tuple(away[a])))
-    out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
+            out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me.moves),
+                             tuple(me.poses) or ((-1.0, first, first),), tuple(me.values),
+                             tuple(me.points), tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]), name=inst.name))
+    out += [Actor(lid, lid, "link", (0.0, 0.0, 0.0, 0.0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
-    wide = {a for a in actors if a not in plan.code and plan.cast[a.split(":")[0]].size == "wide"}
+    wide = {a for a in actors if a not in plan.code and plan.cast[instances[a].member].size == "wide"}
     return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
-                    _camera(chapter, spans, onset, out, drawings, wide), tuple(zip(landed, begun, started, last_change)))
+                    _camera(chapter, spans, onset, out, drawings, wide, look), tuple(zip(landed, begun, started, last_change)))
 
 
-def _union(p, q):
+def _union(p: Box, q: Box) -> Box:
     x0, y0 = min(p[0], q[0]), min(p[1], q[1])
     return (x0, y0, max(p[0] + p[2], q[0] + q[2]) - x0, max(p[1] + p[3], q[1] + q[3]) - y0)
 
 
-def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
+def _reach(a: Actor, t: float, box: Box, d: cast.Drawing, boxes: dict[str, Box] | None = None) -> Box:
     """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
     k = box[2] / d.box[2]
     for part, text, _ in _part_words(a, t, d):
@@ -769,7 +1170,7 @@ def _reach(a: Actor, t: float, box, d: cast.Drawing, boxes=None) -> tuple:
     return box
 
 
-def _cut(b, cx, cy, vx, vy) -> bool:
+def _cut(b: Box, cx: float, cy: float, vx: float, vy: float) -> bool:
     """True where the view centred at (cx, cy), vx by vy each side, takes some of box b and not all of it."""
     return not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
         and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
@@ -779,12 +1180,20 @@ SHOT_STEP = 1.02  # a window's close shot steps out by this, from the closest: f
 SHOT_TRIES = 9    # centres tried on each axis at each step, the pointed parts' own first, then shifted
 
 
-def _read_close(z, least, tall, hb, core, words, others):
+def _read_close(
+    z: float,
+    least: float,
+    tall: float,
+    hb: Box,
+    core: Box,
+    word_boxes: list[Box],
+    others: list[Box],
+) -> View | None:
     """The closest view of a window read close, from zoom z down to `least`, that keeps `core` (the pointed parts and
     their labels) whole, every other member wholly in or out, and cuts none of the window's `words`: at each step the
     centre on the parts first, then shifted as far as the parts and the window's edges allow. Where none cuts no word,
     the view that cuts the fewest (never the parts' own); None where the parts fit no view."""
-    def spots(c, size, half, lo, span):
+    def spots(c: float, size: float, half: float, lo: float, span: float) -> list[float]:
         if 2 * half >= span:
             return [lo + span / 2]
         a, b = max(c + size - half, lo + half), min(c + half, lo + span - half)
@@ -792,14 +1201,14 @@ def _read_close(z, least, tall, hb, core, words, others):
             return []
         mid = min(max(c + size / 2, a), b)
         return [mid] + [a + (b - a) * i / (SHOT_TRIES - 1) for i in range(SHOT_TRIES)]
-    best = None
+    best: tuple[int, View] | None = None
     while z >= least:
         vx, vy = WIDTH / (2 * z), tall / (2 * z)
         xs, ys = spots(core[0], core[2], vx, hb[0], hb[2]), spots(core[1], core[3], vy, hb[1], hb[3])
         for cx, cy in sorted(((x, y) for x in xs for y in ys), key=lambda p: abs(p[0] - xs[0]) / vx + abs(p[1] - ys[0]) / vy):
             if any(_cut(o, cx, cy, vx, vy) for o in others):
                 continue
-            n = sum(_cut(w, cx, cy, vx, vy) for w in words)
+            n = sum(_cut(w, cx, cy, vx, vy) for w in word_boxes)
             if n == 0:
                 return cx, cy, z
             if best is None or n < best[0]:
@@ -808,27 +1217,74 @@ def _read_close(z, least, tall, hb, core, words, others):
     return best[1] if best else None
 
 
-def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
+def _ends_with_light(changes: tuple[direction.Direction, ...]) -> bool:
+    """Whether the last Light or Move in `changes` is a Light."""
+    last_is_light = False
+    for c in changes:
+        match c:
+            case direction.Light():
+                last_is_light = True
+            case direction.Move():
+                last_is_light = False
+            case (
+                direction.Pose()
+                | direction.Link()
+                | direction.Exit()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
+    return last_is_light
+
+
+def _camera(
+    chapter: story.Chapter,
+    spans: list[tuple[float, float]],
+    onset: dict[int, tuple[float, float]],
+    tracks: list[Actor],
+    drawings: dict[str, cast.Drawing],
+    wide: set[str],
+    look_style: cast.Look,
+) -> tuple[tuple[float, Aim], ...]:
     """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
     something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
     beat's rest. A shot frames its host (a wide one: the part and its neighbours; a screen: its fields, inside
     the window), every other member wholly in view or out, or is not taken. Fields of two windows are two such
     shots, a half of the frame each. The film ends on the whole stage: the last picture is the mechanism."""
-    byid, keys, home = {a.id: a for a in tracks}, [], (WIDTH / 2, HEIGHT / 2, 1.0)
-    look = Timeline(0, (), (), None, tracks)
-    # a view's centre on one axis, slid to stay inside [lo, lo + size]; centred when it is wider
-    within = lambda c, half, lo, size: lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
+    byid = {a.id: a for a in tracks}
+    keys: list[tuple[float, Aim]] = []
+    home: View = (WIDTH / 2, HEIGHT / 2, 1.0)
+    look_tl = Timeline(0.0, (), (), look_style, tuple(tracks))
 
-    def aim(t, host, parts, tall=HEIGHT):
-        a, d = byid.get(host), drawings.get(host.split(":")[0])
-        if a is None or d is None:
+    # a view's centre on one axis, slid to stay inside [lo, lo + size]; centred when it is wider
+    def within(c: float, half: float, lo: float, size: float) -> float:
+        return lo + size / 2 if 2 * half >= size else min(max(c, lo + half), lo + size - half)
+
+    def aim(t: float, host: str, parts: list[str], tall: float = HEIGHT) -> View | None:
+        a = byid.get(host)
+        if a is None:
             return None
-        seen = {o.id: (o, ob) for o, ob, _ in scene(look, t)}
+        d = drawings.get(a.member)
+        if d is None:
+            return None
+        seen = {o.id: (o, ob) for o, ob, _ in scene(look_tl, t)}
         boxes = {i: ob for i, (_, ob) in seen.items()}
         hb = boxes.get(host) or place(a, t)
         box, k, part = hb, hb[2] / d.box[2], parts[-1]
         close, least = CLOSE, NEAR
-        if d.screen is not None and part in d.pivots:  # a screen is read: the fields and those around them, close
+        core: Box | None = None
+        if isinstance(d.screen, screens.Screen) and part in d.pivots:  # a screen is read: the fields and those around them, close
             x, y, w, h = functools.reduce(_union, (_extent(d, p) for p in parts))
             cxm, cym = SCREEN_CONTEXT
             box, close = (hb[0] + (x - cxm) * k, hb[1] + (y - cym) * k, (w + 2 * cxm) * k, (h + 2 * cym) * k), SCREEN_CLOSE
@@ -843,19 +1299,21 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             box = (hb[0] + (x0 - d.box[0]) * k, hb[1], (x1 - x0) * k, hb[3])
         inside = {host}
         for i, (o, ob) in seen.items():  # what rests in it is part of the shot
-            dock = docked(o, t)
-            if dock.split(".")[0] == host and (host not in wide or dock == f"{host}.{part}"):
-                box, _ = _union(box, _reach(o, t, ob, drawings[o.member], boxes)), inside.add(i)
-                core = _union(core, _reach(o, t, ob, drawings[o.member], boxes)) if d.screen is not None and part in d.pivots else None
+            dock_to = _docked_to(o, t)
+            if dock_to is not None and str(dock_to.host) == host and (host not in wide or str(dock_to) == f"{host}.{part}"):
+                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes))
+                inside.add(i)
+                if core is not None:
+                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes))
         if host not in wide and d.screen is None:
             box = _union(box, _reach(a, t, hb, d, boxes))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
-        if d.screen is not None and part in d.pivots and tall == HEIGHT:  # a half of a split frames as before
-            words = [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
-                     for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
-            return _read_close(z, least, tall, hb, core, words, others)
+        if isinstance(d.screen, screens.Screen) and core is not None and tall == HEIGHT:  # a half of a split frames as before
+            word_boxes = [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
+                          for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
+            return _read_close(z, least, tall, hb, core, word_boxes, others)
         while z >= least:
             vx, vy = WIDTH / (2 * z), tall / (2 * z)
             if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
@@ -865,95 +1323,197 @@ def _camera(chapter, spans, onset, tracks, drawings, wide) -> tuple:
             z /= 1.04  # a wider view, until whoever was cut is wholly in it
         return None
 
-    screen = lambda h: getattr(drawings.get(h.split(":")[0]), "screen", None) is not None
+    def is_screen(h: str) -> bool:
+        a = byid.get(h)
+        if a is None:
+            return False
+        d = drawings.get(a.member)
+        return d is not None and isinstance(d.screen, screens.Screen)
 
-    def hit(k):
+    def hit(k: int) -> dict[str, tuple[tuple[float, str], ...]] | None:
         """{host: ((when, part), ...)} for a sentence about one host's part (a drawing's last; a screen's every
         field) or an arrival in one, with that host's poses, or about fields of two windows; else None."""
         cs = chapter.sentences[k].changes
-        hs = [(onset[id(c)][1], c.who if c.verb == "point" else c.what.split(".")[0], c.what.split(".")[-1], c.verb)
-              for c in cs if c.verb == "point" or (c.verb == "move" and "." in c.what)]
+        hs: list[tuple[float, str, str]] = []
+        all_light = True
+        movers: set[str] = set()
+        for c in cs:
+            match c:
+                case direction.Light(who=who, part=part):
+                    hs.append((onset[id(c)][1], str(who), str(part)))
+                case direction.Move(who=who, to=to):
+                    all_light = False
+                    movers.add(str(who))
+                    match to:
+                        case direction.Dock(host=host, part=part) if part is not None:
+                            hs.append((onset[id(c)][1], str(host), str(part)))
+                        case direction.Dock(part=None) | direction.Home():
+                            pass
+                        case _ as never:
+                            assert_never(never)
+                case (
+                    direction.Pose()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    all_light = False
+                case _ as never:
+                    assert_never(never)
         if not hs or k == len(chapter.sentences) - 1:
             return None
-        out = {h: tuple((t, p) for t, o, p, _ in hs if o == h) for _, h, _, _ in hs}
-        if len(out) == 2 and all(map(screen, out)) and all(c.verb == "point" for c in cs):
+        out = {h: tuple((t, p) for t, o, p in hs if o == h) for _, h, _ in hs}
+        if len(out) == 2 and all(is_screen(h) for h in out) and all_light:
             return out
-        movers = {c.who for c in cs if c.verb == "move"}
-        ok = all((c.who if c.verb == "point" else c.what.split(".")[0]) == hs[-1][1] if c.verb in ("point", "move")
-                 else c.verb == "pose" and (c.who == hs[-1][1] or c.who in movers) for c in cs)
-        on_screen = screen(hs[-1][1])  # an arrival in a window is seen on the whole stage
-        return None if not ok or on_screen and movers else out if on_screen else {hs[-1][1]: (hs[-1][:1] + hs[-1][2:3],)}
+        last_host = hs[-1][1]
+        ok = True
+        for c in cs:
+            match c:
+                case direction.Light(who=who):
+                    if str(who) != last_host:
+                        ok = False
+                case direction.Move(to=to):
+                    match to:
+                        case direction.Dock(host=host):
+                            if str(host) != last_host:
+                                ok = False
+                        case direction.Home():
+                            ok = False
+                        case _ as never:
+                            assert_never(never)
+                case direction.Pose(who=who):
+                    if str(who) != last_host and str(who) not in movers:
+                        ok = False
+                case (
+                    direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    ok = False
+                case _ as never:
+                    assert_never(never)
+        on_screen = is_screen(last_host)  # an arrival in a window is seen on the whole stage
+        if not ok or (on_screen and movers):
+            return None
+        return out if on_screen else {last_host: ((hs[-1][0], hs[-1][2]),)}
 
-    def shots(k, about, last):
+    def shots(
+        k: int,
+        about: dict[str, tuple[tuple[float, str], ...]],
+        last: tuple[float, Aim] | None,
+    ) -> list[tuple[float, Aim | None]]:
         """A drawing's shot sets off once its change has landed. A screen's moves in the pause before its sentence
         with whatever glides there, to where that ends: both fields if they fit, else each in turn lit for READ,
         else none. A split is cut to once both windows rest (from the whole stage, if something glides first)."""
         (host, fields), *_ = about.items()
-        if not screen(host):
+        if not is_screen(host):
             return [(fields[-1][0] + LAND, aim(fields[-1][0] + CAMERA, host, [fields[-1][1]]))]  # after it lands
         ps = max(spans[k][0] - GAP + 0.05, last[0] if last else 0.0)
         glide = [m for a in tracks for m in a.moves if m.t1 > ps - 0.05 and m.t0 < spans[k][1]]
         travel = 0.0 if len(about) == 2 else CAMERA
         t = max([ps] + [m.t1 - travel for m in glide] + [byid[h].enter + ENTER - travel for h in about])
-        pre = [(ps, home)] if last and last[1] != home and any(m.t0 < t - 1e-6 for m in glide) else []
+        pre: list[tuple[float, Aim | None]] = [(ps, home)] if last and last[1] != home and any(m.t0 < t - 1e-6 for m in glide) else []
         if len(about) == 2:
-            halves = sorted((place(byid[h], t)[1], aim(t, h, [p for _, p in fs], HEIGHT / 2)) for h, fs in about.items())
-            return pre + [(t, tuple(v for _, v in halves))] if t + CAMERA < spans[k][1] and all(v for _, v in halves) else []
+            raw_halves = [(place(byid[h], t)[1], aim(t, h, [p for _, p in fs], HEIGHT / 2)) for h, fs in about.items()]
+            if t + CAMERA < spans[k][1] and all(v is not None for _, v in raw_halves):
+                valid = sorted((y, v) for y, v in raw_halves if v is not None)
+                return [*pre, (t, (valid[0][1], valid[1][1]))]
+            return []
         if both := aim(t + CAMERA, host, [p for _, p in fields]):
-            return pre + [(t, both)]
+            return [*pre, (t, both)]
         (t1, p1), (t2, p2) = fields[0], fields[-1]
         later = max(t2 - CAMERA, max(t1 + FADE, t + CAMERA) + READ)  # the second, once the first has been read
         one, two = aim(t + CAMERA, host, [p1]), aim(later + CAMERA, host, [p2])
         held = p1 != p2 and spans[k][1] - max(t2 + FADE, later + CAMERA) >= READ
-        return pre + [(t, one), (later, two)] if one and two and held else []
+        return [*pre, (t, one), (later, two)] if one is not None and two is not None and held else []
 
     ss = chapter.sentences
     first = {a: k for k in reversed(range(len(ss))) for c in ss[k].changes for a in _named(c)}
     for b in range(len(chapter.beats)):
         ks = [k for k, s in enumerate(ss) if s.beat == b]
-        hits = {k: h for k in ks if (h := hit(k))}
+        hits: dict[int, dict[str, tuple[tuple[float, str], ...]]] = {k: h for k in ks if (h := hit(k)) is not None}
         if not hits:
             continue
-        k0 = next((k for k in hits if [c.verb for c in ss[k].changes if c.verb in ("point", "move")][-1] == "point"), min(hits))
-        out, on, ended, host = [], None, False, set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
+        k0 = next((k for k in hits if _ends_with_light(ss[k].changes)), min(hits))
+        out: list[tuple[float, Aim]] = []
+        on: dict[str, tuple[tuple[float, str], ...]] | None = None
+        ended = False
+        host: set[str] = set(hits[k0])  # the beat's keys; the shot's hosts, while there is one
         for k in ks[ks.index(k0):]:
-            h, home_ = hits.get(k), [(max(spans[k][0] - GAP + 0.05, out[-1][0] if out else 0.0), home)]
-            sc = h is not None and all(map(screen, h))
+            h = hits.get(k)
+            home_: list[tuple[float, Aim]] = [(max(spans[k][0] - GAP + 0.05, out[-1][0] if out else 0.0), home)]
+            sc = h is not None and all(is_screen(x) for x in h)
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
-            stop = new or k != k0 and set(h or ()) != host and (ss[k].changes or k == len(ss) - 1)
+            stop = new or (k != k0 and set(h or ()) != host and (bool(ss[k].changes) or k == len(ss) - 1))
             if on and new:  # a newcomer needs the whole stage to arrive on
-                out, on = out + home_, None
+                out, on = [*out, *home_], None
             ended = ended or stop  # and after that only a screen's fields are read close again in this beat
-            mine = [(t, a) for t, a in shots(k, h, out[-1] if out else None) if a] if h and (sc or not ended) else []
-            if on and (stop or len(on) == 2 or sc and not mine) and not (mine and sc and all(map(screen, on))):
-                out, on = out + home_, None  # anything else is about the whole stage again; a split ends with its sentence
+            mine: list[tuple[float, Aim]] = (
+                [(t, a) for t, a in shots(k, h, out[-1] if out else None) if a is not None]
+                if h is not None and (sc or not ended)
+                else []
+            )
+            if on and (stop or len(on) == 2 or (sc and not mine)) and not (mine and sc and all(is_screen(x) for x in on)):
+                out, on = [*out, *home_], None  # anything else is about the whole stage again; a split ends with its sentence
             if mine:
-                out, on, host = out + mine, h, set(h)
+                assert h is not None
+                out, on, host = [*out, *mine], h, set(h)
         if on:  # the end is held on the whole stage
             out.append((spans[ks[-1]][1] + (0.05 if len(on) == 2 or b + 1 == len(chapter.beats) else REST * 0.6), home))
         keys += out
     return tuple(sorted(keys, key=lambda e: e[0]))
 
 
-def camera(timeline: Timeline, t: float) -> tuple:
+def camera(timeline: Timeline, t: float) -> Aim:
     """The camera at time t: centre and zoom, eased from where it was toward each new aim over CAMERA; or two
     of them, a half of the frame each. Into two halves it cuts, and out of them to the whole stage, moving on from
     there: no type is seen at two sizes at once."""
-    at, frm, to, start = (WIDTH / 2, HEIGHT / 2, 1.0), None, None, 0.0
+    at: Aim = (WIDTH / 2, HEIGHT / 2, 1.0)
+    frm: Aim | None = None
+    to: Aim | None = None
+    start = 0.0
     for when, aim in timeline.camera:
         if when > t + EPS:
             break
-        if to is not None:  # a new aim before the last was reached starts from where the camera is
+        if to is not None and frm is not None:  # a new aim before the last was reached starts from where the camera is
             at = _toward(frm, to, ease((when - start) / CAMERA))
-        frm, to, start = at if len(at) == len(aim) else aim if len(aim) == 2 else (WIDTH / 2, HEIGHT / 2, 1.0), aim, when
-    return at if to is None else _toward(frm, to, ease((t - start) / CAMERA))
+        frm = at if len(at) == len(aim) else aim if len(aim) == 2 else (WIDTH / 2, HEIGHT / 2, 1.0)
+        to, start = aim, when
+    return at if to is None or frm is None else _toward(frm, to, ease((t - start) / CAMERA))
 
 
-def _toward(p: tuple, q: tuple, u: float) -> tuple:
-    return tuple(_toward(a, b, u) if isinstance(a, tuple) else a + (b - a) * u for a, b in zip(p, q))
+def _toward_view(p: View, q: View, u: float) -> View:
+    return (p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u, p[2] + (q[2] - p[2]) * u)
 
 
-def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0: float, k: float, size: float) -> tuple:
+def _toward(p: Aim, q: Aim, u: float) -> Aim:
+    if len(p) == 2 and len(q) == 2:
+        return (_toward_view(p[0], q[0], u), _toward_view(p[1], q[1], u))
+    assert len(p) == 3 and len(q) == 3
+    return _toward_view(p, q, u)
+
+
+def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0: float, k: float, size: float) -> PosePoint:
     """A pointer on a part: the far end of its tip (the part its plan names) on the part's near edge, its
     body outside the part, at its least size. It points up, down, left or right, as it is drawn."""
     px, py, pw, ph = _extent(d, part) if part else d.box
@@ -967,23 +1527,32 @@ def _touch(d: cast.Drawing, part: str, md: cast.Drawing, tip: str, x0: float, y0
     return _framed(gx - (ex - cx) * mk, gy - (ey - cy) * mk, size, md.box[3] / md.box[2])
 
 
-def _framed(x, y, w, aspect):
+def _framed(x: float, y: float, w: float, aspect: float) -> PosePoint:
     """A resting place nudged wholly into the frame: one at the floor's size in a part at its host's
     edge would otherwise hang out of the picture."""
     h = w * aspect
     return (min(max(x, w / 2), WIDTH - w / 2), min(max(y, h / 2), HEIGHT - h / 2), w)
 
 
-def _type(code: story.Code, lines: str, start_frame: int, rel_t0: float, rel_t1: float, typed, rnd: random.Random, keys: list):
+def _type(
+    code: story.Code,
+    first: int,
+    last: int,
+    start_frame: int,
+    rel_t0: float,
+    rel_t1: float,
+    typed: tuple[tuple[int, ...], ...] | None,
+    rnd: random.Random,
+    keys: list[float],
+) -> tuple[tuple[int, ...], ...]:
     """Frames on which each character of the lines appears: a person's rhythm from a seed, sped up
     only as much as the sentence needs, computed relative to `start_frame` so shifts by whole frames
     never change the rhythm. Each shown character is one key, on a frame of its own."""
-    lo, _, hi = lines.partition("-")
-    rows = range(int(lo) - 1, int(hi or lo))
-    typed = [list(r) for r in typed] if typed else [[] for _ in code.lines]
-    steps = []  # (row, weight, is a key)
+    rows = range(first - 1, last)
+    typed_buf: list[list[int]] = [list(r) for r in typed] if typed else [[] for _ in code.lines]
+    steps: list[tuple[int, float, bool]] = []  # (row, weight, is a key)
     for r in rows:
-        text, typed[r] = code.lines[r], []
+        text, typed_buf[r] = code.lines[r], []
         indent = len(text) - len(text.lstrip())
         for i, ch in enumerate(text):
             if i < indent or ch == " ":  # indentation comes with the first character; a space is silent
@@ -992,20 +1561,21 @@ def _type(code: story.Code, lines: str, start_frame: int, rel_t0: float, rel_t1:
                 pause = TYPE_PAUSE if i == len(text) - 1 or ch in ",:;.)" else 1.0
                 steps.append((r, rnd.uniform(1 - TYPE_JITTER, 1 + TYPE_JITTER) * pause, True))
     pace = min(TYPE_PACE, (rel_t1 - rel_t0) / max(1e-9, sum(w for _, w, _ in steps)))
-    t, last, waiting = rel_t0, math.ceil(rel_t0 * FPS - EPS) - 1, []
+    t, last_frame = rel_t0, math.ceil(rel_t0 * FPS - EPS) - 1
+    waiting: list[int] = []
     for r, w, key in steps:
         waiting.append(r)
         if key:
-            last = max(last + 1, math.ceil(t * FPS - EPS))
-            frame_idx = start_frame + last
+            last_frame = max(last_frame + 1, math.ceil(t * FPS - EPS))
+            frame_idx = start_frame + last_frame
             keys.append(frame_idx / FPS)
             for rr in waiting:
-                typed[rr].append(frame_idx)
+                typed_buf[rr].append(frame_idx)
             waiting = []
         t += w * pace
     for rr in waiting:
-        typed[rr].append(start_frame + last)
-    return tuple(tuple(r) for r in typed)
+        typed_buf[rr].append(start_frame + last_frame)
+    return tuple(tuple(r) for r in typed_buf)
 
 
 # The moment: an actor's state at a time -----------------------------------------------------------
@@ -1052,6 +1622,10 @@ def docked(a: Actor, t: float) -> str:
     return next((m.dock for m in reversed(a.moves) if t >= m.t0 - EPS), "")
 
 
+def _docked_to(a: Actor, t: float) -> direction.Dock | None:
+    return next((m.dock_to for m in reversed(a.moves) if t >= m.t0 - EPS), None)
+
+
 def shifts(a: Actor, t: float, d: cast.Drawing) -> dict[str, cast.Shift]:
     """The parts' shifts at time t, eased between the pose before and the pose after. A piece that comes one
     at a time (a part some pose hides, that a sentence names) shows from its sentence on, whatever the pose
@@ -1089,16 +1663,17 @@ def _pieces(a: Actor, d: cast.Drawing) -> dict[str, float]:
     return out
 
 
-def scene(timeline: Timeline, t: float):
+def scene(timeline: Timeline, t: float) -> list[tuple[Actor, Box, float]]:
     """Everyone visible at time t: (actor, box, opacity), back to front. What `frame` draws and tests measure."""
     byid = {a.id: a for a in timeline.tracks}
-    out = []
+    out: list[tuple[Actor, Box, float]] = []
     for a in timeline.tracks:
         p = presence(a, t) if a.kind != "link" else 0.0
         if p > 0:
-            host = byid.get(docked(a, t).split(".")[0])
+            target = _docked_to(a, t)
+            host = byid.get(str(target.host)) if target is not None else None
             out.append((a, place(a, t), p * max(light(a, t), light(host, t) if host else 0.0)))
-    return sorted(out, key=lambda e: bool(docked(e[0], t)))  # members resting in another are drawn over it
+    return sorted(out, key=lambda e: _docked_to(e[0], t) is not None)  # members resting in another are drawn over it
 
 
 OUTLINE = 36  # grey levels a window's outline must stand off the paper to be declared: the test sees a step of more
@@ -1114,7 +1689,11 @@ SEEN = 0.0  # a window drawn at more than this opacity is declared: the test's r
             # threshold on each frame) read 16 of the loan desk's label words at 0.0115, one frame into its fade
 
 
-def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tuple]:
+def _round_box(b: Box) -> Box:
+    return (round(b[0], 1), round(b[1], 1), round(b[2], 1), round(b[3], 1))
+
+
+def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[Standing]:
     """A window (a screen) declared for all the time any of it can be read on screen (verifier/INTERFACE.md and
     the close-shot interface): (id, from, to, box, view, box at `to` or None), shown from `from` up to but not at
     `to`, each box its outline on the 1920x1080 frame as drawn, rising into place included, as if the frame had no
@@ -1125,30 +1704,30 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
     window covers over the piece."""
     if not any(getattr(drawings.get(a.member), "screen", None) is not None for a in timeline.tracks if a.kind == "drawing"):
         return []  # nothing to declare, and nothing more to do for a film without a window
-    seen = {}  # (id, half, halves) -> {frame: (box, whole)}
+    seen: dict[tuple[str, int, int], dict[int, tuple[Box, bool]]] = {}  # (id, half, halves) -> {frame: (box, whole)}
     for i in range(round(timeline.seconds * FPS)):
         t = i / FPS
         aim = camera(timeline, t)
-        views = aim if len(aim) == 2 else (aim,)
+        views: tuple[View, ...] = aim if len(aim) == 2 else (aim,)
         tall = HEIGHT / len(views)
         for a, box, op in scene(timeline, t):
             d = drawings.get(a.member)
-            if a.kind != "drawing" or d is None or d.screen is None or op <= SEEN:
+            if a.kind != "drawing" or d is None or not isinstance(d.screen, screens.Screen) or op <= SEEN:
                 continue
             level = max((_window(t, s, e) for s, e, _, _ in a.points if s - FADE < t < e + FADE), default=0.0)
             strong = outline_step(timeline.look, d.screen.app, a, t, op, level) >= OUTLINE
             rise = RISE * (1 - ease((t - a.enter) / ENTER))
             for j, (cx, cy, z) in enumerate(views):
                 b = (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] + rise - cy) * z, box[2] * z, box[3] * z)
-                if not _overlaps(b, (0, j * tall, WIDTH, tall)):
+                if not _overlaps(b, (0.0, j * tall, float(WIDTH), tall)):
                     continue
                 whole = strong and b[0] >= INSET and b[0] + b[2] <= WIDTH - INSET and b[1] >= j * tall + INSET \
                     and b[1] + b[3] <= (j + 1) * tall - INSET
                 seen.setdefault((a.id, j, len(views)), {})[i] = (b, whole)
-    out = []
+    out: list[Standing] = []
     for (who, j, n), frames_ in seen.items():
-        half = (0.0, j * HEIGHT / n, float(WIDTH), HEIGHT / n)
-        view = half if n == 2 else None
+        half: Box = (0.0, j * HEIGHT / n, float(WIDTH), HEIGHT / n)
+        view: Box | None = half if n == 2 else None
         idx = sorted(frames_)
         k = 0
         while k < len(idx):  # runs of consecutive frames
@@ -1156,27 +1735,31 @@ def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[tupl
             while e + 1 < len(idx) and idx[e + 1] == idx[e] + 1:
                 e += 1
             run = idx[k:e + 1]
-            box = lambda i: frames_[i][0] if i in frames_ else _ahead(frames_, i)
-            loose, m = [], 0
+
+            def box_at(frame_i: int) -> Box:
+                return frames_[frame_i][0] if frame_i in frames_ else _ahead(frames_, frame_i)
+
+            loose: list[int] = []
+            m = 0
             while m < len(run):  # whole stretches: still, whole and strong for a tenth of a second or more
                 q = m
                 while q + 1 < len(run) and frames_[run[m]][1] and frames_[run[q + 1]][1] and \
-                        max(abs(p - r) for p, r in zip(box(run[m]), box(run[q + 1]))) <= 1.0:
+                        max(abs(p - r) for p, r in zip(box_at(run[m]), box_at(run[q + 1]))) <= 1.0:
                     q += 1
                 if frames_[run[m]][1] and q - m + 1 >= 3:
-                    out.append((who, run[m] / FPS, (run[q] + 1) / FPS, tuple(round(v, 1) for v in box(run[m])), view, None))
+                    out.append((who, run[m] / FPS, (run[q] + 1) / FPS, _round_box(box_at(run[m])), view, None))
                 else:
                     loose += run[m:q + 1]
                 m = q + 1
-            for piece in _lines(loose, box, half):
-                a, b = piece[0], piece[-1] + 1
-                frm, to = box(a), box(b)
+            for piece in _lines(loose, box_at, half):
+                a_f, b_f = piece[0], piece[-1] + 1
+                frm, to = box_at(a_f), box_at(b_f)
                 still = max(abs(p - r) for p, r in zip(frm, to)) <= 0.05
                 x0, y0 = max(min(frm[0], to[0]), half[0]), max(min(frm[1], to[1]), half[1])
                 x1 = min(max(frm[0] + frm[2], to[0] + to[2]), half[0] + half[2])
                 y1 = min(max(frm[1] + frm[3], to[1] + to[3]), half[1] + half[3])
-                out.append((who, a / FPS, b / FPS, tuple(round(v, 1) for v in frm),
-                            tuple(round(v, 1) for v in (x0, y0, x1 - x0, y1 - y0)), None if still else tuple(round(v, 1) for v in to)))
+                out.append((who, a_f / FPS, b_f / FPS, _round_box(frm),
+                            _round_box((x0, y0, x1 - x0, y1 - y0)), None if still else _round_box(to)))
             k = e + 1
     return sorted(out, key=lambda e: (e[1], e[0]))
 
@@ -1198,16 +1781,17 @@ def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level
     return op * (1 - (1 - _pointed(look)) * level) * abs(_luma(look.colours["paper"]) - _luma(frame))
 
 
-def _ahead(frames_: dict, i: int) -> tuple:
+def _ahead(frames_: dict[int, tuple[Box, bool]], i: int) -> Box:
     """The box one frame past the last one drawn: where the line it was on puts it."""
     last, before = frames_[i - 1][0], frames_.get(i - 2, frames_[i - 1])[0]
-    return tuple(2 * p - q for p, q in zip(last, before))
+    return (2 * last[0] - before[0], 2 * last[1] - before[1], 2 * last[2] - before[2], 2 * last[3] - before[3])
 
 
-def _lines(frames_: list[int], box, half: tuple) -> list[list[int]]:
+def _lines(frames_: list[int], box: Callable[[int], Box], half: Box) -> list[list[int]]:
     """Consecutive frames cut into pieces, each as long as a straight line from its first box to the box just past
     its last puts every point of the window seen on a frame of it within STRAIGHT px of where it is drawn."""
-    out, k = [], 0
+    out: list[list[int]] = []
+    k = 0
     while k < len(frames_):
         e = k
         while e + 1 < len(frames_) and frames_[e + 1] == frames_[e] + 1 and _straight(frames_[k:e + 2], box, half):
@@ -1217,13 +1801,25 @@ def _lines(frames_: list[int], box, half: tuple) -> list[list[int]]:
     return out
 
 
-def _straight(piece: list[int], box, half: tuple) -> bool:
+def _straight(piece: list[int], box: Callable[[int], Box], half: Box) -> bool:
     a, b = piece[0], piece[-1] + 1
     frm, to = box(a), box(b)
-    return all(_off(tuple(p + (r - p) * (i - a) / (b - a) for p, r in zip(frm, to)), box(i), half) <= STRAIGHT for i in piece)
+    return all(
+        _off(
+            (
+                frm[0] + (to[0] - frm[0]) * (i - a) / (b - a),
+                frm[1] + (to[1] - frm[1]) * (i - a) / (b - a),
+                frm[2] + (to[2] - frm[2]) * (i - a) / (b - a),
+                frm[3] + (to[3] - frm[3]) * (i - a) / (b - a),
+            ),
+            box(i),
+            half,
+        ) <= STRAIGHT
+        for i in piece
+    )
 
 
-def _off(said: tuple, drawn: tuple, half: tuple) -> float:
+def _off(said: Box, drawn: Box, half: Box) -> float:
     """How far, in px, a point of the window that can be seen (inside `half`) is put by the declared box from where
     the drawn box has it: what a label read on screen is checked against. A zoom moves the box's edges far past the
     frame much faster than anything that can be read."""
@@ -1264,7 +1860,8 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
         poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
         values=tuple((s, never(e), v) for s, e, v in a.values if on(s)),
         points=tuple((s, math.inf if e > b else e, p, v) for s, e, p, v in a.points if on(s)),
-        light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)), marks=tuple(x if len(x) == 2 else (*x[:2], math.inf if x[2] > b else x[2]) for x in a.marks if on(x[0])),
+        light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)),
+        marks=tuple(x if len(x) == 2 else (x[0], x[1], math.inf if x[2] > b else x[2]) for x in a.marks if on(x[0])),
         typed=tuple(tuple(x if x < f else 10 ** 9 for x in r) for r in a.typed),
         fills=tuple(x for x in a.fills if on(x[0])), away=tuple((s, never(u)) for s, u in a.away if on(s)))
         for a in tl.tracks if on(a.enter))
@@ -1276,15 +1873,17 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     views, one above the other, each drawing only what it shows."""
     t, look = i / FPS, timeline.look
     seen, aim = scene(timeline, t), camera(timeline, t)
-    views, out = aim if len(aim) == 2 else (aim,), []
+    views: tuple[View, ...] = aim if len(aim) == 2 else (aim,)
+    out: list[str] = []
     for j, (cx, cy, z) in enumerate(views):
         tall = HEIGHT / len(views)
         sight = (cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z)  # the stage this view shows
         here = [e for e in seen if len(views) == 1 or _overlaps(e[1], sight)]
         boxes = {a.id: b for a, b, _ in here}
         body = [_link(a, t, boxes[a.ends[0]], boxes[a.ends[1]], look.colours) for a in timeline.tracks
-                if a.kind == "link" and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join
-        top, taken = [], []  # values: over everything, so what comes to rest in a member never covers its words;
+                if a.kind == "link" and len(a.ends) == 2 and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join
+        top: list[str] = []
+        taken: list[Box] = []  # values: over everything, so what comes to rest in a member never covers its words;
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             body.append(_code(a, t, i, box, op, look.colours, look) if a.kind == "code" else
                         _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken))
@@ -1518,7 +2117,7 @@ def _label_words(a: Actor, t: float, d: cast.Drawing) -> tuple[str, str, float]:
     for s1, v1 in sorted([(s, v) for s, _, v in a.values] + [(s, v) for s, _, p, v in a.points if v and _in_label(d, p)]):
         if s1 <= t + EPS and not set(v1.split()) <= set(v.split()):  # words it already shows are not news
             s, v = s1, v1
-    name = a.id.partition(":")[2]
+    name = a.name or ""
     return (name, _strip(name, v), ease((t - s) / FADE)) if name else (v, "", 0.0)
 
 
@@ -1532,20 +2131,47 @@ def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, flo
     return list(out.values())
 
 
-def _legible(d: cast.Drawing, a: str, changes) -> float:
+def _legible(d: cast.Drawing, inst: direction.InstanceName, changes: Sequence[tuple[int, direction.Direction]]) -> float:
     """The least width in px at which a labelled member's words are set at TEXT_MIN: 0 for one with none."""
-    said = [_thin(c.value) for _, c in changes if c.who == a and c.value and
-            (c.verb == "pose" or c.verb == "point" and _in_label(d, c.what))]
-    name = a.partition(":")[2]
-    if not d.label or not (name or said):
+    said: list[str] = []
+    for _, c in changes:
+        match c:
+            case direction.Pose(who=who, value=value):
+                if who == inst and value:
+                    said.append(_thin(value))
+            case direction.Light(who=who, part=part, value=value):
+                if who == inst and value and _in_label(d, part):
+                    said.append(_thin(value))
+            case (
+                direction.Move()
+                | direction.Link()
+                | direction.Exit()
+                | direction.Type()
+                | direction.Mark()
+                | direction.Hold()
+                | direction.Show()
+                | direction.Hide()
+                | direction.Dim()
+                | direction.LightInDiagram()
+                | direction.Draw()
+                | direction.MoveInDiagram()
+                | direction.Tint()
+                | direction.Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
+    name = inst.name or ""
+    if d.label is None or not (name or said):
         return 0.0
-    grown = min((math.prod(q.get(p, cast.Shift()).scale for p in [d.label[0]] + [p for p in d.nesting if _under(d, d.label[0], p)])
+    label = d.label
+    grown = min((math.prod(q.get(p, cast.Shift()).scale for p in [label[0]] + [p for p in d.nesting if _under(d, label[0], p)])
                  for q in d.poses.values()), default=1.0)  # a pose that shrinks the label shrinks its type
     shown = [(name, _strip(name, v)) for v in ["", *said]] if name else [(v, "") for v in said]
-    return TEXT_MIN / grown / min(_label_font(d.label, *w) for w in shown) * d.box[2]
+    return TEXT_MIN / grown / min(_label_font(label, *w) for w in shown) * d.box[2]
 
 
-def _label_font(label, name: str, value: str) -> float:
+def _label_font(label: tuple[str, float, float, float, float], name: str, value: str) -> float:
     """The smallest type cast._words sets in a label, in drawing units: its sizing, read back."""
     _, _, _, w, h = label
     n1, n2 = max(len(name), 1), len(value)

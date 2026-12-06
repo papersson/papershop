@@ -5,10 +5,37 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+from typing import assert_never
 
 import pytest
 
 from film import checked, lint, make, score
+from film.direction import (
+    DiagramId,
+    Dim,
+    Direction,
+    Dock,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    InstanceName,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    MemberId,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    PoseName,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from test_polish import copy, edit, voice  # noqa: F401  (voice: the pool replaced by a steady synthetic one)
 
 
@@ -106,10 +133,23 @@ def test_a_figures_texts_and_values_count_as_a_stage_members_do(tmp_path, voice)
     assert score.smallest_text(lint.seen(film)) == 35
 
 
+def _is_look_for(c: Direction, part: str) -> bool:
+    match c:
+        case LightInDiagram(parts=parts):
+            return parts == (part,)
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+            | Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
 def test_a_figures_parts_at_full_strength_count_and_a_look_quiets_them(tmp_path, voice):
     film = _figure_film(tmp_path)
     s = lint.seen(film)[0]
-    k = next(k for k, x in enumerate(s.ch.sentences) if any(c.verb == "f.look" and c.what == "synack_label" for c in x.changes))
+    k = next(k for k, x in enumerate(s.ch.sentences) if any(_is_look_for(c, "synack_label") for c in x.changes))
     at = lambda k: s.tl.sentences[k][0] + 0.8 * (s.tl.sentences[k][1] - s.tl.sentences[k][0])
     assert 1 <= score._figure_lit(s, at(k)) < score._figure_lit(s, at(k - 1))
     assert score.most_lit([s]) >= max(score._figure_lit(s, at(j)) for j in range(len(s.ch.sentences)))
@@ -365,11 +405,13 @@ def test_an_addition_saved_into_the_baseline_stays_left_out_in_every_later_round
 
 def test_a_change_is_only_about_an_addition_when_everything_it_touches_is_named():
     """Breaker 33, F2: a link or a move from a named member to an old one touches the old one: it counts."""
-    from film.story import Change
-    assert score._only(Change("pose", "new", "up"), {"new"}) and score._only(Change("point", "new", "slot"), {"new"})
-    assert not score._only(Change("link", "new", "old"), {"new"}) and score._only(Change("link", "new", "old"), {"new", "old"})
-    assert not score._only(Change("move", "new", "old.slot"), {"new"}) and score._only(Change("move", "new", "home"), {"new"})
-    assert not score._only(Change("f.look", "fig", "a, b"), {"a"}) and score._only(Change("f.draw", "fig", "a"), {"a"})
+    new, old = InstanceName(MemberId("new")), InstanceName(MemberId("old"))
+    assert score._only(Pose(new, PoseName("up")), {"new"}) and score._only(Light(new, PartName("slot")), {"new"})
+    assert not score._only(Link(new, old), {"new"}) and score._only(Link(new, old), {"new", "old"})
+    assert not score._only(Move(new, Dock(old, PartName("slot"))), {"new"}) and score._only(Move(new, Home()), {"new"})
+    assert not score._only(LightInDiagram(DiagramId("fig"), (PartName("a"), PartName("b"))), {"a"}) and score._only(
+        Draw(DiagramId("fig"), (PartName("a"),)), {"a"}
+    )
 
 
 def test_a_new_group_named_as_added_never_hides_a_part_the_film_had(tmp_path, voice):
@@ -392,7 +434,24 @@ def test_a_figures_part_named_as_added_is_not_lit_and_its_own_changes_are_not_co
     parts = {p for _, fig in s.tl.figures for p in fig.parts}
     assert parts <= set(score.ids(seens))
     assert score.most_lit(seens, parts) < score.most_lit(seens)
-    only = {c.what.strip() for x in s.ch.sentences for c in x.changes if c.verb == "f.draw" and "," not in c.what}
+    only: set[PartName] = set()
+    mixed: LightInDiagram | None = None
+    for x in s.ch.sentences:
+        for c in x.changes:
+            match c:
+                case Draw(parts=draw_parts):
+                    if len(draw_parts) == 1:
+                        only.add(draw_parts[0])
+                case LightInDiagram(parts=look_parts):
+                    if len(look_parts) > 1 and mixed is None:
+                        mixed = c
+                case (
+                    Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+                    | Show() | Hide() | Dim() | MoveInDiagram() | Tint() | Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
     assert only and score.busiest_ten(seens, only) < score.busiest_ten(seens)
-    mixed = next(c for x in s.ch.sentences for c in x.changes if c.verb == "f.look" and "," in c.what)
-    assert not score._only(mixed, {mixed.what.split(",")[0].strip()})  # a look at another part as well still counts
+    assert mixed is not None
+    assert not score._only(mixed, {mixed.parts[0]})  # a look at another part as well still counts

@@ -16,8 +16,30 @@ import sys
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import assert_never
 
 from . import screens, story
+from .direction import (
+    Dim,
+    Direction,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    InstanceName,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    MemberId,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from .pictures import stage
 from .pictures.stage import FPS, HEIGHT, WIDTH
 
@@ -193,8 +215,9 @@ class Seen:
             self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])})
         return self._read[i]
 
-    def screen(self, who: str) -> bool:
-        return getattr(self.drawings.get(who.split(":")[0]), "screen", None) is not None
+    def screen(self, who: MemberId | InstanceName | str) -> bool:
+        member = who.member if isinstance(who, InstanceName) else who
+        return getattr(self.drawings.get(member), "screen", None) is not None
 
     def sentence_at(self, t: float) -> int:
         """The sentence spoken at t; in a pause, the one that comes next; after the last, the last."""
@@ -209,8 +232,21 @@ class Seen:
     def when(self, t: float) -> str:
         return f"{self.start + t:.2f} s"
 
-    def word(self, k: int, c: story.Change) -> str:
-        return self.ch.sentences[k].words[c.word] if c.word is not None else self.ch.sentences[k].words[0]
+    def word(self, k: int, c: Direction) -> str:
+        return self.ch.sentences[k].words[c.cue] if c.cue is not None else self.ch.sentences[k].words[0]
+
+
+def _as_light(d: Direction) -> Light | None:
+    match d:
+        case Light():
+            return d
+        case (
+            Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return None
+        case _ as never:
+            assert_never(never)
 
 
 def _close(aim) -> bool:
@@ -227,31 +263,33 @@ def unread(s: Seen, excuse_late: bool = False, screens_only: bool = False) -> li
     tl, out = s.tl, []
     for k, (s0, s1) in enumerate(tl.sentences):
         cs = s.ch.sentences[k].changes
-        if screens_only and (not cs or any(c.verb != "point" or not s.screen(c.who) for c in cs)):
+        lights = [p for c in cs if (p := _as_light(c)) is not None]
+        if screens_only and (not cs or len(lights) != len(cs) or any(not s.screen(c.who.member) for c in lights)):
             continue
-        points = [c for c in cs if c.verb == "point" and c.who in s.byid]
+        points = [c for c in lights if str(c.who) in s.byid]
         for c in points:
-            a, d = s.byid[c.who], s.drawings[s.byid[c.who].member]
-            onset = next((p[0] for p in a.points if p[2] == c.what and abs(p[1] - s1 - stage.FADE) < 1e-6), None)
+            who = str(c.who)
+            a, d = s.byid[who], s.drawings[s.byid[who].member]
+            onset = next((p[0] for p in a.points if p[2] == c.part and abs(p[1] - s1 - stage.FADE) < 1e-6), None)
             if onset is None or excuse_late and onset > s1 - stage.READ - stage.FADE:
                 continue
-            lit = _lit(s, a, d, c.what, onset, s1 + stage.GAP)
+            lit = _lit(s, a, d, c.part, onset, s1 + stage.GAP)
             if lit >= stage.READ - 1e-9:
                 continue
             words, kind = s.ch.sentences[k].words, "field" if d.screen is not None else "part"
             said = f'"{s.word(k, c)}"'
-            if c.word is not None and c.word == len(words) - 1:
+            if c.cue is not None and c.cue == len(words) - 1:
                 why, fix = f"because {said} is the sentence's last word", "say it earlier in the sentence"
             elif onset > s1 - stage.READ - stage.FADE:
                 why, fix = f"because the sentence ends {s1 - onset:.2f} s after {said}", \
                     "say it earlier in the sentence, or give the sentence more words after it"
             elif sum(p.who == c.who for p in points) > 2:
-                why, fix = f"one of {sum(p.who == c.who for p in points)} parts of {c.who} in one sentence", \
+                why, fix = f"one of {sum(p.who == c.who for p in points)} parts of {who} in one sentence", \
                     "point at two at most in a sentence"
             else:
                 why, fix = "the camera does not show it whole that long", ""
-            out.append(Finding(k, onset, "read", f"{c.who}.{c.what}",
-                               f"the {kind} {c.who}.{c.what} is lit in view for {lit:.2f} s of the {stage.READ} s it needs, {why}", fix))
+            out.append(Finding(k, onset, "read", f"{who}.{c.part}",
+                               f"the {kind} {who}.{c.part} is lit in view for {lit:.2f} s of the {stage.READ} s it needs, {why}", fix))
     return out
 
 
@@ -308,7 +346,7 @@ def left_early(s: Seen) -> list[Finding]:
     for t, aim in s.keys:
         k = s.sentence_at(t)
         s0, s1 = s.tl.sentences[k]
-        turn = sum(c.verb == "point" for c in s.ch.sentences[k].changes) > 1 and _about(s, k, aim, t + stage.CAMERA)
+        turn = sum(_as_light(c) is not None for c in s.ch.sentences[k].changes) > 1 and _about(s, k, aim, t + stage.CAMERA)
         if s0 < t < s1 - 1 / FPS and _close(stage.camera(s.tl, t)) and not _same(stage.camera(s.tl, t), aim) and not turn:
             out.append(Finding(k, t, "close", "camera", f"the camera leaves its close shot at {s.when(t)}, "
                                f"{s1 - t:.2f} s before the sentence ends" + _cause(s, k, t), _cause_fix(s, k, t)))
@@ -327,7 +365,7 @@ def _cause_fix(s: Seen, k: int, t: float) -> str:
     nxt = s.ch.sentences[k + 1]
     c = next(c for c in nxt.changes if who in stage._named(c))
     return (f"give that change an @word later in the next sentence, so {who} comes in under its own words"
-            if c.word is None or c.word == 0 else f"name {who} later in the next sentence")
+            if c.cue is None or c.cue == 0 else f"name {who} later in the next sentence")
 
 
 def _newcomer(s: Seen, k: int) -> str:
@@ -355,8 +393,9 @@ def restless(s: Seen, every: bool = True) -> list[Finding]:
         moves = sorted({round(t, 3) for t, aim in s.keys if start < t <= s1 and len(aim) == 3})
         if every:  # keys a few frames apart are one movement: the camera has hardly set off before it turns
             moves = [m for j, m in enumerate(moves) if not j or m - moves[j - 1] >= SWERVE]
-        pts = [c for c in s.ch.sentences[k].changes]
-        two = len(pts) == 2 and all(c.verb == "point" and s.screen(c.who) for c in pts) and len({c.who for c in pts}) == 1
+        pts = s.ch.sentences[k].changes
+        lights = [p for c in pts if (p := _as_light(c)) is not None]
+        two = len(pts) == 2 and len(lights) == 2 and all(s.screen(c.who.member) for c in lights) and len({c.who for c in lights}) == 1
         if len(moves) > 1 + two:
             out.append(Finding(k, moves[1], "moves", "camera", f"the camera moves {len(moves)} times for this sentence "
                                f"(at {', '.join(f'{s.start + m:.2f}' for m in moves)} s)", _restless_fix(s, k, moves)))
@@ -430,7 +469,7 @@ def early(s: Seen) -> list[Finding]:
                 k = s.sentence_at(t1)
                 change = next((c for c in s.ch.sentences[k].changes if a.id in stage._named(c)), None)
                 fix = "give its change an @word, so it comes on its own word after the camera has stopped" \
-                    if change is not None and change.word is None else ""
+                    if change is not None and change.cue is None else ""
                 out.append(Finding(k, t0, "arrives", a.id, f"{a.id} {what} at {s.when(t0)} to {s.when(t1)} while the camera "
                                    f"moves", fix))
     return out
@@ -490,7 +529,11 @@ def small_screen(s: Seen, excuse_two: bool = False) -> list[Finding]:
     let two windows a sentence is about share the frame."""
     out, tl = [], s.tl
     for k, (s0, s1) in enumerate(tl.sentences):
-        about = {c.who for c in s.ch.sentences[k].changes if c.verb == "point" and s.screen(c.who) and c.who in s.byid}
+        about = {
+            str(p.who)
+            for c in s.ch.sentences[k].changes
+            if (p := _as_light(c)) is not None and s.screen(p.who.member) and str(p.who) in s.byid
+        }
         if not about or excuse_two and len(about) > 1:
             continue
         for who in sorted(about):

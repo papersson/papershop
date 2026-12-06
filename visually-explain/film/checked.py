@@ -36,12 +36,37 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING, assert_never
 
 import numpy as np
 
 from . import screens, story
-from .pictures import stage
+from .direction import (
+    Dim,
+    Direction,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
+from .pictures import figure as runtime, stage
 from .pictures.stage import FPS, HEIGHT, WIDTH
+
+if TYPE_CHECKING:
+    from .lint import Seen
+
+type FindingTuple = tuple[int, float, str, str, str, str]
 
 # The test's numbers (verifier/checks.py, frozen), and the margin lint keeps from each.
 EMPTY = 0.002 * 1.5       # checks.EMPTY: a frame under 0.2 % drawn is empty; lint calls under 0.3 % empty
@@ -491,16 +516,16 @@ def _excused(seens, text: tuple, frame: int) -> bool:
     return False
 
 
-def unseen(seens) -> list[tuple]:
+def unseen(seens: list[Seen]) -> list[FindingTuple]:
     """A window on screen that the film never declares whole: then nothing of it is declared (a loose entry needs a
     whole one of its window), and every label of it that holds a later term counts as shown early."""
     from . import folder
     whole = {e["window"] for e in declared(seens) if folder.whole(e)}
-    out = []
+    out: list[FindingTuple] = []
     for first, s in _firsts(seens):
         for k, sen in enumerate(s.ch.sentences):
             for w in sorted({a for c in sen.changes for a in stage._named(c)}):
-                if w in s.byid and s.screen(w) and w not in whole and all(f[3] != w for f in out):
+                if w in s.byid and s.screen(s.byid[w].member) and w not in whole and all(f[3] != w for f in out):
                     out.append((first + k, s.start + s.tl.sentences[k][0], "unseen", w, f"the window {w} is never shown "
                                 "whole and still, so none of it is declared; its labels count as words on screen",
                                 "show this window whole once, standing still, before or after closing in: the film's "
@@ -513,50 +538,140 @@ def unseen(seens) -> list[tuple]:
 SEEN_FROM, SEEN_TO = 0.3, 0.95  # the judges of "the picture matches the words" look at a frame taken between 30 % and
                                 # 95 % of each sentence (the figure's breaker, build/break-figure/2-round3/REPORT.md)
 LANDED = 0.5  # of that part of a sentence, at the least, every one of the sentence's changes has landed in
-LANDS = {"pose": stage.POSE, "point": stage.FADE, "link": stage.LINK, "exit": stage.EXIT, "mark": stage.FADE,
-         "move": 0.0}  # s from its word to where a stage change has landed (a move arrives on its word); typing lands
-                       # with its last character (`_typed`), and a hold changes nothing
 
 
-def late(seens) -> list[tuple]:
+def _late_label(d: Direction) -> str:
+    """The word the `late` finding prints for this direction; used only for output text, never branched on."""
+    match d:
+        case Pose():
+            return "pose"
+        case Light():
+            return "point"
+        case Move():
+            return "move"
+        case Link():
+            return "link"
+        case Exit():
+            return "exit"
+        case Type():
+            return "typing"
+        case Mark():
+            return "mark"
+        case Hold():
+            return "hold"
+        case Show():
+            return "show"
+        case Hide():
+            return "hide"
+        case Dim():
+            return "quiet"
+        case LightInDiagram():
+            return "look"
+        case Draw():
+            return "draw"
+        case MoveInDiagram():
+            return "move"
+        case Tint():
+            return "tint"
+        case Write():
+            return "write"
+        case _ as never:
+            assert_never(never)
+
+
+def _late_fix(d: Direction) -> str:
+    match d:
+        case Type():
+            return "type fewer lines in this sentence, or give the sentence more words after them"
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Mark() | Hold()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return "tie it to an earlier word, give it no word so it starts with the sentence, or say the word earlier"
+        case _ as never:
+            assert_never(never)
+
+
+def _event_landed(e: runtime.Event) -> float:
+    match e.direction:
+        case LightInDiagram():
+            return e.t0 + stage.FOCUS
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+            return e.t1
+        case _ as never:
+            assert_never(never)
+
+
+def late(seens: list[Seen]) -> list[FindingTuple]:
     """A change that lands so late in its sentence that a frame taken between SEEN_FROM and SEEN_TO of it more likely
     shows it before or while it happens: every sentence's changes, stage and figure alike, landed for less than
     LANDED of that part. One finding a sentence, on the change that lands last."""
-    out = []
+    out: list[FindingTuple] = []
     for first, s in _firsts(seens):
         if not s.spoken:
             continue
-        events = getattr(s.tl, "events", ())
+        events: tuple[runtime.Event, ...] = getattr(s.tl, "events", ())
         for k, (s0, s1) in enumerate(s.tl.sentences):
             sen, length_ = s.ch.sentences[k], s1 - s0
-            lands = []  # (when it has landed, verb, who, its word)
+            lands: list[tuple[float, str, str, str | None, Direction]] = []
             for e in (e for e in events if e.sentence == k):  # a look is held to its sentence's end: it lands in FOCUS
-                c = next((c for c in sen.changes if c.verb == "f." + e.verb and c.who == e.figure and
-                          tuple(c.what.split(">")[0].split(",")) == e.parts), None)
-                lands.append((e.t0 + stage.FOCUS if e.verb == "look" else e.t1, e.verb, e.figure,
-                              s.word(k, c) if c is not None and c.word is not None else None))
+                matched = next((c for c in sen.changes if c == e.direction), None)
+                word = s.word(k, matched) if matched is not None and matched.cue is not None else None
+                lands.append((_event_landed(e), _late_label(e.direction), e.direction.diagram, word, e.direction))
             for c in sen.changes:
-                if c.verb in LANDS and c.who in s.byid:
-                    at = s0 + (s.spoken[k].starts[c.word] if c.word is not None else 0.0)
-                    typed = c.verb == "point" and c.value and s.screen(c.who)
-                    lands.append((at + (stage.TYPE_FIELD if typed else LANDS[c.verb]), c.verb, c.who,
-                                  s.word(k, c) if c.word is not None else None))
-                elif c.verb == "type" and c.who in s.byid:
-                    lands.append((_typed(s, k, c), "typing", c.who, s.word(k, c) if c.word is not None else None))
+                match c:
+                    case Pose(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            lands.append((at + stage.POSE, _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Light(who=who_inst, value=value, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            typed = bool(value) and s.screen(who_inst.member)
+                            lands.append((at + (stage.TYPE_FIELD if typed else stage.FADE), _late_label(c), who,
+                                          s.word(k, c) if cue is not None else None, c))
+                    case Move(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            lands.append((at, _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Link(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            lands.append((at + stage.LINK, _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Exit(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            lands.append((at + stage.EXIT, _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Mark(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            at = s0 + (s.spoken[k].starts[cue] if cue is not None else 0.0)
+                            lands.append((at + stage.FADE, _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Type(who=who_inst, cue=cue):
+                        who = str(who_inst)
+                        if who in s.byid:
+                            lands.append((_typed(s, k, c), _late_label(c), who, s.word(k, c) if cue is not None else None, c))
+                    case Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                        pass
+                    case _ as never:
+                        assert_never(never)
             if not lands or length_ <= 0:
                 continue
             a, b = s0 + SEEN_FROM * length_, s0 + SEEN_TO * length_
-            last = max(lands)
+            last = max(lands, key=lambda item: (item[0], item[1], item[2], "" if item[3] is None else item[3]))
             share = min(max((b - last[0]) / (b - a), 0.0), 1.0)
             if share < LANDED:
-                when, verb, who, word = last
+                when, verb, who, word, d = last
                 on = f'on "{word}"' if word else "with the sentence"
                 landed = f"has landed only {s1 - when:.2f} s before the sentence ends" if when <= s1 else \
                     f"lands {when - s1:.2f} s after the sentence ends"
                 out.append((first + k, s.start + when, "late", who, f"{who}'s {verb} {on} {landed}: a frame from its middle on shows it "
-                            f"finished {share:.0%} of the time", "type fewer lines in this sentence, or give the sentence "
-                            "more words after them" if verb == "typing" else "tie it to an earlier word, give it no word "
-                            "so it starts with the sentence, or say the word earlier"))
+                            f"finished {share:.0%} of the time", _late_fix(d)))
     return out
 
 
@@ -575,23 +690,22 @@ CROWD_PARTS, CROWD_WORDS = 7, 12  # parts a figure's earlier sentences showed, a
 FULL = 0.8  # a part at this strength or more is at full strength: neither quiet nor on its way
 
 
-def crowded(seens) -> list[tuple]:
+def crowded(seens: list[Seen]) -> list[FindingTuple]:
     """In a figure beat, what earlier sentences built that this one is not about, left at full strength: the parts
     the drawing starts hidden and a show brought in, not named by the sentence, over SEEN_FROM to SEEN_TO of it
     (the median of five moments). A `look` quiets the rest only while its sentence lasts, so what was built comes
     back. The stage needs no such rule: every member a sentence does not change goes quiet."""
-    from .pictures import figure as runtime
     from . import figure as notation
-    out = []
+    out: list[FindingTuple] = []
     for first, s in _firsts(seens):
         figs, tracks = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ()))
         for k, (s0, s1) in enumerate(s.tl.sentences):
-            events = [e for e in getattr(s.tl, "events", ()) if e.sentence == k]
+            events: list[runtime.Event] = [e for e in getattr(s.tl, "events", ()) if e.sentence == k]
             if not events:
                 continue
-            fid = events[0].figure
+            fid = events[0].direction.diagram
             fig, tr = figs[fid], tracks[fid]
-            named = {p.strip() for e in events for p in e.parts}
+            named = {p for e in events for p in runtime.event_parts(e.direction)}
             counts = []
             for u in (0.3, 0.45, 0.6, 0.75, 0.9):
                 mo = runtime.moment(fig, tr, s0 + u * (s1 - s0))
@@ -617,15 +731,14 @@ def crowded(seens) -> list[tuple]:
     return out
 
 
-def _typed(s, k: int, c) -> float:
+def _typed(s: Seen, k: int, c: Type) -> float:
     """When sentence k's typing of a code block's lines has landed: its last character's frame, as typed in this
     sentence (a line typed again later keeps only its later frames, so then the stage's own aim, TYPE_SLACK before
     the sentence ends)."""
-    lo, _, hi = c.what.partition("-")
     s0, s1 = s.tl.sentences[k]
     until = s.tl.sentences[k + 1][0] if k + 1 < len(s.tl.sentences) else s.tl.seconds
-    rows = s.byid[c.who].typed
-    shown = [f for r in range(int(lo) - 1, int(hi or lo)) if r < len(rows) for f in rows[r] if s0 - 1 <= f / FPS <= until]
+    rows = s.byid[str(c.who)].typed
+    shown = [f for r in range(c.first - 1, c.last) if r < len(rows) for f in rows[r] if s0 - 1 <= f / FPS <= until]
     return (max(shown) + 1) / FPS if shown else s1 - stage.TYPE_SLACK
 
 

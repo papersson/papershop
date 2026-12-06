@@ -10,9 +10,32 @@ import json
 import math
 import re
 import sys
+from collections.abc import Iterator, Set as AbstractSet
 from pathlib import Path
+from typing import assert_never
 
 from . import checked, lint, story
+from .direction import (
+    Dim,
+    Direction,
+    Dock,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from .figure import content, text_box, visible
 from .pictures import figure as runtime
 from .pictures import stage
@@ -107,19 +130,34 @@ def longest_sentence(seens) -> float:
     return max((len(x.text.split()) for s in seens for x in s.ch.sentences), default=0)
 
 
-def _figure_texts(s):
+def _figure_texts(s: lint.Seen) -> Iterator[tuple[str, float, bool]]:
     """(words, px on the frame) of every text a figure of this chapter ever shows: drawn shown, or brought in by a
     show, and what a write puts in one; and whether a sentence brought it (a value) rather than the drawing."""
-    shows = {(c.who, p.strip()) for x in s.ch.sentences for c in x.changes if c.verb == "f.show" for p in c.what.split(",")}
-    writes = [c for x in s.ch.sentences for c in x.changes if c.verb == "f.write"]
+    shows: set[tuple[str, str]] = set()
+    writes: list[Write] = []
+    for x in s.ch.sentences:
+        for c in x.changes:
+            match c:
+                case Show(diagram=diagram, parts=parts):
+                    for p in parts:
+                        shows.add((diagram, p))
+                case Write():
+                    writes.append(c)
+                case (
+                    Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+                    | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
     for fid, fig in getattr(s.tl, "figures", ()):
         for n in fig.texts:
             ids = [a.get("id") for a in [n, *n.ancestors()]]
             if all(i not in fig.hidden or (fid, i) in shows for i in ids):
                 yield content(n), text_box(n, fig.matrix[n])[1], any(i in fig.hidden for i in ids)
-            for c in writes:
-                if c.who == fid and c.what in ids:
-                    yield c.value, text_box(n, fig.matrix[n], c.value)[1], True
+            for w in writes:
+                if w.diagram == fid and w.part in ids:
+                    yield w.text, text_box(n, fig.matrix[n], w.text)[1], True
 
 
 def rest_per_minute(seens) -> float:
@@ -129,41 +167,130 @@ def rest_per_minute(seens) -> float:
     return round(60 * (length - said) / length, 2) if length else 0.0
 
 
-def _only(c, added) -> bool:
+def _only(c: Direction, added: AbstractSet[str]) -> bool:
     """A change only about what is named in `added`: every thing it touches is named, the members of a stage change
     (a link's or a move's other end too) or a figure's parts (`dns.draw from_root`); one that also touches another
     (`dns.look root, from_root`, `> new -- old`) still counts."""
-    if c.verb.startswith("f."):
-        parts = {p.strip() for p in re.split(r"[,>]", c.what or "") if p.strip()}
-        return c.who in added or (bool(parts) and parts <= added)
-    touched = {w.split(":")[0] for w in story._who(c)}
-    return bool(touched) and touched <= added
+    match c:
+        case Pose(who=who) | Light(who=who) | Exit(who=who) | Type(who=who) | Mark(who=who):
+            return who.member in added
+        case Move(who=who, to=to):
+            match to:
+                case Home():
+                    return who.member in added
+                case Dock(host=host):
+                    return {who.member, host.member} <= added
+                case _ as never_to:
+                    assert_never(never_to)
+        case Link(who=who, other=other):
+            return {who.member, other.member} <= added
+        case Hold():
+            return False
+        case (
+            Show(diagram=diagram, parts=parts)
+            | Hide(diagram=diagram, parts=parts)
+            | Dim(diagram=diagram, parts=parts)
+            | LightInDiagram(diagram=diagram, parts=parts)
+            | Draw(diagram=diagram, parts=parts)
+        ):
+            return diagram in added or (bool(parts) and set(parts) <= added)
+        case MoveInDiagram(diagram=diagram, part=part, to=to):
+            match to:
+                case Home():
+                    dest = "home"
+                case str():
+                    dest = to
+                case _ as never_to:
+                    assert_never(never_to)
+            return diagram in added or {part, dest} <= added
+        case Tint(diagram=diagram, part=part) | Write(diagram=diagram, part=part):
+            return diagram in added or part in added
+        case _ as never:
+            assert_never(never)
 
 
-def busiest_ten(seens, added=frozenset(), had=frozenset()) -> float:
+def _is_hold(d: Direction) -> bool:
+    match d:
+        case Hold():
+            return True
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
+def _stage_value(d: Direction) -> str:
+    match d:
+        case Pose(value=value) | Light(value=value):
+            return value
+        case (
+            Move() | Link() | Exit() | Type() | Mark() | Hold()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return ""
+        case _ as never:
+            assert_never(never)
+
+
+def _shown_things(d: Direction) -> tuple[str, ...]:
+    match d:
+        case Light(who=who, part=part):
+            return (f"{who}.{part}",)
+        case (
+            Show(diagram=diagram, parts=parts)
+            | Hide(diagram=diagram, parts=parts)
+            | Dim(diagram=diagram, parts=parts)
+            | LightInDiagram(diagram=diagram, parts=parts)
+            | Draw(diagram=diagram, parts=parts)
+        ):
+            return tuple(f"{diagram}.{p}" for p in parts)
+        case MoveInDiagram(diagram=diagram, part=part, to=to):
+            match to:
+                case Home():
+                    return (f"{diagram}.{part}",)
+                case str():
+                    return (f"{diagram}.{part}", f"{diagram}.{to}")
+                case _ as never_to:
+                    assert_never(never_to)
+        case Write(diagram=diagram, part=part):
+            return (f"{diagram}.{part}",)
+        case Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold() | Tint():
+            return ()
+        case _ as never:
+            assert_never(never)
+
+
+def busiest_ten(
+    seens: list[lint.Seen],
+    added: AbstractSet[str] = frozenset(),
+    had: AbstractSet[str] = frozenset(),
+) -> float:
     """The most changes (`>` lines but holds) that land within any ten seconds, at their words; a change only about
     what is named in `added` (`_only`) is not counted."""
-    at = sorted(s.start + a + (s.spoken[k].starts[c.word] if s.spoken and c.word is not None else 0.0)
+    at = sorted(s.start + a + (s.spoken[k].starts[c.cue] if s.spoken and c.cue is not None else 0.0)
                 for s in seens for k, (a, _) in enumerate(s.tl.sentences) for c in s.ch.sentences[k].changes
-                if c.verb != "hold" and not _only(c, added))
+                if not _is_hold(c) and not _only(c, added))
     return max((sum(t <= u < t + 10 for u in at) for t in at), default=0)
 
 
-def _texts(seens):
+def _texts(seens: list[lint.Seen]) -> Iterator[str]:
     """Every text the film shows: the stage's frames every half second, values, cards, and figures' texts."""
     for s in seens:
         for i in range(0, round(s.tl.seconds * FPS), FPS // 2):
             if not s.covered(i / FPS):
                 yield from (x[0] for x in s.frame(i)[0])
-        yield from (c.value for x in s.ch.sentences for c in x.changes if c.value and not c.verb.startswith("f."))
+        yield from (v for x in s.ch.sentences for c in x.changes if (v := _stage_value(c)))
         yield from (line for _, line in s.ch.cards)
         yield from (words for words, _, _ in _figure_texts(s))
 
 
-def values(seens) -> set[str]:
+def values(seens: list[lint.Seen]) -> set[str]:
     """The texts a sentence brings onto the screen, the same whoever shows them: a stage member's value, a figure's
     write, or a figure's text hidden until a show brings it; counted once each, whoever shows them."""
-    return {c.value for s in seens for x in s.ch.sentences for c in x.changes if c.value and not c.verb.startswith("f.")} | \
+    return {v for s in seens for x in s.ch.sentences for c in x.changes if (v := _stage_value(c))} | \
         {words for s in seens for words, _, brought in _figure_texts(s) if brought}
 
 
@@ -201,14 +328,13 @@ NUMBERS = {  # name: (dimension, unit, which way is better, the least move that 
 }
 
 
-def shown(seens) -> dict:
+def shown(seens: list[lint.Seen]) -> dict[str, int]:
     """What the film says and shows, not a dimension: a polish that drops a change, a value or a picture has fewer.
     Things are the stage's members, the parts pointed at, and a figure's parts its lines name."""
     sens = [x for s in seens for x in s.ch.sentences]
-    changes = [c for x in sens for c in x.changes if c.verb != "hold"]
+    changes = [c for x in sens for c in x.changes if not _is_hold(c)]
     things = {a.id for s in seens for a in s.tl.tracks if a.kind != "link"} | \
-        {f"{c.who}.{p.strip()}" for c in changes if c.verb == "point" or c.verb.startswith("f.") and c.verb != "f.tint"
-         for p in re.split(r"[,>]", c.what) if p.strip() and p.strip() != "home"}
+        {thing for c in changes for thing in _shown_things(c)}
     return {"sentences": len(sens), "words": sum(len(x.text.split()) for x in sens), "changes": len(changes),
             "things": len(things), "values": len(values(seens)),
             "texts": len(set(_texts(seens))), "cards": sum(len(s.ch.cards) for s in seens)}
