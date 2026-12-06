@@ -326,16 +326,16 @@ def _beats(chapter: story.Chapter) -> tuple[list[str], dict[str, set[int]]]:
 def _extent(d: cast.Drawing, part: str) -> tuple[float, float, float, float]:
     """A part's box in drawing units, nested parts and rep/ring copies included: to size an arrival
     and place a number, never drawn."""
-    pts = []
+    pts: list[tuple[float, float]] = []
 
-    def walk(pid, m):
+    def walk(pid: str, m: tuple[float, float, float, float, float, float]) -> None:
         for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", d.parts[pid]):
             at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
             if "data-part" in at:
                 walk(at["data-part"], m)
                 continue
             n = [float(v) for v in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", at.get("transform", ""))]
-            mm = _mul(m, n) if len(n) == 6 else m
+            mm = _mul(m, (n[0], n[1], n[2], n[3], n[4], n[5])) if len(n) == 6 else m
             f = lambda k: float(at.get(k, 0))
             if tag == "rect":
                 xy = [(f("x"), f("y")), (f("x") + f("width"), f("y") + f("height"))]
@@ -348,7 +348,7 @@ def _extent(d: cast.Drawing, part: str) -> tuple[float, float, float, float]:
                 xy = list(zip(v[0::2], v[1::2]))
             pts.extend((mm[0] * x + mm[2] * y + mm[4], mm[1] * x + mm[3] * y + mm[5]) for x, y in xy)
 
-    walk(part, (1, 0, 0, 1, 0, 0))
+    walk(part, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
     if not pts:
         px, py = d.pivots[part]
         return (px - 10, py - 10, 20, 20)
@@ -356,7 +356,10 @@ def _extent(d: cast.Drawing, part: str) -> tuple[float, float, float, float]:
     return (min(xs), min(ys), max(max(xs) - min(xs), 1.0), max(max(ys) - min(ys), 1.0))
 
 
-def _mul(m, n):
+def _mul(
+    m: tuple[float, float, float, float, float, float],
+    n: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
     a, b, c, d, e, f = m
     return (a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3],
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
@@ -589,7 +592,7 @@ def _grow(changes: Sequence[direction.Direction], plan: story.Plan, drawings: di
             drawings[sid] = screens.drawing(g)
 
 
-def stage(
+def _stage_base(
     chapter: story.Chapter,
     plan: story.Plan,
     drawings: dict[str, cast.Drawing],
@@ -843,15 +846,16 @@ def stage(
     waits: dict[str, direction.Dock] = {}
     for a, (k, target_to, _) in first_move.items():
         match target_to:
-            case direction.Dock(part=part) as target_dock if part is not None:
+            case direction.Dock(part=part) as target_dock:
                 if (
-                    a not in plan.code
+                    part is not None
+                    and a not in plan.code
                     and plan.cast[instances[a].member].size != "wide"
                     and chapter.sentences[k].beat == first_beat[a]
                     and a not in ever_home
                 ):
                     waits[a] = target_dock
-            case direction.Dock(part=None) | direction.Home():
+            case direction.Home():
                 pass
             case _ as never:
                 assert_never(never)
@@ -944,7 +948,7 @@ def stage(
             until = min([enter[a] for a in actors if first_said.get(a) == later[0]],
                         default=spans[later[0]][0]) if later else beat_out[s.beat]
             end = later[0] if later else max(j for j, o in enumerate(chapter.sentences) if o.beat == s.beat) + 1
-            focus: set[str] = set().union(*shown[k:end])
+            focus: set[str] = {x for s_ in shown[k:end] for x in s_}
             named_here = {a for o in chapter.sentences[k:end] for c in o.changes for a in _named(c)}
             if k == 0 or s.beat != chapter.sentences[k - 1].beat:
                 t0 = spans[k][0] - BREATH - EXIT
@@ -1145,7 +1149,7 @@ def stage(
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me.moves),
                              tuple(me.poses) or ((-1.0, first, first),), tuple(me.values),
                              tuple(me.points), tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]), name=inst.name))
-    out += [Actor(lid, lid, "link", (0.0, 0.0, 0.0, 0.0), t0, t1, light=tuple(lights[lid]), ends=ends)
+    out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
     wide = {a for a in actors if a not in plan.code and plan.cast[instances[a].member].size == "wide"}
     return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
@@ -1345,9 +1349,10 @@ def _camera(
                     all_light = False
                     movers.add(str(who))
                     match to:
-                        case direction.Dock(host=host, part=part) if part is not None:
-                            hs.append((onset[id(c)][1], str(host), str(part)))
-                        case direction.Dock(part=None) | direction.Home():
+                        case direction.Dock(host=host, part=part):
+                            if part is not None:
+                                hs.append((onset[id(c)][1], str(host), str(part)))
+                        case direction.Home():
                             pass
                         case _ as never:
                             assert_never(never)
@@ -1465,20 +1470,23 @@ def _camera(
             sc = h is not None and all(is_screen(x) for x in h)
             new = k != k0 and any(first[a] == k for c in ss[k].changes for a in _named(c) if a in first)
             stop = new or (k != k0 and set(h or ()) != host and (bool(ss[k].changes) or k == len(ss) - 1))
-            if on and new:  # a newcomer needs the whole stage to arrive on
-                out, on = [*out, *home_], None
+            if on is not None and new:  # a newcomer needs the whole stage to arrive on
+                out = out + home_
+                on = None
             ended = ended or stop  # and after that only a screen's fields are read close again in this beat
             mine: list[tuple[float, Aim]] = (
                 [(t, a) for t, a in shots(k, h, out[-1] if out else None) if a is not None]
                 if h is not None and (sc or not ended)
                 else []
             )
-            if on and (stop or len(on) == 2 or (sc and not mine)) and not (mine and sc and all(is_screen(x) for x in on)):
-                out, on = [*out, *home_], None  # anything else is about the whole stage again; a split ends with its sentence
+            if on is not None and (stop or len(on) == 2 or (sc and not mine)) and not (mine and sc and all(is_screen(x) for x in on)):
+                out = out + home_
+                on = None  # anything else is about the whole stage again; a split ends with its sentence
             if mine:
                 assert h is not None
-                out, on, host = [*out, *mine], h, set(h)
-        if on:  # the end is held on the whole stage
+                out = out + mine
+                on, host = h, set(h)
+        if on is not None:  # the end is held on the whole stage
             out.append((spans[ks[-1]][1] + (0.05 if len(on) == 2 or b + 1 == len(chapter.beats) else REST * 0.6), home))
         keys += out
     return tuple(sorted(keys, key=lambda e: e[0]))
@@ -1549,7 +1557,7 @@ def _type(
     only as much as the sentence needs, computed relative to `start_frame` so shifts by whole frames
     never change the rhythm. Each shown character is one key, on a frame of its own."""
     rows = range(first - 1, last)
-    typed_buf: list[list[int]] = [list(r) for r in typed] if typed else [[] for _ in code.lines]
+    typed_buf: list[list[int]] = [list(r) for r in typed] if typed is not None and typed else [[] for _ in code.lines]
     steps: list[tuple[int, float, bool]] = []  # (row, weight, is a key)
     for r in rows:
         text, typed_buf[r] = code.lines[r], []
@@ -1693,7 +1701,7 @@ def _round_box(b: Box) -> Box:
     return (round(b[0], 1), round(b[1], 1), round(b[2], 1), round(b[3], 1))
 
 
-def standing(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[Standing]:
+def _standing_base(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> list[Standing]:
     """A window (a screen) declared for all the time any of it can be read on screen (verifier/INTERFACE.md and
     the close-shot interface): (id, from, to, box, view, box at `to` or None), shown from `from` up to but not at
     `to`, each box its outline on the 1920x1080 frame as drawn, rising into place included, as if the frame had no
@@ -1773,6 +1781,7 @@ def outline_step(look: cast.Look, app: str, a: Actor, t: float, op: float, level
     stands off the ground at its edge; the body inside it stands off more): faded on a light ground, under its
     veil on a dark one. The ground keeps the look's own colour through every shot."""
     frame = screens.PALETTES[app]["frame"]
+    assert isinstance(frame, str)
     if dark(look):  # the frame line, veiled with the window, against the ground
         shown, over_rest, over_all = veils(a, t, op, level, look)
         grey = cast.veil(look.colours["paper"])
@@ -1868,7 +1877,7 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     return dataclasses.replace(tl, tracks=tracks, camera=tuple(c for c in tl.camera if on(c[0])))
 
 
-def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
+def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
     """Frame i as an SVG document of WIDTH x HEIGHT: the stage through the camera, or through its two
     views, one above the other, each drawing only what it shows."""
     t, look = i / FPS, timeline.look
@@ -1901,7 +1910,18 @@ def frame(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
             + "".join(out) + "</svg>")
 
 
-def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, top=None, sight=None, taken=None) -> str:
+def _member(
+    a: Actor,
+    t: float,
+    box: Box,
+    op: float,
+    d: cast.Drawing,
+    look: cast.Look,
+    boxes: dict[str, Box] | None = None,
+    top: list[str] | None = None,
+    sight: Box | None = None,
+    taken: list[Box] | None = None,
+) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
     parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
     k = box[2] / d.box[2]
@@ -1930,7 +1950,7 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
         alone = dataclasses.replace(d, parts={p: f if p in family else "".join(
             f'<g data-part="{c}"/>' for c in cast.PLACE.findall(f)) for p, f in d.parts.items()})  # its shapes only
         x, y, w, h = _extent(d, part)
-        lit_words = words if words and words[0] and d.label[0] in family else None  # the words it covers come with it
+        lit_words = words if words and words[0] and d.label is not None and d.label[0] in family else None  # the words it covers come with it
         # with the ways the part is drawn whole from the first frame of its pointing, so its words never dip
         # with the rest of the member going quiet under them; without, it eases in as it always did
         ring = (f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
@@ -1964,9 +1984,11 @@ def _member(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, boxes=None, 
         lit = point is not None and (point[0] == p or bool(look.ways) and any(  # with the ways: every part pointed at
             q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))
         o = rest if "strong" in look.ways and point and not lit else op  # under strong, held back with the other parts
+        num_m = re.search(r"\d+$", p)
+        assert num_m is not None
         out.append(held(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
                    f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
-                   f'fill="{col["accent"] if lit else col["ink"]}" opacity="{o:.3f}">{re.search(r"\d+$", p)[0]}</text>', o))
+                   f'fill="{col["accent"] if lit else col["ink"]}" opacity="{o:.3f}">{num_m[0]}</text>', o))
     for s, e, text in () if d.label else a.values:  # it rides under the member wherever it goes
         if s - FADE < t < e + FADE:
             w = op * _window(t, s, e)
@@ -2008,7 +2030,7 @@ def _held(svg: str, g: float, look: cast.Look) -> str:
     return HELD.sub(lambda x: f'<g opacity="{min(1.0, m):.3f}">{x[0]}</g>', svg)
 
 
-def _drawn(points, part: str, t: float) -> float:
+def _drawn(points: Sequence[tuple[float, float, str, str]], part: str, t: float) -> float:
     """How far the underline under a part pointed at has drawn itself at t: from the point's start, over UNDERLINE."""
     return max((ease((t - s) / UNDERLINE) for s, _, p, _ in points if p == part and s <= t + EPS), default=0.0)
 
@@ -2035,33 +2057,37 @@ def _seen_accent(look: cast.Look, behind: str | None = None) -> str:
     return _accent_on(look.colours["accent"], behind or look.colours["paper"])
 
 
-def _label_line(a: Actor, t: float, d: cast.Drawing, box, k: float, look: cast.Look, mark: str) -> str:
+def _label_line(a: Actor, t: float, d: cast.Drawing, box: Box, k: float, look: cast.Look, mark: str) -> str:
     """The underline under a member's label words, when its pointed part holds the label: under the words the
     sentence said of it where the label shows them ("owl" of "owl 7"), else under all of them, as set."""
+    assert d.label is not None
+    label = d.label
     name, value, _ = _label_words(a, t, d)
-    _, lx, ly, lw, lh = d.label
-    f = _label_font(d.label, name, value)
+    _, lx, ly, lw, lh = label
+    f = _label_font(label, name, value)
     shown = f"{name} {value}".strip()
-    part, said = next(((p, v) for s, _, p, v in reversed(a.points) if _in_label(d, p) and s <= t + EPS), (d.label[0], ""))
+    part, said = next(((p, v) for s, _, p, v in reversed(a.points) if _in_label(d, p) and s <= t + EPS), (label[0], ""))
     at = re.search(rf"(?<!\S){re.escape(said)}(?!\S)", shown) if said else None
     i0, n = (at.start(), len(said)) if at else (0, len(shown))
     adv = min(cast.MONO * f, cast.FIT * lw / max(1, len(shown)))
     x = box[0] + (lx + lw / 2 - adv * len(shown) / 2 + adv * i0 - d.box[0]) * k
     y = box[1] + (ly + lh / 2 + 0.55 * f - d.box[1]) * k
-    behind = re.search(r'fill="(\w+)"', d.parts[d.label[0]])
+    behind = re.search(r'fill="(\w+)"', d.parts[label[0]])
     return _underline(x, y, adv * n * k, LINE_MIN * 2, _seen_accent(look, look.colours.get(behind[1]) if behind else None),
                       1.0, _drawn(a.points, part, t), mark)
 
 
-def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, sight=None) -> str:
+def _screen(a: Actor, t: float, box: Box, op: float, d: cast.Drawing, look: cast.Look, k: float, sight: Box | None = None) -> str:
     """A screen in its box: the values typed into it so far, the parts pointed at full strength with a
     ring round each, the rest of the window a little quiet. A ring is lit only wholly inside the view."""
-    values = {}
+    sc = d.screen
+    assert isinstance(sc, screens.Screen)
+    values: dict[str, tuple[str, float]] = {}
     for s, part, text in a.fills:
         if t >= s - EPS:
             values[part] = (text, min(1.0, max(0.0, (t - s) / TYPE_FIELD)))
     # every part a sentence points at is lit at once: "these two" shows both
-    points = {}
+    points: dict[str, float] = {}
     for s, e, p, _ in a.points:
         if s - FADE < t < e + FADE:
             points[p] = max(points.get(p, 0.0), _window(t, s, e))
@@ -2072,19 +2098,21 @@ def _screen(a: Actor, t, box, op, d: cast.Drawing, look: cast.Look, k: float, si
         op, over_rest, over_all = veils(a, t, op, level, look)
         patch = tuple((x - PATCH, y - PATCH, w + 2 * PATCH, h + 2 * PATCH, u) for p, u in points.items()
                       if u > 0 for x, y, w, h in [_extent(d, p)]) if "strong" in look.ways else ()
-        window = screens.svg(d.screen, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all),
-                             **({"patch": patch} if patch else {}))
+        window = screens.svg(sc, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all), patch=patch)
     else:
-        window = screens.svg(d.screen, values, tuple(points), rest)
+        window = screens.svg(sc, values, tuple(points), rest)
     out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']
+    view_sight = sight if sight is not None else (0.0, 0.0, float(WIDTH), float(HEIGHT))
     for part, u in points.items():
         x, y, w, h = _extent(d, part)
         r = SCREEN_RING  # the camera comes close to a screen: a drawing's ring would cover the neighbouring rows
         x, y, w, h = box[0] + x * k - r, box[1] + y * k - r, w * k + 2 * r, h * k + 2 * r
-        u *= ease(min(x - sight[0], y - sight[1], sight[0] + sight[2] - x - w, sight[1] + sight[3] - y - h) / (4 * r))  # gone over 4 lines' width
+        u *= ease(min(x - view_sight[0], y - view_sight[1], view_sight[0] + view_sight[2] - x - w, view_sight[1] + view_sight[3] - y - h) / (4 * r))  # gone over 4 lines' width
         if "underline" in look.ways:  # under the words the field shows now, in place of the ring; a part with no
-            ink = _accent_on(look.colours.get("field", look.colours["accent"]), screens.PALETTES[d.screen.app]["body"])
-            said = screens.words_at(d.screen, values, part)
+            body_col = screens.PALETTES[sc.app]["body"]
+            assert isinstance(body_col, str)
+            ink = _accent_on(look.colours.get("field", look.colours["accent"]), body_col)
+            said = screens.words_at(sc, values, part)
             if said is not None:  # a part with no words of its own (a grid, a note) keeps its ring, as without the way
                 wx, wy, ww, size = said
                 out.append(_underline(box[0] + wx * k, box[1] + (wy + 0.22 * size) * k, ww * k, r, ink, op * u,
@@ -2175,7 +2203,8 @@ def _label_font(label: tuple[str, float, float, float, float], name: str, value:
     """The smallest type cast._words sets in a label, in drawing units: its sizing, read back."""
     _, _, _, w, h = label
     n1, n2 = max(len(name), 1), len(value)
-    fit = lambda n: cast.FIT * w / (cast.MONO * n)
+    def fit(n: int) -> float:
+        return cast.FIT * w / (cast.MONO * n)
     if not value:
         return min(0.72 * h, fit(n1))
     side, stack = min(0.72 * h, fit(n1 + 1 + n2)), min(0.5 * h, fit(n1))
@@ -2190,7 +2219,7 @@ def _under(d: cast.Drawing, p: str, ancestor: str) -> bool:
     return False
 
 
-def _pill(x, y, text, op, col, above=False, side=False) -> str:
+def _pill(x: float, y: float, text: str, op: float, col: dict[str, str], above: bool = False, side: bool = False) -> str:
     """A value on a knockout in the ground's own colour, no border: centred under (or over, or beside) a point."""
     w, h = len(text) * MONO * VALUE_FONT + VALUE_FONT, VALUE_FONT * 1.5
     x, y = (x, y - h / 2) if side else (x - w / 2, y - h if above else y)
@@ -2199,7 +2228,7 @@ def _pill(x, y, text, op, col, above=False, side=False) -> str:
             f'font-weight="500" font-size="{VALUE_FONT}" fill="{col["ink"]}" text-anchor="middle">{escape(text)}</text></g>')
 
 
-def _link(a: Actor, t: float, p, q, col) -> str:
+def _link(a: Actor, t: float, p: Box, q: Box, col: dict[str, str]) -> str:
     (ax, ay), (bx, by) = (p[0] + p[2] / 2, p[1] + p[3] / 2), (q[0] + q[2] / 2, q[1] + q[3] / 2)
     dx, dy = bx - ax, by - ay
     n = math.hypot(dx, dy) or 1.0
@@ -2219,7 +2248,7 @@ KEYWORDS = set("def return if elif else for while in not and or class import fro
 TOKEN = re.compile(r"(#.*|//.*)|(\"[^\"]*\"?|'[^']*'?)|(\b\d+\b)|([A-Za-z_]\w*)|(\s+)|(.)")
 
 
-def _code(a: Actor, t: float, i: int, box, op: float, col, look: cast.Look | None = None) -> str:
+def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], look: cast.Look | None = None) -> str:
     """A quiet editor panel: line numbers, the typed part of each line, and a marked line's band.
     Keywords in the accent, strings and numbers in the second accent, comments muted: each in ink when
     its colour would not be seen on the panel. A film's ways: `strong` holds the other lines back while a line is
@@ -2239,7 +2268,7 @@ def _code(a: Actor, t: float, i: int, box, op: float, col, look: cast.Look | Non
         if marked[1] <= 0.001 and end:  # its sentence is over: nothing of it is drawn
             marked = None
             continue
-        if "underline" in ways:  # under the line's typed text, from its first letter to its last
+        if "underline" in ways and look is not None:  # under the line's typed text, from its first letter to its last
             text = a.lines[r][:bisect.bisect_right(a.typed[r], i)] if a.typed else a.lines[r]
             lead = len(text) - len(text.lstrip())
             out.append(_underline(x + pad + (CODE_GUTTER + lead) * MONO * fs, y + pad + (r + 1) * lh - 0.12 * lh,
@@ -2271,5 +2300,5 @@ def _code(a: Actor, t: float, i: int, box, op: float, col, look: cast.Look | Non
 
 # The seam: figures and cards (pictures/figure.py) draw over the stage, and a chapter without either is the
 # stage's alone. The only place the stage knows of them.
-from . import figure as _figure  # noqa: E402
-stage, frame, standing = _figure.seam(stage, frame, standing)
+from . import figure as _figure
+stage, frame, standing = _figure.seam(_stage_base, _frame_base, _standing_base)

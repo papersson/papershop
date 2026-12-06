@@ -35,8 +35,10 @@ import math
 import re
 import subprocess
 import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, assert_never
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
@@ -67,6 +69,11 @@ if TYPE_CHECKING:
     from .lint import Seen
 
 type FindingTuple = tuple[int, float, str, str, str, str]
+type FrameState = tuple[str | None, tuple[tuple[str, str, float, str], ...]]
+type WindowEntry = dict[str, object]
+
+_STATE_CACHE: WeakKeyDictionary[Seen, dict[int, FrameState]] = WeakKeyDictionary()
+_DECLARED_CACHE: WeakKeyDictionary[Seen, list[WindowEntry]] = WeakKeyDictionary()
 
 # The test's numbers (verifier/checks.py, frozen), and the margin lint keeps from each.
 EMPTY = 0.002 * 1.5       # checks.EMPTY: a frame under 0.2 % drawn is empty; lint calls under 0.3 % empty
@@ -90,22 +97,24 @@ LOW = (640, 360)          # media.LO_W, LO_H: the size the test measures drawn a
 
 # The words, as heard ------------------------------------------------------------------------------------------
 
-def words(seens) -> list[tuple[str, float, float, int, int]]:
+def words(seens: list[Seen]) -> list[tuple[str, float, float, int, int]]:
     """Every word of the film as the test counts them, (word, start, end, sentence from 0 in the film, chapter
     index), in film seconds: the voice's own word times, snapped to its voiced audio as the test snaps what it
     hears (checks.hear: a word starts at a voiced run that begins inside it, else up to SNAP back to the run it
     starts in, and ends at the end of its run, at most SNAP later). A hyphen splits a word in two (checks.words()
     reads a hyphen as a space), its time shared out by letters."""
-    raw, runs, onsets = [], [], []
+    raw: list[tuple[str, float, float, int, int]] = []
+    runs: list[tuple[float, np.ndarray]] = []
+    onsets: list[float] = []
     first = 0
     for c, s in enumerate(seens):
         for k, sentence in enumerate(s.ch.sentences):
-            sp = s.spoken[k] if s.spoken else None
+            sp = s.spoken[k] if s.spoken is not None and s.spoken else None
             at0 = s.start + s.tl.sentences[k][0]
-            if sp is not None and len(sp.samples):
+            if sp is not None and sp.samples is not None and len(sp.samples):
                 env = _level(sp.samples)
                 runs.append((at0, env))
-                onsets += [env[min(int(a * 100), len(env) - 1)] for a in sp.starts]
+                onsets += [float(env[min(int(a * 100), len(env) - 1)]) for a in sp.starts]
             for i, w in enumerate(sentence.words):
                 a, b = (sp.starts[i], sp.ends[i]) if sp else (0.0, 0.0)
                 parts = [p for p in re.split(r"[-–/]", w) if p] or [w]
@@ -118,23 +127,24 @@ def words(seens) -> list[tuple[str, float, float, int, int]]:
     if not onsets:
         return raw
     level = float(np.percentile(onsets, 90))  # checks.hear: the 90th percentile of the level at word starts
-    on, off = [], []
+    on_list: list[float] = []
+    off_list: list[float] = []
     for at0, env in runs:
         loud = env > level - LOUD
         for a, b in _runs(~loud):  # a stop's closure inside a word is not a pause
             if a and b < len(loud) and b - a < 15:
                 loud[a:b] = True
         for a, b in _runs(loud):
-            on.append(at0 + a / 100)
-            off.append(at0 + b / 100)
-    on, off = np.array(on), np.array(off)
+            on_list.append(at0 + a / 100)
+            off_list.append(at0 + b / 100)
+    on, off = np.array(on_list), np.array(off_list)
 
     def snap(s: float, e: float) -> tuple[float, float]:
         inside = np.flatnonzero((off > s) & (on <= e))
         if len(inside):
             begins = on[inside][on[inside] > s]
-            s = begins[-1] if len(begins) else max(on[inside[0]], s - SNAP)
-            e = min(off[inside[-1]], e + SNAP)
+            s = float(begins[-1]) if len(begins) else max(float(on[inside[0]]), s - SNAP)
+            e = min(float(off[inside[-1]]), e + SNAP)
         return float(s), float(e)
     return [(w, *snap(a, b), k, c) for w, a, b, k, c in raw]
 
@@ -154,9 +164,9 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     return list(zip(edges[::2], edges[1::2]))
 
 
-def _speech(seens) -> list[tuple[float, float]]:
+def _speech(seens: list[Seen]) -> list[tuple[float, float]]:
     """Film seconds in which the voice speaks: its words, pauses under SPEECH_BRIDGE closed."""
-    out = []
+    out: list[tuple[float, float]] = []
     for _, a, b, _, _ in words(seens):
         if out and a - out[-1][1] < SPEECH_BRIDGE:
             out[-1] = (out[-1][0], max(out[-1][1], b))
@@ -165,7 +175,7 @@ def _speech(seens) -> list[tuple[float, float]]:
     return out
 
 
-def _at(seens, t: float) -> tuple[int, float]:
+def _at(seens: list[Seen], t: float) -> tuple[int, float]:
     """The sentence (from 0 in the film) spoken at film time t, or the next one; and t."""
     first = 0
     for s in seens:
@@ -177,10 +187,11 @@ def _at(seens, t: float) -> tuple[int, float]:
 
 # Room to breathe ------------------------------------------------------------------------------------------------
 
-def rate(seens) -> list[tuple]:
+def rate(seens: list[Seen]) -> list[FindingTuple]:
     """not rushed: words a minute over the time sentences are spoken; no rushed stretch: every run of
     STRETCH_WORDS words, each pause counted up to PAUSE."""
-    w, out = words(seens), []
+    w = words(seens)
+    out: list[FindingTuple] = []
     spans = [(s.start + a, s.start + b) for s in seens for a, b in s.tl.sentences]
     if spans and w:
         wpm = 60 * len(w) / sum(b - a for a, b in spans)
@@ -202,13 +213,14 @@ def rate(seens) -> list[tuple]:
     return out
 
 
-def rests(seens) -> list[tuple]:
+def rests(seens: list[Seen]) -> list[FindingTuple]:
     """rests: a breath between sentences for nine in ten, a rest of REST at least every REST_EVERY, speech
     filling at most MAX_COVER of the film."""
     spans = [(s.start + a, s.start + b, first + k) for first, s in _firsts(seens) for k, (a, b) in enumerate(s.tl.sentences)]
     if not spans:
         return []
-    end, out = seens[-1].start + seens[-1].tl.seconds, []
+    end = seens[-1].start + seens[-1].tl.seconds
+    out: list[FindingTuple] = []
     gaps = [(b[0] - a[1], a[1], b[2]) for a, b in zip(spans, spans[1:])]
     short = [g for g in gaps if g[0] < GAP]
     if len(short) > int((1 - GAP_SHARE) * len(gaps)):
@@ -226,7 +238,7 @@ def rests(seens) -> list[tuple]:
     return out
 
 
-def length(seens) -> list[tuple]:
+def length(seens: list[Seen]) -> list[FindingTuple]:
     """long enough: a minute a chapter (the plan asks for one per minute), at least 95 % of it, and 110 words a
     minute heard."""
     minutes = len(seens[0].plan.heads)
@@ -241,7 +253,7 @@ def length(seens) -> list[tuple]:
     return out
 
 
-def repeat(seens) -> list[tuple]:
+def repeat(seens: list[Seen]) -> list[FindingTuple]:
     """does not repeat itself (the words): at most REPEAT_WORDS of the 8-word runs said earlier in the film."""
     w = [re.sub(r"[^\w']", "", x[0].lower()) for x in words(seens)]
     runs = [tuple(w[i:i + REPEAT_N]) for i in range(len(w) - REPEAT_N + 1)]
@@ -257,7 +269,7 @@ def repeat(seens) -> list[tuple]:
     return []
 
 
-def _firsts(seens):
+def _firsts(seens: list[Seen]) -> Iterator[tuple[int, Seen]]:
     first = 0
     for s in seens:
         yield first, s
@@ -266,11 +278,12 @@ def _firsts(seens):
 
 # The picture -------------------------------------------------------------------------------------------------
 
-def empty(seens) -> list[tuple]:
+def empty(seens: list[Seen]) -> list[FindingTuple]:
     """no empty frames: no run of frames with less than EMPTY of the frame drawn holds more than EMPTY_RUN of
     speech. A frame the stage surely draws on (a member, a code block, at a third of its strength or more) is not
     looked at; the rest under speech are drawn small, as the test measures them, every 0.1 s."""
-    out, speech = [], _speech(seens)
+    out: list[FindingTuple] = []
+    speech = _speech(seens)
     for first, s in _firsts(seens):
         said = [(a - s.start, b - s.start) for a, b in speech if b > s.start and a < s.start + s.tl.seconds]
         n, step = round(s.tl.seconds * FPS), 3
@@ -292,7 +305,7 @@ def empty(seens) -> list[tuple]:
     return out
 
 
-def _empty_fix(s, k: int, t: float) -> str:
+def _empty_fix(s: Seen, k: int, t: float) -> str:
     fig = (s.ch.figures or ("",) * len(s.ch.beats))[s.ch.sentences[k].beat]
     if fig:  # the figure's breaker measured it: only a figure with every part hidden whose first show waits for a word
         return (f"show one part of the figure {fig} from the sentence's start (a show without @word), or leave one "
@@ -300,14 +313,15 @@ def _empty_fix(s, k: int, t: float) -> str:
     return "show something of the picture from the sentence's first word"
 
 
-def _surely_drawn(s, t: float) -> bool:
+def _surely_drawn(s: Seen, t: float) -> bool:
     """Whether something is surely drawn at t, at a third of its strength or more: a member or code block of the
     stage the frame shows, a card, or a shape or text of a figure whose parts are shown and whose line is drawn."""
-    from .pictures import figure as runtime
     if not s.covered(t) and any(a.kind != "link" and op >= 0.33 for a, _, op in stage.scene(s.tl, t)):
         return True
-    figs, tracks = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ()))
-    for o in getattr(s.tl, "overlays", ()):
+    if not isinstance(s.tl, runtime.Timeline):
+        return False
+    figs, tracks = dict(s.tl.figures), dict(s.tl.tracks_of)
+    for o in s.tl.overlays:
         if o.alpha(t) < 0.33:
             continue
         if o.kind == "card":
@@ -320,7 +334,7 @@ def _surely_drawn(s, t: float) -> bool:
     return False
 
 
-def _drawn(s, frames_: list[int]) -> list[float]:
+def _drawn(s: Seen, frames_: list[int]) -> list[float]:
     """The share of each frame drawn (more than INK grey levels from the paper), drawn at the test's small size."""
     if not frames_:
         return []
@@ -340,24 +354,33 @@ def _drawn(s, frames_: list[int]) -> list[float]:
 STEP = 3  # frames between the ones compared for a change: anything the stage or a figure does lasts longer
 
 
-def _state(s, i: int):
+def _state(s: Seen, i: int) -> FrameState:
     """What frame i of a chapter shows, cheaply, for telling whether two frames are the same: the stage's own frame
     unless something covers it, and each figure or card over it with how far it is in and the figure's moment."""
-    from .pictures import figure as runtime
-    cache = s.__dict__.setdefault("_states", {})
+    cache = _STATE_CACHE.setdefault(s, {})
     if i not in cache:
         t = i / FPS
-        live = [(o, o.alpha(t)) for o in getattr(s.tl, "overlays", ()) if o.alpha(t) > 0]
-        figs, tracks = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ()))
-        cache[i] = (None if any(a >= 0.999 for _, a in live) else getattr(stage.frame, "__wrapped__", stage.frame)(s.tl, s.drawings, i),
-                    tuple((o.kind, o.what, round(a, 4), repr(runtime.moment(figs[o.what], tracks[o.what], t)) if o.kind == "figure" else "")
-                          for o, a in live))
+        if isinstance(s.tl, runtime.Timeline):
+            live = [(o, o.alpha(t)) for o in s.tl.overlays if o.alpha(t) > 0]
+            figs, tracks = dict(s.tl.figures), dict(s.tl.tracks_of)
+            overlay_state = tuple(
+                (o.kind, o.what, round(a, 4), repr(runtime.moment(figs[o.what], tracks[o.what], t)) if o.kind == "figure" else "")
+                for o, a in live
+            )
+            covered = any(a >= 0.999 for _, a in live)
+        else:
+            overlay_state = ()
+            covered = False
+        draw_fn = getattr(stage.frame, "__wrapped__", stage.frame)
+        base_svg: str | None = None if covered else str(draw_fn(s.tl, s.drawings, i))
+        cache[i] = (base_svg, overlay_state)
     return cache[i]
 
 
-def dead(seens) -> list[tuple]:
+def dead(seens: list[Seen]) -> list[FindingTuple]:
     """no dead air: no DEAD_AIR with neither speech nor a change on screen (the frame's SVG the same)."""
-    out, speech = [], _speech(seens)
+    out: list[FindingTuple] = []
+    speech = _speech(seens)
     for first, s in _firsts(seens):
         n = round(s.tl.seconds * FPS)
         said = [(a - s.start, b - s.start) for a, b in speech]
@@ -378,10 +401,12 @@ def dead(seens) -> list[tuple]:
     return out
 
 
-def still(seens) -> list[tuple]:
+def still(seens: list[Seen]) -> list[FindingTuple]:
     """picture moves with the words: something changes from 0.5 s before a sentence to its end, in MOVED_SHARE of
     the sentences; and no picture stays still through FROZEN of speech."""
-    out, still_, total, speech = [], [], 0, _speech(seens)
+    out: list[FindingTuple] = []
+    still_: list[tuple[int, float]] = []
+    total, speech = 0, _speech(seens)
     for first, s in _firsts(seens):
         n = round(s.tl.seconds * FPS)
         frame = lambda i: _state(s, min(max(i, 0), n - 1))
@@ -409,7 +434,7 @@ def still(seens) -> list[tuple]:
     return out
 
 
-def movers(seens) -> list[tuple]:
+def movers(seens: list[Seen]) -> list[FindingTuple]:
     """one thing moves at a time: in no second are SPLIT_SHARE of the frames split, two things moving at once at
     least APART px from each other while the camera holds and they are under half of what is drawn."""
     out = []
@@ -437,18 +462,19 @@ def movers(seens) -> list[tuple]:
     return out
 
 
-def _gap(p, q) -> float:
+def _gap(p: stage.Box, q: stage.Box) -> float:
     dx = max(q[0] - (p[0] + p[2]), p[0] - (q[0] + q[2]), 0)
     dy = max(q[1] - (p[1] + p[3]), p[1] - (q[1] + q[3]), 0)
     return math.hypot(dx, dy)
 
 
-def terms(seens) -> list[tuple]:
+def terms(seens: list[Seen]) -> list[FindingTuple]:
     """term introduced before use (what is shown): no term is written on the stage before the sentence that
     introduces it, sampled every 0.5 s as the test samples it. A window's label is reported when, and only when,
     the film's own declarations would not excuse it there (`_excused`). A figure's text and a card's are the
     parser's to refuse."""
-    plan, out = seens[0].plan, []
+    plan = seens[0].plan
+    out: list[FindingTuple] = []
     labels = {t for sc in plan.screens.values() for t in screens.labels(sc)}
     later = {t.lower(): math.inf for h in plan.heads for t in h.terms}
     when, start = {}, 0.0
@@ -480,24 +506,24 @@ def terms(seens) -> list[tuple]:
     return out
 
 
-def declared(seens) -> list[dict]:
+def declared(seens: list[Seen]) -> list[WindowEntry]:
     """The film's `screens` as film.json will declare them (folder.deliver: stage.standing per chapter, then
     folder.windows over the film), in film seconds; worked out once."""
-    cache = seens[0].__dict__
-    if "_declared" not in cache:
+    if seens[0] not in _DECLARED_CACHE:
         from . import folder
-        shown = []
+        shown: list[WindowEntry] = []
         for s in seens:
-            shown += [{"start": s.start + a, "end": s.start + b, "box": list(box), "window": who,
-                       "labels": list(labels),
-                       **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})}
-                      for who, a, b, box, view, to in stage.standing(s.tl, s.drawings)
-                      if (labels := screens.labels(s.drawings[who.split(":")[0]].screen))]  # as make.assemble
-        cache["_declared"] = folder.windows(shown)
-    return cache["_declared"]
+            for who, a, b, box, view, to in stage.standing(s.tl, s.drawings):
+                sc = s.drawings[s.byid[who].member].screen
+                if isinstance(sc, screens.Screen) and (labels := screens.labels(sc)):
+                    shown.append({"start": s.start + a, "end": s.start + b, "box": list(box), "window": who,
+                                  "labels": list(labels),
+                                  **({"view": list(view)} if view else {}), **({"to": list(to)} if to else {})})
+        _DECLARED_CACHE[seens[0]] = [dict(e) for e in folder.windows(shown)]
+    return _DECLARED_CACHE[seens[0]]
 
 
-def _excused(seens, text: tuple, frame: int) -> bool:
+def _excused(seens: list[Seen], text: tuple[str, float, float, float, float, float, float], frame: int) -> bool:
     """Whether the test would let a window's label be read here before its term's sentence, approximated from the
     film's own declarations without the test: an entry of a window that has the label covers the frame, the text
     lies inside what that entry's window occupies then (its box clipped to its view), and the window is declared
@@ -510,8 +536,17 @@ def _excused(seens, text: tuple, frame: int) -> bool:
     whole = {e["window"] for e in entries if folder.whole(e)}
     t = frame / FPS
     for e in entries:
-        if e["window"] in whole and text[0] in e["labels"] and round(e["start"] * FPS) <= frame < round(e["end"] * FPS) \
-                and inside(text[1:5], folder.occupied(e, t), 4):
+        e_start, e_end = e["start"], e["end"]
+        e_labels = e["labels"]
+        if (
+            e["window"] in whole
+            and isinstance(e_labels, list)
+            and text[0] in e_labels
+            and isinstance(e_start, (int, float))
+            and isinstance(e_end, (int, float))
+            and round(e_start * FPS) <= frame < round(e_end * FPS)
+            and inside(text[1:5], folder.occupied(e, t), 4)
+        ):
             return True
     return False
 
@@ -608,9 +643,9 @@ def late(seens: list[Seen]) -> list[FindingTuple]:
     LANDED of that part. One finding a sentence, on the change that lands last."""
     out: list[FindingTuple] = []
     for first, s in _firsts(seens):
-        if not s.spoken:
+        if s.spoken is None or not s.spoken:
             continue
-        events: tuple[runtime.Event, ...] = getattr(s.tl, "events", ())
+        events: tuple[runtime.Event, ...] = s.tl.events if isinstance(s.tl, runtime.Timeline) else ()
         for k, (s0, s1) in enumerate(s.tl.sentences):
             sen, length_ = s.ch.sentences[k], s1 - s0
             lands: list[tuple[float, str, str, str | None, Direction]] = []
@@ -667,7 +702,7 @@ def late(seens: list[Seen]) -> list[FindingTuple]:
             share = min(max((b - last[0]) / (b - a), 0.0), 1.0)
             if share < LANDED:
                 when, verb, who, word, d = last
-                on = f'on "{word}"' if word else "with the sentence"
+                on = f'on "{word}"' if word is not None else "with the sentence"
                 landed = f"has landed only {s1 - when:.2f} s before the sentence ends" if when <= s1 else \
                     f"lands {when - s1:.2f} s after the sentence ends"
                 out.append((first + k, s.start + when, "late", who, f"{who}'s {verb} {on} {landed}: a frame from its middle on shows it "
@@ -698,9 +733,11 @@ def crowded(seens: list[Seen]) -> list[FindingTuple]:
     from . import figure as notation
     out: list[FindingTuple] = []
     for first, s in _firsts(seens):
-        figs, tracks = dict(getattr(s.tl, "figures", ())), dict(getattr(s.tl, "tracks_of", ()))
+        if not isinstance(s.tl, runtime.Timeline):
+            continue
+        figs, tracks = dict(s.tl.figures), dict(s.tl.tracks_of)
         for k, (s0, s1) in enumerate(s.tl.sentences):
-            events: list[runtime.Event] = [e for e in getattr(s.tl, "events", ()) if e.sentence == k]
+            events: list[runtime.Event] = [e for e in s.tl.events if e.sentence == k]
             if not events:
                 continue
             fid = events[0].direction.diagram
@@ -747,7 +784,7 @@ NAMES = ("empty", "rate", "stretch", "rests", "length", "dead", "still", "movers
          "crowded", "unseen")  # their findings' rules
 
 
-def film(seens) -> list[tuple]:
+def film(seens: list[Seen]) -> list[FindingTuple]:
     """Every check above on the film's staged chapters, in film seconds: (sentence from 0 in the film, seconds, rule,
     who, says, fix)."""
     return [f for rule in RULES for f in rule(seens)]

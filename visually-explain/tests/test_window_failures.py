@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from film import screens, story, writers
+from film import direction, screens, story, writers
 from test_screens import _film
 
 RUNS = Path(__file__).parent / "fixtures" / "windows"
@@ -52,7 +52,9 @@ def test_run_3s_chapter_types_the_address_into_the_browser_and_is_staged():
     plan = story.parse_plan(plan_text, 1)
     text = read("run3-ch1.txt").replace("> browser.shown (www.example.com) @address", "> browser.url (www.example.com) @address")
     ch = story.parse_chapter(text, plan, 1, read_request())
-    assert ch.sentences[0].changes[0] == story.Change("point", "browser", "url", "www.example.com", 4)
+    assert ch.sentences[0].changes[0] == direction.Light(
+        direction.InstanceName(direction.MemberId("browser")), direction.PartName("url"), "www.example.com", cue=4
+    )
     cut = "B The name.\nS That name is a domain name, typed in the address bar.\n> browser.url (www.example.com) @typed\n" \
           "S The page waits for a number.\n> browser.reload @waits\n"
     _, tl, d = _film(cut, plan_text)
@@ -67,7 +69,7 @@ def test_a_member_going_home_beside_a_screen_names_no_member_home():
     drawings, with the resolver going home."""
     text = read("run3-ch1.txt").replace("> resolver.notebook @answer", "> resolver -> home @answer")
     ch = story.parse_chapter(text, story.parse_plan(read("run3-plan.txt"), 1), 1, read_request())
-    assert story.Change("move", "resolver", "home", word=4) in ch.sentences[-3].changes
+    assert direction.Move(direction.InstanceName(direction.MemberId("resolver")), direction.Home(), cue=4) in ch.sentences[-3].changes
 
 
 def test_a_long_value_on_a_drawing_is_refused_with_what_to_do_instead():

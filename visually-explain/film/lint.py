@@ -14,11 +14,12 @@ import math
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import assert_never
+from typing import TypedDict, assert_never
 
-from . import screens, story
+from . import cast, screens, story, words
 from .direction import (
     Dim,
     Direction,
@@ -74,15 +75,30 @@ class Finding:
     fix: str = ""
 
 
+type Affine = tuple[float, float, float, float, float, float]
+type TextEntry = tuple[str, float, float, float, float, float, float]
+type RingEntry = tuple[stage.Box, float, stage.Box]
+
+
+class FindingDict(TypedDict):
+    sentence: int
+    seconds: float
+    chapter: int
+    rule: str
+    who: str
+    says: str
+    fix: str
+
+
 # Reading a frame: every piece of type, every line and every ring, where it is on the 1080p frame ----------------
 
-def _affine(text):
+def _affine(text: str | None) -> Affine:
     """A transform attribute as (a, b, c, d, e, f): x' = a x + c y + e, y' = b x + d y + f."""
-    m = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    m: Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     for op, args in re.findall(r"(\w+)\(([^)]*)\)", text or ""):
         v = [float(x) for x in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", args)]
         if op == "translate":
-            n = (1.0, 0.0, 0.0, 1.0, v[0], v[1] if len(v) > 1 else 0.0)
+            n: Affine = (1.0, 0.0, 0.0, 1.0, v[0], v[1] if len(v) > 1 else 0.0)
         elif op == "scale":
             n = (v[0], 0.0, 0.0, v[1] if len(v) > 1 else v[0], 0.0, 0.0)
         elif op == "rotate":
@@ -92,12 +108,12 @@ def _affine(text):
             if len(v) == 3:  # about a point: there, turn, and back
                 n = _mul(_mul((1.0, 0.0, 0.0, 1.0, v[1], v[2]), n), (1.0, 0.0, 0.0, 1.0, -v[1], -v[2]))
         else:  # matrix
-            n = tuple(v[:6])
+            n = (v[0], v[1], v[2], v[3], v[4], v[5])
         m = _mul(m, n)
     return m
 
 
-def _mul(m, n):
+def _mul(m: Affine, n: Affine) -> Affine:
     a, b, c, d, e, f = m
     return (a * n[0] + c * n[1], b * n[0] + d * n[1], a * n[2] + c * n[3], b * n[2] + d * n[3],
             a * n[4] + c * n[5] + e, b * n[4] + d * n[5] + f)
@@ -106,44 +122,48 @@ def _mul(m, n):
 HELD = 0.25  # under `strong`, a text drawn weaker than this is held back (stage.STRONG_TEXT), there to be seen, not read
 
 
-def _walk(svg: str, accent: set | None = None):
+def _walk(svg: str, accent: set[str] | None = None) -> tuple[list[TextEntry], list[float], list[RingEntry]]:
     """(texts, strokes, rings). A text is (words, x, y, w, h, font px, opacity), counted when drawn stronger than 0.05:
     its box from Geist Mono's advance, cap height and a little below; a stroke is a stroked shape's line width; a ring is a line in one of the ring
     colours (`accent`: the look's accent and its `field`) round a part
     pointed at, as (box with its line, opacity, the view it is drawn in: the whole frame or one half)."""
-    texts, strokes, rings = [], [], []
-    frame = (0.0, 0.0, float(WIDTH), float(HEIGHT))
+    texts: list[TextEntry] = []
+    strokes: list[float] = []
+    rings: list[RingEntry] = []
+    frame: stage.Box = (0.0, 0.0, float(WIDTH), float(HEIGHT))
 
-    def walk(el, m, sw, stroke, op, view):
-        if el.get("viewBox"):  # the frame, or one half of a split: its own view of the stage
-            x, y, w, h = (float(el.get(a, 0)) for a in ("x", "y", "width", "height"))
-            vx, vy, vw, vh = map(float, el.get("viewBox").split())
+    def walk(el: ET.Element, m: Affine, sw: float, stroke: str | None, op: float, view: stage.Box | None) -> None:
+        vb = el.get("viewBox")
+        if vb is not None and vb:  # the frame, or one half of a split: its own view of the stage
+            x, y, w, h = (float(el.get(a, "0")) for a in ("x", "y", "width", "height"))
+            vx, vy, vw, vh = map(float, vb.split())
             m = _mul(m, (w / vw, 0.0, 0.0, h / vh, x - vx * w / vw, y - vy * h / vh))
-            view = (x, y, w, h) if view else frame
+            view = (x, y, w, h) if view is not None else frame
         m = _mul(m, _affine(el.get("transform")))
-        sw = float(el.get("stroke-width", sw))
+        sw_attr = el.get("stroke-width")
+        sw = float(sw_attr) if sw_attr is not None else sw
         stroke = el.get("stroke", stroke)
-        op *= float(el.get("opacity", 1))
+        op *= float(el.get("opacity", "1"))
         tag = el.tag.rpartition("}")[2]
         k = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
         if tag == "text":
             content = "".join(el.itertext())
-            f = float(el.get("font-size", 16)) * k
-            x, y = float(el.get("x", 0)), float(el.get("y", 0))
+            f = float(el.get("font-size", "16")) * k
+            x, y = float(el.get("x", "0")), float(el.get("y", "0"))
             x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
             w = len(content) * 0.6 * f
             if op > 0.05:
                 texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f, op))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
-                and op > 0.05 and float(el.get("stroke-opacity", 1)) > 0.5:
+                and op > 0.05 and float(el.get("stroke-opacity", "1")) > 0.5:
             strokes.append(sw * k)
-        if tag == "rect" and accent and el.get("stroke") in accent and el.get("fill") == "none" \
+        if tag == "rect" and accent is not None and el.get("stroke") in accent and el.get("fill") == "none" \
                 and el.get("rx") in (str(stage.SCREEN_RING), str(2.5 * stage.RING)):
-            x, y = float(el.get("x")), float(el.get("y"))
+            x, y = float(el.get("x") or "0"), float(el.get("y") or "0")
             x, y, half = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5], sw * k / 2
-            rings.append(((x - half, y - half, float(el.get("width")) * k + 2 * half, float(el.get("height")) * k + 2 * half),
-                          op, view))
+            rings.append(((x - half, y - half, float(el.get("width") or "0") * k + 2 * half, float(el.get("height") or "0") * k + 2 * half),
+                          op, view if view is not None else frame))
         for c in el:
             walk(c, m, sw, stroke, op, view)
 
@@ -151,39 +171,40 @@ def _walk(svg: str, accent: set | None = None):
     return texts, strokes, rings
 
 
-def read(svg: str):
+def read(svg: str) -> tuple[list[tuple[str, float, float, float, float, float]], list[float]]:
     """(texts, strokes) of a frame's SVG: see `_walk`."""
     texts, strokes, _ = _walk(svg)
-    return [x[:6] for x in texts], strokes  # as before the ways: words, box and size, not how strongly drawn
+    return [(x[0], x[1], x[2], x[3], x[4], x[5]) for x in texts], strokes  # as before the ways: words, box and size, not how strongly drawn
 
 
-def views(tl: stage.Timeline, t: float):
+def views(tl: stage.Timeline, t: float) -> list[tuple[stage.Box, float]]:
     """The views at t, each (the stage it shows, its zoom)."""
     aim = stage.camera(tl, t)
-    vs = aim if len(aim) == 2 else (aim,)
+    vs: tuple[stage.View, ...] = aim if len(aim) == 2 else (aim,)
     tall = HEIGHT / len(vs)
     return [((cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z), z) for cx, cy, z in vs]
 
 
-def view(tl, t, box):
+def view(tl: stage.Timeline, t: float, box: stage.Box) -> stage.Box:
     """A stage box as the camera shows it on the frame; in a split, in the half that shows its middle."""
     aim = stage.camera(tl, t)
-    vs, tall = (aim, HEIGHT / 2) if len(aim) == 2 else ((aim,), HEIGHT)
+    vs: tuple[stage.View, ...] = aim if len(aim) == 2 else (aim,)
+    tall = HEIGHT / 2 if len(aim) == 2 else HEIGHT
     j = next((j for j, (_, cy, z) in enumerate(vs) if abs(box[1] + box[3] / 2 - cy) * z <= tall / 2), 0)
     cx, cy, z = vs[j]
     return (WIDTH / 2 + (box[0] - cx) * z, j * tall + tall / 2 + (box[1] - cy) * z, box[2] * z, box[3] * z)
 
 
-def overlap(p, q):
-    return max(0, min(p[0] + p[2], q[0] + q[2]) - max(p[0], q[0])) * max(0, min(p[1] + p[3], q[1] + q[3]) - max(p[1], q[1]))
+def overlap(p: stage.Box, q: stage.Box) -> float:
+    return max(0.0, min(p[0] + p[2], q[0] + q[2]) - max(p[0], q[0])) * max(0.0, min(p[1] + p[3], q[1] + q[3]) - max(p[1], q[1]))
 
 
-def inside(p, q, slack=2):
+def inside(p: stage.Box, q: stage.Box, slack: float = 2) -> bool:
     return p[0] >= q[0] - slack and p[1] >= q[1] - slack and p[0] + p[2] <= q[0] + q[2] + slack \
         and p[1] + p[3] <= q[1] + q[3] + slack
 
 
-def part_box(d, part, box):
+def part_box(d: cast.Drawing, part: str, box: stage.Box) -> stage.Box:
     x, y, w, h = stage._extent(d, part)
     k = box[2] / d.box[2]
     return (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
@@ -191,32 +212,53 @@ def part_box(d, part, box):
 
 # One chapter, staged ----------------------------------------------------------------------------------------
 
+def _flat_aim(v: stage.Aim) -> tuple[float, ...]:
+    if len(v) == 3:
+        return v
+    return v[0] + v[1]
+
+
 class Seen:
     """A chapter's timeline with its frames read at most once each."""
 
-    def __init__(self, plan: story.Plan, chapter: story.Chapter, timeline: stage.Timeline, drawings: dict,
-                 start: float = 0.0, spoken: list | None = None, voice=None):
+    def __init__(
+        self,
+        plan: story.Plan,
+        chapter: story.Chapter,
+        timeline: stage.Timeline,
+        drawings: dict[str, cast.Drawing],
+        start: float = 0.0,
+        spoken: list[words.Spoken] | None = None,
+        voice: words.VoiceConfig | None = None,
+    ) -> None:
         self.plan, self.ch, self.tl, self.drawings = plan, chapter, timeline, drawings
         self.start = start  # where the chapter begins in the film: times in what a finding says are the film's
         self.spoken = spoken  # the sentences as voiced, for word times; None: guessed where needed
         self.voice = voice  # the film's VoiceConfig when read from disk; None for synthetic unit scenes
-        self.byid = {a.id: a for a in timeline.tracks}
-        self.keys = list(timeline.camera)
-        self._read = {}
+        self.byid: dict[str, stage.Actor] = {a.id: a for a in timeline.tracks}
+        self.keys: list[tuple[float, stage.Aim]] = list(timeline.camera)
+        self._read: dict[int, tuple[list[TextEntry], list[float], list[RingEntry]]] = {}
 
     def covered(self, t: float) -> bool:
         """Whether a figure or a card covers the whole frame at t: the stage is not drawn, and nothing on it is seen."""
-        return any(o.alpha(t) >= 0.999 for o in getattr(self.tl, "overlays", ()))
+        from .pictures import figure as runtime
+        return isinstance(self.tl, runtime.Timeline) and any(o.alpha(t) >= 0.999 for o in self.tl.overlays)
 
-    def frame(self, i: int):
+    def frame(self, i: int) -> tuple[list[TextEntry], list[float], list[RingEntry]]:
         if i not in self._read:  # the stage's own frame: a figure or card drawn over it has its own rules (others)
             draw = getattr(stage.frame, "__wrapped__", stage.frame)
             col = self.tl.look.colours  # a ring is known by its role: the accent on the ground, `field` on a window
-            self._read[i] = _walk(draw(self.tl, self.drawings, i), {col["accent"], col.get("field", col["accent"])})
+            self._read[i] = _walk(str(draw(self.tl, self.drawings, i)), {col["accent"], col.get("field", col["accent"])})
         return self._read[i]
 
     def screen(self, who: MemberId | InstanceName | str) -> bool:
-        member = who.member if isinstance(who, InstanceName) else who
+        match who:
+            case InstanceName(member=m):
+                member: str = m
+            case str():
+                member = who
+            case _ as never:
+                assert_never(never)
         return getattr(self.drawings.get(member), "screen", None) is not None
 
     def sentence_at(self, t: float) -> int:
@@ -226,8 +268,7 @@ class Seen:
     def moving(self, i: int) -> bool:
         """Whether the camera's view changes between frame i - 1 and frame i."""
         a, b = stage.camera(self.tl, (i - 1) / FPS), stage.camera(self.tl, i / FPS)
-        flat = lambda v: v if len(v) == 3 else v[0] + v[1]
-        return len(a) != len(b) or max(abs(x - y) for x, y in zip(flat(a), flat(b))) > 1e-3
+        return len(a) != len(b) or max(abs(x - y) for x, y in zip(_flat_aim(a), _flat_aim(b))) > 1e-3
 
     def when(self, t: float) -> str:
         return f"{self.start + t:.2f} s"
@@ -249,7 +290,7 @@ def _as_light(d: Direction) -> Light | None:
             assert_never(never)
 
 
-def _close(aim) -> bool:
+def _close(aim: stage.Aim) -> bool:
     return len(aim) == 2 or abs(aim[2] - 1.0) > 1e-3
 
 
@@ -260,7 +301,8 @@ def unread(s: Seen, excuse_late: bool = False, screens_only: bool = False) -> li
     before its sentence's own shot is left (from its word to the next sentence's start, the ring's own end).
     The tests' older form (`excuse_late`, `screens_only`) skipped a word said too late to be read, and
     sentences that point at anything but fields of windows."""
-    tl, out = s.tl, []
+    tl = s.tl
+    out: list[Finding] = []
     for k, (s0, s1) in enumerate(tl.sentences):
         cs = s.ch.sentences[k].changes
         lights = [p for c in cs if (p := _as_light(c)) is not None]
@@ -293,7 +335,7 @@ def unread(s: Seen, excuse_late: bool = False, screens_only: bool = False) -> li
     return out
 
 
-def _lit(s: Seen, a, d, part, t0, t1) -> float:
+def _lit(s: Seen, a: stage.Actor, d: cast.Drawing, part: str, t0: float, t1: float) -> float:
     """Seconds between t0 and t1 the part's ring is drawn at 0.9 or more, wholly inside its view, where it should
     be, on every second frame."""
     x, y, w, h = stage._extent(d, part)
@@ -311,7 +353,7 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
             # underline is the light, read while its point is at full strength with where its ring would be in view;
             # a part that is not text keeps its ring, and is read as before the ways
             u = max((stage._window(t, p0, p1) for p0, p1, p, _ in a.points if p == part), default=0.0) * stage.presence(a, t)
-            lit += u >= 0.9 and any(inside(tuple(v * z for v in (ring[0] - vx, ring[1] - vy, ring[2], ring[3])),
+            lit += u >= 0.9 and any(inside(((ring[0] - vx) * z, (ring[1] - vy) * z, ring[2] * z, ring[3] * z),
                                            (0.0, 0.0, vw * z, vh * z), 1.0) for (vx, vy, vw, vh), z in views(s.tl, t))
             continue
         rings = s.frame(i)[2]
@@ -325,13 +367,14 @@ def _lit(s: Seen, a, d, part, t0, t1) -> float:
 
 # 2, 3. The camera: a close shot kept to its sentence's end, one movement a sentence, never out and back --------
 
-def _about(s: Seen, k: int, aim, t: float) -> bool:
+def _about(s: Seen, k: int, aim: stage.Aim, t: float) -> bool:
     """Whether a camera aim shows what sentence k is about: the whole stage, or a view whose middle is on a
     member the sentence names."""
     if not _close(aim):
         return True
     named = {a for c in s.ch.sentences[k].changes for a in stage._named(c)}
-    for cx, cy, _ in (aim if len(aim) == 2 else (aim,)):
+    vs: tuple[stage.View, ...] = aim if len(aim) == 2 else (aim,)
+    for cx, cy, _ in vs:
         if not any(b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3] for a in named if a in s.byid
                    for b in [stage.place(s.byid[a], t)]):
             return False
@@ -342,7 +385,7 @@ def left_early(s: Seen) -> list[Finding]:
     """A close shot is not left before its sentence ends: no camera movement sets off inside a sentence away
     from a close view, unless the sentence points at more than one part (each read in turn) and the camera
     goes to another of them."""
-    out = []
+    out: list[Finding] = []
     for t, aim in s.keys:
         k = s.sentence_at(t)
         s0, s1 = s.tl.sentences[k]
@@ -387,7 +430,8 @@ def restless(s: Seen, every: bool = True) -> list[Finding]:
     a split not counted), twice when the sentence points at two fields of one window, each read in turn.
     Unless `every` is False (the tests' older form), it also never sets off for one place and turns away before
     arriving, and never goes out and straight back to the shot it left."""
-    out, tl = [], s.tl
+    out: list[Finding] = []
+    tl = s.tl
     for k, (s0, s1) in enumerate(tl.sentences):
         start = tl.sentences[k - 1][1] if k else 0.0
         moves = sorted({round(t, 3) for t, aim in s.keys if start < t <= s1 and len(aim) == 3})
@@ -413,19 +457,18 @@ def restless(s: Seen, every: bool = True) -> list[Finding]:
     return out
 
 
-def _same(a, b) -> bool:
-    flat = lambda v: v if len(v) == 3 else v[0] + v[1]
-    return len(a) == len(b) and max(abs(x - y) for x, y in zip(flat(a), flat(b))) < 1.0
+def _same(a: stage.Aim, b: stage.Aim) -> bool:
+    return len(a) == len(b) and max(abs(x - y) for x, y in zip(_flat_aim(a), _flat_aim(b))) < 1.0
 
 
-def _back_fix(s: Seen, t0, t1) -> str:
+def _back_fix(s: Seen, t0: float, t1: float) -> str:
     k0, k1 = s.sentence_at(t0), s.sentence_at(t1)
     if k0 == k1 and k1 and s.ch.sentences[k1].beat != s.ch.sentences[k1 - 1].beat:
         return "the beat ends on the whole stage and the next opens on the same shot: join the two beats, or open the new one on something else"
     return ""
 
 
-def _restless_fix(s: Seen, k: int, moves) -> str:
+def _restless_fix(s: Seen, k: int, moves: Sequence[float]) -> str:
     if k and s.ch.sentences[k].beat != s.ch.sentences[k - 1].beat:
         return "the new beat goes to the whole stage and then close again: join the two beats, or open the new one on the whole stage"
     return ""
@@ -437,7 +480,8 @@ def early(s: Seen) -> list[Finding]:
     """The camera never sets off toward a member that begins to come in more than LATE later, and no member
     comes in or lands in another while the camera moves; one coming in where the camera is headed is the stage
     showing it to us, and is judged by when the camera set off."""
-    out, tl = [], s.tl
+    out: list[Finding] = []
+    tl = s.tl
     for j, (t, aim) in enumerate(s.keys):
         if not _close(aim):
             continue
@@ -475,7 +519,7 @@ def early(s: Seen) -> list[Finding]:
     return out
 
 
-def _toward(s: Seen, a, t: float) -> bool:
+def _toward(s: Seen, a: stage.Actor, t: float) -> bool:
     """Whether the camera, at t, is on its way to a close shot of a: the stage's own reveal of a newcomer, whose
     timing `early` judges."""
     key = next(((k, aim) for k, aim in reversed(s.keys) if k <= t), None)
@@ -491,7 +535,9 @@ def held(s: Seen, every: bool = True) -> list[Finding]:
     """No close view is held while members move (from its arrival, or a split's cut, to the next key). Unless
     `every` is False (the tests' older form), no member in a close view sets off on a glide while a sentence is
     spoken, whether the view is held or still on its way."""
-    out, tl, told = [], s.tl, set()
+    out: list[Finding] = []
+    tl = s.tl
+    told: set[tuple[str, stage.Move]] = set()
     for j, (t0, aim) in enumerate(s.keys):
         t1 = s.keys[j + 1][0] if j + 1 < len(s.keys) else tl.seconds
         hold = t0 if len(aim) == 2 else t0 + stage.CAMERA
@@ -527,7 +573,8 @@ def small_screen(s: Seen, excuse_two: bool = False) -> list[Finding]:
     """While a sentence points at a window, its type on the frame is at least LEAST_SCREEN, by the sentence's end
     (and at 60 % through it, unless the camera is on its way then). `excuse_two`: the tests' older form, which
     let two windows a sentence is about share the frame."""
-    out, tl = [], s.tl
+    out: list[Finding] = []
+    tl = s.tl
     for k, (s0, s1) in enumerate(tl.sentences):
         about = {
             str(p.who)
@@ -541,7 +588,9 @@ def small_screen(s: Seen, excuse_two: bool = False) -> list[Finding]:
             px = []
             for t in (s0 + 0.6 * (s1 - s0), s1 - 0.1):
                 box = stage.place(a, t)
-                zs = [z for v, z in views(tl, t) if stage._overlaps(box, v)] or [stage.camera(tl, t)[-1]]
+                cam = stage.camera(tl, t)
+                fallback_z = cam[2] if len(cam) == 3 else max(cam[0][2], cam[1][2])
+                zs = [z for v, z in views(tl, t) if stage._overlaps(box, v)] or [fallback_z]
                 px.append(screens.FONT * box[2] / d.box[2] * max(zs))
             if min(px) < LEAST_SCREEN - 0.05:
                 crowd = sorted(o.id for o, _, _ in stage.scene(tl, s1 - 0.1) if o.kind != "link" and o.id != who)
@@ -554,12 +603,15 @@ def small_screen(s: Seen, excuse_two: bool = False) -> list[Finding]:
 def too_small(s: Seen, step: int = 6) -> list[Finding]:
     """No member at its own place is under LEAST_MEMBER of the frame's height, and no words under LEAST_TEXT;
     a window's own type has its floor in `small_screen`."""
-    out, tl, seen = [], s.tl, set()
+    out: list[Finding] = []
+    tl = s.tl
+    seen: set[tuple[str, str]] = set()
     for i in range(0, round(tl.seconds * FPS), step):
         t = i / FPS
         if s.covered(t):
             continue
-        z = stage.camera(tl, t)[2] if len(stage.camera(tl, t)) == 3 else 1.0
+        cam = stage.camera(tl, t)
+        z = cam[2] if len(cam) == 3 else 1.0
         windows = [view(tl, t, b) for a, b, _ in stage.scene(tl, t) if a.kind == "drawing" and s.screen(a.member)]
         for a, box, _ in stage.scene(tl, t):
             if a.kind == "drawing" and not stage.docked(a, t) and stage.presence(a, t) > 0.99 and \
@@ -582,7 +634,9 @@ def piled(s: Seen, pointers: bool = False, step: int = 3) -> list[Finding]:
     """Any two members resting in others, in one host or in two, apart (a sliver of 3 % of the smaller allowed);
     one resting in the other aside. With `pointers`, only pairs where one is a pointer (resting on something
     itself at rest); without, pointers are left out."""
-    out, tl, seen = [], s.tl, set()
+    out: list[Finding] = []
+    tl = s.tl
+    seen: set[tuple[str, str]] = set()
     for i in range(0, round(tl.seconds * FPS), step):
         t = i / FPS
         rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
@@ -602,7 +656,8 @@ def piled(s: Seen, pointers: bool = False, step: int = 3) -> list[Finding]:
 def unfilled(s: Seen) -> list[Finding]:
     """On the whole stage, near each sentence's end, the group reaches SHARE of the frame on its longer side and,
     with a wide member beside others, on the other."""
-    out, tl = [], s.tl
+    out: list[Finding] = []
+    tl = s.tl
     for k, (s0, e) in enumerate(tl.sentences):
         t = max(s0, e - 0.15)
         aim = stage.camera(tl, t)
@@ -635,7 +690,7 @@ def busy(s: Seen) -> list[Finding]:
     share, worst = movement(s)
     if share <= BUSY:
         return []
-    k = max(worst, key=worst.get)
+    k = max(worst, key=lambda idx: worst[idx])
     return [Finding(k, s.tl.sentences[k][0], "busy", "chapter", f"something moves in {100 * share:.1f} % of this "
                     f"chapter's spoken frames, more than {100 * BUSY:.0f} %; this sentence moves the most, in "
                     f"{100 * worst[k]:.0f} % of its frames", "fewer changes of place or of shot in a row: stay with one "
@@ -644,7 +699,8 @@ def busy(s: Seen) -> list[Finding]:
 
 def movement(s: Seen) -> tuple[float, dict[int, float]]:
     """The share of spoken frames in which a member moves or the camera's view changes, and each sentence's."""
-    tl, total, moved, per = s.tl, 0, 0, {}
+    tl, total, moved = s.tl, 0, 0
+    per: dict[int, float] = {}
     for k, (s0, s1) in enumerate(tl.sentences):
         here = [i for i in range(math.ceil(s0 * FPS), math.floor(s1 * FPS) + 1) if not s.covered(i / FPS)]
         hit = sum(1 for i in here if any(m.t0 < i / FPS < m.t1 for a in tl.tracks for m in a.moves)
@@ -659,9 +715,10 @@ def late(s: Seen) -> list[Finding]:
     """Every change a sentence writes (typing, a value, a move, a figure's write) is finished in the film before
     the next sentence begins. Its still (stage.still) shows it finished; the viewer sees that only later. The
     stage's own rearranging after an arrival is not a change the text wrote, and is not counted."""
-    out, ss = [], s.tl.sentences
+    out: list[Finding] = []
+    ss = s.tl.sentences
     for k, r in enumerate(s.tl.rests[:len(ss) - 1]):
-        done, what = r[3] if len(r) > 3 else (0.0, "")
+        done, what = r[3]
         if what and done > ss[k + 1][0] + 0.5 / FPS:
             fix = "type fewer lines in this sentence, or give it more words" if ".type" in what else \
                 "say its word earlier in the sentence, or give the sentence more words after it"
@@ -677,7 +734,9 @@ def manner(s: Seen) -> list[Finding]:
     hand loses every outline, its bare lines and knocked-out faces with it; a cut drawing in an outlined look gets
     outlines round masses meant to be flat. Between paper and night a drawing stays right and is not named. No colour
     fixes it; drawing it again does. A drawing from before the mark is not judged."""
-    out, seen, want = [], set(), s.tl.look.manner or "plain"
+    out: list[Finding] = []
+    seen: set[str] = set()
+    want = s.tl.look.manner or "plain"
     flat = s.tl.look.fill == "flat"  # paper and night both outline every shape: between them a drawing stays right
     for a in s.tl.tracks:
         d = s.drawings.get(a.member)
@@ -747,13 +806,17 @@ def others(s: Seen) -> list[Finding]:
     module exposes a function of the staged chapter, and is called from this one. A figure's: what it gets wrong
     only for a moment (pictures/figure.findings), with the voice's word times where the film has them."""
     from .pictures import figure
-    return [Finding(k, t, "figure", what.partition(":")[0].removeprefix("figure ") if what.startswith("figure ") else "figure", what)
-            for k, t, what in figure.findings(s.ch, s.plan, s.spoken, s.tl.look)]
+    out: list[Finding] = []
+    for k, t, msg in figure.findings(s.ch, s.plan, s.spoken, s.tl.look):
+        head = msg.partition(":")[0]
+        who = head.removeprefix("figure ") if msg.startswith("figure ") else "figure"
+        out.append(Finding(k, t, "figure", who, msg))
+    return out
 
 
 # The command ---------------------------------------------------------------------------------------------------
 
-def lint(root: Path, only: int | None = None) -> list[dict]:
+def lint(root: Path, only: int | None = None) -> list[FindingDict]:
     """Every finding in the film as its folder's text stands now, numbered as `sheet` numbers sentences (from 1
     across the film) and timed in seconds into the film."""
     return findings(seen(root, only), only)
@@ -768,21 +831,30 @@ def seen(root: Path, only: int | None = None) -> list[Seen]:
     plan, _, _ = make.from_disk(make.Folder(root))
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
-    seens, start = [], 0.0
+    seens: list[Seen] = []
+    start = 0.0
     for ch, tl, d, spoken in make.staged(root, voices=True):
         seens.append(Seen(plan, ch, tl, d, start, spoken, voice))
         start += tl.seconds
     return seens
 
 
-def findings(seens: list[Seen], only: int | None = None) -> list[dict]:
+def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     """`lint` on chapters already staged."""
-    out, first = [], 0
+    out: list[FindingDict] = []
+    first = 0
     for n, s in enumerate(seens, 1):
         if only is None or n == only:
             for f in check(s):
-                out.append({"sentence": first + f.sentence + 1, "seconds": round(s.start + f.t, 2), "chapter": n,
-                            **{k: v for k, v in asdict(f).items() if k not in ("sentence", "t")}})
+                out.append({
+                    "sentence": first + f.sentence + 1,
+                    "seconds": round(s.start + f.t, 2),
+                    "chapter": n,
+                    "rule": f.rule,
+                    "who": f.who,
+                    "says": f.says,
+                    "fix": f.fix,
+                })
         first += len(s.ch.sentences)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
@@ -790,7 +862,7 @@ def findings(seens: list[Seen], only: int | None = None) -> list[dict]:
     return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
 
 
-def measured(seens: list[Seen]) -> list[dict]:
+def measured(seens: list[Seen]) -> list[FindingDict]:
     """What the frozen test's measured checks would object to (film/checked.py), over the whole film."""
     from . import checked
     ends = [s.start + s.tl.seconds for s in seens]
@@ -798,8 +870,10 @@ def measured(seens: list[Seen]) -> list[dict]:
              "rule": rule, "who": who, "says": says, "fix": fix} for k, t, rule, who, says, fix in checked.film(seens)]
 
 
-def line(f: dict) -> str:
-    return f"sentence {f['sentence']} ({f['seconds']:.1f} s): {f['says']}" + (f"; {f['fix']}" if f["fix"] else "")
+def line(f: Mapping[str, object]) -> str:
+    sec = f["seconds"]
+    sec_s = f"{sec:.1f}" if isinstance(sec, (int, float)) else str(sec)
+    return f"sentence {f['sentence']} ({sec_s} s): {f['says']}" + (f"; {f['fix']}" if f["fix"] else "")
 
 
 def main(root: Path, only: int | None, as_json: bool) -> int:

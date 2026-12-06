@@ -1,20 +1,12 @@
 {
   "visually-explain/film/__init__.py": 0,
   "visually-explain/film/cast.py": 121,
-  "visually-explain/film/checked.py": 48,
-  "visually-explain/film/figure.py": 205,
   "visually-explain/film/folder.py": 40,
   "visually-explain/film/judge.py": 51,
-  "visually-explain/film/lint.py": 71,
-  "visually-explain/film/make.py": 160,
   "visually-explain/film/pictures/__init__.py": 0,
-  "visually-explain/film/pictures/figure.py": 112,
   "visually-explain/film/pictures/frames.py": 43,
-  "visually-explain/film/pictures/stage.py": 230,
-  "visually-explain/film/score.py": 59,
-  "visually-explain/film/screens.py": 72,
+  "visually-explain/film/screens.py": 69,
   "visually-explain/film/sound.py": 9,
-  "visually-explain/film/story.py": 72,
   "visually-explain/film/words.py": 87,
-  "visually-explain/film/writers.py": 39
+  "visually-explain/film/writers.py": 25
 }

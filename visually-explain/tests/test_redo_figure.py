@@ -74,8 +74,16 @@ class Redo:
             text = self.answers[min(1, len(self.answers) - 1)]
             return check(text), text
 
-    def files(self) -> dict:
-        return {str(p.relative_to(self.root)): p.read_bytes() for p in sorted(self.root.rglob("*")) if p.is_file()}
+    def files(self) -> dict[str, bytes]:
+        return {
+            str(p.relative_to(self.root)): p.read_bytes()
+            for p in sorted(self.root.rglob("*"))
+            if p.is_file() and str(p.relative_to(self.root)) != "attempts.jsonl"
+        }
+
+    def attempts(self) -> list[dict[str, object]]:
+        p = self.root / "attempts.jsonl"
+        return [json.loads(line) for line in p.read_text().splitlines()] if p.is_file() else []
 
     def ask(self, prompt, model="sonnet", on_line=None):
         self.drawn.append(prompt)
@@ -145,6 +153,13 @@ def test_a_drawer_refused_twice_stops_with_one_line_and_changes_nothing(monkeypa
     assert "\n" not in line and line.startswith("redo: the note needed new parts (back_arrow in the figure hashing)")
     assert f"edit {r.root / 'cast/hashing.svg'} and {r.root / 'ch1.txt'}, then run: film render {r.root}" in line
     assert r.files() == r.before
+    rows = r.attempts()
+    assert len(rows) == 2
+    assert [(row["command"], row["for"], row["chapter"], row["drawing"], row["writer"], row["attempt"], row["repair"], row["accepted"], row["taken"]) for row in rows] == [
+        ("redo", "drawing", 1, "hashing", 1, 1, False, False, False),
+        ("redo", "drawing", 1, "hashing", 1, 2, True, False, False),
+    ]
+    assert all(row["text"] == over and row["refusals"] and all(ref["id"] in story.REFUSAL_IDS for ref in row["refusals"]) for row in rows)
 
 
 def test_a_writer_that_keeps_naming_a_part_wrongly_stops_with_one_line(monkeypatch, tmp_path):
@@ -448,6 +463,11 @@ def test_what_a_new_part_does_to_the_figure_is_checked_after_drawing(monkeypatch
     r = Redo(monkeypatch, tmp_path, chapter=NEW, drawer=(THROUGH, THROUGH))
     stops(r)
     assert "back_arrow" in r.drawn[1].split("The parser refused it:")[1] and "title" in r.drawn[1].split("The parser refused it:")[1]
+    rows = r.attempts()
+    assert len(rows) == 2
+    assert [row["repair"] for row in rows] == [False, True]
+    assert all(row["text"] == THROUGH and not row["accepted"] and not row["taken"] for row in rows)
+    assert all(any(ref["id"] == "unreadable_text" for ref in row["refusals"]) for row in rows)
 
 
 REP_ARROW = '<path id="rep_line" data-draw="" d="M 100 1040 L 600 1040" fill="none" stroke="ink" stroke-width="6"/>'

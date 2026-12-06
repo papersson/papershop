@@ -267,7 +267,7 @@ def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
     def chapter(plan, n, log=print, on_line=None, request="", audience=None):
         calls.append(n)
         if len(calls) == 1:
-            raise story.Refusal(3, "too short")
+            raise story.Refusal(3, "too short", "wrong_word_count")
         return good(plan, n, log, on_line)
 
     monkeypatch.setattr(writers, "chapter", chapter)
@@ -283,7 +283,7 @@ def test_a_film_that_cannot_be_made_fails_with_the_reason(monkeypatch, tmp_path,
         with pytest.raises(RuntimeError, match="no drawing of"):
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
     else:  # three writers refused: two plain lines, no traceback (main prints a SystemExit's words alone)
-        monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no")))
+        monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no", "no_form")))
         with pytest.raises(SystemExit) as e:
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
         assert e.value.code == ("make: chapter 1's 3 writers each wrote lines the parser refused, even after a repair "
@@ -301,7 +301,7 @@ def test_a_film_is_given_up_only_after_three_writers_and_the_third_is_told_why(m
     def writer(*a, warn="", **k):
         warned.append(warn)
         if len(warned) < 3:
-            raise story.Refusal(len(warned), f"refusal {len(warned)}\n  the line itself\n  a third line")
+            raise story.Refusal(len(warned), f"refusal {len(warned)}\n  the line itself\n  a third line", "no_form")
         return good(*a, **k)
 
     monkeypatch.setattr(writers, which, writer)

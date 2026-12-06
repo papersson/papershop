@@ -13,7 +13,7 @@ Words are the glossary's. Where today's notation spells a verb differently, the 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NewType, assert_never
+from typing import NewType, assert_never, override
 
 MemberId = NewType("MemberId", str)    # a cast member's id as the plan declares it: a drawing, a window or a code block
 DiagramId = NewType("DiagramId", str)  # a diagram's id as the plan declares it
@@ -31,6 +31,7 @@ class InstanceName:
     member: MemberId
     name: str | None = None
 
+    @override
     def __str__(self) -> str:
         return self.member if self.name is None else f"{self.member}:{self.name}"
 
@@ -46,6 +47,7 @@ class Dock:
     host: InstanceName
     part: PartName | None = None
 
+    @override
     def __str__(self) -> str:
         return str(self.host) if self.part is None else f"{self.host}.{self.part}"
 
@@ -209,8 +211,8 @@ def written(d: Direction) -> str:
                     dest = "home"
                 case Dock():
                     dest = str(to)
-                case _ as never_to:
-                    assert_never(never_to)
+                case _ as never:
+                    assert_never(never)
             return f"{who} -> {dest}"
         case Link(who=who, other=other):
             return f"{who} -- {other}"
@@ -238,8 +240,8 @@ def written(d: Direction) -> str:
                     dest = "home"
                 case str():
                     dest = to
-                case _ as never_to:
-                    assert_never(never_to)
+                case _ as never:
+                    assert_never(never)
             return f"{diagram}.move {part} -> {dest}{' slowly' if slow else ''}"
         case Tint(diagram=diagram, part=part, colour=colour, slow=slow):
             return f"{diagram}.tint {part} {colour}{' slowly' if slow else ''}"

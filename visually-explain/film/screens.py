@@ -15,6 +15,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NoReturn
 from xml.sax.saxutils import escape, unescape
 
 from . import story
@@ -128,11 +129,11 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
     another way (Browsers, Chrome, a spreadsheet) is read as the one it is, not sent back."""
     app = ALIASES.get(app.strip().lower(), app.strip().lower())
     if app not in APPS:
-        raise story.Refusal(k, f"screen {sid}: app {app!r} is not one of {', '.join(APPS)}")
+        raise story.Refusal(k, f"screen {sid}: app {app!r} is not one of {', '.join(APPS)}", "unknown_app")
     if not lines:
-        raise story.Refusal(k, f"screen {sid} has no lines; indent each by one space")
+        raise story.Refusal(k, f"screen {sid} has no lines; indent each by one space", "empty_declaration")
     if len(lines) > MOST_LINES:
-        raise story.Refusal(k, f"screen {sid} has {len(lines)} lines; at most {MOST_LINES}: keep the fields the film names and their neighbours")
+        raise story.Refusal(k, f"screen {sid} has {len(lines)} lines; at most {MOST_LINES}: keep the fields the film names and their neighbours", "overfull")
     s: dict = {"columns": []}
     seen = set()
 
@@ -147,15 +148,15 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
         f = [x.strip() for x in rest.split("|")]
         commas = lambda: tuple(x.strip() for x in rest.split(",") if x.strip())
 
-        def fail(why, n=n):
-            raise story.Refusal(n, f"screen {sid}: {why}")
+        def fail(id: str, why: str, n: int = n) -> NoReturn:
+            raise story.Refusal(n, f"screen {sid}: {why}", id)
         if word not in KEYWORDS:
-            fail(f"{word!r} is not a screen line; a line starts with one of {', '.join(KEYWORDS)}")
+            fail("no_form", f"{word!r} is not a screen line; a line starts with one of {', '.join(KEYWORDS)}")
         value = rest if word == "url" else f[2] if word == "prop" and len(f) > 2 else \
             f[3] if word in ("field", "row") and len(f) > 3 else ""
         size, room = (SMALL, W - 200) if word == "url" else (FONT, LONGEST)  # the address bar's slot at W
         if (n_ := fits(value, size, room)) < len(value):
-            fail(f"the value {value!r} is {len(value)} characters, longer than one line across the window holds: "
+            fail("value_too_long", f"the value {value!r} is {len(value)} characters, longer than one line across the window holds: "
                  f"the first {n_} of them fit; write a shorter form of it")
         if word in ("title", "url", "banner", "heading", "line", "note"):
             s[word] = rest
@@ -165,7 +166,7 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
             s[word] = tuple(x.strip() for x in re.split(r"[|,]", rest) if x.strip())
         elif word == "select":
             if len(f) != 2:
-                fail("select is: select id | the value it shows")
+                fail("no_form", "select is: select id | the value it shows")
             s["select"] = (f[0], f[1])
         elif word == "column":
             s["columns"].append([rest, []])
@@ -177,17 +178,17 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
                      "message": "message id | from | text, its lines split by ' / '",
                      "prop": "prop id | label | value", "row": "row id | label | flags | value | comment"}[word]
             if len(f) < need:
-                fail(f"{word} is: {shape}")
+                fail("no_form", f"{word} is: {shape}")
             pid = f[0]
             if not re.fullmatch(story.NAME, pid) or pid in story.RESERVED:
-                fail(f"{pid!r}: a part id is lower_snake and not {sorted(story.RESERVED)}")
+                fail("bad_name", f"{pid!r}: a part id is lower_snake and not {sorted(story.RESERVED)}")
             if pid in seen:
-                fail(f"{pid!r} is named twice")
+                fail("duplicate_declaration", f"{pid!r} is named twice")
             seen.add(pid)
             if word in ("field", "row"):
                 flags = tuple(f[2].split()) if len(f) > 2 else ()
                 if set(flags) - FLAGS:
-                    fail(f"flags {sorted(set(flags) - FLAGS)} are not among {', '.join(sorted(FLAGS))}")
+                    fail("unknown_flag", f"flags {sorted(set(flags) - FLAGS)} are not among {', '.join(sorted(FLAGS))}")
                 column().append(Item(word, pid, f[1], f[3] if len(f) > 3 else "", flags,
                                      (f[4],) if word == "row" and len(f) > 4 else ()))
             elif word == "grid":
@@ -201,10 +202,10 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
     names = (["url"] if screen.address else []) + ([screen.select[0]] if screen.select else [])
     for b in screen.buttons:
         if slug(b) in names or slug(b) in seen:
-            raise story.Refusal(k, f"screen {sid}: button {b!r} has the same part id as another part, {slug(b)}")
+            raise story.Refusal(k, f"screen {sid}: button {b!r} has the same part id as another part, {slug(b)}", "duplicate_declaration")
         names.append(slug(b))
     if not screen.parts:
-        raise story.Refusal(k, f"screen {sid} has no parts: give it the fields, rows or messages the film points at")
+        raise story.Refusal(k, f"screen {sid} has no parts: give it the fields, rows or messages the film points at", "empty_declaration")
     return screen
 
 
