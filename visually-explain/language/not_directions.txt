@@ -1,0 +1,29 @@
+# Frozen allowlist for section 3 (consumers): base lines matching (c) or (d) that have
+# nothing to do with a direction's verb or a direction's names.
+# Format: path<TAB>stripped source line<TAB>reason
+film/cast.py	if head == "pose":	parses 'pose' directive in cast drawing files (cast/<id>.txt), not a direction verb
+film/checked.py	if not s.covered(t) and any(a.kind != "link" and op >= 0.33 for a, _, op in stage.scene(s.tl, t)):	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/checked.py	now = {a.id: (b, op) for a, b, op in stage.scene(s.tl, t) if a.kind != "link" and op > 0.05}	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	if a.kind == "link" or not t + LATE < a.enter < until:	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	if a.kind == "link":	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	crowd = sorted(o.id for o, _, _ in stage.scene(tl, s1 - 0.1) if o.kind != "link" and o.id != who)	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	boxes = [view(tl, t, b) for a, b, op in stage.scene(tl, t) if a.kind != "link"] + [x[1:5] for x in texts]	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	here = [a for a, _, _ in stage.scene(tl, t) if a.kind != "link" and not stage.docked(a, t)]	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	if a.kind == "link" or stage.presence(a, t) < 0.99 or stage.light(a, t) > 0.99:	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/lint.py	return [Finding(k, t, "figure", what.partition(":")[0].removeprefix("figure ") if what.startswith("figure ") else "figure", what)	splits human-readable lint finding message string on ':', not a direction name
+film/make.py	split = lambda s: tuple(x.strip() for x in s.split(",") if x.strip())	splits comma-separated parts/poses on a plan C line during streaming preview, not a direction
+film/make.py	got = tuple(w.strip() for w in (ways or "").split(",") if w.strip())	splits CLI --ways flag on ',', not a direction
+film/pictures/figure.py	tint = {p: _discrete(e, None, t) for (prop, p), e in T.items() if prop == "tint" and t >= e[0][0] - stage.EPS}	checks Tracks animation property key ('shown'|'level'|'drawn'|'at'|'tint'|'text'), not a direction verb
+film/pictures/figure.py	note(t, f"figure {fig.id}: {what.split(':')[0]}")	splits human-readable type_problems diagnostic message on ':', not a direction name
+film/pictures/stage.py	others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/pictures/stage.py	p = presence(a, t) if a.kind != "link" else 0.0	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/pictures/stage.py	if a.kind == "link" and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/score.py	if a.kind != "link" and a.member not in added)	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/score.py	things = {a.id for s in seens for a in s.tl.tracks if a.kind != "link"} | \	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/score.py	return sorted({a.member for s in seens for a in s.tl.tracks if a.kind != "link"} |	checks stage.Actor.kind ('drawing'|'code'|'link'), not a direction verb
+film/score.py	new = frozenset(k.strip() for k in (added or "").split(",") if k.strip())	splits CLI --added flag on ',', not a direction
+film/score.py	counts, _, reason = cut.partition(":")	splits CLI --cut '<counts>: <reason>' flag on ':', not a direction
+film/score.py	named = {k.strip() for k in counts.split(",")}	splits CLI --cut count names on ',', not a direction
+film/screens.py	commas = lambda: tuple(x.strip() for x in rest.split(",") if x.strip())	splits comma-separated screen menu/buttons/tabs in plan W block, not a direction
+film/screens.py	column().append(Item("grid", pid, f[1], extra=tuple(x.strip() for x in f[2].split(",") if x.strip())))	splits comma-separated grid column headers in plan W block, not a direction
+film/words.py	if spec.startswith("elevenlabs:") and (who := spec.split(":", 1)[1]):	splits CLI/voice.txt 'elevenlabs:<voice_id>' spec on ':', not a direction
