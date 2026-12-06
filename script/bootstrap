@@ -7,7 +7,7 @@
 # it installs missing system tools with apt-get when it runs as root, which the cloud does.
 #
 #   script/bootstrap            # uv, ffmpeg, sox, sops and age, the studio kit (audio extra + dev), the worklog CLI,
-#                               # visually-explain (its environment, voice weights, raster driver, voice pool)
+#                               # visually-explain (its environment including ty and ruff, voice weights, raster driver, voice pool)
 #   script/bootstrap --kokoro   # also local narration: torch and Kokoro, several GB, weights from huggingface.co
 #   script/bootstrap --studio   # also studio's browser, live engine and sound kit (`studio doctor --fetch`)
 #   script/bootstrap --observability  # also the servers the wide-events film runs (ClickHouse, Postgres,
@@ -129,11 +129,13 @@ if [ "$observability" = 1 ]; then
   nix --extra-experimental-features 'nix-command flakes' build --out-link "$tools/observability" "$root#observability"
   say "observability servers in .cache/tools/observability"
 fi
-# visually-explain: its Python environment, the voice's weights at the revisions film/words.py pins, and
-# with Nix the raster driver and the flake's ffmpeg linked into .cache/tools, where bin/film finds them.
+# visually-explain: its Python environment (including ty and ruff for the gate, pinned in
+# visually-explain/pyproject.toml and uv.lock), the voice's weights at the revisions film/words.py pins,
+# and with Nix the raster driver and the flake's ffmpeg linked into .cache/tools, where bin/film finds them.
 # Then the voice pool is started in the background, so the first film does not wait 13 s for it.
 ve="$root/visually-explain"
 uv sync --quiet --frozen --project "$ve"
+# ty and ruff come with visually-explain's environment (installed by uv sync above).
 voice='import sys; sys.path.insert(0, sys.argv[1]); from film import words; from huggingface_hub import hf_hub_download as get
 for repo, name, rev in ((words.KOKORO_REPO, "config.json", words.KOKORO_REV), (words.ONNX_REPO, "onnx/model.onnx", words.ONNX_REV),
                         (words.ONNX_REPO, f"voices/{words.VOICE}.bin", words.ONNX_REV)): get(repo, name, revision=rev)'

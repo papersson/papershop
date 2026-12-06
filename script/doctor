@@ -36,6 +36,8 @@ fi
   missing+=("observability servers: the wide-events film | script/bootstrap --observability (needs Nix)")
 ve="$root/visually-explain"
 [ -x "$ve/.venv/bin/python" ] && ok+=("visually-explain env") || missing+=("visually-explain env: visually-explain films | script/bootstrap")
+[ -x "$ve/.venv/bin/ty" ] && ok+=("ty") || missing+=("ty: the visually-explain gate (script/test gate) | script/bootstrap")
+[ -x "$ve/.venv/bin/ruff" ] && ok+=("ruff") || missing+=("ruff: the visually-explain gate (script/test gate) | script/bootstrap")
 { [ -x "$root/.cache/tools/film-raster/bin/film-raster" ] || have film-raster; } && ok+=("film-raster") || missing+=("film-raster: visually-explain frames | script/bootstrap (needs Nix)")
 onnx_rev="$(sed -n 's/^ONNX_REPO, ONNX_REV = .*, "\([0-9a-f]*\)"$/\1/p' "$ve/film/words.py")"
 [ -f "${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub/models--onnx-community--Kokoro-82M-v1.0-ONNX-timestamped/snapshots/$onnx_rev/onnx/model.onnx" ] &&

@@ -6,14 +6,14 @@
 # system's libstdc++ (duckdb, for one). uv.toml keeps uv on its own managed Python everywhere.
 #
 #   script/test                    # every suite
-#   script/test worklog studio     # only these (visually-explain is one too)
+#   script/test worklog studio     # only these (visually-explain and gate are suites too)
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$root/.cache/tools/bin:$HOME/.local/bin:$PATH"
 cd "$root"
 
 suites=("$@")
-[ ${#suites[@]} -gt 0 ] || suites=(pins engines worklog present-your-work walk-me-through correctness dare studio visually-explain)
+[ ${#suites[@]} -gt 0 ] || suites=(pins engines worklog present-your-work walk-me-through correctness dare studio visually-explain gate)
 studio_env=()
 if [[ " ${suites[*]} " == *" studio "* ]] && [ -z "${STUDIO_ENV:-}" ] && command -v nix >/dev/null; then
   while IFS= read -r var; do studio_env+=("$var"); done < <(
@@ -55,6 +55,7 @@ for suite in "${suites[@]}"; do
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
     # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).
     visually-explain) run visually-explain env PATH="$ve_path" uv run --quiet --frozen --project visually-explain pytest -q visually-explain/tests ;;
+    gate) run gate sh -c 'uv run --quiet --frozen --project visually-explain pytest -q visually-explain/gate/test_gate.py && uv run --quiet --frozen --project visually-explain python visually-explain/gate/check.py' ;;
     # The mod's tests import Claude Code's own `claude-code/testing` harness, which no package provides.
     *) echo "unknown suite: $suite" >&2; failed+=("$suite") ;;
   esac
