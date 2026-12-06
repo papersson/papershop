@@ -248,8 +248,8 @@ def _film(text, plan_text=PLAN, cast_dir=None):
     p = story.parse_plan(plan_text, 1)
     beats, ss = [], []
 
-    def fail(why):
-        raise story.Refusal(0, why)
+    def fail(id_, why):
+        raise story.Refusal(0, why, id_)
     for line in text.strip().splitlines():
         tag, body = line[0], line[2:]
         if tag == "B":
@@ -880,7 +880,7 @@ def test_a_fixture_whose_pointed_texts_fit_keeps_the_very_same_windows(plan_file
         if line.startswith("S "):
             words_ = story.split_words(line[2:])
         elif line.startswith("> "):
-            changes.append(story._change(line[2:], p, words_, lambda why: pytest.fail(why)))
+            changes.append(story._change(line[2:], p, words_, lambda id_, why: pytest.fail(why)))
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
     kept = dict(drawings)
     stage._grow(changes, p, drawings)

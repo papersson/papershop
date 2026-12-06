@@ -39,7 +39,7 @@ def test_a_drawing_is_compiled_once_per_film(monkeypatch, film, tmp_path):
 
 def test_a_weak_pose_is_used_and_a_broken_drawing_is_not(monkeypatch, film):
     def parse(text, m):
-        r = story.Refusal(0, "lit changes 0.2% of the canvas")
+        r = story.Refusal(0, "lit changes 0.2% of the canvas", "weak_pose")
         if text == "weak":
             r.drawing = "usable"
         raise r

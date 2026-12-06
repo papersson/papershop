@@ -18,7 +18,9 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol, TypedDict
 
 from . import cast, figure, story
 
@@ -84,6 +86,28 @@ def _close():
             _empty = None
 
 
+class Timing(TypedDict):
+    first_text: float | None
+    first_line: float | None
+    done: float
+    tokens: int | None
+
+
+class AttemptRecordFn(Protocol):
+    def __call__(
+        self,
+        *,
+        attempt: int,
+        repair: bool,
+        accepted: bool,
+        taken: bool,
+        refusals: tuple[story.Refusal, ...],
+        text: str,
+        tokens: int | None,
+        seconds: float,
+    ) -> None: ...
+
+
 class Writer:
     """One process, one conversation: a prompt, and perhaps one repair."""
 
@@ -92,7 +116,7 @@ class Writer:
         threading.Thread(target=lambda: [self.lines.put(x) for x in self.proc.stdout] + [self.lines.put(b"")],
                          daemon=True).start()
 
-    def say(self, text: str, on_line=None) -> tuple[str, dict]:
+    def say(self, text: str, on_line: Callable[[str], object] | None = None) -> tuple[str, Timing]:
         t0, first, first_line, parts, line = time.monotonic(), None, None, [], ""
         self.proc.stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
         self.proc.stdin.flush()
@@ -127,24 +151,56 @@ class Writer:
         self.proc.wait()  # reaped, not left a zombie
 
 
-def ask(prompt: str, model: str = MODEL, on_line=None) -> str:
+_last_timing = threading.local()
+
+
+def ask(prompt: str, model: str = MODEL, on_line: Callable[[str], object] | None = None) -> str:
     """One prompt, one answer; on_line gets each complete line as it is written."""
     w = Writer(model)
     try:
-        return w.say(prompt, on_line)[0]
+        text, timing = w.say(prompt, on_line)
+        _last_timing.value = timing
+        return text
     finally:
         w.close()
 
 
-def write(prompt: str, check, deadline: float, what: str, log, on_line=None, model: str = MODEL):
+def ask_timed(
+    prompt: str,
+    model: str = MODEL,
+    on_line: Callable[[str], object] | None = None,
+) -> tuple[str, Timing]:
+    """Call `ask` and return `(text, timing)`, preserving `Writer.say` timing without changing `ask`'s return value."""
+    _last_timing.value = None
+    t0 = time.monotonic()
+    text = ask(prompt, model) if on_line is None else ask(prompt, model, on_line)
+    timing: Timing | None = getattr(_last_timing, "value", None)
+    _last_timing.value = None
+    if timing is None:
+        return text, {"first_text": None, "first_line": None, "done": time.monotonic() - t0, "tokens": None}
+    return text, timing
+
+
+def write[T](
+    prompt: str,
+    check: Callable[[str], T],
+    deadline: float,
+    what: str,
+    log: Callable[[dict[str, object]], object],
+    on_line: Callable[[str], object] | None = None,
+    model: str = MODEL,
+    record: AttemptRecordFn | None = None,
+) -> tuple[T, str]:
     """check(text) -> result, or a story.Refusal. Returns (result, text). A second attempt starts if
     the first has not finished well by the deadline, and the first to finish well is taken. on_line
     sees the first attempt's lines as they come; if the text taken differs, its lines follow after,
     so a caller acting on a line can tell the lines taken from the ones streamed."""
-    done, started, writers, live, over, lock = queue.Queue(), time.time(), [], [], threading.Event(), threading.Lock()
+    done: queue.Queue[tuple[int, T | Exception, str | None, dict[str, object]]] = queue.Queue()
+    started, writers, live, over, lock = time.time(), [], [], threading.Event(), threading.Lock()
+    winner: list[int] = []
     end = time.monotonic() + TRIES * deadline
 
-    def attempt(n):
+    def attempt(n: int) -> None:
         w, t = None, time.time()
         try:
             w = Writer(model)
@@ -156,29 +212,65 @@ def write(prompt: str, check, deadline: float, what: str, log, on_line=None, mod
             text, timing = w.say(prompt, heard if n == 1 else None)
             if n == 1:
                 live.append(text)
-            entry = {"what": what, "attempt": n, "started": round(t - started, 2), **timing}
+            entry: dict[str, object] = {"what": what, "attempt": n, "started": round(t - started, 2), **timing}
+            repaired = False
             try:
                 out = check(text)
+            except Declined:
+                if record is not None:
+                    record(
+                        attempt=n, repair=False, accepted=False, taken=False,
+                        refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                    )
+                raise
             except story.Refusal as r:
+                if record is not None:
+                    record(
+                        attempt=n, repair=False, accepted=False, taken=False,
+                        refusals=r.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
+                    )
                 entry["refused"] = str(r)
                 log(entry)
                 text, timing = w.say(f"The parser refused your answer at {r}. Write the whole answer again with only "
                                      "that fixed and everything else kept as it was, in the same format, nothing "
                                      "before or after it.")
+                repaired = True
                 entry = {"what": what, "attempt": n, "repair": True, "started": round(t - started, 2), **timing}
                 try:
                     out = check(text)
+                except Declined:
+                    if record is not None:
+                        record(
+                            attempt=n, repair=True, accepted=False, taken=False,
+                            refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                        )
+                    raise
                 except story.Refusal as again:
+                    if record is not None:
+                        record(
+                            attempt=n, repair=True, accepted=False, taken=False,
+                            refusals=again.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
+                        )
                     again.text = text  # what was written, for whoever reports the failure
                     raise
-            done.put((n, out, text, entry))
+            with lock:
+                taken = not winner and not over.is_set()
+                if taken:
+                    winner.append(n)
+            if record is not None:
+                record(
+                    attempt=n, repair=repaired, accepted=True, taken=taken,
+                    refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                )
+            if taken:
+                done.put((n, out, text, entry))
         except Exception as e:  # a refused repair or a dead process: the other attempt may still do well
             done.put((n, e, None, {"what": what, "attempt": n, "failed": str(e)}))
         finally:
             if w:
                 w.close()
 
-    def stop():
+    def stop() -> None:
         with lock:
             over.set()
             for w in writers:  # the slower attempt is still writing, and paying for it
@@ -204,9 +296,11 @@ def write(prompt: str, check, deadline: float, what: str, log, on_line=None, mod
             if on_line and text not in live[:1]:
                 for line in text.split("\n"):
                     on_line(line)
+            assert not isinstance(out, Exception)
             return out, text
         log(entry)
         if not running:
+            assert isinstance(out, Exception)
             raise out
 
 
@@ -232,8 +326,16 @@ AUDIENCE = "\0audience\0"  # the template's place for it, held while the rest is
                            # last, so nothing in it is read as a placeholder and a "{audience}" elsewhere stays
 
 
-def plan(request: str, minutes: int, source: str | None = None, log=print, on_line=None, audience: str | None = None,
-         warn: str = ""):
+def plan(
+    request: str,
+    minutes: int,
+    source: str | None = None,
+    log: Callable[[dict[str, object]], object] = print,
+    on_line: Callable[[str], object] | None = None,
+    audience: str | None = None,
+    warn: str = "",
+    record: AttemptRecordFn | None = None,
+) -> tuple[story.Plan, str]:
     """The plan for a film, and its text. source is the text the request came with (code, a page). warn: one
     sentence naming what an earlier writer was refused for (make.once_more), added at the end."""
     src = f"\nThe request came with this source:\n{source}\n" if source else ""
@@ -241,8 +343,12 @@ def plan(request: str, minutes: int, source: str | None = None, log=print, on_li
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
         AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
-    got = write(prompt, lambda t: (story.parse_plan(look_named(no_ways(t), request), minutes), look_named(no_ways(t), request)), _expect(450 + 70 * minutes),
-                "plan", log, on_line)
+    check = lambda t: (story.parse_plan(look_named(no_ways(t), request), minutes), look_named(no_ways(t), request))
+    got = (
+        write(prompt, check, _expect(450 + 70 * minutes), "plan", log, on_line, record=record)
+        if record is not None
+        else write(prompt, check, _expect(450 + 70 * minutes), "plan", log, on_line)
+    )
     return got and got[0]  # the plan and its text with the look named
 
 
@@ -276,8 +382,20 @@ def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = 
     return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}), text
 
 
-def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = "", audience: str | None = None,
-            grow: bool = False, previous: str | None = None, keep=None, warn: str = "", pace: float = 1.0):
+def chapter(
+    plan: story.Plan,
+    n: int,
+    log: Callable[[dict[str, object]], object] = print,
+    on_line: Callable[[str], object] | None = None,
+    request: str = "",
+    audience: str | None = None,
+    grow: bool = False,
+    previous: str | None = None,
+    keep: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    warn: str = "",
+    pace: float = 1.0,
+    record: AttemptRecordFn | None = None,
+) -> tuple[story.Chapter, str]:
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
     `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
@@ -330,6 +448,8 @@ def chapter(plan: story.Plan, n: int, log=print, on_line=None, request: str = ""
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
     check = ((lambda t: growing(t, plan, n, request, keep, pace=pace)) if grow and plan.figures
              else (lambda t: kept(t, plan, n, request, pace=pace)))
+    if record is not None:
+        return write(prompt, check, _expect(900), f"ch{n}", log, on_line, record=record)
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
 
 
@@ -390,14 +510,14 @@ def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None, p
     new = figure.asked(text, plan)
     if (total := sum(len(v) for v in new.values())) > figure.MOST_NEW:
         raise story.Refusal(len(text.splitlines()), f"{total} new parts ({', '.join(p for v in new.values() for p in v)}); "
-                                                    f"a note adds at most {figure.MOST_NEW}: use the parts there are")
+                                                    f"a note adds at most {figure.MOST_NEW}: use the parts there are", "too_many_new_parts")
     for fid, names in new.items():
         shown = set(re.findall(rf"^> {fid}\.(?:show|draw) ([\w, ]+)", text, re.M))
         shown = {p.split()[0] for s in shown for p in s.split(",") if p.strip()}  # "a, b slowly"
         if unseen := [p for p, k in names.items() if k in ("text", "part") and p not in shown]:
             k = next(i for i, x in enumerate(text.splitlines(), 1) if re.search(rf"\b{unseen[0]}\b", x))
             raise story.Refusal(k, f"{', '.join(unseen)}: new in {fid}, so unseen until a sentence brings it in with "
-                                   f"{fid}.show {unseen[0]}; show it on the sentence where it appears")
+                                   f"{fid}.show {unseen[0]}; show it on the sentence where it appears", "unshown_new_part")
     stand_in = stand_ins(plan, new)
     ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v), pace=pace)
     if keep:
@@ -422,5 +542,5 @@ def kept(text: str, plan: story.Plan, n: int, request: str = "", excuse=frozense
         try:
             story.trimmed(plan, [story.named(ch)])
         except story.Refusal as r:
-            raise story.Refusal(len(text.splitlines()), r.reason) from None
+            raise story.Refusal(len(text.splitlines()), r.reason, r.id) from None
     return ch

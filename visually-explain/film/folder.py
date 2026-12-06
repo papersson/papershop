@@ -27,6 +27,7 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
@@ -313,6 +314,52 @@ def _try_unlink_temp(p: Path) -> None:
             pass
 
 
+Command = Literal["make", "redo"]
+TargetKind = Literal["plan", "chapter", "drawing"]
+
+
+@dataclass(frozen=True)
+class AttemptRecorder:
+    """Binds a film folder and target metadata so a writer or check appends attempt records."""
+    folder: Folder
+    command: Command
+    for_: TargetKind
+    chapter: int | None = None
+    drawing: str | None = None
+    writer: int = 1
+
+    def for_writer(self, writer: int) -> AttemptRecorder:
+        return AttemptRecorder(self.folder, self.command, self.for_, self.chapter, self.drawing, writer)
+
+    def __call__(
+        self,
+        *,
+        attempt: int,
+        repair: bool,
+        accepted: bool,
+        taken: bool,
+        refusals: tuple[story.Refusal, ...],
+        text: str,
+        tokens: int | None,
+        seconds: float,
+    ) -> None:
+        self.folder.record_attempt(
+            command=self.command,
+            for_=self.for_,
+            chapter=self.chapter,
+            drawing=self.drawing,
+            writer=self.writer,
+            attempt=attempt,
+            repair=repair,
+            accepted=accepted,
+            taken=taken,
+            refusals=refusals,
+            text=text,
+            tokens=tokens,
+            seconds=seconds,
+        )
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -322,6 +369,7 @@ class Folder:
         self.compiled_drawings: set[str] = set()
         self._work_locks: dict[Path, object] = {}
         self._work_lock_guard = threading.Lock()
+        self._attempts_lock = threading.Lock()
 
     def __truediv__(self, name: str) -> Path:
         return self.root / name
@@ -351,6 +399,44 @@ class Folder:
         }
         with open(self.root / "times.jsonl", "a") as f:
             f.write(json.dumps(rec) + "\n")
+
+    def record_attempt(
+        self,
+        *,
+        command: Command,
+        for_: TargetKind,
+        chapter: int | None,
+        drawing: str | None,
+        writer: int,
+        attempt: int,
+        repair: bool,
+        accepted: bool,
+        taken: bool,
+        refusals: tuple[story.Refusal, ...],
+        text: str,
+        tokens: int | None,
+        seconds: float,
+    ) -> None:
+        """Append one attempt record as one JSON line to `<film folder>/attempts.jsonl` under a lock."""
+        rec: dict[str, object] = {
+            "command": command,
+            "for": for_,
+            "chapter": chapter,
+            "drawing": drawing,
+            "writer": writer,
+            "attempt": attempt,
+            "repair": repair,
+            "accepted": accepted,
+            "taken": taken,
+            "refusals": [{"id": r.id, "line": r.line, "reason": r.reason} for r in refusals],
+            "text": text,
+            "tokens": tokens,
+            "seconds": float(seconds),
+        }
+        line = json.dumps(rec) + "\n"
+        with self._attempts_lock:
+            with open(self.root / "attempts.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(line)
 
     def plan(self) -> story.Plan:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's

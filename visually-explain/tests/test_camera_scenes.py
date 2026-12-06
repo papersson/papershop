@@ -38,8 +38,8 @@ def _staged(name):
         p = story.parse_plan(PLANS[plan_name], 1)
         beats, ss = [], []
 
-        def fail(why):
-            raise story.Refusal(0, why)
+        def fail(id_, why):
+            raise story.Refusal(0, why, id_)
         for line in text.strip().splitlines():
             tag, body = line[0], line[2:]
             if tag == "B":

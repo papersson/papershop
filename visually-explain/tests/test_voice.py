@@ -1404,7 +1404,7 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
                 on_line(f"S {bad_sent}")
             assert bad_failed.wait(timeout=5.0), "streamed bad draft sentence never reached local voice"
             time.sleep(0.05)  # allow exception propagation into Speaker before repaired draft runs
-            raise story.Refusal(1, "bad draft")
+            raise story.Refusal(1, "bad draft", "no_form")
         text = chapter_text("table")
         if on_line:
             for line in text.splitlines():

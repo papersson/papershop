@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import string
 from dataclasses import dataclass, field
+from typing import NoReturn
 
 
 @dataclass(frozen=True)
@@ -79,12 +80,106 @@ class Chapter:
     cards: tuple[tuple[int, str], ...] = ()  # (the beat it comes before, len(beats) for the end; its line of type)
 
 
+REFUSAL_IDS: dict[str, str] = {
+    "bad_direction_args": "A direction supplies the wrong kind or number of arguments for its verb.",
+    "bad_geometry": "A diagram shape's points or path data cannot be parsed or has zero length.",
+    "bad_line_range": "A type or mark direction names code line numbers outside the code block.",
+    "bad_name": "A declared identifier is not lower_snake or uses a reserved word.",
+    "bad_number": "A numeric coordinate or attribute is not a finite number within bounds.",
+    "bad_repeat": "A rep or ring copy count is not a whole number within the copy limit.",
+    "bad_text_style": "A diagram text specifies an unsupported font weight or text anchor.",
+    "bad_transform": "A diagram transform uses an unsupported operation, wrong argument count, or collapses geometry.",
+    "beat_too_long": "A beat has more spoken words than the limit.",
+    "card_too_long": "A title card exceeds the word or pixel width limit.",
+    "chapter_out_of_order": "A chapter plan line is numbered out of sequence.",
+    "clashing_colour": "A diagram uses a subject hue and a role colour that look alike in the film's look.",
+    "cue_not_in_sentence": "A direction's cue word does not appear in its sentence.",
+    "disallowed_svg": "A diagram SVG uses a disallowed XML construct, element, attribute, or external reference.",
+    "duplicate_declaration": "A plan line, member, part, label, or way is declared more than once.",
+    "duplicate_term": "A term is assigned to more than one chapter or introduced more than once.",
+    "early_addition": "An added diagram part starts visible instead of hidden until its sentence.",
+    "early_term": "A term is used or shown before the sentence that introduces it.",
+    "empty_beat": "A beat or chapter contains no sentences.",
+    "empty_declaration": "A declared member, code block, window, or diagram lacks required lines, parts, or poses.",
+    "empty_text": "A diagram text element or write direction has no words.",
+    "frozen": "Two consecutive sentences hold with no visual change.",
+    "hold_not_alone": "A hold direction is combined with another direction on the same sentence.",
+    "invisible_addition": "An added diagram part has opacity under 1 or draws nothing visible.",
+    "kept_lost": "A redo dropped or moved directions or title cards from unchanged sentences.",
+    "malformed_xml": "A diagram SVG is not well-formed XML.",
+    "misplaced_line": "A title card, sentence, or direction appears in the wrong structural position.",
+    "missing_attribute": "A diagram SVG element is missing a required attribute.",
+    "missing_diagram_file": "A diagram declared in the plan has no SVG file in cast/.",
+    "missing_direction": "A sentence has no direction line after it.",
+    "missing_glyph": "Text contains a character the film's font cannot draw.",
+    "missing_part": "A drawing or grown diagram is missing a required part or place.",
+    "missing_plan_line": "The plan is missing a required T, R, X, or L line.",
+    "missing_pose": "A drawing is missing a declared pose.",
+    "missing_request_words": "The narration does not include enough words from the viewer's request.",
+    "mixed_beat": "A beat mixes a diagram with stage members or another diagram.",
+    "nested_term": "One declared term appears inside another declared term.",
+    "new_lint": "A redo introduced a lint finding that the previous version did not have.",
+    "no_form": "A line does not fit any valid form of the notation.",
+    "outside_canvas": "A drawing shape, label, or diagram text extends outside its canvas or frame.",
+    "overfull": "A beat, window, drawing, diagram, or light direction exceeds its item or density limit.",
+    "part_pose_clash": "A cast member declares the same name as both a part and a pose.",
+    "self_target": "A move direction sends an instance or part into itself or a place it carries.",
+    "sentence_too_long": "A sentence exceeds the maximum word count.",
+    "static_term_intro": "A sentence that introduces a term makes no visual change on screen.",
+    "too_few_members": "The plan declares fewer cast members than the minimum.",
+    "too_many_directions": "A sentence has more directions than the maximum allowed.",
+    "too_many_members": "The plan declares more drawn cast members, code blocks, or windows than the maximum.",
+    "too_many_new_parts": "A redo asks for more new diagram parts than the limit.",
+    "unasked_part": "A diagram addition includes an element or id that was not asked for.",
+    "unknown_app": "A window or diagram names an unsupported application type.",
+    "unknown_colour": "A diagram element or tint direction names an unknown colour.",
+    "unknown_flag": "A window field or row uses an unknown flag.",
+    "unknown_font": "A diagram text names a font family other than Geist or Geist Mono.",
+    "unknown_look": "The plan's look line names an unknown look.",
+    "unknown_member": "A direction names a member or diagram not declared in the plan.",
+    "unknown_part": "A direction names a part the member or diagram does not have.",
+    "unknown_place": "A diagram move direction names a place the diagram does not have.",
+    "unknown_pose": "A direction names a pose or part the member does not have.",
+    "unknown_size": "A cast member declares a size other than small, medium, or wide.",
+    "unknown_way": "The plan names a way of leading the eye that does not exist.",
+    "unmarked_term": "A chapter never marks a term it owns with *term*.",
+    "unmatched_star": "A sentence contains an unmatched asterisk instead of a *term* pair.",
+    "unreadable_text": "Text in a diagram is too small, overlapped, on an edge or gradient, or lacks contrast.",
+    "unsayable": "A sentence contains notation or a long number the voice cannot say cleanly.",
+    "unshown_new_part": "A chapter names a new diagram part without showing it on any sentence.",
+    "unused_member": "A member, code block, or diagram declared in the plan is never used by any chapter.",
+    "unworked_example": "The plan's worked example contains no concrete numbers.",
+    "value_too_long": "A value is missing brackets or exceeds the character or width limit.",
+    "weak_pose": "Two consecutive poses of a drawing differ by too little of the canvas to see.",
+    "wrong_beat_count": "A chapter has fewer or more beats than allowed.",
+    "wrong_canvas_size": "A diagram's root <svg> does not declare the 1920x1080 frame.",
+    "wrong_chapter_count": "The plan does not have one chapter plan line per chapter.",
+    "wrong_element_kind": "A diagram mark or added part uses the wrong SVG element kind or lacks an id.",
+    "wrong_target_kind": "A direction applies a verb to a member or part of the wrong kind.",
+    "wrong_term_mark": "A sentence marks a word with *term* that does not belong to this chapter.",
+    "wrong_word_count": "A chapter's spoken word count falls outside its allowed range.",
+}
+
+
 class Refusal(ValueError):
     """What the parser will not accept: a line number and a reason a writer can act on."""
 
-    def __init__(self, line: int, reason: str):
+    def __init__(self, line: int, reason: str, id: str) -> None:
+        if id not in REFUSAL_IDS:
+            raise ValueError(f"unknown refusal id: {id!r}")
         super().__init__(f"line {line}: {reason}")
-        self.line, self.reason = line, reason
+        self.line: int = line
+        self.reason: str = reason
+        self.id: str = id
+        self.items: tuple[Refusal, ...] = (self,)
+
+    @classmethod
+    def combine(cls, refusals: list[Refusal]) -> Refusal:
+        first = refusals[0]
+        reason = "".join([first.reason, *(f"\nline {r.line}: {r.reason}" for r in refusals[1:])])
+        out = cls(first.line, reason, first.id)
+        out.items = tuple(sub for r in refusals for sub in r.items)
+        return out
 
 
 SIZES = ("small", "medium", "wide")
@@ -222,7 +317,7 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
         raise Refusal(0, f"the narration, all of it, says {len(found)} of the words the viewer asked with "
                          f"({', '.join(wanted)}); say at least {need} of them anywhere in it (a word counts by its "
                          "first five letters, so 'handshakes' says 'handshake'), best in a plain statement about the "
-                         "mechanism early on, so the film is heard to be about them")
+                         "mechanism early on, so the film is heard to be about them", "missing_request_words")
 
 
 def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None) -> Plan:
@@ -236,7 +331,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
         place, so a member called home would never count as used, and `> hold` is no member's change."""
         if mid in RESERVED:
             raise Refusal(k, f"{mid!r} is a word of the changes ({', '.join(sorted(RESERVED))}), so a chapter could "
-                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}")
+                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}", "bad_name")
     i = 0
     while i < len(lines):
         k, line = i + 1, lines[i].rstrip()
@@ -245,52 +340,52 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             continue
         tag, body = line[0], line[2:].strip()
         if line[1:2] != " " or tag not in "TRXLECKWHF" or not body:
-            raise Refusal(k, "every line is a tag (T R X L E C K W F H), a space and its content")
+            raise Refusal(k, "every line is a tag (T R X L E C K W F H), a space and its content", "no_form")
         if tag == "E":
             if "E" in one:
-                raise Refusal(k, "a second E line; the plan has one")
+                raise Refusal(k, "a second E line; the plan has one", "duplicate_declaration")
             one["E"] = _list(body)
             if bad := [w for w in one["E"] if w not in WAYS]:
-                raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}")
+                raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}", "unknown_way")
             if twice := sorted({w for w in one["E"] if one["E"].count(w) > 1}):
-                raise Refusal(k, f"{', '.join(map(repr, twice))} named twice; name each way once")
+                raise Refusal(k, f"{', '.join(map(repr, twice))} named twice; name each way once", "duplicate_declaration")
         elif tag in "TRXL":
             if tag in one:
-                raise Refusal(k, f"a second {tag} line; the plan has one")
+                raise Refusal(k, f"a second {tag} line; the plan has one", "duplicate_declaration")
             if tag == "X" and not re.search(r"\d", body):
-                raise Refusal(k, "the example has no values; work its numbers out on the X line")
+                raise Refusal(k, "the example has no values; work its numbers out on the X line", "unworked_example")
             if tag == "L":
                 from . import cast as cast_  # a look line in the bar form names a look, or nothing can read it
                 if why := cast_.unknown(body):
-                    raise Refusal(k, why)
+                    raise Refusal(k, why, "unknown_look")
             one[tag] = body
         elif tag == "C":
             f = [x.strip() for x in body.split("|")]
             if len(f) != 5:
-                raise Refusal(k, "a cast line is: id | what it stands for | parts | poses | size")
+                raise Refusal(k, "a cast line is: id | what it stands for | parts | poses | size", "no_form")
             cid, parts, poses = f[0], _list(f[2]), _list(f[3])
             if not re.fullmatch(NAME, cid):
-                raise Refusal(k, f"cast id {cid!r} must be lower_snake")
+                raise Refusal(k, f"cast id {cid!r} must be lower_snake", "bad_name")
             word_id(k, cid)
             if cid in cast or cid in code:
-                raise Refusal(k, f"{cid!r} is declared twice")
+                raise Refusal(k, f"{cid!r} is declared twice", "duplicate_declaration")
             if not parts or not poses:
-                raise Refusal(k, f"{cid} needs at least one part and one pose")
+                raise Refusal(k, f"{cid} needs at least one part and one pose", "empty_declaration")
             for name in parts + poses:
                 if not re.fullmatch(NAME, name) or name in RESERVED:
-                    raise Refusal(k, f"{name!r}: parts and poses are lower_snake and not {sorted(RESERVED)}")
+                    raise Refusal(k, f"{name!r}: parts and poses are lower_snake and not {sorted(RESERVED)}", "bad_name")
             if set(parts) & set(poses):
-                raise Refusal(k, f"{sorted(set(parts) & set(poses))} is both a part and a pose of {cid}")
+                raise Refusal(k, f"{sorted(set(parts) & set(poses))} is both a part and a pose of {cid}", "part_pose_clash")
             if f[4] not in SIZES:
-                raise Refusal(k, f"size {f[4]!r} is not one of {', '.join(SIZES)}")
+                raise Refusal(k, f"size {f[4]!r} is not one of {', '.join(SIZES)}", "unknown_size")
             cast[cid] = Member(cid, f[1], parts, poses, f[4])
         elif tag == "K":
             m = re.fullmatch(rf"({NAME}) (\S+)", body)
             if not m:
-                raise Refusal(k, "a code line is: K id language, then the code, each line indented by one space")
+                raise Refusal(k, "a code line is: K id language, then the code, each line indented by one space", "no_form")
             word_id(k, m[1])
             if m[1] in cast or m[1] in code:
-                raise Refusal(k, f"{m[1]!r} is declared twice")
+                raise Refusal(k, f"{m[1]!r} is declared twice", "duplicate_declaration")
             body_lines = []
             while i < len(lines) and (lines[i].startswith(" ") or not lines[i].strip()  # a blank line inside code
                                       and i + 1 < len(lines) and lines[i + 1].startswith(" ")):
@@ -299,19 +394,19 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             while body_lines and not body_lines[-1].strip():
                 body_lines.pop()
             if not body_lines:
-                raise Refusal(k, f"code block {m[1]} has no lines; indent each by one space")
+                raise Refusal(k, f"code block {m[1]} has no lines; indent each by one space", "empty_declaration")
             code[m[1]] = Code(m[1], m[2], tuple(body_lines))
         elif tag == "W":
             from . import screens as screens_
             f = [x.strip() for x in body.split("|")]
             if len(f) != 3:
                 raise Refusal(k, "a screen line is: W id | what it stands for | windows, browser or excel, "
-                                 "then its lines, each indented by one space")
+                                 "then its lines, each indented by one space", "no_form")
             if not re.fullmatch(NAME, f[0]):
-                raise Refusal(k, f"screen id {f[0]!r} must be lower_snake")
+                raise Refusal(k, f"screen id {f[0]!r} must be lower_snake", "bad_name")
             word_id(k, f[0])
             if f[0] in cast or f[0] in code:
-                raise Refusal(k, f"{f[0]!r} is declared twice")
+                raise Refusal(k, f"{f[0]!r} is declared twice", "duplicate_declaration")
             body_lines = []
             while i < len(lines) and lines[i].startswith(" "):
                 if lines[i].strip():
@@ -324,14 +419,14 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             from . import figure
             f = [x.strip() for x in body.split("|")]
             if len(f) != 2 or not f[1]:
-                raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg")
+                raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg", "no_form")
             if not re.fullmatch(NAME, f[0]):
-                raise Refusal(k, f"figure id {f[0]!r} must be lower_snake")
+                raise Refusal(k, f"figure id {f[0]!r} must be lower_snake", "bad_name")
             word_id(k, f[0])
             if f[0] in cast or f[0] in code or f[0] in figures:
-                raise Refusal(k, f"{f[0]!r} is declared twice")
+                raise Refusal(k, f"{f[0]!r} is declared twice", "duplicate_declaration")
             if f[0] not in (drawings or {}):
-                raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder")
+                raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder", "missing_diagram_file")
             from . import cast as cast_  # the film's look, when the plan has said it, so colours are read in it
             look = cast_.look(Plan(one["T"], "", "", one["L"], {}, {}, ())) if "T" in one and "L" in one else None
             figures[f[0]] = figure.parse(f[0], f[1], drawings[f[0]], look)
@@ -339,36 +434,36 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m else []
             if len(f) != 4 or not f[2].startswith("opens:") or not f[3].startswith("closes:"):
-                raise Refusal(k, "a chapter line is: H n point | terms | opens: … | closes: …")
+                raise Refusal(k, "a chapter line is: H n point | terms | opens: … | closes: …", "no_form")
             if int(m[1]) != len(heads) + 1:
-                raise Refusal(k, f"chapter {m[1]} is out of order; expected {len(heads) + 1}")
+                raise Refusal(k, f"chapter {m[1]} is out of order; expected {len(heads) + 1}", "chapter_out_of_order")
             terms = _list(f[1])
             for t in terms:
                 if t.lower() in owner:
-                    raise Refusal(k, f"term {t!r} already belongs to chapter {owner[t.lower()]}; a term has one chapter")
+                    raise Refusal(k, f"term {t!r} already belongs to chapter {owner[t.lower()]}; a term has one chapter", "duplicate_term")
                 owner[t.lower()] = len(heads) + 1
             heads.append(Head(len(heads) + 1, f[0], terms, f[2][6:].strip(), f[3][7:].strip()))
     for tag, what in zip("TRXL", ("title", "rule", "example", "look")):
         if tag not in one:
-            raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}")
+            raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}", "missing_plan_line")
     drawn = len(cast) - len(screens) + len(code)
     if len(cast) + len(code) + len(figures) < CAST_SIZE[0]:
         raise Refusal(len(lines), f"{len(cast) + len(code) + len(figures)} cast members, code blocks"
                                   f"{', screens and figures' if figures else ' and screens'} in all; "
-                                  f"a film has at least {CAST_SIZE[0]}")
+                                  f"a film has at least {CAST_SIZE[0]}", "too_few_members")
     if drawn > CAST_SIZE[1]:
         raise Refusal(len(lines), f"{drawn} drawn cast members and code blocks (its {len(screens)} screens counted "
-                                  f"apart); a film has at most {CAST_SIZE[1]}")
+                                  f"apart); a film has at most {CAST_SIZE[1]}", "too_many_members")
     if len(screens) > MOST_WINDOWS:
-        raise Refusal(len(lines), f"{len(screens)} screens; a film has at most {MOST_WINDOWS}")
+        raise Refusal(len(lines), f"{len(screens)} screens; a film has at most {MOST_WINDOWS}", "too_many_members")
     terms = [t for h in heads for t in h.terms]
     for a in terms:
         for b in terms:
             if a != b and _uses(b, a):
                 raise Refusal(len(lines), f"term {a!r} is inside term {b!r}: a chapter saying {b!r} would use "
-                                          f"{a!r} too; keep one, or name one another way")
+                                          f"{a!r} too; keep one, or name one another way", "nested_term")
     if len(heads) != chapters:
-        raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each")
+        raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each", "wrong_chapter_count")
     return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures, tuple(one.get("E", ())))
 
 
@@ -381,7 +476,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         nth = int(m[2] or 1)
         nth = 1 if nth > 1 and len(hits) == 1 else nth  # #2 of a word said once can only mean that once
         if not 1 <= nth <= len(hits):
-            fail(f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
+            fail("cue_not_in_sentence", f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
                  f"word{'s' if len(hits) != 1 else ''} {m[1]!r}; name one of its words")
         word = hits[nth - 1]
     if body == "hold":
@@ -397,7 +492,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         ids = [*plan.cast, *plan.code]
         hit = [base] if base in ids else [i for i in ids if base in (i.split("_")[0], i.split("_")[-1])]
         if len(hit) != 1:
-            fail(f"{base!r} is not in the plan; the cast is {', '.join(ids + list(plan.figures))}")
+            fail("unknown_member", f"{base!r} is not in the plan; the cast is {', '.join(ids + list(plan.figures))}")
         return hit[0] + sep + name
 
     if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
@@ -407,40 +502,40 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
             host = member(host)
             base, what = host.split(":")[0], host + dot + part
             if host == who:
-                fail(f"{who} cannot move into itself")
+                fail("self_target", f"{who} cannot move into itself")
             parts = plan.cast[base].parts if base in plan.cast else ()
             if part and part not in parts:
-                fail(f"{base} has no part {part!r}; its parts are {', '.join(parts) or 'none'}")
+                fail("unknown_part", f"{base} has no part {part!r}; its parts are {', '.join(parts) or 'none'}")
         return Change("move", who, what, word=word)
     if m := re.fullmatch(rf"({WHO}) -- ({WHO})", body):
         return Change("link", member(m[1]), member(m[2]), word=word)
     m = re.fullmatch(rf"({WHO})\.({NAME})(?: (\d+(?:-\d+)?))?(?: \((.*)\))?", body)
     if not m:
-        fail("a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
+        fail("no_form", "a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
              "code.type 1-3, code.mark 2 or hold, then optionally @word")
     who, verb = member(m[1]), m[2]
     base = who.split(":")[0]
     if verb in ("exit", "type", "mark") and m[4] is not None or verb == "exit" and m[3]:
-        fail(f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
+        fail("bad_direction_args", f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
     if verb == "exit":
         return Change("exit", who, word=word)
     if verb in ("type", "mark"):
         if base not in plan.code:
-            fail(f"{base} is not a code block; only K blocks {verb}")
+            fail("wrong_target_kind", f"{base} is not a code block; only K blocks {verb}")
         a, _, b = (m[3] or "").partition("-")
         n = len(plan.code[base].lines)
         if not a or (verb == "mark" and b) or not 1 <= int(a) <= int(b or a) <= n:
-            fail(f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
+            fail("bad_line_range", f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
         return Change(verb, who, m[3], word=word)
     if base in plan.code:
-        fail(f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
+        fail("wrong_target_kind", f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
     member_ = plan.cast[base]
     if verb not in member_.poses and verb not in member_.parts:
-        fail(f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
+        fail("unknown_pose", f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
              f"its parts {', '.join(member_.parts)}")
     value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
     if m[3] or len(value) > most:  # a long value on a drawing, even one the plan wrote: say what to do instead
-        fail(f"the value ({value or m[3]}) must be in brackets and at most {most} characters" + (
+        fail("value_too_long", f"the value ({value or m[3]}) must be in brackets and at most {most} characters" + (
             "" if m[3] else f", even where the plan writes it longer: show a shorter form of it on {base}" +
             (f", and the whole of it typed into a part of {', '.join(plan.screens)} (up to {SCREEN_VALUE})"
              if plan.screens and base not in plan.screens else "")))
@@ -497,16 +592,16 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             k, said, words, intro, changes, seen, dropped, where = pending
             said_at.append(where or [k])
             if not seen:
-                refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
+                refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes", "missing_direction"))
             elif not changes and dropped == seen:  # every change was one the picture already showed
                 changes.append(Change("hold"))
                 if intro:
                     refusals.append(Refusal(k, f"the sentence that introduces {intro[0]!r} changes nothing on screen: "
-                                               "its member already shows that; give it another pose or value, or point at a part"))
+                                               "its member already shows that; give it another pose or value, or point at a part", "static_term_intro"))
             sentences.append(Sentence(said, words, intro, tuple(changes), len(beats) - 1))
             if len(sentences) > 1 and all(s.changes and s.changes[0].verb == "hold" for s in sentences[-2:]):
                 refusals.append(Refusal(k, "a second hold in a row leaves the picture still under two sentences; "
-                                           "change something on screen"))
+                                           "change something on screen", "frozen"))
 
     def long_beat():
         here = [s for s in sentences if s.beat == len(beats) - 1]
@@ -518,26 +613,26 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             refusals.append(Refusal(beat_lines[-1], f"this beat shows {', '.join(sorted(shown))} beside {len(drawn)} drawn "
                                                     f"members and code blocks ({', '.join(drawn)}); beside a screen a beat "
                                                     f"names at most {MOST_BESIDE}, so the screen can be read: give the "
-                                                    "others a beat of their own"))
+                                                    "others a beat of their own", "overfull"))
         if beats and len(shown) > MOST_SCREENS:
             refusals.append(Refusal(beat_lines[-1], f"this beat shows {len(shown)} screens ({', '.join(sorted(shown))}); "
                                                     f"a beat shows at most {MOST_SCREENS}, so each can be read: "
-                                                    "split it, one screen's work to a beat"))
+                                                    "split it, one screen's work to a beat", "overfull"))
         said = sum(len(s.words) for s in here)
         if beats and said > beat_limit:
             refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {beat_limit}: "
-                                                    "split it with a new B line"))
+                                                    "split it with a new B line", "beat_too_long"))
 
     def card_problem(body, k):
         from . import figure, screens
         if len(body.split()) > figure.CARD_WORDS:
             raise Refusal(k, f"a card of {len(body.split())} words; a card is a heading of at most {figure.CARD_WORDS}, "
-                             "read in two seconds without a voice")
+                             "read in two seconds without a voice", "card_too_long")
         if gone := figure.missing(body, "Geist"):
-            raise Refusal(k, f"{gone!r} is not in Geist, so the card would show a box: write it in letters")
+            raise Refusal(k, f"{gone!r} is not in Geist, so the card would show a box: write it in letters", "missing_glyph")
         if (w := screens.advance(body, figure.CARD_FONT)) > figure.CARD_WIDTH:
             raise Refusal(k, f"the card is {w:.0f} px wide at {figure.CARD_FONT} px; one line fits in "
-                             f"{figure.CARD_WIDTH:.0f}: shorten it")
+                             f"{figure.CARD_WIDTH:.0f}: shorten it", "card_too_long")
 
     for k, raw in enumerate(lines, 1):
         line = raw.rstrip()
@@ -545,19 +640,19 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             continue
         tag, body = line[0], line[2:].strip()
 
-        def fail(why):
-            raise Refusal(k, why)
+        def fail(id: str, why: str) -> NoReturn:
+            raise Refusal(k, why, id)
 
         try:
             if line[1:2] != " " or tag not in "BS>T" or not body:
-                fail("every line is B, S, > or T then a space and its content")
+                fail("no_form", "every line is B, S, > or T then a space and its content")
             if tag == "T":
                 close()
                 pending, skip, carded = None, False, True
                 if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
-                    fail("a card comes after a beat's sentences, or before the first beat")
+                    fail("misplaced_line", "a card comes after a beat's sentences, or before the first beat")
                 if cards and cards[-1][0] == len(beats):
-                    fail("a second card in a row; one card stands between two beats")
+                    fail("misplaced_line", "a second card in a row; one card stands between two beats")
                 cards.append((len(beats), body, k))
                 card_problem(body, k)
             elif tag == "B":
@@ -565,7 +660,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 long_beat()
                 pending, skip, carded = None, False, False
                 if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
-                    fail("the beat before this one has no sentences")
+                    fail("empty_beat", "the beat before this one has no sentences")
                 beats.append(body)
                 beat_lines.append(k)
                 figs.append("")
@@ -573,52 +668,52 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 close()
                 pending, skip = None, True
                 if not beats or carded:
-                    fail("a sentence comes after its B line" + (" (a card stands between beats)" if carded else ""))
+                    fail("misplaced_line", "a sentence comes after its B line" + (" (a card stands between beats)" if carded else ""))
                 intro = []
                 for t in re.findall(r"\*([^*]+)\*", body):
                     low = t.lower()
                     term = mine.get(low) or mine.get(low.removesuffix("es")) or mine.get(low.removesuffix("s"))
                     if term is None:
                         other = next((h.n for h in plan.heads for x in h.terms if x.lower() == low), None)
-                        fail((f"*{t}* belongs to chapter {other}" if other else f"*{t}* is not a term of the plan") +
+                        fail("wrong_term_mark", (f"*{t}* belongs to chapter {other}" if other else f"*{t}* is not a term of the plan") +
                              f"; chapter {n} introduces only {', '.join(head.terms) or 'nothing'}: unmark it")
                     if term.lower() in marked:
-                        fail(f"*{t}* was already introduced on line {marked[term.lower()]}")
+                        fail("duplicate_term", f"*{t}* was already introduced on line {marked[term.lower()]}")
                     marked[term.lower()] = k
                     intro.append(term)
                 said = unmarked(body)
                 if "*" in said:
-                    fail("a term mark is *term*, with a star on each side")
+                    fail("unmatched_star", "a term mark is *term*, with a star on each side")
                 words = split_words(said)
                 rest = said  # what the voice rules below read: a long number gets its own reason, and only that one
                 for num in re.findall(r"\d[\d\s.,:/-]*\d", said):
                     if not re.fullmatch(r"\d+(?:\.\d+){2,}", num.strip()) and _said_digits(num.strip()) >= LONG_NUMBER:
-                        fail(f"{num.strip()!r} is a long number, and reading it aloud takes seconds: name what it is "
+                        fail("unsayable", f"{num.strip()!r} is a long number, and reading it aloud takes seconds: name what it is "
                              "(the order number, the account) and let the picture show the digits")
                         rest = rest.replace(num, " ")
                 if len(words) > MOST_WORDS:
-                    fail(f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
+                    fail("sentence_too_long", f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
                 if bad := [f"the voice cannot say {f} (it says {s}): write {w}" for p, (f, s, w) in UNSAID.items()
                            if re.search(p, rest)]:
-                    fail("; ".join(bad))
+                    fail("unsayable", "; ".join(bad))
                 for t in [*mine, *later]:
                     if _uses(said, t) and t not in marked:
-                        fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
+                        fail("early_term", f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
                              f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
                 pending, skip = [k, said, words, tuple(intro), [], 0, 0, []], False
             else:
                 if not pending:
-                    fail("a '>' line comes after its sentence")
+                    fail("misplaced_line", "a '>' line comes after its sentence")
                 pending[5] += 1
                 fid = body.split(".", 1)[0] if body.split(".", 1)[0] in plan.figures else ""
                 most = FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES
                 if len(pending[4]) == most:
-                    fail(f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
+                    fail("too_many_directions", f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
                          f"{' in a figure beat' if most != MOST_CHANGES else ''}: give it a sentence of its own")
                 c = _change(body, plan, pending[2], fail)
                 if c.verb != "hold":
                     if figs[-1] and figs[-1] != (fid or "stage"):
-                        fail(f"this beat shows {'the figure ' + figs[-1] if figs[-1] != 'stage' else 'the stage'}: a "
+                        fail("mixed_beat", f"this beat shows {'the figure ' + figs[-1] if figs[-1] != 'stage' else 'the stage'}: a "
                              "beat that names a figure shows the figure and nothing else; give "
                              f"{fid or c.who.split(':')[0]} a beat of its own")
                     figs[-1] = fid or "stage"
@@ -627,9 +722,9 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     pending[6] += 1
                     continue
                 if c.verb == "hold" and pending[4] or pending[4] and pending[4][0].verb == "hold":
-                    fail("hold means nothing changes; it stands alone")
+                    fail("hold_not_alone", "hold means nothing changes; it stands alone")
                 if c.verb == "hold" and pending[3]:
-                    fail(f"the sentence that introduces {pending[3][0]!r} shows nothing; the picture shows a term as it is said")
+                    fail("static_term_intro", f"the sentence that introduces {pending[3][0]!r} shows nothing; the picture shows a term as it is said")
                 pending[4].append(c)
         except Refusal as r:
             refusals.append(r)
@@ -637,19 +732,19 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
     long_beat()
     end = len(lines)
     if not sentences:
-        raise Refusal(end, "the chapter has no sentences")
+        raise Refusal(end, "the chapter has no sentences", "empty_beat")
     if not BEATS[0] <= len(beats) <= BEATS[1]:
         refusals.append(Refusal(1, f"{len(beats)} beats; a chapter has {BEATS[0]} to {BEATS[1]}, each one idea "
-                                   "ending in a rest: start each with its own B line"))
+                                   "ending in a rest: start each with its own B line", "wrong_beat_count"))
     if sentences[-1].beat != len(beats) - 1:
-        refusals.append(Refusal(end, "the last beat has no sentences"))
+        refusals.append(Refusal(end, "the last beat has no sentences", "empty_beat"))
     for t in mine:
         if t not in marked:
-            refusals.append(Refusal(end, f"chapter {n} introduces {mine[t]!r} but no sentence marks it as *{mine[t]}*"))
+            refusals.append(Refusal(end, f"chapter {n} introduces {mine[t]!r} but no sentence marks it as *{mine[t]}*", "unmarked_term"))
     count = sum(len(s.words) for s in sentences)
     if not lo_words <= count <= hi_words:
         refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, {prompt_lo} to {prompt_hi} words: "
-                                     f"{'add' if count < lo_words else 'cut'} a sentence or two"))
+                                     f"{'add' if count < lo_words else 'cut'} a sentence or two", "wrong_word_count"))
     figs = tuple("" if f == "stage" else f for f in figs)
     intro_at = {t.lower(): k for k, s in enumerate(sentences) for t in s.introduces}
     for b, text_, k in cards:  # a card is on screen before the sentences of the beat it comes before
@@ -657,7 +752,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
         for t in [*later, *(t for t, j in intro_at.items() if j >= first)]:
             if _uses(text_, t):
                 refusals.append(Refusal(k, f"the card shows {t!r} before the sentence that introduces it; say it "
-                                           "another way, or put the card after that sentence's beat"))
+                                           "another way, or put the card after that sentence's beat", "early_term"))
     if any(figs) and not refusals:
         from . import figure
         refusals += [r for r in figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
@@ -669,14 +764,14 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             if idle:
                 check_cast(plan, [named(chapter)])
         except Refusal as r:
-            refusals.append(Refusal(end, r.reason))
+            refusals.append(Refusal(end, r.reason, r.id))
         try:
             check_request(request, [chapter])
         except Refusal as r:
-            refusals.append(Refusal(1, r.reason))
+            refusals.append(Refusal(1, r.reason, r.id))
     if refusals:
         refusals.sort(key=lambda r: r.line)
-        raise Refusal(refusals[0].line, "".join([refusals[0].reason, *(f"\nline {r.line}: {r.reason}" for r in refusals[1:])]))
+        raise Refusal.combine(refusals)
     return chapter
 
 
@@ -690,7 +785,7 @@ def check_cast(plan: Plan, used: list[set[str]]) -> None:
     """Every declared member is used by some chapter (`named` of each), or a Refusal."""
     idle = [m for m in [*plan.cast, *plan.code, *plan.figures] if not any(m in u for u in used)]
     if idle:
-        raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan")
+        raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan", "unused_member")
 
 
 def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
@@ -706,7 +801,7 @@ def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
         # an H line names it by id (a closing picture holds it): left out, the plan would speak of what it no
         # longer declares, and a redo or a polisher would read that picture; so the writer uses it, as before
         raise Refusal(0, f"no chapter uses {', '.join(sorted(idle))}; use each cast member or leave it out of the plan "
-                         f"(the plan's H line names {', '.join(named_there)}, so the film needs it)")
+                         f"(the plan's H line names {', '.join(named_there)}, so the film needs it)", "unused_member")
     keep = lambda d: {k: v for k, v in d.items() if k not in idle}
     left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
                 keep(plan.screens), keep(plan.figures), plan.ways)

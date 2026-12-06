@@ -1067,7 +1067,7 @@ def test_the_small_figure_in_the_design_parses_and_its_beat_ends_clean(tmp_path)
     fig = figure.parse("pipe", "a key's trip", svg, look)
     st = figure.initial(fig)
     for line in (l[2:] for l in beat.splitlines() if l.startswith("> ")):
-        st = figure.apply(fig, st, figure.change(line.rsplit(" @", 1)[0], fig, None, lambda why: pytest.fail(why)))
+        st = figure.apply(fig, st, figure.change(line.rsplit(" @", 1)[0], fig, None, lambda id_, why: pytest.fail(why)))
     assert figure.problems(fig, st, look) == [] and st.at == {"key": "in_slot"} and st.shown["name"] == 1.0
     runtime.whole(fig, look, tmp_path / "pipe.png")
 

@@ -90,7 +90,7 @@ def _f(v: float) -> str:
 def _num(v: str, n: int) -> float:
     """The one way a drawing's number is read: finite and within BIG, or its line is sent back."""
     if not abs(x := float(v) if NUM.fullmatch(v) else math.nan) <= BIG:
-        raise story.Refusal(n, f"{v!r} is not a number between -{BIG} and {BIG}")
+        raise story.Refusal(n, f"{v!r} is not a number between -{BIG} and {BIG}", "bad_number")
     return x
 
 
@@ -250,9 +250,9 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
             try:
                 pid, pivot = re.fullmatch(r"[\w-]+", w[0])[0], (_num(w[w.index("pivot") + 1], n), _num(w[w.index("pivot") + 2], n))
             except (IndexError, ValueError, TypeError):
-                raise story.Refusal(n, f"a part needs an id and a pivot: part ID pivot X Y; got {line!r}")
+                raise story.Refusal(n, f"a part needs an id and a pivot: part ID pivot X Y; got {line!r}", "no_form")
             if len(items) > PARTS:
-                raise story.Refusal(n, f"more than {PARTS} parts: draw fewer")
+                raise story.Refusal(n, f"more than {PARTS} parts: draw fewer", "overfull")
             if pid not in items:  # a part opened again goes on where it was left
                 items[stack[-1]].append(("part", pid))
                 items[pid], pivots[pid], nesting[pid] = [], pivot, stack[-1]
@@ -263,37 +263,37 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         elif head == "label":
             w = args.split()
             if len(w) != 4:
-                raise story.Refusal(n, f"label X Y W H: four numbers, a clear area for the name; got {line!r}")
+                raise story.Refusal(n, f"label X Y W H: four numbers, a clear area for the name; got {line!r}", "no_form")
             x, y, lw, lh = (_num(v, n) for v in w)  # the one way a drawing's number is read
             if label:
-                raise story.Refusal(n, "a second label: a member's name is set in one place")
+                raise story.Refusal(n, "a second label: a member's name is set in one place", "duplicate_declaration")
             if lw <= 0 or lh <= 0 or x < 0 or y < 0 or x + lw > W or y + lh > H:
-                raise story.Refusal(n, f"{line!r}: the label must have a width and height and lie inside the canvas {W}x{H}")
+                raise story.Refusal(n, f"{line!r}: the label must have a width and height and lie inside the canvas {W}x{H}", "outside_canvas")
             label = (stack[-1], x, y, lw, lh)
         else:
             copies = [np.eye(3)]
             while m := re.match(r"(rep|ring)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)", line):
                 k, a, b = _num(m[2], n), _num(m[3], n), _num(m[4], n)
                 if k != int(k) or not 1 <= k * len(copies) <= COPIES:
-                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, {COPIES} copies at most in all; got {line!r}")
+                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, {COPIES} copies at most in all; got {line!r}", "bad_repeat")
                 line, head, args = f"{m[5]} {m[6]}", m[5], m[6]
                 copies = [c @ _matrix(Shift(x=i * a, y=i * b) if m[1] == "rep" else Shift(turn=360 * i / k), (a, b))
                           for c in copies for i in range(int(k))]
             shape = _shape(head, args, n)
             if shape is None and re.search(r"\d", line):  # prose among the commands has no numbers: skipped
-                raise story.Refusal(n, f"cannot read {line!r}: see the drawing format")
+                raise story.Refusal(n, f"cannot read {line!r}: see the drawing format", "no_form")
             if shape and (dense := dense + len(copies) * sum(map(len, (smp := _samples(*shape))[2:]))) > DENSE:
-                raise story.Refusal(n, "the drawing is too dense by here: draw fewer or smaller shapes")
+                raise story.Refusal(n, "the drawing is too dense by here: draw fewer or smaller shapes", "overfull")
             for c in copies if shape else ():
                 t = "" if (c == np.eye(3)).all() else ' transform="matrix(%s)"' % " ".join(
                     _f(v) for v in (c[0, 0], c[1, 0], c[0, 1], c[1, 1], c[0, 2], c[1, 2]))
                 items[stack[-1]].append((f"{shape[0]}{t}/>", smp, c))
                 if stack[-1] == "" and not (((e := smp[3] @ c[:2, :2].T + c[:2, 2]) >= 0) & (e <= (W, H))).all():  # no pose moves the root
-                    raise story.Refusal(n, f"{line!r} reaches outside the canvas {W}x{H}; keep it inside, or put it in a part")
+                    raise story.Refusal(n, f"{line!r} reaches outside the canvas {W}x{H}; keep it inside, or put it in a part", "outside_canvas")
     for what, have, how in (("parts", items, "part ID pivot X Y ... end"), ("poses", raw, "pose NAME | PART ...")):
         missing = [p for p in getattr(member, what) if p not in have]
         if missing:
-            raise story.Refusal(0, f"{what} {', '.join(missing)} missing: write each as {how}")
+            raise story.Refusal(0, f"{what} {', '.join(missing)} missing: write each as {how}", "missing_part" if what == "parts" else "missing_pose")
     for pid in [p for p in items if p and BEHIND.search(p)]:  # backgrounds, highlights, glows: behind
         holder = items[nesting[pid]]
         holder.insert(0, holder.pop(holder.index(("part", pid))))
@@ -326,7 +326,7 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     weak = [f"{b} changes {np.mean(grids[a] != grids[b]):.1%} of the canvas from {a}"
             for a, b in zip(member.poses, member.poses[1:]) if np.mean(grids[a] != grids[b]) < WEAK]
     if weak:
-        refusal = story.Refusal(0, "; ".join(weak) + ": make each pose's change visible at thumbnail size")
+        refusal = story.Refusal(0, "; ".join(weak) + ": make each pose's change visible at thumbnail size", "weak_pose")
         refusal.drawing = drawing
         raise refusal
     return drawing
