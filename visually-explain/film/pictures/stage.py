@@ -140,7 +140,7 @@ class Move:
     a: PosePoint  # centre x, centre y, width
     b: PosePoint
     dock: str = ""  # "table.slot2" while resting in a part after this move; "" at home
-    dock_to: direction.Dock | None = dataclasses.field(default=None, repr=False)
+    dock_to: direction.Dock | None = dataclasses.field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -162,7 +162,7 @@ class Actor:
     lines: tuple[str, ...] = ()  # code: its text
     fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
     away: tuple[tuple[float, float], ...] = ()  # (from, until): stepped out while the stage is too crowded for it
-    name: str | None = dataclasses.field(default=None, repr=False)  # instance name ("guy" for "tag:guy")
+    name: str | None = dataclasses.field(default=None, repr=False, compare=False)  # instance name ("guy" for "tag:guy")
 
 
 @dataclass
@@ -696,7 +696,12 @@ def _stage_base(
                 pass
             case _ as never:
                 assert_never(never)
-    drawn = [a for a in order if instances[a].member not in plan.code]
+    # Old bug kept on purpose: base filtered `"--" not in a`, leaving `tag:a--b` out of drawn and actors.
+    drawn = [
+        a for a in order
+        if "--" not in (instances[a].name or "")
+        and instances[a].member not in plan.code
+    ]
 
     def said(a: str, until: float = math.inf) -> dict[str, str]:
         """The words sentences put on a member's parts by `until`, the longest each part is given."""
@@ -827,7 +832,7 @@ def _stage_base(
         t, named = spans[k][0], [a for c in sen.changes for a in _named(c)]
         if named and not any(enter[a] + ENTER <= t < leave[a] for a in order):
             enter[named[0]] = min(enter[named[0]], t - ENTER)
-    actors = list(order)
+    actors = [a for a in order if "--" not in (instances[a].name or "")]
     home_time = {a: (enter[a], first_move[a][2] if a in first_move else leave[a]) for a in actors}
     first_said: dict[str, int] = {}
     for k, c in changes:
@@ -1053,7 +1058,7 @@ def _stage_base(
                     # the last of its characters shows on this frame, however far past its sentence
                     done = (max(typed_now[r][-1] for r in range(first_line - 1, last_line) if typed_now[r]) + 1) / FPS
                     label = f"{who_id}.type {written}"
-                case direction.Mark(who=who, line=line_num):
+                case direction.Mark(who=who, line=line_num, written=written):
                     who_id = str(who)
                     me = tr[who_id]
                     # with the ways, a mark ends with its sentence, as a point does: what an earlier sentence marked is not lit
@@ -1062,7 +1067,7 @@ def _stage_base(
                     else:
                         me.marks.append((t0, line_num - 1))
                     done = t1 + FADE
-                    label = f"{who_id}.{line_num}"
+                    label = f"{who_id}.{written}"
                 case direction.Hold():
                     done = t1
                     label = "."
@@ -1630,8 +1635,11 @@ def docked(a: Actor, t: float) -> str:
     return next((m.dock for m in reversed(a.moves) if t >= m.t0 - EPS), "")
 
 
-def _docked_to(a: Actor, t: float) -> direction.Dock | None:
+def docked_to(a: Actor, t: float) -> direction.Dock | None:
     return next((m.dock_to for m in reversed(a.moves) if t >= m.t0 - EPS), None)
+
+
+_docked_to = docked_to
 
 
 def shifts(a: Actor, t: float, d: cast.Drawing) -> dict[str, cast.Shift]:

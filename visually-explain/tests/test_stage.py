@@ -59,7 +59,7 @@ CHAPTER = story.Chapter(1, ("one", "two", "three"), (
              direction.Move(inst("tag", "guy"), dock(inst("table"), "slot2"), cue=4),
              direction.Light(inst("table"), direction.PartName("slot2"), "2 keys", cue=5)),
     sentence("In code the lookup is two short lines.", 2, direction.Type(inst("find"), 1, 2, "1-2", cue=3)),
-    sentence("The second line does the hashing.", 2, direction.Mark(inst("find"), 2, cue=5),
+    sentence("The second line does the hashing.", 2, direction.Mark(inst("find"), 2, "2", cue=5),
              direction.Link(inst("find"), inst("table"), cue=2)),
 ))
 
@@ -532,4 +532,31 @@ def test_camera_exits_split_on_exact_cut_frame():
     )
     assert stage.camera(tl, 250 / FPS) == split
     assert stage.camera(tl, 251 / FPS) == home
+
+
+def test_double_hyphen_instance_name_is_omitted_from_actors_as_at_base():
+    """Old base bug kept on purpose: an instance name holding `--` is omitted from drawn and actors."""
+    ch = story.Chapter(1, ("one",), (
+        sentence("Two things link.", 0, direction.Link(inst("tag", "a--b"), inst("table"))),
+    ))
+    got = stage.stage(ch, PLAN, DRAWINGS, [speak(ch.sentences[0])], LOOK)
+    ids = [a.id for a in got.tracks if a.kind != "link"]
+    assert ids == ["table"]
+
+
+def test_mark_written_spelling_kept_in_stage_rests_label():
+    ch = story.Chapter(1, ("one",), (
+        sentence("Mark line one.", 0, direction.Mark(inst("find"), 1, "01")),
+    ))
+    got = stage.stage(ch, PLAN, DRAWINGS, [speak(ch.sentences[0])], LOOK)
+    assert got.rests[0][3][1] == "find.01"
+
+
+def test_hidden_typed_fields_do_not_change_repr_or_equality():
+    m1 = stage.Move(0.0, 1.0, (0.0, 0.0, 10.0), (1.0, 1.0, 10.0), "table.slot2")
+    m2 = stage.Move(0.0, 1.0, (0.0, 0.0, 10.0), (1.0, 1.0, 10.0), "table.slot2", dock(inst("table"), "slot2"))
+    assert m1 == m2 and repr(m1) == repr(m2) and "dock_to" not in repr(m2)
+    a1 = stage.Actor("tag:guy", "tag", "drawing", (0, 0, 10, 10), 0.0, 1.0)
+    a2 = stage.Actor("tag:guy", "tag", "drawing", (0, 0, 10, 10), 0.0, 1.0, name="guy")
+    assert a1 == a2 and repr(a1) == repr(a2) and "name=" not in repr(a2)
 

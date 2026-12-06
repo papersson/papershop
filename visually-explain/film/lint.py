@@ -639,12 +639,16 @@ def piled(s: Seen, pointers: bool = False, step: int = 3) -> list[Finding]:
     seen: set[tuple[str, str]] = set()
     for i in range(0, round(tl.seconds * FPS), step):
         t = i / FPS
-        rest = [(a, b) for a, b, _ in stage.scene(tl, t) if stage.docked(a, t) and not any(m.t0 <= t < m.t1 for m in a.moves)]
-        points = {a.id for a, _ in rest if stage.docked(s.byid[stage.docked(a, t).split(".")[0]], t)}
-        rest = [(a, b) for a, b in rest if (a.id in points) == pointers or a.id not in points]
-        for j, (a, p) in enumerate(rest):
-            for b, q in rest[j + 1:]:
-                if b.id != stage.docked(a, t).split(".")[0] and a.id != stage.docked(b, t).split(".")[0] and \
+        rest = [
+            (a, b, d)
+            for a, b, _ in stage.scene(tl, t)
+            if (d := stage.docked_to(a, t)) is not None and not any(m.t0 <= t < m.t1 for m in a.moves)
+        ]
+        points = {a.id for a, _, d in rest if stage.docked_to(s.byid[str(d.host)], t) is not None}
+        rest = [(a, b, d) for a, b, d in rest if (a.id in points) == pointers or a.id not in points]
+        for j, (a, p, da) in enumerate(rest):
+            for b, q, db in rest[j + 1:]:
+                if b.id != str(da.host) and a.id != str(db.host) and \
                         overlap(p, q) > 0.03 * min(p[2] * p[3], q[2] * q[3]) and \
                         (not pointers or a.id in points or b.id in points) and (a.id, b.id) not in seen:
                     seen.add((a.id, b.id))
@@ -765,7 +769,7 @@ def unsaid(s: Seen) -> list[Finding]:
         for a, _, op in stage.scene(s.tl, t):
             if a.kind == "link" or stage.presence(a, t) < 0.99 or stage.light(a, t) > 0.99:
                 continue
-            names = {a.id.partition(":")[2] or a.member.replace("_", " ")}
+            names = {a.name or a.member.replace("_", " ")}
             shown = [v for s_, e, v in a.values if s_ <= t] + [v for s_, _, _, v in a.points if v and s_ <= t] \
                 if a.kind != "code" else []
             names |= {v for v in shown} | {w for v in shown for w in v.split() if w.isalpha() and len(w) > 2}

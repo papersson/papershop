@@ -91,10 +91,11 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                         assert branch.value in story.REFUSAL_IDS
                         used_ids.add(branch.value)
                 else:
-                    # Pass-through from another Refusal (.id) or helper parameter (`id`)
+                    # Pass-through from another Refusal (.id), helper parameter (`id`), or figure._type_problems (`rid`)
                     ok = (
                         (isinstance(id_arg, ast.Attribute) and id_arg.attr == "id")
                         or (isinstance(id_arg, ast.Name) and id_arg.id == "id")
+                        or (path.relative_to(FILM_DIR).as_posix() == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
                     )
                     assert ok, f"{path}:{node.lineno}: non-literal Refusal id {ast.dump(id_arg)}"
             elif name == "fail" and path.name in ("story.py", "screens.py", "figure.py"):
@@ -110,11 +111,46 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                 assert node.args[2].value in story.REFUSAL_IDS, f"{path}:{node.lineno}: {node.args[2].value!r}"
                 used_ids.add(node.args[2].value)
             elif name == "report" and path.name == "figure.py":
-                assert len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str), (
-                    f"{path}:{node.lineno}: report() must take string literal id"
-                )
-                assert node.args[1].value in story.REFUSAL_IDS, f"{path}:{node.lineno}: {node.args[1].value!r}"
-                used_ids.add(node.args[1].value)
+                assert len(node.args) >= 2
+                arg = node.args[1]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    assert arg.value in story.REFUSAL_IDS, f"{path}:{node.lineno}: {arg.value!r}"
+                    used_ids.add(arg.value)
+                else:
+                    assert isinstance(arg, ast.Name) and arg.id == "rid", (
+                        f"{path}:{node.lineno}: report() must take string literal id or rid from problem_details"
+                    )
+        if path.relative_to(FILM_DIR).as_posix() == "figure.py":
+            tp_fn = next(
+                (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_type_problems"),
+                None,
+            )
+            assert tp_fn is not None
+            for sub in ast.walk(tp_fn):
+                if (
+                    isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Attribute)
+                    and sub.func.attr == "append"
+                    and isinstance(sub.func.value, ast.Name)
+                    and sub.func.value.id == "out"
+                ):
+                    assert sub.args and isinstance(sub.args[0], ast.Tuple) and len(sub.args[0].elts) == 2
+                    rid_elt = sub.args[0].elts[0]
+                    assert isinstance(rid_elt, ast.Constant) and isinstance(rid_elt.value, str)
+                    assert rid_elt.value in story.REFUSAL_IDS
+                    used_ids.add(rid_elt.value)
+                elif (
+                    isinstance(sub, ast.AugAssign)
+                    and isinstance(sub.target, ast.Name)
+                    and sub.target.id == "out"
+                    and isinstance(sub.value, ast.ListComp)
+                    and isinstance(sub.value.elt, ast.Tuple)
+                    and len(sub.value.elt.elts) == 2
+                ):
+                    rid_elt = sub.value.elt.elts[0]
+                    assert isinstance(rid_elt, ast.Constant) and isinstance(rid_elt.value, str)
+                    assert rid_elt.value in story.REFUSAL_IDS
+                    used_ids.add(rid_elt.value)
 
     unused = set(story.REFUSAL_IDS) - used_ids
     assert unused == set(), f"unused REFUSAL_IDS entries: {sorted(unused)}"
@@ -391,7 +427,8 @@ def test_make_drawing_weak_pose_recorded_as_accepted(monkeypatch, tmp_path):
 
     rows = _read_attempts(f.root)
     assert len(rows) == 1
-    assert rows[0]["accepted"] is True and rows[0]["taken"] is True and rows[0]["refusals"] == []
+    assert rows[0]["accepted"] is True and rows[0]["taken"] is True
+    assert len(rows[0]["refusals"]) == 1 and rows[0]["refusals"][0]["id"] == "weak_pose"
     assert rows[0]["text"] == weak_draw
 
 
@@ -487,3 +524,113 @@ def test_render_and_inspect_never_create_touch_or_read_attempts(monkeypatch, tmp
     assert out["chapters"]
     assert (root / "attempts.jsonl").read_bytes() == sentinel
     assert (root / "attempts.jsonl").stat().st_mtime_ns == mtime_before
+
+
+def test_unwritable_attempts_warns_once_and_does_not_block_repair(monkeypatch, tmp_path, capsys):
+    """An OSError appending to attempts.jsonl warns once on stderr and lets repair succeed."""
+    bad = HASH.replace("> table.filled", "> table.glowing")
+    scripts = [([bad, HASH], 0.0)]
+
+    def fake_start(model: str) -> Fake:
+        answers, delay = scripts.pop(0)
+        return Fake(answers, delay)
+
+    monkeypatch.setattr(writers, "start", fake_start)
+    monkeypatch.setattr(writers, "AHEAD", 0)
+    monkeypatch.setattr(writers, "_pool", {})
+
+    f = folder.Folder(tmp_path / "film")
+    (f.root / "attempts.jsonl").mkdir()  # IsADirectoryError (OSError) on open(..., "a")
+    plan = story.parse_plan(HASH_PLAN, 1)
+    rec = folder.AttemptRecorder(f, "make", "chapter", chapter=1, writer=1)
+    logs: list[dict[str, object]] = []
+    ch, text = writers.write(
+        "prompt",
+        lambda t: story.parse_chapter(t, plan, 1),
+        5.0,
+        "ch1",
+        logs.append,
+        record=rec,
+    )
+    assert text == HASH and len(ch.sentences) == 16
+    err_lines = [line for line in capsys.readouterr().err.splitlines() if "attempts.jsonl" in line]
+    assert len(err_lines) == 1
+    assert err_lines[0].startswith("make: could not write attempts.jsonl: ")
+    assert err_lines[0].endswith("; going on without the record")
+
+
+def test_slow_recorder_does_not_trigger_writer_timeout(monkeypatch, tmp_path):
+    """Publishing done.put before recording I/O prevents a slow append from timing out an accepted answer."""
+    scripts = [(["T ok\n"], 0.0)]
+
+    def fake_start(model: str) -> Fake:
+        answers, delay = scripts.pop(0)
+        return Fake(answers, delay)
+
+    monkeypatch.setattr(writers, "start", fake_start)
+    monkeypatch.setattr(writers, "AHEAD", 0)
+    monkeypatch.setattr(writers, "_pool", {})
+
+    recorded: list[dict[str, object]] = []
+
+    def slow_record(**kw: object) -> None:
+        time.sleep(0.15)
+        recorded.append(kw)
+
+    out, text = writers.write("prompt", lambda t: t, 0.03, "plan", lambda e: None, record=slow_record)
+    assert out == "T ok\n" and text == "T ok\n"
+    assert len(recorded) == 1 and recorded[0]["accepted"] is True and recorded[0]["taken"] is True
+
+
+def test_make_drawing_selects_in_as_completed_and_records_loser(monkeypatch, tmp_path):
+    """When both drawer and standby complete, as_completed chooses the winner and records taken=False for the loser."""
+    plan = story.parse_plan(HASH_PLAN, 1)
+    member = plan.cast["tag"]
+    good_a = (
+        "part name pivot 100 100\n rect 40 60 120 100 f=accent2\nend\n"
+        "part string pivot 100 40\n line 100 20 100 60\nend\n"
+        "pose rest\n"
+        "pose slide | name x=30 y=-20 r=25 f=accent\n"
+    )
+    good_b = good_a.replace("x=30", "x=35")
+    slow_gate = threading.Event()
+    calls = 0
+
+    def fake_ask_timed(prompt: str, model: str = writers.MODEL, on_line=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            slow_gate.wait(timeout=2.0)
+            return good_a, {"first_text": 0.01, "first_line": 0.01, "done": 0.1, "tokens": 10}
+        return good_b, {"first_text": 0.01, "first_line": 0.01, "done": 0.01, "tokens": 10}
+
+    monkeypatch.setattr(writers, "ask_timed", fake_ask_timed)
+    monkeypatch.setattr(make, "LATE", 0.02)
+    f = folder.Folder(tmp_path / "film")
+
+    async def run() -> tuple[str, film_cast.Drawing]:
+        res = await make.drawing(f, member, plan, command="make")
+        slow_gate.set()
+        deadline = time.monotonic() + 2.0
+        while len(_read_attempts(f.root)) < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        return res
+
+    text, _ = asyncio.run(run())
+    assert text.endswith(good_b)
+    rows = _read_attempts(f.root)
+    assert len(rows) == 2
+    by_attempt = {r["attempt"]: r for r in rows}
+    assert by_attempt[2]["accepted"] is True and by_attempt[2]["taken"] is True and by_attempt[2]["text"] == good_b
+    assert by_attempt[1]["accepted"] is True and by_attempt[1]["taken"] is False and by_attempt[1]["text"] == good_a
+
+
+def test_figure_out_of_frame_write_reports_outside_canvas_id():
+    """Writing text that runs out of the frame gets refusal id `outside_canvas` with the exact reason."""
+    plan = story.parse_plan(FIG_PLAN, 1, SVG)
+    too_long = "w" * 120
+    bad = swap(FIG_HASH, "> hashing.write sum (50) @fifty", f"> hashing.write sum ({too_long}) @fifty")
+    with pytest.raises(story.Refusal) as exc:
+        story.parse_chapter(bad, plan, 1)
+    hits = [item for item in exc.value.items if "runs out of the frame" in item.reason]
+    assert hits and all(item.id == "outside_canvas" for item in hits)

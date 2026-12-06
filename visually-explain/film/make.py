@@ -238,6 +238,7 @@ class Film:
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
 
     def close(self) -> None:
+        writers.drain_records()
         if self.voice.is_local:
             return
         for v in self.voices:
@@ -395,14 +396,19 @@ async def drawing(
 ) -> tuple[str, cast.Drawing]:
     prompt = f"{DRAWING}\n\n{cast.brief(m, plan)}"
     mark = cast.drawn_for(cast.look(plan))  # kept with the drawing: the manner it was drawn in (lint's `manner`)
-    lock = threading.Lock()
-    winner: list[int] = []
 
-    def run_one(n: int, model: str) -> tuple[bool, str, cast.Drawing]:
+    type _DrawOutcome = tuple[int, str, str, cast.Drawing, writers.Timing, tuple[story.Refusal, ...]]
+
+    def run_one(n: int, model: str) -> _DrawOutcome:
         raw, timing = writers.ask_timed(prompt, model)
         text = mark + raw
+        observed: list[story.Refusal] = []
         try:
-            d = f.drawing(text, m)
+            d = (
+                f.drawing(text, m, on_refusal=lambda r: observed.extend(r.items))
+                if _accepts_kw(f.drawing, "on_refusal")
+                else f.drawing(text, m)
+            )
         except story.Refusal as r:
             if command is not None:
                 f.record_attempt(
@@ -411,35 +417,45 @@ async def drawing(
                     refusals=r.items, text=raw, tokens=timing["tokens"], seconds=timing["done"],
                 )
             raise
-        with lock:
-            taken = not winner
-            if taken:
-                winner.append(n)
+        return n, raw, text, d, timing, tuple(observed)
+
+    def _record_loser(fut: asyncio.Future[_DrawOutcome]) -> None:
+        if fut.cancelled() or fut.exception() is not None:
+            return
+        ln, lraw, _, _, ltiming, lobserved = fut.result()
         if command is not None:
             f.record_attempt(
                 command=command, for_="drawing", chapter=None, drawing=m.id, writer=1,
-                attempt=n, repair=False, accepted=True, taken=taken,
-                refusals=(), text=raw, tokens=timing["tokens"], seconds=timing["done"],
+                attempt=ln, repair=False, accepted=True, taken=False,
+                refusals=lobserved, text=lraw, tokens=ltiming["tokens"], seconds=ltiming["done"],
             )
-        return taken, text, d
 
-    tries = [asyncio.ensure_future(asyncio.to_thread(run_one, 1, DRAWER))]
+    tries: list[asyncio.Task[_DrawOutcome]] = [asyncio.ensure_future(asyncio.to_thread(run_one, 1, DRAWER))]
     done, _ = await asyncio.wait(tries, timeout=LATE)
     if not done or tries[0].exception():
         tries.append(asyncio.ensure_future(asyncio.to_thread(run_one, 2, STANDBY)))
     error: Exception | None = None
-    fallback: tuple[str, cast.Drawing] | None = None
     for next_done in asyncio.as_completed(tries):  # the first good drawing wins
         try:
-            taken, text, d = await next_done
-            if taken:
-                return text, d
-            fallback = (text, d)
+            n, raw, text, d, timing, observed = await next_done
         except Exception as e:
             log({"what": f"draw {m.id}", "failed": str(e)})
             error = e
-    if fallback is not None:
-        return fallback
+            continue
+        if command is not None:
+            f.record_attempt(
+                command=command, for_="drawing", chapter=None, drawing=m.id, writer=1,
+                attempt=n, repair=False, accepted=True, taken=True,
+                refusals=observed, text=raw, tokens=timing["tokens"], seconds=timing["done"],
+            )
+            for idx, other in enumerate(tries, 1):
+                if idx == n:
+                    continue
+                if other.done():
+                    _record_loser(other)
+                else:
+                    other.add_done_callback(_record_loser)
+        return text, d
     raise RuntimeError(f"no drawing of {m.id}: {error}")
 
 
@@ -672,8 +688,8 @@ def _direction_key(d: Direction) -> list[object]:
             return ["exit", who.member, who.name, cue]
         case Type(who=who, first=first, last=last, written=written, cue=cue):
             return ["type", who.member, who.name, first, last, written, cue]
-        case Mark(who=who, line=line, cue=cue):
-            return ["mark", who.member, who.name, line, cue]
+        case Mark(who=who, line=line, written=text, cue=cue):
+            return ["mark", who.member, who.name, line, text, cue]
         case Hold(cue=cue):
             return ["hold", cue]
         case Show(diagram=diagram, parts=parts, cue=cue, slow=slow):
@@ -1546,8 +1562,8 @@ def shown(c: Direction) -> str:
             return f"{who}.exit "
         case Type(who=who, written=written):
             return f"{who}.type {written}"
-        case Mark(who=who, line=line):
-            return f"{who}.mark {line}"
+        case Mark(who=who, written=text):
+            return f"{who}.mark {text}"
         case Hold():
             return ".hold "
         case Show(diagram=diagram, parts=parts):

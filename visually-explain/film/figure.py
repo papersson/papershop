@@ -475,8 +475,8 @@ def parse(fid: str, stands_for: str, text: str, look: cast.Look | None = None) -
         elif x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} runs out of the frame ({x:.0f}, {y:.0f}, "
                                                 f"{w:.0f} x {h:.0f} by Geist's advances)", "outside_canvas"))
-    faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}", "unreadable_text")
-               for p in type_problems(fig, cm, words, seen, look) if not any(f.line == 0 for f in faults)]
+    faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}", rid)
+               for rid, p in _type_problems(fig, cm, words, seen, look) if not any(f.line == 0 for f in faults)]
     faults += [story.Refusal(0, f"cast/{fid}.svg: {why}", "clashing_colour") for why in (confused(names(fig), look) if look else [])]
     _fail(faults)
     return fig
@@ -810,6 +810,61 @@ def settle(fig: Figure, where: dict[str, str]) -> dict[str, Matrix]:
     return moves
 
 
+def _type_problems(
+    fig: Figure,
+    m: dict[Node, Matrix],
+    words: dict[Node, str],
+    seen: dict[Node, float],
+    look: cast.Look | None = None,
+    tint: dict[str, str] | None = None,
+    moved: Sequence[str] = (),
+) -> list[tuple[str, str]]:
+    """(refusal id, reason) for what is wrong with the type a figure shows, in one view."""
+    from .pictures import stage
+    out: list[tuple[str, str]] = []
+    boxes: dict[Node, Box] = {}
+    order = [s for s in paint_order(fig, moved) if seen[s] > 0.01]
+    texts = [n for n in order if n.tag == "text"]
+    for n in texts:
+        (x, y, w, h), px = text_box(n, m[n], words[n])
+        boxes[n], pts, name = (x, y, w, h), ink_box(n, m[n], words[n]), _name(n, words[n])
+        if px < stage.TEXT_MIN - 1e-6:
+            out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {stage.TEXT_MIN} px: give its place more room"))
+        if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
+            out.append(("outside_canvas", f"{name} runs out of the frame"))
+        ground, on, edges = ground_of(fig, order[:order.index(n)], m, pts, look, tint)
+        out += [("unreadable_text", f"{name} {e}") for e in edges]
+        for s in order[order.index(n) + 1:]:  # nothing drawn later lies over it
+            if s.tag == "text" or not (filled(s) and _cover(fig, s, m, pts) > 0 or _band(fig, s, m, pts)):
+                continue
+            part = fig.parts.get(fig.part_of(s) or "")
+            if part is not None and any(c.tag == "text" and words.get(c) == words[n] and all(abs(u - v) < 1 for u, v in zip(
+                    text_box(c, m[c], words[c])[0], boxes[n])) for c in part.walk()):
+                continue  # a copy lying on what it copies carries the same words
+            out.append(("unreadable_text", f"{_what(s)} lies over {name}: move one, hide it, or draw the text after it"))
+        if look is not None and ground is not None:  # the colour it is drawn in holds the floor against what it is on, or is refused with what to use
+            ink, floor = paint(n, "fill", look, tint), stage.CODE_SEEN
+            hue = next((h for h in cast.HUE_NAMES if look.colours.get(h) == ink), None)
+            ink = role_of(ink, look) if n in fig.on_paper and hue is None else ink  # a hue is itself, or refused
+            if hue is not None and cast._contrast(ink, ground) < floor:  # no shade of it is both itself and readable here
+                out.append(("unreadable_text", f"{name} in {hue} cannot be read on {_what(on) if on else 'the paper'} in this film's look "
+                           f"({cast._contrast(ink, ground):.1f}:1, at least {floor}), and a shade that would is no longer "
+                           f"{hue}: draw the {hue} as a filled shape outlined in ink with the words in ink beside it, or "
+                           "set it on a card it reads on"))
+            elif cast._contrast(ink, ground) < floor:
+                fix = [t for t in ("ink", "paper", "accent", "muted", "accent2") if cast._contrast(look.colours[t], ground) >= floor]
+                out.append(("unreadable_text", f"{name} cannot be read on {_what(on) if on else 'the paper'} ({cast._contrast(ink, ground):.1f}:1, "
+                           f"at least {floor}): " + (f"on {on.inherited('fill') if on else 'paper'} use {fix[0]}" if fix else "set it elsewhere")))
+    for i, a in enumerate(texts):
+        for b in texts[i + 1:]:
+            p, q = boxes[a], boxes[b]
+            if words[a] == words[b] and all(abs(u - v) < 1 for u, v in zip(p, q)):
+                continue  # a copy lying on what it copies reads as one: it has not left yet
+            if overlap(p, q):
+                out.append(("unreadable_text", f"{_name(a, words[a])} and {_name(b, words[b])} overlap while both can be read: hide one, or move it"))
+    return out
+
+
 def type_problems(
     fig: Figure,
     m: dict[Node, Matrix],
@@ -821,49 +876,7 @@ def type_problems(
 ) -> list[str]:
     """What is wrong with the type a figure shows, in one view: words under the floor, out of the frame, run out
     of the box they start in, over other words, under something drawn after them, or unreadable on their ground."""
-    from .pictures import stage
-    out: list[str] = []
-    boxes: dict[Node, Box] = {}
-    order = [s for s in paint_order(fig, moved) if seen[s] > 0.01]
-    texts = [n for n in order if n.tag == "text"]
-    for n in texts:
-        (x, y, w, h), px = text_box(n, m[n], words[n])
-        boxes[n], pts, name = (x, y, w, h), ink_box(n, m[n], words[n]), _name(n, words[n])
-        if px < stage.TEXT_MIN - 1e-6:
-            out.append(f"{name} is shown at {_px(px)} px; words on screen are at least {stage.TEXT_MIN} px: give its place more room")
-        if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
-            out.append(f"{name} runs out of the frame")
-        ground, on, edges = ground_of(fig, order[:order.index(n)], m, pts, look, tint)
-        out += [f"{name} {e}" for e in edges]
-        for s in order[order.index(n) + 1:]:  # nothing drawn later lies over it
-            if s.tag == "text" or not (filled(s) and _cover(fig, s, m, pts) > 0 or _band(fig, s, m, pts)):
-                continue
-            part = fig.parts.get(fig.part_of(s) or "")
-            if part is not None and any(c.tag == "text" and words.get(c) == words[n] and all(abs(u - v) < 1 for u, v in zip(
-                    text_box(c, m[c], words[c])[0], boxes[n])) for c in part.walk()):
-                continue  # a copy lying on what it copies carries the same words
-            out.append(f"{_what(s)} lies over {name}: move one, hide it, or draw the text after it")
-        if look is not None and ground is not None:  # the colour it is drawn in holds the floor against what it is on, or is refused with what to use
-            ink, floor = paint(n, "fill", look, tint), stage.CODE_SEEN
-            hue = next((h for h in cast.HUE_NAMES if look.colours.get(h) == ink), None)
-            ink = role_of(ink, look) if n in fig.on_paper and hue is None else ink  # a hue is itself, or refused
-            if hue is not None and cast._contrast(ink, ground) < floor:  # no shade of it is both itself and readable here
-                out.append(f"{name} in {hue} cannot be read on {_what(on) if on else 'the paper'} in this film's look "
-                           f"({cast._contrast(ink, ground):.1f}:1, at least {floor}), and a shade that would is no longer "
-                           f"{hue}: draw the {hue} as a filled shape outlined in ink with the words in ink beside it, or "
-                           "set it on a card it reads on")
-            elif cast._contrast(ink, ground) < floor:
-                fix = [t for t in ("ink", "paper", "accent", "muted", "accent2") if cast._contrast(look.colours[t], ground) >= floor]
-                out.append(f"{name} cannot be read on {_what(on) if on else 'the paper'} ({cast._contrast(ink, ground):.1f}:1, "
-                           f"at least {floor}): " + (f"on {on.inherited('fill') if on else 'paper'} use {fix[0]}" if fix else "set it elsewhere"))
-    for i, a in enumerate(texts):
-        for b in texts[i + 1:]:
-            p, q = boxes[a], boxes[b]
-            if words[a] == words[b] and all(abs(u - v) < 1 for u, v in zip(p, q)):
-                continue  # a copy lying on what it copies reads as one: it has not left yet
-            if overlap(p, q):
-                out.append(f"{_name(a, words[a])} and {_name(b, words[b])} overlap while both can be read: hide one, or move it")
-    return out
+    return [why for _, why in _type_problems(fig, m, words, seen, look, tint, moved)]
 
 
 @overload
@@ -920,10 +933,15 @@ def _what(n: Node) -> str:
     return f"the <{n.tag}> on line {n.line}" + (f" ({nid})" if nid is not None and nid else "")
 
 
+def problem_details(fig: Figure, st: State, look: cast.Look | None = None) -> list[tuple[str, str]]:
+    """(refusal id, reason) for what is wrong with the type a state shows: at the end of a sentence, or first seen."""
+    m, words, seen = view(fig, st)
+    return _type_problems(fig, m, words, seen, look, st.tint, ranked(fig, st.at))
+
+
 def problems(fig: Figure, st: State, look: cast.Look | None = None) -> list[str]:
     """What is wrong with the type a state shows: at the end of a sentence, or as the figure is first seen."""
-    m, words, seen = view(fig, st)
-    return type_problems(fig, m, words, seen, look, st.tint, ranked(fig, st.at))
+    return [why for _, why in problem_details(fig, st, look)]
 
 
 def terms_shown(fig: Figure, st: State, terms: Iterable[str]) -> list[tuple[str, str]]:
@@ -1258,8 +1276,8 @@ def check_chapter(
         if not ks:
             continue
         early(fig, st, beat_lines[b], ks[0], "as the beat begins")
-        for why in problems(fig, st, active_look):
-            report(beat_lines[b], "unreadable_text", f"figure {fid}, as the beat begins: {why}")
+        for rid, why in problem_details(fig, st, active_look):
+            report(beat_lines[b], rid, f"figure {fid}, as the beat begins: {why}")
         for k in ks:
             ch = [c for c in sentences[k].changes if _in_diagram(c)]
             for c in ch:
@@ -1269,8 +1287,8 @@ def check_chapter(
             for j, c in enumerate(ch):  # every moment of the sentence, not only its end
                 st = apply(fig, st, c)
                 early(fig, st, lines[k][min(j, len(lines[k]) - 1)], k + 1, "in this sentence")
-            for why in problems(fig, st, active_look):
-                report(lines[k][-1], "unreadable_text", f"figure {fid}, at the end of this sentence: {why}")
+            for rid, why in problem_details(fig, st, active_look):
+                report(lines[k][-1], rid, f"figure {fid}, at the end of this sentence: {why}")
             st = replace(st, lit=())
         states[fid] = st
     return out

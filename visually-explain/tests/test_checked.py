@@ -149,3 +149,26 @@ def test_the_measured_checks_say_nothing_about_an_honest_fixture():
     plan, ch, d, tl = L.film("tcp")
     s = lint.Seen(plan, ch, tl, d, spoken=[L.speak(x) for x in ch.sentences])
     assert checked.film([s]) == []
+
+
+def test_late_warning_names_first_matching_diagram_direction_cue():
+    """Two diagram directions with the same kind, diagram and parts: late warning names the first one's cue."""
+    svg = F.SVG["hashing"].replace('id="key"', 'id="key" data-hidden=""', 1)
+    plan = F.plan_of(F.HASH_PLAN, hashing=svg)
+    text = F.HASH.replace(
+        "S Owl goes into a *hash function*, which turns a word into a number.\n"
+        "> hashing.draw in_arrow @goes\n> hashing.show func_name @hash\n",
+        "S Early late *hash function*.\n> hashing.show key @Early\n> hashing.show key @late\n",
+    )
+    ch = story.parse_chapter(text, plan, 1)
+    spoken = [F.speak(s) for s in ch.sentences]
+    spoken[3] = words.Spoken(
+        np.zeros(int(5.0 * words.RATE), np.float32),
+        (0.0, 4.0, 4.3, 4.6),
+        (0.5, 4.3, 4.6, 5.0),
+    )
+    d = F.drawings_for(plan)
+    s = lint.Seen(plan, ch, stage.stage(ch, plan, d, spoken, cast.look(plan)), d, spoken=spoken)
+    late_hits = [f for f in checked.late([s]) if f[0] == 3]
+    assert len(late_hits) == 1
+    assert 'show on "Early"' in late_hits[0][4]

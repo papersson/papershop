@@ -44,18 +44,21 @@ import numpy as np
 
 from . import screens, story
 from .direction import (
+    DiagramId,
     Dim,
     Direction,
     Draw,
     Exit,
     Hide,
     Hold,
+    InDiagram,
     Light,
     LightInDiagram,
     Link,
     Mark,
     Move,
     MoveInDiagram,
+    PartName,
     Pose,
     Show,
     Tint,
@@ -627,6 +630,22 @@ def _late_fix(d: Direction) -> str:
             assert_never(never)
 
 
+type _LateIdentity = tuple[type[InDiagram], DiagramId, tuple[PartName, ...]]
+
+
+def _late_identity(d: Direction) -> _LateIdentity | None:
+    match d:
+        case (
+            Show() | Hide() | Dim() | LightInDiagram()
+            | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return (type(d), d.diagram, runtime.event_parts(d))
+        case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
+            return None
+        case _ as never:
+            assert_never(never)
+
+
 def _event_landed(e: runtime.Event) -> float:
     match e.direction:
         case LightInDiagram():
@@ -650,7 +669,8 @@ def late(seens: list[Seen]) -> list[FindingTuple]:
             sen, length_ = s.ch.sentences[k], s1 - s0
             lands: list[tuple[float, str, str, str | None, Direction]] = []
             for e in (e for e in events if e.sentence == k):  # a look is held to its sentence's end: it lands in FOCUS
-                matched = next((c for c in sen.changes if c == e.direction), None)
+                target_id = _late_identity(e.direction)
+                matched = next((c for c in sen.changes if _late_identity(c) == target_id), None)
                 word = s.word(k, matched) if matched is not None and matched.cue is not None else None
                 lands.append((_event_landed(e), _late_label(e.direction), e.direction.diagram, word, e.direction))
             for c in sen.changes:

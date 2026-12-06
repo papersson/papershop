@@ -74,9 +74,60 @@ def warm(model: str = MODEL, take: bool = False):
     return proc
 
 
+_pending_records_lock = threading.Lock()
+_pending_records: set[threading.Event] = set()
+
+
+def drain_records() -> None:
+    """Wait for every in-flight attempt record write to finish."""
+    while True:
+        with _pending_records_lock:
+            events = list(_pending_records)
+        if not events:
+            return
+        for ev in events:
+            ev.wait()
+
+
+def _track_record(
+    record: AttemptRecordFn,
+    *,
+    attempt: int,
+    repair: bool,
+    accepted: bool,
+    taken: bool,
+    refusals: tuple[story.Refusal, ...],
+    text: str,
+    tokens: int | None,
+    seconds: float,
+    done_event: threading.Event | None = None,
+) -> None:
+    ev = done_event
+    if ev is None:
+        ev = threading.Event()
+        with _pending_records_lock:
+            _pending_records.add(ev)
+    try:
+        record(
+            attempt=attempt,
+            repair=repair,
+            accepted=accepted,
+            taken=taken,
+            refusals=refusals,
+            text=text,
+            tokens=tokens,
+            seconds=seconds,
+        )
+    finally:
+        ev.set()
+        with _pending_records_lock:
+            _pending_records.discard(ev)
+
+
 @atexit.register
 def _close():
     global _empty
+    drain_records()
     for p in _owned:
         p.kill()
         p.wait()
@@ -198,6 +249,7 @@ def write[T](
     done: queue.Queue[tuple[int, T | Exception, str | None, dict[str, object]]] = queue.Queue()
     started, writers, live, over, lock = time.time(), [], [], threading.Event(), threading.Lock()
     winner: list[int] = []
+    winner_record_done: dict[int, threading.Event] = {}
     end = time.monotonic() + TRIES * deadline
 
     def attempt(n: int) -> None:
@@ -218,14 +270,16 @@ def write[T](
                 out = check(text)
             except Declined:
                 if record is not None:
-                    record(
+                    _track_record(
+                        record,
                         attempt=n, repair=False, accepted=False, taken=False,
                         refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
                     )
                 raise
             except story.Refusal as r:
                 if record is not None:
-                    record(
+                    _track_record(
+                        record,
                         attempt=n, repair=False, accepted=False, taken=False,
                         refusals=r.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
                     )
@@ -240,30 +294,43 @@ def write[T](
                     out = check(text)
                 except Declined:
                     if record is not None:
-                        record(
+                        _track_record(
+                            record,
                             attempt=n, repair=True, accepted=False, taken=False,
                             refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
                         )
                     raise
                 except story.Refusal as again:
                     if record is not None:
-                        record(
+                        _track_record(
+                            record,
                             attempt=n, repair=True, accepted=False, taken=False,
                             refusals=again.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
                         )
                     again.text = text  # what was written, for whoever reports the failure
                     raise
+            rec_done: threading.Event | None = None
             with lock:
                 taken = not winner and not over.is_set()
                 if taken:
                     winner.append(n)
+                    if record is not None:
+                        rec_done = threading.Event()
+                        winner_record_done[n] = rec_done
+                        with _pending_records_lock:
+                            _pending_records.add(rec_done)
+                    done.put((n, out, text, entry))
+                elif record is not None:
+                    rec_done = threading.Event()
+                    with _pending_records_lock:
+                        _pending_records.add(rec_done)
             if record is not None:
-                record(
+                _track_record(
+                    record,
                     attempt=n, repair=repaired, accepted=True, taken=taken,
                     refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                    done_event=rec_done,
                 )
-            if taken:
-                done.put((n, out, text, entry))
         except Exception as e:  # a refused repair or a dead process: the other attempt may still do well
             done.put((n, e, None, {"what": what, "attempt": n, "failed": str(e)}))
         finally:
@@ -296,6 +363,8 @@ def write[T](
             if on_line and text not in live[:1]:
                 for line in text.split("\n"):
                     on_line(line)
+            if (ev := winner_record_done.get(n)) is not None:
+                ev.wait()
             assert not isinstance(out, Exception)
             return out, text
         log(entry)

@@ -21,10 +21,12 @@ import os
 import pickle
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -371,6 +373,7 @@ class Folder:
         self._work_locks: dict[Path, object] = {}
         self._work_lock_guard = threading.Lock()
         self._attempts_lock = threading.Lock()
+        self._attempts_warned = False
 
     def __truediv__(self, name: str) -> Path:
         return self.root / name
@@ -436,8 +439,17 @@ class Folder:
         }
         line = json.dumps(rec) + "\n"
         with self._attempts_lock:
-            with open(self.root / "attempts.jsonl", "a", encoding="utf-8") as fh:
-                fh.write(line)
+            try:
+                with open(self.root / "attempts.jsonl", "a", encoding="utf-8") as fh:
+                    fh.write(line)
+            except OSError as error:
+                if not self._attempts_warned:
+                    self._attempts_warned = True
+                    msg = error.strerror or str(error)
+                    print(
+                        f"make: could not write attempts.jsonl: {msg}; going on without the record",
+                        file=sys.stderr,
+                    )
 
     def plan(self) -> story.Plan:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
@@ -449,7 +461,12 @@ class Folder:
     def drawing_key(self, text: str, member: story.Member) -> str:
         return key(code_for(*DRAWING_CODE), text, repr(member))
 
-    def drawing(self, text: str, member: story.Member) -> cast.Drawing:
+    def drawing(
+        self,
+        text: str,
+        member: story.Member,
+        on_refusal: Callable[[story.Refusal], object] | None = None,
+    ) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
         is accepted here: the drawing works, and nobody waits for a better one."""
         k = self.drawing_key(text, member)
@@ -463,6 +480,8 @@ class Folder:
         except story.Refusal as r:
             if not hasattr(r, "drawing"):
                 raise
+            if on_refusal is not None:
+                on_refusal(r)
             d = r.drawing
         put(path, pickle.dumps(d))
         self.compiled_drawings.add(k)

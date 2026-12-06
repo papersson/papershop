@@ -75,7 +75,8 @@ def test_instance_and_dock_strings() -> None:
         ("tag:guy.exit", Exit(InstanceName(MemberId("tag"), "guy"))),
         ("find.type 1-3", Type(InstanceName(MemberId("find")), 1, 3, "1-3")),
         ("find.type 2", Type(InstanceName(MemberId("find")), 2, 2, "2")),
-        ("find.mark 2", Mark(InstanceName(MemberId("find")), 2)),
+        ("find.mark 2", Mark(InstanceName(MemberId("find")), 2, "2")),
+        ("find.mark 01", Mark(InstanceName(MemberId("find")), 1, "01")),
         ("hold", Hold()),
     ],
 )

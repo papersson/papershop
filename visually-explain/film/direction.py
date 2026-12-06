@@ -107,9 +107,10 @@ class Type:
 
 @dataclass(frozen=True)
 class Mark:
-    """`code.mark 2`: one line of a code block is marked."""
+    """`code.mark 2`: one line of a code block is marked. `written` is the line number as the text has it."""
     who: InstanceName
     line: int
+    written: str
     cue: Cue = None
 
 
@@ -220,8 +221,8 @@ def written(d: Direction) -> str:
             return f"{who}.exit"
         case Type(who=who, written=text):
             return f"{who}.type {text}"
-        case Mark(who=who, line=line):
-            return f"{who}.mark {line}"
+        case Mark(who=who, written=text):
+            return f"{who}.mark {text}"
         case Hold():
             return "hold"
         case Show(diagram=diagram, parts=parts, slow=slow):

@@ -509,3 +509,28 @@ def test_a_name_in_another_role_is_no_new_part(line, said):
     with pytest.raises(story.Refusal) as e:
         writers.growing(swap(NEW, "> hashing.look sum\n", line + "\n"), plan, 1)
     assert said in str(e.value) and "cast/hashing.svg" not in str(e.value) and "back_arrow" not in str(e.value)
+
+
+def test_lints_keep_preserves_mark_written_spelling():
+    """`code.mark 01` rewritten as `code.mark 1` is reported as ``code.mark 01` is gone` by lost() and Lints.keep."""
+    from film.direction import InstanceName, Mark, MemberId
+    plan = story.parse_plan(
+        "T Code mark\nR Rule.\nX Example 1.\nL paper\n"
+        "C card | card | face | rest, lit | small\n"
+        "K code python\n line one\n line two\n"
+        "H 1 Point. | | opens: card | closes: code\n",
+        1,
+    )
+    s_old = story.Sentence("Mark the first line.", ("Mark", "the", "first", "line"), (), (Mark(InstanceName(MemberId("code")), 1, "01"),), 0)
+    s_new = story.Sentence("Mark the first line.", ("Mark", "the", "first", "line"), (), (Mark(InstanceName(MemberId("code")), 1, "1"),), 0)
+    ch_old = story.Chapter(1, ("b",), (s_old,))
+    ch_new = story.Chapter(1, ("b",), (s_new,))
+    assert make.lost(ch_old, ch_new) == (0, 1, ["sentence 1: `code.mark 01` is gone"])
+
+    lints = object.__new__(make.Lints)
+    lints.n, lints.first, lints.lastCh, lints.before, lints.steps = 1, True, ch_old, 0, []
+    lints.answer = lambda used, ch: []
+    with pytest.raises(story.Refusal) as exc:
+        lints.keep("B b\nS Mark the first line.\n> code.mark 1\n", ch_new, plan)
+    assert exc.value.id == "kept_lost"
+    assert "`code.mark 01` is gone" in exc.value.reason

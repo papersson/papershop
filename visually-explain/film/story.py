@@ -556,7 +556,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str, 
         first, last = int(a), int(b or a)
         if verb == "type":
             return Type(who, first, last, span, cue=cue)
-        return Mark(who, first, cue=cue)
+        return Mark(who, first, span, cue=cue)
     if base in plan.code:
         fail("wrong_target_kind", f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
     member_ = plan.cast[base]

@@ -176,7 +176,9 @@ def test_code_types_and_marks():
     ch = parse_chapter(swap(HASH, "> hold\nS Our", "> find.type 1-3 @number\nS Our").replace(
         "> table.filled", "> find.mark 2"), plan, 1)
     assert ch.sentences[2].changes[0] == Type(InstanceName(MemberId("find")), 1, 3, "1-3", cue=3)
-    assert ch.sentences[10].changes[0] == Mark(InstanceName(MemberId("find")), 2)
+    assert ch.sentences[10].changes[0] == Mark(InstanceName(MemberId("find")), 2, "2")
+    ch01 = parse_chapter(swap(HASH, "> table.filled", "> find.mark 01"), plan, 1)
+    assert ch01.sentences[10].changes[0] == Mark(InstanceName(MemberId("find")), 1, "01")
 
 
 # --- what the parser refuses: one test each ------------------------------------------------------
