@@ -18,7 +18,6 @@ from . import checked, lint, story
 from .direction import (
     Dim,
     Direction,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -32,6 +31,7 @@ from .direction import (
     MoveInDiagram,
     Pose,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -224,7 +224,7 @@ def _only(c: Direction, added: AbstractSet[str]) -> bool:
             match to:
                 case Home():
                     return who.member in added
-                case Dock(host=host):
+                case Target(host=host):
                     return {who.member, host.member} <= added
                 case _ as never:
                     assert_never(never)

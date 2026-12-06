@@ -14,7 +14,6 @@ from film.direction import (
     DiagramId,
     Dim,
     Direction,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -32,6 +31,7 @@ from film.direction import (
     Pose,
     PoseName,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -408,7 +408,7 @@ def test_a_change_is_only_about_an_addition_when_everything_it_touches_is_named(
     new, old = InstanceName(MemberId("new")), InstanceName(MemberId("old"))
     assert score._only(Pose(new, PoseName("up")), {"new"}) and score._only(Light(new, PartName("slot")), {"new"})
     assert not score._only(Link(new, old), {"new"}) and score._only(Link(new, old), {"new", "old"})
-    assert not score._only(Move(new, Dock(old, PartName("slot"))), {"new"}) and score._only(Move(new, Home()), {"new"})
+    assert not score._only(Move(new, Target(old, PartName("slot"))), {"new"}) and score._only(Move(new, Home()), {"new"})
     assert not score._only(LightInDiagram(DiagramId("fig"), (PartName("a"), PartName("b"))), {"a"}) and score._only(
         Draw(DiagramId("fig"), (PartName("a"),)), {"a"}
     )

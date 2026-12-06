@@ -24,7 +24,6 @@ import test_legible as legible
 from film import cast, make, screens, sound, story, words, writers
 from film.direction import (
     Dim,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -39,6 +38,7 @@ from film.direction import (
     PartName,
     Pose,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -460,7 +460,7 @@ def left_behind(root: Path):
                         match to:
                             case Home():
                                 rests[str(who)] = ""
-                            case Dock():
+                            case Target():
                                 rests[str(who)] = str(to)
                             case _ as never_to:
                                 assert_never(never_to)

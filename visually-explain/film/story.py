@@ -15,7 +15,6 @@ from . import direction
 from .direction import (
     Dim,
     Direction,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -33,6 +32,7 @@ from .direction import (
     Pose,
     PoseName,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -102,31 +102,27 @@ class Chapter:
 
 
 REFUSAL_IDS: dict[str, str] = {
-    "bad_direction_args": "A direction supplies the wrong kind or number of arguments for its verb.",
-    "bad_geometry": "A diagram shape's points or path data cannot be parsed or has zero length.",
-    "bad_line_range": "A type or mark direction names code line numbers outside the code block.",
-    "bad_name": "A declared identifier is not lower_snake or uses a reserved word.",
-    "bad_number": "A numeric coordinate or attribute is not a finite number within bounds.",
-    "bad_repeat": "A rep or ring copy count is not a whole number within the copy limit.",
-    "bad_text_style": "A diagram text specifies an unsupported font weight or text anchor.",
-    "bad_transform": "A diagram transform uses an unsupported operation, wrong argument count, or collapses geometry.",
     "beat_too_long": "A beat has more spoken words than the limit.",
-    "card_too_long": "A title card exceeds the word or pixel width limit.",
     "chapter_out_of_order": "A chapter plan line is numbered out of sequence.",
     "clashing_colour": "A diagram uses a subject hue and a role colour that look alike in the film's look.",
+    "copies_out_of_range": "A rep or ring copy count is not a whole number within the copy limit.",
     "cue_not_in_sentence": "A direction's cue word does not appear in its sentence.",
     "disallowed_svg": "A diagram SVG uses a disallowed XML construct, element, attribute, or external reference.",
     "duplicate_declaration": "A plan line, member, part, label, or way is declared more than once.",
     "duplicate_term": "A term is assigned to more than one chapter or introduced more than once.",
-    "early_addition": "An added diagram part starts visible instead of hidden until its sentence.",
+    "early_new_part": "An added diagram part starts visible instead of hidden until its sentence.",
     "early_term": "A term is used or shown before the sentence that introduces it.",
     "empty_beat": "A beat or chapter contains no sentences.",
     "empty_declaration": "A declared member, code block, window, or diagram lacks required lines, parts, or poses.",
     "empty_text": "A diagram text element or write direction has no words.",
     "frozen": "Two consecutive sentences hold with no visual change.",
     "hold_not_alone": "A hold direction is combined with another direction on the same sentence.",
-    "invisible_addition": "An added diagram part has opacity under 1 or draws nothing visible.",
+    "invisible_new_part": "An added diagram part has opacity under 1 or draws nothing visible.",
     "kept_lost": "A redo dropped or moved directions or title cards from unchanged sentences.",
+    "line_out_of_range": "A type or mark direction names code line numbers outside the code block.",
+    "malformed_geometry": "A diagram shape's points or path data cannot be parsed or has zero length.",
+    "malformed_name": "A declared identifier is not lower_snake or uses a reserved word.",
+    "malformed_number": "A numeric coordinate or attribute is not a finite number within bounds.",
     "malformed_xml": "A diagram SVG is not well-formed XML.",
     "misplaced_line": "A title card, sentence, or direction appears in the wrong structural position.",
     "missing_attribute": "A diagram SVG element is missing a required attribute.",
@@ -138,21 +134,21 @@ REFUSAL_IDS: dict[str, str] = {
     "missing_pose": "A drawing is missing a declared pose.",
     "missing_request_words": "The narration does not include enough words from the viewer's request.",
     "mixed_beat": "A beat mixes a diagram with stage members or another diagram.",
+    "move_into_itself": "A move direction sends an instance or part into itself or a place it carries.",
     "nested_term": "One declared term appears inside another declared term.",
-    "new_lint": "A redo introduced a lint finding that the previous version did not have.",
+    "new_finding": "A redo introduced a lint finding that the previous version did not have.",
     "no_form": "A line does not fit any valid form of the notation.",
     "outside_canvas": "A drawing shape, label, or diagram text extends outside its canvas or frame.",
     "overfull": "A beat, window, drawing, diagram, or light direction exceeds its item or density limit.",
     "part_pose_clash": "A cast member declares the same name as both a part and a pose.",
-    "self_target": "A move direction sends an instance or part into itself or a place it carries.",
     "sentence_too_long": "A sentence exceeds the maximum word count.",
-    "static_term_intro": "A sentence that introduces a term makes no visual change on screen.",
+    "title_card_too_long": "A title card exceeds the word or pixel width limit.",
     "too_few_members": "The plan declares fewer cast members than the minimum.",
     "too_many_directions": "A sentence has more directions than the maximum allowed.",
     "too_many_members": "The plan declares more drawn cast members, code blocks, or windows than the maximum.",
     "too_many_new_parts": "A redo asks for more new diagram parts than the limit.",
-    "unasked_part": "A diagram addition includes an element or id that was not asked for.",
-    "unknown_app": "A window or diagram names an unsupported application type.",
+    "unasked_new_part": "A diagram addition includes an element or id that was not asked for.",
+    "unknown_application": "A window or diagram names an unsupported application type.",
     "unknown_colour": "A diagram element or tint direction names an unknown colour.",
     "unknown_flag": "A window field or row uses an unknown flag.",
     "unknown_font": "A diagram text names a font family other than Geist or Geist Mono.",
@@ -161,17 +157,21 @@ REFUSAL_IDS: dict[str, str] = {
     "unknown_part": "A direction names a part the member or diagram does not have.",
     "unknown_place": "A diagram move direction names a place the diagram does not have.",
     "unknown_pose": "A direction names a pose or part the member does not have.",
+    "unknown_signal_choice": "The plan names a way of leading the eye that does not exist.",
     "unknown_size": "A cast member declares a size other than small, medium, or wide.",
-    "unknown_way": "The plan names a way of leading the eye that does not exist.",
     "unmarked_term": "A chapter never marks a term it owns with *term*.",
     "unmatched_star": "A sentence contains an unmatched asterisk instead of a *term* pair.",
     "unreadable_text": "Text in a diagram is too small, overlapped, on an edge or gradient, or lacks contrast.",
     "unsayable": "A sentence contains notation or a long number the voice cannot say cleanly.",
     "unshown_new_part": "A chapter names a new diagram part without showing it on any sentence.",
+    "unshown_term": "A sentence that introduces a term makes no visual change on screen.",
+    "unsupported_text_style": "A diagram text specifies an unsupported font weight or text anchor.",
+    "unsupported_transform": "A diagram transform uses an unsupported operation, wrong argument count, or collapses geometry.",
     "unused_member": "A member, code block, or diagram declared in the plan is never used by any chapter.",
     "unworked_example": "The plan's worked example contains no concrete numbers.",
     "value_too_long": "A value is missing brackets or exceeds the character or width limit.",
     "weak_pose": "Two consecutive poses of a drawing differ by too little of the canvas to see.",
+    "wrong_arguments": "A direction supplies the wrong kind or number of arguments for its verb.",
     "wrong_beat_count": "A chapter has fewer or more beats than allowed.",
     "wrong_canvas_size": "A diagram's root <svg> does not declare the 1920x1080 frame.",
     "wrong_chapter_count": "The plan does not have one chapter plan line per chapter.",
@@ -352,7 +352,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
         place, so a member called home would never count as used, and `> hold` is no member's change."""
         if mid in RESERVED:
             raise Refusal(k, f"{mid!r} is a word of the changes ({', '.join(sorted(RESERVED))}), so a chapter could "
-                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}", "bad_name")
+                             f"not name the member: call it another way, like {mid}_{'page' if mid == 'home' else 'card'}", "malformed_name")
     i = 0
     while i < len(lines):
         k, line = i + 1, lines[i].rstrip()
@@ -367,7 +367,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, "a second E line; the plan has one", "duplicate_declaration")
             one["E"] = _list(body)
             if bad := [w for w in one["E"] if w not in WAYS]:
-                raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}", "unknown_way")
+                raise Refusal(k, f"{', '.join(map(repr, bad))}: no such way of leading the eye; the ways are {', '.join(WAYS)}", "unknown_signal_choice")
             if twice := sorted({w for w in one["E"] if one["E"].count(w) > 1}):
                 raise Refusal(k, f"{', '.join(map(repr, twice))} named twice; name each way once", "duplicate_declaration")
         elif tag in "TRXL":
@@ -386,7 +386,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, "a cast line is: id | what it stands for | parts | poses | size", "no_form")
             cid, parts, poses = f[0], _list(f[2]), _list(f[3])
             if not re.fullmatch(NAME, cid):
-                raise Refusal(k, f"cast id {cid!r} must be lower_snake", "bad_name")
+                raise Refusal(k, f"cast id {cid!r} must be lower_snake", "malformed_name")
             word_id(k, cid)
             if cid in cast or cid in code:
                 raise Refusal(k, f"{cid!r} is declared twice", "duplicate_declaration")
@@ -394,7 +394,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, f"{cid} needs at least one part and one pose", "empty_declaration")
             for name in parts + poses:
                 if not re.fullmatch(NAME, name) or name in RESERVED:
-                    raise Refusal(k, f"{name!r}: parts and poses are lower_snake and not {sorted(RESERVED)}", "bad_name")
+                    raise Refusal(k, f"{name!r}: parts and poses are lower_snake and not {sorted(RESERVED)}", "malformed_name")
             if set(parts) & set(poses):
                 raise Refusal(k, f"{sorted(set(parts) & set(poses))} is both a part and a pose of {cid}", "part_pose_clash")
             if f[4] not in SIZES:
@@ -424,7 +424,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, "a screen line is: W id | what it stands for | windows, browser or excel, "
                                  "then its lines, each indented by one space", "no_form")
             if not re.fullmatch(NAME, f[0]):
-                raise Refusal(k, f"screen id {f[0]!r} must be lower_snake", "bad_name")
+                raise Refusal(k, f"screen id {f[0]!r} must be lower_snake", "malformed_name")
             word_id(k, f[0])
             if f[0] in cast or f[0] in code:
                 raise Refusal(k, f"{f[0]!r} is declared twice", "duplicate_declaration")
@@ -442,7 +442,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
             if len(f) != 2 or not f[1]:
                 raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg", "no_form")
             if not re.fullmatch(NAME, f[0]):
-                raise Refusal(k, f"figure id {f[0]!r} must be lower_snake", "bad_name")
+                raise Refusal(k, f"figure id {f[0]!r} must be lower_snake", "malformed_name")
             word_id(k, f[0])
             if f[0] in cast or f[0] in code or f[0] in figures:
                 raise Refusal(k, f"{f[0]!r} is declared twice", "duplicate_declaration")
@@ -520,18 +520,18 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str, 
     if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
         who = member(m[1])
         raw_to = m[2]
-        to: Dock | Home
+        to: Target | Home
         if raw_to == "home":
             to = Home()
         else:
             host_raw, _, part_raw = raw_to.partition(".")
             host = member(host_raw)
             if host == who:
-                fail("self_target", f"{who} cannot move into itself")
+                fail("move_into_itself", f"{who} cannot move into itself")
             parts = plan.cast[host.member].parts if host.member in plan.cast else ()
             if part_raw and part_raw not in parts:
                 fail("unknown_part", f"{host.member} has no part {part_raw!r}; its parts are {', '.join(parts) or 'none'}")
-            to = Dock(host, PartName(part_raw) if part_raw else None)
+            to = Target(host, PartName(part_raw) if part_raw else None)
         return Move(who, to, cue=cue)
     if m := re.fullmatch(rf"({WHO}) -- ({WHO})", body):
         return Link(member(m[1]), member(m[2]), cue=cue)
@@ -542,7 +542,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str, 
     who, verb = member(m[1]), m[2]
     base = who.member
     if verb in ("exit", "type", "mark") and m[4] is not None or verb == "exit" and m[3]:
-        fail("bad_direction_args", f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
+        fail("wrong_arguments", f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
     if verb == "exit":
         return Exit(who, cue=cue)
     if verb in ("type", "mark"):
@@ -552,7 +552,7 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str, 
         a, _, b = span.partition("-")
         n = len(plan.code[base].lines)
         if not a or (verb == "mark" and b) or not 1 <= int(a) <= int(b or a) <= n:
-            fail("bad_line_range", f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
+            fail("line_out_of_range", f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
         first, last = int(a), int(b or a)
         if verb == "type":
             return Type(who, first, last, span, cue=cue)
@@ -583,7 +583,7 @@ def _who(d: Direction) -> tuple[InstanceName, ...]:
             match to:
                 case Home():
                     return (who,)
-                case Dock(host=host):
+                case Target(host=host):
                     return (who, host)
                 case _ as never:
                     assert_never(never)
@@ -634,7 +634,7 @@ def _named_in(d: Direction) -> tuple[str, ...]:
             match to:
                 case Home():
                     return (who.member,)
-                case Dock(host=host):
+                case Target(host=host):
                     return (who.member, host.member)
                 case _ as never:
                     assert_never(never)
@@ -731,7 +731,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 pending.changes.append(Hold())
                 if pending.introduces:
                     refusals.append(Refusal(pending.line, f"the sentence that introduces {pending.introduces[0]!r} changes nothing on screen: "
-                                                          "its member already shows that; give it another pose or value, or point at a part", "static_term_intro"))
+                                                          "its member already shows that; give it another pose or value, or point at a part", "unshown_term"))
             sentences.append(Sentence(pending.text, pending.words, pending.introduces, tuple(pending.changes), len(beats) - 1))
             if len(sentences) > 1 and all(s.changes and _is_hold(s.changes[0]) for s in sentences[-2:]):
                 refusals.append(Refusal(pending.line, "a second hold in a row leaves the picture still under two sentences; "
@@ -760,12 +760,12 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
         from . import figure, screens
         if len(body.split()) > figure.CARD_WORDS:
             raise Refusal(k, f"a card of {len(body.split())} words; a card is a heading of at most {figure.CARD_WORDS}, "
-                             "read in two seconds without a voice", "card_too_long")
+                             "read in two seconds without a voice", "title_card_too_long")
         if gone := figure.missing(body, "Geist"):
             raise Refusal(k, f"{gone!r} is not in Geist, so the card would show a box: write it in letters", "missing_glyph")
         if (w := screens.advance(body, figure.CARD_FONT)) > figure.CARD_WIDTH:
             raise Refusal(k, f"the card is {w:.0f} px wide at {figure.CARD_FONT} px; one line fits in "
-                             f"{figure.CARD_WIDTH:.0f}: shorten it", "card_too_long")
+                             f"{figure.CARD_WIDTH:.0f}: shorten it", "title_card_too_long")
 
     for k, raw in enumerate(lines, 1):
         line = raw.rstrip()
@@ -858,7 +858,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 if _is_hold(c) and pending.changes or pending.changes and _is_hold(pending.changes[0]):
                     fail("hold_not_alone", "hold means nothing changes; it stands alone")
                 if _is_hold(c) and pending.introduces:
-                    fail("static_term_intro", f"the sentence that introduces {pending.introduces[0]!r} shows nothing; the picture shows a term as it is said")
+                    fail("unshown_term", f"the sentence that introduces {pending.introduces[0]!r} shows nothing; the picture shows a term as it is said")
                 pending.changes.append(c)
         except Refusal as r:
             refusals.append(r)

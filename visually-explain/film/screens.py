@@ -129,7 +129,7 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
     another way (Browsers, Chrome, a spreadsheet) is read as the one it is, not sent back."""
     app = ALIASES.get(app.strip().lower(), app.strip().lower())
     if app not in APPS:
-        raise story.Refusal(k, f"screen {sid}: app {app!r} is not one of {', '.join(APPS)}", "unknown_app")
+        raise story.Refusal(k, f"screen {sid}: app {app!r} is not one of {', '.join(APPS)}", "unknown_application")
     if not lines:
         raise story.Refusal(k, f"screen {sid} has no lines; indent each by one space", "empty_declaration")
     if len(lines) > MOST_LINES:
@@ -181,7 +181,7 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
                 fail("no_form", f"{word} is: {shape}")
             pid = f[0]
             if not re.fullmatch(story.NAME, pid) or pid in story.RESERVED:
-                fail("bad_name", f"{pid!r}: a part id is lower_snake and not {sorted(story.RESERVED)}")
+                fail("malformed_name", f"{pid!r}: a part id is lower_snake and not {sorted(story.RESERVED)}")
             if pid in seen:
                 fail("duplicate_declaration", f"{pid!r} is named twice")
             seen.add(pid)

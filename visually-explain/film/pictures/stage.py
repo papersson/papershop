@@ -140,7 +140,7 @@ class Move:
     a: PosePoint  # centre x, centre y, width
     b: PosePoint
     dock: str = ""  # "table.slot2" while resting in a part after this move; "" at home
-    dock_to: direction.Dock | None = dataclasses.field(default=None, repr=False, compare=False)
+    dock_to: direction.Target | None = dataclasses.field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -248,7 +248,7 @@ def _named_instances(c: direction.Direction) -> list[direction.InstanceName]:
             match to:
                 case direction.Home():
                     return [who]
-                case direction.Dock(host=host):
+                case direction.Target(host=host):
                     return [who, host]
                 case _ as never:
                     assert_never(never)
@@ -291,7 +291,7 @@ def _beats(chapter: story.Chapter) -> tuple[list[str], dict[str, set[int]]]:
                     match to:
                         case direction.Home():
                             dock[str(who)] = ""
-                        case direction.Dock(host=host):
+                        case direction.Target(host=host):
                             dock[str(who)] = str(host)
                         case _ as never:
                             assert_never(never)
@@ -460,7 +460,7 @@ def _layout(
     plan: story.Plan,
     drawings: dict[str, cast.Drawing],
     need: dict[str, float],
-    waits: dict[str, direction.Dock],
+    waits: dict[str, direction.Target],
     home_time: dict[str, tuple[float, float]],
     valued: frozenset[str] | set[str] = frozenset(),
     crowded: list[bool] | None = None,
@@ -611,7 +611,7 @@ def _stage_base(
     # When each change begins and lands, and when each actor arrives, leaves, and stops being at home.
     onset: dict[int, tuple[float, float]] = {}
     enter: dict[str, float] = {}
-    first_move: dict[str, tuple[int, direction.Dock | direction.Home, float]] = {}
+    first_move: dict[str, tuple[int, direction.Target | direction.Home, float]] = {}
     instances: dict[str, direction.InstanceName] = {}
     for k, c in changes:
         t = spans[k][0] + (spoken[k].starts[c.cue] if c.cue is not None else 0.0)
@@ -647,11 +647,11 @@ def _stage_base(
     # Who rests where, in order of arrival, and the least size each member is shown at. A member going to a
     # part of something that itself rests in another touches it instead (a finger on a card in a slot).
     # One going to a part of its own kind that rests somewhere joins it there, after it: a chain.
-    seats: dict[direction.Dock, list[str]] = {}
-    touch: set[tuple[str, direction.Dock]] = set()
-    at: dict[str, direction.Dock | None] = {}
-    came: dict[tuple[str, direction.Dock], float] = {}
-    chain: dict[int, direction.Dock] = {}
+    seats: dict[direction.Target, list[str]] = {}
+    touch: set[tuple[str, direction.Target]] = set()
+    at: dict[str, direction.Target | None] = {}
+    came: dict[tuple[str, direction.Target], float] = {}
+    chain: dict[int, direction.Target] = {}
     valued: set[str] = set()  # who shows a value under it
     for _, c in changes:
         match c:
@@ -660,7 +660,7 @@ def _stage_base(
                 match to:
                     case direction.Home():
                         at[who_id] = None
-                    case direction.Dock(host=host) as to_dock:
+                    case direction.Target(host=host) as to_dock:
                         target_id = str(host)
                         host_dock = at.get(target_id)
                         if host_dock is not None and host.member == who.member:
@@ -771,7 +771,7 @@ def _stage_base(
                 out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, part_words))
         return out
 
-    def rest(who: str, dock: direction.Dock, hp: PosePoint) -> PosePoint:
+    def rest(who: str, dock: direction.Target, hp: PosePoint) -> PosePoint:
         """Where a member rests in a part of a host whose centre and width are hp: its seat there, or touching it."""
         part = str(dock.part) if dock.part is not None else ""
         d, md = drawings[dock.host.member], drawings[instances[who].member]
@@ -798,7 +798,7 @@ def _stage_base(
                         who_id = str(who)
                         comes_home.add((who_id, chapter.sentences[k].beat))
                         ever_home.add(who_id)
-                    case direction.Dock(part=part):
+                    case direction.Target(part=part):
                         if part is not None:
                             docks.add(k)
                     case _ as never:
@@ -848,10 +848,10 @@ def _stage_base(
         started[k] = max(started[k], onset[id(c)][0])
     for a in actors:
         begun[first_said[a]] = min(begun[first_said[a]], enter[a])
-    waits: dict[str, direction.Dock] = {}
+    waits: dict[str, direction.Target] = {}
     for a, (k, target_to, _) in first_move.items():
         match target_to:
-            case direction.Dock(part=part) as target_dock:
+            case direction.Target(part=part) as target_dock:
                 if (
                     part is not None
                     and a not in plan.code
@@ -878,7 +878,7 @@ def _stage_base(
     # reset after a beat's rest, a member that stays glides to its new place, and what rests in it goes along.
     homes: dict[str, Box] = {}
     first_home: dict[str, Box] = {}
-    pos: dict[str, tuple[float, float, float, direction.Dock | None]] = {}
+    pos: dict[str, tuple[float, float, float, direction.Target | None]] = {}
     tr: dict[str, _Track] = {a: _Track() for a in actors}
     lights: dict[str, list[tuple[float, float]]] = {a: [] for a in actors}
     links: dict[str, tuple[float, float, tuple[str, str]]] = {}
@@ -1020,7 +1020,7 @@ def _stage_base(
                             me.moves.append(Move(t0, t1, cur_pos, b))
                             pos[who_id] = (b[0], b[1], b[2], None)
                             label = f"{who_id}.home"
-                        case direction.Dock() as to_dock:
+                        case direction.Target() as to_dock:
                             dock = chain.get(id(c), to_dock)
                             host = str(dock.host)
                             hp = (
@@ -1104,11 +1104,11 @@ def _stage_base(
         if now:  # this sentence's changes are lit, with whatever rests in them; the rest go quiet
             lit = now | {a for a, p in pos.items() if p[3] is not None and str(p[3].host) in now}
             if "strong" in look.ways:  # each member by whether the sentence is about it: named, or resting in the
-                pointed: set[direction.Dock] = set()  # very part pointed at
+                pointed: set[direction.Target] = set()  # very part pointed at
                 for c in s.changes:
                     match c:
                         case direction.Light(who=who, part=part):
-                            pointed.add(direction.Dock(who, part))
+                            pointed.add(direction.Target(who, part))
                         case (
                             direction.Pose()
                             | direction.Move()
@@ -1354,7 +1354,7 @@ def _camera(
                     all_light = False
                     movers.add(str(who))
                     match to:
-                        case direction.Dock(host=host, part=part):
+                        case direction.Target(host=host, part=part):
                             if part is not None:
                                 hs.append((onset[id(c)][1], str(host), str(part)))
                         case direction.Home():
@@ -1394,7 +1394,7 @@ def _camera(
                         ok = False
                 case direction.Move(to=to):
                     match to:
-                        case direction.Dock(host=host):
+                        case direction.Target(host=host):
                             if str(host) != last_host:
                                 ok = False
                         case direction.Home():
@@ -1635,7 +1635,7 @@ def docked(a: Actor, t: float) -> str:
     return next((m.dock for m in reversed(a.moves) if t >= m.t0 - EPS), "")
 
 
-def docked_to(a: Actor, t: float) -> direction.Dock | None:
+def docked_to(a: Actor, t: float) -> direction.Target | None:
     return next((m.dock_to for m in reversed(a.moves) if t >= m.t0 - EPS), None)
 
 

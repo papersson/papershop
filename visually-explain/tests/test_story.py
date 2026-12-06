@@ -2,7 +2,7 @@
 import pytest
 
 from film import story
-from film.direction import Dock, Hold, InstanceName, Light, Mark, MemberId, Move, PartName, Pose, PoseName, Type
+from film.direction import Hold, InstanceName, Light, Mark, MemberId, Move, PartName, Pose, PoseName, Target, Type
 from film.story import Refusal, parse_chapter, parse_plan
 
 # spikes/contract/samples/1min-hash-sonnet-1.txt, the judges' first pick, in the new format
@@ -130,7 +130,7 @@ def test_the_hash_film_parses_with_its_words_and_changes():
     assert s.text == "A hash function turns a key into a slot number." and s.introduces == ("hash function",)
     assert s.changes == (Pose(InstanceName(MemberId("hasher")), PoseName("idle"), cue=1),)
     two = ch.sentences[5]
-    assert two.changes[0] == Move(InstanceName(MemberId("tag")), Dock(InstanceName(MemberId("table")), PartName("slot2")), cue=8) and two.words[8] == "two"
+    assert two.changes[0] == Move(InstanceName(MemberId("tag")), Target(InstanceName(MemberId("table")), PartName("slot2")), cue=8) and two.words[8] == "two"
     assert ch.sentences[7].changes[0] == Pose(InstanceName(MemberId("hasher")), PoseName("compute"), "2", cue=7)
     assert ch.sentences[9].beat == 3 and ch.sentences[9].changes[1].cue is None
 

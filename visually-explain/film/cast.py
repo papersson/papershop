@@ -90,7 +90,7 @@ def _f(v: float) -> str:
 def _num(v: str, n: int) -> float:
     """The one way a drawing's number is read: finite and within BIG, or its line is sent back."""
     if not abs(x := float(v) if NUM.fullmatch(v) else math.nan) <= BIG:
-        raise story.Refusal(n, f"{v!r} is not a number between -{BIG} and {BIG}", "bad_number")
+        raise story.Refusal(n, f"{v!r} is not a number between -{BIG} and {BIG}", "malformed_number")
     return x
 
 
@@ -275,7 +275,7 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
             while m := re.match(r"(rep|ring)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)", line):
                 k, a, b = _num(m[2], n), _num(m[3], n), _num(m[4], n)
                 if k != int(k) or not 1 <= k * len(copies) <= COPIES:
-                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, {COPIES} copies at most in all; got {line!r}", "bad_repeat")
+                    raise story.Refusal(n, f"{m[1]} N A B <command>: N whole, {COPIES} copies at most in all; got {line!r}", "copies_out_of_range")
                 line, head, args = f"{m[5]} {m[6]}", m[5], m[6]
                 copies = [c @ _matrix(Shift(x=i * a, y=i * b) if m[1] == "rep" else Shift(turn=360 * i / k), (a, b))
                           for c in copies for i in range(int(k))]

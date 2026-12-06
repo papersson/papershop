@@ -12,7 +12,6 @@ from film.direction import (
     DiagramId,
     Dim,
     Direction,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -31,6 +30,7 @@ from film.direction import (
     Pose,
     PoseName,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -57,8 +57,8 @@ def test_instance_and_dock_strings() -> None:
     table = InstanceName(MemberId("table"))
     assert str(card) == "card"
     assert str(ant) == "card:ant"
-    assert str(Dock(table)) == "table"
-    assert str(Dock(table, PartName("slot2"))) == "table.slot2"
+    assert str(Target(table)) == "table"
+    assert str(Target(table, PartName("slot2"))) == "table.slot2"
 
 
 @pytest.mark.parametrize(
@@ -68,8 +68,8 @@ def test_instance_and_dock_strings() -> None:
         ("tag:guy.rest (bee)", Pose(InstanceName(MemberId("tag"), "guy"), PoseName("rest"), "bee")),
         ("table.slot2", Light(InstanceName(MemberId("table")), PartName("slot2"))),
         ("table.slot2 (bee)", Light(InstanceName(MemberId("table")), PartName("slot2"), "bee")),
-        ("tag -> table.slot2", Move(InstanceName(MemberId("tag")), Dock(InstanceName(MemberId("table")), PartName("slot2")))),
-        ("tag:guy -> table", Move(InstanceName(MemberId("tag"), "guy"), Dock(InstanceName(MemberId("table"))))),
+        ("tag -> table.slot2", Move(InstanceName(MemberId("tag")), Target(InstanceName(MemberId("table")), PartName("slot2")))),
+        ("tag:guy -> table", Move(InstanceName(MemberId("tag"), "guy"), Target(InstanceName(MemberId("table"))))),
         ("tag -> home", Move(InstanceName(MemberId("tag")), Home())),
         ("tag -- table", Link(InstanceName(MemberId("tag")), InstanceName(MemberId("table")))),
         ("tag:guy.exit", Exit(InstanceName(MemberId("tag"), "guy"))),

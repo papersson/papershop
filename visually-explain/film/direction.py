@@ -42,7 +42,7 @@ class Home:
 
 
 @dataclass(frozen=True)
-class Dock:
+class Target:
     """Where a member moves to: another instance, or one of its parts (`table.slot2`)."""
     host: InstanceName
     part: PartName | None = None
@@ -76,7 +76,7 @@ class Light:
 class Move:
     """`id -> other.part`, `id -> other` or `id -> home`."""
     who: InstanceName
-    to: Dock | Home
+    to: Target | Home
     cue: Cue = None
 
 
@@ -210,7 +210,7 @@ def written(d: Direction) -> str:
             match to:
                 case Home():
                     dest = "home"
-                case Dock():
+                case Target():
                     dest = str(to)
                 case _ as never:
                     assert_never(never)

@@ -38,8 +38,8 @@ def inst(member: str, name: str | None = None) -> direction.InstanceName:
     return direction.InstanceName(direction.MemberId(member), name)
 
 
-def dock(host: direction.InstanceName, part: str | None = None) -> direction.Dock:
-    return direction.Dock(host, direction.PartName(part) if part is not None else None)
+def dock(host: direction.InstanceName, part: str | None = None) -> direction.Target:
+    return direction.Target(host, direction.PartName(part) if part is not None else None)
 
 
 def sentence(text: str, beat: int, *changes: direction.Direction) -> story.Sentence:
@@ -161,7 +161,7 @@ def test_each_change_lands_on_its_word(tl: stage.Timeline) -> None:
                 case direction.Move(who=who, to=to):
                     a = actor(tl, str(who))
                     match to:
-                        case direction.Dock() as target:
+                        case direction.Target() as target:
                             m = next(m for m in a.moves if m.dock_to == target)
                         case direction.Home():
                             m = next(m for m in a.moves if m.dock_to is None)

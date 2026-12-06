@@ -36,7 +36,6 @@ from . import cast, figure, folder, judge, lint, screens, sound, story, words, w
 from .direction import (
     Dim,
     Direction,
-    Dock,
     Draw,
     Exit,
     Hide,
@@ -50,6 +49,7 @@ from .direction import (
     MoveInDiagram,
     Pose,
     Show,
+    Target,
     Tint,
     Type,
     Write,
@@ -677,7 +677,7 @@ def _direction_key(d: Direction) -> list[object]:
             match to:
                 case Home():
                     dest: list[object] = ["home"]
-                case Dock(host=host, part=part):
+                case Target(host=host, part=part):
                     dest = ["dock", host.member, host.name, part]
                 case _ as never:
                     assert_never(never)
@@ -1551,7 +1551,7 @@ def shown(c: Direction) -> str:
             match to:
                 case Home():
                     dest = "home"
-                case Dock():
+                case Target():
                     dest = str(to)
                 case _ as never:
                     assert_never(never)
@@ -1723,7 +1723,7 @@ class Lints:
                     "kept_lost",
                 ))
             if new:
-                parts.append(story.Refusal(line, f"lint finds what the last version did not: {'; '.join(new)}", "new_lint"))
+                parts.append(story.Refusal(line, f"lint finds what the last version did not: {'; '.join(new)}", "new_finding"))
             if len(parts) == 1:
                 raise parts[0]
             err = story.Refusal(line, "; ".join(p.reason for p in parts), parts[0].id)
