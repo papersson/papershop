@@ -3,13 +3,61 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Sequence
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
-from film import cast, screens, story, words
+from film import cast, direction, screens, story, words
+from film.direction import (
+    Dim,
+    Direction,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    InstanceName,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    MemberId,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    PoseName,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from film.pictures import stage
+
+
+def _light(who: str, part: str, value: str = "", cue: direction.Cue = None) -> Light:
+    return Light(InstanceName(MemberId(who)), PartName(part), value, cue=cue)
+
+
+def _pose(who: str, pose: str, value: str = "", cue: direction.Cue = None) -> Pose:
+    return Pose(InstanceName(MemberId(who)), PoseName(pose), value, cue=cue)
+
+
+def _lights(changes: Sequence[Direction]) -> list[Light]:
+    out: list[Light] = []
+    for d in changes:
+        match d:
+            case Light():
+                out.append(d)
+            case (Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+                  | Show() | Hide() | Dim() | LightInDiagram() | Draw()
+                  | MoveInDiagram() | Tint() | Write()):
+                pass
+            case _ as never:
+                assert_never(never)
+    return out
 
 PLAN = """T How a library loan is recorded
 R The desk types the book's barcode into the loan screen, and the catalogue marks it out.
@@ -114,12 +162,11 @@ def test_a_text_too_long_for_its_field_is_cut_with_an_ellipsis():
 def test_the_stage_keeps_what_was_typed_and_takes_the_camera_close_to_the_field():
     p = plan()
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
-    C = story.Change
     sent = lambda text, beat, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), beat)
     ch = story.Chapter(1, ("a", "b"), (
-        sent("The desk opens a new loan.", 0, C("point", "desk", "patron", word=1)),
-        sent("We type the barcode in.", 0, C("point", "desk", "barcode", "31234000567", word=3)),
-        sent("The catalogue now shows it out.", 1, C("point", "catalogue", "status", "On loan", word=3)),
+        sent("The desk opens a new loan.", 0, _light("desk", "patron", cue=1)),
+        sent("We type the barcode in.", 0, _light("desk", "barcode", "31234000567", cue=3)),
+        sent("The catalogue now shows it out.", 1, _light("catalogue", "status", "On loan", cue=3)),
     ))
 
     def speak(s):
@@ -174,21 +221,19 @@ def _staged(*sentences):
 
 
 def test_two_fields_pointed_at_in_one_sentence_are_both_ringed():
-    C = story.Change
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
     tl, drawings = _staged(sent("Both the patron and the barcode are needed here.",
-                                C("point", "desk", "patron", word=1), C("point", "desk", "barcode", word=4)),
-                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+                                _light("desk", "patron", cue=1), _light("desk", "barcode", cue=4)),
+                           sent("Then the loan is made.", _pose("desk", "shown")))
     svg = stage.frame(tl, drawings, int((tl.sentences[0][1] - 0.1) * stage.FPS))
     assert svg.count(f'stroke-width="{stage.SCREEN_RING}"') == 2
 
 
 def test_a_close_shot_on_a_field_shows_no_paper_past_the_windows_edge():
-    C = story.Change
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
-    tl, _ = _staged(sent("The patron is already filled in.", C("point", "desk", "patron", word=1)),
-                    sent("The holds list is on the right.", C("point", "desk", "holds", word=1)),
-                    sent("Then the loan is made.", C("pose", "desk", "shown")))
+    tl, _ = _staged(sent("The patron is already filled in.", _light("desk", "patron", cue=1)),
+                    sent("The holds list is on the right.", _light("desk", "holds", cue=1)),
+                    sent("Then the loan is made.", _pose("desk", "shown")))
     desk = next(a for a in tl.tracks if a.id == "desk")
     x, y, w, h = desk.home
     for _, (cx, cy, z) in tl.camera:
@@ -200,13 +245,12 @@ def test_a_close_shot_on_a_field_shows_no_paper_past_the_windows_edge():
 
 
 def test_a_value_going_from_one_window_to_another_shows_both_fields_close():
-    C = story.Change
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
-    tl, drawings = _staged(sent("The desk opens a new loan.", C("point", "desk", "patron", word=1)),
-                           sent("The catalogue shows the item.", C("point", "catalogue", "status", word=1)),
+    tl, drawings = _staged(sent("The desk opens a new loan.", _light("desk", "patron", cue=1)),
+                           sent("The catalogue shows the item.", _light("catalogue", "status", cue=1)),
                            sent("The barcode goes from the catalogue into the desk.",
-                                C("point", "catalogue", "status", word=1), C("point", "desk", "barcode", word=6)),
-                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+                                _light("catalogue", "status", cue=1), _light("desk", "barcode", cue=6)),
+                           sent("Then the loan is made.", _pose("desk", "shown")))
     pairs = [(t, aim) for t, aim in tl.camera if len(aim) == 2]
     assert len(pairs) == 1
     t0, (a, b) = pairs[0]
@@ -376,11 +420,12 @@ def test_no_ring_is_lit_where_the_picture_does_not_show_it(name):
 def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
     ch, tl, drawings = _film(SCENES[name])
     for k, s in enumerate(ch.sentences[:-1]):
-        (s0, s1), points = tl.sentences[k], [c for c in s.changes if c.verb == "point"]
+        (s0, s1), points = tl.sentences[k], _lights(s.changes)
         for c in points if len(points) == len(s.changes) else ():
-            onset = s0 + c.word * 0.3
-            a = next(a for a in tl.tracks if a.id == c.who)
-            x, y, w, h = stage._extent(drawings[a.member], c.what)
+            assert c.cue is not None
+            onset = s0 + c.cue * 0.3
+            a = next(a for a in tl.tracks if a.id == str(c.who))
+            x, y, w, h = stage._extent(drawings[a.member], c.part)
             # read from when it is lit until the sentence ends, at some moment: its ring in view, its type readable;
             # one frame of start tolerance: step 1 passed on a single frame (250) only because banker's rounding
             # sampled half a frame before the ring's fade-in completed, and whole-frame starts move each of two
@@ -388,7 +433,7 @@ def test_every_field_a_sentence_points_at_is_read_close_while_it_is_said(name):
             start = math.floor((onset + stage.FADE) * stage.FPS + stage.EPS) - 1
             end = math.ceil((s1 + stage.FADE) * stage.FPS - stage.EPS)
             ts = [i / stage.FPS for i in range(start, end)]
-            assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.what)
+            assert any(any(px >= stage.SCREEN_TYPE for _, px in _read(tl, drawings, t)) for t in ts), (s.text, c.part)
 
 
 def test_two_fields_of_one_window_near_each_other_are_both_in_view():
@@ -410,7 +455,7 @@ def _halves(tl, drawings, t):
 def test_a_split_begins_when_both_windows_rest_and_ends_with_its_sentence():
     for name in ("base", "arrive"):
         ch, tl, drawings = _film(SCENES[name])
-        k = next(k for k, s in enumerate(ch.sentences) if len({c.who for c in s.changes}) == 2)
+        k = next(k for k, s in enumerate(ch.sentences) if len({w for c in s.changes for w in story._who(c)}) == 2)
         s0, s1 = tl.sentences[k]
         split = [i / stage.FPS for i in range(round(tl.seconds * stage.FPS)) if _halves(tl, drawings, i / stage.FPS)]
         assert split and s0 - stage.GAP <= split[0] and split[-1] <= s1 + 0.1, name  # with its sentence, no longer
@@ -488,7 +533,7 @@ S Done.
 > desk.shown
 """, PLAN.replace("H 1 Typing", form + "H 1 Typing"))
     for k, s in enumerate(ch.sentences):  # values typed into the quiet window, and the chapter's last sentence too
-        about = {c.who for c in s.changes}
+        about = {str(w) for c in s.changes for w in story._who(c)}
         if len(about) != 1:
             continue
         t = tl.sentences[k][1] - 0.1
@@ -672,10 +717,11 @@ def test_a_beat_that_reads_a_window_names_few_enough_drawings_beside_it_for_the_
     plan, text = _beside(story.MOST_BESIDE)  # the most it allows, and the windows are read at 18 px
     ch, tl, drawings = _film(text, plan, cast_dir=FRIDGE / "cast")
     for k, s in enumerate(ch.sentences):
-        if s.changes[0].who.startswith("win"):
+        who = story._who(s.changes[0])
+        if who and str(who[0]).startswith("win"):
             t = tl.sentences[k][1] - 0.1
             aim = stage.camera(tl, t)
-            a, b = next((a, b) for a, b, _ in stage.scene(tl, t) if a.id == s.changes[0].who)
+            a, b = next((a, b) for a, b, _ in stage.scene(tl, t) if a.id == str(who[0]))
             z = aim[2] if len(aim) == 3 else min(v[2] for v in aim)
             assert screens.FONT * b[2] / drawings[a.member].box[2] * z >= stage.SCREEN_TYPE - 0.05, s.text
 
@@ -754,8 +800,8 @@ def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_se
                          .replace(" column Notes\n", more + " column Notes\n"), 1)
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
-    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here.", story.Change("point", "desk", "due", value, word=1)),
-                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+    ch = story.Chapter(1, ("a",), (sent("The due date is typed in here.", _light("desk", "due", value, cue=1)),
+                                   sent("Then the loan is made.", _pose("desk", "shown"))))
     tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
     at, i = stage.still(tl, 0)
     rings, texts = _seen(stage.frame(at, drawings, i), tl.look.colours["accent"])
@@ -775,11 +821,10 @@ def test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_se
 def test_a_settled_close_shot_cuts_no_word_of_its_window_at_the_frames_edge():
     """Once the camera has come to rest on a field, every word of the window is wholly in the frame or wholly
     out of it, the pointed field's own label among those in it."""
-    C = story.Change
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
     tl, drawings = _staged(sent("The patron is already filled in here, as it was before the loan was opened.",
-                                C("point", "desk", "patron", word=1)),
-                           sent("Then the loan is made.", C("pose", "desk", "shown")))
+                                _light("desk", "patron", cue=1)),
+                           sent("Then the loan is made.", _pose("desk", "shown")))
     t, aim = next((t, aim) for t, aim in tl.camera if aim[2] > 1.0)
     _, texts = _seen(stage.frame(tl, drawings, round((t + stage.CAMERA + 0.1) * stage.FPS)), tl.look.colours["accent"])
     view = (0.0, 0.0, float(stage.WIDTH), float(stage.HEIGHT))
@@ -808,8 +853,8 @@ def test_a_settled_shot_of_a_wrapped_value_cuts_none_of_its_lines():
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
     sent = lambda text, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), 0)
     ch = story.Chapter(1, ("a",), (sent("The due date is typed in here, all of it, slowly and with care, as said.",
-                                        story.Change("point", "desk", "due", NAME, word=1)),
-                                   sent("Then the loan is made.", story.Change("pose", "desk", "shown"))))
+                                        _light("desk", "due", NAME, cue=1)),
+                                   sent("Then the loan is made.", _pose("desk", "shown"))))
     tl = stage.stage(ch, p, drawings, [_speak(s) for s in ch.sentences], cast.look(p))
     assert len(dict(drawings["desk"].screen.holds)) == 1 and drawings["desk"].screen != p.screens["desk"]
     t, aim = next((t, aim) for t, aim in tl.camera if len(aim) == 3 and aim[2] > 1.0)
@@ -838,11 +883,11 @@ def test_a_value_wider_than_any_window_is_refused_with_its_length_and_what_fits(
 def test_a_part_is_laid_out_for_its_widest_value_by_measure_the_plans_own_among_them():
     p = story.parse_plan(PLAN.replace(" field patron | Patron | | 2207", " field patron | Patron | short | " + "red fox " * 6)
                          .replace(" field due | Due date | readonly\n", " field due | Due date | short\n"), 1)
-    C, d = story.Change, {"desk": screens.drawing(p.screens["desk"])}
-    stage._grow([C("point", "desk", "patron"), C("point", "desk", "patron", "x")], p, d)
+    d = {"desk": screens.drawing(p.screens["desk"])}
+    stage._grow([_light("desk", "patron"), _light("desk", "patron", "x")], p, d)
     assert dict(d["desk"].screen.holds) == {"patron": ("red fox " * 6).strip()}
     d = {"desk": screens.drawing(p.screens["desk"])}
-    stage._grow([C("point", "desk", "due", "i" * 36), C("point", "desk", "due", "W" * 18)], p, d)
+    stage._grow([_light("desk", "due", "i" * 36), _light("desk", "due", "W" * 18)], p, d)
     assert dict(d["desk"].screen.holds) == {"due": "W" * 18}
 
 
@@ -884,7 +929,7 @@ def test_a_fixture_whose_pointed_texts_fit_keeps_the_very_same_windows(plan_file
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
     kept = dict(drawings)
     stage._grow(changes, p, drawings)
-    assert any(c.verb == "point" and c.who in p.screens for c in changes)
+    assert any(c.who.member in p.screens for c in _lights(changes))
     assert all(drawings[i] is kept[i] for i in kept)
 
 

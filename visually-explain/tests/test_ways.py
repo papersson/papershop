@@ -7,11 +7,31 @@ import hashlib
 import re
 import subprocess
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
 from film import cast, lint, score, screens, story
+from film.direction import (
+    Dim,
+    Direction,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from film.pictures import frames, stage
 from test_legible import speak
 from test_polish import copy, voice  # noqa: F401  (voice: the pool replaced by a steady synthetic one)
@@ -118,6 +138,19 @@ def test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is(name, kin
     assert words.min() > 0.08 and abs(np.median(words) - 1 / 6) < 0.05
 
 
+def _is_valued_light(c: Direction) -> bool:
+    match c:
+        case Light(value=value):
+            return bool(value)
+        case (
+            Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
 def test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere():
     """The closure film marks code lines: with `underline`, a line in the accent under exactly the line's typed text,
     drawing itself left to right, and no band; in the hash film a pointed part's value is underlined, and no
@@ -143,7 +176,7 @@ def test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere():
             fewer += got < before
         assert fewer or name == "closure"  # hash points at text (owl): its ring is gone, the underline in its place
     _, ch, d, tl = fixture("hash", "underline")
-    k = next(k for k, x in enumerate(ch.sentences) if any(c.verb == "point" and c.value for c in x.changes))
+    k = next(k for k, x in enumerate(ch.sentences) if any(_is_valued_light(c) for c in x.changes))
     t, i = stage.still(tl, k)
     assert ink.search(stage.frame(t, d, i)), "the value said of the pointed part is underlined"
 

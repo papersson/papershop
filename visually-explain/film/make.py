@@ -25,12 +25,35 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 
 from . import cast, figure, folder, judge, lint, screens, sound, story, words, writers
+from .direction import (
+    Dim,
+    Direction,
+    Dock,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from .folder import Folder
 from .pictures import frames, stage
 
@@ -375,22 +398,110 @@ def _window_geometry(g: screens.Screen) -> dict:
     }
 
 
-def window_sizes(plan: story.Plan, changes) -> dict[str, dict]:
+def window_sizes(plan: story.Plan, changes: Iterable[Direction]) -> dict[str, dict[str, object]]:
     """Resulting layout geometry for every W window in `plan`, computed from `changes`."""
-    out: dict[str, dict] = {}
+    out: dict[str, dict[str, object]] = {}
     for sid, sc in plan.screens.items():
         pointed: dict[str, list[str]] = {}
         for c in changes:
-            if c.verb == "point" and c.who.split(":")[0] == sid:
-                pointed.setdefault(c.what, []).append(c.value)
+            match c:
+                case Light(who=who, part=part, value=value):
+                    if who.member == sid:
+                        pointed.setdefault(part, []).append(value)
+                case (
+                    Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+                    | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
         g = screens.grown(sc, pointed) if pointed else sc
         out[sid] = _window_geometry(g)
     return out
 
 
-def effective_look(look: cast.Look, ch: story.Chapter, used_cast: list[str], plan: story.Plan) -> dict:
+def _is_type(d: Direction) -> bool:
+    match d:
+        case Type():
+            return True
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Mark() | Hold()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
+def _is_hold(d: Direction) -> bool:
+    match d:
+        case Hold():
+            return True
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+        ):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
+def _direction_key(d: Direction) -> list[object]:
+    """Deterministic JSON-serializable key for a direction in chapter cache keys."""
+    match d:
+        case Pose(who=who, pose=pose, value=value, cue=cue):
+            return ["pose", who.member, who.name, pose, value, cue]
+        case Light(who=who, part=part, value=value, cue=cue):
+            return ["light", who.member, who.name, part, value, cue]
+        case Move(who=who, to=to, cue=cue):
+            match to:
+                case Home():
+                    dest: list[object] = ["home"]
+                case Dock(host=host, part=part):
+                    dest = ["dock", host.member, host.name, part]
+                case _ as never_to:
+                    assert_never(never_to)
+            return ["move", who.member, who.name, dest, cue]
+        case Link(who=who, other=other, cue=cue):
+            return ["link", who.member, who.name, other.member, other.name, cue]
+        case Exit(who=who, cue=cue):
+            return ["exit", who.member, who.name, cue]
+        case Type(who=who, first=first, last=last, written=written, cue=cue):
+            return ["type", who.member, who.name, first, last, written, cue]
+        case Mark(who=who, line=line, cue=cue):
+            return ["mark", who.member, who.name, line, cue]
+        case Hold(cue=cue):
+            return ["hold", cue]
+        case Show(diagram=diagram, parts=parts, cue=cue, slow=slow):
+            return ["show", diagram, list(parts), cue, slow]
+        case Hide(diagram=diagram, parts=parts, cue=cue, slow=slow):
+            return ["hide", diagram, list(parts), cue, slow]
+        case Dim(diagram=diagram, parts=parts, cue=cue, slow=slow):
+            return ["dim", diagram, list(parts), cue, slow]
+        case LightInDiagram(diagram=diagram, parts=parts, cue=cue, slow=slow):
+            return ["light_in_diagram", diagram, list(parts), cue, slow]
+        case Draw(diagram=diagram, parts=parts, cue=cue, slow=slow):
+            return ["draw", diagram, list(parts), cue, slow]
+        case MoveInDiagram(diagram=diagram, part=part, to=to, cue=cue, slow=slow):
+            match to:
+                case Home():
+                    fig_dest: list[object] = ["home"]
+                case str():
+                    fig_dest = ["place", to]
+                case _ as never_to:
+                    assert_never(never_to)
+            return ["move_in_diagram", diagram, part, fig_dest, cue, slow]
+        case Tint(diagram=diagram, part=part, colour=colour, cue=cue, slow=slow):
+            return ["tint", diagram, part, colour, cue, slow]
+        case Write(diagram=diagram, part=part, text=text, cue=cue, slow=slow):
+            return ["write", diagram, part, text, cue, slow]
+        case _ as never:
+            assert_never(never)
+
+
+def effective_look(look: cast.Look, ch: story.Chapter, used_cast: list[str], plan: story.Plan) -> dict[str, object]:
     """The Look as it takes effect in chapter `ch`: drops `seed` unless wobble or K typing uses it."""
-    uses_typing = any(c.verb == "type" for s in ch.sentences for c in s.changes)
+    uses_typing = any(_is_type(c) for s in ch.sentences for c in s.changes)
     uses_wobble = look.wobble != 0 and any(i not in plan.screens for i in used_cast)
     d = dataclasses.asdict(look)
     if not (uses_typing or uses_wobble):
@@ -419,8 +530,15 @@ def drawing_digest(d) -> str:
     return hashlib.sha256(pickle.dumps(d)).hexdigest()
 
 
-def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spoken: list, look: cast.Look,
-                    sizes: dict[str, dict]) -> list:
+def _chapter_inputs(
+    plan: story.Plan,
+    n: int,
+    ch: story.Chapter,
+    got: dict[str, tuple[str, cast.Drawing]],
+    spoken: list[words.Spoken],
+    look: cast.Look,
+    sizes: dict[str, dict[str, object]],
+) -> list[object]:
     """Exact stage/frame inputs for chapter `n`: parsed chapter, effective look, used plan lines,
     used compiled drawing digests, used window layout geometry, later chapter terms, and spoken digests."""
     used_all = story.named(ch)
@@ -433,7 +551,7 @@ def _chapter_inputs(plan: story.Plan, n: int, ch: story.Chapter, got: dict, spok
         ch.n,
         len(ch.beats),
         [
-            [s.text, list(s.words), list(s.introduces), [list(dataclasses.astuple(c)) for c in s.changes], s.beat]
+            [s.text, list(s.words), list(s.introduces), [_direction_key(c) for c in s.changes], s.beat]
             for s in ch.sentences
         ],
         list(ch.figures),
@@ -1084,17 +1202,79 @@ def places(texts) -> list[tuple]:
         yield w, seen[w]
 
 
-def change_of(c: story.Change) -> tuple:
-    """A change as the parser read it, less its anchor: the parts of a look or a show in any order are one change."""
-    what = ",".join(sorted(c.what.split(","))) if c.verb in ("f.show", "f.hide", "f.quiet", "f.look", "f.draw") else c.what
-    return c.verb, c.who, what, c.value, c.slow
+def change_of(c: Direction) -> Direction:
+    """A direction as the parser read it, less its cue: the parts of a look or a show in any order are one direction."""
+    match c:
+        case Show(diagram=diagram, parts=parts, slow=slow):
+            return Show(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case Hide(diagram=diagram, parts=parts, slow=slow):
+            return Hide(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case Dim(diagram=diagram, parts=parts, slow=slow):
+            return Dim(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case LightInDiagram(diagram=diagram, parts=parts, slow=slow):
+            return LightInDiagram(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case Draw(diagram=diagram, parts=parts, slow=slow):
+            return Draw(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case (
+            Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+            | MoveInDiagram() | Tint() | Write()
+        ):
+            return dataclasses.replace(c, cue=None)
+        case _ as never:
+            assert_never(never)
 
 
-def shown(c: story.Change) -> str:
-    """A change in the chapter's own notation, without its anchor."""
-    v, value = c.verb.removeprefix("f."), f" ({c.value})" if c.value else ""
-    return {"move": f"{c.who} -> {c.what}", "link": f"{c.who} -- {c.what}", "pose": f"{c.who}.{c.what}{value}",
-            "point": f"{c.who}.{c.what}{value}"}.get(c.verb, f"{c.who}.{v} {c.what.replace('>', ' -> ')}{value}")
+def shown(c: Direction) -> str:
+    """A direction in the chapter's own notation, without its cue."""
+    match c:
+        case Pose(who=who, pose=pose, value=value):
+            return f"{who}.{pose}" + (f" ({value})" if value else "")
+        case Light(who=who, part=part, value=value):
+            return f"{who}.{part}" + (f" ({value})" if value else "")
+        case Move(who=who, to=to):
+            match to:
+                case Home():
+                    dest = "home"
+                case Dock():
+                    dest = str(to)
+                case _ as never_to:
+                    assert_never(never_to)
+            return f"{who} -> {dest}"
+        case Link(who=who, other=other):
+            return f"{who} -- {other}"
+        case Exit(who=who):
+            return f"{who}.exit "
+        case Type(who=who, written=written):
+            return f"{who}.type {written}"
+        case Mark(who=who, line=line):
+            return f"{who}.mark {line}"
+        case Hold():
+            return ".hold "
+        case Show(diagram=diagram, parts=parts):
+            return f"{diagram}.show {','.join(parts)}"
+        case Hide(diagram=diagram, parts=parts):
+            return f"{diagram}.hide {','.join(parts)}"
+        case Dim(diagram=diagram, parts=parts):
+            return f"{diagram}.quiet {','.join(parts)}"
+        case LightInDiagram(diagram=diagram, parts=parts):
+            return f"{diagram}.look {','.join(parts)}"
+        case Draw(diagram=diagram, parts=parts):
+            return f"{diagram}.draw {','.join(parts)}"
+        case MoveInDiagram(diagram=diagram, part=part, to=to):
+            match to:
+                case Home():
+                    fig_dest = "home"
+                case str():
+                    fig_dest = to
+                case _ as never_to:
+                    assert_never(never_to)
+            return f"{diagram}.move {part} -> {fig_dest}"
+        case Tint(diagram=diagram, part=part, colour=colour):
+            return f"{diagram}.tint {part} ({colour})"
+        case Write(diagram=diagram, part=part, text=text):
+            return f"{diagram}.write {part} ({text})"
+        case _ as never:
+            assert_never(never)
 
 
 def lost(last: story.Chapter, now: story.Chapter, first: int = 0) -> tuple[int, int, list[str]]:
@@ -1123,13 +1303,13 @@ def lost(last: story.Chapter, now: story.Chapter, first: int = 0) -> tuple[int, 
             out.append(f"the card {where}: `T {t}` " + (f"became `T {cards_now[j]}`" if j in cards_now else "is gone"))
     for tag, i0, i1, j0, _ in ops:
         for k, a, b in ((i0 + d + 1, last.sentences[i0 + d], now.sentences[j0 + d]) for d in range(i1 - i0) if tag == "equal"):
-            old = collections.Counter((change_of(c), c.word) for c in a.changes if c.verb != "hold")
-            new = collections.Counter((change_of(c), c.word) for c in b.changes if c.verb != "hold")
+            old = collections.Counter((change_of(c), c.cue) for c in a.changes if not _is_hold(c))
+            new = collections.Counter((change_of(c), c.cue) for c in b.changes if not _is_hold(c))
             left, total = new - old, total + sum(old.values())
             kept_ += sum((old & new).values())
             word = lambda w_: f"@{b.words[w_]}" if w_ is not None else "the sentence's start"
             for (c, w), m in (old - new).items():
-                what = next(shown(x) for x in a.changes if (change_of(x), x.word) == (c, w))
+                what = next(shown(x) for x in a.changes if (change_of(x), x.cue) == (c, w))
                 for _ in range(m):
                     to = next((x for x, k_ in left.items() if x[0] == c and k_ > 0), None)
                     if to:

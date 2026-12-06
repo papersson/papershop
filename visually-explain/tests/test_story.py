@@ -2,6 +2,7 @@
 import pytest
 
 from film import story
+from film.direction import Dock, Hold, InstanceName, Light, Mark, MemberId, Move, PartName, Pose, PoseName, Type
 from film.story import Refusal, parse_chapter, parse_plan
 
 # spikes/contract/samples/1min-hash-sonnet-1.txt, the judges' first pick, in the new format
@@ -127,18 +128,19 @@ def test_the_hash_film_parses_with_its_words_and_changes():
     assert len(ch.beats) == 5 and len(ch.sentences) == 16
     s = ch.sentences[1]
     assert s.text == "A hash function turns a key into a slot number." and s.introduces == ("hash function",)
-    assert s.changes == (story.Change("pose", "hasher", "idle", word=1),)
+    assert s.changes == (Pose(InstanceName(MemberId("hasher")), PoseName("idle"), cue=1),)
     two = ch.sentences[5]
-    assert two.changes[0] == story.Change("move", "tag", "table.slot2", word=8) and two.words[8] == "two"
-    assert ch.sentences[7].changes[0] == story.Change("pose", "hasher", "compute", "2", word=7)
-    assert ch.sentences[9].beat == 3 and ch.sentences[9].changes[1].word is None
+    assert two.changes[0] == Move(InstanceName(MemberId("tag")), Dock(InstanceName(MemberId("table")), PartName("slot2")), cue=8) and two.words[8] == "two"
+    assert ch.sentences[7].changes[0] == Pose(InstanceName(MemberId("hasher")), PoseName("compute"), "2", cue=7)
+    assert ch.sentences[9].beat == 3 and ch.sentences[9].changes[1].cue is None
 
 
 def test_the_tcp_film_parses():
     ch = parse_chapter(TCP, parse_plan(TCP_PLAN, 1), 1)
     assert [s.introduces for s in ch.sentences if s.introduces] == [("sequence number",), ("SYN",), ("ACK",)]
-    assert ch.sentences[7].changes[0].value == "1000, 5000"
-    assert ch.sentences[8].words[ch.sentences[8].changes[0].word] == "doesn't"
+    assert ch.sentences[7].changes[0] == Pose(InstanceName(MemberId("laptop")), PoseName("waiting"), "1000, 5000", cue=4)
+    assert ch.sentences[8].changes[0].cue is not None
+    assert ch.sentences[8].words[ch.sentences[8].changes[0].cue] == "doesn't"
 
 
 def test_a_plan_writes_back_as_itself():
@@ -155,11 +157,11 @@ def test_words_are_split_at_spaces_with_punctuation_stripped():
 def test_at_word_ignores_case_and_punctuation_and_counts_occurrences():
     plan = parse_plan(HASH_PLAN, 1)
     ch = parse_chapter(swap(HASH, "> hasher.compute (2) @two", "> hasher.compute (2) @TWO"), plan, 1)
-    assert ch.sentences[7].changes[0].word == 7
+    assert ch.sentences[7].changes[0].cue == 7
     s = swap(HASH, "S Now guy arrives.\n> tag:guy.rest @guy", "S Now guy arrives, and guy waits.\n> tag:guy.rest @guy#2")
-    assert parse_chapter(s, plan, 1).sentences[6].changes[0].word == 4
+    assert parse_chapter(s, plan, 1).sentences[6].changes[0].cue == 4
     # #2 of a word said once lands on it; of a word said twice, #3 is refused
-    assert parse_chapter(swap(HASH, "@guy\n", "@guy#2\n"), plan, 1).sentences[6].changes[0].word == 1
+    assert parse_chapter(swap(HASH, "@guy\n", "@guy#2\n"), plan, 1).sentences[6].changes[0].cue == 1
     refused(swap(s, "@guy#2", "@guy#3"), plan, "the sentence has 2 words 'guy'")
 
 
@@ -173,7 +175,8 @@ def test_code_types_and_marks():
     plan = parse_plan(CODE_PLAN, 1)
     ch = parse_chapter(swap(HASH, "> hold\nS Our", "> find.type 1-3 @number\nS Our").replace(
         "> table.filled", "> find.mark 2"), plan, 1)
-    assert ch.sentences[2].changes[0] == story.Change("type", "find", "1-3", word=3)
+    assert ch.sentences[2].changes[0] == Type(InstanceName(MemberId("find")), 1, 3, "1-3", cue=3)
+    assert ch.sentences[10].changes[0] == Mark(InstanceName(MemberId("find")), 2)
 
 
 # --- what the parser refuses: one test each ------------------------------------------------------
@@ -191,7 +194,7 @@ def test_refuses_a_name_that_is_neither_pose_nor_part():
 def test_a_part_after_the_dot_points_at_it():
     ch = parse_chapter(swap(HASH, "> table.filled", "> table.slot2 (bee, guy) @key"), parse_plan(HASH_PLAN, 1), 1)
     s = next(s for s in ch.sentences if s.text.startswith("Each entry keeps"))
-    assert s.changes[0] == story.Change("point", "table", "slot2", "bee, guy", word=4)  # Each entry keeps its *key*
+    assert s.changes[0] == Light(InstanceName(MemberId("table")), PartName("slot2"), "bee, guy", cue=4)  # Each entry keeps its *key*
 
 
 def test_refuses_an_undeclared_part():
@@ -307,11 +310,11 @@ def test_a_pose_the_member_already_shows_while_lit_is_dropped():
     plan = parse_plan(HASH_PLAN, 1)
     said = lambda ch: next(s for s in ch.sentences if s.text.startswith("Each entry"))
     # alone in its sentence it leaves a hold, and the limit on holds still counts it
-    assert said(parse_chapter(swap(HASH, "> table.filled", "> chain.single"), plan, 1)).changes == (story.Change("hold"),)
+    assert said(parse_chapter(swap(HASH, "> table.filled", "> chain.single"), plan, 1)).changes == (Hold(),)
     refused(swap(HASH, "> tag:guy.rest @Guy\nS Searching", "> chain.scan\nS Searching"), plan, "second hold in a row")
     # beside a change that moves something, it is dropped and the sentence keeps its other change
     ch = parse_chapter(swap(HASH, "> table.filled", "> chain.single\n> table.filled"), plan, 1)
-    assert said(ch).changes == (story.Change("pose", "table", "filled"),)
+    assert said(ch).changes == (Pose(InstanceName(MemberId("table")), PoseName("filled")),)
     # the same pose after another member was lit moves the light, so it stands (tag:guy.rest @Guy in HASH)
     parse_chapter(HASH, parse_plan(HASH_PLAN, 1), 1)
 
@@ -326,8 +329,12 @@ def test_a_shortened_id_is_read_as_the_one_member_it_begins_or_ends():
     plan = parse_plan(HASH_PLAN.replace("C tag ", "C key_tag ").replace("C hasher ", "C hash_function "), 1)
     ch = parse_chapter(HASH.replace("tag", "key_tag").replace("> key_tag.slide", "> tag.slide")
                        .replace("hasher", "hash"), plan, 1)
-    assert ch.sentences[0].changes[0].who == "key_tag"
-    assert {"key_tag", "key_tag:guy", "hash_function"} <= {c.who for s in ch.sentences for c in s.changes}
+    assert story._who(ch.sentences[0].changes[0]) == (InstanceName(MemberId("key_tag")),)
+    assert {
+        InstanceName(MemberId("key_tag")),
+        InstanceName(MemberId("key_tag"), "guy"),
+        InstanceName(MemberId("hash_function")),
+    } <= {w for s in ch.sentences for c in s.changes for w in story._who(c)}
     # an id two members could be is refused
     two = parse_plan(HASH_PLAN.replace("C tag ", "C key_tag ").replace("C hasher ", "C key_hasher "), 1)
     refused(HASH.replace("tag", "key_tag").replace("> key_tag.slide", "> key.slide"), two, "'key' is not in the plan")

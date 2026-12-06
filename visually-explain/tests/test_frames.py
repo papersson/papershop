@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -456,11 +457,11 @@ def test_render_pieces_reuses_shifted_later_sentences_and_matches_clean_build_by
     assert decodes_clean(out_inc)
 
 
-def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tmp_path):
+def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tmp_path: Path) -> None:
     """A4: when typing from an earlier sentence runs past its sentence boundary into the next
     sentence, changing the earlier sentence's duration legitimately changes the later sentence's
     frames; incremental rendering redraws the affected pieces and matches a clean build byte for byte."""
-    from film import story, words
+    from film import direction, story, words
     from film.pictures import stage
 
     long_line = "x = " + "a" * 116
@@ -468,7 +469,7 @@ def test_cross_boundary_typing_redraws_later_sentence_and_matches_clean_build(tm
                       {}, {"editor": story.Code("editor", "python", (long_line,))}, ())
     ch = story.Chapter(1, ("one",), (
         story.Sentence("Short first sentence.", ("Short", "first", "sentence"), (),
-                       (story.Change("type", "editor", "1", word=1),), 0),
+                       (direction.Type(direction.InstanceName(direction.MemberId("editor")), 1, 1, "1", cue=1),), 0),
         story.Sentence("Hold second sentence.", ("Hold", "second", "sentence"), (), (), 0),
     ))
     look = cast.look(plan)

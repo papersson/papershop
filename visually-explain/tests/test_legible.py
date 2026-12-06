@@ -10,11 +10,34 @@ import math
 import re
 from functools import cache
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
 from film import cast, lint, story, words
+from film.direction import (
+    Dim,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    InstanceName,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    MemberId,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    PoseName,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from film.lint import LEAST_LINE, LEAST_TEXT, inside, overlap, part_box, read, view  # noqa: F401  (the frame's reading)
 from film.pictures import stage
 from film.pictures.stage import FPS, HEIGHT, WIDTH
@@ -212,14 +235,14 @@ def loan():
     import test_screens
     from film import screens
     p = test_screens.plan()
-    C = story.Change
+    desk, catalogue = InstanceName(MemberId("desk")), InstanceName(MemberId("catalogue"))
     sent = lambda text, beat, *c: story.Sentence(text, tuple(text.split()), (), tuple(c), beat)
     ch = story.Chapter(1, ("a", "b"), (  # built directly: the parser asks for a minute of words
-        sent("The desk opens a new loan for the patron.", 0, C("point", "desk", "patron", word=4)),
-        sent("We type the barcode in.", 0, C("point", "desk", "barcode", "31234000567", word=3)),
-        sent("The catalogue has the same book.", 0, C("point", "catalogue", "note", word=1)),
-        sent("It now shows the book out.", 1, C("point", "catalogue", "status", "On loan", word=5)),
-        sent("Both screens agree.", 1, C("pose", "desk", "shown", word=0), C("pose", "catalogue", "shown", word=1)),
+        sent("The desk opens a new loan for the patron.", 0, Light(desk, PartName("patron"), cue=4)),
+        sent("We type the barcode in.", 0, Light(desk, PartName("barcode"), "31234000567", cue=3)),
+        sent("The catalogue has the same book.", 0, Light(catalogue, PartName("note"), cue=1)),
+        sent("It now shows the book out.", 1, Light(catalogue, PartName("status"), "On loan", cue=5)),
+        sent("Both screens agree.", 1, Pose(desk, PoseName("shown"), cue=0), Pose(catalogue, PoseName("shown"), cue=1)),
     ))
     drawings = {i: screens.drawing(s) for i, s in p.screens.items()}
     return p, ch, drawings, stage.stage(ch, p, drawings, [speak(s) for s in ch.sentences], cast.look(p))
@@ -353,7 +376,18 @@ def test_a_resting_member_a_sentence_is_about_is_large(name):
     faults = []
     for k, (s, e) in enumerate(tl.sentences):
         t = e - 0.15
-        about = {c.who for c in ch.sentences[k].changes if c.verb in ("pose", "point")}
+        about: set[str] = set()
+        for c in ch.sentences[k].changes:
+            match c:
+                case Pose(who=who) | Light(who=who):
+                    about.add(str(who))
+                case (
+                    Move() | Link() | Exit() | Type() | Mark() | Hold()
+                    | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
         z = stage.camera(tl, t)[2]
         for a, box, _ in stage.scene(tl, t):
             d = drawings.get(a.member)

@@ -14,11 +14,26 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
 from film import cast, figure, story, words
+from film.direction import (
+    DiagramId,
+    Dim,
+    Draw,
+    Hide,
+    Home,
+    LightInDiagram,
+    MoveInDiagram,
+    PartName,
+    PlaceName,
+    Show,
+    Tint,
+    Write,
+)
 from film.pictures import figure as runtime
 from film.pictures import frames, stage
 
@@ -232,7 +247,7 @@ def test_each_invented_figure_and_its_chapter_parse(name):
     fig = plan_of(plan_text).figures[fid]
     assert 45 <= len(fig.source.splitlines()) <= 120 and len(fig.parts) >= 15  # near the spike's size
     assert story.plan_text(plan_of(plan_text)).count(f"F {fid} | ") == 1
-    assert any(c.verb.startswith("f.") for s in ch.sentences for c in s.changes)
+    assert any(figure._in_diagram(c) for s in ch.sentences for c in s.changes)
 
 
 MUTED = SVG["hashing"].replace('text-anchor="middle" fill="ink">add the letters', 'text-anchor="middle" fill="muted">add the letters')
@@ -272,7 +287,7 @@ def test_the_verbs_reach_the_state_a_sentence_ends_in():
     assert st.shown["sum"] == 0.0 and st.drawn["in_arrow"] == 0.0
     for s in ch.sentences:
         for c in s.changes:
-            if c.verb.startswith("f."):
+            if figure._in_diagram(c):
                 st = figure.apply(fig, st, c)
     assert st.shown["sum"] == st.shown["mod"] == st.shown["func_name"] == 1.0
     assert st.drawn == {"in_arrow": 1.0, "out_arrow": 1.0}
@@ -286,11 +301,20 @@ def test_slowly_and_home_and_quiet_are_read():
     text = swap(HASH, "> hashing.move key -> in_slot0 @rests", "> hashing.move key -> in_slot0 slowly @rests")
     text = swap(text, "> hashing.look sum\n", "> hashing.quiet func_label\n")
     ch = passes(text)
-    move = next(c for s in ch.sentences for c in s.changes if c.verb == "f.move")
-    assert move.slow and move.what == "key>in_slot0"
-    assert any(c.verb == "f.quiet" and c.what == "func_label" for s in ch.sentences for c in s.changes)
+    assert any(
+        c == MoveInDiagram(DiagramId("hashing"), PartName("key"), PlaceName("in_slot0"), cue=c.cue, slow=True)
+        for s in ch.sentences for c in s.changes
+    )
+    assert any(
+        c == Dim(DiagramId("hashing"), (PartName("func_label"),), cue=c.cue)
+        for s in ch.sentences for c in s.changes
+    )
     home = swap(text, "> hashing.tint slot0 accent @rests", "> hashing.move key -> home")
-    assert passes(home)
+    ch_home = passes(home)
+    assert any(
+        c == MoveInDiagram(DiagramId("hashing"), PartName("key"), Home(), cue=c.cue)
+        for s in ch_home.sentences for c in s.changes
+    )
 
 
 # What the parser refuses: the chapter ------------------------------------------------------------------
@@ -581,13 +605,51 @@ def test_a_moment_wholly_in_a_figure_does_not_draw_the_stage():
     assert ">five slots<" not in going and '<rect width="1920" height="1080" fill="#F2EEE6" opacity="' in going
 
 
+def _find_move(events: tuple[runtime.Event, ...]) -> runtime.Event:
+    for e in events:
+        match e.direction:
+            case MoveInDiagram():
+                return e
+            case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write():
+                pass
+            case _ as never:
+                assert_never(never)
+    raise AssertionError("no MoveInDiagram event")
+
+
+def _find_draw(events: tuple[runtime.Event, ...], part: str) -> runtime.Event:
+    for e in events:
+        match e.direction:
+            case Draw(parts=parts):
+                if parts == (part,):
+                    return e
+            case Show() | Hide() | Dim() | LightInDiagram() | MoveInDiagram() | Tint() | Write():
+                pass
+            case _ as never:
+                assert_never(never)
+    raise AssertionError(f"no Draw event for {part}")
+
+
+def _find_write(events: tuple[runtime.Event, ...], part: str) -> runtime.Event:
+    for e in events:
+        match e.direction:
+            case Write(part=written_part):
+                if written_part == part:
+                    return e
+            case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint():
+                pass
+            case _ as never:
+                assert_never(never)
+    raise AssertionError(f"no Write event for {part}")
+
+
 def test_what_a_figure_looks_like_at_its_moments(tmp_path):
     """Pixels: the key's card fill lands in slot 0 when the sentence says it rests there, the arrow is drawn
     along its length, and a look leaves the rest quiet but readable."""
     plan, ch, spoken, tl = staged(HASH_PLAN, HASH)
     d, look = drawings_for(plan), cast.look(plan)
-    move = next(e for e in tl.events if e.verb == "move")
-    draw = next(e for e in tl.events if e.verb == "draw" and e.parts == ("out_arrow",))
+    move = _find_move(tl.events)
+    draw = _find_draw(tl.events, "out_arrow")
 
     def at(t):
         frames.still(tl, d, t, tmp_path / "s.png")
@@ -659,7 +721,7 @@ def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
     kept = (film / "plan.txt").read_text()  # the plan as make keeps it: its look named (writers.named_look)
     assert "\nL paper |" in kept
     plan, ch, spoken, tl = staged(kept, HASH)
-    t = next(e for e in tl.events if e.verb == "move").t1 + 0.5
+    t = _find_move(tl.events).t1 + 0.5
     assert np.abs(_frame_at(film / "film.mp4", t) - _still_at(tl, drawings_for(plan), t, tmp_path)).mean() < 2.0
     texts["ch"] = swap(HASH, "(owl goes to slot 0)", "(owl lands in slot 0)")
     asyncio.run(make.redo(film, 1, "say lands"))
@@ -912,7 +974,7 @@ def test_a_written_text_keeps_what_it_inherits():
     ch = story.parse_chapter(text, plan, 1)
     spoken = [speak(s) for s in ch.sentences]
     tl = stage.stage(ch, plan, drawings_for(plan), spoken, cast.look(plan))
-    ev = next(e for e in tl.events if e.verb == "write" and e.parts == ("w",))
+    ev = _find_write(tl.events, "w")
     svg = stage.frame(tl, drawings_for(plan), round((ev.t1 + 0.5) * stage.FPS))
     group = re.search(r'<g [^>]*font-size="60" font-weight="600" text-anchor="start">((?:<text [^>]*>.</text>)+)</g>', svg)
     xs = [float(x) for x in re.findall(r'x="([\d.]+)"', group[1])]
@@ -934,7 +996,7 @@ def test_a_place_inside_a_part_goes_where_its_part_goes():
     fig, st = plan.figures["hashing"], figure.initial(plan.figures["hashing"])
     for s in ch.sentences:
         for c in s.changes:
-            st = figure.apply(fig, st, c) if c.verb.startswith("f.") else st
+            st = figure.apply(fig, st, c) if figure._in_diagram(c) else st
     m, _, _ = figure.view(fig, st)
     key, slot = figure.box_of(fig, list(fig.parts["key"].walk()), m), figure.box_of(fig, [fig.places["in_slot0"]], m)
     assert abs(key[0] + key[2] / 2 - (slot[0] + slot[2] / 2)) < 1 and abs(key[1] + key[3] / 2 - (slot[1] + slot[3] / 2)) < 1
@@ -974,7 +1036,7 @@ def test_a_dashed_line_keeps_its_dashes_while_it_is_drawn():
     plan = plan_of(HASH_PLAN, hashing=_with(body))
     ch = story.parse_chapter(text, plan, 1)
     tl = stage.stage(ch, plan, drawings_for(plan), [speak(s) for s in ch.sentences], cast.look(plan))
-    ev = next(e for e in tl.events if e.verb == "draw" and e.parts == ("dash",))
+    ev = _find_draw(tl.events, "dash")
     half = stage.frame(tl, drawings_for(plan), round((ev.t0 + ev.t1) / 2 * stage.FPS))
     line = re.search(r'<line [^>]*id="hashing-dash"[^>]*>', half)[0]
     assert 'stroke-dasharray="30 20"' in line and 'mask="url(#hashing-dash-reveal)"' in line and 'id="hashing-dash-reveal"' in half
@@ -1009,7 +1071,7 @@ def test_what_has_arrived_goes_with_its_places_holder():
     st = figure.initial(fig)
     for s in ch.sentences:
         for c in s.changes:
-            st = figure.apply(fig, st, c) if c.verb.startswith("f.") else st
+            st = figure.apply(fig, st, c) if figure._in_diagram(c) else st
     m, _, _ = figure.view(fig, st)
     key, slot = figure.box_of(fig, list(fig.parts["key"].walk()), m), figure.box_of(fig, [fig.places["in_slot0"]], m)
     assert abs(key[1] + key[3] / 2 - (slot[1] + slot[3] / 2)) < 1 and abs(slot[1] - 262) > 10  # the slot moved; the key with it

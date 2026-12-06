@@ -39,6 +39,7 @@ _CODE = Path(__file__).parent
 DRAWING_CODE = ("cast.py", "story.py")
 FRAMES_CODE = (
     "cast.py",
+    "direction.py",
     "figure.py",
     "pictures/figure.py",
     "pictures/frames.py",

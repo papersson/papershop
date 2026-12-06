@@ -15,11 +15,33 @@ import difflib
 import math
 import re
 from dataclasses import dataclass
+from typing import assert_never
 from xml.sax.saxutils import escape
 
 import numpy as np
 
 from .. import cast, figure as notation, screens, story, words
+from ..direction import (
+    Dim,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    InDiagram,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from . import stage
 from .stage import FPS, HEIGHT, WIDTH
 
@@ -28,8 +50,6 @@ SLOW = 2.0  # "slowly": twice a change's time
 CARD_HOLD = 2.0  # s a card is wholly in: a heading read twice over, without a voice
 CARD_SILENCE = CARD_HOLD - stage.REST + stage.EXIT  # the card's silent sentence: with the rest after it, until
                                                     # it goes to the paper, it holds CARD_HOLD
-TIME = {"show": stage.ENTER, "hide": stage.EXIT, "quiet": stage.FOCUS, "look": stage.FOCUS, "draw": stage.LINK,
-        "move": stage.MOVE, "tint": stage.POSE, "write": WRITE}
 GONE = 1 - 0.4  # of a write: what goes has faded by 0.4, the rest slide from 0.3, what comes from 0.6
 SEEN = 0.3  # opacity from which two texts are both read, for findings
 
@@ -64,27 +84,83 @@ class Overlay:
 class Event:
     t0: float
     t1: float
-    figure: str
-    verb: str
-    parts: tuple[str, ...]
-    value: str
+    direction: InDiagram
     sentence: int
+
+
+def event_parts(d: InDiagram) -> tuple[PartName, ...]:
+    """The diagram parts named by a diagram direction."""
+    match d:
+        case Show(parts=parts) | Hide(parts=parts) | Dim(parts=parts) | LightInDiagram(parts=parts) | Draw(parts=parts):
+            return parts
+        case MoveInDiagram(part=part) | Tint(part=part) | Write(part=part):
+            return (part,)
+        case _ as never:
+            assert_never(never)
+
+
+def _extend_light(e: Event, b: float) -> Event:
+    match e.direction:
+        case LightInDiagram():
+            return dataclasses.replace(e, t1=math.inf) if e.t1 > b else e
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+            return e
+        case _ as never:
+            assert_never(never)
+
+
+def _event_done(e: Event) -> float:
+    match e.direction:
+        case LightInDiagram():
+            return e.t0 + stage.FOCUS
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+            return e.t1
+        case _ as never:
+            assert_never(never)
+
+
+def _event_label(e: Event) -> str:
+    match e.direction:
+        case Show(diagram=fig, parts=parts):
+            return f"{fig}.show {','.join(parts)}"
+        case Hide(diagram=fig, parts=parts):
+            return f"{fig}.hide {','.join(parts)}"
+        case Dim(diagram=fig, parts=parts):
+            return f"{fig}.quiet {','.join(parts)}"
+        case LightInDiagram(diagram=fig, parts=parts):
+            return f"{fig}.look {','.join(parts)}"
+        case Draw(diagram=fig, parts=parts):
+            return f"{fig}.draw {','.join(parts)}"
+        case MoveInDiagram(diagram=fig, part=part, to=to):
+            match to:
+                case Home():
+                    dest = "home"
+                case str():
+                    dest = to
+                case _ as never_to:
+                    assert_never(never_to)
+            return f"{fig}.move {part} ({dest})"
+        case Tint(diagram=fig, part=part, colour=colour):
+            return f"{fig}.tint {part} ({colour})"
+        case Write(diagram=fig, part=part, text=text):
+            return f"{fig}.write {part} ({text})"
+        case _ as never:
+            assert_never(never)
 
 
 @dataclass(frozen=True)
 class Timeline(stage.Timeline):
     """The stage's timeline with what a figure or card adds; `frame` draws both."""
-    overlays: tuple = ()  # Overlay, in the order they come in
-    events: tuple = ()  # Event, in time order
-    figures: tuple = ()  # (id, notation.Figure) of the figures it shows
-    tracks_of: tuple = ()  # (id, Tracks)
+    overlays: tuple[Overlay, ...] = ()  # Overlay, in the order they come in
+    events: tuple[Event, ...] = ()  # Event, in time order
+    figures: tuple[tuple[str, notation.Figure], ...] = ()  # (id, notation.Figure) of the figures it shows
+    tracks_of: tuple[tuple[str, Tracks], ...] = ()  # (id, Tracks)
 
-    def stopped(self, stop: float, b: float, i: int) -> "Timeline":
+    def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As the stage's (stage.still), and so are the figures and cards: none comes or changes from `stop` on,
         none goes, and the look of the sentence that ends at `b` stays on."""
         base = super().stopped(stop, b, i)
-        events = tuple(dataclasses.replace(e, t1=math.inf) if e.verb == "look" and e.t1 > b else e
-                       for e in self.events if e.t0 < stop - 1e-6)
+        events = tuple(_extend_light(e, b) for e in self.events if e.t0 < stop - 1e-6)
         overlays = tuple(dataclasses.replace(o, t1=o.t1 if o.t1 < stop - 1e-6 else math.inf)
                          for o in self.overlays if o.t0 < stop - 1e-6)
         quiet = self.look.quiet
@@ -97,15 +173,19 @@ class Timeline(stage.Timeline):
 _figure_of = lambda chapter, b: chapter.figures[b] if chapter.figures else ""  # noqa: E731
 
 
-def _plain(chapter: story.Chapter):
+def _plain(chapter: story.Chapter) -> tuple[story.Chapter, list[tuple[str, str, int | None]], list[int]]:
     """The chapter as the stage sees it: a figure beat's sentences change nothing on the stage, and a card is a
     beat of one silent sentence. With, per beat of it, (kind, what, the chapter's beat or None), and the index of
     each of the chapter's sentences in it."""
-    cards, beats, sentences, kinds, where = dict(chapter.cards), [], [], [], []
+    cards = dict(chapter.cards)
+    beats: list[str] = []
+    sentences: list[story.Sentence] = []
+    kinds: list[tuple[str, str, int | None]] = []
+    where: list[int] = []
     for b in range(len(chapter.beats) + 1):
         if b in cards:
             kinds.append(("card", cards[b], None))
-            sentences.append(story.Sentence("", (), (), (story.Change("hold"),), len(beats)))
+            sentences.append(story.Sentence("", (), (), (Hold(),), len(beats)))
             beats.append("card")
         if b < len(chapter.beats):
             f = _figure_of(chapter, b)
@@ -113,7 +193,7 @@ def _plain(chapter: story.Chapter):
             for k, s in enumerate(chapter.sentences):
                 if s.beat == b:
                     where.append(len(sentences))
-                    sentences.append(dataclasses.replace(s, beat=len(beats), changes=(story.Change("hold"),) if f else s.changes))
+                    sentences.append(dataclasses.replace(s, beat=len(beats), changes=(Hold(),) if f else s.changes))
             beats.append(chapter.beats[b])
     return dataclasses.replace(chapter, beats=tuple(beats), sentences=tuple(sentences), figures=(), cards=()), kinds, where
 
@@ -146,25 +226,47 @@ def _overlays(plain: story.Chapter, kinds, spans) -> tuple[Overlay, ...]:
     return tuple(out)
 
 
-def _events(chapter: story.Chapter, spans, spoken) -> tuple[Event, ...]:
-    out = []
+def _events(
+    chapter: story.Chapter,
+    spans: tuple[tuple[float, float], ...],
+    spoken: list[words.Spoken],
+) -> tuple[Event, ...]:
+    out: list[Event] = []
     for k, s in enumerate(chapter.sentences):
         if not _figure_of(chapter, s.beat):
             continue
+        start = spans[k][0]
         for c in s.changes:
-            if not c.verb.startswith("f."):
-                continue
-            verb, start = c.verb[2:], spans[k][0]
-            t = start + (spoken[k].starts[c.word] if c.word is not None else 0.0)
-            d = TIME[verb] * (SLOW if c.slow else 1.0)
-            if verb == "move":  # it arrives on its word, as a member's journey does
-                t0, t1 = min(max(t - d, start - stage.LEAD), t - min(d, stage.MOVE_MIN)), t
-            elif verb == "look":  # held while its sentence lasts
-                t0, t1 = t, spans[k][1] + stage.FADE
-            else:
-                t0, t1 = t, t + d
-            parts = tuple(c.what.split(">")[0].split(","))
-            out.append(Event(t0, t1, c.who, verb, parts, c.what.split(">")[1] if verb == "move" else c.value, k))
+            t = start + (spoken[k].starts[c.cue] if c.cue is not None else 0.0)
+            match c:
+                case Show(slow=slow):
+                    d = stage.ENTER * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case Hide(slow=slow):
+                    d = stage.EXIT * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case Dim(slow=slow):
+                    d = stage.FOCUS * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case LightInDiagram():  # held while its sentence lasts
+                    t0, t1 = t, spans[k][1] + stage.FADE
+                case Draw(slow=slow):
+                    d = stage.LINK * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case MoveInDiagram(slow=slow):  # it arrives on its word, as a member's journey does
+                    d = stage.MOVE * (SLOW if slow else 1.0)
+                    t0, t1 = min(max(t - d, start - stage.LEAD), t - min(d, stage.MOVE_MIN)), t
+                case Tint(slow=slow):
+                    d = stage.POSE * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case Write(slow=slow):
+                    d = WRITE * (SLOW if slow else 1.0)
+                    t0, t1 = t, t + d
+                case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
+                    continue
+                case _ as never:
+                    assert_never(never)
+            out.append(Event(t0, t1, c, k))
     return tuple(sorted(out, key=lambda e: e.t0))
 
 
@@ -228,35 +330,61 @@ def _moves(fig: notation.Figure, T: dict, t: float) -> dict:
     return moves
 
 
-def tracks(fig: notation.Figure, events, quiet: float) -> Tracks:
+def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tracks:
     init = notation.initial(fig)
-    out: dict = {("level", p): [(-1e9, -1e9, quiet, quiet)] for p in fig.quiet}  # drawn quiet (data-quiet)
+    out: dict[tuple[str, str], list[tuple[float, float, object, object]]] = {
+        ("level", p): [(-1e9, -1e9, quiet, quiet)] for p in fig.quiet
+    }  # drawn quiet (data-quiet)
 
-    def add(key, t0, t1, to, start, mix=None):
+    def add_num(key: tuple[str, str], t0: float, t1: float, to: float, start: float) -> None:
         entries = out.setdefault(key, [])
-        frm = _fold(entries, start, t0, mix) if mix else _settled(entries, start, t0)
+        frm = _fold(entries, start, t0, _lerp)
         entries.append((t0, t1, frm, to))
 
-    looks, written = [], set()
+    def add_val(key: tuple[str, str], t0: float, t1: float, to: str | None, start: str | None) -> None:
+        entries = out.setdefault(key, [])
+        frm = _settled(entries, start, t0)
+        entries.append((t0, t1, frm, to))
+
+    looks: list[tuple[float, float, tuple[PartName, ...]]] = []
+    written: set[str] = set()
     for e in events:
-        if e.figure != fig.id:
+        if e.direction.diagram != fig.id:
             continue
-        for p in e.parts:
-            if e.verb in ("show", "hide", "quiet", "draw"):
-                add(("shown", p), e.t0, e.t1, 0.0 if e.verb == "hide" else 1.0, init.shown[p], _lerp)
-            if e.verb in ("show", "quiet"):
-                add(("level", p), e.t0, e.t1, quiet if e.verb == "quiet" else 1.0, 1.0, _lerp)
-            if e.verb == "draw":
-                add(("drawn", p), e.t0, e.t1, 1.0, 0.0, _lerp)
-            if e.verb == "move":  # by the place's name: where it is is worked out at each moment (_moves)
-                add(("at", p), e.t0, e.t1, e.value, "home")
-            if e.verb == "tint":
-                add(("tint", p), e.t0, e.t1, e.value, None)
-            if e.verb == "write":
-                add(("text", p), e.t0, e.t1, e.value, init.text[p])
+        match e.direction:
+            case Show(parts=parts):
+                for p in parts:
+                    add_num(("shown", p), e.t0, e.t1, 1.0, init.shown[p])
+                    add_num(("level", p), e.t0, e.t1, 1.0, 1.0)
+            case Hide(parts=parts):
+                for p in parts:
+                    add_num(("shown", p), e.t0, e.t1, 0.0, init.shown[p])
+            case Dim(parts=parts):
+                for p in parts:
+                    add_num(("shown", p), e.t0, e.t1, 1.0, init.shown[p])
+                    add_num(("level", p), e.t0, e.t1, quiet, 1.0)
+            case Draw(parts=parts):
+                for p in parts:
+                    add_num(("shown", p), e.t0, e.t1, 1.0, init.shown[p])
+                    add_num(("drawn", p), e.t0, e.t1, 1.0, 0.0)
+            case MoveInDiagram(part=p, to=to):  # by the place's name: where it is is worked out at each moment (_moves)
+                match to:
+                    case Home():
+                        dest = "home"
+                    case str():
+                        dest = to
+                    case _ as never_to:
+                        assert_never(never_to)
+                add_val(("at", p), e.t0, e.t1, dest, "home")
+            case Tint(part=p, colour=colour):
+                add_val(("tint", p), e.t0, e.t1, colour, None)
+            case Write(part=p, text=text):
+                add_val(("text", p), e.t0, e.t1, text, init.text[p])
                 written.add(p)
-        if e.verb == "look":  # what it names, and only that, with or without the ways (a figure is drawn as without)
-            looks.append((e.t0, e.t1, e.parts))
+            case LightInDiagram(parts=parts):  # what it names, and only that, with or without the ways (a figure is drawn as without)
+                looks.append((e.t0, e.t1, parts))
+            case _ as never:
+                assert_never(never)
     return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written))
 
 
@@ -549,7 +677,16 @@ def seam(stage_fn, frame_fn, standing_fn):
     return staged, framed, standing
 
 
-def _timeline(base, chapter, plan, plain, kinds, where, spoken, look) -> Timeline:
+def _timeline(
+    base: stage.Timeline,
+    chapter: story.Chapter,
+    plan: story.Plan,
+    plain: story.Chapter,
+    kinds: list[tuple[str, str, int | None]],
+    where: list[int],
+    spoken: list[words.Spoken],
+    look: cast.Look,
+) -> Timeline:
     spans = tuple(base.sentences[j] for j in where)  # the chapter's own sentences; a card's silence is not one
     events = _events(chapter, spans, spoken)
     used = sorted({f for f in (chapter.figures or ()) if f})
@@ -561,10 +698,10 @@ def _timeline(base, chapter, plan, plain, kinds, where, spoken, look) -> Timelin
         landed, begun, started, last = base.rests[j] if base.rests else (*(spans[k][1],) * 3, (0.0, ""))
         for e in events:
             if e.sentence == k:
-                done = e.t1 if e.verb != "look" else e.t0 + stage.FOCUS
+                done = _event_done(e)
                 landed, begun, started = max(landed, done), min(begun, e.t0), max(started, e.t0)
                 if done > last[0]:  # what the sentence wrote that lands last, for lint's `late`
-                    last = (done, f"{e.figure}.{e.verb} {','.join(e.parts)}" + (f" ({e.value})" if e.value else ""))
+                    last = (done, _event_label(e))
         for o in _overlays(plain, kinds, base.sentences):  # a figure or card coming in for this sentence's beat
             if base.sentences[j][0] - stage.BREATH - 1e-6 <= o.t0 <= base.sentences[j][0]:
                 begun = min(begun, o.t0)
@@ -610,10 +747,22 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
             out.append((k, round(t, 2), what))
 
     for e in events:  # a part arriving while another leaves
-        for o in events:
-            if o.figure == e.figure and e.verb == "show" and o.verb == "hide" and e.t0 < o.t1 and o.t0 < e.t1:
-                note(max(e.t0, o.t0), f"figure {e.figure}: {', '.join(e.parts)} arrives while {', '.join(o.parts)} leaves",
-                     e.sentence)
+        match e.direction:
+            case Show(diagram=e_fig, parts=e_parts):
+                for o in events:
+                    match o.direction:
+                        case Hide(diagram=o_fig, parts=o_parts):
+                            if o_fig == e_fig and e.t0 < o.t1 and o.t0 < e.t1:
+                                note(max(e.t0, o.t0), f"figure {e_fig}: {', '.join(e_parts)} arrives while {', '.join(o_parts)} leaves",
+                                     e.sentence)
+                        case Show() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                            pass
+                        case _ as never:
+                            assert_never(never)
+            case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                pass
+            case _ as never:
+                assert_never(never)
     for o in _overlays(plain, kinds, raw):
         if o.kind != "figure":
             continue

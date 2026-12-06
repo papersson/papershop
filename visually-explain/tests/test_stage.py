@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import assert_never
 
 import numpy as np
 import pytest
 
-from film import cast, story, words
+from film import cast, direction, story, words
 from film.pictures import frames, stage
 from film.pictures.stage import FPS
 
@@ -33,23 +34,33 @@ PLAN = story.Plan("t", "r", "x", "warm", {
     {"find": story.Code("find", "python", ("def find(table, key):", "    return table[hash(key) % 5]"))}, ())
 
 
-def sentence(text, beat, *changes):
+def inst(member: str, name: str | None = None) -> direction.InstanceName:
+    return direction.InstanceName(direction.MemberId(member), name)
+
+
+def dock(host: direction.InstanceName, part: str | None = None) -> direction.Dock:
+    return direction.Dock(host, direction.PartName(part) if part is not None else None)
+
+
+def sentence(text: str, beat: int, *changes: direction.Direction) -> story.Sentence:
     return story.Sentence(text, tuple(text.split()), (), tuple(changes), beat)
 
 
-C = story.Change
 CHAPTER = story.Chapter(1, ("one", "two", "three"), (
-    sentence("A table keeps keys in slots.", 0, C("pose", "table", "a", word=1)),
-    sentence("Here is a key called bee.", 0, C("pose", "tag:bee", "a", "bee", word=4)),
-    sentence("We hash bee and it lands in slot two.", 1, C("move", "tag:bee", "hasher.hopper", word=1),
-             C("pose", "hasher", "b", "2", word=7)),
-    sentence("So bee goes into slot two of the table.", 1, C("move", "tag:bee", "table.slot2", word=5),
-             C("pose", "table", "b", word=7)),
-    sentence("Then guy lands in slot two as well.", 1, C("move", "tag:guy", "table.slot2", word=4),
-             C("point", "table", "slot2", "2 keys", word=5)),
-    sentence("In code the lookup is two short lines.", 2, C("type", "find", "1-2", word=3)),
-    sentence("The second line does the hashing.", 2, C("mark", "find", "2", word=5),
-             C("link", "find", "table", word=2)),
+    sentence("A table keeps keys in slots.", 0, direction.Pose(inst("table"), direction.PoseName("a"), cue=1)),
+    sentence("Here is a key called bee.", 0, direction.Pose(inst("tag", "bee"), direction.PoseName("a"), "bee", cue=4)),
+    sentence("We hash bee and it lands in slot two.", 1,
+             direction.Move(inst("tag", "bee"), dock(inst("hasher"), "hopper"), cue=1),
+             direction.Pose(inst("hasher"), direction.PoseName("b"), "2", cue=7)),
+    sentence("So bee goes into slot two of the table.", 1,
+             direction.Move(inst("tag", "bee"), dock(inst("table"), "slot2"), cue=5),
+             direction.Pose(inst("table"), direction.PoseName("b"), cue=7)),
+    sentence("Then guy lands in slot two as well.", 1,
+             direction.Move(inst("tag", "guy"), dock(inst("table"), "slot2"), cue=4),
+             direction.Light(inst("table"), direction.PartName("slot2"), "2 keys", cue=5)),
+    sentence("In code the lookup is two short lines.", 2, direction.Type(inst("find"), 1, 2, "1-2", cue=3)),
+    sentence("The second line does the hashing.", 2, direction.Mark(inst("find"), 2, cue=5),
+             direction.Link(inst("find"), inst("table"), cue=2)),
 ))
 
 
@@ -75,8 +86,8 @@ def actor(tl, aid):
     return next(a for a in tl.tracks if a.id == aid)
 
 
-def word_time(tl, k, c):
-    return tl.sentences[k][0] + (SPOKEN[k].starts[c.word] if c.word is not None else 0.0)
+def word_time(tl: stage.Timeline, k: int, c: direction.Direction) -> float:
+    return tl.sentences[k][0] + (SPOKEN[k].starts[c.cue] if c.cue is not None else 0.0)
 
 
 def beat_out(tl, beat):
@@ -99,13 +110,13 @@ def test_time_rests_and_seams(tl):
         assert gap >= (1.0 if new_beat else 0.25)  # a rest is felt, a pause is heard
 
 
-def test_a_named_member_is_on_stage_and_lit_when_its_change_lands(tl):
+def test_a_named_member_is_on_stage_and_lit_when_its_change_lands(tl: stage.Timeline) -> None:
     for k, s in enumerate(CHAPTER.sentences):
         for c in s.changes:
             t = word_time(tl, k, c)
             seen = {a.id: op for a, _, op in stage.scene(tl, t)}
             for who in stage._named(c):
-                if "--" in who or who not in seen and actor(tl, who).kind == "link":
+                if who not in seen and actor(tl, who).kind == "link":
                     continue
                 assert seen.get(who) == pytest.approx(1.0), (k, c, who, seen)
 
@@ -118,12 +129,12 @@ def test_others_go_quiet(tl):
     assert "hasher" not in seen  # its beat is over
 
 
-def test_nothing_outlives_the_beat_that_last_names_it(tl):
+def test_nothing_outlives_the_beat_that_last_names_it(tl: stage.Timeline) -> None:
     for a in tl.tracks:
         if a.kind == "link":
             continue
         last = max(s.beat for s in CHAPTER.sentences for c in s.changes if a.id in stage._named(c))
-        docked_in = {m.dock.split(".")[0] for m in a.moves if m.dock}
+        docked_in = {str(m.dock_to.host) for m in a.moves if m.dock_to is not None}
         last = max([last] + [s.beat for s in CHAPTER.sentences for c in s.changes for h in docked_in
                              if h in stage._named(c)])
         end = beat_out(tl, last)
@@ -142,31 +153,58 @@ def test_no_two_members_overlap_at_any_sampled_frame(tl):
                 assert not stage._overlaps(p, q), (i, a.id, b.id)
 
 
-def test_each_change_lands_on_its_word(tl):
+def test_each_change_lands_on_its_word(tl: stage.Timeline) -> None:
     for k, s in enumerate(CHAPTER.sentences):
         for c in s.changes:
             f = round(word_time(tl, k, c) * FPS)
-            a = actor(tl, c.who) if c.verb != "link" else actor(tl, f"{c.who}--{c.what}")
-            if c.verb == "move":
-                m = next(m for m in a.moves if m.dock == c.what)
-                assert abs(round(m.t1 * FPS) - f) <= 1
-                x, y, w, h = stage.place(a, m.t1)
-                assert (x + w / 2, y + h / 2, w) == pytest.approx(m.b)
-            elif c.verb == "pose" and a.poses[0][0] < 0 and a.poses[0][2] == c.what and \
-                    abs(a.enter + stage.ENTER - word_time(tl, k, c)) < 1e-9:
-                pass  # a first pose is how the member arrives: fully there on its word
-            elif c.verb == "pose":
-                assert any(abs(round(p[0] * FPS) - f) <= 1 for p in a.poses if p[2] == c.what)
-                if c.value:
-                    assert any(abs(round(v[0] * FPS) - f) <= 1 for v in a.values if v[2] == c.value)
-            elif c.verb == "point":
-                assert any(abs(round(p[0] * FPS) - f) <= 1 and p[2] == c.what for p in a.points)
-            elif c.verb == "mark":
-                assert abs(round(a.marks[-1][0] * FPS) - f) <= 1
-            elif c.verb == "link":
-                assert abs(round(a.enter * FPS) - f) <= 1
-            elif c.verb == "type":
-                assert abs(min(a.typed[0]) - f) <= 1
+            match c:
+                case direction.Move(who=who, to=to):
+                    a = actor(tl, str(who))
+                    match to:
+                        case direction.Dock() as target:
+                            m = next(m for m in a.moves if m.dock_to == target)
+                        case direction.Home():
+                            m = next(m for m in a.moves if m.dock_to is None)
+                        case _ as never:
+                            assert_never(never)
+                    assert abs(round(m.t1 * FPS) - f) <= 1
+                    x, y, w, h = stage.place(a, m.t1)
+                    assert (x + w / 2, y + h / 2, w) == pytest.approx(m.b)
+                case direction.Pose(who=who, pose=pose, value=value):
+                    a = actor(tl, str(who))
+                    if a.poses[0][0] < 0 and a.poses[0][2] == pose and abs(a.enter + stage.ENTER - word_time(tl, k, c)) < 1e-9:
+                        pass  # a first pose is how the member arrives: fully there on its word
+                    else:
+                        assert any(abs(round(p[0] * FPS) - f) <= 1 for p in a.poses if p[2] == pose)
+                        if value:
+                            assert any(abs(round(v[0] * FPS) - f) <= 1 for v in a.values if v[2] == value)
+                case direction.Light(who=who, part=part):
+                    a = actor(tl, str(who))
+                    assert any(abs(round(p[0] * FPS) - f) <= 1 and p[2] == part for p in a.points)
+                case direction.Mark(who=who):
+                    a = actor(tl, str(who))
+                    assert abs(round(a.marks[-1][0] * FPS) - f) <= 1
+                case direction.Link(who=who, other=other):
+                    a = actor(tl, f"{who}--{other}")
+                    assert abs(round(a.enter * FPS) - f) <= 1
+                case direction.Type(who=who):
+                    a = actor(tl, str(who))
+                    assert abs(min(a.typed[0]) - f) <= 1
+                case (
+                    direction.Exit()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
 
 
 def test_one_key_per_typed_character_on_its_frame(tl):
@@ -194,10 +232,18 @@ def test_the_same_inputs_give_the_same_frames(tl, monkeypatch):
         assert a == b and a.startswith("<svg") and 'width="1920" height="1080"' in a
 
 
-def test_overlapping_places_are_an_error_not_a_picture(monkeypatch):
+def test_overlapping_places_are_an_error_not_a_picture(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stage, "GUTTER", -0.5)  # a row whose cells overlap
     with pytest.raises(ValueError, match="overlap"):
-        stage._layout(["tag:a", "tag:b"], PLAN, DRAWINGS, {}, {}, {"tag:a": (0, 9), "tag:b": (0, 9)})
+        stage._layout(
+            ["tag:a", "tag:b"],
+            PLAN,
+            DRAWINGS,
+            {},
+            {},
+            {"tag:a": (0.0, 9.0), "tag:b": (0.0, 9.0)},
+            instances={"tag:a": inst("tag", "a"), "tag:b": inst("tag", "b")},
+        )
 
 
 def test_a_value_leaves_with_its_beat(tl):
@@ -223,8 +269,9 @@ def test_a_second_arrival_sits_beside_the_first_in_its_part_in_order(tl):
     assert second.b[1] > first.b[1]  # slot two is tall: they line up down it, the first on top
 
 
-def test_one_member_alone_is_large_and_centred():
-    places = stage._layout(["hasher"], PLAN, DRAWINGS, {}, {}, {"hasher": (0, 1)})
+def test_one_member_alone_is_large_and_centred() -> None:
+    places = stage._layout(["hasher"], PLAN, DRAWINGS, {}, {}, {"hasher": (0.0, 1.0)}, instances={"hasher": inst("hasher")})
+    assert places is not None
     x, y, w, h = places["hasher"]
     assert h == pytest.approx(stage.HEIGHT * stage.SAFE[1], rel=0.02)  # no value: no room kept under it
     assert x + w / 2 == pytest.approx(stage.WIDTH / 2)
@@ -237,11 +284,13 @@ def _never_empty(tl, chapter):
                 stage.presence(a, t) > 0.99 for a in tl.tracks if a.kind != "link"), f"screen empty at {t:.2f} s under speech"
 
 
-def test_the_screen_is_never_empty_while_the_narrator_speaks(tl):
+def test_the_screen_is_never_empty_while_the_narrator_speaks(tl: stage.Timeline) -> None:
     _never_empty(tl, CHAPTER)
     late = story.Chapter(1, ("one",), (  # the first change lands on the sentence's last word
-        sentence("Here, at last, is a key called bee.", 0, C("pose", "tag:bee", "a", "bee", word=7)),
-        sentence("It goes into slot two of the table.", 0, C("move", "tag:bee", "table.slot2", word=7)),))
+        sentence("Here, at last, is a key called bee.", 0,
+                 direction.Pose(inst("tag", "bee"), direction.PoseName("a"), "bee", cue=7)),
+        sentence("It goes into slot two of the table.", 0,
+                 direction.Move(inst("tag", "bee"), dock(inst("table"), "slot2"), cue=7)),))
     t2 = stage.stage(late, PLAN, DRAWINGS, [speak(s) for s in late.sentences], LOOK)
     _never_empty(t2, late)
     bee = actor(t2, "tag:bee")
@@ -256,15 +305,16 @@ CROWD_PLAN = story.Plan("t", "r", "x", "warm", {
     "tag": PLAN.cast["tag"], "hasher": PLAN.cast["hasher"],
     "shelf": story.Member("shelf", "five slots", tuple(SLOTS.nesting), ("a", "b"), "wide")}, {}, ())
 CROWD = story.Chapter(1, ("one", "two"), (
-    sentence("A shelf has five slots.", 0, C("pose", "shelf", "a", word=1)),
-    sentence("A hasher sits above it.", 0, C("pose", "hasher", "a", word=1)),
-    sentence("And a key called bee waits.", 0, C("pose", "tag:bee", "a", "bee", word=4)),
-    sentence("The hasher takes bee in at its hopper.", 0, C("move", "tag:bee", "hasher.hopper", word=3)),
-    sentence("Inside, bee turns into a number.", 0, C("pose", "tag:bee", "b", "2", word=3)),
-    sentence("The hopper is where it went in.", 0, C("point", "hasher", "hopper", "in", word=1)),
-    sentence("Then bee lands in slot two.", 1, C("move", "tag:bee", "shelf.slot2", word=3)),
-    sentence("Slot two now holds a key.", 1, C("point", "shelf", "slot2", "1 key", word=1)),
-    sentence("And bee is marked as filed there.", 1, C("pose", "tag:bee", "a", word=1)),
+    sentence("A shelf has five slots.", 0, direction.Pose(inst("shelf"), direction.PoseName("a"), cue=1)),
+    sentence("A hasher sits above it.", 0, direction.Pose(inst("hasher"), direction.PoseName("a"), cue=1)),
+    sentence("And a key called bee waits.", 0, direction.Pose(inst("tag", "bee"), direction.PoseName("a"), "bee", cue=4)),
+    sentence("The hasher takes bee in at its hopper.", 0,
+             direction.Move(inst("tag", "bee"), dock(inst("hasher"), "hopper"), cue=3)),
+    sentence("Inside, bee turns into a number.", 0, direction.Pose(inst("tag", "bee"), direction.PoseName("b"), "2", cue=3)),
+    sentence("The hopper is where it went in.", 0, direction.Light(inst("hasher"), direction.PartName("hopper"), "in", cue=1)),
+    sentence("Then bee lands in slot two.", 1, direction.Move(inst("tag", "bee"), dock(inst("shelf"), "slot2"), cue=3)),
+    sentence("Slot two now holds a key.", 1, direction.Light(inst("shelf"), direction.PartName("slot2"), "1 key", cue=1)),
+    sentence("And bee is marked as filed there.", 1, direction.Pose(inst("tag", "bee"), direction.PoseName("a"), cue=1)),
 ))
 
 
@@ -301,10 +351,10 @@ def test_the_first_chapter_is_framed_whole(tl):
 
 # A tag above a wide shelf has room around it: close enough, the shelf is wholly out of view.
 LONE = story.Chapter(1, ("one",), (
-    sentence("A shelf has five slots.", 0, C("pose", "shelf", "a", word=1)),
-    sentence("A key called bee comes.", 0, C("pose", "tag:bee", "a", word=3)),
-    sentence("Its card holds the key.", 0, C("point", "tag:bee", "card", word=1)),
-    sentence("The shelf waits.", 0, C("pose", "shelf", "b", word=1)),))
+    sentence("A shelf has five slots.", 0, direction.Pose(inst("shelf"), direction.PoseName("a"), cue=1)),
+    sentence("A key called bee comes.", 0, direction.Pose(inst("tag", "bee"), direction.PoseName("a"), cue=3)),
+    sentence("Its card holds the key.", 0, direction.Light(inst("tag", "bee"), direction.PartName("card"), cue=1)),
+    sentence("The shelf waits.", 0, direction.Pose(inst("shelf"), direction.PoseName("b"), cue=1)),))
 
 
 def test_a_close_shot_frames_its_whole_member_centred_and_cuts_nothing(monkeypatch):
@@ -321,12 +371,12 @@ def test_a_close_shot_frames_its_whole_member_centred_and_cuts_nothing(monkeypat
     assert _framing_faults(tl, LONE, CROWD_PLAN) == []
 
 
-def test_no_close_shot_on_a_member_that_already_fills_the_frame():
+def test_no_close_shot_on_a_member_that_already_fills_the_frame() -> None:
     one = story.Chapter(1, ("one",), (
-        sentence("A hasher stands alone.", 0, C("pose", "hasher", "a", word=1)),
-        sentence("Its hopper is at the top.", 0, C("point", "hasher", "hopper", word=1)),))
+        sentence("A hasher stands alone.", 0, direction.Pose(inst("hasher"), direction.PoseName("a"), cue=1)),
+        sentence("Its hopper is at the top.", 0, direction.Light(inst("hasher"), direction.PartName("hopper"), cue=1)),))
     tl = stage.stage(one, PLAN, DRAWINGS, [speak(s) for s in one.sentences], LOOK)
-    assert all(aim[2] == 1 for _, aim in tl.camera)
+    assert all(len(aim) == 3 and aim[2] == 1 for _, aim in tl.camera)
 
 
 def test_the_film_ends_on_the_whole_stage():
@@ -340,11 +390,11 @@ def test_a_resting_member_is_never_smaller_than_an_icon():
     assert all(m.b[2] >= stage.DOCK_MIN - 1e-6 for m in bee.moves if m.dock)
 
 
-def test_a_member_back_in_the_same_part_keeps_no_pile_room():
+def test_a_member_back_in_the_same_part_keeps_no_pile_room() -> None:
     again = story.Chapter(1, ("one",), (
-        sentence("Bee goes into the hopper.", 0, C("move", "tag:bee", "hasher.hopper", word=4)),
-        sentence("Bee comes back home.", 0, C("move", "tag:bee", "home", word=3)),
-        sentence("Bee goes into the hopper again.", 0, C("move", "tag:bee", "hasher.hopper", word=4)),))
+        sentence("Bee goes into the hopper.", 0, direction.Move(inst("tag", "bee"), dock(inst("hasher"), "hopper"), cue=4)),
+        sentence("Bee comes back home.", 0, direction.Move(inst("tag", "bee"), direction.Home(), cue=3)),
+        sentence("Bee goes into the hopper again.", 0, direction.Move(inst("tag", "bee"), dock(inst("hasher"), "hopper"), cue=4)),))
     once = story.Chapter(1, ("one",), again.sentences[:2])
     size = lambda ch: actor(stage.stage(ch, PLAN, DRAWINGS, [speak(s) for s in ch.sentences], LOOK), "hasher").home[2]
     assert size(again) == pytest.approx(size(once))

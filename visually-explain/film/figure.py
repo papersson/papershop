@@ -16,10 +16,37 @@ from __future__ import annotations
 import difflib
 import math
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from typing import NoReturn, assert_never
 from xml.parsers import expat
 
-from . import cast, screens, story
+from . import cast, direction, screens, story
+from .direction import (
+    Colour,
+    DiagramId,
+    Dim,
+    Direction,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    InDiagram,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    PartName,
+    PlaceName,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 
 W, H = 1920, 1080
 VERBS = ("show", "hide", "quiet", "look", "draw", "move", "tint", "write")
@@ -628,13 +655,13 @@ def paint_order(fig: Figure, moved=()) -> list:
 
 @dataclass(frozen=True)
 class State:
-    shown: dict  # part -> 1.0 shown or 0.0 hidden
-    quiet: frozenset  # parts gone quiet
-    at: dict  # part -> place it rests in ("" where it was drawn)
-    drawn: dict  # line -> 0.0 or 1.0
-    tint: dict  # part -> colour name
-    text: dict  # text part -> what it reads
-    lit: tuple = ()  # the parts a look puts at full strength, until its sentence ends
+    shown: dict[str, float]  # part -> 1.0 shown or 0.0 hidden
+    quiet: frozenset[str]  # parts gone quiet
+    at: dict[str, str]  # part -> place it rests in ("" where it was drawn)
+    drawn: dict[str, float]  # line -> 0.0 or 1.0
+    tint: dict[str, str]  # part -> colour name
+    text: dict[str, str]  # text part -> what it reads
+    lit: tuple[str, ...] = ()  # the parts a look puts at full strength, until its sentence ends
 
 
 def initial(fig: Figure) -> State:
@@ -642,26 +669,37 @@ def initial(fig: Figure) -> State:
                  {}, {p: content(n) for p, n in fig.parts.items() if n.tag == "text"})
 
 
-def apply(fig: Figure, st: State, c: story.Change) -> State:
-    """The state after one change."""
-    verb, parts = c.verb[2:], [p.strip() for p in c.what.split(",")]
-    if verb in ("show", "quiet"):
-        return replace(st, shown={**st.shown, **{p: 1.0 for p in parts}},
-                       quiet=st.quiet | set(parts) if verb == "quiet" else st.quiet - set(parts))
-    if verb == "hide":
-        return replace(st, shown={**st.shown, **{p: 0.0 for p in parts}})
-    if verb == "look":
-        return replace(st, lit=tuple(parts))
-    if verb == "draw":
-        return replace(st, drawn={**st.drawn, **{p: 1.0 for p in parts}}, shown={**st.shown, **{p: 1.0 for p in parts}})
-    if verb == "move":
-        part, _, place = c.what.partition(">")  # the last moved last: it is drawn over the others
-        return replace(st, at={**{p: w for p, w in st.at.items() if p != part}, part: "" if place == "home" else place})
-    if verb == "tint":
-        return replace(st, tint={**st.tint, parts[0]: c.value})
-    if verb == "write":
-        return replace(st, text={**st.text, parts[0]: c.value})
-    return st
+def apply(fig: Figure, st: State, d: Direction) -> State:
+    """The state after one direction."""
+    match d:
+        case Show(parts=parts):
+            return replace(st, shown={**st.shown, **{p: 1.0 for p in parts}}, quiet=st.quiet - set(parts))
+        case Dim(parts=parts):
+            return replace(st, shown={**st.shown, **{p: 1.0 for p in parts}}, quiet=st.quiet | set(parts))
+        case Hide(parts=parts):
+            return replace(st, shown={**st.shown, **{p: 0.0 for p in parts}})
+        case LightInDiagram(parts=parts):
+            return replace(st, lit=tuple(parts))
+        case Draw(parts=parts):
+            return replace(st, drawn={**st.drawn, **{p: 1.0 for p in parts}}, shown={**st.shown, **{p: 1.0 for p in parts}})
+        case MoveInDiagram(part=part, to=to):
+            match to:
+                case Home():
+                    place = ""
+                case str():
+                    place = to
+                case _ as never_to:
+                    assert_never(never_to)
+            # the last moved last: it is drawn over the others
+            return replace(st, at={**{p: w for p, w in st.at.items() if p != part}, part: place})
+        case Tint(part=part, colour=colour):
+            return replace(st, tint={**st.tint, part: colour})
+        case Write(part=part, text=text):
+            return replace(st, text={**st.text, part: text})
+        case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
+            return st
+        case _ as never:
+            assert_never(never)
 
 
 def moved(fig: Figure, part: str, where, moves: dict) -> tuple:
@@ -824,7 +862,7 @@ def terms_shown(fig: Figure, st: State, terms) -> list[tuple[str, str]]:
 
 # A figure's '>' lines ----------------------------------------------------------------------------
 
-def change(body: str, fig: Figure, word, fail) -> story.Change:
+def change(body: str, fig: Figure, word: direction.Cue, fail: Callable[[str], NoReturn]) -> InDiagram:
     """One '>' line for a figure (its @word already read), or fail(reason)."""
     slow = body.endswith(" " + SLOW)
     body = body.removesuffix(" " + SLOW).strip()
@@ -836,9 +874,10 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
     if verb not in VERBS:
         fail(f"{fig.id} is a figure; its verbs are {', '.join(VERBS)} ({'; '.join(f.replace('fig', fig.id) for f in form.values())}), "
              f"then optionally {SLOW} and @word")
-    parts_of = lambda s: [p.strip() for p in s.split(",") if p.strip()]
+    def parts_of(s: str) -> list[str]:
+        return [p.strip() for p in s.split(",") if p.strip()]
 
-    def known(p):
+    def known(p: str) -> str:
         if p in fig.parts:
             return p
         old = [q for q in fig.parts if q not in fig.stand_ins]
@@ -846,6 +885,7 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
         fail(f"{fig.id} has no part {p!r}" + (f" (did you mean {', '.join(near)}?)" if near else "") +
              f"; its parts are {', '.join(old[:24])}{'…' if len(old) > 24 else ''}")
 
+    diagram = DiagramId(fig.id)
     if verb in ("show", "hide", "quiet", "look"):
         ps = [known(p) for p in parts_of(rest)]
         if not ps or len(set(ps)) != len(ps):
@@ -853,14 +893,21 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
         if verb == "look" and len(ps) > LOOK_MOST:
             fail(f"a look at {len(ps)} parts; it holds at most {LOOK_MOST} at full strength, or it points at nothing: "
                  "look at the group that holds them, or at fewer")
-        return story.Change("f." + verb, fig.id, ",".join(ps), word=word, slow=slow)
+        typed_parts = tuple(PartName(p) for p in ps)
+        if verb == "show":
+            return Show(diagram, typed_parts, cue=word, slow=slow)
+        if verb == "hide":
+            return Hide(diagram, typed_parts, cue=word, slow=slow)
+        if verb == "quiet":
+            return Dim(diagram, typed_parts, cue=word, slow=slow)
+        return LightInDiagram(diagram, typed_parts, cue=word, slow=slow)
     if verb == "draw":
         ps = [known(p) for p in parts_of(rest)]
         bad = [p for p in ps if p not in fig.drawn]
         if not ps or bad:
             fail(f"{', '.join(bad) or 'nothing'}: {fig.id}.draw draws a line marked data-draw; "
                  f"its lines are {', '.join(fig.drawn) or 'none (mark a <line>, <polyline> or <path> data-draw)'}")
-        return story.Change("f.draw", fig.id, ",".join(ps), word=word, slow=slow)
+        return Draw(diagram, tuple(PartName(p) for p in ps), cue=word, slow=slow)
     if verb == "move":
         mm = re.fullmatch(rf"({story.NAME}) -> ({story.NAME})", rest)
         if not mm:
@@ -870,13 +917,14 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
             fail(f"{fig.id} has no place {mm[2]!r}; its places are {', '.join(fig.places) or 'none (a <rect data-place id=…>)'}, or home")
         if mm[2] != "home" and fig.parts[mm[1]] in list(fig.places[mm[2]].ancestors()):
             fail(f"{mm[2]} is inside {mm[1]}: a part cannot go to a place it carries")
-        return story.Change("f.move", fig.id, f"{mm[1]}>{mm[2]}", word=word, slow=slow)
+        to: PlaceName | Home = Home() if mm[2] == "home" else PlaceName(mm[2])
+        return MoveInDiagram(diagram, PartName(mm[1]), to, cue=word, slow=slow)
     if verb == "tint":
         mm = re.fullmatch(rf"({story.NAME}) (\w+)", rest)
         if not mm or mm[2] not in cast.TOKENS:
             fail(f"a tint is {form['tint'].replace('fig', fig.id)}, a colour of the film by name: {', '.join(cast.TOKENS)}")
         known(mm[1])
-        return story.Change("f.tint", fig.id, mm[1], mm[2], word=word, slow=slow)
+        return Tint(diagram, PartName(mm[1]), Colour(mm[2]), cue=word, slow=slow)
     mm = re.fullmatch(rf"({story.NAME}) \((.*)\)", rest)
     if not mm:
         fail(f"a write is {form['write'].replace('fig', fig.id)}")
@@ -887,7 +935,7 @@ def change(body: str, fig: Figure, word, fail) -> story.Change:
         fail(f"{fig.id}.write gives the text new words; to take it away, hide it")
     if gone := missing(mm[2], font_of(fig.parts[mm[1]])[0]):
         fail(f"{gone!r} is not in {font_of(fig.parts[mm[1]])[0]}, so it would be drawn as a box: write it in letters")
-    return story.Change("f.write", fig.id, mm[1], " ".join(mm[2].split()), word=word, slow=slow)
+    return Write(diagram, PartName(mm[1]), " ".join(mm[2].split()), cue=word, slow=slow)
 
 
 def names(fig: Figure) -> set[str]:
@@ -1067,19 +1115,53 @@ def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") 
             refuse(fig.id, got.parts[p].line, f"{p} would be seen before its sentence: mark it data-hidden=\"\"")
 
 
-def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later, look=None) -> list[story.Refusal]:
+def _in_diagram(d: Direction) -> bool:
+    """Whether a direction acts inside a diagram."""
+    match d:
+        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+            return True
+        case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
+            return False
+        case _ as never:
+            assert_never(never)
+
+
+def _tinted_colour(d: Direction) -> Colour | None:
+    """The colour a Tint direction introduces, or None for any other direction."""
+    match d:
+        case Tint(colour=colour):
+            return colour
+        case (Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+              | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Write()):
+            return None
+        case _ as never:
+            assert_never(never)
+
+
+def check_chapter(
+    plan: story.Plan,
+    beats_fig: Sequence[str],
+    sentences: Sequence[story.Sentence],
+    lines: Sequence[Sequence[int]],
+    beat_lines: Sequence[int],
+    intro_at: dict[str, int],
+    later: set[str],
+    look: cast.Look | None = None,
+) -> list[story.Refusal]:
     """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
     refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);
     `intro_at`: this chapter's term -> the sentence that introduces it; `later`: terms of later chapters."""
-    out, states, said = [], {}, set()
-    look = look or cast.look(plan)
+    out: list[story.Refusal] = []
+    states: dict[str, State] = {}
+    said: set[str] = set()
+    active_look = look or cast.look(plan)
 
-    def report(line, why):
+    def report(line: int, why: str) -> None:
         if why not in said:
             said.add(why)
             out.append(story.Refusal(line, why))
 
-    def early(fig, st, line, before, when):
+    def early(fig: Figure, st: State, line: int, before: int, when: str) -> None:
         for t, name in terms_shown(fig, st, [*later, *(t for t, j in intro_at.items() if j >= before)]):
             report(line, f"figure {fig.id}: {name} shows the term {t!r} {when}, before the sentence that introduces it; "
                          "mark it data-hidden and show it on that sentence")
@@ -1093,17 +1175,18 @@ def check_chapter(plan, beats_fig, sentences, lines, beat_lines, intro_at, later
         if not ks:
             continue
         early(fig, st, beat_lines[b], ks[0], "as the beat begins")
-        for why in problems(fig, st, look):
+        for why in problems(fig, st, active_look):
             report(beat_lines[b], f"figure {fid}, as the beat begins: {why}")
         for k in ks:
-            ch = [c for c in sentences[k].changes if c.verb.startswith("f.")]
-            for c in (c for c in ch if c.verb == "f.tint"):  # a tint brings its colour into the figure
-                for why in confused(names(fig) | {c.value}, look):
-                    report(lines[k][0], f"figure {fid}: {why}")
+            ch = [c for c in sentences[k].changes if _in_diagram(c)]
+            for c in ch:
+                if (colour := _tinted_colour(c)) is not None:  # a tint brings its colour into the figure
+                    for why in confused(names(fig) | {colour}, active_look):
+                        report(lines[k][0], f"figure {fid}: {why}")
             for j, c in enumerate(ch):  # every moment of the sentence, not only its end
                 st = apply(fig, st, c)
                 early(fig, st, lines[k][min(j, len(lines[k]) - 1)], k + 1, "in this sentence")
-            for why in problems(fig, st, look):
+            for why in problems(fig, st, active_look):
                 report(lines[k][-1], f"figure {fid}, at the end of this sentence: {why}")
             st = replace(st, lit=())
         states[fid] = st

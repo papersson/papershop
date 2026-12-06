@@ -6,11 +6,30 @@ lint the polisher runs reports what they excuse (tests/test_lint.py)."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import assert_never
 
 import numpy as np
 import pytest
 
 from film import cast, lint, screens, story, words
+from film.direction import (
+    Dim,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    Move,
+    MoveInDiagram,
+    Pose,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
 from film.pictures import stage
 from screen_scenes import PLANS, SCENES, WRONG
 
@@ -60,12 +79,26 @@ def _staged(name):
 _views = lint.views
 
 
-def _pointing(ch, drawings, k):
+def _pointing(ch: story.Chapter, drawings: dict[str, cast.Drawing], k: int) -> list[tuple[str, str, int | None]]:
     """The (window, field, word) a sentence points at on screens, if it points at nothing else."""
     cs = ch.sentences[k].changes
-    if not cs or any(c.verb != "point" or drawings[c.who.split(":")[0]].screen is None for c in cs):
+    if not cs:
         return []
-    return [(c.who, c.what, c.word) for c in cs]
+    out: list[tuple[str, str, int | None]] = []
+    for c in cs:
+        match c:
+            case Light(who=who, part=part, cue=cue):
+                if drawings[who.member].screen is None:
+                    return []
+                out.append((str(who), part, cue))
+            case (
+                Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
+                | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            ):
+                return []
+            case _ as never:
+                assert_never(never)
+    return out
 
 
 NAMES = sorted(SCENES)

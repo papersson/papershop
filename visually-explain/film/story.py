@@ -7,7 +7,39 @@ from __future__ import annotations
 
 import re
 import string
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, NoReturn, assert_never
+
+from . import direction
+from .direction import (
+    Dim,
+    Direction,
+    Dock,
+    Draw,
+    Exit,
+    Hide,
+    Hold,
+    Home,
+    InstanceName,
+    Light,
+    LightInDiagram,
+    Link,
+    Mark,
+    MemberId,
+    Move,
+    MoveInDiagram,
+    PartName,
+    Pose,
+    PoseName,
+    Show,
+    Tint,
+    Type,
+    Write,
+)
+
+if TYPE_CHECKING:
+    from . import figure, screens
 
 
 @dataclass(frozen=True)
@@ -45,20 +77,9 @@ class Plan:
     cast: dict[str, Member]
     code: dict[str, Code]
     heads: tuple[Head, ...]
-    screens: dict = field(default_factory=dict)  # id -> screens.Screen; each is also in cast, of size "screen"
-    figures: dict = field(default_factory=dict)  # id -> figure.Figure: a drawing that is the whole frame
+    screens: dict[str, screens.Screen] = field(default_factory=dict)  # id -> screens.Screen; each is also in cast, of size "screen"
+    figures: dict[str, figure.Figure] = field(default_factory=dict)  # id -> figure.Figure: a drawing that is the whole frame
     ways: tuple[str, ...] = ()  # the E line: the ways this film leads the eye (WAYS); none is the stage as it always was
-
-
-@dataclass(frozen=True)
-class Change:
-    verb: str  # "pose", "point", "move", "link", "exit", "type", "mark" or "hold"; a figure's: "f.show" … "f.write"
-    who: str = ""  # "tag", or "tag:guy" for a named second instance; empty for hold
-    what: str = ""  # pose name | part name | "table.slot2" or "home" | the other member | "1-3" | "2"
-                    # a figure's: its parts, "a,b" | "part>place" for a move
-    value: str = ""  # a short text the member shows with its pose; a figure's tint colour or written words
-    word: int | None = None  # index into Sentence.words it lands on; None starts with the sentence
-    slow: bool = False  # a figure's change written with "slowly": the stage gives it twice its time
 
 
 @dataclass(frozen=True)
@@ -66,7 +87,7 @@ class Sentence:
     text: str  # as spoken, term marks removed
     words: tuple[str, ...]  # text split into the words a change can land on; the voice times these
     introduces: tuple[str, ...]
-    changes: tuple[Change, ...]  # one or two
+    changes: tuple[Direction, ...]  # one or two
     beat: int  # index into Chapter.beats
 
 
@@ -372,8 +393,8 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
     return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures, tuple(one.get("E", ())))
 
 
-def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
-    word = None
+def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str], NoReturn]) -> Direction:
+    cue: direction.Cue = None
     m = re.search(r"\s@(\S+?)(?:#(\d+))?$", body)
     if m:
         body = body[:m.start()].rstrip()
@@ -383,14 +404,14 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         if not 1 <= nth <= len(hits):
             fail(f"@{m[1]}{'#' + m[2] if m[2] else ''}: the sentence has {len(hits) or 'no'} "
                  f"word{'s' if len(hits) != 1 else ''} {m[1]!r}; name one of its words")
-        word = hits[nth - 1]
+        cue = hits[nth - 1]
     if body == "hold":
-        return Change("hold", word=word)
+        return Hold(cue=cue)
     if body.split(".", 1)[0] in plan.figures:
         from . import figure
-        return figure.change(body, plan.figures[body.split(".", 1)[0]], word, fail)
+        return figure.change(body, plan.figures[body.split(".", 1)[0]], cue, fail)
 
-    def member(who):
+    def member(who: str) -> InstanceName:
         """who as declared. A writer shortens key_tag to tag: an unknown id is read as the one member whose id
         it begins or ends (between underscores), and refused when none or several are."""
         base, sep, name = who.partition(":")
@@ -398,40 +419,48 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
         hit = [base] if base in ids else [i for i in ids if base in (i.split("_")[0], i.split("_")[-1])]
         if len(hit) != 1:
             fail(f"{base!r} is not in the plan; the cast is {', '.join(ids + list(plan.figures))}")
-        return hit[0] + sep + name
+        return InstanceName(MemberId(hit[0]), name if sep else None)
 
     if m := re.fullmatch(rf"({WHO}) -> (home|{WHO}(?:\.{NAME})?)", body):
-        who, what = member(m[1]), m[2]
-        if what != "home":
-            host, dot, part = what.partition(".")
-            host = member(host)
-            base, what = host.split(":")[0], host + dot + part
+        who = member(m[1])
+        raw_to = m[2]
+        to: Dock | Home
+        if raw_to == "home":
+            to = Home()
+        else:
+            host_raw, _, part_raw = raw_to.partition(".")
+            host = member(host_raw)
             if host == who:
                 fail(f"{who} cannot move into itself")
-            parts = plan.cast[base].parts if base in plan.cast else ()
-            if part and part not in parts:
-                fail(f"{base} has no part {part!r}; its parts are {', '.join(parts) or 'none'}")
-        return Change("move", who, what, word=word)
+            parts = plan.cast[host.member].parts if host.member in plan.cast else ()
+            if part_raw and part_raw not in parts:
+                fail(f"{host.member} has no part {part_raw!r}; its parts are {', '.join(parts) or 'none'}")
+            to = Dock(host, PartName(part_raw) if part_raw else None)
+        return Move(who, to, cue=cue)
     if m := re.fullmatch(rf"({WHO}) -- ({WHO})", body):
-        return Change("link", member(m[1]), member(m[2]), word=word)
+        return Link(member(m[1]), member(m[2]), cue=cue)
     m = re.fullmatch(rf"({WHO})\.({NAME})(?: (\d+(?:-\d+)?))?(?: \((.*)\))?", body)
     if not m:
         fail("a change is: id.pose, id.pose (value), id -> other.part, id -> home, a -- b, id.exit, "
              "code.type 1-3, code.mark 2 or hold, then optionally @word")
     who, verb = member(m[1]), m[2]
-    base = who.split(":")[0]
+    base = who.member
     if verb in ("exit", "type", "mark") and m[4] is not None or verb == "exit" and m[3]:
         fail(f"{base}.{verb} takes {'nothing after it' if verb == 'exit' else 'line numbers only'}")
     if verb == "exit":
-        return Change("exit", who, word=word)
+        return Exit(who, cue=cue)
     if verb in ("type", "mark"):
         if base not in plan.code:
             fail(f"{base} is not a code block; only K blocks {verb}")
-        a, _, b = (m[3] or "").partition("-")
+        span = m[3] or ""
+        a, _, b = span.partition("-")
         n = len(plan.code[base].lines)
         if not a or (verb == "mark" and b) or not 1 <= int(a) <= int(b or a) <= n:
             fail(f"{base}.{verb} needs {'a line range like 1-3' if verb == 'type' else 'one line number'} within 1-{n}")
-        return Change(verb, who, m[3], word=word)
+        first, last = int(a), int(b or a)
+        if verb == "type":
+            return Type(who, first, last, span, cue=cue)
+        return Mark(who, first, cue=cue)
     if base in plan.code:
         fail(f"{base} is a code block: it can type, mark, exit, move or link, and has no poses")
     member_ = plan.cast[base]
@@ -444,33 +473,132 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail) -> Change:
             "" if m[3] else f", even where the plan writes it longer: show a shorter form of it on {base}" +
             (f", and the whole of it typed into a part of {', '.join(plan.screens)} (up to {SCREEN_VALUE})"
              if plan.screens and base not in plan.screens else "")))
-    return Change("pose" if verb in member_.poses else "point", who, verb, value, word)
+    if verb in member_.poses:
+        return Pose(who, PoseName(verb), value, cue=cue)
+    return Light(who, PartName(verb), value, cue=cue)
 
 
-def _who(c: Change) -> tuple[str, ...]:
-    return tuple(w for w in (c.who, c.what.split(".")[0] if c.verb in ("move", "link") else "") if w and w != "home")
+def _who(d: Direction) -> tuple[InstanceName, ...]:
+    """The stage instances a direction names (none for a hold or a diagram's direction)."""
+    match d:
+        case Pose(who=who) | Light(who=who) | Exit(who=who) | Type(who=who) | Mark(who=who):
+            return (who,)
+        case Move(who=who, to=to):
+            match to:
+                case Home():
+                    return (who,)
+                case Dock(host=host):
+                    return (who, host)
+                case _ as never_to:
+                    assert_never(never_to)
+        case Link(who=who, other=other):
+            return (who, other)
+        case (Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw()
+              | MoveInDiagram() | Tint() | Write()):
+            return ()
+        case _ as never:
+            assert_never(never)
 
 
-def _still(c: Change, plan: Plan, shown: dict, lit: set) -> bool:
+def _is_hold(d: Direction) -> bool:
+    """Whether a direction is a hold."""
+    match d:
+        case Hold():
+            return True
+        case (Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
+              | Show() | Hide() | Dim() | LightInDiagram() | Draw()
+              | MoveInDiagram() | Tint() | Write()):
+            return False
+        case _ as never:
+            assert_never(never)
+
+
+def _beat_owner(d: Direction) -> tuple[str, str] | None:
+    """(beat kind, subject name) for a non-hold direction: ("stage", member) or (diagram, diagram); None for Hold."""
+    match d:
+        case (Pose(who=who) | Light(who=who) | Move(who=who) | Link(who=who)
+              | Exit(who=who) | Type(who=who) | Mark(who=who)):
+            return ("stage", who.member)
+        case Hold():
+            return None
+        case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
+              | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+            return (diagram, diagram)
+        case _ as never:
+            assert_never(never)
+
+
+def _named_in(d: Direction) -> tuple[str, ...]:
+    """The declared member, code block or diagram ids a direction names."""
+    match d:
+        case Pose(who=who) | Light(who=who) | Exit(who=who) | Type(who=who) | Mark(who=who):
+            return (who.member,)
+        case Move(who=who, to=to):
+            match to:
+                case Home():
+                    return (who.member,)
+                case Dock(host=host):
+                    return (who.member, host.member)
+                case _ as never_to:
+                    assert_never(never_to)
+        case Link(who=who, other=other):
+            return (who.member, other.member)
+        case Hold():
+            return ()
+        case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
+              | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+            return (diagram,)
+        case _ as never:
+            assert_never(never)
+
+
+def _still(
+    d: Direction,
+    plan: Plan,
+    shown: dict[InstanceName, tuple[PoseName, str]],
+    lit: set[InstanceName],
+) -> bool:
     """True for a pose the member already shows while the last sentence already lit it: nothing on screen
     would move, so the change is dropped (and a sentence left with none is a hold). After another member
     was lit, the same pose still moves the light. A member comes on in its plan's first pose unless a pose
     brings it on."""
-    if c.verb == "exit":
-        shown.pop(c.who, None)
-        return False
-    if c.verb == "pose":
-        if shown.get(c.who) == (c.what, c.value) and c.who in lit:
-            return True
-        shown[c.who] = (c.what, c.value)
-    for who in _who(c):
-        if who.split(":")[0] in plan.cast:
-            shown.setdefault(who, (plan.cast[who.split(":")[0]].poses[0], ""))
+    match d:
+        case Exit(who=who):
+            shown.pop(who, None)
+            return False
+        case Pose(who=who, pose=pose, value=value):
+            if shown.get(who) == (pose, value) and who in lit:
+                return True
+            shown[who] = (pose, value)
+        case (Light() | Move() | Link() | Type() | Mark() | Hold()
+              | Show() | Hide() | Dim() | LightInDiagram() | Draw()
+              | MoveInDiagram() | Tint() | Write()):
+            pass
+        case _ as never:
+            assert_never(never)
+    for who in _who(d):
+        if who.member in plan.cast:
+            shown.setdefault(who, (PoseName(plan.cast[who.member].poses[0]), ""))
     return False
 
 
-def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True, excuse=frozenset(),
-                  pace: float = 1.0, on_disk: bool = False) -> Chapter:
+@dataclass
+class _Pending:
+    """A sentence being read inside `parse_chapter`, with its directions and line numbers."""
+    line: int
+    text: str
+    words: tuple[str, ...]
+    introduces: tuple[str, ...]
+    changes: list[Direction]
+    seen: int = 0
+    dropped: int = 0
+    where: list[int] = field(default_factory=list)
+
+
+def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True,
+                  excuse: frozenset[str] = frozenset(), pace: float = 1.0, on_disk: bool = False) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
@@ -484,43 +612,47 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
     head = plan.heads[n - 1]
     mine = {t.lower(): t for t in head.terms}
     later = {t.lower(): h.n for h in plan.heads[n:] for t in h.terms}
-    beats, sentences, marked, refusals, beat_lines = [], [], {}, [], []
-    shown = {}  # instance -> (pose, value) it shows now, once it is on screen in this chapter
-    pending = None  # the sentence being read: [line, text, words, introduces, changes, '>' lines seen, of them dropped,
-                    # the lines of its changes]
+    beats: list[str] = []
+    sentences: list[Sentence] = []
+    marked: dict[str, int] = {}
+    refusals: list[Refusal] = []
+    beat_lines: list[int] = []
+    shown: dict[InstanceName, tuple[PoseName, str]] = {}  # instance -> (pose, value) it shows now, once it is on screen in this chapter
+    pending: _Pending | None = None
     skip = False  # that sentence was refused, so its changes are not read
-    figs, cards, carded, said_at = [], [], False, []  # per beat its figure; cards (beat, text, line); per sentence its lines
+    figs: list[str] = []  # per beat its figure
+    cards: list[tuple[int, str, int]] = []  # (beat, text, line)
+    carded = False
+    said_at: list[list[int]] = []  # per sentence its lines
     lines = text.splitlines()
 
-    def close():
+    def close() -> None:
         if pending:
-            k, said, words, intro, changes, seen, dropped, where = pending
-            said_at.append(where or [k])
-            if not seen:
-                refusals.append(Refusal(k, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
-            elif not changes and dropped == seen:  # every change was one the picture already showed
-                changes.append(Change("hold"))
-                if intro:
-                    refusals.append(Refusal(k, f"the sentence that introduces {intro[0]!r} changes nothing on screen: "
-                                               "its member already shows that; give it another pose or value, or point at a part"))
-            sentences.append(Sentence(said, words, intro, tuple(changes), len(beats) - 1))
-            if len(sentences) > 1 and all(s.changes and s.changes[0].verb == "hold" for s in sentences[-2:]):
-                refusals.append(Refusal(k, "a second hold in a row leaves the picture still under two sentences; "
-                                           "change something on screen"))
+            said_at.append(pending.where or [pending.line])
+            if not pending.seen:
+                refusals.append(Refusal(pending.line, "a sentence needs a '>' line after it; write '> hold' if nothing changes"))
+            elif not pending.changes and pending.dropped == pending.seen:  # every change was one the picture already showed
+                pending.changes.append(Hold())
+                if pending.introduces:
+                    refusals.append(Refusal(pending.line, f"the sentence that introduces {pending.introduces[0]!r} changes nothing on screen: "
+                                                          "its member already shows that; give it another pose or value, or point at a part"))
+            sentences.append(Sentence(pending.text, pending.words, pending.introduces, tuple(pending.changes), len(beats) - 1))
+            if len(sentences) > 1 and all(s.changes and _is_hold(s.changes[0]) for s in sentences[-2:]):
+                refusals.append(Refusal(pending.line, "a second hold in a row leaves the picture still under two sentences; "
+                                                      "change something on screen"))
 
-    def long_beat():
+    def long_beat() -> None:
         here = [s for s in sentences if s.beat == len(beats) - 1]
-        named = {w.split(".")[0] for s in here for c in s.changes
-                 for w in (c.who, c.what if c.verb in ("move", "link") else "") if w and w != "home"}  # home is a place
-        shown = {w.split(":")[0] for w in named} & set(plan.screens)
-        drawn = sorted(w for w in named if w.split(":")[0] not in plan.screens)
-        if beats and shown and len(drawn) > MOST_BESIDE:
-            refusals.append(Refusal(beat_lines[-1], f"this beat shows {', '.join(sorted(shown))} beside {len(drawn)} drawn "
+        instances = {w for s in here for c in s.changes for w in _who(c)}
+        shown_screens = {w.member for w in instances if w.member in plan.screens}
+        drawn = sorted(str(w) for w in instances if w.member not in plan.screens)
+        if beats and shown_screens and len(drawn) > MOST_BESIDE:
+            refusals.append(Refusal(beat_lines[-1], f"this beat shows {', '.join(sorted(shown_screens))} beside {len(drawn)} drawn "
                                                     f"members and code blocks ({', '.join(drawn)}); beside a screen a beat "
                                                     f"names at most {MOST_BESIDE}, so the screen can be read: give the "
                                                     "others a beat of their own"))
-        if beats and len(shown) > MOST_SCREENS:
-            refusals.append(Refusal(beat_lines[-1], f"this beat shows {len(shown)} screens ({', '.join(sorted(shown))}); "
+        if beats and len(shown_screens) > MOST_SCREENS:
+            refusals.append(Refusal(beat_lines[-1], f"this beat shows {len(shown_screens)} screens ({', '.join(sorted(shown_screens))}); "
                                                     f"a beat shows at most {MOST_SCREENS}, so each can be read: "
                                                     "split it, one screen's work to a beat"))
         said = sum(len(s.words) for s in here)
@@ -528,7 +660,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {beat_limit}: "
                                                     "split it with a new B line"))
 
-    def card_problem(body, k):
+    def card_problem(body: str, k: int) -> None:
         from . import figure, screens
         if len(body.split()) > figure.CARD_WORDS:
             raise Refusal(k, f"a card of {len(body.split())} words; a card is a heading of at most {figure.CARD_WORDS}, "
@@ -545,7 +677,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             continue
         tag, body = line[0], line[2:].strip()
 
-        def fail(why):
+        def fail(why: str) -> NoReturn:
             raise Refusal(k, why)
 
         try:
@@ -574,7 +706,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 pending, skip = None, True
                 if not beats or carded:
                     fail("a sentence comes after its B line" + (" (a card stands between beats)" if carded else ""))
-                intro = []
+                intro: list[str] = []
                 for t in re.findall(r"\*([^*]+)\*", body):
                     low = t.lower()
                     term = mine.get(low) or mine.get(low.removesuffix("es")) or mine.get(low.removesuffix("s"))
@@ -605,32 +737,33 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     if _uses(said, t) and t not in marked:
                         fail(f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
                              f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
-                pending, skip = [k, said, words, tuple(intro), [], 0, 0, []], False
+                pending, skip = _Pending(k, said, words, tuple(intro), []), False
             else:
                 if not pending:
                     fail("a '>' line comes after its sentence")
-                pending[5] += 1
+                pending.seen += 1
                 fid = body.split(".", 1)[0] if body.split(".", 1)[0] in plan.figures else ""
                 most = FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES
-                if len(pending[4]) == most:
+                if len(pending.changes) == most:
                     fail(f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
                          f"{' in a figure beat' if most != MOST_CHANGES else ''}: give it a sentence of its own")
-                c = _change(body, plan, pending[2], fail)
-                if c.verb != "hold":
-                    if figs[-1] and figs[-1] != (fid or "stage"):
+                c = _change(body, plan, pending.words, fail)
+                if (owner := _beat_owner(c)) is not None:
+                    kind, subject = owner
+                    if figs[-1] and figs[-1] != kind:
                         fail(f"this beat shows {'the figure ' + figs[-1] if figs[-1] != 'stage' else 'the stage'}: a "
                              "beat that names a figure shows the figure and nothing else; give "
-                             f"{fid or c.who.split(':')[0]} a beat of its own")
-                    figs[-1] = fid or "stage"
-                pending[7].append(k)
+                             f"{subject} a beat of its own")
+                    figs[-1] = kind
+                pending.where.append(k)
                 if _still(c, plan, shown, {w for x in (sentences[-1].changes if sentences else ()) for w in _who(x)}):
-                    pending[6] += 1
+                    pending.dropped += 1
                     continue
-                if c.verb == "hold" and pending[4] or pending[4] and pending[4][0].verb == "hold":
+                if _is_hold(c) and pending.changes or pending.changes and _is_hold(pending.changes[0]):
                     fail("hold means nothing changes; it stands alone")
-                if c.verb == "hold" and pending[3]:
-                    fail(f"the sentence that introduces {pending[3][0]!r} shows nothing; the picture shows a term as it is said")
-                pending[4].append(c)
+                if _is_hold(c) and pending.introduces:
+                    fail(f"the sentence that introduces {pending.introduces[0]!r} shows nothing; the picture shows a term as it is said")
+                pending.changes.append(c)
         except Refusal as r:
             refusals.append(r)
     close()
@@ -650,7 +783,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
     if not lo_words <= count <= hi_words:
         refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, {prompt_lo} to {prompt_hi} words: "
                                      f"{'add' if count < lo_words else 'cut'} a sentence or two"))
-    figs = tuple("" if f == "stage" else f for f in figs)
+    beat_figs = tuple("" if f == "stage" else f for f in figs)
     intro_at = {t.lower(): k for k, s in enumerate(sentences) for t in s.introduces}
     for b, text_, k in cards:  # a card is on screen before the sentences of the beat it comes before
         first = next((j for j, s in enumerate(sentences) if s.beat >= b), len(sentences))
@@ -658,11 +791,11 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             if _uses(text_, t):
                 refusals.append(Refusal(k, f"the card shows {t!r} before the sentence that introduces it; say it "
                                            "another way, or put the card after that sentence's beat"))
-    if any(figs) and not refusals:
+    if any(beat_figs) and not refusals:
         from . import figure
-        refusals += [r for r in figure.check_chapter(plan, figs, sentences, said_at, beat_lines, intro_at, set(later))
+        refusals += [r for r in figure.check_chapter(plan, beat_figs, sentences, said_at, beat_lines, intro_at, set(later))
                      if not any(re.search(rf"\b{re.escape(x)}\b", r.reason) for x in excuse)]
-    chapter = Chapter(n, tuple(beats), tuple(sentences), figs if any(figs) else (),
+    chapter = Chapter(n, tuple(beats), tuple(sentences), beat_figs if any(beat_figs) else (),
                       tuple((b, t) for b, t, _ in cards))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
         try:
@@ -681,9 +814,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
 
 
 def named(chapter: Chapter) -> set[str]:
-    """The cast members and code blocks a chapter's changes name."""
-    return {w.split(":")[0].split(".")[0] for s in chapter.sentences for c in s.changes
-            for w in (c.who, c.what if c.verb in ("move", "link") else "") if w and w != "home"}
+    """The cast members, code blocks and diagrams a chapter's directions name."""
+    return {m for s in chapter.sentences for d in s.changes for m in _named_in(d)}
 
 
 def check_cast(plan: Plan, used: list[set[str]]) -> None:
