@@ -30,6 +30,7 @@ audience.txt      who watches, when `make` was told (`--audience`); `redo` write
 request.txt       the request as `make` was given it; `render` holds a one-chapter film to it
 source.txt        the text of `--source`, when `make` was given one, for facts to be checked against
 voice.txt         the film's voice when `--voice` was given (`local` or `elevenlabs <preset|id> …`)
+floor.txt         the film's type floor in pixels at 1080p (`48` for new films; absent means legacy `34`)
 elevenlabs_cache/ paid ElevenLabs JSON answers, keyed by voice id and request body so nothing pays twice
 ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
@@ -137,7 +138,22 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   What each way does is under "What the stage decides".
 - `C id | what it stands for | parts | poses | size` with size `small`, `medium` or `wide`. Two to six
   members. Every part that moves on its own is its own part. Parts double as places other members
-  can go.
+  can go. If `what it stands for` quotes a phrase (`the search query "fix flat tyre"`), that phrase is
+  the member's standing name (`story.standing_name`): quote only the member's own on-screen words, never
+  a term being described. Its drawing must include a `label` box (`cast.parse_drawing` refuses a missing
+  `label` with `missing_part`), and the label shows the standing name from first appearance for as long
+  as the member stays, with any written value beside it rather than replacing it. If a C line quotes
+  more than one phrase, the first non-empty quoted phrase is the standing name. In a 48 px film, a
+  member with standing words is never laid out smaller than its words need: the stage decides the
+  effective size class, raising `small` to `medium` (over 9 characters) or `wide` (over 17 characters)
+  automatically; only when no class fits (over 33 characters) is the plan refused (`unreadable_text`).
+  When a value written to a member's label exactly repeats the name the label actually displays
+  (`" ".join(value.split()).casefold()` equality), it is dropped silently at that label rather than
+  shown twice (and before the 14-character limit on a standing-named member without `:name`, dropping
+  the value on a pose and collapsing whitespace on a part direction so a redundant padded value passes
+  and is suppressed at the label); containment never drops a value, values on separate non-label parts
+  are kept, and `id:name` instances compare against their own displayed name rather than the C line's
+  standing words. A member whose line quotes nothing behaves as before.
 - `K id language`, then the code, each line indented by one space. Optional. A code block is a stock
   cast member with the verbs `type` and `mark`.
 - `W id | what it stands for | app`, then the screen's lines, each indented by one space. Optional. A
@@ -197,6 +213,53 @@ few would be left or an H line names it (`story.trimmed`), since a writer sent b
 a turn on a sentence the film does not need. A member named like a word of the changes (`home`, `hold`).
 What code can repair is not sent back: a browser named another way (`Browsers`, `Chrome`); another kind
 of application (a spreadsheet, a desktop) is refused, since `excel` and `windows` are one vendor's.
+In `film make` and `film redo` (including `redo` on films with figures, and again after `grow` before
+writing any grown SVG), each candidate chapter is staged in memory inside the writer's repair loop
+(three rounds via `WRITERS = 3`, each a writer — and its hedge when slow — with one repair turn, and
+no second outer retry loop). Each whole validation (waiting for drawings, speech, staging, and
+`Lints.keep` in the figure redo path) is bounded by one wall-clock deadline (`make.VALIDATE_WAIT`,
+180 s), failing with one line naming what it waited for. Local voice may stream sentences as they are
+written (free and cached), while paid voices are never called on candidate drafts; known gap: with
+ElevenLabs, candidate checks run on estimated word times before speech is bought, so a fault that only
+the real times produce is reported by `film lint`, not refused. In `film make`, `plan.txt` and
+`floor.txt` are written once the plan passes (and remain in the folder with `attempts.jsonl` if a
+chapter later gives up), while nothing is rendered and no refused chapter's `chN.txt` or newly drawn
+`cast/<id>.txt` is published; a refused or stopped `film redo` writes nothing to the folder (drawing
+cache included) beyond `attempts.jsonl`. Redo requires correcting existing visibility faults
+throughout the rewritten chapter, including untouched sentences. Prompts include the 48 px numbers and
+crowd limits only for films with the 48 px `floor.txt` record, while standing-name and hidden-part
+instructions go to all films. Three staged faults are refused by
+`stage.check_timeline` / `stage.timeline_faults`, which decide them directly from the staged timeline
+using the renderer's own functions (`presence`, `shifts`, `_label_words`, `_pieces`, `FADE`, `LINK`)
+as a single source of truth shared with `film lint`: lighting a hidden or absent part
+(`lit_hidden_part`), moving to a hidden or absent target or linking to an absent member
+(`hidden_target`), and lighting a label part that has no words at that moment (`lit_empty_label`).
+Reading or staging text already on disk (`render`, `staged`, `from_disk`, `sheet`, `still`, `score`,
+`inspect`) does not refuse on these three so existing films keep rendering; `film lint` reports them
+on any film as findings with the same three rule ids. On `film make`, plans that declare `F` figures
+are validated at 48 px inside the plan repair loop before `plan.txt`, `floor.txt`, or `cast/<id>.svg`
+is published. Where the stage cannot fit all words on screen at a 48 px film's floor (`stage.FLOOR`,
+recorded in `floor.txt`) without shrinking, or where any visible stage-set text (label, member value
+pill, part value pill, numbered-part number, or code line) overlaps another text or leaves its view
+frame after pose, docking, and camera transforms, `stage.stage` refuses (`unreadable_text`) and tells
+the writer to remove things (fewer members on screen at once, shorter words, removing values or
+numbered parts, or a larger size class), never to shrink. Across five real `film make` runs with the
+defaults (`vs1`–`vs5`), writers always repaired hidden-part and empty-label refusals in one turn,
+whereas refusing layout shortfalls forever caused `make` to give up with no film (vs1, vs2, and vs5
+after 214 s; vs4 needed 15 attempts and 204 s). To guarantee a film is always made, `unreadable_text`
+from stage layout at 48 px gets one repair turn: it is refused on the writer's first answer as before,
+and if the repair turn stages with no refusal other than layout shortfalls between `TEXT_MIN` (34 px)
+and 48 px (never overlapping, clipping, or leaving the frame), the chapter is accepted via an explicit
+`allow_shortfall=True` parameter on `stage.stage` (never a global). Every accepted shortfall is
+recorded on the accepted attempt in `attempts.jsonl`, reported by `film lint` under `unreadable_text`
+(naming member, beat, and pixel size; classified under `"look"` in `score.RULES`), and announced by
+`make` as one line per affected chapter (`chapter N: K labels under 48 px (...): see film lint`).
+Every later staging of an accepted folder (`render`, `redo`, `lint`, `sheet`, `still`, `inspect`,
+`score`) passes `allow_shortfall=True` explicitly so `film render` always succeeds and produces the
+exact same frames as `make`. Stage text below `TEXT_MIN` (34 px), overlapping or out-of-frame text,
+writer-drawn figures with text under 48 px, and the three visibility/empty-label faults
+(`lit_hidden_part`, `hidden_target`, `lit_empty_label`) remain hard refusals on both first and repair
+turns.
 
 ## What the stage decides (and nobody writes)
 
@@ -207,10 +270,38 @@ of application (a spreadsheet, a desktop) is refused, since `excel` and `windows
   sentence put on one of its parts) are part of the member, not callouts: they stay while it does,
   until a later value replaces them. A value shown as a pill under a member with no label lasts its beat.
 - **Words on their things.** A member with a label has its words in it, never beside it: an instance's
-  name (`card:dog` says dog) with its latest value, or a member's latest value. No words are set under
-  34 px of font at 1080p (`TEXT_MIN`: a phone shows the frame at a third, 11 px); where they would be,
-  the stage grows the member, then its host, before anything else. A part's words sit against the
-  part, on the side away from the member's middle.
+  name (`card:dog` says dog) or a member's standing name from quoted words in its C line (`"fix flat
+  tyre"`) with its latest value beside it, or a member's latest value when it has neither. Films made
+  with `film make` record `48` in `floor.txt` (`stage.FLOOR`, read once per command by
+  `stage.read_floor` / `make.folder_floor` and passed to the stage, the figure check and lint): no
+  stage-set words or figure texts are under 48 px at 1080p (labels, value pills, part numbers, part
+  words, code panels, title cards; a phone shows the frame at a third, 16 px); where words would fall
+  below 48 px, the stage raises a member's size class automatically (`small` -> `medium` -> `wide`:
+  the stage decides, nobody writes it), grows the member, then its host; when a crowded row still
+  cannot fit inside `SAFE` with `GUTTER`, `_layout` tries `_layout_tight` in order — first using the
+  frame's spare margins (`TIGHT_MARGIN`, 28x18 px) and tighter gaps (`TIGHT_GAP`, 20 px) in a single
+  row (growing short bands like a `wide` member into spare height up to `TIGHT_GROW_H`), and if a
+  single row still cannot meet every need, splitting across two rows (contiguous splits first, then
+  order-preserving two-row partitions when arrival order interleaves tall and short members) — before
+  stepping out any member that the beat's sentences neither name nor point at and that only stays over
+  from an earlier beat (including code blocks and unnamed host-with-guest groups), and refuses
+  (`unreadable_text`) on the first attempt if words still cannot fit at 48 px without overlapping or
+  leaving the frame. When called with `allow_shortfall=True` (on the writer's repair turn and on
+  subsequent stagings of an accepted film), `reframe` lays the beat out at the largest size from 47 px
+  down to `TEXT_MIN` (34 px) that fits without overlap or clipping (relaxing unfulfillable host-spread
+  needs if necessary while still checking actual rendered text overlap, bounds, and the 34 px floor),
+  attaches every resulting `< 48 px` `Shortfall` to `Timeline.shortfalls`, and still refuses anything
+  that drops below 34 px, overlaps, or leaves the frame. Resting guests (`a -> host.part`) currently
+  keep their existing guest sizing (and are recorded as shortfalls if their words fall between 34 and
+  48 px). A folder
+  without `floor.txt` keeps the legacy numeric sizing (`TEXT_MIN 34`, `VALUE_FONT 40`,
+  `NUMBER_FONT 40`, lint's `LEAST_TEXT 34`, figure check at `34`) only so films made before
+  8 December 2026 render as they did; standing names and the three visibility/empty-label lint findings
+  apply to every film, and changed source may invalidate caches. Application windows keep their own
+  rule in every film (`SCREEN_TYPE 18`, `LEAST_SCREEN 18`): a window's text is read in its close shot
+  at about 50 px, and a 1600-unit window cannot reach 48 px in a wide shot.
+  Legibility sizing (`_legible`) counts standing words plus every written value. A part's words sit
+  against the part, on the side away from the member's middle.
 - **Pieces arrive one at a time.** A part some pose hides that a sentence names (`chain.bead_two
   (valine)`) shows from that sentence on, whatever the pose says, and never before.
 - **Things rest apart.** Members resting in one part sit side by side along its longer side in the order
@@ -382,8 +473,9 @@ drawn and each place dashed in the accent.
   window looks like itself on any film's ground, as a screen does, and is still named, never a hex. A name is a
   role, not a hue: `accent` is "this one" and is another hue in every film (`cast.vary`), so it never stands for a
   colour the subject has (red light, a green leaf): that is a hue name's (`red` … `violet`), and nothing else is.
-- **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under `stage.TEXT_MIN`
-  (34 px) at the size it is shown, and reads well on a phone from about 48 px; measured by the font's own
+- **Type**: one `<text>` is one line in one style, Geist or Geist Mono, never under the film's floor
+  (48 px in new films via `stage.FLOOR`, 34 px in legacy folders without `floor.txt` via
+  `stage.TEXT_MIN`) at the size it is shown; measured by the font's own
   advances (`screens.advance`), every character one the font has (its Unicode subscripts too: H₂O).
 - **What a text is on**, judged from the geometry as drawn, its letters from their capitals' tops to their
   baseline: on the paper, or wholly on one solid shape (a wash, `fill-opacity` under 1, is the blend it

@@ -1,0 +1,27 @@
+# drawn for: night
+part doc_b pivot 100 105
+ poly 40 30 140 30 160 50 160 180 40 180 f=accent2
+ pline 140 30 140 50 160 50
+ part text pivot 100 98
+  label 50 70 100 54
+ end
+ part shared_word pivot 76 132 hidden
+  rect 50 129 52 7 r3
+ end
+ part vector_tag pivot 100 166 hidden
+  line 70 166 130 166 s=muted
+  line 100 142 100 172 s=muted
+  line 100 166 82 142
+  poly 78 137 88 144 80 148
+  circle 100 166 3
+ end
+ part score_tag pivot 36 34 hidden
+  circle 36 34 18
+  arc 36 34 12 180 360 s=muted
+  path M36 34 L24 34 A12 12 0 0 1 26.3 27 Z
+ end
+end
+pose waiting
+pose encoded | vector_tag o=1
+pose keyword_lit | vector_tag o=1 | shared_word o=1
+pose scored | vector_tag o=1 | shared_word o=1 | score_tag o=1 s=accent

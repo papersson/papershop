@@ -52,6 +52,25 @@ class Member:
     size: str  # "small", "medium" or "wide"
 
 
+_QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
+
+
+def standing_name(member: Member) -> str:
+    """The first quoted phrase in a cast member's description, or '' when it quotes nothing."""
+    for m in _QUOTED.finditer(member.stands_for):
+        phrase = str(m.group(0))[1:-1].strip()
+        if phrase:
+            return phrase
+    return ""
+
+
+def redundant_value(value: str, displayed_name: str) -> bool:
+    """Whether `value` is an exact repetition of `displayed_name` (whitespace and case aside)."""
+    v = " ".join(value.split()).casefold()
+    n = " ".join(displayed_name.split()).casefold()
+    return bool(v) and v == n
+
+
 @dataclass(frozen=True)
 class Code:
     id: str
@@ -116,10 +135,13 @@ REFUSAL_IDS: dict[str, str] = {
     "empty_declaration": "A declared member, code block, window, or diagram lacks required lines, parts, or poses.",
     "empty_text": "A diagram text element or write direction has no words.",
     "frozen": "Two consecutive sentences hold with no visual change.",
+    "hidden_target": "A direction moves or links to a drawing part or member that is hidden or absent at that moment.",
     "hold_not_alone": "A hold direction is combined with another direction on the same sentence.",
     "invisible_new_part": "An added diagram part has opacity under 1 or draws nothing visible.",
     "kept_lost": "A redo dropped or moved directions or title cards from unchanged sentences.",
     "line_out_of_range": "A type or mark direction names code line numbers outside the code block.",
+    "lit_empty_label": "A direction lights a label part that has no words at that moment.",
+    "lit_hidden_part": "A direction lights a drawing part that is hidden at that moment.",
     "malformed_geometry": "A diagram shape's points or path data cannot be parsed or has zero length.",
     "malformed_name": "A declared identifier is not lower_snake or uses a reserved word.",
     "malformed_number": "A numeric coordinate or attribute is not a finite number within bounds.",
@@ -161,7 +183,7 @@ REFUSAL_IDS: dict[str, str] = {
     "unknown_size": "A cast member declares a size other than small, medium, or wide.",
     "unmarked_term": "A chapter never marks a term it owns with *term*.",
     "unmatched_star": "A sentence contains an unmatched asterisk instead of a *term* pair.",
-    "unreadable_text": "Text in a diagram is too small, overlapped, on an edge or gradient, or lacks contrast.",
+    "unreadable_text": "Text in a diagram or on stage is too small, overlapped, on an edge or gradient, or lacks contrast.",
     "unsayable": "A sentence contains notation or a long number the voice cannot say cleanly.",
     "unshown_new_part": "A chapter names a new diagram part without showing it on any sentence.",
     "unshown_term": "A sentence that introduces a term makes no visual change on screen.",
@@ -193,6 +215,8 @@ class Refusal(ValueError):
         self.reason: str = reason
         self.id: str = id
         self.items: tuple[Refusal, ...] = (self,)
+        self.text: str = ""
+        self.repeated: str = ""
 
     @classmethod
     def combine(cls, refusals: list[Refusal]) -> Refusal:
@@ -341,7 +365,13 @@ def check_request(request: str, chapters: list[Chapter]) -> None:
                          "mechanism early on, so the film is heard to be about them", "missing_request_words")
 
 
-def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None) -> Plan:
+def parse_plan(
+    text: str,
+    chapters: int,
+    drawings: dict[str, str] | None = None,
+    *,
+    text_min: int | None = None,
+) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
@@ -399,7 +429,21 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, f"{sorted(set(parts) & set(poses))} is both a part and a pose of {cid}", "part_pose_clash")
             if f[4] not in SIZES:
                 raise Refusal(k, f"size {f[4]!r} is not one of {', '.join(SIZES)}", "unknown_size")
-            cast[cid] = Member(cid, f[1], parts, poses, f[4])
+            member_cand = Member(cid, f[1], parts, poses, f[4])
+            if text_min is not None:
+                from .pictures import stage as stage_
+                if text_min > stage_.TEXT_MIN and (standing := standing_name(member_cand)):
+                    raised = stage_.size_for_words(f[4], standing, text_min)
+                    if raised is None:
+                        max_chars = stage_.max_standing_chars(text_min)
+                        raise Refusal(
+                            k,
+                            f"{cid}'s standing words {standing!r} ({len(standing)} characters) are too long "
+                            f"to fit at {text_min} px in any size class: at most {max_chars} characters",
+                            "unreadable_text",
+                        )
+                    member_cand = Member(cid, f[1], parts, poses, raised)
+            cast[cid] = member_cand
         elif tag == "K":
             m = re.fullmatch(rf"({NAME}) (\S+)", body)
             if not m:
@@ -451,7 +495,7 @@ def parse_plan(text: str, chapters: int, drawings: dict[str, str] | None = None)
                 raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder", "missing_diagram_file")
             from . import cast as cast_  # the film's look, when the plan has said it, so colours are read in it
             look = cast_.look(Plan(one["T"], "", "", one["L"], {}, {}, ())) if "T" in one and "L" in one else None
-            figures[f[0]] = figure.parse(f[0], f[1], drawing_map[f[0]], look)
+            figures[f[0]] = figure.parse(f[0], f[1], drawing_map[f[0]], look, text_min=text_min)
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m is not None else []
@@ -564,6 +608,16 @@ def _change(body: str, plan: Plan, words: tuple[str, ...], fail: Callable[[str, 
         fail("unknown_pose", f"{base} has no pose or part {verb!r}; its poses are {', '.join(member_.poses)}, "
              f"its parts {', '.join(member_.parts)}")
     value, most = m[4] or "", SCREEN_VALUE if base in plan.screens else MOST_VALUE
+    if (
+        value
+        and base not in plan.screens
+        and who.name is None
+        and redundant_value(value, standing_name(member_))
+    ):
+        if verb in member_.poses:
+            value = ""
+        else:
+            value = " ".join(value.split())
     if m[3] or len(value) > most:  # a long value on a drawing, even one the plan wrote: say what to do instead
         fail("value_too_long", f"the value ({value or m[3]}) must be in brackets and at most {most} characters" + (
             "" if m[3] else f", even where the plan writes it longer: show a shorter form of it on {base}" +
@@ -694,7 +748,8 @@ class _Pending:
 
 
 def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True,
-                  excuse: frozenset[str] = frozenset(), pace: float = 1.0, on_disk: bool = False) -> Chapter:
+                  excuse: frozenset[str] = frozenset(), pace: float = 1.0, on_disk: bool = False,
+                  *, text_min: int | None = None) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
@@ -889,7 +944,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                                            "another way, or put the card after that sentence's beat", "early_term"))
     if any(beat_figs) and not refusals:
         from . import figure
-        refusals += [r for r in figure.check_chapter(plan, beat_figs, sentences, said_at, beat_lines, intro_at, set(later))
+        refusals += [r for r in figure.check_chapter(plan, beat_figs, sentences, said_at, beat_lines, intro_at, set(later), text_min=text_min)
                      if not any(re.search(rf"\b{re.escape(x)}\b", r.reason) for x in excuse)]
     chapter = Chapter(n, tuple(beats), tuple(sentences), beat_figs if any(beat_figs) else (),
                       tuple((b, t) for b, t, _ in cards))
@@ -921,7 +976,7 @@ def check_cast(plan: Plan, used: list[set[str]]) -> None:
         raise Refusal(0, f"no chapter uses {', '.join(idle)}; use each cast member or leave it out of the plan", "unused_member")
 
 
-def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
+def trimmed(plan: Plan, used: list[set[str]], *, text_min: int | None = None) -> Plan:
     """The plan without the members no chapter uses (`named` of each), as plan.txt will read it back. A member
     the chapters told their story without costs a drawing nobody sees; sending the writer back to fit it in
     costs a turn and a sentence that serves the plan, not the film. When what is left is no plan (too few
@@ -939,7 +994,7 @@ def trimmed(plan: Plan, used: list[set[str]]) -> Plan:
     left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
                 keep(plan.screens), keep(plan.figures), plan.ways)
     try:
-        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()})
+        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()}, text_min=text_min)
     except Refusal:
         check_cast(plan, used)
         raise

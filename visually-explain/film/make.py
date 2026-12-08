@@ -26,7 +26,7 @@ import threading
 import time
 import traceback
 from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, as_completed, wait as wait_futures
 from pathlib import Path
 from typing import Literal, NoReturn, assert_never, overload
 
@@ -60,6 +60,9 @@ from .pictures import frames, stage
 DRAWER, STANDBY = "opus", "sonnet"  # opus draws best; sonnet is the second attempt for a late drawing
 LATE = 25.0  # s: an opus drawing takes 15 to 22 s, so one still going at 25 is stuck, not slow
 DRAWING = (Path(__file__).parent / "prompts" / "drawing.md").read_text()
+DRAWING_FLOOR_48 = (
+    " All words on screen are set at 48 px or larger, so a tight label makes the whole member too wide to fit beside others."
+)
 
 
 def say(line: str) -> None:
@@ -204,12 +207,14 @@ class Film:
         voice: words.VoiceConfig = words.LOCAL,
         f: Folder | None = None,
         command: folder.Command | None = None,
+        text_min: int = stage.TEXT_MIN,
     ) -> None:
         self.f = f if f is not None else Folder(root)
         self.steps: dict[str, tuple[float, float, list[str], bool]] = {}
         self.drawings: dict[tuple[story.Member, str], asyncio.Task[tuple[str, cast.Drawing]]] = {}
         self._step_names: dict[object, str] = {}
         self.command: folder.Command | None = command
+        self.text_min: int = text_min
         self.speaker, self.voice = Speaker(self.f, voice), voice
         self.plan: story.Plan | None = None
         self.look: cast.Look | None = None
@@ -218,6 +223,7 @@ class Film:
         self.every: tuple[Direction, ...] = ()  # every chapter's changes, once all are known (render): windows are laid out once a film
         self.window_sizes: dict[str, dict[str, object]] | None = None
         self.chapter_sizes: dict[int, dict[str, dict[str, object]]] = {}
+        self.chapter_shortfalls: dict[int, tuple[stage.Shortfall, ...]] = {}
         self.chapter_ready: dict[
             int,
             tuple[
@@ -361,11 +367,16 @@ class Film:
                 work: Awaitable[tuple[str, cast.Drawing]] = asyncio.to_thread(lambda: ("\n".join(sc.source) + "\n", screens.drawing(sc)))
                 meta = {"cached": True, "reason": "screen typeset from plan"}
             elif text is None:
-                work = (
-                    drawing(self.f, member, plan, command=self.command)
-                    if self.command is not None and _accepts_kw(drawing, "command")
-                    else drawing(self.f, member, plan)
-                )
+                pass_cmd = self.command is not None and _accepts_kw(drawing, "command")
+                pass_floor = self.text_min != stage.TEXT_MIN and _accepts_kw(drawing, "text_min")
+                if pass_cmd and pass_floor:
+                    work = drawing(self.f, member, plan, command=self.command, text_min=self.text_min)
+                elif pass_cmd:
+                    work = drawing(self.f, member, plan, command=self.command)
+                elif pass_floor:
+                    work = drawing(self.f, member, plan, text_min=self.text_min)
+                else:
+                    work = drawing(self.f, member, plan)
                 meta = {"cached": False, "reason": "drawn by model"}
             else:
                 k = self.f.drawing_key(text, member)
@@ -393,8 +404,10 @@ async def drawing(
     m: story.Member,
     plan: story.Plan,
     command: folder.Command | None = None,
+    text_min: int = stage.TEXT_MIN,
 ) -> tuple[str, cast.Drawing]:
-    prompt = f"{DRAWING}\n\n{cast.brief(m, plan)}"
+    floor_note = DRAWING_FLOOR_48 if text_min > stage.TEXT_MIN else ""
+    prompt = f"{DRAWING.replace('{floor_note}', floor_note)}\n\n{cast.brief(m, plan)}"
     mark = cast.drawn_for(cast.look(plan))  # kept with the drawing: the manner it was drawn in (lint's `manner`)
 
     type _DrawOutcome = tuple[int, str, str, cast.Drawing, writers.Timing, tuple[story.Refusal, ...]]
@@ -479,6 +492,9 @@ class Reading:
             return  # what the parser would refuse is left to it
         split = lambda s: tuple(x.strip() for x in s.split(",") if x.strip())
         m = story.Member(f[0], f[1], split(f[2]), split(f[3]), f[4])
+        if self.film.text_min > stage.TEXT_MIN and (standing := story.standing_name(m)):
+            if (raised := stage.size_for_words(m.size, standing, self.film.text_min)) is not None:
+                m = dataclasses.replace(m, size=raised)
         self.cast[m.id] = m
         # Members not yet read are missing from this brief: the drawing cannot wait for them.
         self.film.draw(m, story.Plan(self.one["T"], self.one["R"], self.one["X"], self.one["L"], dict(self.cast), {}, ()))
@@ -488,9 +504,15 @@ WRITERS = 3  # fresh writers, each with its repair turn, before a plan or a chap
 
 
 def warning(r: story.Refusal) -> str:
-    """The one sentence the last fresh writer is told: what the writer before it was refused for, in the parser's
-    words (at most their first two lines)."""
+    """The sentence a fresh writer is told: what the writer before it was refused for, in the parser's
+    words (at most their first two lines). When the previous writer's repair repeated the same fault on
+    the same beat, say so in the first sentence."""
     said = " ".join(x.strip() for x in str(r).strip().splitlines()[:2])
+    if r.repeated:
+        return (
+            f"This is the same fault as before: {r.repeated}. "
+            f"A writer before you was refused for this twice, so change the structure instead of repeating it: {said}"
+        )
     return f"A writer before you was refused for this, after its repair, so do not write it that way: {said}"
 
 
@@ -500,13 +522,15 @@ def once_more[T](
     recorder: folder.AttemptRecorder | None = None,
 ) -> T:
     """A refused repair gets a fresh writer, and that one's refused repair one more: a film is not lost to two bad
-    answers. call(warn, record) writes; the last writer is called with warn, the sentence naming what the one before
-    it was refused for. Refused three times, the last Refusal is raised."""
+    answers. call(warn, record) writes; the last writer (or the next writer after a repeated fault on the same beat)
+    is called with warn, the sentence naming what the one before it was refused for. Refused three times, the last
+    Refusal is raised."""
     last: story.Refusal | None = None
     for k in range(1, WRITERS + 1):
         try:
+            warn = warning(last) if last is not None and (k == WRITERS or bool(last.repeated)) else ""
             return call(
-                warning(last) if k == WRITERS and last is not None else "",
+                warn,
                 recorder.for_writer(k) if recorder is not None else None,
             )
         except story.Refusal as e:
@@ -514,6 +538,35 @@ def once_more[T](
             log({"what": what, "writer": k, "refused after repair": str(e)})
     assert last is not None
     raise last
+
+
+def _drawing_in_memory(f: Folder, text: str, member: story.Member) -> cast.Drawing:
+    """Compile a drawing without writing `.cache/drawings/<k>.pickle` on a cache miss."""
+    return f.drawing(text, member, cache=False) if _accepts_kw(f.drawing, "cache") else f.drawing(text, member)
+
+
+def _ready_drawings(film: Film, plan: story.Plan) -> dict[str, cast.Drawing]:
+    """Already-compiled cast drawings available for the chapter prompt's hidden-part listing."""
+    out: dict[str, cast.Drawing] = {}
+    for cid, m in plan.cast.items():
+        if cid in plan.screens:
+            continue
+        task = film.drawings.get((m, plan.look))
+        if task is not None and task.done() and not task.cancelled():
+            try:
+                if task.exception() is None:
+                    _, d_done = task.result()
+                    out[cid] = d_done
+                    continue
+            except (asyncio.InvalidStateError, asyncio.CancelledError):
+                pass
+        drawn_path = film.f / f"cast/{cid}.txt"
+        if drawn_path.is_file():
+            try:
+                out[cid] = _drawing_in_memory(film.f, drawn_path.read_text(), m)
+            except (OSError, story.Refusal):
+                continue
+    return out
 
 
 def _call_plan(
@@ -524,8 +577,18 @@ def _call_plan(
     audience: str | None,
     warn: str,
     record: folder.AttemptRecorder | None,
+    *,
+    text_min: int | None = None,
 ) -> tuple[story.Plan, str]:
     use_record = record is not None and _accepts_kw(writers.plan, "record")
+    if text_min is not None and _accepts_kw(writers.plan, "text_min"):
+        if use_record and warn:
+            return writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience, warn=warn, record=record, text_min=text_min)
+        if use_record:
+            return writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience, record=record, text_min=text_min)
+        if warn:
+            return writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience, warn=warn, text_min=text_min)
+        return writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience, text_min=text_min)
     if use_record and warn:
         return writers.plan(request, minutes, source, log=log, on_line=on_line, audience=audience, warn=warn, record=record)
     if use_record:
@@ -548,55 +611,127 @@ def _call_chapter(
     previous: str | None = None,
     keep: Callable[[str, story.Chapter, story.Plan], None] | None = None,
     pace: float | None = None,
+    text_min: int | None = None,
+    validate: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    repair_validate: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = None,
+    drawings: dict[str, cast.Drawing] | None = None,
+    prev_fault: tuple[story.Refusal, str] | None = None,
 ) -> tuple[story.Chapter, str]:
+    if _accepts_kw(writers.chapter, "validate") and (
+        validate is not None or repair_validate is not None or (text_min is not None and text_min != stage.TEXT_MIN)
+    ):
+        if _accepts_kw(writers.chapter, "repair_validate") and _accepts_kw(writers.chapter, "drawings") and _accepts_kw(writers.chapter, "prev_fault"):
+            return writers.chapter(
+                plan,
+                n,
+                log=log,
+                on_line=on_line,
+                request=request or "",
+                audience=audience,
+                grow=grow,
+                previous=previous,
+                keep=keep,
+                warn=warn,
+                pace=1.0 if pace is None else pace,
+                record=record,
+                text_min=text_min,
+                validate=validate,
+                drawings=drawings,
+                prev_fault=prev_fault,
+                repair_validate=repair_validate,
+            )
+        if _accepts_kw(writers.chapter, "drawings") and _accepts_kw(writers.chapter, "prev_fault"):
+            return writers.chapter(
+                plan,
+                n,
+                log=log,
+                on_line=on_line,
+                request=request or "",
+                audience=audience,
+                grow=grow,
+                previous=previous,
+                keep=keep,
+                warn=warn,
+                pace=1.0 if pace is None else pace,
+                record=record,
+                text_min=text_min,
+                validate=validate,
+                drawings=drawings,
+                prev_fault=prev_fault,
+            )
+        return writers.chapter(
+            plan,
+            n,
+            log=log,
+            on_line=on_line,
+            request=request or "",
+            audience=audience,
+            grow=grow,
+            previous=previous,
+            keep=keep,
+            warn=warn,
+            pace=1.0 if pace is None else pace,
+            record=record,
+            text_min=text_min,
+            validate=validate,
+        )
     use_record = record is not None and _accepts_kw(writers.chapter, "record")
     if grow:
         if use_record and pace is not None and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, warn=warn, record=record)
-        if use_record and pace is not None:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, record=record)
-        if use_record and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, warn=warn, record=record)
-        if use_record:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, record=record)
-        if pace is not None and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, warn=warn)
-        if pace is not None:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace)
-        if warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, warn=warn)
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep)
-    if request is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, warn=warn, record=record)
+        elif use_record and pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, record=record)
+        elif use_record and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, warn=warn, record=record)
+        elif use_record:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, record=record)
+        elif pace is not None and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace, warn=warn)
+        elif pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, pace=pace)
+        elif warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep, warn=warn)
+        else:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, grow=True, previous=previous, keep=keep)
+    elif request is not None:
         if use_record and pace is not None and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, warn=warn, record=record)
-        if use_record and pace is not None:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, record=record)
-        if use_record and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, warn=warn, record=record)
-        if use_record:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, record=record)
-        if pace is not None and warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, warn=warn)
-        if pace is not None:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace)
-        if warn:
-            return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, warn=warn)
-        return writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience)
-    if use_record and pace is not None and warn:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, warn=warn, record=record)
-    if use_record and pace is not None:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, record=record)
-    if use_record and warn:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, warn=warn, record=record)
-    if use_record:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, record=record)
-    if pace is not None and warn:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, warn=warn)
-    if pace is not None:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace)
-    if warn:
-        return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, warn=warn)
-    return writers.chapter(plan, n, log=log, on_line=on_line, audience=audience)
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, warn=warn, record=record)
+        elif use_record and pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, record=record)
+        elif use_record and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, warn=warn, record=record)
+        elif use_record:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, record=record)
+        elif pace is not None and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace, warn=warn)
+        elif pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, pace=pace)
+        elif warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience, warn=warn)
+        else:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, request=request, audience=audience)
+    else:
+        if use_record and pace is not None and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, warn=warn, record=record)
+        elif use_record and pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, record=record)
+        elif use_record and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, warn=warn, record=record)
+        elif use_record:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, record=record)
+        elif pace is not None and warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace, warn=warn)
+        elif pace is not None:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, pace=pace)
+        elif warn:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience, warn=warn)
+        else:
+            res = writers.chapter(plan, n, log=log, on_line=on_line, audience=audience)
+    if validate is not None:
+        raw = writers.asides(res[1])[0] if grow else res[1]
+        used = writers.stand_ins(plan, new, text_min=text_min) if (grow and (new := figure.asked(raw, plan))) else plan
+        validate(raw, res[0], used)
+    return res
 
 
 async def check_facts(plan: story.Plan, chapter: story.Chapter) -> story.Chapter:
@@ -813,6 +948,232 @@ def _accepts_kw(fn: Callable[..., object], name: str) -> bool:
         return False
 
 
+def _stage_call(
+    ch: story.Chapter,
+    plan: story.Plan,
+    drawings: dict[str, cast.Drawing],
+    spoken: list[words.Spoken],
+    look: cast.Look,
+    every: Sequence[Direction] = (),
+    text_min: int = stage.TEXT_MIN,
+    *,
+    allow_shortfall: bool = False,
+) -> stage.Timeline:
+    pass_min = text_min != stage.TEXT_MIN and _accepts_kw(stage.stage, "text_min")
+    pass_sf = allow_shortfall and _accepts_kw(stage.stage, "allow_shortfall")
+    if pass_min and pass_sf:
+        return (
+            stage.stage(ch, plan, drawings, spoken, look, every, text_min=text_min, allow_shortfall=True)
+            if every
+            else stage.stage(ch, plan, drawings, spoken, look, text_min=text_min, allow_shortfall=True)
+        )
+    if pass_min:
+        return (
+            stage.stage(ch, plan, drawings, spoken, look, every, text_min=text_min)
+            if every
+            else stage.stage(ch, plan, drawings, spoken, look, text_min=text_min)
+        )
+    if pass_sf:
+        return (
+            stage.stage(ch, plan, drawings, spoken, look, every, allow_shortfall=True)
+            if every
+            else stage.stage(ch, plan, drawings, spoken, look, allow_shortfall=True)
+        )
+    return stage.stage(ch, plan, drawings, spoken, look, every) if every else stage.stage(ch, plan, drawings, spoken, look)
+
+
+def _format_shortfalls(chapter_n: int, shortfalls: Sequence[stage.Shortfall], text_min: int) -> str:
+    noun = "label" if len(shortfalls) == 1 else "labels"
+    details = ", ".join(f"{sf.member} {sf.size} px in beat {sf.beat}" for sf in shortfalls)
+    return f"chapter {chapter_n}: {len(shortfalls)} {noun} under {text_min} px ({details}): see film lint"
+
+
+def _parse_meta_shortfalls(raw: object) -> tuple[stage.Shortfall, ...]:
+    if not isinstance(raw, list):
+        return ()
+    out: list[stage.Shortfall] = []
+    for item in raw:
+        if (
+            isinstance(item, list)
+            and len(item) == 4
+            and isinstance(item[0], int)
+            and isinstance(item[1], str)
+            and isinstance(item[2], int)
+            and isinstance(item[3], str)
+        ):
+            out.append(stage.Shortfall(item[0], item[1], item[2], item[3]))
+    return tuple(out)
+
+
+def _estimate_spoken(ch: story.Chapter) -> list[words.Spoken]:
+    """Synthetic word timings for validating a candidate chapter before paying an external voice."""
+    out: list[words.Spoken] = []
+    for s in ch.sentences:
+        w = len(s.words)
+        step = 0.35
+        dur = max(1.0, w * step)
+        out.append(words.Spoken(
+            None,
+            tuple(i * step for i in range(w)),
+            tuple((i + 1) * step for i in range(w)),
+            _n_samples=int(round(dur * words.RATE)),
+        ))
+    return out
+
+
+VALIDATE_WAIT = 180.0  # s: overall wall-clock deadline for one candidate validation (drawings, speech, staging, lint)
+
+
+class ValidationTimeout(TimeoutError):
+    """A candidate validation exceeded its wall-clock deadline."""
+
+
+class _DeadlineState(threading.local):
+    at: float | None = None
+
+
+_VALIDATION_DEADLINE = _DeadlineState()
+
+
+def _remaining(deadline_at: float, n: int, waiting_for: str) -> float:
+    left = deadline_at - time.monotonic()
+    if left <= 0.0:
+        raise ValidationTimeout(
+            f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for {waiting_for}"
+        )
+    return left
+
+
+def _run_bounded[T](deadline_at: float, n: int, waiting_for: str, fn: Callable[[], T]) -> T:
+    """Run a synchronous validation step under `deadline_at` without waiting on or killing a stalled thread."""
+    left = _remaining(deadline_at, n, waiting_for)
+    ex = ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(fn)
+    done_set, _ = wait_futures([fut], timeout=left)
+    if not done_set:
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise ValidationTimeout(
+            f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for {waiting_for}"
+        )
+    ex.shutdown(wait=True)
+    return fut.result()
+
+
+def _validate_candidate(
+    film: Film,
+    loop: asyncio.AbstractEventLoop,
+    n: int,
+    text: str,
+    ch: story.Chapter,
+    used_plan: story.Plan,
+    every: Sequence[Direction] = (),
+    *,
+    deadline_at: float | None = None,
+    allow_shortfall: bool = False,
+    observed: list[story.Refusal] | None = None,
+) -> None:
+    """Stage a candidate chapter in memory and enforce 48 px layout and staged visibility checks
+    inside the writer's repair loop, under one overall wall-clock deadline, before publishing any
+    chapter, drawing, or cache file."""
+    end = time.monotonic() + VALIDATE_WAIT if deadline_at is None else deadline_at
+    cand_plan = (
+        story.trimmed(used_plan, [story.named(ch)], text_min=film.text_min)
+        if len(used_plan.heads) == 1
+        else used_plan
+    )
+    ids = sorted(story.named(ch) & set(cand_plan.cast))
+
+    async def _compile_bounded(name: str, fn: Callable[[], cast.Drawing]) -> cast.Drawing:
+        left = _remaining(end, n, f"drawings ({name})")
+        task: asyncio.Task[cast.Drawing] = asyncio.ensure_future(asyncio.to_thread(fn))
+        done_t, _ = await asyncio.wait([task], timeout=left)
+        if not done_t:
+            raise ValidationTimeout(
+                f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for drawings ({name})"
+            )
+        return task.result()
+
+    async def _gather() -> tuple[dict[str, cast.Drawing], list[words.Spoken]] | None:
+        got: dict[str, object] = {}
+        pending: list[tuple[str, asyncio.Task[tuple[str, cast.Drawing]]]] = []
+        for i in ids:
+            m = cand_plan.cast[i]
+            key = (m, cand_plan.look)
+            if key in film.drawings:
+                pending.append((i, film.drawings[key]))
+            elif i in cand_plan.screens:
+                sc_i = cand_plan.screens[i]
+                got[i] = await _compile_bounded(i, lambda: screens.drawing(sc_i))
+            elif (film.f / f"cast/{i}.txt").exists():
+                raw = (film.f / f"cast/{i}.txt").read_text()
+                got[i] = await _compile_bounded(i, lambda: _drawing_in_memory(film.f, raw, m))
+            else:
+                film.draw(m, cand_plan)
+                pending.append((i, film.drawings[key]))
+        if pending:
+            draw_futs = [fut for _, fut in pending]
+            left = _remaining(end, n, f"drawings ({', '.join(i for i, _ in pending)})")
+            _, still = await asyncio.wait(draw_futs, timeout=left, return_when=asyncio.FIRST_EXCEPTION)
+            for _, fut in pending:
+                if fut.done() and not fut.cancelled() and fut.exception() is not None:
+                    fut.result()
+            if still:
+                waiting = [i for i, fut in pending if not fut.done()]
+                raise ValidationTimeout(
+                    f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for drawings ({', '.join(waiting)})"
+                )
+            for i, fut in pending:
+                _, d = fut.result()
+                got[i] = d
+        drawings = {i: d for i, d in got.items() if isinstance(d, cast.Drawing)}
+        if len(drawings) != len(ids):
+            return None
+        if film.voice.is_local:
+            pairs = film.speaker.pairs(ch.sentences)
+            say_futs = [film.say(n, t, p) for t, p in pairs]
+            if say_futs:
+                left = _remaining(end, n, "speech")
+                _, still_say = await asyncio.wait(say_futs, timeout=left, return_when=asyncio.FIRST_EXCEPTION)
+                for fut in say_futs:
+                    if fut.done() and not fut.cancelled() and fut.exception() is not None:
+                        fut.result()
+                if still_say:
+                    raise ValidationTimeout(
+                        f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for speech"
+                    )
+            spoken = [fut.result() for fut in say_futs]
+        else:
+            spoken = _estimate_spoken(ch)
+        return drawings, spoken
+
+    gather_fut = asyncio.run_coroutine_threadsafe(_gather(), loop)
+    try:
+        outer_wait = _remaining(end, n, "drawings or speech") + 1.0
+        ready = gather_fut.result(timeout=outer_wait)
+    except TimeoutError as exc:
+        if isinstance(exc, ValidationTimeout):
+            raise
+        raise ValidationTimeout(
+            f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for drawings or speech"
+        ) from None
+    if ready is None:
+        return
+    drawings, spoken = ready
+    look = cast.look(cand_plan)
+    eff_every = every if (every and cand_plan.screens) else ()
+
+    def _stage_and_check() -> None:
+        tl = _stage_call(
+            ch, cand_plan, drawings, spoken, look, eff_every, film.text_min,
+            allow_shortfall=allow_shortfall,
+        )
+        stage.check_timeline(tl, ch, cand_plan, drawings, spoken, text=text)
+        if observed is not None and tl.shortfalls:
+            observed.extend(stage.shortfall_refusals(tl.shortfalls))
+
+    _run_bounded(end, n, "staging", _stage_and_check)
+
+
 def sound_key(
     seconds: float,
     sentences: Sequence[tuple[float, float]],
@@ -863,6 +1224,7 @@ def _pic_input_digests(
     spoken: list[words.Spoken],
     look: cast.Look,
     sizes: dict[str, dict[str, object]],
+    text_min: int = stage.TEXT_MIN,
 ) -> tuple[list[object], dict[str, str]]:
     """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
     code_h = folder.code_for(*folder.FRAMES_CODE)
@@ -901,7 +1263,11 @@ def _pic_input_digests(
         "later_terms": _hash_part(later_terms),
         "spoken": _hash_part(spoken_digests),
     }
-    return [code_h, speech_code_h, fonts_h, raster_id, ffmpeg_id, *parts], digests
+    payload: list[object] = [code_h, speech_code_h, fonts_h, raster_id, ffmpeg_id, *parts]
+    if text_min != stage.TEXT_MIN and (drawing_digests or code_blocks or figure_sources):
+        digests["text_min"] = _hash_part(text_min)
+        payload.append(text_min)
+    return payload, digests
 
 
 def _sound_input_digests(
@@ -980,6 +1346,11 @@ async def _build_frames(
                 for s, (a, b) in zip(ch.sentences, tl.sentences)
             ],
             "screens": declared_screens,
+            **(
+                {"shortfalls": [[sf.beat, sf.member, sf.size, sf.reason] for sf in tl.shortfalls]}
+                if tl.shortfalls
+                else {}
+            ),
         }
 
     if _accepts_kw(frames.render, "piece_cache"):
@@ -1053,12 +1424,13 @@ async def _produce_chapter(
         film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
 
     while True:
-        pic_key_parts, pic_inputs = _pic_input_digests(plan, n, ch, got, spoken, look, sizes)
+        pic_key_parts, pic_inputs = _pic_input_digests(plan, n, ch, got, spoken, look, sizes, film.text_min)
         k_pic = folder.key(*pic_key_parts)
         pic_entry = film.f.cached_frames(k_pic)
         if pic_entry is not None:
             meta = film.f.frames_meta(pic_entry)
             assert meta is not None
+            film.chapter_shortfalls[n] = _parse_meta_shortfalls(meta.get("shortfalls"))
             seconds = meta.get("seconds", meta["frames"] / frames.FPS)
             sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
             keys = tuple(meta["keys"])
@@ -1092,18 +1464,21 @@ async def _produce_chapter(
             t_stage = film.start_step(
                 f"ch{n} stage",
                 lambda: asyncio.to_thread(
-                    stage.stage,
+                    _stage_call,
                     ch,
                     plan,
                     drawings,
                     spoken,
                     look,
-                    *((film.every,) if (film.every and plan.screens) else ()),
+                    film.every if (film.every and plan.screens) else (),
+                    film.text_min,
+                    allow_shortfall=True,
                 ),
                 [t_speak, t_cast],
                 meta={"cached": False, "reason": pic_reason},
             )
             tl = await t_stage
+            film.chapter_shortfalls[n] = tl.shortfalls
             k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
             sound_entry = film.f.cached_sound(k_snd)
             if sound_entry is None:
@@ -1193,18 +1568,15 @@ async def chapter(
     )
     ch, text = await t_write
     assert film.plan is not None
-    if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)])) is not film.plan:
+    if len(film.plan.heads) == 1 and (left := story.trimmed(film.plan, [story.named(ch)], text_min=film.text_min)) is not film.plan:
         # a member the one chapter told its story without is left out of the plan, not written in (writers.kept)
         log({"what": "cast", "left out": story.left_out(film.plan, left)})
         film.plan = left
         film.f.write("plan.txt", story.plan_text(left))
     plan = film.plan
-    if fresh:
-        film.f.write(f"ch{n}.txt", text)
     ch = await check_facts(plan, ch)
     ids = sorted(story.named(ch) & set(plan.cast))
     pairs = film.speaker.pairs(ch.sentences)
-    said = asyncio.gather(*(film.say(n, t, p) for t, p in pairs))
 
     def speak_meta() -> dict[str, object]:
         indices = sorted(
@@ -1223,13 +1595,16 @@ async def chapter(
         all_cached = all(film.steps.get(f"draw {i}", (0.0, 0.0, [], False))[3] for i in ids)
         return {"cached": all_cached, "reason": "cached" if all_cached else "cast compiled"}
 
-    draw_tasks = [film.drawings[plan.cast[i], plan.look] for i in ids]
+    said = asyncio.gather(*(film.say(n, t, p) for t, p in pairs))
     t_speak = film.start_step(f"ch{n} speak", said, [t_write], meta=speak_meta)
+    draw_tasks = [film.drawings[plan.cast[i], plan.look] for i in ids]
     t_cast = film.start_step(f"ch{n} cast", lambda: film.cast_of(ids), draw_tasks, meta=cast_meta)
     spoken, got = await asyncio.gather(t_speak, t_cast)
     film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(plan, _every({n: (ch, text)}))
     ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes)
+    if fresh:
+        film.f.write(f"ch{n}.txt", text)
     return ch, ref
 
 
@@ -1299,6 +1674,13 @@ def folder_voice(root: Path) -> words.VoiceConfig:
         raise SystemExit(f"film: {e}") from None
 
 
+def folder_floor(root: Path) -> int:
+    try:
+        return stage.read_floor(root)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"film: {e}") from None
+
+
 def ways_of(ways: str | None) -> tuple[str, ...]:
     """`--ways "strong, underline"` as the plan's E line will hold it, or a SystemExit naming the ways there are."""
     got = tuple(w.strip() for w in (ways or "").split(",") if w.strip())
@@ -1326,7 +1708,7 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
     voice_ = voice_of(voice)
     warm(voice_)
     with frames.pin_tools():
-        film, loop = Film(out, voice_, command="make"), asyncio.get_running_loop()
+        film, loop = Film(out, voice_, command="make", text_min=stage.FLOOR), asyncio.get_running_loop()
         try:
             # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
             film.f.write("request.txt", request + "\n")
@@ -1348,12 +1730,24 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
             reading = Reading(film, request)
             on_line = lambda line: loop.call_soon_threadsafe(reading.line, line)
             heard = lambda n: lambda line: loop.call_soon_threadsafe(film.line, n, line)
+            def _make_plan(warn: str, rec: folder.AttemptRecorder | None) -> tuple[story.Plan, str]:
+                p, t = _call_plan(request, minutes, source, on_line, audience, warn, rec, text_min=film.text_min)
+                p, t = (
+                    writers.named_look(p, t, minutes, request, text_min=film.text_min)
+                    if _accepts_kw(writers.named_look, "text_min")
+                    else writers.named_look(p, t, minutes, request)
+                )
+                if p.figures:
+                    look = cast.look(p)
+                    for fid, fig in p.figures.items():
+                        figure.parse(fid, fig.stands_for, fig.source, look, text_min=film.text_min)
+                return p, t
             try:
                 film.plan_step = film.start_step(
                     "plan",
                     lambda: asyncio.to_thread(
                         once_more,
-                        lambda warn, rec: _call_plan(request, minutes, source, on_line, audience, warn, rec),
+                        _make_plan,
                         "plan",
                         folder.AttemptRecorder(film.f, "make", "plan"),
                     ),
@@ -1361,11 +1755,11 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                 film.plan, text = await film.plan_step
             except story.Refusal as r:
                 raise given_up("the plan's", r) from None
-            film.plan, text = writers.named_look(film.plan, text, minutes, request)  # as Reading read it: a drawing begun is kept
             if ways_:  # the user's standing choice: plan.txt's E line is its one record, which redo and render read back
                 text = with_ways(text, ways_)
                 film.plan = dataclasses.replace(film.plan, ways=ways_)
             film.f.write("plan.txt", text)
+            film.f.write(stage.FLOOR_FILE, f"{stage.FLOOR}\n")
             for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
                 film.f.write(f"cast/{f.id}.svg", f.source)
             for m in film.plan.cast.values():
@@ -1373,20 +1767,37 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
             film.look = cast.look(film.plan)
             plan = film.plan
             pace_val = None if film.voice.is_local else film.voice.pace
-            write = lambda n: lambda: once_more(
-                lambda warn, rec: _call_chapter(
-                    plan, n, heard(n), audience, warn, rec, request=request, pace=pace_val
-                ),
-                f"ch{n}",
-                folder.AttemptRecorder(film.f, "make", "chapter", chapter=n),
-            )
+            def written(n: int) -> Callable[[], tuple[story.Chapter, str]]:
+                def run() -> tuple[story.Chapter, str]:
+                    last_fault: list[tuple[story.Refusal, str]] = []
 
-            async def written(n: int) -> tuple[story.Chapter, folder.ChapterRef]:
-                try:
-                    return await chapter(film, n, write(n))
-                except story.Refusal as r:
-                    raise given_up(f"chapter {n}'s", r) from None
-            tasks = [asyncio.ensure_future(written(n)) for n in range(1, len(film.plan.heads) + 1)]
+                    def attempt_writer(warn: str, rec: folder.AttemptRecorder | None) -> tuple[story.Chapter, str]:
+                        try:
+                            return _call_chapter(
+                                plan, n, heard(n), audience, warn, rec,
+                                request=request, pace=pace_val, text_min=film.text_min,
+                                validate=lambda t, c, p: _validate_candidate(film, loop, n, t, c, p),
+                                repair_validate=lambda t, c, p, obs: _validate_candidate(
+                                    film, loop, n, t, c, p, allow_shortfall=True, observed=obs
+                                ),
+                                drawings=_ready_drawings(film, plan),
+                                prev_fault=last_fault[-1] if last_fault else None,
+                            )
+                        except story.Refusal as err:
+                            last_fault.append((err, err.text))
+                            raise
+
+                    try:
+                        return once_more(
+                            attempt_writer,
+                            f"ch{n}",
+                            folder.AttemptRecorder(film.f, "make", "chapter", chapter=n),
+                        )
+                    except story.Refusal as r:
+                        raise given_up(f"chapter {n}'s", r) from None
+                return run
+
+            tasks = [asyncio.ensure_future(chapter(film, n, written(n), fresh=True)) for n in range(1, len(film.plan.heads) + 1)]
             if film.voice.is_local or len(tasks) == 1:
                 await tasks[0]
             else:
@@ -1427,6 +1838,10 @@ async def make(request: str, minutes: int, out: Path, source: str | None = None,
                     story.check_request(request, [ch for ch, _ in done])
                 except story.Refusal as r:  # the chapter writers were told; a whole film is not written again for this
                     log({"what": "request", "refused": r.reason})
+            for ch_n in range(1, len(done) + 1):
+                sfs = film.chapter_shortfalls.get(ch_n)
+                if sfs is not None and len(sfs) > 0:
+                    say(_format_shortfalls(ch_n, sfs, film.text_min))
             await finish(film, [e for _, e in done])
             if not film.voice.is_local:
                 log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
@@ -1463,6 +1878,7 @@ def grow(
     request: str = "",
     pace: float = 1.0,
     f: Folder | None = None,
+    text_min: int | None = None,
 ) -> tuple[story.Plan, story.Chapter]:
     """The figures with the parts chapter n names added by the drawer, and the chapter read against them: each
     figure's drawing keeps every element it had, byte for byte, with the new ones drawn after. A drawing the
@@ -1481,10 +1897,10 @@ def grow(
             answer, timing = writers.ask_timed(ask, DRAWER)
             try:
                 added = figure.additions(answer)
-                got = figure.parse(fid, fig.stands_for, figure.grown(fig.source, added), look)
+                got = figure.parse(fid, fig.stands_for, figure.grown(fig.source, added), look, text_min=text_min)
                 figure.check_added(fig, names, got, added)
-                ch = writers.kept(text, writers.stand_ins(dataclasses.replace(plan, figures={**figures, fid: got}), later),
-                                  n, request, excuse=frozenset(p for v in later.values() for p in v), pace=pace)
+                ch = writers.kept(text, writers.stand_ins(dataclasses.replace(plan, figures={**figures, fid: got}), later, text_min=text_min),
+                                  n, request, excuse=frozenset(p for v in later.values() for p in v), pace=pace, text_min=text_min)
                 figures[fid] = got  # this figure's drawing and what it shows, sentence by sentence, checked on its own
                 if f is not None:
                     f.record_attempt(
@@ -1683,21 +2099,49 @@ class Lints:
     def lost(self, ch: story.Chapter) -> tuple[int, int, list[str]]:
         return lost(self.lastCh, ch, self.before)
 
-    def answer(self, plan: story.Plan, ch: story.Chapter) -> list[str]:
+    def answer(self, plan: story.Plan, ch: story.Chapter, *, deadline_at: float | None = None) -> list[str]:
         """What lint finds in the film with this answer for chapter n, staged in memory, and not in the last version."""
         seens, f, n = self.seens, self.film.f, self.n
-        d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing((f / f"cast/{i}.txt").read_text(), plan.cast[i])
-             for i in sorted(story.named(ch) & set(plan.cast))}
-        with self.film.speaker.pool() as submit:
-            futs = [submit(t, p) for t, p in self.film.speaker.pairs(ch.sentences)]
-            if not self.film.voice.is_local:
-                for done in as_completed(futs):
-                    done.result()
-            said = [f.result() for f in futs]
+        end = time.monotonic() + VALIDATE_WAIT if deadline_at is None else deadline_at
+
+        def _compile_all() -> dict[str, cast.Drawing]:
+            return {
+                i: screens.drawing(plan.screens[i])
+                if i in plan.screens
+                else _drawing_in_memory(f, (f / f"cast/{i}.txt").read_text(), plan.cast[i])
+                for i in sorted(story.named(ch) & set(plan.cast))
+            }
+
+        d = _run_bounded(end, n, "drawings", _compile_all)
+        ex = ThreadPoolExecutor(words.WORKERS)
+        try:
+            futs = [ex.submit(self.film.speaker.speak, t, p) for t, p in self.film.speaker.pairs(ch.sentences)]
+            pending: set[Future[words.Spoken]] = set(futs)
+            while pending:
+                left = _remaining(end, n, "speech")
+                done_set, pending = wait_futures(pending, timeout=left, return_when=FIRST_EXCEPTION)
+                for fut in done_set:
+                    fut.result()
+                if pending and time.monotonic() >= end:
+                    raise ValidationTimeout(
+                        f"ch{n} validation: timed out after {VALIDATE_WAIT:.0f} s waiting for speech"
+                    )
+            said = [fut.result() for fut in futs]
+        except BaseException as exc:
+            ex.shutdown(wait=False, cancel_futures=True)
+            if not isinstance(exc, ValidationTimeout) and not self.film.voice.is_local:
+                self.film.speaker.drain()
+            raise
+        else:
+            ex.shutdown(wait=True)
         every = tuple(c for s in seens for x in (ch if s is seens[n - 1] else s.ch).sentences for c in x.changes)
-        now = [lint.Seen(plan, ch, stage.stage(ch, plan, d, said, cast.look(plan), every), d, s.start, said, self.film.voice)
+        tl = _run_bounded(
+            end, n, "staging",
+            lambda: _stage_call(ch, plan, d, said, cast.look(plan), every, self.film.text_min, allow_shortfall=True),
+        )
+        now = [lint.Seen(plan, ch, tl, d, s.start, said, self.film.voice, text_min=self.film.text_min)
                if s is seens[n - 1] else s for s in seens]
-        return fresh(findings_of(seens), findings_of(now))
+        return _run_bounded(end, n, "lint", lambda: fresh(findings_of(seens), findings_of(now)))
 
     def finished(self) -> list[str]:
         """What `film lint` finds in the folder as it now stands and not in the last version."""
@@ -1706,11 +2150,20 @@ class Lints:
     def keep(self, text: str, ch: story.Chapter, used: story.Plan) -> None:
         """The writer's first answer: what it lost of the last version and what lint newly finds go back to it in
         its one repair turn. The repair is taken."""
+        deadline_at = _VALIDATION_DEADLINE.at
+        _VALIDATION_DEADLINE.at = None
         if not self.first:
             return
         self.first = False
+        end = time.monotonic() + VALIDATE_WAIT if deadline_at is None else deadline_at
         gone = self.lost(ch)[2]
-        new = self.timed(f"ch{self.n} lint answer", lambda: self.answer(used, ch), [f"ch{self.n} answer"])
+
+        def _run_answer() -> list[str]:
+            if _accepts_kw(self.answer, "deadline_at"):
+                return self.answer(used, ch, deadline_at=end)
+            return _run_bounded(end, self.n, "lint", lambda: self.answer(used, ch))
+
+        new = self.timed(f"ch{self.n} lint answer", _run_answer, [f"ch{self.n} answer"])
         if gone or new:
             line = len(text.splitlines())
             parts: list[story.Refusal] = []
@@ -1736,6 +2189,9 @@ class Lints:
         self.steps.clear()
 
 
+_REAL_LINTS_ANSWER = Lints.answer
+
+
 def stop(root: Path, what: str, files: Sequence[str]) -> SystemExit:
     """A note redo cannot meet: one plain line, what it needed and what to do by hand. Nothing was written."""
     return SystemExit(f"redo: {what}; nothing was changed. To do it by hand, edit "
@@ -1748,11 +2204,12 @@ async def redo(root: Path, n: int, note: str | None) -> None:
     (grow) before anything is written; a note it cannot meet stops with one line (stop) and changes nothing."""
     folder_of(root)  # no folder: one line, before a writer is started
     voice_ = folder_voice(root)
+    floor = folder_floor(root)
     warm(voice_)
     with frames.pin_tools():
-        film = Film(root, voice_, command="redo")
+        film = Film(root, voice_, command="redo", text_min=floor)
         try:
-            plan = film.plan = film.f.plan()
+            plan = film.plan = film.f.plan(text_min=floor)
             if not 1 <= n <= len(plan.heads):
                 raise SystemExit(f"redo: the film has chapters 1 to {len(plan.heads)}, not {n}")
             def draw() -> None:
@@ -1773,35 +2230,94 @@ async def redo(root: Path, n: int, note: str | None) -> None:
                 t = (film.f / f"ch{k}.txt").read_text()
                 def read_kept() -> tuple[story.Chapter, str]:
                     assert film.plan is not None
-                    return (story.parse_chapter(t, film.plan, k, on_disk=True), t)
+                    return (story.parse_chapter(t, film.plan, k, on_disk=True, text_min=film.text_min), t)
                 return read_kept
             loop = asyncio.get_running_loop()
             heard = lambda line: loop.call_soon_threadsafe(film.line, n, line)
             ch_rec = folder.AttemptRecorder(film.f, "redo", "chapter", chapter=n)
-            write: Callable[[], tuple[story.Chapter, str]] = lambda: once_more(
-                lambda warn, rec: _call_chapter(noted, n, heard, audience, warn, rec, pace=pace_val),
-                f"ch{n}",
-                ch_rec,
-            )
             lints: Lints | None = None
             ch: story.Chapter | None = None
             said: dict[str, list[str]] | None = None
             if plan.figures:  # written, and the figure grown, before anything in the folder changes
                 last = (film.f / f"ch{n}.txt").read_text()
                 try:  # before anything else: the last version as `film lint` stages it, or one line
-                    lints = await asyncio.to_thread(Lints, film, n)
+                    lints_ = await asyncio.to_thread(Lints, film, n)
+                    lints = lints_
                 except (Exception, SystemExit) as e:
                     raise stop(root, f"the last version does not stage, so what the note changes cannot be checked "
                                      f"({_first(e).removeprefix('film: ')})",
                                [f"ch{n}.txt"]) from None
+                every_base = tuple(
+                    c
+                    for idx, s in enumerate(lints_.seens, 1)
+                    if idx != n
+                    for x in s.ch.sentences
+                    for c in x.changes
+                )
+                def _validate_fig_candidate(t: str, c: story.Chapter, p: story.Plan) -> None:
+                    end = time.monotonic() + VALIDATE_WAIT
+                    _VALIDATION_DEADLINE.at = end
+                    try:
+                        _validate_candidate(
+                            film, loop, n, t, c, p,
+                            every=(*every_base, *(d for s in c.sentences for d in s.changes)),
+                            deadline_at=end,
+                        )
+                    except BaseException:
+                        _VALIDATION_DEADLINE.at = None
+                        raise
+
+                def _repair_validate_fig_candidate(
+                    t: str, c: story.Chapter, p: story.Plan, obs: list[story.Refusal]
+                ) -> None:
+                    end = time.monotonic() + VALIDATE_WAIT
+                    _VALIDATION_DEADLINE.at = end
+                    try:
+                        _validate_candidate(
+                            film, loop, n, t, c, p,
+                            every=(*every_base, *(d for s in c.sentences for d in s.changes)),
+                            deadline_at=end,
+                            allow_shortfall=True,
+                            observed=obs,
+                        )
+                    except BaseException:
+                        _VALIDATION_DEADLINE.at = None
+                        raise
+
+                validate_fig: Callable[[str, story.Chapter, story.Plan], None] | None = (
+                    _validate_fig_candidate
+                    if getattr(lints_.answer, "__func__", None) is _REAL_LINTS_ANSWER
+                    else None
+                )
+                repair_validate_fig: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = (
+                    _repair_validate_fig_candidate
+                    if getattr(lints_.answer, "__func__", None) is _REAL_LINTS_ANSWER
+                    else None
+                )
+                last_fig_fault: list[tuple[story.Refusal, str]] = []
+
+                def _redo_fig_writer(warn: str, rec: folder.AttemptRecorder | None) -> tuple[story.Chapter, str]:
+                    try:
+                        return _call_chapter(
+                            noted, n, heard, audience, warn, rec,
+                            grow=True, previous=last, keep=lints_.keep, pace=pace_val,
+                            text_min=film.text_min, validate=validate_fig,
+                            repair_validate=repair_validate_fig,
+                            drawings=_ready_drawings(film, noted),
+                            prev_fault=last_fig_fault[-1] if last_fig_fault else None,
+                        )
+                    except story.Refusal as err:
+                        last_fig_fault.append((err, err.text))
+                        raise
+                    finally:
+                        _VALIDATION_DEADLINE.at = None
+
                 try:
                     ch, text = await asyncio.to_thread(
-                        lints.timed,
+                        lints_.timed,
                         f"ch{n} answer",
                         lambda: once_more(
-                            lambda warn, rec: _call_chapter(
-                                noted, n, heard, audience, warn, rec, grow=True, previous=last, keep=lints.keep, pace=pace_val
-                            ),
+                            _redo_fig_writer,
                             f"ch{n}",
                             ch_rec,
                         ),
@@ -1818,27 +2334,66 @@ async def redo(root: Path, n: int, note: str | None) -> None:
                     what = "; ".join(f"{', '.join(names)} in the figure {fid}" for fid, names in new.items())
                     files = [*(f"cast/{fid}.svg" for fid in new), f"ch{n}.txt"]
                     try:
-                        film.plan, ch = await asyncio.to_thread(lints.timed, f"ch{n} grow",
-                                                                lambda: grow(plan, n, text, new, pace=grow_pace, f=film.f),
-                                                                [f"ch{n} answer"])
+                        cand_plan, ch = await asyncio.to_thread(
+                            lints_.timed, f"ch{n} grow",
+                            lambda: grow(plan, n, text, new, pace=grow_pace, f=film.f, text_min=film.text_min),
+                            [f"ch{n} answer"],
+                        )
+                        if validate_fig is not None:
+                            await asyncio.to_thread(
+                                _validate_candidate,
+                                film, loop, n, text, ch, cand_plan,
+                                (*every_base, *(d for s in ch.sentences for d in s.changes)),
+                                allow_shortfall=True,
+                            )
                     except story.Refusal:
                         raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
                                          "twice", files) from None
                     except Exception as e:
                         raise stop(root, f"the note needed new parts ({what}), and the drawer could not answer ({_first(e)})",
                                    files) from None
+                    film.plan = cand_plan
                     for fid in new:
                         film.f.write(f"cast/{fid}.svg", film.plan.figures[fid].source)
                     log({"what": "grow", "added": {fid: list(names) for fid, names in new.items()}})
-                lints.flush()  # the note is met: its steps go to times.jsonl
+                lints_.flush()  # the note is met: its steps go to times.jsonl
                 draw()
                 done_ch = ch
                 write = lambda: (done_ch, text)
-            await chapter(film, n, write, fresh=True)
+                await chapter(film, n, write, fresh=True)
+            else:
+                def _redo_write() -> tuple[story.Chapter, str]:
+                    last_redo_fault: list[tuple[story.Refusal, str]] = []
+
+                    def attempt_redo(warn: str, rec: folder.AttemptRecorder | None) -> tuple[story.Chapter, str]:
+                        try:
+                            return _call_chapter(
+                                noted, n, heard, audience, warn, rec,
+                                pace=pace_val, text_min=film.text_min,
+                                validate=lambda t, c, p: _validate_candidate(film, loop, n, t, c, p),
+                                repair_validate=lambda t, c, p, obs: _validate_candidate(
+                                    film, loop, n, t, c, p, allow_shortfall=True, observed=obs
+                                ),
+                                drawings=_ready_drawings(film, noted),
+                                prev_fault=last_redo_fault[-1] if last_redo_fault else None,
+                            )
+                        except story.Refusal as err:
+                            last_redo_fault.append((err, err.text))
+                            raise
+
+                    try:
+                        return once_more(
+                            attempt_redo,
+                            f"ch{n}",
+                            ch_rec,
+                        )
+                    except story.Refusal as r:
+                        raise given_up(f"chapter {n}'s", r) from None
+                await chapter(film, n, _redo_write, fresh=True)
             line_fut: asyncio.Future[str] | None = None
             if lints is not None and ch is not None and said is not None:  # the last line: `film lint` of the film as written, beside the chapters' second production
                 line_fut = asyncio.ensure_future(asyncio.to_thread(summary, lints, ch, said))
-            film.every = _every(from_disk(film.f)[1])  # then every chapter laid out for the whole film, as render does
+            film.every = _every(from_disk(film.f, text_min=film.text_min)[1])  # then every chapter laid out for the whole film, as render does
             assert film.plan is not None
             film.window_sizes = window_sizes(film.plan, film.every)
             done = await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
@@ -1879,11 +2434,14 @@ def from_disk(
     only: int | None = None,
     held: bool = False,
     compile_drawings: bool = True,
+    text_min: int | None = None,
 ) -> tuple[story.Plan, dict[int, tuple[story.Chapter, str]], dict[str, str]]:
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
     with the parser's message and its line, before anything is written. `held` (render) holds the film to
     what make holds it to as well: what was asked is named, as the title says it."""
+    floor = folder_floor(f.root) if text_min is None else text_min
+
     def read(name: str) -> str:
         try:
             data = (f / name).read_bytes()
@@ -1916,14 +2474,14 @@ def from_disk(
             raise at(name, text, r.line, str(r).split(": ", 1)[1]) from None
 
     figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}  # as Folder.plan reads them
-    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures))
+    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures, text_min=floor))
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
         raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")
     # held to what make holds a film to: the request as make kept it (request.txt); in a folder from before that,
     # the title, which says what was asked in the asker's words (prompts/plan.md)
     asked = (read("request.txt").strip() if (f / "request.txt").is_file() else plan.title) if held else ""
-    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, asked, on_disk=True))
+    chapters = {n: parsed(f"ch{n}.txt", lambda t, n=n: story.parse_chapter(t, plan, n, asked, on_disk=True, text_min=floor))
                 for n in ([only] if only is not None else range(1, len(plan.heads) + 1))}
     if held and len(chapters) > 1:  # what make only notes for a longer film, render notes too
         for check in (lambda: story.check_cast(plan, [story.named(ch) for ch, _ in chapters.values()]),
@@ -1977,16 +2535,20 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             raise SystemExit("film: cannot change voice with --chapter; render the whole film without --chapter")
     else:
         voice_ = folder_voice(root)
-    plan, chapters, drawn = from_disk(f, only, held=True)
+    floor = folder_floor(root)
+    plan, chapters, drawn = from_disk(f, only, held=True, text_min=floor)
     with frames.pin_tools():
-        film = Film(root, voice_, f=f)
+        film = Film(root, voice_, f=f, text_min=floor)
         try:
             film.plan, film.look = plan, cast.look(plan)
-            film.every = _every(from_disk(film.f)[1] if only is not None else chapters)
+            film.every = _every(from_disk(film.f, text_min=floor)[1] if only is not None else chapters)
             film.window_sizes = window_sizes(plan, film.every)
             for i in sorted({m for ch, _ in chapters.values() for m in story.named(ch)} & set(plan.cast)):
                 film.draw(plan.cast[i], plan, drawn.get(i))
-            done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
+            try:
+                done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
+            except story.Refusal as r:
+                raise refused(str(r)) from None
             if voice is not None and only is None:
                 frames.verify_pinned_tools()
                 film.f.write("voice.txt", voice_.format() + "\n")
@@ -2020,7 +2582,8 @@ def staged(
     `voices`, each chapter's spoken sentences come fourth, for what needs their word times (lint)."""
     f = folder_of(root)
     speaker = Speaker(f, folder_voice(root))
-    plan, chapters, drawn = from_disk(f)
+    floor = folder_floor(root)
+    plan, chapters, drawn = from_disk(f, text_min=floor)
     look, every = cast.look(plan), _every(chapters)
     with speaker.pool() as submit:
         spoken = {n: [submit(t, p) for t, p in speaker.pairs(ch.sentences)] for n, (ch, _) in chapters.items()}
@@ -2033,14 +2596,22 @@ def staged(
                 used = sorted(story.named(ch) & set(plan.cast))
                 d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
                 said = [s.result() for s in spoken[n]]
-                out_v.append((ch, stage.stage(ch, plan, d, said, look, *((every,) if every else ())), d, said))
+                try:
+                    tl = _stage_call(ch, plan, d, said, look, every if every else (), floor, allow_shortfall=True)
+                except story.Refusal as r:
+                    raise refused(f"{f / f'ch{n}.txt'} {r}") from None
+                out_v.append((ch, tl, d, said))
             return out_v
         out: list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing]]] = []
         for n, (ch, _) in chapters.items():
             used = sorted(story.named(ch) & set(plan.cast))
             d = {i: screens.drawing(plan.screens[i]) if i in plan.screens else f.drawing(drawn[i], plan.cast[i]) for i in used}
             said = [s.result() for s in spoken[n]]
-            out.append((ch, stage.stage(ch, plan, d, said, look, *((every,) if every else ())), d))
+            try:
+                tl = _stage_call(ch, plan, d, said, look, every if every else (), floor, allow_shortfall=True)
+            except story.Refusal as r:
+                raise refused(f"{f / f'ch{n}.txt'} {r}") from None
+            out.append((ch, tl, d))
         return out
 
 
@@ -2137,9 +2708,10 @@ def inspect_film(root: Path, only: int | None = None) -> None:
     Speaks nothing, compiles nothing into .cache, writes nothing, and refuses plainly if not built for current text."""
     f = folder_of(root)
     voice = folder_voice(root)
-    plan, chapters, drawn = from_disk(f, only, compile_drawings=False)
+    floor = folder_floor(root)
+    plan, chapters, drawn = from_disk(f, only, compile_drawings=False, text_min=floor)
     if only is not None and plan.screens:
-        all_chapters = from_disk(f, None, compile_drawings=False)[1]
+        all_chapters = from_disk(f, None, compile_drawings=False, text_min=floor)[1]
     else:
         all_chapters = chapters
     look = cast.look(plan)
@@ -2175,7 +2747,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
         if ref is None:
             raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
 
-        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes)
+        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes, floor)
         pic_meta = f.frames_meta(ref.pic)
         if pic_meta is None:
             raise refused(f"chapter {n} is missing cached metadata; run: film render {root}")
@@ -2185,7 +2757,10 @@ def inspect_film(root: Path, only: int | None = None) -> None:
             )
 
         stage_drawings = dict(d)
-        tl = stage.stage(ch, plan, stage_drawings, said, look, *((every,) if (every and plan.screens) else ()))
+        tl = _stage_call(
+            ch, plan, stage_drawings, said, look, every if (every and plan.screens) else (), floor,
+            allow_shortfall=True,
+        )
         snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, said)
         snd_meta = json.loads((ref.sound / "meta.json").read_text())
         if diff := _input_diff(snd_meta.get("inputs"), snd_inputs, {"ffmpeg"}):
@@ -2345,7 +2920,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
         if isinstance(e.code, str):
             log(e.code)
         code = e.code if isinstance(e.code, int) else 1
-    except (words.VoiceError, frames.ToolChangedError) as e:  # plain one-line refusal (voice layer or replaced tool)
+    except (words.VoiceError, frames.ToolChangedError, ValidationTimeout) as e:  # plain one-line refusal (voice layer, replaced tool, or validation deadline)
         log(f"film: {e}")
         code = 1
     except Exception as e:

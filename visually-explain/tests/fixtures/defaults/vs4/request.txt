@@ -1,0 +1,1 @@
+How does a search engine find documents that mean the same thing as your query, even when they share no words with it?

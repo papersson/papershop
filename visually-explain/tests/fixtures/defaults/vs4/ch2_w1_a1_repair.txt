@@ -1,0 +1,40 @@
+B Scoring turns on the angle between each document's vector and the query's.
+S The search engine ranks documents by how closely each document's vector points along the query's.
+> plane.query_arrow @query's
+S That closeness is *cosine similarity*: the cosine of the angle between two vectors, near one when they point the same way.
+> plane.angles_shown @angle
+> plane.angle_arc_a @same
+S Every vector here has length one, so it's simply the *dot product*: multiply matching numbers, then add them up.
+> query_card.vector_tag @product
+B The query against "PC won't boot".
+S For "PC won't boot", 0.6 times 0.8 gives 0.48.
+> doc_a.vector_tag @boot
+> query_card.score_slot (0.48) @0.48
+S The second pair gives 0.48 again.
+> query_card.score_slot (0.48 + 0.48) @again
+S Together, 0.96, close to the maximum of one.
+> doc_a.scored @Together
+> doc_a.score_tag (0.96) @0.96
+B The query against "laptop bags".
+S For "laptop bags", 0.6 times minus 0.6 is minus 0.36.
+> doc_b.vector_tag @bags
+> query_card.score_slot (-0.36) @minus#2
+S Add 0.8 times 0.8, which is 0.64.
+> query_card.score_slot (-0.36 + 0.64) @0.64
+S That only reaches 0.28.
+> doc_b.scored @reaches
+> doc_b.score_tag (0.28) @0.28
+S The angle between them is wide, and the score shows it.
+> plane.angle_arc_b @wide
+B The ranking flips against keyword search.
+S Keyword search would rank "laptop bags" first, on the shared word laptop.
+> doc_b.keyword_lit @Keyword
+> doc_b.shared_word @laptop#2
+S Cosine similarity drops it to second, at 0.28.
+> doc_b.scored @second
+> doc_b.score_tag @0.28
+S The winner is the query's *nearest neighbour*: the document whose vector points closest to its own.
+> plane.angle_arc_a @closest
+> doc_a.top_ranked @winner
+S "PC won't boot" ranks first at 0.96, without sharing a single word.
+> doc_a.score_tag @0.96

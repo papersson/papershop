@@ -1,0 +1,41 @@
+B Angles become scores.
+S The search engine compares directions, not words.
+> plane.angles_shown
+S The angle between two arrows says how far apart their meanings are.
+> plane.angle_arc_a @angle
+> plane.angle_arc_b @apart
+S Its cosine is the score, the *cosine similarity*: one when arrows point the same way, zero at a right angle.
+> plane.query_arrow @same
+B Working out the score for "PC won't boot".
+S To get it, we take the *dot product*: multiply matching coordinates, then add.
+> query_card.encoded @dot
+> query_card.vector_tag @coordinates
+S The query is 0.6, 0.8, and "PC won't boot" is 0.8, 0.6.
+> doc_a.encoded @boot
+> doc_a.vector_tag @boot
+S Our vectors all have length one, so the dot product is the cosine itself.
+> plane.query_arrow @length
+S For "PC won't boot", that's 0.48 plus 0.48.
+> doc_a.scored @boot
+> doc_a.score_tag (0.48 + 0.48) @0.48
+S A score of 0.96.
+> doc_a.score_tag (0.96) @0.96
+B The keyword match scores low.
+S "Laptop bags" shares the word laptop, so keyword search would rank it first.
+> doc_b.keyword_lit @keyword
+> doc_b.shared_word @word
+S But its arrow leans away: minus 0.36 plus 0.64.
+> doc_b.scored @leans
+> doc_b.score_tag (-0.36 + 0.64) @minus
+S Just 0.28.
+> doc_b.score_tag (0.28) @0.28
+S Wide angle, weak match.
+> plane.angle_arc_b @wide
+B Ranking by score.
+S The search engine ranks by score, so its top result is the query's *nearest neighbour*: the document pointing closest to it.
+> doc_a.top_ranked @nearest
+> plane.angle_arc_a @closest
+S Keyword search had it backwards.
+> doc_b.shared_word @backwards
+S So "PC won't boot" comes first for "laptop is dead", with no word in common.
+> query_card.alone @dead

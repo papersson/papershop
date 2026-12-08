@@ -1,0 +1,38 @@
+B A search engine sets one query beside documents that share no words with it.
+S A search query sits alone on the screen: laptop is dead.
+> query_card.alone @query
+S A keyword engine looks for documents holding those exact words.
+> query_card.text @words
+S But PC won't boot shares no word with it, and means the same thing.
+> doc_a.waiting @PC
+S *Semantic search* finds it anyway, because it never compares words at all.
+> doc_a.text @compares
+B An encoder turns each text into numbers.
+S An *encoder*, a model that turns text into numbers, reads the query.
+> encoder.encoding @encoder
+> query_card -> encoder.intake_slot @reads
+S It hands back a *vector*, a short list of numbers whose direction carries meaning.
+> query_card -> home @back
+> query_card.encoded @vector
+S This vector is the query's *embedding*: point six, point eight.
+> query_card.vector_tag (0.6, 0.8) @six
+S PC won't boot comes out as point eight, point six.
+> doc_a.encoded @PC
+> doc_a.vector_tag (0.8, 0.6) @eight
+S Laptop bags comes out as minus point six, point eight.
+> doc_b.encoded @Laptop
+> doc_b.vector_tag (-0.6, 0.8) @minus
+B Texts that mean the same thing point the same way.
+S We plot each vector in a plane, starting from the centre.
+> encoder.exit
+> plane.plotted @plane
+S The query points up and a little to the right.
+> plane.query_arrow @query
+S PC won't boot points almost the same way.
+> plane.doc_a_arrow @same
+S Laptop bags shares the word laptop, yet it swings off to the left.
+> doc_b.shared_word @word
+> plane.doc_b_arrow @left
+S Same meaning, same direction, whatever the words.
+> query_card.vector_tag @meaning
+> doc_a.vector_tag @direction

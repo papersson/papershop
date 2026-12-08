@@ -1,0 +1,42 @@
+# drawn for: night
+part encoder pivot 100 100
+ part body pivot 100 105
+  rect 40 60 120 90 r10 f=accent2
+  rect 56 72 88 64 r6
+  line 72 82 100 89 s=muted
+  line 72 82 100 104 s=muted
+  line 72 96 100 89 s=muted
+  line 72 96 100 104 s=muted
+  line 72 96 100 119 s=muted
+  line 72 110 100 89 s=muted
+  line 72 110 100 104 s=muted
+  line 72 110 100 119 s=muted
+  line 72 124 100 104 s=muted
+  line 72 124 100 119 s=muted
+  line 100 89 128 96 s=muted
+  line 100 89 128 112 s=muted
+  line 100 104 128 96 s=muted
+  line 100 104 128 112 s=muted
+  line 100 119 128 96 s=muted
+  line 100 119 128 112 s=muted
+  rep 4 0 14 circle 72 82 4 f=paper
+  rep 3 0 15 circle 100 89 4 f=paper
+  rep 2 0 16 circle 128 96 4 f=paper
+  rect 50 150 12 8 r2
+  rect 138 150 12 8 r2
+ end
+ part intake_slot pivot 100 40
+  path M46 20 L154 20 L126 60 L74 60 Z
+  line 82 52 118 52 s=muted
+ end
+ part output_tray pivot 100 166
+  pline 28 156 36 178 164 178 172 156
+  line 36 170 164 170 s=muted
+ end
+ part vector pivot 70 172 hidden
+  line 70 172 132 160
+  pline 120 156 132 160 122 168
+ end
+end
+pose idle
+pose encoding | intake_slot y=6 | output_tray y=4 | vector o=1 s=accent y=4

@@ -1,0 +1,43 @@
+B One search query sits on a nearly empty screen, and semantic search finds documents that mean the same thing without sharing its words.
+S One search query sits on the screen: laptop is dead.
+> query_card.alone @query
+S A keyword engine would only find documents that share those words.
+> query_card.text @words
+S *Semantic search* finds documents that mean the same thing, even with no words in common.
+> doc_a.waiting @same
+S It doesn't compare words at all.
+> doc_a.text @words
+B An encoder turns the query into a vector, and that vector is its embedding.
+S An *encoder*, a model that turns text into numbers, reads the query.
+> encoder.encoding @encoder
+> query_card -> encoder.intake_slot @reads
+S Out comes a *vector*: a list of numbers, here just two, 0.6 and 0.8.
+> query_card.encoded @vector
+> query_card.vector_tag (0.6, 0.8) @0.6
+S That vector is the query's *embedding*.
+> query_card -> home @embedding
+S Its direction carries the meaning.
+> query_card.vector_tag @direction
+B The same encoder turns every document into a vector too.
+S The same encoder reads every document.
+> encoder.idle @encoder
+> doc_a.waiting @document
+S PC won't boot comes out as 0.8 and 0.6.
+> doc_a.encoded @comes
+> doc_a.vector_tag (0.8, 0.6) @0.8
+S Laptop bags shares the word laptop with the query.
+> doc_b.waiting @shares
+S Its vector, though, is minus 0.6 and 0.8.
+> doc_b.encoded @vector
+> doc_b.vector_tag (-0.6, 0.8) @minus
+B Drawn as arrows, texts that mean the same thing point the same way.
+S Draw each vector as an arrow from the origin.
+> plane.plotted @arrow
+> plane.query_arrow @origin
+S The query and PC won't boot point almost the same way.
+> query_card.vector_tag @query
+> plane.doc_a_arrow @same
+S Laptop bags leans far off to the left, despite its shared word.
+> plane.doc_b_arrow @left
+S Texts that mean the same thing point the same way.
+> doc_a.vector_tag @mean

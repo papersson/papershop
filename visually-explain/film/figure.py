@@ -431,7 +431,14 @@ def _attrs(fid: str, n: Node, app: str | None, holds_text: bool) -> None:
             refuse(fid, n.line, "disallowed_svg", f"{k}={v!r}: only url(#id), a reference inside the drawing")
 
 
-def parse(fid: str, stands_for: str, text: str, look: cast.Look | None = None) -> Figure:
+def parse(
+    fid: str,
+    stands_for: str,
+    text: str,
+    look: cast.Look | None = None,
+    *,
+    text_min: int | None = None,
+) -> Figure:
     """A figure's drawing, read and checked, or a story.Refusal naming every line at fault at once."""
     from .pictures import stage
     root = _tree(text, fid)
@@ -467,16 +474,18 @@ def parse(fid: str, stands_for: str, text: str, look: cast.Look | None = None) -
     order, (cm, words, seen) = paint_order(fig), view(fig, initial(fig))
     fig.on_paper = frozenset(n for n in texts if not any(  # on no shape as drawn, whatever later shows it
         s.tag != "text" and filled(s) and _cover(fig, s, fig.matrix, ink_box(n, fig.matrix[n])) for s in order[:order.index(n)]))
+    floor = stage.TEXT_MIN if text_min is None else text_min
     for n in texts:  # wherever a text ends up, it is drawn at its own size or larger, in the frame
         (x, y, w, h), px = text_box(n, matrix[n])
-        if px < stage.TEXT_MIN - 1e-6:
+        if px < floor - 1e-6:
+            tail = ", and read well from 48" if floor < 48 else ""
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} is set at {_px(px)} px; words on "
-                                                f"screen are at least {stage.TEXT_MIN} px (stage.TEXT_MIN), and read well from 48", "unreadable_text"))
+                                                f"screen are at least {floor} px (stage.TEXT_MIN){tail}", "unreadable_text"))
         elif x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} runs out of the frame ({x:.0f}, {y:.0f}, "
                                                 f"{w:.0f} x {h:.0f} by Geist's advances)", "outside_canvas"))
     faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}", rid)
-               for rid, p in _type_problems(fig, cm, words, seen, look) if not any(f.line == 0 for f in faults)]
+               for rid, p in _type_problems(fig, cm, words, seen, look, text_min=floor) if not any(f.line == 0 for f in faults)]
     faults += [story.Refusal(0, f"cast/{fid}.svg: {why}", "clashing_colour") for why in (confused(names(fig), look) if look else [])]
     _fail(faults)
     return fig
@@ -818,9 +827,12 @@ def _type_problems(
     look: cast.Look | None = None,
     tint: dict[str, str] | None = None,
     moved: Sequence[str] = (),
+    *,
+    text_min: int | None = None,
 ) -> list[tuple[str, str]]:
     """(refusal id, reason) for what is wrong with the type a figure shows, in one view."""
     from .pictures import stage
+    text_floor = stage.TEXT_MIN if text_min is None else text_min
     out: list[tuple[str, str]] = []
     boxes: dict[Node, Box] = {}
     order = [s for s in paint_order(fig, moved) if seen[s] > 0.01]
@@ -828,8 +840,8 @@ def _type_problems(
     for n in texts:
         (x, y, w, h), px = text_box(n, m[n], words[n])
         boxes[n], pts, name = (x, y, w, h), ink_box(n, m[n], words[n]), _name(n, words[n])
-        if px < stage.TEXT_MIN - 1e-6:
-            out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {stage.TEXT_MIN} px: give its place more room"))
+        if px < text_floor - 1e-6:
+            out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {text_floor} px: give its place more room"))
         if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
             out.append(("outside_canvas", f"{name} runs out of the frame"))
         ground, on, edges = ground_of(fig, order[:order.index(n)], m, pts, look, tint)
@@ -873,10 +885,12 @@ def type_problems(
     look: cast.Look | None = None,
     tint: dict[str, str] | None = None,
     moved: Sequence[str] = (),
+    *,
+    text_min: int | None = None,
 ) -> list[str]:
     """What is wrong with the type a figure shows, in one view: words under the floor, out of the frame, run out
     of the box they start in, over other words, under something drawn after them, or unreadable on their ground."""
-    return [why for _, why in _type_problems(fig, m, words, seen, look, tint, moved)]
+    return [why for _, why in _type_problems(fig, m, words, seen, look, tint, moved, text_min=text_min)]
 
 
 @overload
@@ -933,15 +947,27 @@ def _what(n: Node) -> str:
     return f"the <{n.tag}> on line {n.line}" + (f" ({nid})" if nid is not None and nid else "")
 
 
-def problem_details(fig: Figure, st: State, look: cast.Look | None = None) -> list[tuple[str, str]]:
+def problem_details(
+    fig: Figure,
+    st: State,
+    look: cast.Look | None = None,
+    *,
+    text_min: int | None = None,
+) -> list[tuple[str, str]]:
     """(refusal id, reason) for what is wrong with the type a state shows: at the end of a sentence, or first seen."""
     m, words, seen = view(fig, st)
-    return _type_problems(fig, m, words, seen, look, st.tint, ranked(fig, st.at))
+    return _type_problems(fig, m, words, seen, look, st.tint, ranked(fig, st.at), text_min=text_min)
 
 
-def problems(fig: Figure, st: State, look: cast.Look | None = None) -> list[str]:
+def problems(
+    fig: Figure,
+    st: State,
+    look: cast.Look | None = None,
+    *,
+    text_min: int | None = None,
+) -> list[str]:
     """What is wrong with the type a state shows: at the end of a sentence, or as the figure is first seen."""
-    return [why for _, why in problem_details(fig, st, look)]
+    return [why for _, why in problem_details(fig, st, look, text_min=text_min)]
 
 
 def terms_shown(fig: Figure, st: State, terms: Iterable[str]) -> list[tuple[str, str]]:
@@ -1131,11 +1157,17 @@ STUB = {"line": '<path id="{0}" data-draw="" d="M 4 4 L 44 4" fill="none" stroke
         "place": '<rect id="{0}" data-place="" x="760" y="340" width="400" height="400"/>'}
 
 
-def stubbed(fig: Figure, new: dict[str, str], look: cast.Look | None = None) -> Figure:
+def stubbed(
+    fig: Figure,
+    new: dict[str, str],
+    look: cast.Look | None = None,
+    *,
+    text_min: int | None = None,
+) -> Figure:
     """The figure with an unseen stand-in for each new name: what a chapter that names them is read against
     before the drawer has drawn them. What the stand-ins show is excused (story.parse_chapter's `excuse`), and
     no message lists them among the figure's parts (`stand_ins`)."""
-    got = parse(fig.id, fig.stands_for, grown(fig.source, "\n".join(STUB[k].format(p) for p, k in new.items())), look)
+    got = parse(fig.id, fig.stands_for, grown(fig.source, "\n".join(STUB[k].format(p) for p, k in new.items())), look, text_min=text_min)
     return replace(got, stand_ins=frozenset(new))
 
 
@@ -1248,6 +1280,8 @@ def check_chapter(
     intro_at: dict[str, int],
     later: set[str],
     look: cast.Look | None = None,
+    *,
+    text_min: int | None = None,
 ) -> list[story.Refusal]:
     """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
     refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);
@@ -1276,7 +1310,7 @@ def check_chapter(
         if not ks:
             continue
         early(fig, st, beat_lines[b], ks[0], "as the beat begins")
-        for rid, why in problem_details(fig, st, active_look):
+        for rid, why in problem_details(fig, st, active_look, text_min=text_min):
             report(beat_lines[b], rid, f"figure {fid}, as the beat begins: {why}")
         for k in ks:
             ch = [c for c in sentences[k].changes if _in_diagram(c)]
@@ -1287,7 +1321,7 @@ def check_chapter(
             for j, c in enumerate(ch):  # every moment of the sentence, not only its end
                 st = apply(fig, st, c)
                 early(fig, st, lines[k][min(j, len(lines[k]) - 1)], k + 1, "in this sentence")
-            for rid, why in problem_details(fig, st, active_look):
+            for rid, why in problem_details(fig, st, active_look, text_min=text_min):
                 report(lines[k][-1], rid, f"figure {fid}, at the end of this sentence: {why}")
             st = replace(st, lit=())
         states[fid] = st

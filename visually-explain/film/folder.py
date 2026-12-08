@@ -451,12 +451,12 @@ class Folder:
                         file=sys.stderr,
                     )
 
-    def plan(self) -> story.Plan:
+    def plan(self, *, text_min: int | None = None) -> story.Plan:
         """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
         plan is read back from its folder."""
         text = (self.root / "plan.txt").read_text()
         drawings = {p.stem: p.read_bytes().decode() for p in sorted((self.root / "cast").glob("*.svg"))}  # CRLF kept, as from_disk
-        return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings)
+        return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings, text_min=text_min)
 
     def drawing_key(self, text: str, member: story.Member) -> str:
         return key(code_for(*DRAWING_CODE), text, repr(member))
@@ -466,9 +466,12 @@ class Folder:
         text: str,
         member: story.Member,
         on_refusal: Callable[[story.Refusal], object] | None = None,
+        *,
+        cache: bool = True,
     ) -> cast.Drawing:
         """A drawer's text compiled, from the cache when it was compiled before. A pose too weak to see
-        is accepted here: the drawing works, and nobody waits for a better one."""
+        is accepted here: the drawing works, and nobody waits for a better one. With `cache=False`,
+        reads an existing cache entry if present and compiles in memory on a miss without writing."""
         k = self.drawing_key(text, member)
         path = self.cache / "drawings" / f"{k}.pickle"
         try:
@@ -483,8 +486,9 @@ class Folder:
             if on_refusal is not None:
                 on_refusal(r)
             d = r.drawing
-        put(path, pickle.dumps(d))
-        self.compiled_drawings.add(k)
+        if cache:
+            put(path, pickle.dumps(d))
+            self.compiled_drawings.add(k)
         return d
 
     def made(self, n: int, entry: Path | ChapterRef | None) -> None:

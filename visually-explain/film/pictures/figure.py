@@ -177,6 +177,8 @@ class Timeline(stage.Timeline):
             tracks=base.tracks,
             camera=base.camera,
             rests=base.rests,
+            text_min=base.text_min,
+            shortfalls=base.shortfalls,
             overlays=overlays,
             events=events,
             figures=self.figures,
@@ -688,6 +690,9 @@ class _StageFn(Protocol):
         spoken: list[words.Spoken],
         look: cast.Look,
         film: Sequence[Direction] = (),
+        *,
+        text_min: int = stage.TEXT_MIN,
+        allow_shortfall: bool = False,
     ) -> stage.Timeline: ...
 
 
@@ -715,13 +720,22 @@ def seam(
         spoken: list[words.Spoken],
         look: cast.Look,
         film: Sequence[Direction] = (),
+        *,
+        text_min: int = stage.TEXT_MIN,
+        allow_shortfall: bool = False,
     ) -> stage.Timeline:
         if not chapter.figures and not chapter.cards:
-            return stage_fn(chapter, plan, drawings, spoken, look, film)
+            return stage_fn(
+                chapter, plan, drawings, spoken, look, film,
+                text_min=text_min, allow_shortfall=allow_shortfall,
+            )
         if len(spoken) != len(chapter.sentences):
             raise ValueError(f"stage: {len(chapter.sentences)} sentences but {len(spoken)} spoken")
         plain, kinds, where = _plain(chapter)
-        base = stage_fn(plain, plan, drawings, _said(plain, where, spoken), look, film)
+        base = stage_fn(
+            plain, plan, drawings, _said(plain, where, spoken), look, film,
+            text_min=text_min, allow_shortfall=allow_shortfall,
+        )
         return _timeline(base, chapter, plan, plain, kinds, where, spoken, look)
 
     @functools.wraps(frame_fn)
@@ -802,6 +816,16 @@ def _timeline(
             if base.sentences[j][0] - stage.BREATH - 1e-6 <= o.t0 <= base.sentences[j][0]:
                 begun = min(begun, o.t0)
         rests.append((landed, begun, started, last))
+    mapped_shortfalls: list[stage.Shortfall] = []
+    for sf in base.shortfalls:
+        idx_b = sf.beat - 1
+        orig_b = kinds[idx_b][2] if 0 <= idx_b < len(kinds) else None
+        if orig_b is not None:
+            beat_num = orig_b + 1
+            reason = re.sub(r"^beat \d+\b", f"beat {beat_num}", sf.reason)
+            mapped_shortfalls.append(stage.Shortfall(beat_num, sf.member, sf.size, reason))
+        else:
+            mapped_shortfalls.append(sf)
     return Timeline(
         seconds=base.seconds,
         sentences=spans,
@@ -810,6 +834,8 @@ def _timeline(
         tracks=base.tracks,
         camera=base.camera,
         rests=tuple(rests),
+        text_min=base.text_min,
+        shortfalls=tuple(mapped_shortfalls),
         overlays=_overlays(plain, kinds, base.sentences),
         events=events,
         figures=figs,
@@ -831,7 +857,8 @@ def _guess(s: story.Sentence) -> words.Spoken:
 
 
 def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken] | None = None,
-             look: cast.Look | None = None, step: float = 0.1) -> list[tuple[int, float, str]]:
+             look: cast.Look | None = None, step: float = 0.1,
+             *, text_min: int | None = None) -> list[tuple[int, float, str]]:
     """(sentence, second into the chapter, what) for each thing a figure gets wrong only for a moment: two texts
     crossing while both are read, a shape passing over words, words out of the frame or under the floor on the
     way somewhere, a part arriving while another leaves. What is wrong at the end of a sentence is the parser's,
@@ -891,7 +918,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
                 }
                 shown = {**mo.shown, **{p: 0.0 for p, d in mo.drawn.items() if d <= 0}}  # a line not drawn covers nothing
                 read = {n: 1.0 if notation.visible(fig, n, shown) >= SEEN else 0.0 for n in fig.painted}
-                for problem in notation.type_problems(fig, m, text, read, None, None, mo.order):
+                for problem in notation.type_problems(fig, m, text, read, None, None, mo.order, text_min=text_min):
                     if "across the edge" not in problem:  # a part on its way crosses the edges of where it goes: not wrong
                         note(t, f"figure {fig.id}: {problem.split(':')[0]}")
             t += step

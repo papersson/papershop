@@ -294,6 +294,12 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         missing = [p for p in getattr(member, what) if p not in have]
         if missing:
             raise story.Refusal(0, f"{what} {', '.join(missing)} missing: write each as {how}", "missing_part" if what == "parts" else "missing_pose")
+    if label is None and (standing := story.standing_name(member)):
+        raise story.Refusal(
+            0,
+            f"member `{member.id}` quotes standing words {standing!r} in its C line, so its drawing needs a `label X Y W H` command inside the part that carries those words",
+            "missing_part",
+        )
     for pid in [p for p in items if p and BEHIND.search(p)]:  # backgrounds, highlights, glows: behind
         holder = items[nesting[pid]]
         holder.insert(0, holder.pop(holder.index(("part", pid))))

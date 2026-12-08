@@ -8,6 +8,8 @@ Measurements: ~/drafts/studio-rewrite/spikes/model-calls.md and contract.md.
 from __future__ import annotations
 
 import atexit
+import collections
+import contextlib
 import dataclasses
 import json
 import os
@@ -18,7 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Protocol, TypedDict
 
@@ -232,6 +234,79 @@ def ask_timed(
     return text, timing
 
 
+class _ClockState(threading.local):
+    hooks: tuple[Callable[[], None], Callable[[], None]] | None = None
+
+
+_clock_hooks = _ClockState()
+
+
+@contextlib.contextmanager
+def pause_deadline() -> Iterator[None]:
+    """Pause the enclosing `write` model-only deadline clock while waiting on non-model work
+    (such as drawings, speech, or staging inside a validation callback)."""
+    hooks = _clock_hooks.hooks
+    if hooks is None:
+        yield
+        return
+    enter, leave = hooks
+    enter()
+    try:
+        yield
+    finally:
+        leave()
+
+
+_monotonic: Callable[[], float] = time.monotonic
+
+
+def _cond_wait(cond: threading.Condition, timeout: float | None = None) -> bool:
+    return cond.wait(timeout=timeout)
+
+
+def _fault_beats(r: story.Refusal, text: str) -> dict[tuple[str, int], story.Refusal]:
+    """Map (refusal_id, 1-based beat number) -> Refusal item for chapter refusals."""
+    beat_of_line: dict[int, int] = {}
+    cur_beat = 0
+    for ln_no, raw in enumerate(text.splitlines(), 1):
+        if raw.lstrip().startswith("B "):
+            cur_beat += 1
+        if cur_beat:
+            beat_of_line[ln_no] = cur_beat
+    out: dict[tuple[str, int], story.Refusal] = {}
+    for item in r.items:
+        if m := re.search(r"\bbeat (\d+)\b", item.reason):
+            beat = int(m.group(1))
+        elif item.line in beat_of_line:
+            beat = beat_of_line[item.line]
+        else:
+            continue
+        out.setdefault((item.id, beat), item)
+    return out
+
+
+def _repeat_summary(item: story.Refusal, beat: int) -> str:
+    if m := re.search(r'beat (\d+)(?: \("[^"]*"\))? has (\d+) members on screen \(([^)]+)\)', item.reason):
+        return f"beat {m[1]} still has {m[2]} members on screen ({m[3]})"
+    first_clause = item.reason.split(".", 1)[0].strip()
+    return f"beat {beat} still fails `{item.id}` ({first_clause})"
+
+
+def _repeat_note(
+    r1: story.Refusal,
+    text1: str,
+    r2: story.Refusal,
+    text2: str,
+) -> str:
+    """When `r2` repeats a fault of `r1` with the same refusal id on the same beat, describe it."""
+    prev = _fault_beats(r1, text1)
+    curr = _fault_beats(r2, text2)
+    for (rid, beat), item in curr.items():
+        if (rid, beat) in prev:
+            return _repeat_summary(item, beat)
+    return ""
+
+
 def write[T](
     prompt: str,
     check: Callable[[str], T],
@@ -241,34 +316,100 @@ def write[T](
     on_line: Callable[[str], object] | None = None,
     model: str = MODEL,
     record: AttemptRecordFn | None = None,
+    prev_fault: tuple[story.Refusal, str] | None = None,
+    repair_check: Callable[[str, list[story.Refusal]], T] | None = None,
 ) -> tuple[T, str]:
     """check(text) -> result, or a story.Refusal. Returns (result, text). A second attempt starts if
-    the first has not finished well by the deadline, and the first to finish well is taken. on_line
-    sees the first attempt's lines as they come; if the text taken differs, its lines follow after,
-    so a caller acting on a line can tell the lines taken from the ones streamed."""
-    done: queue.Queue[tuple[int, T | Exception, str | None, dict[str, object]]] = queue.Queue()
-    started, writers, live, over, lock = time.time(), [], [], threading.Event(), threading.Lock()
+    the first has not finished its current turn by `deadline`, and the first to finish well is taken.
+    Each turn (first attempt and repair turn) gets its own `TRIES * deadline` model-time limit instead
+    of sharing one cap across turns. Time spent inside `pause_deadline()` (validation waiting on
+    drawings, speech, or staging) is not counted against any turn's deadline."""
+    done: collections.deque[tuple[int, T | Exception, str | None, dict[str, object]]] = collections.deque()
+    started = _monotonic()
+    writers_live: list[Writer] = []
+    live: list[str] = []
+    over = threading.Event()
+    lock = threading.Lock()
+    cond = threading.Condition(lock)
     winner: list[int] = []
     winner_record_done: dict[int, threading.Event] = {}
-    end = time.monotonic() + TRIES * deadline
+    validating = 0
+    model_elapsed = 0.0
+    tick_since: float | None = started
+    turn_limit = TRIES * deadline
+    turn_start: dict[int, float] = {1: 0.0}
+    turn_timed_out: set[int] = set()
+    attempt_writer: dict[int, Writer] = {}
+    hedged = False
+    hedge_base = 0.0
+
+    def _model_time(now: float) -> float:
+        return model_elapsed + (0.0 if tick_since is None else max(0.0, now - tick_since))
+
+    def _enter_validate() -> None:
+        nonlocal validating, model_elapsed, tick_since
+        with cond:
+            if validating == 0 and tick_since is not None:
+                model_elapsed += max(0.0, _monotonic() - tick_since)
+                tick_since = None
+            validating += 1
+            cond.notify_all()
+
+    def _leave_validate() -> None:
+        nonlocal validating, tick_since
+        with cond:
+            validating -= 1
+            if validating == 0 and tick_since is None:
+                tick_since = _monotonic()
+            cond.notify_all()
+
+    def _run_check(candidate: str) -> T:
+        prev_hooks = _clock_hooks.hooks
+        _clock_hooks.hooks = (_enter_validate, _leave_validate)
+        try:
+            return check(candidate)
+        finally:
+            _clock_hooks.hooks = prev_hooks
+
+    def _run_repair_check(candidate: str, observed: list[story.Refusal]) -> T:
+        prev_hooks = _clock_hooks.hooks
+        _clock_hooks.hooks = (_enter_validate, _leave_validate)
+        try:
+            if repair_check is not None:
+                return repair_check(candidate, observed)
+            return check(candidate)
+        finally:
+            _clock_hooks.hooks = prev_hooks
 
     def attempt(n: int) -> None:
-        w, t = None, time.time()
+        nonlocal hedge_base
+        w: Writer | None = None
+        t = _monotonic()
         try:
             w = Writer(model)
-            with lock:
-                if over.is_set():  # the other attempt won while this one was starting
+            with cond:
+                if over.is_set() or n in turn_timed_out:  # the other attempt won or this turn expired while starting
                     return
-                writers.append(w)
+                writers_live.append(w)
+                attempt_writer[n] = w
+                now_m = _model_time(_monotonic())
+                turn_start[n] = now_m
+                if n == 1 and not hedged:
+                    hedge_base = now_m
+                cond.notify_all()
             heard = on_line and (lambda line: over.is_set() or on_line(line))  # nothing after the winner
             text, timing = w.say(prompt, heard if n == 1 else None)
             if n == 1:
                 live.append(text)
             entry: dict[str, object] = {"what": what, "attempt": n, "started": round(t - started, 2), **timing}
             repaired = False
+            observed: list[story.Refusal] = []
             try:
-                out = check(text)
+                out = _run_check(text)
             except Declined:
+                with cond:
+                    turn_start.pop(n, None)
+                    cond.notify_all()
                 if record is not None:
                     _track_record(
                         record,
@@ -277,6 +418,10 @@ def write[T](
                     )
                 raise
             except story.Refusal as r:
+                first_text = text
+                with cond:
+                    turn_start.pop(n, None)
+                    cond.notify_all()
                 if record is not None:
                     _track_record(
                         record,
@@ -285,14 +430,33 @@ def write[T](
                     )
                 entry["refused"] = str(r)
                 log(entry)
-                text, timing = w.say(f"The parser refused your answer at {r}. Write the whole answer again with only "
-                                     "that fixed and everything else kept as it was, in the same format, nothing "
-                                     "before or after it.")
+                if over.is_set() or n in turn_timed_out:
+                    return
+                rep_prefix = ""
+                if prev_fault is not None and (rep := _repeat_note(prev_fault[0], prev_fault[1], r, first_text)):
+                    rep_prefix = f"This is the same fault as before: {rep}. "
+                with cond:
+                    if over.is_set() or n in turn_timed_out:
+                        return
+                    now_m = _model_time(_monotonic())
+                    turn_start[n] = now_m
+                    if n == 1 and not hedged:
+                        hedge_base = now_m
+                    cond.notify_all()
+                text, timing = w.say(
+                    f"{rep_prefix}The parser refused your answer at {r}. Write the whole answer again with only "
+                    "that fixed and everything else kept as it was, in the same format, nothing "
+                    "before or after it."
+                )
                 repaired = True
                 entry = {"what": what, "attempt": n, "repair": True, "started": round(t - started, 2), **timing}
+                observed = []
                 try:
-                    out = check(text)
+                    out = _run_repair_check(text, observed)
                 except Declined:
+                    with cond:
+                        turn_start.pop(n, None)
+                        cond.notify_all()
                     if record is not None:
                         _track_record(
                             record,
@@ -301,6 +465,9 @@ def write[T](
                         )
                     raise
                 except story.Refusal as again:
+                    with cond:
+                        turn_start.pop(n, None)
+                        cond.notify_all()
                     if record is not None:
                         _track_record(
                             record,
@@ -308,9 +475,15 @@ def write[T](
                             refusals=again.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
                         )
                     again.text = text  # what was written, for whoever reports the failure
+                    if rep := _repeat_note(r, first_text, again, text):
+                        again.repeated = rep
                     raise
             rec_done: threading.Event | None = None
-            with lock:
+            with cond:
+                turn_start.pop(n, None)
+                if n in turn_timed_out:
+                    cond.notify_all()
+                    return
                 taken = not winner and not over.is_set()
                 if taken:
                     winner.append(n)
@@ -319,44 +492,90 @@ def write[T](
                         winner_record_done[n] = rec_done
                         with _pending_records_lock:
                             _pending_records.add(rec_done)
-                    done.put((n, out, text, entry))
+                    done.append((n, out, text, entry))
+                    cond.notify_all()
                 elif record is not None:
                     rec_done = threading.Event()
                     with _pending_records_lock:
                         _pending_records.add(rec_done)
+                    cond.notify_all()
+                else:
+                    cond.notify_all()
             if record is not None:
                 _track_record(
                     record,
                     attempt=n, repair=repaired, accepted=True, taken=taken,
-                    refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                    refusals=tuple(observed), text=text, tokens=timing["tokens"], seconds=timing["done"],
                     done_event=rec_done,
                 )
         except Exception as e:  # a refused repair or a dead process: the other attempt may still do well
-            done.put((n, e, None, {"what": what, "attempt": n, "failed": str(e)}))
+            with cond:
+                turn_start.pop(n, None)
+                if n not in turn_timed_out and not over.is_set():
+                    done.append((n, e, None, {"what": what, "attempt": n, "failed": str(e)}))
+                cond.notify_all()
         finally:
+            with cond:
+                turn_start.pop(n, None)
+                attempt_writer.pop(n, None)
             if w:
                 w.close()
 
     def stop() -> None:
-        with lock:
+        with cond:
             over.set()
-            for w in writers:  # the slower attempt is still writing, and paying for it
+            for w in writers_live:  # the slower attempt is still writing, and paying for it
                 w.close()
 
     threading.Thread(target=attempt, args=(1,), daemon=True).start()
     running = 1
-    try:
-        first = done.get(timeout=deadline)
-    except queue.Empty:
-        threading.Thread(target=attempt, args=(2,), daemon=True).start()
-        running, first = 2, None
+    last_refusal: story.Refusal | None = None
     while True:
-        try:
-            n, out, text, entry = first or done.get(timeout=max(0.0, end - time.monotonic()))
-        except queue.Empty:
+        item: tuple[int, T | Exception, str | None, dict[str, object]] | None = None
+        with cond:
+            while True:
+                if done:
+                    item = done.popleft()
+                    break
+                if running == 0:
+                    break
+                if validating > 0:
+                    _cond_wait(cond)
+                    continue
+                now_m = _model_time(_monotonic())
+                if not hedged and 1 in turn_start and now_m - hedge_base >= deadline:
+                    hedged = True
+                    turn_start[2] = now_m
+                    running += 1
+                    threading.Thread(target=attempt, args=(2,), daemon=True).start()
+                expired = [k for k, ts in list(turn_start.items()) if now_m - ts >= turn_limit]
+                if expired:
+                    for k in expired:
+                        turn_start.pop(k, None)
+                        turn_timed_out.add(k)
+                        running -= 1
+                        if (wk := attempt_writer.pop(k, None)) is not None:
+                            wk.close()
+                    if running == 0:
+                        break
+                    continue
+                waits_for: list[float] = []
+                if not hedged and 1 in turn_start:
+                    waits_for.append(deadline - (now_m - hedge_base))
+                for ts in turn_start.values():
+                    waits_for.append(turn_limit - (now_m - ts))
+                if not waits_for:
+                    _cond_wait(cond)
+                else:
+                    _cond_wait(cond, timeout=max(0.0, min(waits_for)))
+        if item is None:
             stop()
-            raise TimeoutError(f"{what}: no answer the parser takes in {TRIES * deadline:.0f} s") from None
-        running, first = running - 1, None
+            drain_records()
+            if last_refusal is not None:
+                raise last_refusal
+            raise TimeoutError(f"{what}: no answer the parser takes in {turn_limit:.0f} s") from None
+        n, out, text, entry = item
+        running -= 1
         if text is not None:
             stop()
             log({**entry, "won": True})
@@ -368,7 +587,9 @@ def write[T](
             assert not isinstance(out, Exception)
             return out, text
         log(entry)
-        if not running:
+        if isinstance(out, story.Refusal):
+            last_refusal = out
+        if running == 0:
             assert isinstance(out, Exception)
             raise out
 
@@ -404,6 +625,7 @@ def plan(
     audience: str | None = None,
     warn: str = "",
     record: AttemptRecordFn | None = None,
+    text_min: int | None = None,
 ) -> tuple[story.Plan, str]:
     """The plan for a film, and its text. source is the text the request came with (code, a page). warn: one
     sentence naming what an earlier writer was refused for (make.once_more), added at the end."""
@@ -412,7 +634,10 @@ def plan(
         "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
         AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
-    check = lambda t: (story.parse_plan(look_named(no_ways(t), request), minutes), look_named(no_ways(t), request))
+    check = lambda t: (
+        story.parse_plan(look_named(no_ways(t), request), minutes, text_min=text_min),
+        look_named(no_ways(t), request),
+    )
     got = (
         write(prompt, check, _expect(450 + 70 * minutes), "plan", log, on_line, record=record)
         if record is not None
@@ -424,6 +649,13 @@ def plan(
 STRONG_LINE = ("\nEvery thing a sentence is about is named in that sentence's changes (a pose, a point, a move, a "
                "value), because on the stage whatever a sentence's changes do not name is pushed far back while it is "
                "spoken; a figure is drawn as always.\n")
+FLOOR_48_CHAPTER = (
+    "Stage rules at 48 px (follow these numbers):\n"
+    "- Crowd limit: up to 4 members with short words on screen in one beat (standing name plus value up to 14 "
+    "characters each, including with a wide member), or at most 2 with longer words (15 to 17 characters); a fifth "
+    "must leave first with exit. Example: `> encoder.exit` before `> vector_map.three_arrows`. Standing words are "
+    "at most 33 characters.\n"
+)
 
 
 def no_ways(text: str) -> str:
@@ -440,7 +672,14 @@ def look_named(text: str, request: str | None = None) -> str:
     return re.sub(r"^L (.*)$", lambda m: f"L {cast.look_line(title, m[1].strip(), request)}", text, count=1, flags=re.M)
 
 
-def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = None):
+def named_look(
+    plan: story.Plan,
+    text: str,
+    minutes: int,
+    request: str | None = None,
+    *,
+    text_min: int | None = None,
+) -> tuple[story.Plan, str]:
     """The plan with its look line as it is kept (cast.look_line): the look the writer named, or the one its title
     picks where it named none. plan.txt then names the film's look, and the film keeps it whatever the defaults
     become."""
@@ -448,7 +687,22 @@ def named_look(plan: story.Plan, text: str, minutes: int, request: str | None = 
     if line == plan.look:
         return plan, text
     text = re.sub(r"^L .*$", lambda _: f"L {line}", text, count=1, flags=re.M)
-    return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}), text
+    return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}, text_min=text_min), text
+
+
+def _member_line(m: story.Member, d: cast.Drawing | None) -> str:
+    line = f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}"
+    if standing := story.standing_name(m):
+        line += f'; standing words: "{standing}" (already shown, never write as a value)'
+    if d is not None:
+        from .pictures import stage as stage_
+        if hidden := stage_.hidden_parts(m, d):
+            desc = ", ".join(
+                f"{part} (shown in {', '.join(poses)})" if poses else f"{part} (hidden in all poses)"
+                for part, poses in hidden.items()
+            )
+            line += f"; hidden parts: {desc}"
+    return line
 
 
 def chapter(
@@ -464,17 +718,26 @@ def chapter(
     warn: str = "",
     pace: float = 1.0,
     record: AttemptRecordFn | None = None,
+    text_min: int | None = None,
+    validate: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    drawings: dict[str, cast.Drawing] | None = None,
+    prev_fault: tuple[story.Refusal, str] | None = None,
+    repair_validate: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = None,
 ) -> tuple[story.Chapter, str]:
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
     `grow` (a redo's note on a film with a figure), the writer may name parts a figure does not have yet
     (growing), and is shown the chapter's `previous` version, which the note is on; keep(text, chapter, plan)
     may refuse what the answer lost of it (make.keeper). `pace` scales the target word counts to the film's voice."""
+    from .pictures import stage as stage_
     last, many, asked = len(plan.heads), len(plan.heads) > 1, story.request_words(request)
     _, (prompt_lo, prompt_hi), beat_limit = story.word_limits(pace)
+    draw_map = drawings or {}
+    floor_rules = FLOOR_48_CHAPTER if (text_min is not None and text_min > stage_.TEXT_MIN) else ""
     fill = {
         "{words}": f"{prompt_lo} to {prompt_hi}",
         "{beat_words}": str(beat_limit),
+        "{floor_rules}": floor_rules,
         "{others}": "Other writers are writing the other chapters right now from the same plan. " if many else "",
         "{opening}": "Your first sentence shows one concrete thing on a nearly empty screen and says one plain "
                      "thing about it; the thing moves on the word that names it. Do not open with \"Here's\", "
@@ -484,7 +747,7 @@ def chapter(
                     "to the example, not what is on screen, and is no moral, lesson or recap." if n == last else
                     "End on your closing picture; the next chapter goes on from there.",
         "{members}": "\n".join(
-            [f"  {m.id}: poses {', '.join(m.poses)}; places others can go: {', '.join(m.parts)}" for m in plan.cast.values()
+            [_member_line(m, draw_map.get(m.id)) for m in plan.cast.values()
              if m.id not in plan.screens] +
             [f"  {m.id}: a screen ({plan.screens[m.id].app}); its parts, each one pointed at with {m.id}.part, and typed into "
              f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
@@ -512,13 +775,49 @@ def chapter(
                        "of its own, and the chapter uses each of them.\n")
         if previous:
             prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to change:\n{previous.strip()}\n"
-    if warn:  # the last fresh writer: what the one before it was refused for (make.once_more)
+    if warn:  # a fresh writer: what the one before it was refused for (make.once_more)
         prompt += f"\n{warn}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
-    check = ((lambda t: growing(t, plan, n, request, keep, pace=pace)) if grow and plan.figures
-             else (lambda t: kept(t, plan, n, request, pace=pace)))
+    def _check_kept(t: str) -> story.Chapter:
+        ch = kept(t, plan, n, request, pace=pace, text_min=text_min)
+        if validate is not None:
+            with pause_deadline():
+                validate(t, ch, plan)
+        return ch
+
+    def _repair_check_kept(t: str, observed: list[story.Refusal]) -> story.Chapter:
+        ch = kept(t, plan, n, request, pace=pace, text_min=text_min)
+        if repair_validate is not None:
+            with pause_deadline():
+                repair_validate(t, ch, plan, observed)
+        elif validate is not None:
+            with pause_deadline():
+                validate(t, ch, plan)
+        return ch
+
+    def _repair_check_growing(t: str, obs: list[story.Refusal]) -> story.Chapter:
+        return growing(
+            t, plan, n, request, keep, pace=pace, text_min=text_min,
+            validate=validate, repair_validate=repair_validate, observed=obs,
+        )
+
+    check = (
+        (lambda t: growing(t, plan, n, request, keep, pace=pace, text_min=text_min, validate=validate))
+        if grow and plan.figures
+        else _check_kept
+    )
+    repair_check = _repair_check_growing if (grow and plan.figures) else _repair_check_kept
+    if repair_validate is not None:
+        return write(
+            prompt, check, _expect(900), f"ch{n}", log, on_line,
+            record=record, prev_fault=prev_fault, repair_check=repair_check,
+        )
+    if record is not None and prev_fault is not None:
+        return write(prompt, check, _expect(900), f"ch{n}", log, on_line, record=record, prev_fault=prev_fault)
     if record is not None:
         return write(prompt, check, _expect(900), f"ch{n}", log, on_line, record=record)
+    if prev_fault is not None:
+        return write(prompt, check, _expect(900), f"ch{n}", log, on_line, prev_fault=prev_fault)
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
 
 
@@ -569,7 +868,18 @@ def asides(text: str) -> tuple[str, dict[str, list[str]]]:
     return "\n".join(body).strip("\n") + "\n", said
 
 
-def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None, pace: float = 1.0) -> story.Chapter:
+def growing(
+    text: str,
+    plan: story.Plan,
+    n: int,
+    request: str = "",
+    keep: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    pace: float = 1.0,
+    text_min: int | None = None,
+    validate: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    repair_validate: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = None,
+    observed: list[story.Refusal] | None = None,
+) -> story.Chapter:
     """Chapter n as the parser takes it when the figures may grow: names a figure lacks are read against
     stand-ins (figure.stubbed), whose faults wait until the drawer has drawn them (make.grow); every other
     fault is refused here, to the writer. keep(text, chapter, plan) may refuse what the last version lost."""
@@ -587,29 +897,48 @@ def growing(text: str, plan: story.Plan, n: int, request: str = "", keep=None, p
             k = next(i for i, x in enumerate(text.splitlines(), 1) if re.search(rf"\b{unseen[0]}\b", x))
             raise story.Refusal(k, f"{', '.join(unseen)}: new in {fid}, so unseen until a sentence brings it in with "
                                    f"{fid}.show {unseen[0]}; show it on the sentence where it appears", "unshown_new_part")
-    stand_in = stand_ins(plan, new)
-    ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v), pace=pace)
-    if keep:
-        keep(text, ch, stand_in)
+    stand_in = stand_ins(plan, new, text_min=text_min)
+    ch = kept(text, stand_in, n, request, excuse=frozenset(p for v in new.values() for p in v), pace=pace, text_min=text_min)
+    if repair_validate is not None and observed is not None:
+        with pause_deadline():
+            repair_validate(text, ch, stand_in, observed)
+    elif validate is not None:
+        with pause_deadline():
+            validate(text, ch, stand_in)
+    if keep is not None:
+        with pause_deadline():
+            keep(text, ch, stand_in)
     return ch
 
 
-def stand_ins(plan: story.Plan, new: dict) -> story.Plan:
+def stand_ins(plan: story.Plan, new: dict, text_min: int | None = None) -> story.Plan:
     """The plan with each figure that is to grow given stand-ins for its new parts (figure.stubbed)."""
     look = cast.look(plan) if new else None
     return dataclasses.replace(plan, figures={**plan.figures, **{
-        fid: figure.stubbed(plan.figures[fid], names, look) for fid, names in new.items()}})
+        fid: figure.stubbed(plan.figures[fid], names, look, text_min=text_min) for fid, names in new.items()}})
 
 
-def kept(text: str, plan: story.Plan, n: int, request: str = "", excuse=frozenset(), pace: float = 1.0) -> story.Chapter:
+def kept(
+    text: str,
+    plan: story.Plan,
+    n: int,
+    request: str = "",
+    excuse=frozenset(),
+    pace: float = 1.0,
+    text_min: int | None = None,
+) -> story.Chapter:
     """Chapter n as the parser takes it from a writer. A member of a one-chapter film's plan that the chapter
     does not use is no refusal: the film leaves it out (make.chapter, story.trimmed), unless that leaves
     too few, and then the writer is told to use it. `excuse`: parts not drawn yet (story.parse_chapter)."""
-    ch = story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse,
-                             **({} if pace == 1.0 else {"pace": pace}))
+    if text_min is None:
+        ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse) if pace == 1.0
+              else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace))
+    else:
+        ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, text_min=text_min) if pace == 1.0
+              else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace, text_min=text_min))
     if len(plan.heads) == 1:
         try:
-            story.trimmed(plan, [story.named(ch)])
+            story.trimmed(plan, [story.named(ch)], text_min=text_min)
         except story.Refusal as r:
             raise story.Refusal(len(text.splitlines()), r.reason, r.id) from None
     return ch

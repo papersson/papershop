@@ -1,0 +1,26 @@
+# drawn for: night
+part query_card pivot 100 100
+ rect 14 30 172 140 r12 f=accent2
+ line 14 62 186 62 s=muted
+ circle 34 45 8
+ line 40 51 47 58
+ circle 172 46 4 s=muted
+ part text pivot 100 87
+  rect 22 68 156 40 r8
+  label 28 70 144 36
+ end
+ part vector_tag pivot 32 160 hidden
+  line 32 160 32 118 s=muted
+  line 32 160 82 160 s=muted
+  arc 32 160 30 -90 0 s=muted dash
+  line 32 160 59 124
+  pline 50 126 59 124 60 133
+  circle 32 160 3 f=paper
+ end
+ part score_slot pivot 140 140
+  rect 106 120 68 40 r8 dash
+  line 114 152 166 152 s=muted
+ end
+end
+pose alone
+pose encoded | vector_tag o=1 | score_slot s=ink

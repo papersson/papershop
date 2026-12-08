@@ -218,7 +218,7 @@ def test_make_keeps_the_ways_through_redo_and_render(monkeypatch, tmp_path):
     from film import make, words, writers
     monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
     monkeypatch.setattr(words, "start", lambda: None)
-    monkeypatch.setattr(writers, "plan", lambda *a, **k: (F.plan_of(F.HASH_PLAN), F.HASH_PLAN))
+    monkeypatch.setattr(writers, "plan", lambda *a, **k: (F.plan_of(F.HASH_PLAN, hashing=F.HASH_48_SVG), F.HASH_PLAN))
     monkeypatch.setattr(writers, "chapter", lambda plan, n, **k: (story.parse_chapter(F.HASH, plan, n), F.HASH))
     monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: F.CARD)
     monkeypatch.setattr(words, "speak", lambda text, ws, keep: F.speak(story.Sentence(text, tuple(ws), (), (), 0)))

@@ -1,0 +1,41 @@
+B Keyword matching misses meaning, so semantic search compares meaning instead.
+S A search query arrives: laptop is dead.
+> query_card.text @query
+S *Semantic search* doesn't match its words; it compares what texts mean.
+> query_card.score_slot @compares
+S Two texts can mean the same thing yet share no words at all.
+> hold
+B An encoder turns the query into a vector, its embedding.
+S First an *encoder*, a model trained on lots of text, reads the query.
+> encoder.idle @encoder
+> query_card -> encoder.intake_slot @reads
+S It turns the text into a *vector*, a short list of numbers, here just two.
+> encoder.encoding @turns
+> query_card.encoded @vector
+S That vector is the query's *embedding*: zero point six, zero point eight.
+> query_card -> home @That
+> query_card.vector_tag (0.6, 0.8) @six
+B The documents get embeddings from the same encoder.
+S PC won't boot goes through the same encoder.
+> doc_a -> encoder.intake_slot @through
+> doc_a.encoded @encoder
+S It comes out as zero point eight, zero point six.
+> doc_a -> home @comes
+> doc_a.vector_tag (0.8, 0.6) @eight
+S Laptop bags shares the word laptop with the query.
+> encoder.exit @Laptop
+> doc_b.keyword_lit @shares
+S Its embedding is minus zero point six, zero point eight.
+> doc_b.vector_tag (-0.6, 0.8) @minus
+B Drawn as arrows, texts that mean the same thing point the same way.
+S Drawn as arrows, every embedding has length one, so only its direction counts.
+> plane.plotted @arrows
+S The query's arrow points up and slightly right.
+> query_card.vector_tag @query's
+> plane.query_arrow @arrow
+S PC won't boot points almost the same way, because it means the same thing.
+> doc_a.vector_tag @PC
+> plane.doc_a_arrow @points
+S Laptop bags, despite the shared word, leans off to the left.
+> doc_b.vector_tag @Laptop
+> plane.doc_b_arrow @leans

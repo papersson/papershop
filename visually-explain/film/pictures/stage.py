@@ -14,7 +14,8 @@ import random
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import assert_never
+from pathlib import Path
+from typing import Literal, assert_never
 from xml.sax.saxutils import escape
 
 from .. import cast, direction, screens, story, words
@@ -64,6 +65,9 @@ FILL = (0.7, 0.5)   # a group reaches this share of the frame on its longer side
                     # can go under or beside the rest) this on the other: margins are room to breathe, not paper
                     # round a small drawing
 GUTTER = 0.22       # between members, in units of a small member's size
+TIGHT_MARGIN = (28.0, 18.0)  # px kept from frame edges when a crowded 48 px beat uses spare margins
+TIGHT_GAP = 20.0    # px between cells in a crowded 48 px layout (one row or two rows)
+TIGHT_GROW_H = 0.92  # share of frame height a crowded 48 px layout grows short bands into (43 px margins)
 REL = {"small": 1.0, "medium": 1.4, "wide": 3.6, "screen": 5.0}  # longest side (a wide member's width), relative: size is
                     # importance; a screen is read, so it takes most of the row
 SCREEN_CLOSE = 2.6  # the closest the camera comes to a screen: its type at about 50 px, a field and its neighbours in view
@@ -72,8 +76,7 @@ SCREEN_RING = 3.0   # px before the camera's zoom: the least line (LINE_MIN), ab
 PATCH = 10          # window units round a field pointed at on a dark ground under `strong`: the room a window gives a
                     # row round its words (screens' rows sit 6 out), so the lit body does not start at the first letter
 READ = 0.5          # s a field a sentence points at is lit in view, at the least: long enough to find it
-SCREEN_TYPE = 18    # px of a screen's body type, at the least, while a sentence is about it: a laptop shows the film
-                    # near its own size, where 18 px reads comfortably; a phone reads a field in the close shot
+SCREEN_TYPE = 18    # px of a screen's body type, at the least: a window's own text is read in its close shot (~50 px)
 SCREEN_SCALE = SCREEN_TYPE / screens.FONT  # px a screen's unit is shown at, at the least, while it is read
 TYPE_FIELD = 0.6    # s a value takes to be typed into a screen's field
 VALUE_ROOM = 0.28   # kept under each row member for its value, relative like REL
@@ -85,16 +88,94 @@ DOCK_MIN = 180      # px, and never less: a phone shows it at about 60 px, an ap
 SEAT_GAP = 0.1      # between members resting in one part, side by side in order of arrival: a share of their size
 LINE = 2.0          # the film's one line width on screen, in pixels per unit of the look's stroke
 LINE_MIN = 3.0      # px, and never less, a thin line too: a phone shows a third of it, one pixel, the least that survives
-VALUE_FONT = 40     # a value in Geist Mono, as a pill: above TEXT_MIN, so a number said is the first thing read
-TEXT_MIN = 34       # px of font size at 1080p, the least any words are shown at: a phone shows the frame at about a
-                    # third, 11 px, the smallest type a phone's own interface sets (cap height about 24 px here)
-NUMBER_FONT = 40    # a numbered part's digit, under the member: read on a phone
+VALUE_FONT = 40     # legacy value pill font size for pre-8 December 2026 films without floor.txt (48 px for new films)
+TEXT_MIN = 34       # legacy floor (px at 1080p) kept only so films made before 8 December 2026 render as they did
+NUMBER_FONT = 40    # legacy numbered-part digit size for pre-8 December 2026 films without floor.txt (48 px for new films)
+FLOOR = 48          # px of font size at 1080p for films made from 8 December 2026 onward (recorded in floor.txt)
+FLOOR_FILE = "floor.txt"
+
+
+def read_floor(root: Path) -> int:
+    """The film folder's type floor (px at 1080p) read from `floor.txt`, or TEXT_MIN (34) when absent."""
+    path = root / FLOOR_FILE
+    if not path.is_file():
+        return TEXT_MIN
+    raw = path.read_text(encoding="utf-8").strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        raise ValueError(f"{path}: expected an integer pixel floor, got {raw!r}") from None
+    if val < TEXT_MIN:
+        raise ValueError(f"{path}: floor {val} is below the legacy minimum {TEXT_MIN}")
+    return val
+
+
+def _value_font(text_min: int) -> int:
+    return max(VALUE_FONT, text_min)
+
+
+def _number_font(text_min: int) -> int:
+    return max(NUMBER_FONT, text_min)
+
+
+LABEL_SHARE = 2.0 / 3.0  # prompts/drawing.md: label width is at least two thirds of the subject's width
+DRAW_MARGIN = 10.0       # cast.brief: subject stays inside 10..W-10 across and 10..H-10 down
+_SIZE_ORDER = ("small", "medium", "wide")
+
+
+def _class_char_limit(size: str, text_min: int) -> int:
+    """Max standing-word characters a member of `size` fits at `text_min` px, from layout geometry."""
+    cw, ch = cast.CANVAS[size]
+    sw = cw - 2.0 * DRAW_MARGIN
+    bw = sw + 2.0 * cast.PAD
+    bh = ch - 2.0 * DRAW_MARGIN + 2.0 * cast.PAD
+    lw = LABEL_SHARE * sw
+    px_per_char = (text_min * cast.MONO / cast.FIT) * (bw / lw)
+    safe_w, safe_h = WIDTH * SAFE[0], HEIGHT * SAFE[1]
+    if size == "small":
+        avail_w = safe_w / (3.0 * REL["small"] + 2.0 * GUTTER)
+    else:
+        avail_w = min(safe_w, safe_h * (bw / bh))
+    return int(avail_w // px_per_char)
+
+
+def max_standing_chars(text_min: int = FLOOR) -> int:
+    """Longest standing words any size class can fit at `text_min` px."""
+    return _class_char_limit("wide", text_min)
+
+
+def size_for_words(size: str, words_text: str, text_min: int = FLOOR) -> str | None:
+    """Smallest size class >= `size` that fits `words_text` at `text_min` px, or None if no class fits."""
+    if size not in _SIZE_ORDER or not words_text or text_min <= TEXT_MIN:
+        return size
+    n = len(words_text)
+    start = _SIZE_ORDER.index(size)
+    for candidate in _SIZE_ORDER[start:]:
+        if n <= _class_char_limit(candidate, text_min):
+            return candidate
+    return None
+
+
+def _effective_size(member: story.Member, need_w: float, text_min: int) -> str:
+    """Effective size class for `member` in a `text_min` film: raises too-small classes for standing words."""
+    s = member.size
+    if text_min <= TEXT_MIN or s not in _SIZE_ORDER:
+        return s
+    if standing := story.standing_name(member):
+        raised = size_for_words(s, standing, text_min)
+        if raised is not None:
+            s = raised
+    if s == "small" and need_w > WIDTH * SAFE[0] / (3.0 * REL["small"] + 2.0 * GUTTER):
+        s = "medium"
+    return s
+
+
 CODE_LINE = 1.55    # line height in ems: code read while it is spoken needs air
 CODE_PAD = 1.2      # the panel's margin, in ems: the panel keeps its shape at any size, so it can glide and grow
 CODE_GUTTER = 3.0   # the line numbers' column, in ems
 CODE_SHARE = 0.5    # of the width, at most, a code panel takes beside drawings: the other half is theirs; alone it
                     # fills the frame. Its type is never under TEXT_MIN
-CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG large text, which code at 34 px is);
+CODE_SEEN = 3.0     # a token's colour against the panel, at the least (WCAG large text, which code at 48 px is);
                     # a look whose second accent is a pale body colour sets its numbers in ink
 MONO = 0.6          # Geist Mono's advance, in ems
 MARK = 0.24         # opacity of a marked line's band
@@ -113,6 +194,20 @@ type Mark = tuple[float, int] | tuple[float, int, float]
 type Standing = tuple[str, float, float, Box, Box | None, Box | None]
 
 
+@dataclass(frozen=True, order=True)
+class Shortfall:
+    """One 48 px layout shortfall accepted in a beat: words laid out between TEXT_MIN (34) and text_min (48)."""
+    beat: int
+    member: str
+    size: int
+    reason: str
+
+
+def shortfall_refusals(shortfalls: Sequence[Shortfall]) -> tuple[story.Refusal, ...]:
+    """Convert accepted layout shortfalls into `unreadable_text` refusals for `attempts.jsonl`."""
+    return tuple(story.Refusal(sf.beat, sf.reason, "unreadable_text") for sf in shortfalls)
+
+
 @dataclass(frozen=True)
 class Timeline:
     """A chapter with every time filled in. `frame(i)` is a pure function of this and nothing else."""
@@ -126,6 +221,8 @@ class Timeline:
     # anything, when the last of its own changes sets off, and which change the text wrote lands last; for stills and
     # lint, and nothing a frame is drawn from (so not in its repr)
     rests: tuple[Rest, ...] = dataclasses.field(default=(), repr=False)
+    text_min: int = dataclasses.field(default=TEXT_MIN, repr=False)
+    shortfalls: tuple[Shortfall, ...] = dataclasses.field(default=(), repr=False, compare=False)
 
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
@@ -384,12 +481,20 @@ def _seats(d: cast.Drawing, part: str, guests: Sequence[tuple[float, float]], k:
     return out
 
 
-def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -> Box:
+def _said(
+    d: cast.Drawing,
+    part: str,
+    text: str,
+    k: float,
+    flip: bool = False,
+    *,
+    value_font: int = VALUE_FONT,
+) -> Box:
     """Where a part's words sit, in the host's drawing units: a pill touching the part on the side away
     from the member's middle, so the words of neighbouring parts alternate rather than collide; on the
     other side when other words are already there (`flip`)."""
     x, y, w, h = _extent(d, part)
-    pw, ph = len(text) * MONO * VALUE_FONT / k + VALUE_FONT / k, 1.5 * VALUE_FONT / k
+    pw, ph = len(text) * MONO * value_font / k + value_font / k, 1.5 * value_font / k
     below = (y + h / 2 > d.box[1] + d.box[3] / 2) != flip
     return (x + w / 2 - pw / 2, y + h + 8 / k if below else y - 8 / k - ph, pw, ph)
 
@@ -397,7 +502,13 @@ def _said(d: cast.Drawing, part: str, text: str, k: float, flip: bool = False) -
 type _SeatedGuest = tuple[str, float, float, cast.Drawing, dict[str, str]]
 
 
-def _least(d: cast.Drawing, seated: dict[str, list[_SeatedGuest]], said: dict[str, str]) -> float:
+def _least(
+    d: cast.Drawing,
+    seated: dict[str, list[_SeatedGuest]],
+    said: dict[str, str],
+    *,
+    value_font: int = VALUE_FONT,
+) -> float:
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
     size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
@@ -405,11 +516,11 @@ def _least(d: cast.Drawing, seated: dict[str, list[_SeatedGuest]], said: dict[st
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
         placed = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [(g[1], g[2]) for g in guests], k))]
-        word_boxes: list[tuple[str | None, Box]] = [(None, _said(d, part, text, k)) for part, text in said.items()]
+        word_boxes: list[tuple[str | None, Box]] = [(None, _said(d, part, text, k, value_font=value_font)) for part, text in said.items()]
         for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in placed:  # a guest's own words, where it rests
             kg = bw * k / gd.box[2]
             word_boxes += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
-                           for x, y, w, h in (_said(gd, p, text, kg) for p, text in gsaid.items())]
+                           for x, y, w, h in (_said(gd, p, text, kg, value_font=value_font) for p, text in gsaid.items())]
         all_boxes: list[tuple[str | None, Box]] = [(g_id, b) for g_id, b, _ in placed] + word_boxes
         if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
                    for i, (g, p) in enumerate(all_boxes) for h, q in all_boxes[i + 1:]):
@@ -418,10 +529,10 @@ def _least(d: cast.Drawing, seated: dict[str, list[_SeatedGuest]], said: dict[st
     return k * d.box[2]
 
 
-def _code_size(code: story.Code, w: float, h: float) -> tuple[float, float]:
-    """A code panel as large as the room w x h lets its type be, and never set under TEXT_MIN."""
+def _code_size(code: story.Code, w: float, h: float, *, text_min: int = TEXT_MIN) -> tuple[float, float]:
+    """A code panel as large as the room w x h lets its type be, and never set under text_min."""
     ew, eh = (max((len(l) for l in code.lines), default=1) + CODE_GUTTER) * MONO + 2 * CODE_PAD, len(code.lines) * CODE_LINE + 2 * CODE_PAD
-    fs = max(TEXT_MIN, min(w / ew, h / eh))
+    fs = max(text_min, min(w / ew, h / eh))
     return ew * fs, eh * fs
 
 
@@ -455,6 +566,267 @@ def _arrange(
     return cells, aw, ah
 
 
+def _pack_bands(
+    bands: Sequence[Sequence[str]],
+    min_w: dict[str, float],
+    nat: dict[str, tuple[float, float]],
+    vroom: dict[str, float],
+    gap: float,
+    x0: float,
+    y0: float,
+    avail_w: float,
+    avail_h: float,
+    safe_w: float,
+    safe_h: float,
+) -> tuple[dict[str, Box], float] | None:
+    """Place horizontal bands of actors at pixel widths >= `min_w` inside `(x0, y0, avail_w, avail_h)`.
+    Returns `(cells, drawn_area)` or `None` if the bands do not fit."""
+    non_empty = [list(b) for b in bands if b]
+    if not non_empty:
+        return None
+    w: dict[str, float] = {a: max(min_w[a], 1.0) for b in non_empty for a in b}
+    r: dict[str, float] = {a: nat[a][1] / nat[a][0] for b in non_empty for a in b}
+    h: dict[str, float] = {a: w[a] * r[a] for a in w}
+    band_w = [sum(w[a] for a in b) + gap * (len(b) - 1) for b in non_empty]
+    band_h = [max(h[a] + vroom[a] for a in b) for b in non_empty]
+    req_w = max(band_w)
+    req_h = sum(band_h) + gap * (len(non_empty) - 1)
+    if req_w > avail_w + 0.01 or req_h > avail_h + 0.01:
+        return None
+
+    safe_w_c = min(safe_w, avail_w)
+    safe_h_c = min(safe_h, avail_h)
+    s_ref = max(w[a] / nat[a][0] for a in w)
+    w_cap = min(avail_w, max(req_w, safe_w_c))
+    h_cap = min(avail_h, max(req_h, HEIGHT * TIGHT_GROW_H))
+    spare_h = max(0.0, h_cap - req_h)
+    wants_h = [max(0.0, max(nat[a][1] * s_ref + vroom[a] for a in b) - band_h[i]) for i, b in enumerate(non_empty)]
+    total_want_h = sum(wants_h)
+    if spare_h > 0.5 and total_want_h > 0.5:
+        h_budgets = [
+            band_h[i] + min(wants_h[i], spare_h * wants_h[i] / total_want_h)
+            for i in range(len(non_empty))
+        ]
+    else:
+        h_budgets = list(band_h)
+
+    for i, b in enumerate(non_empty):
+        hb = h_budgets[i]
+        desired_extra: dict[str, float] = {}
+        for a in b:
+            max_by_h = max(w[a], (hb - vroom[a]) / r[a])
+            target_w = min(nat[a][0] * s_ref, max_by_h)
+            desired_extra[a] = max(0.0, target_w - w[a])
+        spare_w_i = max(0.0, w_cap - band_w[i])
+        total_extra = sum(desired_extra.values())
+        if spare_w_i > 0.5 and total_extra > 0.5:
+            scale_extra = min(1.0, spare_w_i / total_extra)
+            for a in b:
+                w[a] += desired_extra[a] * scale_extra
+                h[a] = w[a] * r[a]
+
+    band_w = [sum(w[a] for a in b) + gap * (len(b) - 1) for b in non_empty]
+    band_h = [max(h[a] + vroom[a] for a in b) for b in non_empty]
+    req_w = max(band_w)
+    req_h = sum(band_h) + gap * (len(non_empty) - 1)
+
+    gap_u = gap
+    if req_w < safe_w_c - 0.5 and req_h < safe_h_c - 0.5:
+        u = max(1.0, min(safe_w_c / req_w, safe_h_c / req_h))
+        if u > 1.001:
+            for a in w:
+                w[a] *= u
+                h[a] *= u
+            gap_u = gap * u
+            band_w = [sum(w[a] for a in b) + gap_u * (len(b) - 1) for b in non_empty]
+            band_h = [max(h[a] + vroom[a] for a in b) for b in non_empty]
+            req_w = max(band_w)
+            req_h = sum(band_h) + gap_u * (len(non_empty) - 1)
+
+    left = x0 + (avail_w - req_w) / 2.0
+    y = y0 + (avail_h - req_h) / 2.0
+    cells: dict[str, Box] = {}
+    for i, b in enumerate(non_empty):
+        rx = left + (req_w - band_w[i]) / 2.0
+        for a in b:
+            ay = y + (band_h[i] - (h[a] + vroom[a])) / 2.0
+            cells[a] = (rx, ay, w[a], h[a])
+            rx += w[a] + gap_u
+        y += band_h[i] + gap_u
+    area = sum(bw_ * bh_ for _, _, bw_, bh_ in cells.values())
+    return cells, area
+
+
+def _pack_beside(
+    left_bands: Sequence[Sequence[str]],
+    right_bands: Sequence[Sequence[str]],
+    min_w: dict[str, float],
+    nat: dict[str, tuple[float, float]],
+    vroom: dict[str, float],
+    gap: float,
+    x0: float,
+    y0: float,
+    avail_w: float,
+    avail_h: float,
+    safe_w: float,
+    safe_h: float,
+) -> tuple[dict[str, Box], float] | None:
+    """Place `left_bands` beside `right_bands`, each packed in its own column of `(x0, y0, avail_w, avail_h)`."""
+    l_bands = [list(b) for b in left_bands if b]
+    r_bands = [list(b) for b in right_bands if b]
+    if not l_bands or not r_bands:
+        return None
+
+    def min_dims(bs: list[list[str]]) -> tuple[float, float]:
+        bw = max(sum(max(min_w[a], 1.0) for a in b) + gap * (len(b) - 1) for b in bs)
+        bh = sum(
+            max(max(min_w[a], 1.0) * (nat[a][1] / nat[a][0]) + vroom[a] for a in b)
+            for b in bs
+        ) + gap * (len(bs) - 1)
+        return bw, bh
+
+    lw_min, lh_min = min_dims(l_bands)
+    rw_min, rh_min = min_dims(r_bands)
+    req_w = lw_min + gap + rw_min
+    req_h = max(lh_min, rh_min)
+    if req_w > avail_w + 0.01 or req_h > avail_h + 0.01:
+        return None
+
+    safe_w_c = min(safe_w, avail_w)
+    safe_h_c = min(safe_h, avail_h)
+    w_cap = min(avail_w, max(req_w, safe_w_c))
+    spare_w = max(0.0, w_cap - req_w)
+    all_actors = [a for b in l_bands + r_bands for a in b]
+    s_ref = max(max(min_w[a], 1.0) / nat[a][0] for a in all_actors)
+    l_want = max(0.0, max(sum(nat[a][0] * s_ref for a in b) + gap * (len(b) - 1) for b in l_bands) - lw_min)
+    r_want = max(0.0, max(sum(nat[a][0] * s_ref for a in b) + gap * (len(b) - 1) for b in r_bands) - rw_min)
+    if spare_w > 0.5 and l_want + r_want > 0.5:
+        add_l = min(l_want, spare_w * l_want / (l_want + r_want))
+        add_r = min(r_want, spare_w * r_want / (l_want + r_want))
+    else:
+        add_l, add_r = 0.0, 0.0
+    lw_bud = lw_min + add_l
+    rw_bud = rw_min + add_r
+    total_w = lw_bud + gap + rw_bud
+    left_x = x0 + (avail_w - total_w) / 2.0
+    l_res = _pack_bands(l_bands, min_w, nat, vroom, gap, left_x, y0, lw_bud, avail_h, lw_bud, safe_h_c)
+    r_res = _pack_bands(r_bands, min_w, nat, vroom, gap, left_x + lw_bud + gap, y0, rw_bud, avail_h, rw_bud, safe_h_c)
+    if l_res is None or r_res is None:
+        return None
+    cells = dict(l_res[0])
+    cells.update(r_res[0])
+    return cells, l_res[1] + r_res[1]
+
+
+def _layout_tight(
+    row: list[str],
+    wide: list[str],
+    nat: dict[str, tuple[float, float]],
+    raw_need: dict[str, float],
+    vroom: dict[str, float],
+    x0: float,
+    y0: float,
+    avail_w: float,
+    avail_h: float,
+    safe_w: float,
+    safe_h: float,
+) -> dict[str, Box] | None:
+    """Crowded 48 px layout: first use spare frame margins and tighter gaps in a single row
+    (under / beside / column); if that still cannot meet every member's need, split across two rows."""
+    gap = TIGHT_GAP
+    min_w = {a: max(raw_need.get(a, 0.0), 1.0) for a in row + wide}
+
+    # Preference 1: single row (or column) using unused margins and tighter gaps
+    tier1: list[tuple[float, dict[str, Box]]] = []
+    if row and wide:
+        t1_cands: tuple[tuple[dict[str, Box], float] | None, ...] = (
+            _pack_bands([row, *([a] for a in wide)], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+            _pack_beside([row], [[a] for a in wide], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+            _pack_beside([[a] for a in row], [[a] for a in wide], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+        )
+        for res in t1_cands:
+            if res is not None:
+                tier1.append((res[1], res[0]))
+    elif row:
+        t1_row: tuple[tuple[dict[str, Box], float] | None, ...] = (
+            _pack_bands([row], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+            _pack_bands([[a] for a in row], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+        )
+        for res in t1_row:
+            if res is not None:
+                tier1.append((res[1], res[0]))
+    elif wide:
+        res_w = _pack_bands([[a] for a in wide], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h)
+        if res_w is not None:
+            tier1.append((res_w[1], res_w[0]))
+    if tier1:
+        return max(tier1, key=lambda item: item[0])[1]
+
+    # Preference 2a: split `row` contiguously into two rows (with `wide` under or beside)
+    if len(row) >= 2:
+        tier2a: list[tuple[tuple[int, float], dict[str, Box]]] = []
+        for k in range(1, len(row)):
+            top_r, bot_r = row[:k], row[k:]
+            balance = -abs(len(top_r) - len(bot_r))
+            cands2a: tuple[tuple[dict[str, Box], float] | None, ...] = (
+                (
+                    _pack_bands([top_r, bot_r, *([a] for a in wide)], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+                    _pack_beside([top_r, bot_r], [[a] for a in wide], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),
+                )
+                if wide
+                else (_pack_bands([top_r, bot_r], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h),)
+            )
+            for res in cands2a:
+                if res is not None:
+                    tier2a.append(((balance, res[1]), res[0]))
+        if tier2a:
+            return max(tier2a, key=lambda item: item[0])[1]
+
+    # Preference 2b: contiguous two-row split of all non-code drawings (`row + wide`)
+    all_items = row + wide
+    if len(all_items) >= 2:
+        tier2b: list[tuple[tuple[int, float], dict[str, Box]]] = []
+        for k in range(1, len(all_items)):
+            top_r, bot_r = all_items[:k], all_items[k:]
+            res_2b = _pack_bands([top_r, bot_r], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h)
+            if res_2b is not None:
+                tier2b.append(((-abs(len(top_r) - len(bot_r)), res_2b[1]), res_2b[0]))
+        if tier2b:
+            return max(tier2b, key=lambda item: item[0])[1]
+
+    # Preference 2c: order-preserving two-row partition when arrival order interleaves tall and short members
+    n = len(all_items)
+    if n >= 3:
+        partitions: list[tuple[list[str], list[str]]] = []
+        if n <= 8:
+            for mask in range(1, 1 << (n - 1)):
+                top_r = [all_items[i] for i in range(n) if i == 0 or not (mask & (1 << (i - 1)))]
+                bot_r = [all_items[i] for i in range(1, n) if mask & (1 << (i - 1))]
+                if top_r and bot_r:
+                    partitions.append((top_r, bot_r))
+        else:
+            by_h = sorted(
+                range(n),
+                key=lambda i: min_w[all_items[i]] * (nat[all_items[i]][1] / nat[all_items[i]][0]),
+                reverse=True,
+            )
+            for k in range(1, n):
+                top_set = set(by_h[:k])
+                partitions.append((
+                    [all_items[i] for i in range(n) if i in top_set],
+                    [all_items[i] for i in range(n) if i not in top_set],
+                ))
+        tier2c: list[tuple[tuple[int, float], dict[str, Box]]] = []
+        for top_r, bot_r in partitions:
+            res_2c = _pack_bands([top_r, bot_r], min_w, nat, vroom, gap, x0, y0, avail_w, avail_h, safe_w, safe_h)
+            if res_2c is not None:
+                tier2c.append(((-abs(len(top_r) - len(bot_r)), res_2c[1]), res_2c[0]))
+        if tier2c:
+            return max(tier2c, key=lambda item: item[0])[1]
+
+    return None
+
+
 def _layout(
     group: list[str],
     plan: story.Plan,
@@ -465,6 +837,10 @@ def _layout(
     valued: frozenset[str] | set[str] = frozenset(),
     crowded: list[bool] | None = None,
     instances: dict[str, direction.InstanceName] | None = None,
+    *,
+    text_min: int = TEXT_MIN,
+    code_min: int | None = None,
+    use_tight: bool | None = None,
 ) -> dict[str, Box] | None:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
@@ -478,10 +854,13 @@ def _layout(
     def member_of(a: str) -> str:
         return str(instances[a].member) if instances is not None and a in instances else a
 
+    eff_code_min = text_min if code_min is None else code_min
+    tight_mode = (text_min > TEXT_MIN) if use_tight is None else use_tight
     code = [a for a in group if a in plan.code]
+    raw_need_in = need
 
     def size(a: str) -> str:
-        return plan.cast[member_of(a)].size
+        return _effective_size(plan.cast[member_of(a)], raw_need_in.get(a, 0.0), text_min)
 
     wide = [a for a in group if a not in code and size(a) == "wide"]
     row = [a for a in group if a not in code and a not in wide and a not in waits]
@@ -494,15 +873,27 @@ def _layout(
     places: dict[str, Box] = {}
     W, H = WIDTH * SAFE[0], HEIGHT * SAFE[1]
     x0, y0 = (WIDTH - W) / 2, (HEIGHT - H) / 2
+    cx_code: float | None = None
     if code:  # one code block takes the side; a second goes under it
         share = 1.0 if len(code) == len(group) else CODE_SHARE
-        sizes = [_code_size(plan.code[a], W * share, H / len(code)) for a in code]
+        sizes = [_code_size(plan.code[a], W * share, H / len(code), text_min=eff_code_min) for a in code]
         cw, y = max(w for w, _ in sizes), (HEIGHT - sum(h for _, h in sizes)) / 2
         cx = x0 + W - cw if len(code) < len(group) else (WIDTH - cw) / 2
+        cx_code = cx
         for a, (_, h) in zip(code, sizes):
             places[a], y = (cx, y, cw, h), y + h
         W = cx - x0 - 60  # px between the code and the drawings
-    need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in need.items()}  # never more than the frame holds
+    if tight_mode and (wide or row or waits) and W <= 0:
+        if waits:
+            return None
+        if crowded is not None:
+            crowded.append(True)
+        for a in wide + row:
+            places[a] = (x0, y0, 0.0, 0.0)
+        return places
+    raw_need = need
+    need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in raw_need.items()}  # never more than the frame holds
+    clamped = tight_mode and any(a in nat and raw_need.get(a, 0.0) > need[a] + 0.01 for a in group)
     under = VALUE_ROOM if any(a in valued and not drawings[member_of(a)].label for a in row) else 0.0  # a labelled member's value is on it
     best: tuple[tuple[bool, bool, float], dict[str, Box], float, float, float] | None = None
     for mode in ("under", "beside", "column") if row and wide else ("under", "column"):  # wide windows stack
@@ -521,23 +912,38 @@ def _layout(
         score = (not short, fills, sum(w * h for _, _, w, h in cells.values()) * s * s)  # needs met, the frame filled, the most drawn
         if best is None or score > best[0]:
             best = (score, cells, aw, ah, s)
-    if best and best[2] > 0:
+    tight_cells: dict[str, Box] | None = None
+    if tight_mode and (wide or row) and (best is None or not best[0][0] or clamped):
+        tx0, ty0 = TIGHT_MARGIN
+        tw = (cx_code - tx0 - 60.0) if cx_code is not None else (WIDTH - 2.0 * tx0)
+        th = HEIGHT - 2.0 * ty0
+        if tw > 0.0 and th > 0.0:
+            vroom_px = 14.0 + 1.5 * _value_font(text_min)
+            vroom = {a: vroom_px if a in valued and drawings[member_of(a)].label is None else 0.0 for a in row + wide}
+            tight_cells = _layout_tight(row, wide, nat, raw_need, vroom, tx0, ty0, tw, th, W, H)
+    wait_gap = 0.0
+    if tight_cells is not None:
+        places.update(tight_cells)
+        wait_gap = TIGHT_GAP / 2.0
+    elif best is not None and best[2] > 0:
         _, cells, aw, ah, s = best
-        if crowded is not None and not best[0][0]:
+        if crowded is not None and (not best[0][0] or clamped):
             crowded.append(True)
         left, top = x0 + (W - aw * s) / 2, y0 + (H - ah * s) / 2
         for a, (x, y, w, h) in cells.items():
             places[a] = (left + x * s, top + y * s, w * s, h * s)
+        wait_gap = GUTTER * s / 2.0
+    if tight_cells is not None or (best is not None and best[2] > 0):
         for a, target in waits.items():  # above the part it will go into, at the size it will rest at
             host = str(target.host)
             part = target.part
             if host not in places or part is None:
                 return None
             d, md, (hx, hy, hw, hh) = drawings[target.host.member], drawings[member_of(a)], places[host]
-            w = max(DOCK_MIN, need.get(a, 0.0))
+            w = max(DOCK_MIN, raw_need.get(a, 0.0))
             h = w * md.box[3] / md.box[2]
             px = hx + (d.pivots[part][0] - d.box[0]) * hw / d.box[2]
-            places[a] = (px - w / 2, hy - GUTTER * s / 2 - h, w, h)
+            places[a] = (px - w / 2, hy - wait_gap - h, w, h)
             if places[a][1] < 0 or places[a][0] < 0 or places[a][0] + w > WIDTH:
                 return None
     for i, a in enumerate(group):
@@ -592,6 +998,607 @@ def _grow(changes: Sequence[direction.Direction], plan: story.Plan, drawings: di
             drawings[sid] = screens.drawing(g)
 
 
+def _chapter_lines(text: str) -> tuple[dict[tuple[int, int], int], dict[int, int], dict[tuple[int, int], str]]:
+    """Map (sentence_idx, change_idx) -> 1-based line number, beat_idx -> line number, and raw `> ...` line."""
+    change_lines: dict[tuple[int, int], int] = {}
+    beat_lines: dict[int, int] = {}
+    change_raw: dict[tuple[int, int], str] = {}
+    beat_idx = -1
+    sent_idx = -1
+    chg_idx = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("B "):
+            beat_idx += 1
+            beat_lines[beat_idx] = line_no
+        elif s.startswith("S "):
+            sent_idx += 1
+            chg_idx = 0
+        elif s.startswith("> ") and sent_idx >= 0:
+            change_lines[(sent_idx, chg_idx)] = line_no
+            change_raw[(sent_idx, chg_idx)] = s
+            chg_idx += 1
+    return change_lines, beat_lines, change_raw
+
+
+def _part_opacity(d: cast.Drawing, pose_name: str, part: str) -> float:
+    """Effective opacity of `part` in `pose_name`, multiplying through its nesting ancestors."""
+    pose = d.poses.get(pose_name, {})
+    op = 1.0
+    p = part
+    while p:
+        op *= pose.get(p, cast.Shift()).opacity
+        p = d.nesting.get(p, "")
+    return op
+
+
+def hidden_parts(member: story.Member, d: cast.Drawing) -> dict[str, tuple[str, ...]]:
+    """Parts of `member` hidden in at least one pose, mapped to the poses that show them."""
+    out: dict[str, tuple[str, ...]] = {}
+    for part in member.parts:
+        if part not in d.parts:
+            continue
+        showing = tuple(p for p in member.poses if _part_opacity(d, p, part) > 1e-6)
+        if len(showing) < len(member.poses):
+            out[part] = showing
+    return out
+
+
+def _cue_suffix(c: direction.Direction, sen: story.Sentence, raw: str | None) -> str:
+    if raw is not None and (m := re.search(r"\s@\S+$", raw)):
+        return m.group(0)
+    cue = c.cue
+    if cue is not None and 0 <= cue < len(sen.words):
+        word = sen.words[cue]
+        nth = sum(1 for w in sen.words[:cue + 1] if story._same(w, word))
+        return f" @{word}#{nth}" if nth > 1 else f" @{word}"
+    return ""
+
+
+def _direction_line(c: direction.Direction, sen: story.Sentence, raw: str | None) -> str:
+    if raw is not None:
+        return raw
+    return f"> {direction.written(c)}{_cue_suffix(c, sen, None)}"
+
+
+def _rendered_opacity(a: Actor, t: float, d: cast.Drawing, part: str) -> float:
+    """Effective opacity of `part` on `a` as `frame` draws it at `t`, via `shifts` and nesting."""
+    sh = shifts(a, t, d)
+    op = 1.0
+    p = part
+    while p:
+        op *= max(0.0, sh.get(p, cast.Shift()).opacity)
+        p = d.nesting.get(p, "")
+    return op
+
+
+def _rendered_pose(a: Actor, t: float) -> str:
+    """The target pose `shifts` has reached or is easing toward on `a` at `t`."""
+    _, _, to = a.poses[0]
+    for start, _, g in a.poses:
+        if t < start - EPS:
+            break
+        to = g
+    return to
+
+
+def _hidden_reason(
+    who: direction.InstanceName,
+    part: str,
+    cur_pose: str,
+    member: story.Member,
+    d: cast.Drawing,
+    offending: str,
+    cue_sfx: str,
+    *,
+    before_only: bool = False,
+) -> str:
+    when = "before this cue" if before_only else "at or before this cue"
+    showing = [p for p in member.poses if _part_opacity(d, p, part) > 1e-6]
+    if len(showing) == 1:
+        pose_line = f"> {who}.{showing[0]}" + ("" if before_only else cue_sfx)
+        return (
+            f"`{who}.{part}` is hidden until the pose `{showing[0]}`: "
+            f"pose `{who}.{showing[0]}` first, {when}. "
+            f"Replace `{offending}` with `{pose_line}` then `{offending}`."
+        )
+    if showing:
+        listed = ", ".join(f"`{p}`" for p in showing)
+        pose_line = f"> {who}.{showing[0]}" + ("" if before_only else cue_sfx)
+        return (
+            f"`{who}.{part}` is hidden in pose `{cur_pose}` (shown in {listed}): "
+            f"pose `{who}.{showing[0]}` first, {when}. "
+            f"Replace `{offending}` with `{pose_line}` then `{offending}`."
+        )
+    return (
+        f"`{who}.{part}` is hidden in every pose of `{who.member}` (`{offending}`): "
+        f"show it in a pose of `cast/{who.member}.txt` or target a visible part."
+    )
+
+
+type ChapterFaultKind = Literal["lit_hidden_part", "hidden_target", "lit_empty_label"]
+
+
+def timeline_faults(
+    timeline: Timeline,
+    chapter: story.Chapter,
+    plan: story.Plan,
+    drawings: dict[str, cast.Drawing],
+    spoken: Sequence[words.Spoken] | None = None,
+    *,
+    text: str | None = None,
+) -> list[tuple[int, int, float, ChapterFaultKind, str, str]]:
+    """Decide `lit_hidden_part`, `hidden_target` and `lit_empty_label` from the staged `timeline` using
+    the renderer's own functions (`presence`, `shifts`, `_label_words`, `_pieces`, `FADE`, `LINK`).
+    Returns `(sentence_idx, line_no, t_show, kind, who, reason)`."""
+    change_lines, _, change_raw = _chapter_lines(text) if text is not None else ({}, {}, {})
+    byid: dict[str, Actor] = {a.id: a for a in timeline.tracks}
+    faults: list[tuple[int, int, float, ChapterFaultKind, str, str]] = []
+    used_points: dict[tuple[str, int, str], int] = {}
+    used_moves: dict[tuple[str, int], int] = {}
+
+    for k, sen in enumerate(chapter.sentences):
+        if k >= len(timeline.sentences):
+            break
+        s0, s1 = timeline.sentences[k]
+        sp = spoken[k] if spoken is not None and k < len(spoken) else None
+
+        for chg_idx, c in enumerate(sen.changes):
+            line = change_lines.get((k, chg_idx), k + 1)
+            raw_line = change_raw.get((k, chg_idx))
+            offending = _direction_line(c, sen, raw_line)
+            cue_sfx = _cue_suffix(c, sen, raw_line)
+            match c:
+                case direction.Light(who=who, part=part, value=value, cue=cue):
+                    who_id = str(who)
+                    part_s = str(part)
+                    actor = byid.get(who_id)
+                    member = plan.cast.get(who.member)
+                    d = drawings.get(who.member)
+                    if actor is None or member is None or d is None:
+                        continue
+                    if sp is not None:
+                        t0 = s0 + (sp.starts[cue] if cue is not None and cue < len(sp.starts) else 0.0)
+                    else:
+                        pts = [p[0] for p in actor.points if p[2] == part_s and abs(p[1] - (s1 + FADE)) < 1e-6]
+                        idx = used_points.get((who_id, k, part_s), 0)
+                        t0 = pts[idx] if idx < len(pts) else s0
+                        used_points[(who_id, k, part_s)] = idx + 1
+                    t_show = t0 + FADE
+                    t_rep = min(t_show, s1)
+                    if presence(actor, t_show) <= 1e-6:
+                        why = (
+                            f"`{who}.{part_s}` is not on screen at this cue because `{who}` has already exited "
+                            f"(`{offending}`): remove `> {who}.exit` or move it after this sentence."
+                            if t_show >= actor.leave - EPS
+                            else f"`{who}.{part_s}` is not on screen at this cue (`{offending}`): "
+                            f"pose `> {who}.{member.poses[0]}` first, then `{offending}`."
+                        )
+                        faults.append((k, line, t_rep, "lit_hidden_part", f"{who}.{part_s}", why))
+                        continue
+                    if d.screen is None and _rendered_opacity(actor, t_show, d, part_s) <= 1e-6:
+                        cur_pose = _rendered_pose(actor, t_show)
+                        faults.append((
+                            k,
+                            line,
+                            t_rep,
+                            "lit_hidden_part",
+                            f"{who}.{part_s}",
+                            _hidden_reason(who, part_s, cur_pose, member, d, offending, cue_sfx),
+                        ))
+                    if d.screen is None and _in_label(d, part_s):
+                        label_name, _, _ = _label_words(actor, t_show, d)
+                        if not label_name:
+                            extra = (
+                                " (a value naming a later chapter's term is withheld until that chapter)"
+                                if value
+                                else ""
+                            )
+                            fix_line = f"> {who}.{part_s} (text){cue_sfx}"
+                            faults.append((
+                                k,
+                                line,
+                                t_rep,
+                                "lit_empty_label",
+                                f"{who}.{part_s}",
+                                f"`{who}.{part_s}` is a label with no words yet{extra}: write a value in parentheses "
+                                f"(`{who}.{part_s} (text)`), give `{who.member}` quoted words in its C line, "
+                                f"or write a value on `{who}` first. Replace `{offending}` with `{fix_line}`.",
+                            ))
+                case direction.Move(who=who, to=to, cue=cue):
+                    match to:
+                        case direction.Home():
+                            pass
+                        case direction.Target(host=host, part=part):
+                            host_id = str(host)
+                            host_actor = byid.get(host_id)
+                            member = plan.cast.get(host.member)
+                            d = drawings.get(host.member)
+                            if host_actor is None:
+                                continue
+                            if sp is not None:
+                                t_show = s0 + (sp.starts[cue] if cue is not None and cue < len(sp.starts) else 0.0)
+                            else:
+                                mover = byid.get(str(who))
+                                ms = [
+                                    m.t1 for m in (mover.moves if mover is not None else ())
+                                    if m.dock_to is not None and s0 - 1e-6 <= m.t1 <= s1 + 1e-6
+                                ]
+                                idx = used_moves.get((str(who), k), 0)
+                                t_show = ms[idx] if idx < len(ms) else s0
+                                used_moves[(str(who), k)] = idx + 1
+                            t_rep = min(t_show, s1)
+                            target_name = f"{host}.{part}" if part is not None else host_id
+                            if presence(host_actor, t_show) <= 1e-6:
+                                pose_intro = (
+                                    f"pose `> {host}.{member.poses[0]}`"
+                                    if member is not None
+                                    else f"bring `{host}` on screen"
+                                )
+                                why = (
+                                    f"`{target_name}` is not on screen at this cue because `{host}` has already exited "
+                                    f"(`{offending}`): remove `> {host}.exit` or move it after this sentence."
+                                    if t_show >= host_actor.leave - EPS
+                                    else f"`{target_name}` is not on screen at this cue (`{offending}`): "
+                                    f"{pose_intro} first, then `{offending}`."
+                                )
+                                faults.append((k, line, t_rep, "hidden_target", target_name, why))
+                            elif part is not None and member is not None and d is not None and d.screen is None:
+                                part_s = str(part)
+                                if _rendered_opacity(host_actor, t_show, d, part_s) <= 1e-6:
+                                    cur_pose = _rendered_pose(host_actor, t_show)
+                                    if _part_opacity(d, cur_pose, part_s) > 1e-6 and part_s in _pieces(host_actor, d):
+                                        why = (
+                                            f"`{host}.{part_s}` is a piece hidden until it is first pointed at: "
+                                            f"point at `{host}.{part_s}` before this cue. "
+                                            f"Replace `{offending}` with `> {host}.{part_s}` then `{offending}`."
+                                        )
+                                    else:
+                                        why = _hidden_reason(
+                                            host, part_s, cur_pose, member, d, offending, cue_sfx, before_only=True
+                                        )
+                                    faults.append((k, line, t_rep, "hidden_target", f"{host}.{part_s}", why))
+                        case _ as never:
+                            assert_never(never)
+                case direction.Link(who=who, other=other, cue=cue):
+                    who_id, other_id = str(who), str(other)
+                    a_who, a_other = byid.get(who_id), byid.get(other_id)
+                    link_actor = byid.get(f"{who_id}--{other_id}")
+                    if sp is not None:
+                        t0 = s0 + (sp.starts[cue] if cue is not None and cue < len(sp.starts) else 0.0)
+                    elif link_actor is not None:
+                        t0 = link_actor.enter
+                    else:
+                        t0 = s0
+                    t_show = t0 + LINK
+                    t_rep = min(t_show, s1)
+                    for endpoint, actor in ((who, a_who), (other, a_other)):
+                        if actor is not None and presence(actor, t_show) <= 1e-6:
+                            ep_id = str(endpoint)
+                            ep_member = plan.cast.get(endpoint.member)
+                            pose_intro = (
+                                f"pose `> {ep_id}.{ep_member.poses[0]}`"
+                                if ep_member is not None
+                                else f"bring `{ep_id}` on screen"
+                            )
+                            why = (
+                                f"`{ep_id}` is not on screen at this cue because `{ep_id}` has already exited "
+                                f"(`{offending}`): remove `> {ep_id}.exit` or move it after this sentence."
+                                if t_show >= actor.leave - EPS
+                                else f"`{ep_id}` is not on screen at this cue (`{offending}`): "
+                                f"{pose_intro} first, then `{offending}`."
+                            )
+                            faults.append((k, line, t_rep, "hidden_target", ep_id, why))
+                case (
+                    direction.Pose()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
+
+    return faults
+
+
+def check_timeline(
+    timeline: Timeline,
+    chapter: story.Chapter,
+    plan: story.Plan,
+    drawings: dict[str, cast.Drawing],
+    spoken: Sequence[words.Spoken] | None = None,
+    *,
+    text: str | None = None,
+) -> None:
+    """Refuse a staged chapter that lights a hidden/absent part, moves or links to a hidden/absent target,
+    or lights a label that has no words at that moment."""
+    faults: list[story.Refusal] = []
+    for _, line, _, kind, _, reason in timeline_faults(timeline, chapter, plan, drawings, spoken, text=text):
+        if kind == "lit_hidden_part":
+            faults.append(story.Refusal(line, reason, "lit_hidden_part"))
+        elif kind == "hidden_target":
+            faults.append(story.Refusal(line, reason, "hidden_target"))
+        elif kind == "lit_empty_label":
+            faults.append(story.Refusal(line, reason, "lit_empty_label"))
+        else:
+            assert_never(kind)
+    if faults:
+        faults.sort(key=lambda r: r.line)
+        raise story.Refusal.combine(faults)
+
+
+type _Affine = tuple[float, float, float, float, float, float]
+type _StageTextKind = Literal["label", "value", "part_value", "number", "code"]
+type _StageText = tuple[_StageTextKind, str, Box, float]
+
+
+def _shift_matrix(s: cast.Shift, pivot: tuple[float, float]) -> _Affine:
+    px, py = pivot
+    a = math.radians(s.turn)
+    c, sn = math.cos(a) * s.scale, math.sin(a) * s.scale
+    return (c, sn, -sn, c, s.x + px - c * px + sn * py, s.y + py - sn * px - c * py)
+
+
+def _mul_affine(a: _Affine, b: _Affine) -> _Affine:
+    return (
+        a[0] * b[0] + a[2] * b[1],
+        a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3],
+        a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4],
+        a[1] * b[4] + a[3] * b[5] + a[5],
+    )
+
+
+def _transform_box(m: _Affine, b: Box) -> Box:
+    x, y, w, h = b
+    pts = (
+        (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]),
+        (m[0] * (x + w) + m[2] * y + m[4], m[1] * (x + w) + m[3] * y + m[5]),
+        (m[0] * (x + w) + m[2] * (y + h) + m[4], m[1] * (x + w) + m[3] * (y + h) + m[5]),
+        (m[0] * x + m[2] * (y + h) + m[4], m[1] * x + m[3] * (y + h) + m[5]),
+    )
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _label_local_boxes(
+    label: tuple[str, float, float, float, float],
+    name: str,
+    value: str,
+    u: float,
+) -> list[tuple[Box, float]]:
+    """Local (box, font_size) pairs for the label text(s) `cast._words` emits."""
+    _, x, y, w, h = label
+    cx, n1, n2 = x + w / 2, max(len(name), 1), len(value)
+    alone = min(0.72 * h, cast.FIT * w / (cast.MONO * n1))
+    b_spec: tuple[float, float, float] | None = None
+    if value:
+        side = min(0.72 * h, cast.FIT * w / (cast.MONO * (n1 + 1 + n2)))
+        stack = min(0.5 * h, cast.FIT * w / (cast.MONO * n1))
+        if side >= stack:
+            x0 = cx - cast.MONO * side * (n1 + 1 + n2) / 2
+            a_spec = (x0 + cast.MONO * side * n1 / 2, y + h / 2 + 0.36 * side, side)
+            b_spec = (x0 + cast.MONO * side * (n1 + 1 + n2 / 2), a_spec[1], side)
+        else:
+            small = min(0.34 * h, cast.FIT * w / (cast.MONO * n2), stack)
+            top = y + (h - stack - small * 1.15) / 2
+            a_spec = (cx, top + 0.76 * stack, stack)
+            b_spec = (cx, top + stack + 0.95 * small, small)
+    else:
+        a_spec = (cx, 0.0, 0.0)
+        u = 0.0
+    lone = (cx, y + h / 2 + 0.36 * alone, alone)
+    s_u = min(1.0, 2.0 * u)
+    nx = lone[0] + (a_spec[0] - lone[0]) * s_u
+    ny = lone[1] + (a_spec[1] - lone[1]) * s_u
+    nf = lone[2] + (a_spec[2] - lone[2]) * s_u
+    val_u = max(0.0, 2.0 * u - 1.0)
+    nw = len(name) * cast.MONO * nf
+    out: list[tuple[Box, float]] = [((nx - nw / 2, ny - 0.72 * nf, nw, 0.8 * nf), nf)]
+    if b_spec is not None and val_u > 0.05:
+        bx, by, bf = b_spec
+        bw = len(value) * cast.MONO * bf
+        out.append(((bx - bw / 2, by - 0.72 * bf, bw, 0.8 * bf), bf))
+    return out
+
+
+def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
+    """In a 48 px film, after pose, docking and camera transforms, every visible stage-set text
+    (label, member value, part value, numbered-part number, code line) lies inside the frame and
+    apart from other text, or the chapter is refused with `unreadable_text`."""
+    n_frames = max(1, round(tl.seconds * FPS))
+    times: list[float] = []
+    for k_idx, (s0, s1) in enumerate(tl.sentences):
+        times.extend((s0 + 0.1, (s0 + s1) / 2, max(s0, s1 - 0.05)))
+        if k_idx < len(tl.rests):
+            times.append(tl.rests[k_idx][0])
+    for a in tl.tracks:
+        for s_t, _, _ in a.values:
+            times.append(s_t + FADE)
+        for s_t, _, _, v in a.points:
+            if v:
+                times.append(s_t + FADE)
+        for m in a.moves:
+            times.append(m.t1)
+    for ct, _ in tl.camera:
+        times.append(ct + CAMERA)
+    sample_frames = sorted({min(max(0, round(t * FPS)), n_frames - 1) for t in times if math.isfinite(t)})
+    value_font = _value_font(tl.text_min)
+    number_font = _number_font(tl.text_min)
+
+    for i in sample_frames:
+        t = i / FPS
+        seen = scene(tl, t)
+        aim = camera(tl, t)
+        views: tuple[View, ...] = aim if len(aim) == 2 else (aim,)
+        sent_line = next((idx + 1 for idx, (_, e_s) in enumerate(tl.sentences) if t <= e_s + GAP), max(1, len(tl.sentences)))
+        for j, (cx, cy, z) in enumerate(views):
+            tall = HEIGHT / len(views)
+            sight: Box = (cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z)
+            whole_stage = len(views) == 1 and abs(z - 1.0) <= 1e-4
+            here = [e for e in seen if len(views) == 1 or _overlaps(e[1], sight)]
+            taken: list[Box] = []
+            items: list[_StageText] = []
+
+            def add_text(
+                kind: _StageTextKind,
+                owner: str,
+                actor_box: Box,
+                sb: Box,
+                f_stage: float,
+            ) -> None:
+                slack = 2.0
+                if (
+                    sb[0] < -slack
+                    or sb[1] < -slack
+                    or sb[0] + sb[2] > WIDTH + slack
+                    or sb[1] + sb[3] > HEIGHT + slack
+                ):
+                    if kind in ("value", "part_value"):
+                        msg = f"The value on `{owner}` cannot fit in the frame at {tl.text_min} px: shorten the value or remove it."
+                    elif kind == "number":
+                        msg = f"The number on `{owner}` cannot fit in the frame at {tl.text_min} px: remove numbered parts or put fewer members on screen at once."
+                    elif kind == "code":
+                        msg = f"Code block `{owner}` cannot fit in the frame at {tl.text_min} px: remove lines or shorten lines."
+                    else:
+                        msg = f"The label on `{owner}` cannot fit in the frame at {tl.text_min} px: use shorter words or put fewer members on screen at once."
+                    raise story.Refusal(sent_line, msg, "unreadable_text")
+                if whole_stage or _overlaps(sb, sight):
+                    if f_stage * z < TEXT_MIN - 0.5:
+                        raise story.Refusal(
+                            sent_line,
+                            f"Text on `{owner}` would be {f_stage * z:.0f} px (below the {TEXT_MIN} px floor): "
+                            f"put fewer members on screen at once or use shorter words.",
+                            "unreadable_text",
+                        )
+                    vb: Box = (
+                        WIDTH / 2 + (sb[0] - cx) * z,
+                        j * tall + tall / 2 + (sb[1] - cy) * z,
+                        sb[2] * z,
+                        sb[3] * z,
+                    )
+                    items.append((kind, owner, vb, f_stage * z))
+
+            for a, box, op in here:
+                if op <= 0.05:
+                    continue
+                if a.kind == "code":
+                    fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
+                    lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
+                    for r, frames_of in enumerate(a.typed):
+                        n_ch = bisect.bisect_right(frames_of, i)
+                        if n_ch:
+                            base = y + pad + r * lh + lh * 0.7
+                            lw = (CODE_GUTTER + n_ch) * MONO * fs
+                            add_text("code", a.id, box, (x + pad, base - 0.72 * fs, lw, 0.8 * fs), fs)
+                    continue
+                if a.kind != "drawing":
+                    continue
+                d = drawings.get(a.member)
+                if d is None or d.screen is not None:
+                    continue
+                k = box[2] / d.box[2]
+                rise = RISE * (1.0 - ease((t - a.enter) / ENTER))
+                sh = shifts(a, t, d)
+                point = next(((p, _window(t, s, e)) for s, e, p, _ in a.points if s - FADE < t < e + FADE), None)
+                rest = op * (1.0 - (1.0 - _pointed(tl.look)) * point[1]) if point else op
+
+                if d.label is not None:
+                    chain_p: list[str] = []
+                    cur = d.label[0]
+                    while cur:
+                        chain_p.append(cur)
+                        cur = d.nesting.get(cur, "")
+                    chain_p.reverse()
+                    m: _Affine = (k, 0.0, 0.0, k, box[0] - d.box[0] * k, box[1] + rise - d.box[1] * k)
+                    part_op = 1.0
+                    for pid in chain_p:
+                        s_part = sh.get(pid, cast.Shift())
+                        m = _mul_affine(m, _shift_matrix(s_part, d.pivots[pid]))
+                        part_op *= max(0.0, s_part.opacity)
+                    lw_name, lw_val, lw_u = _label_words(a, t, d)
+                    if lw_name and op * part_op > 0.05:
+                        scale_m = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
+                        for lbox, lf in _label_local_boxes(d.label, lw_name, lw_val, lw_u):
+                            add_text("label", a.id, box, _transform_box(m, lbox), lf * scale_m)
+
+                for part, ptext, pu_in in _part_words(a, t, d):
+                    px_box = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
+                    sx, sy, sw, sh_b = _said(
+                        d, part, ptext, k,
+                        any(_overlaps(px_box(_said(d, part, ptext, k, value_font=value_font)), q) for q in taken),
+                        value_font=value_font,
+                    )
+                    taken.append(px_box((sx, sy, sw, sh_b)))
+                    pcx = box[0] + (sx + sw / 2 - d.box[0]) * k
+                    pcy = box[1] + (sy - d.box[1]) * k
+                    pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
+                    o = rest if "strong" in tl.look.ways and point and pu <= 0 else op
+                    if o * pu_in > 0.05:
+                        ph = value_font * 1.5
+                        tw = len(ptext) * MONO * value_font
+                        ty = pcy + ph * 0.68
+                        add_text("part_value", f"{a.id}.{part}", box, (pcx - tw / 2, ty - 0.72 * value_font, tw, 0.8 * value_font), float(value_font))
+
+                numbered = [p for p in d.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
+                for p in numbered if len(numbered) > 1 else ():
+                    nx_p, ny_p, nw_p, nh_p = _extent(d, p)
+                    lit = point is not None and (point[0] == p or bool(tl.look.ways) and any(
+                        q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))
+                    o = rest if "strong" in tl.look.ways and point and not lit else op
+                    if o > 0.05:
+                        num_m = re.search(r"\d+$", p)
+                        assert num_m is not None
+                        tx = box[0] + (nx_p - d.box[0] + nw_p / 2) * k
+                        ty = box[1] + (d.box[3] - cast.PAD) * k + number_font
+                        tw = len(num_m[0]) * MONO * number_font
+                        add_text("number", f"{a.id}.{p}", box, (tx - tw / 2, ty - 0.72 * number_font, tw, 0.8 * number_font), float(number_font))
+
+                for s_t, e_t, vtext in () if d.label else a.values:
+                    if s_t - FADE < t < e_t + FADE:
+                        w_op = op * _window(t, s_t, e_t)
+                        if w_op > 0.05:
+                            ph = value_font * 1.5
+                            tw = len(vtext) * MONO * value_font
+                            tx = box[0] + box[2] / 2
+                            ty = box[1] + box[3] + 14 + ph * 0.68
+                            add_text("value", a.id, box, (tx - tw / 2, ty - 0.72 * value_font, tw, 0.8 * value_font), float(value_font))
+
+            for idx_a, (ka, oa, ba, _) in enumerate(items):
+                for kb, ob, bb, _ in items[idx_a + 1:]:
+                    if (
+                        ba[0] + 1.0 < bb[0] + bb[2]
+                        and bb[0] + 1.0 < ba[0] + ba[2]
+                        and ba[1] + 1.0 < bb[1] + bb[3]
+                        and bb[1] + 1.0 < ba[1] + ba[3]
+                    ):
+                        if ka == "number" and kb == "number":
+                            msg = (
+                                f"The numbers on `{oa}` and `{ob}` overlap at {tl.text_min} px: "
+                                f"remove numbered parts or give their numbers separate places."
+                            )
+                        else:
+                            msg = (
+                                f"Text on `{oa}` and `{ob}` overlap at {tl.text_min} px: "
+                                f"put fewer members on screen at once, use shorter words, or remove one of the values."
+                            )
+                        raise story.Refusal(sent_line, msg, "unreadable_text")
+
+
 def _stage_base(
     chapter: story.Chapter,
     plan: story.Plan,
@@ -599,6 +1606,9 @@ def _stage_base(
     spoken: list[words.Spoken],
     look: cast.Look,
     film: Sequence[direction.Direction] = (),
+    *,
+    text_min: int = TEXT_MIN,
+    allow_shortfall: bool = False,
 ) -> Timeline:
     """`film`: the changes of every chapter, where the caller has them all, so windows are laid out once."""
     if len(spoken) != len(chapter.sentences):
@@ -736,16 +1746,50 @@ def _stage_base(
                     assert_never(never)
         return out
 
-    # Never under an icon, its label's words at TEXT_MIN, and its parts' words apart wherever it goes
+    # Never under an icon, its label's words at text_min, and its parts' words apart wherever it goes
+    value_font = _value_font(text_min)
+    word_need: dict[str, float] = {
+        a: (
+            0.0
+            if drawings[instances[a].member].screen is not None
+            else _legible(
+                drawings[instances[a].member],
+                instances[a],
+                changes,
+                story.standing_name(plan.cast[instances[a].member]),
+                text_min=text_min,
+            )
+        )
+        for a in drawn
+    }
     need: dict[str, float] = {
-        a: max(DOCK_MIN, _legible(drawings[instances[a].member], instances[a], changes),
-               _least(drawings[instances[a].member], {}, said(a)) if said(a) else 0.0)
+        a: max(
+            DOCK_MIN,
+            word_need[a],
+            _least(drawings[instances[a].member], {}, said(a), value_font=value_font) if said(a) else 0.0,
+        )
         for a in drawn
     }
 
     def guest(a: str) -> tuple[float, float]:
         d = drawings[instances[a].member]
         return (max(DOCK_MIN, need[a]), d.box[3] / d.box[2])
+
+    def host_needs(until: float) -> dict[str, float]:
+        """Each host's least width so its resting guests (at text_min) and its parts' words sit apart."""
+        out: dict[str, float] = {}
+        for a in drawn:
+            d, part_words = drawings[instances[a].member], said(a, until)
+            seated: dict[str, list[_SeatedGuest]] = {
+                str(dock.part) if dock.part is not None else "": [
+                    (g, *guest(g), drawings[instances[g].member], said(g, until))
+                    for g in gs if came[g, dock] < until
+                ]
+                for dock, gs in seats.items() if str(dock.host) == a
+            }
+            if any(seated.values()) or part_words:
+                out[a] = _least(d, {p: g for p, g in seated.items() if g}, part_words, value_font=value_font)
+        return out
 
     def needs(until: float, focus: set[str]) -> dict[str, float]:
         """Each member's least width while a layout lasts: its own words, and, for a host, what has come to
@@ -758,17 +1802,8 @@ def _stage_base(
         for a in focus & set(drawn):
             if (d := drawings[instances[a].member]).screen is not None:
                 out[a] = SCREEN_SCALE * d.box[2]
-        for a in drawn:
-            d, part_words = drawings[instances[a].member], said(a, until)
-            seated: dict[str, list[_SeatedGuest]] = {
-                str(dock.part) if dock.part is not None else "": [
-                    (g, *guest(g), drawings[instances[g].member], said(g, until))
-                    for g in gs if came[g, dock] < until
-                ]
-                for dock, gs in seats.items() if str(dock.host) == a
-            }
-            if any(seated.values()) or part_words:
-                out[a] = max(out[a], _least(d, {p: g for p, g in seated.items() if g}, part_words))
+        for a, hneed in host_needs(until).items():
+            out[a] = max(out[a], hneed)
         return out
 
     def rest(who: str, dock: direction.Target, hp: PosePoint) -> PosePoint:
@@ -895,6 +1930,73 @@ def _stage_base(
                 pos[o] = (nq[0], nq[1], nq[2], q_dock)
                 carry(o, (q[0], q[1], q[2]), nq, t0, t1)
 
+    beat_named_map: dict[int, set[str]] = {
+        b_idx: {a for sen in chapter.sentences if sen.beat == b_idx for chg in sen.changes for a in _named(chg)}
+        for b_idx in range(len(chapter.beats))
+    }
+
+    def _guests_of(host_id: str) -> set[str]:
+        found: set[str] = set()
+        stack = [host_id]
+        while stack:
+            cur = stack.pop()
+            for o, q in pos.items():
+                if q[3] is not None and str(q[3].host) == cur and o not in found:
+                    found.add(o)
+                    stack.append(o)
+        return found
+
+    def _mark_away(a: str, t_start: float, t_end: float) -> None:
+        if away[a] and t_start <= away[a][-1][1]:
+            away[a][-1] = (away[a][-1][0], max(away[a][-1][1], t_end))
+        else:
+            away[a].append((t_start, t_end))
+
+    def _is_away(a: str, start_t: float, until_t: float) -> bool:
+        return any(at0 <= start_t + EPS and until_t <= at1 + EPS for at0, at1 in away[a])
+
+    shortfalls_by_key: dict[tuple[int, str], Shortfall] = {}
+
+    def _record_shortfall(beat_num: int, member_id: str, size_px: int, reason: str) -> None:
+        key = (beat_num, member_id)
+        prev = shortfalls_by_key.get(key)
+        if prev is None or size_px < prev.size:
+            shortfalls_by_key[key] = Shortfall(beat_num, member_id, size_px, reason)
+
+    def _fit_problem(
+        cand_here: list[str],
+        cand_places: dict[str, Box],
+        hneeds: dict[str, float],
+        *,
+        word_scale: float = 1.0,
+        check_hosts: bool = True,
+    ) -> tuple[str, str] | None:
+        safe_w, safe_h = WIDTH * SAFE[0], HEIGHT * SAFE[1]
+        code_here = [a for a in cand_here if a in plan.code]
+        if code_here:
+            total_code_h = sum(cand_places[a][3] for a in code_here)
+            max_code_w = max(cand_places[a][2] for a in code_here)
+            others = [a for a in cand_here if a not in plan.code]
+            if max_code_w > safe_w + 0.5 or total_code_h > safe_h + 0.5:
+                return ("code_overflow", code_here[0])
+            if others and (safe_w - max_code_w - 60) <= 0:
+                return ("code_no_room", code_here[0])
+        for a in cand_here:
+            if a in plan.code:
+                continue
+            d = drawings[instances[a].member]
+            if d.screen is not None:
+                continue
+            pw = cand_places[a][2] if a in cand_places else 0.0
+            wn = word_need.get(a, 0.0) * word_scale
+            if wn > 0.0 and pw < wn - 0.5:
+                return ("word", a)
+            if check_hosts:
+                hn = hneeds.get(a, 0.0)
+                if hn > 0.0 and pw < hn - 0.5:
+                    return ("host", a)
+        return None
+
     def reframe(
         b: int,
         start: float,
@@ -906,26 +2008,228 @@ def _stage_base(
         settle: bool = False,
     ) -> None:
         # Who shares this beat's stage: not one already arriving for the next beat in this one's rest.
-        here = [a for a in actors if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
-                and (not (a in pos and pos[a][3] is not None) or (a, b) in comes_home)]
+        here = [
+            a for a in actors
+            if enter[a] < until and leave[a] > start and chapter.sentences[first_said[a]].beat <= b
+            and (text_min <= TEXT_MIN or not _is_away(a, start, until))
+            and (not (a in pos and pos[a][3] is not None) or (a, b) in comes_home)
+        ]
         w = {a: d_target for a, d_target in waits.items() if a in here and first_beat[a] == b}
         places: dict[str, Box] = {}
+        hneeds = host_needs(beat_out[b]) if text_min > TEXT_MIN else {}
+        beat_named_b = beat_named_map.get(b, set())
         for _ in range(2):
             crowded: list[bool] = []
-            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances)) is None:
+            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances, text_min=text_min)) is None:
                 w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
             places = solved
-            out_actors = [a for a in here if crowded and a not in named and a not in plan.code and a not in w
-                          and not any(q[3] is not None and str(q[3].host) == a for q in pos.values())
-                          and not (a in pos and pos[a][3] is not None)]
-            if not out_actors:
-                break
-            for a in out_actors:  # the frame cannot hold everyone readable: who these sentences do not name steps out
-                away[a].append((t0, until + MOVE_MIN))  # back after the next layout has made it room
-            here = [a for a in here if a not in out_actors]
+            if text_min > TEXT_MIN:
+                is_crowded = bool(crowded) or _fit_problem(here, places, hneeds) is not None
+                out_actors = [
+                    a for a in here
+                    if is_crowded and a not in beat_named_b and a not in w
+                    and not (a in pos and pos[a][3] is not None)
+                    and not (_guests_of(a) & beat_named_b)
+                ]
+                if len(out_actors) == len(here) and out_actors:
+                    out_actors = out_actors[1:]
+                if not out_actors:
+                    break
+                for a in out_actors:
+                    end_away = beat_out[b] + MOVE_MIN
+                    _mark_away(a, t0, end_away)
+                    for g in _guests_of(a):
+                        _mark_away(g, t0, end_away)
+                here = [a for a in here if a not in out_actors]
+            else:
+                out_actors = [a for a in here if crowded and a not in named and a not in plan.code and a not in w
+                              and not any(q[3] is not None and str(q[3].host) == a for q in pos.values())
+                              and not (a in pos and pos[a][3] is not None)]
+                if not out_actors:
+                    break
+                for a in out_actors:  # the frame cannot hold everyone readable: who these sentences do not name steps out
+                    away[a].append((t0, until + MOVE_MIN))  # back after the next layout has made it room
+                here = [a for a in here if a not in out_actors]
+        if text_min > TEXT_MIN:
+            # Never shrink text under text_min when strict; with allow_shortfall, lay out as near
+            # to text_min as fits (down to TEXT_MIN = 34), never overlapping/clipping/out of frame.
+            prob = _fit_problem(here, places, hneeds)
+            if prob is not None and allow_shortfall:
+                def _try_eff(eff: int, *, include_hosts: bool) -> dict[str, Box] | None:
+                    scale = eff / text_min
+                    cand_need: dict[str, float] = {}
+                    for a in drawn:
+                        d_a = drawings[instances[a].member]
+                        _, _, bw, bh = d_a.box
+                        if d_a.screen is not None:
+                            cand_need[a] = (
+                                SCREEN_SCALE * bw
+                                if a in focus
+                                else max(DOCK_MIN, MEMBER_MIN * bw / max(bw, bh))
+                            )
+                        else:
+                            wn_scaled = word_need[a] * scale
+                            base_w = max(DOCK_MIN, wn_scaled, MEMBER_MIN * bw / max(bw, bh))
+                            if include_hosts:
+                                hn_a = hneeds.get(a, 0.0)
+                                if hn_a > 0.0:
+                                    base_w = max(base_w, hn_a)
+                            cand_need[a] = base_w
+                    w_try = dict(w)
+                    c_flag: list[bool] = []
+                    while (
+                        solved_eff := _layout(
+                            here, plan, drawings, cand_need, w_try, home_time, valued, c_flag,
+                            instances, text_min=text_min, code_min=eff, use_tight=True,
+                        )
+                    ) is None:
+                        if not w_try:
+                            return None
+                        w_try.pop(next(iter(w_try)))
+                        c_flag.clear()
+                    if _fit_problem(here, solved_eff, hneeds, word_scale=scale, check_hosts=include_hosts) is not None:
+                        return None
+                    for a in here:
+                        if a in plan.code:
+                            fs_c = solved_eff[a][3] / (len(plan.code[a].lines) * CODE_LINE + 2 * CODE_PAD)
+                            if fs_c < TEXT_MIN - 0.25:
+                                return None
+                        elif drawings[instances[a].member].screen is None:
+                            wn_a = word_need.get(a, 0.0)
+                            if wn_a > 0.0 and text_min * solved_eff[a][2] / wn_a < TEXT_MIN - 0.25:
+                                return None
+                    return solved_eff
+
+                fallback_places: dict[str, Box] | None = None
+                for eff_try in range(text_min - 1, TEXT_MIN - 1, -1):
+                    if (cand_p := _try_eff(eff_try, include_hosts=True)) is not None:
+                        fallback_places = cand_p
+                        break
+                if fallback_places is None and any(hneeds.get(a, 0.0) > 0.0 for a in here):
+                    for eff_try in range(text_min, TEXT_MIN - 1, -1):
+                        if (cand_p := _try_eff(eff_try, include_hosts=False)) is not None:
+                            fallback_places = cand_p
+                            break
+                if fallback_places is not None:
+                    places = fallback_places
+                    prob = None
+            if prob is not None:
+                kind, culprit = prob
+                beat_label = f'beat {b + 1} ("{chapter.beats[b]}")' if b < len(chapter.beats) and chapter.beats[b] else f"beat {b + 1}"
+                safe_w, safe_h = WIDTH * SAFE[0], HEIGHT * SAFE[1]
+                if kind == "code_overflow":
+                    code_here = [a for a in here if a in plan.code]
+                    total_code_h = sum(places[a][3] for a in code_here)
+                    max_code_w = max(places[a][2] for a in code_here)
+                    raise story.Refusal(
+                        b + 1,
+                        f"{beat_label}: code block `{culprit}` cannot fit at {text_min} px "
+                        f"({max_code_w:.0f}x{total_code_h:.0f} px exceeds {safe_w:.0f}x{safe_h:.0f} px): "
+                        f"remove lines or shorten lines in `{culprit}`.",
+                        "unreadable_text",
+                    )
+                if kind == "code_no_room":
+                    others = [a for a in here if a not in plan.code]
+                    raise story.Refusal(
+                        b + 1,
+                        f"{beat_label} has {len(here)} members on screen ({', '.join(here)}), and code block "
+                        f"`{culprit}` at {text_min} px leaves no room beside {', '.join(others)}. "
+                        f"Put fewer members on screen at once or give `{culprit}` a beat of its own.",
+                        "unreadable_text",
+                    )
+                if kind == "word":
+                    pw = places[culprit][2] if culprit in places else 0.0
+                    wn = word_need.get(culprit, 0.0)
+                    actual_px = text_min * max(pw, 0.0) / wn
+                    if len(here) == 1:
+                        reason = (
+                            f"{beat_label} has `{culprit}` alone on screen, and its words cannot fit at {text_min} px "
+                            f"(would be {actual_px:.0f} px). Use shorter words on `{culprit}` or widen its label box "
+                            f"in `cast/{instances[culprit].member}.txt`."
+                        )
+                    else:
+                        ranked = sorted(here, key=lambda x: (x in plan.code, word_need.get(x, 0.0)))
+                        fit_count = 0
+                        for m_cnt in range(len(here) - 1, 0, -1):
+                            keep_set = set(ranked[:m_cnt])
+                            sub = [x for x in here if x in keep_set]
+                            sub_w = {wk: wv for wk, wv in w.items() if wk in sub and str(wv.host) in sub}
+                            sub_crowded: list[bool] = []
+                            sub_places = _layout(
+                                sub, plan, drawings, needs(beat_out[b], focus), sub_w, home_time,
+                                valued, sub_crowded, instances, text_min=text_min,
+                            )
+                            if sub_places is not None and not sub_crowded and _fit_problem(sub, sub_places, hneeds) is None:
+                                fit_count = m_cnt
+                                break
+                        mention_count: dict[str, int] = {
+                            x: sum(1 for sen in chapter.sentences if sen.beat == b for chg in sen.changes if x in _named(chg))
+                            for x in here
+                        }
+                        not_in_beat = [x for x in here if x not in beat_named_b]
+                        in_beat = sorted(
+                            (x for x in here if x in beat_named_b),
+                            key=lambda x: (mention_count[x], -word_need.get(x, 0.0)),
+                        )
+                        excess = max(1, len(here) - fit_count)
+                        could_leave = (not_in_beat + in_beat)[:max(len(not_in_beat), excess)]
+                        if fit_count == 0:
+                            reason = (
+                                f"{beat_label} has {len(here)} members on screen ({', '.join(here)}), and `{culprit}` "
+                                f"cannot fit its words at {text_min} px even alone (would be {actual_px:.0f} px). "
+                                f"Put fewer members on screen at once and use shorter words on `{culprit}`."
+                            )
+                        else:
+                            leave_note = (
+                                f"make {', '.join(could_leave)} leave with `.exit` (not named in this beat)"
+                                if not_in_beat and len(not_in_beat) >= excess
+                                else f"make {', '.join(could_leave)} leave with `.exit` (or move to another beat)"
+                            )
+                            reason = (
+                                f"{beat_label} has {len(here)} members on screen ({', '.join(here)}), and only "
+                                f"{fit_count} fit with their words at {text_min} px (`{culprit}` would be {actual_px:.0f} px). "
+                                f"Put fewer members on screen at once: {leave_note}."
+                            )
+                    raise story.Refusal(b + 1, reason, "unreadable_text")
+                pw = places[culprit][2] if culprit in places else 0.0
+                hn = hneeds.get(culprit, 0.0)
+                raise story.Refusal(
+                    b + 1,
+                    f"{beat_label}: `{culprit}` cannot fit its parts' words and resting members apart at {text_min} px "
+                    f"(needs {hn:.0f} px wide, has {pw:.0f} px): put fewer members or values on `{culprit}` at once, "
+                    f"or use shorter words.",
+                    "unreadable_text",
+                )
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
             return  # neither larger nor nearer the middle: moving would be motion for nothing
+        if text_min > TEXT_MIN and allow_shortfall:
+            beat_label = f'beat {b + 1} ("{chapter.beats[b]}")' if b < len(chapter.beats) and chapter.beats[b] else f"beat {b + 1}"
+            for a in here:
+                if a not in places:
+                    continue
+                if a in plan.code:
+                    fs_a = places[a][3] / (len(plan.code[a].lines) * CODE_LINE + 2 * CODE_PAD)
+                    if fs_a < text_min - 0.5:
+                        sz = max(TEXT_MIN, round(fs_a))
+                        _record_shortfall(
+                            b + 1,
+                            a,
+                            sz,
+                            f"{beat_label}: `{a}` set at {sz} px (under {text_min} px)",
+                        )
+                elif drawings[instances[a].member].screen is None:
+                    wn_a = word_need.get(a, 0.0)
+                    if wn_a > 0.0:
+                        actual_px = text_min * max(places[a][2], 0.0) / wn_a
+                        if actual_px < text_min - 0.5:
+                            sz = max(TEXT_MIN, round(actual_px))
+                            _record_shortfall(
+                                b + 1,
+                                a,
+                                sz,
+                                f"{beat_label}: `{a}` words set at {sz} px (under {text_min} px)",
+                            )
         for a, p in places.items():
             new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
             if a in pos and pos[a][3] is not None:  # resting in another, home later in this beat: a cell is kept to come back to
@@ -1095,7 +2399,8 @@ def _stage_base(
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
         if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
             t0 = move_end[k] + LAND
-            reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), set(actors), settle=True)
+            settle_named = beat_named_map.get(s.beat, set()) if text_min > TEXT_MIN else set(actors)
+            reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), settle_named, settle=True)
             landed[k], started[k] = max(landed[k], t0 + MOVE), max(started[k], t0)
         if not now and "strong" in look.ways:  # a sentence that singles nothing out (a hold, a summing-up) holds
             for a, ev in lights.items():  # nothing back: the whole picture, at full strength
@@ -1148,17 +2453,33 @@ def _stage_base(
             typed = tuple(f if f else (0,) * len(lines[r])  # lines nobody types are there from the start
                           for r, f in enumerate(typed_rows))
             out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], tuple(me.moves), light=tuple(lights[a]),
-                             typed=typed, marks=tuple(me.marks), lines=lines, name=inst.name))
+                             typed=typed, marks=tuple(me.marks), lines=lines, away=tuple(away[a]), name=inst.name))
         else:
             first = plan.cast[member].poses[0]
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me.moves),
                              tuple(me.poses) or ((-1.0, first, first),), tuple(me.values),
-                             tuple(me.points), tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]), name=inst.name))
+                             tuple(me.points), tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]),
+                             name=_actor_name(inst, plan)))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
-    wide = {a for a in actors if a not in plan.code and plan.cast[instances[a].member].size == "wide"}
-    return Timeline(seconds, tuple(spans), tuple(sorted(set(keys))), look, tuple(out),
-                    _camera(chapter, spans, onset, out, drawings, wide, look), tuple(zip(landed, begun, started, last_change)))
+    wide = {
+        a for a in actors
+        if a not in plan.code and _effective_size(plan.cast[instances[a].member], word_need.get(a, 0.0), text_min) == "wide"
+    }
+    tl = Timeline(
+        seconds,
+        tuple(spans),
+        tuple(sorted(set(keys))),
+        look,
+        tuple(out),
+        _camera(chapter, spans, onset, out, drawings, wide, look, value_font=value_font),
+        tuple(zip(landed, begun, started, last_change)),
+        text_min=text_min,
+        shortfalls=tuple(sorted(shortfalls_by_key.values())),
+    )
+    if text_min > TEXT_MIN:
+        _check_48px_layout(tl, drawings)
+    return tl
 
 
 def _union(p: Box, q: Box) -> Box:
@@ -1166,16 +2487,24 @@ def _union(p: Box, q: Box) -> Box:
     return (x0, y0, max(p[0] + p[2], q[0] + q[2]) - x0, max(p[1] + p[3], q[1] + q[3]) - y0)
 
 
-def _reach(a: Actor, t: float, box: Box, d: cast.Drawing, boxes: dict[str, Box] | None = None) -> Box:
+def _reach(
+    a: Actor,
+    t: float,
+    box: Box,
+    d: cast.Drawing,
+    boxes: dict[str, Box] | None = None,
+    *,
+    value_font: int = VALUE_FONT,
+) -> Box:
     """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
     k = box[2] / d.box[2]
     for part, text, _ in _part_words(a, t, d):
-        x, y, w, h = _said(d, part, text, k)
+        x, y, w, h = _said(d, part, text, k, value_font=value_font)
         box = _union(box, (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
     for s, e, text in () if d.label else a.values:
         if s - FADE < t < e + FADE:
-            pw = len(text) * MONO * VALUE_FONT + VALUE_FONT
-            box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, VALUE_FONT * 1.5))
+            pw = len(text) * MONO * value_font + value_font
+            box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, value_font * 1.5))
     return box
 
 
@@ -1265,6 +2594,8 @@ def _camera(
     drawings: dict[str, cast.Drawing],
     wide: set[str],
     look_style: cast.Look,
+    *,
+    value_font: int = VALUE_FONT,
 ) -> tuple[tuple[float, Aim], ...]:
     """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
     something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
@@ -1310,12 +2641,12 @@ def _camera(
         for i, (o, ob) in seen.items():  # what rests in it is part of the shot
             dock_to = _docked_to(o, t)
             if dock_to is not None and str(dock_to.host) == host and (host not in wide or str(dock_to) == f"{host}.{part}"):
-                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes))
+                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font))
                 inside.add(i)
                 if core is not None:
-                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes))
+                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font))
         if host not in wide and d.screen is None:
-            box = _union(box, _reach(a, t, hb, d, boxes))
+            box = _union(box, _reach(a, t, hb, d, boxes, value_font=value_font))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
@@ -1901,9 +3232,12 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -
                 if a.kind == "link" and len(a.ends) == 2 and a.ends[0] in boxes and a.ends[1] in boxes]  # under what they join
         top: list[str] = []
         taken: list[Box] = []  # values: over everything, so what comes to rest in a member never covers its words;
+        value_font = _value_font(timeline.text_min)
+        number_font = _number_font(timeline.text_min)
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             body.append(_code(a, t, i, box, op, look.colours, look) if a.kind == "code" else
-                        _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken))
+                        _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
+                                value_font=value_font, number_font=number_font))
         if len(views) == 2:
             out.append(f'<svg x="0" y="{j * tall:.0f}" width="{WIDTH}" height="{tall:.0f}" viewBox="{sight[0]:.2f} '
                        f'{sight[1]:.2f} {sight[2]:.2f} {sight[3]:.2f}">{"".join(body + top)}</svg>')
@@ -1929,6 +3263,9 @@ def _member(
     top: list[str] | None = None,
     sight: Box | None = None,
     taken: list[Box] | None = None,
+    *,
+    value_font: int = VALUE_FONT,
+    number_font: int = NUMBER_FONT,
 ) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
     parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
@@ -1974,15 +3311,19 @@ def _member(
                 out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
     for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
-        x, y, w, h = _said(d, part, text, k, any(_overlaps(px(_said(d, part, text, k)), q) for q in taken))
+        x, y, w, h = _said(
+            d, part, text, k,
+            any(_overlaps(px(_said(d, part, text, k, value_font=value_font)), q) for q in taken),
+            value_font=value_font,
+        )
         taken.append(px((x, y, w, h)))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
         pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
         o = rest if "strong" in look.ways and point and pu <= 0 else op  # words of a part not pointed at: held back
-        pill = held(_pill(cx, cy, text, o * u, col), o) if o * u > 0 else ""
+        pill = held(_pill(cx, cy, text, o * u, col, value_font=value_font), o) if o * u > 0 else ""
         if under and pu > 0:  # the value said of a part pointed at: underlined
-            tw = len(text) * MONO * VALUE_FONT
-            pill += _underline(cx - tw / 2, cy + VALUE_FONT * 1.25, tw, LINE_MIN * 2, _seen_accent(look), op * pu,
+            tw = len(text) * MONO * value_font
+            pill += _underline(cx - tw / 2, cy + value_font * 1.25, tw, LINE_MIN * 2, _seen_accent(look), op * pu,
                                _drawn(a.points, part, t), f"{a.id}.{part}")
         if pill:
             (out if top is None else top).append(pill)
@@ -1994,14 +3335,14 @@ def _member(
         o = rest if "strong" in look.ways and point and not lit else op  # under strong, held back with the other parts
         num_m = re.search(r"\d+$", p)
         assert num_m is not None
-        out.append(held(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + NUMBER_FONT:.1f}" '
-                   f'font-family="Geist" font-weight="500" font-size="{NUMBER_FONT}" text-anchor="middle" '
+        out.append(held(f'<text x="{box[0] + (x - d.box[0] + w / 2) * k:.1f}" y="{box[1] + (d.box[3] - cast.PAD) * k + number_font:.1f}" '
+                   f'font-family="Geist" font-weight="500" font-size="{number_font}" text-anchor="middle" '
                    f'fill="{col["accent"] if lit else col["ink"]}" opacity="{o:.3f}">{num_m[0]}</text>', o))
     for s, e, text in () if d.label else a.values:  # it rides under the member wherever it goes
         if s - FADE < t < e + FADE:
             w = op * _window(t, s, e)
             if w > 0:
-                out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, w, col))
+                out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, w, col, value_font=value_font))
     return "".join(out)
 
 
@@ -2140,21 +3481,32 @@ def _in_label(d: cast.Drawing, part: str) -> bool:
 
 def _strip(name: str, value: str) -> str:
     """A value less the name it repeats: "ant 3" on the card called ant says 3."""
-    if value == name or value in name.split():
+    if story.redundant_value(value, name):
         return ""
     return value[len(name) + 1:] if value.startswith(name + " ") else value
 
 
+def _actor_name(inst: direction.InstanceName, plan: story.Plan) -> str | None:
+    """An instance's own name (`id:name`), else its member's standing name from the plan's C line, else None."""
+    if inst.name is not None:
+        return inst.name
+    member = plan.cast.get(inst.member)
+    if member is None:
+        return None
+    return story.standing_name(member) or None
+
+
 def _label_words(a: Actor, t: float, d: cast.Drawing) -> tuple[str, str, float]:
     """What a labelled member's label says at t: (name, value, how far the value is in). An instance's
-    name stays on it, with its latest value beside; a member without one shows its latest value. Words
-    on a member stay as long as it does, until a later value replaces them."""
+    name or a member's standing name (from quoted words in its C line) stays on it, with its latest value
+    beside; a member without either shows its latest value. Words on a member stay as long as it does,
+    until a later value replaces them."""
     s, v = 0.0, ""
+    name = a.name if a.name is not None else ""
     for s1, v1 in sorted([(s, v) for s, _, v in a.values] + [(s, v) for s, _, p, v in a.points if v and _in_label(d, p)]):
-        if s1 <= t + EPS and not set(v1.split()) <= set(v.split()):  # words it already shows are not news
+        if s1 <= t + EPS and not (name != "" and story.redundant_value(v1, name)) and not set(v1.split()) <= set(v.split()):  # words it already shows are not news
             s, v = s1, v1
-    name = a.name or ""
-    return (name, _strip(name, v), ease((t - s) / FADE)) if name else (v, "", 0.0)
+    return (name, _strip(name, v), ease((t - s) / FADE)) if name != "" else (v, "", 0.0)
 
 
 def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, float]]:
@@ -2167,8 +3519,15 @@ def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, flo
     return list(out.values())
 
 
-def _legible(d: cast.Drawing, inst: direction.InstanceName, changes: Sequence[tuple[int, direction.Direction]]) -> float:
-    """The least width in px at which a labelled member's words are set at TEXT_MIN: 0 for one with none."""
+def _legible(
+    d: cast.Drawing,
+    inst: direction.InstanceName,
+    changes: Sequence[tuple[int, direction.Direction]],
+    standing: str = "",
+    *,
+    text_min: int = TEXT_MIN,
+) -> float:
+    """The least width in px at which a labelled member's words are set at text_min: 0 for one with none."""
     said: list[str] = []
     for _, c in changes:
         match c:
@@ -2197,14 +3556,14 @@ def _legible(d: cast.Drawing, inst: direction.InstanceName, changes: Sequence[tu
                 pass
             case _ as never:
                 assert_never(never)
-    name = inst.name or ""
+    name = inst.name or standing
     if d.label is None or not (name or said):
         return 0.0
     label = d.label
     grown = min((math.prod(q.get(p, cast.Shift()).scale for p in [label[0]] + [p for p in d.nesting if _under(d, label[0], p)])
                  for q in d.poses.values()), default=1.0)  # a pose that shrinks the label shrinks its type
     shown = [(name, _strip(name, v)) for v in ["", *said]] if name else [(v, "") for v in said]
-    return TEXT_MIN / grown / min(_label_font(label, *w) for w in shown) * d.box[2]
+    return text_min / grown / min(_label_font(label, *w) for w in shown) * d.box[2]
 
 
 def _label_font(label: tuple[str, float, float, float, float], name: str, value: str) -> float:
@@ -2227,13 +3586,23 @@ def _under(d: cast.Drawing, p: str, ancestor: str) -> bool:
     return False
 
 
-def _pill(x: float, y: float, text: str, op: float, col: dict[str, str], above: bool = False, side: bool = False) -> str:
+def _pill(
+    x: float,
+    y: float,
+    text: str,
+    op: float,
+    col: dict[str, str],
+    above: bool = False,
+    side: bool = False,
+    *,
+    value_font: int = VALUE_FONT,
+) -> str:
     """A value on a knockout in the ground's own colour, no border: centred under (or over, or beside) a point."""
-    w, h = len(text) * MONO * VALUE_FONT + VALUE_FONT, VALUE_FONT * 1.5
+    w, h = len(text) * MONO * value_font + value_font, value_font * 1.5
     x, y = (x, y - h / 2) if side else (x - w / 2, y - h if above else y)
     return (f'<g opacity="{op:.3f}"><rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{h / 2:.1f}" '
             f'fill="{col["paper"]}"/><text x="{x + w / 2:.1f}" y="{y + h * 0.68:.1f}" font-family="Geist Mono" '
-            f'font-weight="500" font-size="{VALUE_FONT}" fill="{col["ink"]}" text-anchor="middle">{escape(text)}</text></g>')
+            f'font-weight="500" font-size="{value_font}" fill="{col["ink"]}" text-anchor="middle">{escape(text)}</text></g>')
 
 
 def _link(a: Actor, t: float, p: Box, q: Box, col: dict[str, str]) -> str:

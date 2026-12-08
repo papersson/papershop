@@ -1,0 +1,40 @@
+B Semantic search looks past the words of a query.
+S A query, "laptop is dead," lands on an empty screen.
+> query_card.alone @query
+S Keyword search would hunt for documents sharing those exact words.
+> query_card.text @words
+B A document can mean the same thing with no shared word.
+S *Semantic search* finds documents that mean the same thing, like "PC won't boot," which shares no word with it.
+> doc_a.waiting @PC
+B An encoder turns the query into numbers.
+S An *encoder* is a trained model that turns text into numbers.
+> encoder.idle @encoder
+S The query goes in, and the model reads its meaning, not its spelling.
+> query_card -> encoder.intake_slot @in
+> encoder.encoding @reads
+S Out comes its *embedding*: a short list of numbers, here 0.6 and 0.8.
+> query_card.encoded @embedding
+> query_card.vector_tag (0.6, 0.8) @0.6
+B Every document goes through the same encoder.
+S Every document goes through the same encoder.
+> doc_a -> encoder.intake_slot @document
+> doc_a.encoded @encoder
+S "PC won't boot" comes out as 0.8 and 0.6.
+> doc_a.vector_tag (0.8, 0.6) @0.8
+S "Laptop bags" comes out as minus 0.6 and 0.8, though it shares the word laptop.
+> doc_b.encoded @Laptop
+> doc_b.vector_tag (-0.6, 0.8) @minus
+S Real ones have hundreds of numbers; ours have two, so we can draw them.
+> hold
+B Direction carries meaning.
+S Each embedding is a *vector*, an arrow from the centre whose direction stands for the text's meaning.
+> plane.plotted @vector
+> plane.query_arrow @direction
+S "PC won't boot" points almost the same way as the query.
+> doc_a.vector_tag @PC
+> plane.doc_a_arrow @same
+S "Laptop bags" swings off to the left.
+> doc_b.vector_tag @Laptop
+> plane.doc_b_arrow @left
+S Same meaning, same direction, with no shared word.
+> query_card.vector_tag @meaning

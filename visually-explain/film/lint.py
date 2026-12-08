@@ -46,13 +46,11 @@ from .pictures.stage import FPS, HEIGHT, WIDTH
 
 HOME = (WIDTH / 2, HEIGHT / 2, 1.0)
 # The checks' own numbers, not read from the stage, so a stage that drifts from its targets is caught.
-LEAST_TEXT = 34  # px of font size at 1080p: a phone shows the frame at about a third, so 11 px, the smallest
-                 # type a phone's own interface sets (iOS: 11 pt); cap height about 24 px
+LEAST_TEXT = 34  # px of font size at 1080p for legacy films without floor.txt (48 px for films with floor.txt)
 LEAST_LINE = 3.0  # px at 1080p: a third of it is one phone pixel, the least a line survives being shown at
 LEAST_MEMBER = 0.24  # of the frame's height, a member at its own place on its longer side: 260 px, about a quarter of
                      # the frame, so a phone shows it at 87 px, larger than an app icon; less is a thing not seen
-LEAST_SCREEN = 18  # px of a window's body type while a sentence points at it: a laptop shows the film near its own
-                   # size, where 18 px is comfortable reading; a phone reads a field in the camera's close shot
+LEAST_SCREEN = 18  # px of a window's body type while a sentence points at it: read in its close shot (~50 px)
 SHARE = (0.7, 0.5)  # the group reaches this share of the frame on its longer side; with a wide member, which can go
                     # under or beside the rest, this on the other (a line of round members cannot be taller without
                     # being smaller). A lone member keeps room under it for its value, so 0.7, not the safe area's 0.84
@@ -230,11 +228,13 @@ class Seen:
         start: float = 0.0,
         spoken: list[words.Spoken] | None = None,
         voice: words.VoiceConfig | None = None,
+        text_min: int | None = None,
     ) -> None:
         self.plan, self.ch, self.tl, self.drawings = plan, chapter, timeline, drawings
         self.start = start  # where the chapter begins in the film: times in what a finding says are the film's
         self.spoken = spoken  # the sentences as voiced, for word times; None: guessed where needed
         self.voice = voice  # the film's VoiceConfig when read from disk; None for synthetic unit scenes
+        self.text_min = timeline.text_min if text_min is None else text_min
         self.byid: dict[str, stage.Actor] = {a.id: a for a in timeline.tracks}
         self.keys: list[tuple[float, stage.Aim]] = list(timeline.camera)
         self._read: dict[int, tuple[list[TextEntry], list[float], list[RingEntry]]] = {}
@@ -623,10 +623,10 @@ def too_small(s: Seen, step: int = 6) -> list[Finding]:
         for x in s.frame(i)[0]:  # under `strong`, words held back (under HELD) are there to be seen, not read
             if "strong" in tl.look.ways and x[6] < HELD:
                 continue
-            if x[5] < LEAST_TEXT - 0.5 and (x[0], "words") not in seen and not any(inside(x[1:5], w, 4) for w in windows):
+            if x[5] < s.text_min - 0.5 and (x[0], "words") not in seen and not any(inside(x[1:5], w, 4) for w in windows):
                 seen.add((x[0], "words"))
                 out.append(Finding(s.sentence_at(t), t, "tiny", x[0], f'the words "{x[0]}" are set at {x[5]:.0f} px; '
-                                   f"words need {LEAST_TEXT} px"))
+                                   f"words need {s.text_min} px"))
     return out
 
 
@@ -780,7 +780,43 @@ def unsaid(s: Seen) -> list[Finding]:
     return out
 
 
-RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner, unsaid)
+def hidden_or_empty(s: Seen) -> list[Finding]:
+    """A chapter on disk that points at a hidden/absent part, moves or links to a hidden/absent target,
+    or points at an empty label, decided from the staged timeline via the renderer's own functions."""
+    out: list[Finding] = []
+    for k, _, t_rep, kind, who, reason in stage.timeline_faults(s.tl, s.ch, s.plan, s.drawings, s.spoken):
+        if kind == "lit_hidden_part":
+            out.append(Finding(k, t_rep, "lit_hidden_part", who, reason))
+        elif kind == "hidden_target":
+            out.append(Finding(k, t_rep, "hidden_target", who, reason))
+        elif kind == "lit_empty_label":
+            out.append(Finding(k, t_rep, "lit_empty_label", who, reason))
+        else:
+            assert_never(kind)
+    return out
+
+
+def shortfalls(s: Seen) -> list[Finding]:
+    """Layout shortfalls accepted under the film's 48 px floor (between 34 and 48 px)."""
+    if not s.tl.shortfalls:
+        return []
+    out: list[Finding] = []
+    for sf in s.tl.shortfalls:
+        beat_idx = sf.beat - 1
+        k = next((idx for idx, sen in enumerate(s.ch.sentences) if sen.beat == beat_idx), 0)
+        t = s.tl.sentences[k][0] if k < len(s.tl.sentences) else 0.0
+        out.append(Finding(
+            k,
+            t,
+            "unreadable_text",
+            sf.member,
+            f"`{sf.member}` in beat {sf.beat} came out at {sf.size} px (under {s.text_min} px)",
+            f"put fewer members on screen in beat {sf.beat} or use shorter words on `{sf.member}`",
+        ))
+    return out
+
+
+RULES = (unread, left_early, restless, early, held, small_screen, too_small, piled, unfilled, busy, manner, unsaid, hidden_or_empty, shortfalls)
 
 
 def chapter_words(s: Seen) -> list[Finding]:
@@ -811,7 +847,7 @@ def others(s: Seen) -> list[Finding]:
     only for a moment (pictures/figure.findings), with the voice's word times where the film has them."""
     from .pictures import figure
     out: list[Finding] = []
-    for k, t, msg in figure.findings(s.ch, s.plan, s.spoken, s.tl.look):
+    for k, t, msg in figure.findings(s.ch, s.plan, s.spoken, s.tl.look, text_min=s.text_min):
         head = msg.partition(":")[0]
         who = head.removeprefix("figure ") if msg.startswith("figure ") else "figure"
         out.append(Finding(k, t, "figure", who, msg))
@@ -832,13 +868,14 @@ def seen(root: Path, only: int | None = None) -> list[Seen]:
     if not (root / "plan.txt").is_file():
         raise SystemExit(f"film: {root / 'plan.txt'} is missing")
     voice = make.folder_voice(root)
-    plan, _, _ = make.from_disk(make.Folder(root))
+    floor = make.folder_floor(root)
+    plan, _, _ = make.from_disk(make.Folder(root), text_min=floor)
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
     seens: list[Seen] = []
     start = 0.0
     for ch, tl, d, spoken in make.staged(root, voices=True):
-        seens.append(Seen(plan, ch, tl, d, start, spoken, voice))
+        seens.append(Seen(plan, ch, tl, d, start, spoken, voice, text_min=floor))
         start += tl.seconds
     return seens
 

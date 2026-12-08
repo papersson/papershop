@@ -40,6 +40,13 @@ from film.pictures import frames, stage
 FIXTURES = Path(__file__).parent / "fixtures"
 FIGURES = FIXTURES / "figures"
 SVG = {f.stem: f.read_text() for f in sorted(FIGURES.glob("*.svg"))}
+HASH_48_SVG = (
+    SVG["hashing"]
+    .replace('y="535" font-family="Geist Mono" font-size="76"', 'y="548" font-family="Geist Mono" font-size="110"')
+    .replace('id="func_label" x="960" y="432" font-size="40"', 'id="func_label" x="960" y="432" font-size="48"')
+    .replace('id="func_name" data-hidden="" x="960" y="770" font-size="44"', 'id="func_name" data-hidden="" x="960" y="770" font-size="48"')
+    .replace('id="slots_label" x="1650" y="950" font-size="40"', 'id="slots_label" x="1650" y="950" font-size="48"')
+)
 CARD = (FIXTURES / "hash" / "cast" / "card.txt").read_text()
 
 HASH_PLAN = """\
@@ -208,8 +215,8 @@ def drawings_for(plan: story.Plan) -> dict[str, cast.Drawing]:
     return {m: cast.parse_drawing(CARD, plan.cast[m]) for m in plan.cast}
 
 
-def staged(plan_text: str, chapter_text: str):
-    plan = plan_of(plan_text)
+def staged(plan_text: str, chapter_text: str, **svgs):
+    plan = plan_of(plan_text, **svgs)
     ch = story.parse_chapter(chapter_text, plan, 1)
     spoken = [speak(s) for s in ch.sentences]
     look = cast.look(plan)
@@ -711,21 +718,21 @@ def test_make_and_redo_draw_a_figure(monkeypatch, tmp_path):
     texts = {"ch": HASH}
     monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
     monkeypatch.setattr(words, "start", lambda: None)
-    monkeypatch.setattr(writers, "plan", lambda *a, **k: (plan_of(HASH_PLAN), HASH_PLAN))
+    monkeypatch.setattr(writers, "plan", lambda *a, **k: (plan_of(HASH_PLAN, hashing=HASH_48_SVG), HASH_PLAN))
     monkeypatch.setattr(writers, "chapter", lambda plan, n, **k: (story.parse_chapter(texts["ch"], plan, n), texts["ch"]))
     monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: CARD)
     monkeypatch.setattr(words, "speak", lambda text, ws, keep: speak(story.Sentence(text, tuple(ws), (), (), 0)))
     film = tmp_path / "film"
     asyncio.run(make.make("where a key goes in a hash table, on paper", 1, film))  # paper asked for, so kept
-    assert (film / "cast" / "hashing.svg").read_text() == SVG["hashing"]
+    assert (film / "cast" / "hashing.svg").read_text() == HASH_48_SVG
     kept = (film / "plan.txt").read_text()  # the plan as make keeps it: its look named (writers.named_look)
     assert "\nL paper |" in kept
-    plan, ch, spoken, tl = staged(kept, HASH)
+    plan, ch, spoken, tl = staged(kept, HASH, hashing=HASH_48_SVG)
     t = _find_move(tl.events).t1 + 0.5
     assert np.abs(_frame_at(film / "film.mp4", t) - _still_at(tl, drawings_for(plan), t, tmp_path)).mean() < 2.0
     texts["ch"] = swap(HASH, "(owl goes to slot 0)", "(owl lands in slot 0)")
     asyncio.run(make.redo(film, 1, "say lands"))
-    plan, ch, spoken, tl = staged(kept, texts["ch"])
+    plan, ch, spoken, tl = staged(kept, texts["ch"], hashing=HASH_48_SVG)
     seen, want = _frame_at(film / "film.mp4", t), _still_at(tl, drawings_for(plan), t, tmp_path)
     assert np.abs(seen - want).mean() < 2.0
     title = (slice(90, 170), slice(110, 700))
