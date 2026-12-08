@@ -184,7 +184,7 @@ class Speaker:
             with ThreadPoolExecutor(words.WORKERS) as ex:
                 yield lambda text, prev=None: ex.submit(self.speak, text, prev)
             return
-        ex = ThreadPoolExecutor(words.WORKERS)
+        ex = ThreadPoolExecutor(words.ELEVEN_CONCURRENCY)
         try:
             yield lambda text, prev=None: ex.submit(self.speak, text, prev)
         except BaseException:
@@ -235,7 +235,8 @@ class Film:
             tuple[int, int, str | tuple[str, str | None], str, str | None, asyncio.Future[words.Spoken]]
         ] = asyncio.PriorityQueue()
         self.said: dict[str | tuple[str, str | None], asyncio.Future[words.Spoken]] = {}
-        self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
+        voice_workers = words.WORKERS if voice.is_local else words.ELEVEN_CONCURRENCY
+        self.voices = [asyncio.ensure_future(self._voice()) for _ in range(voice_workers)]
 
     def close(self) -> None:
         writers.drain_records()
