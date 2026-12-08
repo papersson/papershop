@@ -1,0 +1,13 @@
+{
+  "faults": [
+    {
+      "sentence": 7,
+      "time": 10.0,
+      "category": "taste",
+      "sure": "yes",
+      "what": "The colours look plain.",
+      "note": "Make it brighter."
+    }
+  ],
+  "clean": []
+}

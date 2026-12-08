@@ -1,0 +1,45 @@
+{
+  "faults": [
+    {
+      "sentence": 2,
+      "time": 4.0,
+      "category": "not_shown",
+      "sure": true,
+      "what": "Hash function is spoken but never shown.",
+      "note": "Show hasher.idle on @hash in sentence 2."
+    },
+    {
+      "sentence": 3,
+      "time": 7.2,
+      "category": "empty_words",
+      "sure": true,
+      "what": "Hasher window stays empty.",
+      "note": "Write the number inside hasher.number_window."
+    },
+    {
+      "sentence": 7,
+      "time": 18.4,
+      "category": "not_shown",
+      "sure": true,
+      "what": "Guy is missing from screen.",
+      "note": "Bring tag:guy onto stage in sentence 7."
+    },
+    {
+      "sentence": 10,
+      "time": 26.5,
+      "category": "unreadable",
+      "sure": true,
+      "what": "Slot label overlaps the tag.",
+      "note": "Move tag:guy clear of slot2's label."
+    },
+    {
+      "sentence": 11,
+      "time": 29.8,
+      "category": "mistimed",
+      "sure": true,
+      "what": "Pose changes before the words.",
+      "note": "Cue table.filled on @apart in sentence 11."
+    }
+  ],
+  "clean": [1, 4, 5, 6, 8, 9, 12, 13, 14, 15, 16]
+}

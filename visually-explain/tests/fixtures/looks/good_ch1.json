@@ -1,0 +1,45 @@
+{
+  "faults": [
+    {
+      "sentence": 7,
+      "time": 18.4,
+      "category": "not_shown",
+      "sure": true,
+      "what": "Sentence 7 says guy arrives with key 7, but the tag shows no label while it is spoken.",
+      "note": "Show tag:guy with its value visible when guy is named in sentence 7."
+    },
+    {
+      "sentence": 3,
+      "time": 7.2,
+      "category": "empty_words",
+      "sure": true,
+      "what": "The hasher number window is empty while the sentence names the slot number.",
+      "note": "Write the computed slot number inside hasher.number_window during sentence 3."
+    },
+    {
+      "sentence": 10,
+      "time": 26.5,
+      "category": "unreadable",
+      "sure": true,
+      "what": "The label on table.slot2 overlaps the edge of tag:guy and is cut off.",
+      "note": "Keep tag:guy clear of table.slot2's label in sentence 10."
+    },
+    {
+      "sentence": 11,
+      "time": 29.8,
+      "category": "mistimed",
+      "sure": true,
+      "what": "The table switches to filled before the sentence mentions keeping keys apart.",
+      "note": "Cue table.filled on @apart in sentence 11 so the pose lands with the words."
+    },
+    {
+      "sentence": 6,
+      "time": 15.1,
+      "category": "empty_frame",
+      "sure": false,
+      "what": "Most of the frame is empty ground with the small tag alone at the left edge.",
+      "note": "Keep table on screen beside tag during sentence 6 so the frame is filled."
+    }
+  ],
+  "clean": [1, 2, 4, 5, 8, 9, 12, 13, 14, 15, 16]
+}

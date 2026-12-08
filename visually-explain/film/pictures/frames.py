@@ -21,11 +21,13 @@ import stat
 import subprocess
 import tempfile
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from multiprocessing.connection import wait
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import numpy as np
 
@@ -391,6 +393,51 @@ def sheet(svgs: list[str], first: int, out: Path) -> None:
                      f'text-anchor="middle">{first + k}</text>')
     _png(f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">'
          f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>{"".join(tiles)}</svg>', out)
+
+
+# A looker sheet holds at most six frames (3 by 2) on a 1920x1080 canvas: each frame is 640x360 px
+# (exact 1/3 scale, so 48 px film text stays readable) with an unobstructed label bar above it.
+LOOK_ACROSS: int = 3
+LOOK_DOWN: int = 2
+LOOK_SHEET: int = LOOK_ACROSS * LOOK_DOWN
+LOOK_LABEL_BAR: float = 48.0
+
+
+def labelled_sheet_svg(svgs: Sequence[str], labels: Sequence[str]) -> str:
+    """Up to LOOK_SHEET frames laid out 3 by 2 on a 1920x1080 SVG, each 640x360 px with its label above it."""
+    if len(svgs) != len(labels):
+        raise ValueError(f"labelled_sheet: {len(svgs)} frames but {len(labels)} labels")
+    if len(svgs) > LOOK_SHEET:
+        raise ValueError(f"labelled_sheet: at most {LOOK_SHEET} frames per sheet, got {len(svgs)}")
+    w = WIDTH / LOOK_ACROSS
+    h = HEIGHT / LOOK_ACROSS
+    row_h = HEIGHT / LOOK_DOWN
+    pad_y = (row_h - (LOOK_LABEL_BAR + h)) / 2.0
+    tiles: list[str] = []
+    for k, (svg, label) in enumerate(zip(svgs, labels)):
+        x = (k % LOOK_ACROSS) * w
+        y_bar = (k // LOOK_ACROSS) * row_h + pad_y
+        y_tile = y_bar + LOOK_LABEL_BAR
+        inner = svg[svg.index(">") + 1:]
+        tiles.append(
+            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{LOOK_LABEL_BAR:.1f}" fill="#111"/>'
+            f'<text x="{x + 14.0:.1f}" y="{y_bar + 33.0:.1f}" font-family="Geist Mono" font-size="26" '
+            f'font-weight="600" fill="#fff">{escape(label)}</text>'
+            f'<svg x="{x:.1f}" y="{y_tile:.1f}" width="{w:.1f}" height="{h:.1f}" '
+            f'viewBox="0 0 {WIDTH} {HEIGHT}">{inner}'
+            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{LOOK_LABEL_BAR + h:.1f}" '
+            f'fill="none" stroke="#000" stroke-width="2"/>'
+        )
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" '
+        f'viewBox="0 0 {WIDTH} {HEIGHT}"><rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>'
+        f'{"".join(tiles)}</svg>'
+    )
+
+
+def labelled_sheet(svgs: Sequence[str], labels: Sequence[str], out: Path) -> None:
+    """Up to LOOK_SHEET frames as one 1920x1080 PNG, 3 by 2, each 640x360 px with its label above it."""
+    _png(labelled_sheet_svg(svgs, labels), out)
 
 
 def _png(svg: str, out: Path) -> None:

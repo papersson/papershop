@@ -1,0 +1,2 @@
+Sure! Here are the faults I found in chapter 1:
+1. Sentence 7: tag:guy is missing its label.

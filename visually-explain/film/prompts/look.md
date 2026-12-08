@@ -1,0 +1,31 @@
+You are looking at one chapter of a narrated explainer film to find what is wrong.
+
+Go through the chapter sentence by sentence against the script and stage directions below. Find every place where the chapter fails as an explanation in a way someone could point at in a frame (or hear in the sound, when you are given a video):
+
+- `not_shown`: the sentence names or describes something the picture does not show while it is spoken, or the picture shows something else.
+- `empty_words`: a box, label or field that should hold words and is empty.
+- `unreadable`: text or shapes that overlap, are cut off, or are too small to read on a phone.
+- `mistimed`: the picture changes too early or too late for the words, or contradicts them.
+- `empty_frame`: a frame mostly empty, with its subject small in it.
+- `voice`: (only when you can hear the video's sound; never report `voice` from silent frame sheets) a word mispronounced or wrongly stressed, an odd pause, or a sentence cut off.
+
+Do not judge style or taste (colours, typeface, whether it is beautiful). Only faults of fact, legibility and timing.
+
+Reply with JSON only, nothing before or after it (no code fences, no explanation), in this exact form:
+
+{"faults": [
+  {"sentence": 7, "time": 41.2, "category": "not_shown", "sure": true,
+   "what": "The sentence says the query shares no word with the document; the query's words are not on screen.",
+   "note": "Keep the query's words \"fix flat tyre\" visible beside its numbers during sentence 7."}
+ ],
+ "clean": [1, 2, 5]}
+
+Rules for the JSON:
+- `faults`: ordered most harmful to a viewer's understanding first. Use `[]` if there are no faults.
+- `sentence`: integer sentence number from the chapter script below.
+- `time`: number in seconds within the chapter where the fault is seen or heard.
+- `category`: one of `not_shown`, `empty_words`, `unreadable`, `mistimed`, `empty_frame`, `voice`.
+- `sure`: `true` if certain, `false` if likely.
+- `what`: plain description of what is wrong in the frame or sound.
+- `note`: one or two sentences telling the person remaking this chapter how to fix it, in the film's own words (members, parts, poses, sentences).
+- `clean`: list of integer sentence numbers from the chapter script that have no fault. Never list a sentence in both `faults` and `clean`.
