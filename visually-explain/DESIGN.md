@@ -11,11 +11,13 @@ builder needs to keep the parts fitting.
 ```
 request ──▶ plan ──┬─▶ a drawing for each cast member ─────────────┐
                    └─▶ each chapter's words and stage directions ──┤
-                        └─▶ each sentence spoken, with word times ─┴─▶ stage ─▶ frames ─▶ chapter ─▶ film
+                        └─▶ each sentence spoken, with word times ─┴─▶ stage ─▶ frames ─▶ chapter ─▶ look ─▶ film
+                                                                         ▲                   │
+                                                                         └── (notes, if any) ┘
 ```
 
 Only the plan is serial. A one-minute film has one chapter and a five-minute film has five; both
-take this path. Every model call is one prompt in, one answer out, read while it is written.
+take this path. Every language model call is one prompt in, one answer out, read while it is written.
 
 ## The film's folder
 
@@ -35,6 +37,8 @@ ch1.mp4 …         each chapter, playable on its own
 film.mp4          the chapters joined
 film.json         what the verifier needs (verifier/INTERFACE.md)
 times.jsonl       when each step started and ended, whether it ran or was kept, why it ran, spoken sentences, and drawn frame ranges
+looks.jsonl       every language model look at a chapter: round, looker, seconds, faults, clean sentences, notes sent, and whether the round was kept
+faults.txt        standing faults (sure and likely) left after the last kept look of each chapter, one line each
 .cache/           content-addressed results kept inside this film's folder (table below)
 ```
 
@@ -512,6 +516,7 @@ nothing else reaches into it.
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
 | `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
+| `looker` | a language model looks at each chapter's frames (and video with `--listen`) for faults of fact, legibility and timing | `Chapter`, timeline, drawings → `Look`, `looks.jsonl`, `faults.txt` |
 
 The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT] [--voice VOICE]` and `bin/film redo
 --film DIR --chapter N`, as `verifier/INTERFACE.md` fixes them. `--audience` is one sentence on who
@@ -521,6 +526,17 @@ place in their prompts, which is empty without one, so their prompts are then ex
 ## The voice (`words.py`)
 
 By default a film speaks with the local Kokoro voice (162 words a minute); without `--voice` (and with no `voice.txt`), what stays the same is the writer's limits, the prompts, the sentence-audio cache key (`.cache/voice`), frames, sound, and what `render` prints (chapter and drawing caches include the tool's own source hash by design, `folder.code()`). What changed for every film: text read from disk is held to one fixed range (115 to 185 words a chapter, 70 per beat), so a local chapter of 115 to 139 words that was refused before now loads and gets the `words` lint finding; and a cache that cannot be written ends in one line instead of a traceback. `--voice elevenlabs` (`spuds` default, `elevenlabs:jon`, `elevenlabs:max`, or `elevenlabs:<voice id>`) selects ElevenLabs `eleven_v4` (no speed control; `stability=0.5`, `similarity_boost=0.75`) and records the choice in one editable line in `voice.txt` that `render`, `redo`, `sheet`, `still`, `lint` and `score` read back; only an absent `voice.txt` means local (a present file that cannot be read as a voice is refused in one line naming `film render FOLDER --voice <local|elevenlabs>` to replace it, and `render --chapter` refuses a change of voice). Every paid response is validated (non-empty audio, exact single-character alignment, finite ordered timestamps) and stored under a per-key cross-process lock (`fcntl.flock`, 120 s timeout) in `<film>/elevenlabs_cache/` keyed by the first 16 hex characters of `sha256(json.dumps([voice_id, body], sort_keys=True))` (with `previous_text`, never `next_text`), while `.cache/voice` and `.cache/chapters` include the engine and voice settings so local and ElevenLabs audio never collide; on error, answers already asked for get 60 s to arrive and be kept; a hard kill, or an answer slower than that, can lose at most two paid sentences. Across 59 real ElevenLabs answers, 58 ended up to 0.080 s past the audio, so timestamps up to 0.1 s past the audio are clamped to the audio length and anything further past is refused. Writers in `make` and `redo` follow each preset's measured pace (Spuds 123 -> 115–140 words / prompt 118–128, Max 133 -> 115–152, Jon 144 -> 124–164; unknown ids take 123; lower limit never under `checked.WORDS_PER_MINUTE`, 115), and `film lint`/`film score` report chapters outside their voice's range under `breath` (`words`).
+
+## The look (`looker.py`)
+
+Measured checks (`lint.py`, `checked.py`) see timing and geometry only; they cannot tell whether a frame shows what its sentence says. A language model is poor at judging which of two versions is nicer (taste), and good at spotting concrete faults of fact, legibility, and timing. So the looker finds only faults someone can point at in a frame (or hear in the sound when listening to video), never taste, and never picks between versions.
+
+- **What it is shown.** For each sentence of a chapter (`looker.choose_frames`), the frame at its start, its middle, its end, and the frame just after each non-`hold` direction's cue has landed — computed from the stage's and figure's exact transition durations (`stage.POSE`, `FADE`, `TYPE_FIELD`, `LINK`, `EXIT`, `ENTER`, `FOCUS`, `figure.WRITE`, doubled for `slowly`, with `Move` and `MoveInDiagram` landing directly on their cue word, and `Type` finishing at `end - TYPE_SLACK`). Within a sentence, frames are ordered chronologically and any frame whose SVG is identical to the previous kept frame in the same sentence is dropped. Frames are laid out by `frames.labelled_sheet` (the existing `film-raster` + `ffmpeg` PNG pipeline, with no new binary) on 1920×1080 sheets of at most six frames (3 by 2), each frame 640×360 px (so 48 px film text stays readable) with an unobstructed label bar above it (`s7 41.2s start`, `s7 43.0s cue`). With the sheets goes a text prompt (`prompts/look.md` plus film metadata): the film's request and audience, and for every sentence of the chapter its 1-based number, spoken words, start and end in chapter seconds, and directions as written.
+- **What it may and may not judge.** Six fault categories: `not_shown` (sentence names or describes something missing or contradicted on screen), `empty_words` (a box, label or field that should hold words and is empty), `unreadable` (overlapping, cut-off, or too-small text/shapes), `mistimed` (picture changes too early or late for the words, or contradicts them), `empty_frame` (frame mostly empty with subject small), and `voice` (only when hearing video sound: mispronounced or wrongly stressed word, odd pause, or cut-off sentence). Every fault carries `sure` (`true` or `false`, where `false` means "likely"), a plain `what`, and a one-to-two-sentence `note` in the tool's vocabulary. Style and taste are explicitly excluded.
+- **The call and parsing.** One call per chapter to the `claude` CLI using `LOOK_MODEL` (same default as `writers.MODEL`), started through `writers.start` with `--input-format stream-json` and `--output-format stream-json`, sending each sheet PNG as a base64 `image` content block ahead of the prompt text so no tools are needed. The reply is JSON only (`{"faults": [...], "clean": [...]}`), parsed strictly into typed `Fault` and `Look` values (`looker.parse_answer`); a reply that fails to parse is asked for once more on the same process, and a looker that fails twice or cannot be reached records an error and returns without failing the film.
+- **`--listen`.** When `--listen` is given and `agy` is on `PATH` (otherwise refused in one line before any work starts; without `--listen`, nothing calls `agy`), a second looker watches `chN.mp4` with its sound (`agy -p <prompt> --model gemini-4-neon-high --print-timeout 0 --disable-slash-commands --add-dir <dir>` holding `chN.mp4` and `prompt.txt`), using the same prompt and JSON schema with `voice` faults allowed. Its faults merge with the sheet looker's (`looker.merge_looks`): the same `(sentence, category)` counts once, and is `sure` if either looker is sure.
+- **The loop and standalone command.** `bin/film look DIR [--chapter N] [--listen]` looks at all rendered chapters in parallel, appends to `looks.jsonl`, writes `faults.txt`, and prints the standing faults under one summary line with each look's seconds; it rewrites nothing. For the rewrite loop (`make`/`redo --looks N`, wired in stage B), `looker.notes_for` selects at most `LOOK_NOTES` (3) sure faults' notes, most harmful first (likely faults never trigger a rewrite), as one single-line note; `looker.should_keep` rejects any round whose follow-up look has strictly more sure faults than before the round, keeping the earlier chapter and its render instead.
+- **What is kept.** Every look is appended as one JSON line to `looks.jsonl` beside `attempts.jsonl` (`looker.keep`: chapter, round, looker, seconds, faults, clean sentences, notes sent, whether kept, error). Standing faults after the last kept successful look per chapter — sure and likely, both marked — are written one per line to `faults.txt` (`looker.standing`).
 
 ## Polishing: the levers
 

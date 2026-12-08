@@ -32,7 +32,7 @@ from typing import Literal, NoReturn, assert_never, overload
 
 import numpy as np
 
-from . import cast, figure, folder, judge, lint, screens, sound, story, words, writers
+from . import cast, figure, folder, judge, lint, looker, screens, sound, story, words, writers
 from .direction import (
     Dim,
     Direction,
@@ -2096,6 +2096,22 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     say(f"still {out}")
 
 
+def look(root: Path, chapter_n: int | None = None, listen: bool = False) -> None:
+    """Have a language model look at each rendered chapter (all in parallel), keeping looks.jsonl and faults.txt."""
+    if listen:
+        looker.require_agy()
+    f = folder_of(root)
+    plan, _, _ = from_disk(f, only=chapter_n, compile_drawings=False)
+    items = staged(root, voices=True)
+    if chapter_n is not None:
+        items = [item for item in items if item[0].n == chapter_n]
+    req_path = f / "request.txt"
+    request = req_path.read_text(encoding="utf-8").strip() if req_path.is_file() else plan.title
+    aud_path = f / "audience.txt"
+    audience = writers.audience_of(aud_path.read_text(encoding="utf-8")) if aud_path.is_file() else None
+    looker.look_film(f, items, request=request, audience=audience, listen=listen, say=say)
+
+
 def _built_chapter_ref(f: Folder, n: int) -> folder.ChapterRef | None:
     """Read-only lookup of the ChapterRef chN.mp4 was built from, without mutating mtimes or requiring matching tool wrappers."""
     p = f.cache / f"ch{n}.from"
@@ -2262,6 +2278,10 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
+    r = sub.add_parser("look", help="have a language model look at each rendered chapter and list standing faults")
+    r.add_argument("film", type=Path)
+    r.add_argument("--chapter", type=int)
+    r.add_argument("--listen", action="store_true", help="also watch and listen to each chapter's video with agy")
     r = sub.add_parser("score", help="lint's findings and measured numbers in eight dimensions, and what the film "
                                      "shows; with --against, better, same or worse than a saved card. Exit 0 same or "
                                      "better, 1 worse or shows less, 2 could not compare")
@@ -2335,6 +2355,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
         elif a.command == "inspect":
             await asyncio.to_thread(inspect_film, a.film, a.chapter)
+        elif a.command == "look":
+            await asyncio.to_thread(look, a.film, a.chapter, a.listen)
         else:
             await redo(a.film, a.chapter, a.note)
 

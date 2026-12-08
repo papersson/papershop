@@ -1,0 +1,29 @@
+{
+  "faults": [
+    {
+      "sentence": 7,
+      "time": 18.5,
+      "category": "not_shown",
+      "sure": true,
+      "what": "Guy's tag has no visible label when sentence 7 introduces it.",
+      "note": "Display \"guy\" on tag:guy as soon as sentence 7 names it."
+    },
+    {
+      "sentence": 6,
+      "time": 15.0,
+      "category": "empty_frame",
+      "sure": true,
+      "what": "Confirmed in video: the frame is nearly empty during sentence 6.",
+      "note": "Keep table visible beside tag during sentence 6."
+    },
+    {
+      "sentence": 12,
+      "time": 33.4,
+      "category": "voice",
+      "sure": true,
+      "what": "Odd long pause in the middle of \"chaining\" and the final syllable clips.",
+      "note": "Reword sentence 12 slightly so \"chaining\" is spoken cleanly without a pause."
+    }
+  ],
+  "clean": [1, 2, 3, 4, 5, 8, 9, 10, 11, 13, 14, 15, 16]
+}
