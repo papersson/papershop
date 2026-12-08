@@ -1323,15 +1323,42 @@ def test_inspect_is_strictly_readonly_applies_chapter_first_and_refuses_unbuilt(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("fixture_name", ["five-chapter", "five-chapter-screen"])
-def test_baseline_f7243bb_svg_and_sound_digests_match(fixture_name, tmp_path, monkeypatch, capsys):
-    """Brief 8 #10: every frame's SVG hash and every sound.track sample digest on the public five-chapter
-    fixtures match commit f7243bb (c4b8edd + inspect) exactly."""
-    pinned = json.loads((FIXTURES / "f7243bb_digests.json").read_text())["films"][fixture_name]
+def test_kept_speech_svg_and_sound_digests_match(fixture_name, tmp_path, monkeypatch, capsys):
+    """Every frame's SVG hash and every sound.track sample/effects digest on the public five-chapter
+    fixtures match the pinned digests rendered from their kept 16-bit local speech (`kokoro_cache/`).
+    These digests come from the kept 16-bit speech and therefore do not equal earlier commit f7243bb's
+    fresh-synthesis digests (fresh synthesis can round a duration on a half-step boundary differently
+    across CPUs). The voice pool is made unreachable so a missing or stale kept file fails instead of
+    falling back to synthesis."""
+    pinned = json.loads((FIXTURES / "kept_speech_digests.json").read_text())["films"][fixture_name]
     src = Path(__file__).parents[1] / "incremental" / "fixtures" / fixture_name
+    assert (src / words.LOCAL_CACHE).is_dir(), f"missing kept speech folder {src / words.LOCAL_CACHE}"
     film = tmp_path / fixture_name
-    shutil.copytree(src, film)
+    shutil.copytree(
+        src,
+        film,
+        ignore=shutil.ignore_patterns(
+            ".cache", "*.mp4", "film.json", "sfx.wav", "times.jsonl"
+        ),
+    )
 
-    # Stub only video/audio muxing; run REAL Kokoro voice, REAL drawings, REAL stage, REAL frame SVGs, REAL sound.track
+    # Every unique sentence of the fixture must have a kept file in kokoro_cache/ (no missing or orphan files)
+    _, chapters, _ = make.from_disk(make.Folder(film), compile_drawings=False)
+    unique_sents = {s.text for ch, _ in chapters.values() for s in ch.sentences}
+    kept_files = sorted((film / words.LOCAL_CACHE).glob("*.xz"))
+    assert unique_sents
+    assert len(kept_files) == len(unique_sents)
+    assert {p.name for p in kept_files} == {f"{words.local_cache_key(t)}.xz" for t in unique_sents}
+
+    # Make the voice pool unreachable: every sentence must come from kept speech, never fresh synthesis
+    def _no_synth(*_a, **_k):
+        pytest.fail("digest test must read kept speech, never synthesise")
+
+    monkeypatch.setattr(words, "_ask", _no_synth)
+    monkeypatch.setattr(words, "_connect", _no_synth)
+    monkeypatch.setattr(words, "start", _no_synth)
+
+    # Stub only video/audio muxing; run REAL kept speech, REAL drawings, REAL stage, REAL frame SVGs, REAL sound.track
     monkeypatch.setattr(frames, "render", lambda tl, d, out: out.write_bytes(b"pic"))
     monkeypatch.setattr(frames, "encode_audio", lambda s, out, cuts=None: out.write_bytes(b"aac"))
     monkeypatch.setattr(frames, "join", lambda pics, audio, out, frame_counts=None: out.write_bytes(b"mp4"))
@@ -1340,6 +1367,14 @@ def test_baseline_f7243bb_svg_and_sound_digests_match(fixture_name, tmp_path, mo
 
     make.inspect_film(film)
     got = json.loads(capsys.readouterr().out)["chapters"]
+    assert [c["chapter"] for c in got] == list(range(1, 6))
+    assert [c["chapter"] for c in pinned] == list(range(1, 6))
+    assert all(
+        c["frames"] > 0
+        and len(c["svg_hashes"]) == c["frames"]
+        and c["sound_samples"] > 0
+        for c in got
+    )
     summary = [
         {
             "chapter": c["chapter"],

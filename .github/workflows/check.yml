@@ -18,3 +18,11 @@ jobs:
       - run: script/bootstrap
       - run: script/receipt --tools
       - run: script/test
+      # What the local voice makes on this CPU, sentence by sentence, to compare with another machine's
+      # (visually-explain/DESIGN.md, the voice: fresh synthesis is not sample-identical on every CPU).
+      - name: Voice probe
+        if: always()
+        run: |
+          cd visually-explain
+          nix --extra-experimental-features 'nix-command flakes' develop ..#visually-explain -c uv run --quiet --frozen --project . python ../script/voice-probe incremental/fixtures "$RUNNER_TEMP/voice-probe.json"
+          cat "$RUNNER_TEMP/voice-probe.json"

@@ -86,8 +86,8 @@ def _live_eleven() -> int:
 class Speaker:
     """One speaking adapter per film: engine, caches, previous_text, lazy key, paid count, and drain on error."""
 
-    def __init__(self, f: Folder, voice: words.VoiceConfig = words.LOCAL) -> None:
-        self.f, self.voice, self.paid = f, voice, 0
+    def __init__(self, f: Folder, voice: words.VoiceConfig = words.LOCAL, keep_speech: bool = False) -> None:
+        self.f, self.voice, self.paid, self.keep_speech = f, voice, 0, keep_speech
         self._lock = threading.Lock()
         self._key_lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
@@ -130,6 +130,15 @@ class Speaker:
         if self.voice.is_local:
             ws = story.split_words(text)
             vc = self.f.cache / "voice"
+            if self.keep_speech:
+                lc = self.f.root / words.LOCAL_CACHE
+                if pass_miss and pass_idx:
+                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, on_miss=on_miss, use_index=False)
+                if pass_miss:
+                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, on_miss=on_miss)
+                if pass_idx:
+                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, use_index=False)
+                return words.speak(text, ws, vc, local_cache=lc, keep_speech=True)
             if pass_miss and pass_idx:
                 return words.speak(text, ws, vc, on_miss=on_miss, use_index=False)
             if pass_miss:
@@ -187,7 +196,7 @@ class Speaker:
             with ThreadPoolExecutor(words.WORKERS) as ex:
                 yield lambda text, prev=None: ex.submit(self.speak, text, prev)
             return
-        ex = ThreadPoolExecutor(words.WORKERS)
+        ex = ThreadPoolExecutor(words.ELEVEN_CONCURRENCY)
         try:
             yield lambda text, prev=None: ex.submit(self.speak, text, prev)
         except BaseException:
@@ -208,6 +217,7 @@ class Film:
         f: Folder | None = None,
         command: folder.Command | None = None,
         text_min: int = stage.TEXT_MIN,
+        keep_speech: bool = False,
     ) -> None:
         self.f = f if f is not None else Folder(root)
         self.steps: dict[str, tuple[float, float, list[str], bool]] = {}
@@ -215,7 +225,7 @@ class Film:
         self._step_names: dict[object, str] = {}
         self.command: folder.Command | None = command
         self.text_min: int = text_min
-        self.speaker, self.voice = Speaker(self.f, voice), voice
+        self.speaker, self.voice = Speaker(self.f, voice, keep_speech=keep_speech), voice
         self.plan: story.Plan | None = None
         self.look: cast.Look | None = None
         self.plan_step: asyncio.Task[tuple[story.Plan, str]] | None = None
@@ -241,7 +251,8 @@ class Film:
             tuple[int, int, str | tuple[str, str | None], str, str | None, asyncio.Future[words.Spoken]]
         ] = asyncio.PriorityQueue()
         self.said: dict[str | tuple[str, str | None], asyncio.Future[words.Spoken]] = {}
-        self.voices = [asyncio.ensure_future(self._voice()) for _ in range(words.WORKERS)]
+        voice_workers = words.WORKERS if voice.is_local else words.ELEVEN_CONCURRENCY
+        self.voices = [asyncio.ensure_future(self._voice()) for _ in range(voice_workers)]
 
     def close(self) -> None:
         writers.drain_records()
@@ -2524,10 +2535,11 @@ def output(out: Path) -> Path:
     return out
 
 
-async def render(root: Path, only: int | None = None, voice: str | None = None) -> None:
+async def render(root: Path, only: int | None = None, voice: str | None = None, keep_speech: bool = False) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
     not change keeps its voice, and a chapter that did not change its file. With `--voice`, writes or
-    updates voice.txt for the film and renders with that voice."""
+    updates voice.txt for the film and renders with that voice. With `--keep-speech`, writes the local
+    voice's spoken sentences into `kokoro_cache/` and renders from those 16-bit samples."""
     f = folder_of(root)
     if voice is not None:
         voice_ = voice_of(voice)
@@ -2535,10 +2547,12 @@ async def render(root: Path, only: int | None = None, voice: str | None = None) 
             raise SystemExit("film: cannot change voice with --chapter; render the whole film without --chapter")
     else:
         voice_ = folder_voice(root)
+    if keep_speech and not voice_.is_local:
+        raise SystemExit("film: --keep-speech is for the local voice; ElevenLabs speech is already kept in elevenlabs_cache/")
     floor = folder_floor(root)
     plan, chapters, drawn = from_disk(f, only, held=True, text_min=floor)
     with frames.pin_tools():
-        film = Film(root, voice_, f=f, text_min=floor)
+        film = Film(root, voice_, f=f, text_min=floor, keep_speech=keep_speech)
         try:
             film.plan, film.look = plan, cast.look(plan)
             film.every = _every(from_disk(film.f, text_min=floor)[1] if only is not None else chapters)
@@ -2821,6 +2835,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--voice", help="write or change voice.txt and render with this voice: local, elevenlabs, elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
+    r.add_argument("--keep-speech", action="store_true",
+                   help="keep the local voice's spoken sentences in kokoro_cache/ so every machine renders from the same samples")
     r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
     r.add_argument("film", type=Path)
     r.add_argument("--out", type=Path)
@@ -2903,7 +2919,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             source = a.source.read_text(errors="replace") if a.source else None
             await make(a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice)
         elif a.command == "render":
-            await render(a.film, a.chapter, a.voice)
+            await render(a.film, a.chapter, a.voice, a.keep_speech)
         elif a.command == "sheet":
             await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":

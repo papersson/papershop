@@ -1,5 +1,5 @@
 {
-  "commit": "b6642d7",
+  "source": "kept 16-bit local speech (kokoro_cache/)",
   "films": {
     "five-chapter": [
       {
@@ -7,7 +7,7 @@
         "frames": 1856,
         "svg_hashes_sha256": "17a08a5c0e5cb4317dbc490f20fbf8a7e71ecf797190f96c0245d7ca53f9e28c",
         "sound_samples": 1484800,
-        "sound_sha256": "00bc0fc68be59afd803c1bfc3e0c81da5ebe39f53647fda9cc86402088b03458",
+        "sound_sha256": "60d31856a8ce3159063d805932dcaac16fecc20d99a018d820bc08858987cf4e",
         "fx_sha256": "cf39000d1d678215764b0516d372c37fd18dd4fc05c69f1c1aef5f01ab3ebc8c"
       },
       {
@@ -15,7 +15,7 @@
         "frames": 1856,
         "svg_hashes_sha256": "15920b733e6d6f04d303daf03f8624f4ce9bade4e3cf61067831d3d858136e46",
         "sound_samples": 1484800,
-        "sound_sha256": "dc1906a59ac314e35613c90c8d98fa22b0f48212e5685a7870672424f63fadf5",
+        "sound_sha256": "e2412aab01129748a7edb8605e08d40dd63a83539f449c90807813217c838c1d",
         "fx_sha256": "cf39000d1d678215764b0516d372c37fd18dd4fc05c69f1c1aef5f01ab3ebc8c"
       },
       {
@@ -23,7 +23,7 @@
         "frames": 2240,
         "svg_hashes_sha256": "7471026afde232f16763067a9ba54b9b1062954a8b235e2e72cab38da1cef3c5",
         "sound_samples": 1792000,
-        "sound_sha256": "b9bd8f208afdd2b30ab3889815ba141e9f52b9def1efaa3f4a48808d443e63ab",
+        "sound_sha256": "55ec73bf95354540d2522f2eb25fa0f6e3e54c8a7767ee6869a1fef433eb1561",
         "fx_sha256": "b6197eca6cc331725ac11143751a6d4782a06b1b5aea4c662080da50732c170f"
       },
       {
@@ -31,15 +31,15 @@
         "frames": 1888,
         "svg_hashes_sha256": "7c565b8d5d0e9753b7d8754562e41a4cb7f0ee9311c1f166037692a94522d785",
         "sound_samples": 1510400,
-        "sound_sha256": "7e06ae47090670787d52ae69cff277c8a4916f980f663282a14d6b570a76917d",
+        "sound_sha256": "6725668e0b15c82553753210dbaa65379000d621fc8ebafafb3acb145f070d90",
         "fx_sha256": "63cc4a2c48ede5aae448420f6ccefb9b7fd4739f6ce17733b453e804ba91977f"
       },
       {
         "chapter": 5,
         "frames": 1760,
-        "svg_hashes_sha256": "a88fbd23917d32af13ecfafedd359c9cebfa97ff0e3a0b3228e7ff48f79eaf51",
+        "svg_hashes_sha256": "35121f1a76a449f759bad5c4f0c564b4d7989d8fe18b02f38da5ebc24610130c",
         "sound_samples": 1408000,
-        "sound_sha256": "045a31a2af4b06723442ebaa1e81aecb03309d1e894f6cfb22951c49645aa70f",
+        "sound_sha256": "48e411a680f1bbef4ac020402160e98b99632669367b49f22b00603fbaf81aaf",
         "fx_sha256": "960909b2584cf71fc5b29a40fc49e9aa986204e4dda57a5bb82db137021b8aa9"
       }
     ],
@@ -49,7 +49,7 @@
         "frames": 1760,
         "svg_hashes_sha256": "9c492952b261b5ad52845178b5fbebb68a47d4aa085bf150e1f08fd31a265442",
         "sound_samples": 1408000,
-        "sound_sha256": "402436b2be048fe19b5c8d1267b4b543ff7a50fe3bf0df4982c604f61cfb8cc5",
+        "sound_sha256": "8cbf22f703c63d79def7135c62a8bc0312cdbb716c7705ad62a8964212f0d99c",
         "fx_sha256": "7857c5950caed1cfd6c038b45e569bdadc9144f6c3c7347ec50e1ac0e24555ac"
       },
       {
@@ -57,7 +57,7 @@
         "frames": 1984,
         "svg_hashes_sha256": "c9fb970e6ce5a265b43b66f0cd6572e490bed72f5e89b0e339da0dffeea947db",
         "sound_samples": 1587200,
-        "sound_sha256": "11133eb57bd71a41c574bd4d815d4ac3c6452cf371e31b5a406c42d332609229",
+        "sound_sha256": "88e886bf7e70616fd5e00fe7063e68ce9a2a7c4a13746d1723380164243c1263",
         "fx_sha256": "a420f7045e202fdc24dca3aee6013ca3ffa8f16df0d63f95fb2ff2d676a5893c"
       },
       {
@@ -65,7 +65,7 @@
         "frames": 1952,
         "svg_hashes_sha256": "4b42fd076ae0a759630284dfbfbd439bc3729f345b984ca890f7b8511beda87f",
         "sound_samples": 1561600,
-        "sound_sha256": "4be786e451da29ea37937ca3429c9f802a08a76514aacf8a68879f016e618a06",
+        "sound_sha256": "ebfd59a415cc2f8598e0af9e24bc0142e4e1ae1dcc2fa6e2c2fdb284b832a826",
         "fx_sha256": "23eae995f9a3b2aebd35fdd2a12ed870519e84e67edde5b4b9cfb361679fbf0f"
       },
       {
@@ -73,7 +73,7 @@
         "frames": 2048,
         "svg_hashes_sha256": "adaa901d394fb0cc0ee3aa6453406592a5f30540622ea07e73066b576f5489d1",
         "sound_samples": 1638400,
-        "sound_sha256": "13c4d7513942b55e5d78657353d3ce33f15e1d71b9c6cb426991aeacb432ad9a",
+        "sound_sha256": "18f93673404f43e1635ad44a8db892f75b9c98e59c87ac630f411e8724b5cc2b",
         "fx_sha256": "8b60a4ab8149bc68261ab1a2c9eed6dd2123dcb0f2b9bcfb52f2f08249f572e1"
       },
       {
@@ -81,7 +81,7 @@
         "frames": 2464,
         "svg_hashes_sha256": "9da4fcdd39f01b01454a002519359fc33261f1b864b18f89c035c0b3ea439111",
         "sound_samples": 1971200,
-        "sound_sha256": "4a3b31c12b1454cba6e83fa73293ac41b4d9e2853b5fd9746ab19891d8f3fbcb",
+        "sound_sha256": "9915995ae707ae2839b6f76e334a3f5120bf5b63eb466b02ac4d28c297052633",
         "fx_sha256": "ec446168a5fb53729e8cffa8c4c278e0d42848235b053e2f75d8fd402b33781f"
       }
     ]

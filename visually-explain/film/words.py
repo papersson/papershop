@@ -14,10 +14,13 @@ import fcntl
 import functools
 import hashlib
 import http.client
+import importlib.metadata
 import inspect
 import json
+import lzma
 import math
 import os
+import platform
 import re
 import shutil
 import socket
@@ -29,6 +32,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +43,13 @@ VOICE = "af_heart"
 SPEED = 0.95  # the old Studio's pace for this voice, the one its owner settled on; at 1.0 the fastest
               # fifteen words of five-minute films ran 273 a minute, faster than a person explaining
 LOCAL_WPM = 162  # measured on five sentences of one film (4 Dec 2026)
+LOCAL_CACHE = "kokoro_cache"
+_LOCAL_MAGIC = b"VSK1"
+KEPT_VERSION = 1  # raise by hand when pronunciation, chunking or word-timing semantics change
+KEPT_MAX_COMPRESSED = 8 * 1024 * 1024  # 8 MiB compressed kept-speech file limit
+KEPT_MAX_DECOMPRESSED = 64 * 1024 * 1024  # 64 MiB decompressed payload limit (>10 min of 16-bit 24 kHz speech)
+KEPT_MAX_HEADER = 1 * 1024 * 1024  # 1 MiB JSON header limit
+KEPT_MAX_LZMA_MEM = 64 * 1024 * 1024  # 64 MiB LZMA decoder memory limit
 ELEVEN_MODEL = "eleven_v4"
 ELEVEN_STABILITY = 0.5
 ELEVEN_SIMILARITY = 0.75
@@ -860,10 +871,345 @@ def _read_voice_cache_readonly(path: Path) -> tuple[np.ndarray, list] | None:
         return None
 
 
+def quantize_pcm16(audio: np.ndarray) -> np.ndarray:
+    """Round mono float32 samples once to signed 16-bit little-endian integers."""
+    scaled = np.asarray(audio, dtype=np.float32) * 32768.0
+    clipped = np.clip(np.round(scaled), -32768, 32767)
+    return np.asarray(clipped, dtype="<i2")
+
+
+def _encode_pcm16_delta(pcm16: np.ndarray) -> bytes:
+    """Lossless first-difference of signed 16-bit samples mod 2^16, as little-endian int16 bytes."""
+    u = np.asarray(pcm16, dtype="<i2").view("<u2")
+    d = np.empty_like(u)
+    if len(u) > 0:
+        d[0] = u[0]
+    if len(u) > 1:
+        diff = u[1:].astype(np.int32) - u[:-1].astype(np.int32)
+        d[1:] = np.asarray(np.bitwise_and(diff, 0xFFFF), dtype="<u2")
+    return d.view("<i2").tobytes()
+
+
+def _decode_pcm16_delta(raw: bytes) -> np.ndarray:
+    """Inverse of `_encode_pcm16_delta`: little-endian delta bytes back to signed 16-bit samples."""
+    d = np.frombuffer(raw, dtype="<u2")
+    u = np.asarray(np.bitwise_and(np.cumsum(d, dtype=np.uint64), np.uint64(0xFFFF)), dtype="<u2")
+    return u.view("<i2").copy()
+
+
+def kept_identity() -> dict[str, int | float | str]:
+    """Semantic identity of kept local speech: version, voice, speed, weights revisions, rate and step.
+    Excludes Python source text, transport code, thread counts, idle timeouts and package versions."""
+    return {
+        "version": KEPT_VERSION,
+        "voice": VOICE,
+        "speed": float(SPEED),
+        "onnx_repo": ONNX_REPO,
+        "onnx_rev": ONNX_REV,
+        "kokoro_repo": KOKORO_REPO,
+        "kokoro_rev": KOKORO_REV,
+        "rate": RATE,
+        "step": STEP,
+    }
+
+
+@functools.cache
+def _pkg_version(name: str) -> str:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+@functools.cache
+def _cpu_model() -> str:
+    try:
+        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines():
+            key, sep, val = line.partition(":")
+            if sep and key.strip().lower() in ("model name", "model", "hardware"):
+                if name := val.strip():
+                    return name
+    except OSError:
+        pass
+    if sys.platform == "darwin":
+        try:
+            r = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if r.returncode == 0 and (name := r.stdout.strip()):
+                return name
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return platform.processor() or platform.machine() or "unknown"
+
+
+def _kept_provenance() -> dict[str, str]:
+    """Producer versions and CPU model recorded in kept speech headers for provenance only (never compared)."""
+    return {
+        "onnxruntime": _pkg_version("onnxruntime"),
+        "misaki": _pkg_version("misaki"),
+        "cpu": _cpu_model(),
+    }
+
+
+def _identity_matches(got: object, expected: int | float | str) -> bool:
+    if isinstance(got, bool):
+        return False
+    if isinstance(expected, int):
+        return isinstance(got, int) and got == expected
+    if isinstance(expected, float):
+        if not isinstance(got, (int, float)):
+            return False
+        try:
+            return math.isfinite(got) and float(got) == expected
+        except OverflowError:
+            return False
+    return isinstance(got, str) and got == expected
+
+
+def _check_kept_identity(got_obj: object, path: Path) -> None:
+    if not isinstance(got_obj, dict):
+        raise VoiceError(f"broken local speech entry {path}: missing or invalid identity")
+    expected = kept_identity()
+    diffs: list[str] = []
+    for key, exp_val in expected.items():
+        if key not in got_obj:
+            diffs.append(f"{key} (missing; current {exp_val!r})")
+        else:
+            got_val = got_obj[key]
+            if not _identity_matches(got_val, exp_val):
+                diffs.append(f"{key} (file {got_val!r}, current {exp_val!r})")
+    for key in sorted(str(k) for k in got_obj if k not in expected):
+        diffs.append(f"{key!r} (unexpected)")
+    if diffs:
+        raise VoiceError(
+            f"incompatible local speech entry {path}: {', '.join(diffs)}; "
+            f"delete {path.parent} and run: film render {path.parent.parent} --keep-speech"
+        )
+
+
+def _validate_local_tokens(
+    raw_tokens: object,
+    dur: float,
+    path: Path,
+) -> list[tuple[str, float, float]]:
+    if not isinstance(raw_tokens, list) or not raw_tokens:
+        raise VoiceError(f"broken local speech entry {path}: invalid tokens")
+    tokens: list[tuple[str, float, float]] = []
+    for item in raw_tokens:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            raise VoiceError(f"broken local speech entry {path}: invalid token shape")
+        tok, s, e = item
+        if (
+            not isinstance(tok, str)
+            or isinstance(s, bool)
+            or isinstance(e, bool)
+            or not isinstance(s, (int, float))
+            or not isinstance(e, (int, float))
+        ):
+            raise VoiceError(f"broken local speech entry {path}: invalid token types")
+        try:
+            sf, ef = float(s), float(e)
+        except (OverflowError, ValueError):
+            raise VoiceError(f"broken local speech entry {path}: invalid token times") from None
+        if not (math.isfinite(sf) and math.isfinite(ef) and 0.0 <= sf <= ef <= dur + 1.0):
+            raise VoiceError(f"broken local speech entry {path}: invalid token times")
+        if tokens and (sf < tokens[-1][1] or ef < tokens[-1][2]):
+            raise VoiceError(f"broken local speech entry {path}: unordered token times")
+        tokens.append((tok, sf, ef))
+    return tokens
+
+
+def local_cache_key(text: str) -> str:
+    """16 hex chars of sha256(text): kept speech is addressed by the unmarked sentence alone."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def local_cache_path(local_dir: Path, text: str) -> Path:
+    """Kept speech file path `<local_dir>/<key16>.xz` for a local-voice sentence."""
+    return local_dir / f"{local_cache_key(text)}.xz"
+
+
+def _local_cache_dir(keep: Path, local_cache: Path | None) -> Path | None:
+    if local_cache is not None:
+        return local_cache
+    return keep.parents[1] / LOCAL_CACHE if keep.name == "voice" and keep.parent.name == ".cache" else None
+
+
+def _decompress_local_cache(path: Path) -> bytes:
+    """Read and decompress one bounded XZ stream from a kept local-speech file."""
+    try:
+        with open(path, "rb") as f:
+            compressed = f.read(KEPT_MAX_COMPRESSED + 1)
+    except OSError as e:
+        raise VoiceError(f"broken local speech entry {path}: {e.strerror or 'cannot read'}") from None
+    if len(compressed) > KEPT_MAX_COMPRESSED:
+        raise VoiceError(
+            f"broken local speech entry {path}: compressed size exceeds {KEPT_MAX_COMPRESSED} bytes"
+        )
+    try:
+        dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=KEPT_MAX_LZMA_MEM)
+        raw = dec.decompress(compressed, max_length=KEPT_MAX_DECOMPRESSED + 1)
+    except (lzma.LZMAError, EOFError, OSError):
+        raise VoiceError(f"broken local speech entry {path}: invalid xz data") from None
+    if len(raw) > KEPT_MAX_DECOMPRESSED:
+        raise VoiceError(
+            f"broken local speech entry {path}: decompressed size exceeds {KEPT_MAX_DECOMPRESSED} bytes"
+        )
+    if not dec.eof:
+        raise VoiceError(f"broken local speech entry {path}: truncated xz stream")
+    if dec.unused_data:
+        raise VoiceError(f"broken local speech entry {path}: trailing data after xz stream")
+    return raw
+
+
+def _read_local_cache(
+    path: Path,
+    text: str,
+) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    """Read and validate one kept local-voice sentence file; refuse damaged or incompatible entries in one line."""
+    if path.is_dir():
+        raise VoiceError(f"broken local speech entry {path}: is a directory")
+    if path.is_symlink() and not path.exists():
+        raise VoiceError(f"broken local speech entry {path}: dangling symlink")
+    raw = _decompress_local_cache(path)
+    if len(raw) < 8 or raw[:4] != _LOCAL_MAGIC:
+        raise VoiceError(f"broken local speech entry {path}: bad header magic")
+    head_len = int(struct.unpack("<I", raw[4:8])[0])
+    if head_len == 0 or head_len > KEPT_MAX_HEADER or 8 + head_len > len(raw):
+        raise VoiceError(f"broken local speech entry {path}: invalid or truncated header")
+    try:
+        header_obj: object = json.loads(raw[8:8 + head_len].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise VoiceError(f"broken local speech entry {path}: invalid JSON header") from None
+    if not isinstance(header_obj, dict):
+        raise VoiceError(f"broken local speech entry {path}: header is not a JSON object")
+    if header_obj.get("text") != text:
+        raise VoiceError(f"mismatched local speech entry {path}: does not match this sentence")
+    _check_kept_identity(header_obj.get("identity"), path)
+    max_samples = (KEPT_MAX_DECOMPRESSED - 8 - head_len) // 2
+    n_samples = header_obj.get("samples")
+    if isinstance(n_samples, bool) or not isinstance(n_samples, int) or n_samples <= 0 or n_samples > max_samples:
+        raise VoiceError(f"broken local speech entry {path}: invalid sample count")
+    pcm_bytes = raw[8 + head_len:]
+    if len(pcm_bytes) != n_samples * 2:
+        raise VoiceError(f"broken local speech entry {path}: sample payload length mismatch")
+    tokens = _validate_local_tokens(header_obj.get("tokens"), n_samples / RATE, path)
+    pcm16 = _decode_pcm16_delta(pcm_bytes)
+    audio = pcm16.astype(np.float32) / 32768.0
+    return audio, tokens
+
+
+def read_local_cache(path: Path, text: str) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    """Read and validate one kept local-voice sentence file for `text` under the current kept identity."""
+    return _read_local_cache(path, text)
+
+
+def _load_local_cache(
+    text: str,
+    keep: Path,
+    local_cache: Path | None,
+) -> tuple[np.ndarray, list[tuple[str, float, float]]] | None:
+    """Return kept local (audio_f32, raw_tokens) if present, None if absent, or raise VoiceError if damaged/incompatible."""
+    local_dir = _local_cache_dir(keep, local_cache)
+    if local_dir is None or not os.path.lexists(local_dir):
+        return None
+    if not local_dir.is_dir():
+        raise VoiceError(f"broken local speech folder {local_dir}: not a directory")
+    path = local_cache_path(local_dir, text)
+    if not os.path.lexists(path):
+        return None
+    return _read_local_cache(path, text)
+
+
+def _pack_local_cache(
+    path: Path,
+    text: str,
+    audio: np.ndarray,
+    tokens: object,
+) -> tuple[bytes, np.ndarray, list[tuple[str, float, float]]]:
+    """Quantize audio once to 16-bit PCM and pack into one bounded VSK1 xz stream."""
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.ndim != 1 or len(arr) == 0 or not bool(np.all(np.isfinite(arr))):
+        raise VoiceError(f"cannot keep local speech {path}: invalid audio samples")
+    pcm16 = quantize_pcm16(arr)
+    valid_tokens = _validate_local_tokens(tokens, len(pcm16) / RATE, path)
+    head = json.dumps(
+        {
+            "text": text,
+            "identity": kept_identity(),
+            "provenance": _kept_provenance(),
+            "samples": int(len(pcm16)),
+            "tokens": [[tok, s, e] for tok, s, e in valid_tokens],
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    if len(head) > KEPT_MAX_HEADER:
+        raise VoiceError(f"cannot keep local speech {path}: header exceeds {KEPT_MAX_HEADER} bytes")
+    payload = _LOCAL_MAGIC + struct.pack("<I", len(head)) + head + _encode_pcm16_delta(pcm16)
+    if len(payload) > KEPT_MAX_DECOMPRESSED:
+        raise VoiceError(f"cannot keep local speech {path}: payload exceeds {KEPT_MAX_DECOMPRESSED} bytes")
+    compressed = lzma.compress(payload, format=lzma.FORMAT_XZ, preset=6)
+    if len(compressed) > KEPT_MAX_COMPRESSED:
+        raise VoiceError(f"cannot keep local speech {path}: compressed size exceeds {KEPT_MAX_COMPRESSED} bytes")
+    return compressed, pcm16.astype(np.float32) / 32768.0, valid_tokens
+
+
+def _keep_local_entry(
+    kept_path: Path,
+    text: str,
+    produce: Callable[[], tuple[np.ndarray, object]],
+    *,
+    stop: Callable[[], Exception | None] | None = None,
+) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    """Under per-entry thread and cross-process locks, validate and reuse an existing kept entry (refusing
+    a damaged or incompatible one), or call `produce()` and atomically publish a missing entry."""
+    _stopped(stop)
+    local_dir = kept_path.parent
+    with _guarded_acquire(_lock_for(_CACHE_LOCKS, kept_path.resolve()), stop):
+        try:
+            local_dir.mkdir(parents=True, exist_ok=True)
+            lf = open(kept_path.with_name(f".{kept_path.stem}.lock"), "a+")
+        except OSError as e:
+            raise VoiceError(f"cannot write voice cache {local_dir}: {e.strerror or 'write failed'}") from None
+        with lf:
+            _acquire_flock(lf, local_dir, stop=stop)
+            if os.path.lexists(kept_path):
+                return _read_local_cache(kept_path, text)
+            raw_audio, raw_tokens = produce()
+            compressed, audio_q, valid_tokens = _pack_local_cache(kept_path, text, raw_audio, raw_tokens)
+            _write_cache(kept_path, lambda f: f.write(compressed))
+            return audio_q, valid_tokens
+
+
+def _write_local_cache(
+    path: Path,
+    text: str,
+    audio: np.ndarray,
+    tokens: object,
+    *,
+    stop: Callable[[], Exception | None] | None = None,
+) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    """Quantize audio once to 16-bit PCM, publish kept local speech under locks without replacing an existing
+    entry, and return the float32 samples and validated tokens of the entry on disk."""
+    return _keep_local_entry(path, text, lambda: (audio, tokens), stop=stop)
+
+
 def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
-                       voice: VoiceConfig | None = None, previous_text: str | None = None) -> Spoken | None:
+                       voice: VoiceConfig | None = None, previous_text: str | None = None,
+                       local_cache: Path | None = None) -> Spoken | None:
     """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
+    is_local = voice is None or voice.is_local
     key = raw_key(text, voice=voice, previous_text=previous_text)
+    if is_local:
+        kept = _load_local_cache(text, keep, local_cache)
+        if kept is not None:
+            samples, tokens = finish(*kept)
+            starts, ends = align(text, words, tokens)
+            return Spoken(samples, starts, ends)
     cached = _read_voice_cache_readonly(keep / f"{key[:40]}.npz")
     if cached is None:
         return None
@@ -876,17 +1222,45 @@ def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
 
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
-          previous_text: str | None = None, eleven_cache: Path | None = None, on_paid=None, key_fn=None,
+          previous_text: str | None = None, eleven_cache: Path | None = None, local_cache: Path | None = None,
+          keep_speech: bool = False, on_paid=None, key_fn=None,
           stop=None, on_miss=None, use_index: bool = True) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
-    The same text gives the same Spoken: the voice's own output is kept in `keep` (the film's own
-    cache) under a key made from the engine, text, voice and settings (or model revisions for local),
-    so a redo speaks only the sentences that changed and local/ElevenLabs caches never collide."""
+    The same text gives the same Spoken: for the local voice, kept speech in `kokoro_cache/` is read
+    first (before `.cache/voice` and before the pool), and with `keep_speech=True` spoken sentences
+    are quantised once to 16-bit PCM and written there atomically under per-entry locks. Otherwise the
+    voice's own output is kept in `keep` (the film's own cache) under a key made from the engine, text,
+    voice and settings (or model revisions for local), so a redo speaks only the sentences that changed
+    and local/ElevenLabs caches never collide."""
     is_local = voice is None or voice.is_local
     key = raw_key(text, voice=voice, previous_text=previous_text)
     path = keep / f"{key[:40]}.npz"
 
     def run_speak() -> Spoken:
+        if is_local:
+            kept = _load_local_cache(text, keep, local_cache)
+            if kept is not None:
+                samples, tokens = finish(*kept)
+                starts, ends = align(text, words, tokens)
+                return Spoken(samples, starts, ends)
+            if keep_speech:
+                local_dir = _local_cache_dir(keep, local_cache)
+                if local_dir is None:
+                    raise VoiceError("cannot keep local speech without a film folder or local_cache directory")
+                kept_path = local_cache_path(local_dir, text)
+
+                def produce() -> tuple[np.ndarray, object]:
+                    cached_raw = _load_voice_cache(path)
+                    if cached_raw is not None:
+                        return cached_raw
+                    if on_miss is not None:
+                        on_miss()
+                    return _ask(text)
+
+                audio_q, raw_tokens = _keep_local_entry(kept_path, text, produce, stop=stop)
+                samples, tokens = finish(audio_q, raw_tokens)
+                starts, ends = align(text, words, tokens)
+                return Spoken(samples, starts, ends)
         if use_index:
             indexed = _lookup_voice_index(keep, path)
             if indexed is not None:

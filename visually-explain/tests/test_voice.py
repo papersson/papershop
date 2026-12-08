@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import select
 import socket
 import ssl
 import stat
@@ -684,11 +685,50 @@ def test_secrecy_sentinel_echoed_error_unusable_key_and_failing_sops(monkeypatch
 
 def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypatch, tmp_path):
     v = words.parse_voice("elevenlabs:FreshVoiceBarrier001")
-    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
     start_barrier = threading.Barrier(5)
-    pair_barrier = threading.Barrier(2)
+    pair_enter = threading.Barrier(2)
+    pair_exit = threading.Barrier(2)
+    all_contending = threading.Event()
+    contended_tids = set()
     lock = threading.Lock()
-    state = {"active": 0, "peak": 0, "calls": 0, "first_done": False, "first_was_alone": False, "saw_concurrent": False}
+    state = {
+        "active": 0, "peak": 0, "calls": 0,
+        "first_done": False, "first_was_alone": False, "saw_concurrent": False,
+        "first_waited_ok": False,
+    }
+    monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
+
+    orig_lock_for = words._lock_for
+
+    class ObservedVoiceLock:
+        def __init__(self, real_lock):
+            self._real = real_lock
+
+        def acquire(self, *args, **kwargs):
+            if self._real.acquire(blocking=False):
+                return True
+            with lock:
+                contended_tids.add(threading.get_ident())
+                if len(contended_tids) == 4:
+                    all_contending.set()
+            return self._real.acquire(*args, **kwargs)
+
+        def release(self):
+            return self._real.release()
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self.release()
+            return False
+
+    def traced_lock_for(table, key):
+        lk = orig_lock_for(table, key)
+        if table is words._VOICE_LOCKS and key == v.voice_id:
+            return ObservedVoiceLock(lk)
+        return lk
 
     def post(url, key, body):
         with lock:
@@ -697,21 +737,31 @@ def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypa
             state["active"] += 1
             state["peak"] = max(state["peak"], state["active"])
             if cid > 1:
+                if not state["first_done"]:
+                    all_contending.set()
                 assert state["first_done"], "second request started before first completed"
         if cid == 1:
-            time.sleep(0.08)
+            # Wait until all 4 sibling threads have attempted and failed to acquire the real _VOICE_LOCKS lock.
+            state["first_waited_ok"] = all_contending.wait(timeout=30.0)
             with lock:
                 state["first_was_alone"] = (state["active"] == 1)
                 state["active"] -= 1
                 state["first_done"] = True
             return eleven_reply(body["text"])
         if cid in (2, 3):
-            pair_barrier.wait(timeout=5.0)
-            with lock:
-                if state["active"] == 2:
-                    state["saw_concurrent"] = True
-        else:
-            time.sleep(0.02)
+            pair_enter.wait(timeout=30.0)
+            try:
+                with lock:
+                    if state["active"] == 2:
+                        state["saw_concurrent"] = True
+                free = words._ELEVEN_GATE.acquire(blocking=False)
+                if free:
+                    words._ELEVEN_GATE.release()
+                assert not free, "two active requests must exhaust the ElevenLabs gate"
+            except BaseException:
+                pair_exit.abort()
+                raise
+            pair_exit.wait(timeout=30.0)
         with lock:
             state["active"] -= 1
         return eleven_reply(body["text"])
@@ -722,16 +772,20 @@ def test_first_request_alone_with_barriers_concurrency_409_and_recovery(monkeypa
     def worker(i):
         try:
             s = f"Barrier sentence number {i}."
-            start_barrier.wait(timeout=5.0)
+            start_barrier.wait(timeout=30.0)
             words.speak(s, story.split_words(s), tmp_path / ".cache" / "voice", voice=v, eleven_cache=tmp_path / "ec")
         except BaseException as e:
             errs.append(e)
 
-    threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
-    [t.start() for t in threads]
-    [t.join(timeout=10.0) for t in threads]
+    with monkeypatch.context() as mp:
+        mp.setattr(words, "_lock_for", traced_lock_for)
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+        [t.start() for t in threads]
+        [t.join(timeout=30.0) for t in threads]
+    assert all(not t.is_alive() for t in threads)
     assert not errs
-    assert state["first_was_alone"] and state["first_done"]
+    assert len(contended_tids) == 4
+    assert state["first_waited_ok"] and state["first_was_alone"] and state["first_done"]
     assert state["saw_concurrent"] and state["peak"] == 2
 
     # First-request failure releases lock and does NOT mark voice warmed; next succeeds and warms it
@@ -841,27 +895,39 @@ def test_same_uncached_sentence_paid_once_across_threads_and_processes(monkeypat
     ws = story.split_words(sent)
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
 
-    # 1. Two threads racing on same uncached sentence
+    # 1. Two threads racing on same uncached sentence: both miss cache and meet at _lock_for(_CACHE_LOCKS, ...)
+    t_ec = tmp_path / "t_ec"
     b = threading.Barrier(2)
     calls, paid, results, errs = [], [], [], []
+    orig_lock_for = words._lock_for
 
-    def slow_post(url, key, body):
+    def traced_lock_for(table, key):
+        lk = orig_lock_for(table, key)
+        if table is words._CACHE_LOCKS and key.parent == t_ec.resolve():
+            b.wait(timeout=30.0)
+        return lk
+
+    def post_once(url, key, body):
         calls.append(body["text"])
-        time.sleep(0.08)
         return eleven_reply(body["text"])
 
-    monkeypatch.setattr(words, "_eleven_post", slow_post)
+    monkeypatch.setattr(words, "_eleven_post", post_once)
 
     def th_run():
         try:
-            b.wait(timeout=5.0)
-            results.append(words.speak(sent, ws, tmp_path / "t_keep", voice=v, eleven_cache=tmp_path / "t_ec", on_paid=paid.append))
+            results.append(words.speak(
+                sent, ws, tmp_path / "t_keep", voice=v, eleven_cache=t_ec,
+                on_paid=paid.append,
+            ))
         except BaseException as e:
             errs.append(e)
 
-    ts = [threading.Thread(target=th_run) for _ in range(2)]
-    [t.start() for t in ts]
-    [t.join(timeout=10.0) for t in ts]
+    with monkeypatch.context() as mp:
+        mp.setattr(words, "_lock_for", traced_lock_for)
+        ts = [threading.Thread(target=th_run) for _ in range(2)]
+        [t.start() for t in ts]
+        [t.join(timeout=30.0) for t in ts]
+    assert all(not t.is_alive() for t in ts)
     assert not errs and len(calls) == 1 and paid == [len(sent)]
     assert len(results) == 2 and np.array_equal(results[0].samples, results[1].samples)
 
@@ -881,15 +947,23 @@ idx = sys.argv[1]
 ec = Path({str(p_ec)!r})
 keep = Path({str(tmp_path)!r}) / f"p_keep_{{idx}}"
 calls_log = Path({str(calls_log)!r})
-(Path({str(ready_dir)!r}) / idx).write_text("ok")
-while not Path({str(go_file)!r}).exists():
-    time.sleep(0.01)
+ready_dir = Path({str(ready_dir)!r})
+go_file = Path({str(go_file)!r})
 
 words.eleven_key = lambda: "test-key"
+orig_lock_for = words._lock_for
+def traced_lock_for(table, key):
+    lk = orig_lock_for(table, key)
+    if table is words._CACHE_LOCKS and key.parent == ec.resolve():
+        (ready_dir / idx).write_text("ok")
+        while not go_file.exists():
+            time.sleep(0.01)
+    return lk
+words._lock_for = traced_lock_for
+
 def fake_post(url, key, body):
     with open(calls_log, "a") as f:
         f.write(idx + "\\n")
-    time.sleep(0.2)
     t = body["text"]
     chars = list(t)
     dur = max(0.4, 0.04 * len(chars))
@@ -915,11 +989,20 @@ print(json.dumps({{"paid": sum(paid), "len": len(sp.samples)}}))
     env = {**os.environ, "PYTHONPATH": str(Path(words.__file__).parent.parent)}
     procs = [subprocess.Popen([sys.executable, "-c", child, str(i)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, env=env) for i in range(2)]
-    deadline = time.monotonic() + 10.0
-    while len(list(ready_dir.iterdir())) < 2 and time.monotonic() < deadline:
-        time.sleep(0.02)
-    go_file.write_text("go")
-    outs = [p.communicate(timeout=15.0) for p in procs]
+    try:
+        deadline = time.monotonic() + 60.0
+        while len(list(ready_dir.iterdir())) < 2 and time.monotonic() < deadline:
+            if any(p.poll() is not None for p in procs):
+                break
+            time.sleep(0.02)
+        assert len(list(ready_dir.iterdir())) == 2, [(p.poll(), p.stderr.read() if p.poll() is not None else "running") for p in procs]
+        go_file.write_text("go")
+        outs = [p.communicate(timeout=60.0) for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
     assert all(p.returncode == 0 for p in procs), outs
     assert len(calls_log.read_text().splitlines()) == 1  # paid ONCE across processes
     parsed = [json.loads(o[0]) for o in outs]
@@ -937,25 +1020,43 @@ def test_paid_answer_is_drained_and_cached_when_another_sentence_fails(monkeypat
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
 
     both_in = threading.Barrier(2)
+    drain_entered = threading.Event()
+    drain_active = []
     lock = threading.Lock()
     seen = []
+    other_waited_ok = [False]
+
+    orig_drain = make.Speaker.drain
+
+    def traced_drain(self, timeout=None):
+        with self._lock:
+            drain_active.append(("enter", self._active))
+        drain_entered.set()
+        orig_drain(self, timeout=timeout)
+        with self._lock:
+            drain_active.append(("exit", self._active))
+
+    monkeypatch.setattr(make.Speaker, "drain", traced_drain)
 
     def post(url, key, body):
         with lock:
             idx = len(seen)
             seen.append(body["text"])
         if idx < 2:
-            both_in.wait(timeout=5.0)
+            both_in.wait(timeout=30.0)
         if idx == 0:
             raise words.VoiceError("ElevenLabs refused the request (500)")
         if idx == 1:
-            time.sleep(0.15)  # already sent: must be allowed to finish and cache before render stops
+            # Already sent: stay in flight until render enters Speaker.drain(), then return and cache.
+            other_waited_ok[0] = drain_entered.wait(timeout=30.0)
             return eleven_reply(body["text"])
         return eleven_reply(body["text"])  # must never be reached; asserted via len(seen) == 2 below
 
     monkeypatch.setattr(words, "_eleven_post", post)
     with pytest.raises(words.VoiceError, match="500"):
         asyncio.run(make.render(d))
+    assert drain_entered.is_set() and other_waited_ok[0]
+    assert drain_active == [("enter", 1), ("exit", 0)]
     # Only the two already-sent requests ever ran; no queued worker sent a third paid request after the failure
     assert len(seen) == 2
     # Sentence 1's paid answer must have been written to both elevenlabs_cache/ and .cache/voice/
@@ -989,7 +1090,7 @@ def test_bounded_timeouts_lock_and_gate_held_through_validation_and_write(monkey
         words.speak("Timeout check.", ("Timeout", "check"), tmp_path / "t_keep", voice=spuds, eleven_cache=tmp_path / "t_ec")
     assert seen_timeouts == [60.0]
 
-    # 2. sops timeout produces a one-line VoiceError
+    # 2. sops timeout passes SOPS_TIMEOUT and produces a one-line VoiceError without waiting for sops to finish
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     monkeypatch.setattr(words, "SOPS_TIMEOUT", 0.15)
     slow_sops = tmp_path / "slow_sops"
@@ -999,10 +1100,21 @@ def test_bounded_timeouts_lock_and_gate_held_through_validation_and_write(monkey
     fake_sec.write_text("{}")
     monkeypatch.setenv("PAPERSHOP_SECRETS", str(fake_sec))
     monkeypatch.setattr(words.shutil, "which", lambda name: str(slow_sops) if name == "sops" else None)
+    seen_sops_timeouts = []
+    orig_sub_run = words.subprocess.run
+
+    def traced_sub_run(*a, **k):
+        seen_sops_timeouts.append(k.get("timeout"))
+        return orig_sub_run(*a, **k)
+
     t0 = time.monotonic()
-    with pytest.raises(words.VoiceError, match="timed out") as exc:
-        words.eleven_key()
-    assert time.monotonic() - t0 < 2.0 and len(str(exc.value).splitlines()) == 1
+    with monkeypatch.context() as mp:
+        mp.setattr(words.subprocess, "run", traced_sub_run)
+        with pytest.raises(words.VoiceError, match="timed out") as exc:
+            words.eleven_key()
+    assert time.monotonic() - t0 < 2.0
+    assert seen_sops_timeouts == [0.15]
+    assert len(str(exc.value).splitlines()) == 1
 
     # 3. Cross-process lock timeout refuses in one line saying another run is speaking this film
     monkeypatch.setattr(words, "eleven_key", lambda: "test-key")
@@ -1012,24 +1124,37 @@ def test_bounded_timeouts_lock_and_gate_held_through_validation_and_write(monkey
     lock_ec = tmp_path / "lock_ec"
     lock_ec.mkdir()
     lock_file = lock_ec / f".{words.eleven_cache_key(spuds.voice_id, body)}.lock"
-    ready = tmp_path / "lock_ready"
     holder = subprocess.Popen(
         [sys.executable, "-c", (
-            f"import fcntl, time; from pathlib import Path; "
+            f"import fcntl, select, sys; "
             f"f = open({str(lock_file)!r}, 'a+'); fcntl.flock(f, fcntl.LOCK_EX); "
-            f"Path({str(ready)!r}).write_text('ok'); time.sleep(10)"
+            f"sys.stdout.write('ready\\n'); sys.stdout.flush(); "
+            f"select.select([sys.stdin], [], [], 30.0)"
         )],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
-        deadline = time.monotonic() + 5.0
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert ready.exists()
+        assert select.select([holder.stdout], [], [], 30.0)[0], "lock holder never became ready"
+        ready_line = holder.stdout.readline()
+        assert ready_line == "ready\n", (ready_line, holder.stderr.read())
         t0 = time.monotonic()
-        with pytest.raises(words.VoiceError, match="another run is speaking this film") as exc:
-            words.speak(sent, story.split_words(sent), tmp_path / "lock_keep", voice=spuds, eleven_cache=lock_ec)
-        assert time.monotonic() - t0 < 2.0 and len(str(exc.value).splitlines()) == 1
+        with monkeypatch.context() as mp:
+            mp.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("must not post while lock is held"))
+            with pytest.raises(words.VoiceError, match="another run is speaking this film") as exc:
+                words.speak(
+                    sent, story.split_words(sent), tmp_path / "lock_keep",
+                    voice=spuds, eleven_cache=lock_ec,
+                )
+        assert holder.poll() is None  # timed out while the other process still held the lock
+        assert time.monotonic() - t0 < 2.0
+        assert len(str(exc.value).splitlines()) == 1
     finally:
+        for pipe in (holder.stdin, holder.stdout, holder.stderr):
+            if pipe:
+                pipe.close()
         holder.kill()
         holder.wait()
 
@@ -1037,38 +1162,173 @@ def test_bounded_timeouts_lock_and_gate_held_through_validation_and_write(monkey
     _stub_film_pipeline(monkeypatch)
     words._VOICE_WARMED.add(spuds.voice_id)
     orig_write = words._write_cache
+    orig_decode = words._decode_eleven
+    orig_drain = make.Speaker.drain
     for mode in ("bad_validation", "bad_write"):
+        # 4a. End-to-end render: drain waits for request 1 while gate stays full during validation/write
         d = _make_disk_film(tmp_path / f"gate_{mode}", {1: _sized_chapter(12, 10)}, voice=spuds)
         both_in = threading.Barrier(2)
+        drain_entered = threading.Event()
         lock = threading.Lock()
         seen = []
+        gate_held_in_render = []
+        other_waited_ok = [False]
 
-        def post_gate(url, key, body, _mode=mode, _seen=seen, _lock=lock, _b=both_in):
+        def traced_drain(self, timeout=None, _ev=drain_entered):
+            _ev.set()
+            orig_drain(self, timeout=timeout)
+
+        def post_gate(url, key, body, _mode=mode, _seen=seen, _lock=lock, _b=both_in, _ev=drain_entered, _ok=other_waited_ok):
             with _lock:
                 idx = len(_seen)
                 _seen.append(dict(body))
             if idx < 2:
-                _b.wait(timeout=5.0)
+                _b.wait(timeout=30.0)
             if idx == 0 and _mode == "bad_validation":
                 return eleven_reply(body["text"], align_text="wrong")
             if idx == 1:
-                time.sleep(0.15)
+                _ok[0] = _ev.wait(timeout=30.0)
             return eleven_reply(body["text"])
 
-        def flaky_write(path, write_fn, _mode=mode, _seen=seen):
+        def check_gate_held(_out=gate_held_in_render):
+            free = words._ELEVEN_GATE.acquire(blocking=False)
+            if free:
+                words._ELEVEN_GATE.release()
+            _out.append(not free)
+
+        def traced_decode(text, resp, _mode=mode, _seen=seen, _chk=check_gate_held):
+            if _mode == "bad_validation" and len(_seen) >= 1 and text == _seen[0]["text"]:
+                _chk()
+            return orig_decode(text, resp)
+
+        def flaky_write(path, write_fn, _mode=mode, _seen=seen, _chk=check_gate_held):
             if _mode == "bad_write" and path.suffix == ".json" and len(_seen) >= 1:
                 key0 = words.eleven_cache_key(spuds.voice_id, _seen[0])
                 if path.stem == key0:
+                    _chk()
                     raise words.VoiceError(f"cannot write voice cache {path.parent}: disk full")
             return orig_write(path, write_fn)
 
-        monkeypatch.setattr(words, "_eleven_post", post_gate)
-        monkeypatch.setattr(words, "_write_cache", flaky_write)
-        with pytest.raises(words.VoiceError):
-            asyncio.run(make.render(d))
+        with monkeypatch.context() as mp:
+            mp.setattr(make.Speaker, "drain", traced_drain)
+            mp.setattr(words, "_eleven_post", post_gate)
+            mp.setattr(words, "_decode_eleven", traced_decode)
+            mp.setattr(words, "_write_cache", flaky_write)
+            with pytest.raises(words.VoiceError):
+                asyncio.run(make.render(d))
+        assert drain_entered.is_set() and other_waited_ok[0], mode
+        assert gate_held_in_render == [True], (mode, gate_held_in_render)
         assert len(seen) == 2, (mode, seen)
         assert len(list((d / "elevenlabs_cache").glob("*.json"))) == 1, mode
         assert len(list((d / ".cache" / "voice").glob("*.npz"))) == 1, mode
+
+        # 4b. Direct 3-thread contention on _ELEVEN_GATE: thread 2 encounters an occupied gate
+        # while thread 0 is inside validation/cache-write, so thread 2 must see stop() and never call _eleven_post.
+        f3 = folder.Folder(tmp_path / f"gate3_{mode}")
+        sp3 = make.Speaker(f3, spuds)
+        sents3 = [f"Gate sentence {k} for {mode}." for k in range(3)]
+        both_in3 = threading.Barrier(2)
+        in_consume = threading.Event()
+        t2_at_gate = threading.Event()
+        release_t1 = threading.Event()
+        lock3 = threading.Lock()
+        seen3 = []
+        gate_held_3 = []
+        t2_waited_ok = [False]
+        t1_waited_ok = [False]
+        errs3 = {}
+        real_gate = words._ELEVEN_GATE
+
+        def post3(url, key, body, _mode=mode, _seen=seen3, _lock=lock3, _b=both_in3, _rel=release_t1, _ok=t1_waited_ok, _sents=sents3):
+            with _lock:
+                idx = len(_seen)
+                _seen.append(dict(body))
+            if idx < 2:
+                _b.wait(timeout=30.0)
+            if body["text"] == _sents[0] and _mode == "bad_validation":
+                return eleven_reply(body["text"], align_text="wrong")
+            if body["text"] == _sents[1]:
+                _ok[0] = _rel.wait(timeout=30.0)
+            return eleven_reply(body["text"])
+
+        def hold_and_check(_in=in_consume, _t2=t2_at_gate, _ok=t2_waited_ok, _out=gate_held_3, _rg=real_gate):
+            _in.set()
+            _ok[0] = _t2.wait(timeout=30.0)
+            free = _rg.acquire(blocking=False)
+            if free:
+                _rg.release()
+            _out.append(not free)
+
+        def decode3(text, resp, _mode=mode, _sents=sents3, _hc=hold_and_check):
+            if _mode == "bad_validation" and text == _sents[0]:
+                _hc()
+            return orig_decode(text, resp)
+
+        key0_3 = words.eleven_cache_key(spuds.voice_id, words.eleven_body(spuds, sents3[0], None))
+
+        def write3(path, write_fn, _mode=mode, _k0=key0_3, _hc=hold_and_check):
+            if _mode == "bad_write" and path.suffix == ".json" and path.stem == _k0:
+                _hc()
+                raise words.VoiceError(f"cannot write voice cache {path.parent}: disk full")
+            return orig_write(path, write_fn)
+
+        def run_spk(k, _sp=sp3, _sents=sents3, _errs=errs3):
+            try:
+                _sp.speak(_sents[k])
+            except BaseException as e:
+                _errs[k] = e
+
+        t0_th = threading.Thread(target=run_spk, args=(0,))
+        t1_th = threading.Thread(target=run_spk, args=(1,))
+        t2_th = threading.Thread(target=run_spk, args=(2,))
+
+        class ObservedGate:
+            def acquire(self, *args, **kwargs):
+                if real_gate.acquire(blocking=False):
+                    return True
+                if threading.current_thread() is t2_th:
+                    t2_at_gate.set()
+                return real_gate.acquire(*args, **kwargs)
+
+            def release(self):
+                return real_gate.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *exc):
+                self.release()
+                return False
+
+        with monkeypatch.context() as mp:
+            mp.setattr(words, "_ELEVEN_GATE", ObservedGate())
+            mp.setattr(words, "_eleven_post", post3)
+            mp.setattr(words, "_decode_eleven", decode3)
+            mp.setattr(words, "_write_cache", write3)
+            t0_th.start()
+            t1_th.start()
+            try:
+                assert in_consume.wait(timeout=30.0), mode
+                t2_th.start()
+                t0_th.join(timeout=30.0)
+                t2_th.join(timeout=30.0)
+                release_t1.set()
+                t1_th.join(timeout=30.0)
+            finally:
+                t2_at_gate.set()
+                release_t1.set()
+                for th in (t0_th, t1_th, t2_th):
+                    if th.is_alive():
+                        th.join(timeout=30.0)
+        assert all(not th.is_alive() for th in (t0_th, t1_th, t2_th)), mode
+        assert t2_waited_ok[0] and t1_waited_ok[0], mode
+        assert gate_held_3 == [True], (mode, gate_held_3)
+        assert len(seen3) == 2, (mode, seen3)
+        assert isinstance(errs3.get(0), words.VoiceError) and isinstance(errs3.get(2), words.VoiceError)
+        assert 1 not in errs3
+        assert len(list((f3.root / "elevenlabs_cache").glob("*.json"))) == 1, mode
+        assert len(list((f3.cache / "voice").glob("*.npz"))) == 1, mode
 
 
 def test_cli_exit_path_stops_within_bound_for_both_orders_and_all_commands(tmp_path):
@@ -1090,6 +1350,7 @@ from test_voice import eleven_reply
 
 cfg = json.loads(sys.argv[1])
 calls_log = Path(cfg["calls_log"])
+trace_path = Path(cfg["trace_path"])
 spuds = words.parse_voice("elevenlabs")
 words._VOICE_WARMED.add(spuds.voice_id)
 make.DRAIN_TIMEOUT = cfg["drain_timeout"]
@@ -1119,8 +1380,69 @@ sound.track = lambda tl, spoken: (
 checked.film = lambda seens: []
 
 both_in = threading.Barrier(2)
+drain_entered = threading.Event()
+never_release = threading.Event()
+other_finished = threading.Event()
 lock = threading.Lock()
 seen = []
+trace = {
+    "drain_calls": 0,
+    "drain_saw_active": None,
+    "drain_left_active": None,
+    "drain_elapsed": None,
+    "drain_deadline_set": False,
+    "failed_at": None,
+    "left_at": None,
+    "other_waited_ok": None,
+    "other_finished_at_leave": None,
+    "live_eleven_at_leave": None,
+    "left_via_leave": False,
+}
+
+def mark_failed():
+    with lock:
+        if trace["failed_at"] is None:
+            trace["failed_at"] = time.monotonic()
+
+def flush_trace():
+    with lock:
+        snap = dict(trace)
+    trace_path.write_text(json.dumps(snap))
+
+orig_drain = make.Speaker.drain
+def traced_drain(self, timeout=None):
+    mark_failed()
+    with self._lock:
+        saw = self._active
+    with lock:
+        trace["drain_calls"] += 1
+        trace["drain_saw_active"] = saw
+    drain_entered.set()
+    t0 = time.monotonic()
+    orig_drain(self, timeout=timeout)
+    t1 = time.monotonic()
+    with self._lock:
+        left = self._active
+        deadline = self._drain_deadline
+    with lock:
+        trace["drain_left_active"] = left
+        trace["drain_elapsed"] = t1 - t0
+        trace["drain_deadline_set"] = deadline is not None
+    flush_trace()
+
+make.Speaker.drain = traced_drain
+
+orig_leave = make._leave
+def traced_leave(code):
+    with lock:
+        trace["left_via_leave"] = True
+        trace["other_finished_at_leave"] = other_finished.is_set()
+        trace["live_eleven_at_leave"] = make._live_eleven()
+        trace["left_at"] = time.monotonic()
+    flush_trace()
+    orig_leave(code)
+
+make._leave = traced_leave
 
 def post(url, key, body):
     with lock:
@@ -1129,14 +1451,23 @@ def post(url, key, body):
         with open(calls_log, "a") as f:
             f.write(body["text"] + "\\n")
     if idx < 2:
-        both_in.wait(timeout=5.0)
+        both_in.wait(timeout=30.0)
     fail_idx = cfg["fail_idx"]
     other_idx = 1 - fail_idx
     if idx == fail_idx:
-        time.sleep(0.05)
+        mark_failed()
         raise words.VoiceError("ElevenLabs refused the request (500)")
     if idx == other_idx:
-        time.sleep(cfg["other_sleep"])
+        if cfg["other_mode"] == "arrive_on_drain":
+            waited_ok = drain_entered.wait(timeout=30.0)
+            with lock:
+                trace["other_waited_ok"] = waited_ok
+            rep = eleven_reply(body["text"])
+            other_finished.set()
+            return rep
+        # Stall indefinitely until process exits via make._leave -> os._exit
+        never_release.wait()
+        other_finished.set()
         return eleven_reply(body["text"])
     return eleven_reply(body["text"])
 
@@ -1144,37 +1475,43 @@ words._eleven_post = post
 make.main(cfg["argv"])
 """
 
-    def run_case(name: str, argv: list[str], *, fail_idx: int, other_sleep: float, drain_timeout: float):
+    def run_case(name: str, argv: list[str], *, fail_idx: int, other_mode: str, drain_timeout: float):
         calls_log = tmp_path / f"calls_{name}.log"
+        trace_path = tmp_path / f"trace_{name}.json"
         cfg = {
             "argv": argv,
             "calls_log": str(calls_log),
+            "trace_path": str(trace_path),
             "fail_idx": fail_idx,
-            "other_sleep": other_sleep,
+            "other_mode": other_mode,
             "drain_timeout": drain_timeout,
             "ch_text": ch_text,
         }
-        t0 = time.monotonic()
         r = subprocess.run(
             [sys.executable, "-c", harness, json.dumps(cfg)],
-            capture_output=True, text=True, env=env, timeout=10.0,
+            capture_output=True, text=True, env=env, timeout=30.0,
         )
-        elapsed = time.monotonic() - t0
         calls = calls_log.read_text().splitlines() if calls_log.exists() else []
-        return r, elapsed, calls
+        trace = json.loads(trace_path.read_text()) if trace_path.exists() else {}
+        return r, trace, calls
 
     # 1. Both orders when the other answer arrives INSIDE the drain bound -> kept in BOTH caches, no 3rd request
     for order, fail_idx in (("first_arrives_second_fails", 1), ("first_fails_second_arrives", 0)):
         d = _make_disk_film(tmp_path / f"cli_{order}", {1: ch_text}, voice=spuds)
-        r, elapsed, calls = run_case(order, ["render", str(d)], fail_idx=fail_idx, other_sleep=0.2, drain_timeout=2.0)
+        r, trace, calls = run_case(order, ["render", str(d)], fail_idx=fail_idx, other_mode="arrive_on_drain", drain_timeout=2.0)
         assert r.returncode == 1 and "Traceback" not in r.stderr and len(r.stderr.strip().splitlines()) == 1, (order, r.stderr)
-        assert elapsed < 3.0 and len(calls) == 2, (order, elapsed, calls)
+        assert len(calls) == 2, (order, calls)
+        assert trace.get("drain_calls") == 1 and trace.get("drain_saw_active") == 1 and trace.get("drain_left_active") == 0, (order, trace)
+        assert trace.get("other_waited_ok") is True and trace.get("other_finished_at_leave") is True, (order, trace)
+        assert trace.get("live_eleven_at_leave") == 0 and trace.get("left_via_leave") is True, (order, trace)
+        assert trace.get("failed_at") is not None and trace.get("left_at") is not None, (order, trace)
+        assert trace["left_at"] - trace["failed_at"] < 3.0, (order, trace["left_at"] - trace["failed_at"], trace)
         jsons = list((d / "elevenlabs_cache").glob("*.json"))
         npzs = list((d / ".cache" / "voice").glob("*.npz"))
         assert len(jsons) == 1 and len(npzs) == 1, (order, jsons, npzs)
         assert "".join(json.loads(jsons[0].read_text())["alignment"]["characters"]) == calls[1 - fail_idx]
 
-    # 2. Stalling PAST the drain bound (30 s stall vs 0.25 s drain): both orders on render, plus lint, score, make, redo
+    # 2. Stalling PAST the drain bound (indefinite stall vs 0.25 s drain): both orders on render, plus lint, score, make, redo
     stall_cases = [
         ("render_first_stalls", lambda d: ["render", str(d)], 1, 1),
         ("render_second_stalls", lambda d: ["render", str(d)], 0, 1),
@@ -1187,11 +1524,16 @@ make.main(cfg["argv"])
         d = tmp_path / f"stall_{name}"
         if not name.startswith("make_"):
             _make_disk_film(d, {1: ch_text}, voice=spuds)
-        r, elapsed, calls = run_case(name, mk_argv(d), fail_idx=fail_idx, other_sleep=30.0, drain_timeout=0.25)
+        r, trace, calls = run_case(name, mk_argv(d), fail_idx=fail_idx, other_mode="stall", drain_timeout=0.25)
         assert r.returncode == want_rc, (name, r.returncode, r.stderr)
         assert "Traceback" not in r.stderr and len(r.stderr.strip().splitlines()) == 1, (name, r.stderr)
-        assert elapsed < 3.0, (name, elapsed)  # exited inside drain bound, did NOT wait 30 s for stalled thread
         assert len(calls) == 2, (name, calls)  # no 3rd request started
+        assert trace.get("drain_calls") == 1 and trace.get("drain_saw_active") == 1 and trace.get("drain_left_active") == 1, (name, trace)
+        assert trace.get("drain_deadline_set") is True and trace.get("drain_elapsed", 0.0) >= 0.25 - 1e-6, (name, trace)
+        assert trace.get("left_via_leave") is True and trace.get("other_finished_at_leave") is False, (name, trace)
+        assert trace.get("live_eleven_at_leave") == 1, (name, trace)
+        assert trace.get("failed_at") is not None and trace.get("left_at") is not None, (name, trace)
+        assert trace["left_at"] - trace["failed_at"] < 3.0, (name, trace["left_at"] - trace["failed_at"], trace)
 
 
 def test_cli_local_exit_path_runs_atexit_hooks(tmp_path):
@@ -1229,7 +1571,7 @@ sound.track = lambda tl, spoken: (
 
 make.main(["render", {str(d)!r}])
 """
-    r = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, env=env, timeout=15.0)
+    r = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, env=env, timeout=60.0)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert marker.is_file() and marker.read_text() == "ran"
 
@@ -1386,6 +1728,7 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
     """Fix A: local synthesis failure belongs to that sentence alone, and local pool shuts down by waiting."""
     bad_sent = "Discarded draft line that cannot be spoken."
     bad_failed = threading.Event()
+    bad_propagated = threading.Event()
     spoken_ok = []
 
     def ask_local(text: str):
@@ -1395,6 +1738,16 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
         spoken_ok.append(text)
         return _local_ask(text)
 
+    orig_speak = make.Speaker.speak
+
+    def traced_speak(self, text, previous_text=None, on_miss=None, use_index=True):
+        try:
+            return orig_speak(self, text, previous_text, on_miss, use_index)
+        except BaseException:
+            if text == bad_sent:
+                bad_propagated.set()
+            raise
+
     attempts = [0]
 
     def chapter_with_failed_draft(plan, n, log=print, on_line=None, request="", audience=None, warn="", pace=1.0, **k):
@@ -1402,8 +1755,8 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
         if attempts[0] == 1:
             if on_line:
                 on_line(f"S {bad_sent}")
-            assert bad_failed.wait(timeout=5.0), "streamed bad draft sentence never reached local voice"
-            time.sleep(0.05)  # allow exception propagation into Speaker before repaired draft runs
+            assert bad_propagated.wait(timeout=30.0), "streamed bad draft sentence never propagated through Speaker"
+            assert bad_failed.is_set(), "streamed bad draft sentence never reached local voice"
             raise story.Refusal(1, "bad draft", "no_form")
         text = chapter_text("table")
         if on_line:
@@ -1413,6 +1766,7 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
 
     _stub_film_pipeline(monkeypatch, chapter_fn=chapter_with_failed_draft)
     monkeypatch.setattr(words, "_ask", ask_local)
+    monkeypatch.setattr(make.Speaker, "speak", traced_speak)
     out = tmp_path / "local_recover"
     asyncio.run(make.make("tag table", 1, out))
     capsys.readouterr()
@@ -1421,28 +1775,154 @@ def test_local_streamed_draft_failure_does_not_poison_repaired_sentences_and_poo
     assert len(spoken_ok) >= 10
 
     # Local pool shuts down by waiting for already-running local sentences on exception (as at 3a2289d)
+    monkeypatch.setattr(words, "WORKERS", 2)
     f = folder.Folder(tmp_path / "local_pool_wait")
-    finished = threading.Event()
     started = threading.Event()
+    allow_finish = threading.Event()
+    finished = threading.Event()
+    shutdown_entered = threading.Event()
+    shutdown_waits = []
+    order = []
+    fail_waited_ok = [False]
+    slow_waited_ok = [False]
 
     def slow_or_fail(text: str):
         if text == "fail":
-            started.wait(timeout=5.0)
+            fail_waited_ok[0] = started.wait(timeout=30.0)
             raise RuntimeError("boom")
         started.set()
-        time.sleep(0.15)
+        slow_waited_ok[0] = allow_finish.wait(timeout=30.0)
+        order.append("slow_done")
         finished.set()
         return _local_ask(text)
 
+    orig_tpe = make.ThreadPoolExecutor
+
+    class TracingTPE(orig_tpe):
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            shutdown_waits.append(wait)
+            shutdown_entered.set()
+            return super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
     monkeypatch.setattr(words, "_ask", slow_or_fail)
+    monkeypatch.setattr(make, "ThreadPoolExecutor", TracingTPE)
     sp = make.Speaker(f, words.LOCAL)
-    with pytest.raises(RuntimeError, match="boom"):
-        with sp.pool() as submit:
-            f_slow = submit("slow")
-            f_fail = submit("fail")
-            f_fail.result()
-            f_slow.result()
+    runner_err = []
+
+    def run_pool():
+        try:
+            with pytest.raises(RuntimeError, match="boom"):
+                with sp.pool() as submit:
+                    f_slow = submit("slow")
+                    f_fail = submit("fail")
+                    f_fail.result()
+                    f_slow.result()
+            order.append("pool_exited")
+        except BaseException as e:
+            runner_err.append(e)
+
+    runner = threading.Thread(target=run_pool)
+    runner.start()
+    try:
+        assert shutdown_entered.wait(timeout=30.0)
+        assert shutdown_waits == [True], "local pool must wait for in-flight work"
+        allow_finish.set()
+        runner.join(timeout=30.0)
+    finally:
+        allow_finish.set()
+        runner.join(timeout=30.0)
+    assert not runner.is_alive() and not runner_err
+    assert fail_waited_ok[0] and slow_waited_ok[0]
     assert finished.is_set(), "local pool returned without waiting for in-flight local worker"
+    assert order == ["slow_done", "pool_exited"]
+
+
+def test_voice_dispatch_counts_follow_workers_for_local_and_eleven_concurrency_for_paid(monkeypatch, tmp_path):
+    """Regression test for make.py dispatch policy: local dispatches words.WORKERS at once;
+    ElevenLabs dispatches words.ELEVEN_CONCURRENCY regardless of words.WORKERS (1 or 10)."""
+    spuds = words.parse_voice("elevenlabs")
+    orig_tpe = make.ThreadPoolExecutor
+    dummy_spoken = words.Spoken(np.zeros(240, np.float32), (0.0,), (0.01,))
+
+    for workers_n in (1, 10):
+        monkeypatch.setattr(words, "WORKERS", workers_n)
+        for label, voice, want in (("local", words.LOCAL, workers_n), ("elevenlabs", spuds, words.ELEVEN_CONCURRENCY)):
+            n_tasks = max(workers_n, words.ELEVEN_CONCURRENCY) + 2
+
+            # 1. Speaker.pool() (used by staged -> lint, score, sheet, still)
+            seen_max_workers = []
+
+            class SpyTPE(orig_tpe):
+                def __init__(self, max_workers=None, *a, **k):
+                    seen_max_workers.append(max_workers)
+                    super().__init__(max_workers, *a, **k)
+
+            barrier = threading.Barrier(want)
+            lk = threading.Lock()
+            state = {"active": 0, "peak": 0, "entered": 0}
+
+            def fake_speak_pool(text, ws, keep, *, on_miss=None, use_index=True, **kw):
+                with lk:
+                    idx = state["entered"]
+                    state["entered"] += 1
+                    state["active"] += 1
+                    state["peak"] = max(state["peak"], state["active"])
+                try:
+                    if idx < want:
+                        barrier.wait(timeout=30.0)
+                    return dummy_spoken
+                finally:
+                    with lk:
+                        state["active"] -= 1
+
+            with monkeypatch.context() as mp:
+                mp.setattr(make, "ThreadPoolExecutor", SpyTPE)
+                mp.setattr(words, "speak", fake_speak_pool)
+                sp = make.Speaker(folder.Folder(tmp_path / f"pool_{label}_{workers_n}"), voice)
+                with sp.pool() as submit:
+                    assert seen_max_workers == [want], (label, workers_n, seen_max_workers)
+                    futs = [submit(f"Sentence {i}.") for i in range(n_tasks)]
+                    results = [f.result() for f in futs]
+            assert len(results) == n_tasks
+            assert state["peak"] == want, (label, workers_n, state)
+
+            # 2. Film voice workers (used by make, render, redo)
+            barrier2 = threading.Barrier(want)
+            lk2 = threading.Lock()
+            state2 = {"active": 0, "peak": 0, "entered": 0}
+
+            def fake_speak_film(text, ws, keep, *, on_miss=None, use_index=True, **kw):
+                with lk2:
+                    idx = state2["entered"]
+                    state2["entered"] += 1
+                    state2["active"] += 1
+                    state2["peak"] = max(state2["peak"], state2["active"])
+                try:
+                    if idx < want:
+                        barrier2.wait(timeout=30.0)
+                    return dummy_spoken
+                finally:
+                    with lk2:
+                        state2["active"] -= 1
+
+            async def run_film():
+                asyncio.get_running_loop().set_default_executor(orig_tpe(max_workers=32))
+                film = make.Film(tmp_path / f"film_{label}_{workers_n}", voice)
+                try:
+                    assert len(film.voices) == want, (label, workers_n, len(film.voices))
+                    futs = [film.say(1, f"Sentence {i}.") for i in range(n_tasks)]
+                    got = await asyncio.gather(*futs)
+                    assert len(got) == n_tasks
+                finally:
+                    film.close()
+                    for v in film.voices:
+                        v.cancel()
+                    await asyncio.gather(*film.voices, return_exceptions=True)
+
+            with monkeypatch.context() as mp:
+                mp.setattr(words, "speak", fake_speak_film)
+                asyncio.run(run_film())
+            assert state2["peak"] == want, (label, workers_n, state2)
 
 
 # --- previous_text across chapters, repeated sentences, term marks, all paths, and rewrites ---------------
