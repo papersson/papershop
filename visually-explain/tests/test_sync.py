@@ -35,6 +35,7 @@ from film.direction import (
     DiagramId,
     Direction,
     Exit,
+    Hold,
     InstanceName,
     Light,
     LightInDiagram,
@@ -311,9 +312,14 @@ def _patch_make_runtime(
 # 0. REFUSAL_IDS registration --------------------------------------------------------------------
 
 def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
-    for rid in sync.SYNC_IDS | {"lit_empty_label"}:
+    refusal_sync_ids = sync.SYNC_IDS - set(sync.LINT_ONLY_SYNC_IDS)
+    for rid in refusal_sync_ids | {"lit_empty_label"}:
         assert rid in story.REFUSAL_IDS
         assert story.REFUSAL_IDS[rid].endswith(".")
+    for rid, desc in sync.LINT_ONLY_SYNC_IDS.items():
+        assert rid in sync.SYNC_IDS
+        assert rid not in story.REFUSAL_IDS
+        assert desc.endswith(".")
     assert list(story.REFUSAL_IDS) == sorted(story.REFUSAL_IDS)
     assert hasattr(sync, "SyncFinding")
     assert not hasattr(sync, "TrialFinding")
@@ -1841,3 +1847,378 @@ def test_review9_separated_units_and_leading_plus_and_scientific_notation() -> N
         ("unshown_value", 4),
         ("unshown_value", 5),
     ]
+
+
+# 8. Brief A6: boxed part values, non-label value routing, wordless_label, legacy parity ---------
+
+def _stage_fixture_dir(root: Path, *, text_min: int | None = None) -> list[lint.Seen]:
+    f = make.Folder(root)
+    floor = stage.read_floor(root) if text_min is None else text_min
+    plan, chs, draw_raw = make.from_disk(f, text_min=floor)
+    drawings: dict[str, cast.Drawing] = {
+        mid: screens.drawing(sc) for mid, sc in plan.screens.items()
+    }
+    for mid, txt in draw_raw.items():
+        if mid not in drawings and mid in plan.cast:
+            drawings[mid] = f.drawing(txt, plan.cast[mid])
+    look = cast.look(plan)
+    seens: list[lint.Seen] = []
+    start = 0.0
+    for ch_n in sorted(chs):
+        ch, _ = chs[ch_n]
+        sp = [_speak(s) for s in ch.sentences]
+        tl = stage.stage(ch, plan, drawings, sp, look, text_min=floor, allow_shortfall=True)
+        seens.append(lint.Seen(plan, ch, tl, drawings, start, sp, text_min=floor))
+        start += tl.seconds
+    return seens
+
+
+def test_vector_search_score_inside_pill_and_nothing_under_card() -> None:
+    """In the 48 px `vector-search` fixture, `doc_a.score_tag (0.96)` sets `0.96` centred inside
+    the pill at >= 48 px, draws nothing under the card for it, and sync checks treat it as filled."""
+    root = FIXTURES / "sync" / "vector-search"
+    seens = _stage_fixture_dir(root)
+    s2 = seens[1]
+    assert s2.text_min == stage.FLOOR
+    doc_a = next(a for a in s2.tl.tracks if a.id == "doc_a")
+    d_doc_a = s2.drawings["doc_a"]
+
+    # Sentence 8 ("No word gets compared anywhere in that sum.") holds doc_a unpointed with 0.96 visible.
+    t_hold = s2.tl.sentences[7][1] - 0.1
+    frame_i = round(t_hold * stage.FPS)
+    svg = stage.frame(s2.tl, s2.drawings, frame_i)
+    texts = lint.read(svg)[0]
+    scores = [x for x in texts if x[0] == "0.96"]
+    assert len(scores) == 1, f"expected single 0.96 text inside pill, got {scores}"
+    _, tx, ty, tw, th, tf = scores[0]
+    assert tf >= stage.FLOOR - 0.5
+
+    # Text box must lie strictly inside `doc_a.score_tag`'s screen box (in the view).
+    actor_box = stage.place(doc_a, t_hold)
+    pill_stage_box = lint.part_box(d_doc_a, "score_tag", actor_box)
+    pill_view_box = lint.view(s2.tl, t_hold, pill_stage_box)
+    assert lint.inside((tx, ty, tw, th), pill_view_box, slack=2.0), (
+        f"score box {(tx, ty, tw, th)} not inside pill box {pill_view_box}"
+    )
+
+    # Nothing is drawn under `doc_a` for 0.96.
+    card_view_box = lint.view(s2.tl, t_hold, actor_box)
+    assert ty + th <= card_view_box[1] + card_view_box[3] + 1.0
+
+    # Sync checks see 0.96 inside score_tag and report no empty-container / wordless_part fault.
+    assert not any(
+        who == "doc_a.score_tag"
+        for _, _, _, who, _ in sync.lit_empty_container_faults(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
+    )
+    assert not any(f.who == "doc_a.score_tag" for f in sync.wordless_part(seens))
+    rows = sync.sentence_texts([s2])
+    assert "0.96" in rows[6]["texts"]
+    assert "0.96" in rows[11]["texts"]
+
+
+def test_hash_table_chain_entries_hold_their_words() -> None:
+    """In the 48 px `hash-table` fixture, `chain.first_entry (dog)` and `chain.second_entry (owl)`
+    render `dog` and `owl` inside their inner entry field boxes at >= 48 px, never outside."""
+    root = FIXTURES / "sync" / "hash-table"
+    seens = _stage_fixture_dir(root)
+    s2 = seens[1]
+    assert s2.text_min == stage.FLOOR
+    chain_a = next(a for a in s2.tl.tracks if a.id == "chain")
+    d_chain = s2.drawings["chain"]
+
+    # Sentence 10 ("The bucket just keeps both keys together.") shows both entries unpointed.
+    t_both = s2.tl.sentences[9][1] - 0.1
+    svg = stage.frame(s2.tl, s2.drawings, round(t_both * stage.FPS))
+    texts = lint.read(svg)[0]
+    chain_box = stage.place(chain_a, t_both)
+    k = chain_box[2] / d_chain.box[2]
+
+    for part_name, word in (("first_entry", "dog"), ("second_entry", "owl")):
+        pb = stage._part_box(d_chain, part_name)
+        assert pb is not None, f"expected inner box for {part_name}"
+        bx, by, bw, bh = pb.box
+        inner_stage: stage.Box = (
+            chain_box[0] + (bx - d_chain.box[0]) * k,
+            chain_box[1] + (by - d_chain.box[1]) * k,
+            bw * k,
+            bh * k,
+        )
+        inner_view = lint.view(s2.tl, t_both, inner_stage)
+        # Note `owl` also appears on `key_tag`; check that one `owl` lies strictly inside `second_entry`'s box
+        # and no copy sits outside `chain` beside `first_entry`/`second_entry`.
+        inside_hits = [
+            x for x in texts
+            if x[0] == word and lint.inside((x[1], x[2], x[3], x[4]), inner_view, slack=20.0)
+        ]
+        assert len(inside_hits) == 1, f"expected {word!r} inside {part_name} box {inner_view}, got {texts}"
+        assert inside_hits[0][5] >= stage.FLOOR - 0.5
+
+    assert not any(f.who.startswith("chain.") for f in sync.wordless_part(seens))
+    assert not any(
+        who.startswith("chain.")
+        for _, _, _, who, _ in sync.lit_empty_container_faults(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
+    )
+
+
+def test_boxed_part_closed_pill_path_and_overflow_hides_box() -> None:
+    """In a 48 px film: a closed pill `<path>` holds a fitting value centred inside it; a value
+    that does not fit at 48 px goes beside the part and the empty box is hidden."""
+    pill_path_drawing = """\
+# drawn for: night
+part body pivot 100 100
+ rect 20 20 160 160 r10 f=accent2 s=ink
+end
+part words pivot 100 72
+ label 32 42 136 56
+end
+part pill_badge pivot 100 132
+ path M50 116 L150 116 A16 16 0 0 1 150 148 L50 148 A16 16 0 0 1 50 116 Z s=ink
+end
+part tiny_box pivot 100 166
+ rect 82 158 36 16 r8 s=ink
+end
+pose show
+pose lit | body f=accent | words y=-4
+"""
+    plan = story.Plan(
+        "Pill and overflow",
+        "Fitting values go inside; overflowing values go beside and hide the empty box.",
+        "score 0.96, long 12345678901234",
+        "| precise",
+        {
+            "card": story.Member(
+                "card", 'a card "item"', ("words", "pill_badge", "tiny_box"), ("show", "lit"), "medium"
+            ),
+        },
+        {},
+        (story.Head(1, "Boxed values.", (), "card", "card"),),
+    )
+    drawings = {"card": cast.parse_drawing(pill_path_drawing, plan.cast["card"])}
+
+    # 1. Closed pill path holds "0.96" centred inside at >= 48 px.
+    ch_fit = story.Chapter(
+        1,
+        ("fit",),
+        (
+            _sent("The score is 0.96.", 0, Light(_inst("card"), PartName("pill_badge"), "0.96")),
+            _sent("It stays inside the pill.", 0, Hold()),
+        ),
+    )
+    seens_fit = _stage_film(plan, [ch_fit], drawings, text_min=stage.FLOOR, look=cast.look(plan))
+    s_fit = seens_fit[0]
+    t_fit = s_fit.tl.sentences[1][1] - 0.1
+    svg_fit = stage.frame(s_fit.tl, drawings, round(t_fit * stage.FPS))
+    card_a = next(a for a in s_fit.tl.tracks if a.id == "card")
+    pill_box = lint.view(s_fit.tl, t_fit, lint.part_box(drawings["card"], "pill_badge", stage.place(card_a, t_fit)))
+    hits = [x for x in lint.read(svg_fit)[0] if x[0] == "0.96"]
+    assert len(hits) == 1
+    assert hits[0][5] >= stage.FLOOR - 0.5
+    assert lint.inside((hits[0][1], hits[0][2], hits[0][3], hits[0][4]), pill_box, slack=2.0)
+    assert "<path " in svg_fit  # the pill path is visible because it holds "0.96"
+
+    # 2. A 14-char value in `tiny_box` (36x16) cannot fit at 48 px -> goes beside, and `tiny_box` rect is hidden.
+    ch_over = story.Chapter(
+        1,
+        ("overflow",),
+        (
+            _sent("The code is 12345678901234.", 0, Light(_inst("card"), PartName("tiny_box"), "12345678901234")),
+            _sent("It sits beside the card.", 0, Hold()),
+        ),
+    )
+    seens_over = _stage_film(plan, [ch_over], drawings, text_min=stage.FLOOR, look=cast.look(plan))
+    s_over = seens_over[0]
+    t_over = s_over.tl.sentences[1][1] - 0.1
+    svg_over = stage.frame(s_over.tl, drawings, round(t_over * stage.FPS))
+    over_hits = [x for x in lint.read(svg_over)[0] if x[0] == "12345678901234"]
+    assert len(over_hits) == 1
+    assert over_hits[0][5] >= stage.FLOOR - 0.5
+    # `tiny_box`'s `<rect x="82" y="158" width="36" height="16" .../>` must be hidden (not drawn empty).
+    assert 'x="82" y="158" width="36" height="16"' not in svg_over
+
+
+def test_non_label_part_value_keeps_label_words() -> None:
+    """In a 48 px film, writing a value to a non-label part (including `query.point` or a parent
+    container part wrapping `label`) leaves the label's earlier words intact and places the new
+    value beside that part."""
+    root = FIXTURES / "sync" / "vector-search"
+    f_vs = make.Folder(root)
+    plan_vs, _, draw_vs_raw = make.from_disk(f_vs, text_min=stage.FLOOR)
+    d_query = f_vs.drawing(draw_vs_raw["query"], plan_vs.cast["query"])
+    drawings_q = {"query": d_query}
+    plan_q = story.Plan(
+        plan_vs.title,
+        plan_vs.rule,
+        plan_vs.example,
+        plan_vs.look,
+        {"query": plan_vs.cast["query"]},
+        {},
+        (story.Head(1, "Query point.", (), "query", "query"),),
+    )
+    ch_q = story.Chapter(
+        1,
+        ("keep label",),
+        (
+            _sent("The search box holds fix flat tyre.", 0, Pose(_inst("query"), PoseName("card"), "fix flat tyre")),
+            _sent(
+                "The query becomes 0.8 and 0.6.",
+                0,
+                Pose(_inst("query"), PoseName("plotted")),
+                Light(_inst("query"), PartName("point"), "0.8, 0.6"),
+            ),
+            _sent("Both stay visible together.", 0, Hold()),
+        ),
+    )
+    seens_q = _stage_film(plan_q, [ch_q], drawings_q, text_min=stage.FLOOR, look=cast.look(plan_q))
+    s_q = seens_q[0]
+    t_end = s_q.tl.sentences[2][1] - 0.1
+    q_actor = next(a for a in s_q.tl.tracks if a.id == "query")
+    assert stage._label_words(q_actor, t_end, d_query, text_min=stage.FLOOR)[0] == "fix flat tyre"
+    assert any(p == "point" and v == "0.8, 0.6" for p, v, _ in stage._part_words(q_actor, t_end, d_query, text_min=stage.FLOOR))
+    texts = [x[0] for x in lint.read(stage.frame(s_q.tl, drawings_q, round(t_end * stage.FPS)))[0]]
+    assert "fix flat tyre" in texts and "0.8, 0.6" in texts
+
+    # Parent container part (`card`) wrapping `words` (`label`) must also not overwrite `words`'s label in 48 px films.
+    nested_drawing = """\
+# drawn for: night
+part card pivot 100 100
+ rect 16 32 168 136 r8 f=accent2
+ part words pivot 100 100
+  label 28 60 144 64
+ end
+end
+pose show
+pose lit | card f=accent s=1.05
+"""
+    plan_n = story.Plan(
+        "Nested",
+        "Outer part value does not replace inner label.",
+        "0.8, 0.6",
+        "| precise",
+        {"q": story.Member("q", "the query card", ("card", "words"), ("show", "lit"), "medium")},
+        {},
+        (story.Head(1, "Nested.", (), "q", "q"),),
+    )
+    d_n = {"q": cast.parse_drawing(nested_drawing, plan_n.cast["q"])}
+    ch_n = story.Chapter(
+        1,
+        ("nested",),
+        (
+            _sent("The card holds fix flat tyre.", 0, Light(_inst("q"), PartName("words"), "fix flat tyre")),
+            _sent("Its coordinates are 0.8 and 0.6.", 0, Light(_inst("q"), PartName("card"), "0.8, 0.6")),
+            _sent("Both stay visible.", 0, Hold()),
+        ),
+    )
+    seens_n = _stage_film(plan_n, [ch_n], d_n, text_min=stage.FLOOR, look=cast.look(plan_n))
+    s_n = seens_n[0]
+    t_n = s_n.tl.sentences[2][1] - 0.1
+    a_n = next(a for a in s_n.tl.tracks if a.id == "q")
+    assert stage._label_words(a_n, t_n, d_n["q"], text_min=stage.FLOOR)[0] == "fix flat tyre"
+    assert any(p == "card" and v == "0.8, 0.6" for p, v, _ in stage._part_words(a_n, t_n, d_n["q"], text_min=stage.FLOOR))
+
+
+def test_wordless_label_on_vector_search_ch2_and_flag_and_non_findings(monkeypatch) -> None:
+    """`wordless_label` fires on `vector-search` chapter 2's `query` with chapter-inheritance repair,
+    is guarded behind `sync.REFUSE_WORDLESS_LABEL` (False by default), and skips hidden labels,
+    not-yet-entered / exited members, and windows."""
+    root = FIXTURES / "sync" / "vector-search"
+    seens = _stage_fixture_dir(root)
+
+    found = sync.wordless_label(seens)
+    assert [(f.chapter, f.who, f.rule, f.lint_only) for f in found] == [
+        (2, "query", "wordless_label", True),
+    ]
+    msg = found[0].says + "; " + found[0].fix
+    assert "query" in msg
+    assert "a chapter does not inherit the last chapter's values" in msg
+    assert "> query.words (fix flat tyre)" in msg
+    assert "plan's cast line" in msg
+
+    # Behind REFUSE_WORDLESS_LABEL: False by default -> no refusal; True -> refuses with id `wordless_label`.
+    assert sync.REFUSE_WORDLESS_LABEL is False
+    s2 = seens[1]
+    assert not any(
+        r.id == "wordless_label"
+        for r in sync.chapter_refusals(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
+    )
+    with monkeypatch.context() as m:
+        m.setattr(sync, "REFUSE_WORDLESS_LABEL", True)
+        refs_on = sync.chapter_refusals(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
+        wl_refs = [r for r in refs_on if r.id == "wordless_label"]
+        assert len(wl_refs) == 1
+        assert "query" in wl_refs[0].reason
+        assert "a chapter does not inherit the last chapter's values" in wl_refs[0].reason
+
+    # Non-findings: hidden label in pose, mid-sentence arrival / already-exited member, and a window.
+    hidden_lbl_drawing = """\
+# drawn for: night
+part body pivot 100 100
+ rect 20 30 160 140 r8 f=accent2 s=ink
+end
+part words pivot 100 100 hidden
+ label 32 70 136 60
+end
+pose closed
+pose open | body f=accent | words o=1
+"""
+    plan_nf = story.Plan(
+        "Non findings",
+        "Hidden labels, partial-sentence arrivals, exited members, and windows are not wordless_label.",
+        "value 7",
+        "| precise",
+        {
+            "card": story.Member("card", "a box", ("words",), ("closed", "open"), "medium"),
+            "other": story.Member("other", "another box", ("words",), ("plain", "lit"), "medium"),
+        },
+        {},
+        (story.Head(1, "NF.", (), "card", "card"),),
+    )
+    d_nf = {
+        "card": cast.parse_drawing(hidden_lbl_drawing, plan_nf.cast["card"]),
+        "other": cast.parse_drawing(CARD_DRAWING.replace("part face", "part words").replace("face y=-10", "words y=-10"), plan_nf.cast["other"]),
+    }
+    ch_nf = story.Chapter(
+        1,
+        ("non findings",),
+        (
+            # `card` has its label hidden in `closed` -> NOT a finding.
+            _sent("The closed box waits quietly on stage.", 0, Pose(_inst("card"), PoseName("closed"))),
+            # `other` enters late in sentence 2 (cue=6) and immediately leaves at beat end -> not visible whole sentence.
+            _sent(
+                "Only near the very end does it arrive.",
+                0,
+                Pose(_inst("other"), PoseName("plain"), cue=7),
+                Exit(_inst("other"), cue=7),
+            ),
+        ),
+    )
+    seens_nf = _stage_film(plan_nf, [ch_nf], d_nf, text_min=stage.FLOOR, look=cast.look(plan_nf))
+    assert sync.wordless_label(seens_nf) == []
+
+    # Application window fixture (`loan`) is never flagged as `wordless_label`.
+    loan_seens = _stage_fixture_dir(FIXTURES / "loan")
+    assert sync.wordless_label(loan_seens) == []
+
+
+def test_folder_without_floor_txt_renders_identically_to_legacy_pins(tmp_path) -> None:
+    """A folder without `floor.txt` renders byte-for-byte identically to pinned legacy frames,
+    and places part values in legacy outside pills rather than inside boxes."""
+    import shutil
+    from test_ways import BEFORE, digest
+
+    for name in ("hash", "closure", "loan", "fridge", "tcp"):
+        assert digest(name) == BEFORE[name], f"{name} drifted without floor.txt"
+
+    # Copy `vector-search` without `floor.txt` -> legacy mode places `0.96` outside `score_tag`.
+    legacy_vs = tmp_path / "vector-search-legacy"
+    shutil.copytree(FIXTURES / "sync" / "vector-search", legacy_vs)
+    (legacy_vs / stage.FLOOR_FILE).unlink()
+    seens_leg = _stage_fixture_dir(legacy_vs)
+    s2_leg = seens_leg[1]
+    assert s2_leg.text_min == stage.TEXT_MIN
+    t_hold = s2_leg.tl.sentences[7][1] - 0.1
+    svg_leg = stage.frame(s2_leg.tl, s2_leg.drawings, round(t_hold * stage.FPS))
+    doc_a = next(a for a in s2_leg.tl.tracks if a.id == "doc_a")
+    pill_box = lint.view(s2_leg.tl, t_hold, lint.part_box(s2_leg.drawings["doc_a"], "score_tag", stage.place(doc_a, t_hold)))
+    scores = [x for x in lint.read(svg_leg)[0] if x[0] == "0.96"]
+    assert len(scores) == 1
+    assert not lint.inside((scores[0][1], scores[0][2], scores[0][3], scores[0][4]), pill_box, slack=2.0)

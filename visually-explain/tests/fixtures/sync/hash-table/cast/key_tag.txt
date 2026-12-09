@@ -1,0 +1,11 @@
+# drawn for: night
+part tag pivot 100 100
+ curve 40 100 26 82 16 56 28 30 s=muted
+ poly 20 100 46 62 180 62 180 138 46 138 f=accent2 s=ink
+ circle 42 100 11 s=ink
+ circle 42 100 6 f=paper s=ink
+ label 62 78 112 44
+end
+pose alone
+pose fed_in | tag x=6 r=14
+pose matched | tag s=accent

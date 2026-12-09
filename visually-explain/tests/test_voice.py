@@ -1691,12 +1691,12 @@ def test_render_chapter_with_voice_change_is_refused(monkeypatch, tmp_path, capf
 # --- Decision 10: without --voice, prompt byte-identical to 3a2289d, fixture pins & sound unchanged -------
 
 def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch, tmp_path, capsys):
-    # 1. Writer's WHOLE chapter prompt is pinned: the voice adds nothing to it (re-pinned 9 Dec 2026, when the defaults and then the word-picture rules changed chapter.md)
+    # 1. Writer's WHOLE chapter prompt is pinned: the voice adds nothing to it (re-pinned 9 Dec 2026, after wordless_label rule added to chapter.md)
     plan = story.parse_plan(ONE_PLAN, 1)
     prompts = []
     monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
     writers.chapter(plan, 1, request="tag table")
-    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "fd90f5c13b27aa4c786187bcf3f18b6394fb502b9476a9da80b0f0748fda7005"
+    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "881846ad22f0a7d20996739c1f35da5d2a1a44df2204eed442898f5bc06b1e3e"
 
     # 2. Fixture films' pinned frames match suite's existing pins (test_ways.BEFORE)
     for name in ("hash", "closure", "loan"):

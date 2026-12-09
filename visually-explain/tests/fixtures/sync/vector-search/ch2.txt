@@ -1,0 +1,32 @@
+B The score is closeness of direction.
+S A search engine finds documents that mean what the query means, even with no shared words, by comparing their positions.
+> query.point (0.8, 0.6) @query
+S Each document gets a score against the query.
+> doc_a.point (0.6, 0.8) @document
+S The score is *cosine similarity*, which says how closely two vectors point the same way.
+> query -- doc_a @cosine
+S Vectors pointing together score high, and vectors pointing apart score low.
+> doc_b.point (0.8, -0.6) @apart
+
+B Multiply matching dimensions and add.
+S Our vectors all have length one, so we just multiply matching dimensions and add.
+> plane.scored @multiply
+S For the repair tip, that's 0.8 times 0.6, plus 0.6 times 0.8.
+> query.point (0.8, 0.6) @0.8
+> doc_a.point (0.6, 0.8) @plus
+S The total is 0.96.
+> doc_a.winner
+> doc_a.score_tag (0.96) @0.96
+S No word gets compared anywhere in that sum.
+> hold
+
+B The coffee note falls behind.
+S The coffee note shares the word flat, yet it scores only 0.28.
+> doc_b.passed_over @coffee
+> doc_b.point (0.28) @0.28
+S The shared word counts for nothing here, because only the positions matter.
+> doc_b.point @positions
+S The *nearest neighbor* is the document whose vector scores highest against the query's vector.
+> query.matched @nearest
+S The search returns the repair tip with 0.96, and the coffee note stays behind at 0.28.
+> doc_a.score_tag (0.96) @0.96#2

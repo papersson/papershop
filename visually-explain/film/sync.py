@@ -17,6 +17,9 @@ refusals use:
   becomes visible before the narration first names it (lint-only).
 - `wordless_part`: a drawing (`cast/*.txt`) or figure (`cast/*.svg`) part shaped to hold words
   is visible at some point in the film yet never holds words or a value (lint-only).
+- `wordless_label`: a drawing member declaring a `label` is visible for a whole sentence while its
+  label shows no words at any time in that sentence (lint finding, and refusal in `make`/`redo`
+  behind `REFUSE_WORDLESS_LABEL`).
 
 These checks live in their own module outside `film/pictures/stage.py` (which is part of
 `folder.FRAMES_CODE` and invalidates render caches).
@@ -61,14 +64,28 @@ if TYPE_CHECKING:
     from . import words
     from .lint import FindingDict, Seen
 
-type SyncRule = Literal["unshown_value", "named_offscreen", "shown_unnamed", "wordless_part"]
+type SyncRule = Literal[
+    "unshown_value",
+    "named_offscreen",
+    "shown_unnamed",
+    "wordless_part",
+    "wordless_label",
+]
+
+REFUSE_WORDLESS_LABEL: bool = False
 
 SYNC_IDS: frozenset[str] = frozenset({
     "unshown_value",
     "named_offscreen",
     "shown_unnamed",
     "wordless_part",
+    "wordless_label",
 })
+
+LINT_ONLY_SYNC_IDS: dict[str, str] = {
+    "shown_unnamed": "A named member, value-carrying part, or value appears on screen before the narration names it.",
+    "wordless_part": "A visible drawing or diagram part shaped to hold words never holds words or a value.",
+}
 
 VIS_FLOOR = 0.05  # opacity above which a member, part, or figure text counts as visible
 VALUE_BEAT_LEAD = 1  # sentences by which a displayed value may lead its first mention within the same beat
@@ -1994,11 +2011,11 @@ def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
             out.extend(_screen_texts_at(a, d.screen, t))
             continue
         # Drawing: label box words (standing name, copy instance name when `d.label` exists, or value),
-        # under-member value pills (only when `d.label is None`), part value pills, and numbered-part digits.
+        # under-member value pills (only when `d.label is None`), part values (inside a box or beside), and numbered-part digits.
         if d.label is not None:
             lbl_part = d.label[0]
             if stage._rendered_opacity(a, t, d, lbl_part) > VIS_FLOOR:
-                lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d)
+                lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d, text_min=s.text_min)
                 if a.name is not None:
                     name_src = (
                         f"{a.id}.{lbl_part} copy label"
@@ -2016,9 +2033,11 @@ def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
             for s_t, e_t, val in a.values:
                 if val and s_t - stage.FADE < t < e_t + stage.FADE and stage._window(t, s_t, e_t) > VIS_FLOOR:
                     out.append((val, f"{a.id} value"))
-        for part, val, u in stage._part_words(a, t, d):
-            if val and u > 0.0:
-                out.append((val, f"{a.id}.{part} value"))
+        for pl in stage._part_value_placements(a, t, d, stage.place(a, t), s.text_min):
+            if pl.text and pl.u > 0.0:
+                if pl.inside and stage._rendered_opacity(a, t, d, pl.part) <= VIS_FLOOR:
+                    continue
+                out.append((pl.text, f"{a.id}.{pl.part} value"))
         numbered = [p for p in d.nesting if (m := stage.PIECE.match(p)) is not None and m[2].isdigit()]
         if len(numbered) > 1:
             # Matches `stage._member`: the renderer draws every numbered part's digit whenever the
@@ -2873,9 +2892,11 @@ def _part_shows_value_in(ref: _SentRef, member_id: str, part: str, val: str, sam
         for a in ref.seen.tl.tracks:
             if a.kind != "drawing" or a.member != member_id or stage.presence(a, t) <= VIS_FLOOR:
                 continue
-            for p, pval, u in stage._part_words(a, t, d):
-                if p == part and u > 0.0:
-                    if pval == val or (want_nums and extract_screen_numbers(pval) == want_nums):
+            for pl in stage._part_value_placements(a, t, d, stage.place(a, t), ref.seen.text_min):
+                if pl.part == part and pl.u > 0.0:
+                    if pl.inside and stage._rendered_opacity(a, t, d, part) <= VIS_FLOOR:
+                        continue
+                    if pl.text == val or (want_nums and extract_screen_numbers(pl.text) == want_nums):
                         return True
     return False
 
@@ -2937,7 +2958,7 @@ def _owner_texts_at(
         if owner_kind == "actor":
             if d.label is not None:
                 if stage._rendered_opacity(a, t, d, d.label[0]) > VIS_FLOOR:
-                    lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d)
+                    lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d, text_min=s.text_min)
                     if lbl_val and lbl_u > 0.5:
                         out.append(lbl_val)
                     elif lbl_name and a.name is None:
@@ -2947,17 +2968,19 @@ def _owner_texts_at(
                     if val and s_t - stage.FADE < t < e_t + stage.FADE and stage._window(t, s_t, e_t) > VIS_FLOOR:
                         out.append(val)
         else:  # owner_kind == "part"
-            if stage._in_label(d, part):
+            if stage._in_label_value(d, part, s.text_min):
                 if d.label is not None and stage._rendered_opacity(a, t, d, d.label[0]) > VIS_FLOOR:
-                    lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d)
+                    lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d, text_min=s.text_min)
                     if lbl_val and lbl_u > 0.5:
                         out.append(lbl_val)
                     elif lbl_name and a.name is None:
                         out.append(lbl_name)
             else:
-                for p, pval, u in stage._part_words(a, t, d):
-                    if p == part and pval and u > 0.0:
-                        out.append(pval)
+                for pl in stage._part_value_placements(a, t, d, stage.place(a, t), s.text_min):
+                    if pl.part == part and pl.text and pl.u > 0.0:
+                        if pl.inside and stage._rendered_opacity(a, t, d, part) <= VIS_FLOOR:
+                            continue
+                        out.append(pl.text)
     return out
 
 
@@ -3672,7 +3695,8 @@ def lit_empty_container_faults(
                     t_rep = min(t_show, s1)
                     if stage.presence(actor, t_show) <= 1e-6 or stage._rendered_opacity(actor, t_show, d, part_s) <= 1e-6:
                         continue
-                    if any(p == part_s and pval and u > 0.0 for p, pval, u in stage._part_words(actor, t_show, d)):
+                    placements = stage._part_value_placements(actor, t_show, d, stage.place(actor, t_show), timeline.text_min)
+                    if any(pl.part == part_s and pl.text and pl.u > 0.0 for pl in placements):
                         continue
                     line = change_lines.get((k, chg_idx), k + 1)
                     raw_line = change_raw.get((k, chg_idx))
@@ -3725,7 +3749,7 @@ def _drawing_part_ever_holds_words(
         d = ref.seen.drawings.get(member_id)
         if d is None or d.screen is not None:
             continue
-        is_lbl = stage._in_label(d, part)
+        is_lbl = stage._in_label_value(d, part, ref.seen.text_min)
         for t in all_samples[g]:
             if ref.seen.covered(t):
                 continue
@@ -3733,12 +3757,14 @@ def _drawing_part_ever_holds_words(
                 if a.kind != "drawing" or a.member != member_id or stage.presence(a, t) <= VIS_FLOOR:
                     continue
                 if is_lbl:
-                    lbl_name, lbl_val, _ = stage._label_words(a, t, d)
+                    lbl_name, lbl_val, _ = stage._label_words(a, t, d, text_min=ref.seen.text_min)
                     if lbl_name or lbl_val:
                         return True
                 else:
-                    for p, pval, u in stage._part_words(a, t, d):
-                        if p == part and pval and u > 0.0:
+                    for pl in stage._part_value_placements(a, t, d, stage.place(a, t), ref.seen.text_min):
+                        if pl.part == part and pl.text and pl.u > 0.0:
+                            if pl.inside and stage._rendered_opacity(a, t, d, part) <= VIS_FLOOR:
+                                continue
                             return True
     # Also respect a `Light(who, part, value)` with non-empty value on that part.
     for s in seens:
@@ -3891,6 +3917,112 @@ def wordless_part(seens: Sequence[Seen]) -> list[SyncFinding]:
     return out
 
 
+# Check 5: wordless_label ------------------------------------------------------------------------
+
+def _first_label_value_in(s: Seen, member_id: str, actor_id: str) -> str:
+    """Earliest non-empty label words shown on `actor_id` (or any actor of `member_id`) in `s`, or `''`."""
+    d = s.drawings.get(member_id)
+    if d is None or d.screen is not None or d.label is None:
+        return ""
+    cands = [a for a in s.tl.tracks if a.kind == "drawing" and a.id == actor_id]
+    if not cands:
+        cands = [a for a in s.tl.tracks if a.kind == "drawing" and a.member == member_id]
+    for a in cands:
+        vals = sorted(
+            [(st, v) for st, _, v in a.values if v]
+            + [(st, v) for st, _, p, v in a.points if v and stage._in_label_value(d, p, s.text_min)]
+        )
+        if vals:
+            return vals[0][1]
+        if a.name is not None and a.name != "":
+            return a.name
+    return ""
+
+
+def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
+    """Flag each drawing member with a declared `label` that is visible for a whole sentence while
+    its label shows no words (no standing words, no value) at any time in that sentence.
+
+    Not a finding: a label hidden in the pose shown; a member not yet entered or already gone; a window.
+    """
+    if not seens:
+        return []
+    refs = _film_sentences(seens)
+    if not refs:
+        return []
+    out: list[SyncFinding] = []
+    reported: set[tuple[int, str]] = set()
+    is_lint_only = not REFUSE_WORDLESS_LABEL
+    suffix = " (lint only)" if is_lint_only else ""
+
+    for ref in refs:
+        s = ref.seen
+        samples = _sentence_samples(ref)
+        if not samples or any(s.covered(t) for t in samples):
+            continue
+        for a in s.tl.tracks:
+            if a.kind != "drawing":
+                continue
+            key = (ref.chapter_n, a.id)
+            if key in reported:
+                continue
+            d = s.drawings.get(a.member)
+            if d is None or d.screen is not None or d.label is None:
+                continue
+            if not all(stage.presence(a, t) > VIS_FLOOR for t in samples):
+                continue
+            lbl_part = d.label[0]
+            if not all(stage._rendered_opacity(a, t, d, lbl_part) > VIS_FLOOR for t in samples):
+                continue
+            if any(
+                (lw := stage._label_words(a, t, d, text_min=s.text_min))[0] or lw[1]
+                for t in samples
+            ):
+                continue
+            reported.add(key)
+
+            prev_val = ""
+            has_earlier = False
+            for prev_s in seens:
+                if prev_s.ch.n < ref.chapter_n:
+                    has_earlier = True
+                    pv = _first_label_value_in(prev_s, a.member, a.id)
+                    if pv:
+                        prev_val = pv
+            inherited_cause = bool(prev_val) or (ref.chapter_n > 1 and not has_earlier)
+
+            sample_val = prev_val or "text"
+            if lbl_part:
+                cmd = f"> {a.id}.{lbl_part} ({sample_val})"
+            else:
+                member = s.plan.cast.get(a.member)
+                first_pose = member.poses[0] if member is not None and member.poses else "show"
+                cmd = f"> {a.id}.{first_pose} ({sample_val})"
+            inherit_note = (
+                " (a chapter does not inherit the last chapter's values)"
+                if inherited_cause
+                else ""
+            )
+            out.append(SyncFinding(
+                chapter=ref.chapter_n,
+                sentence=ref.global_idx + 1,
+                seconds=ref.film_t0,
+                rule="wordless_label",
+                who=a.id,
+                says=(
+                    f"`{a.id}` is visible for the whole sentence with its declared label showing no words"
+                    f"{inherit_note}{suffix}"
+                ),
+                fix=(
+                    f"write `{cmd}` at `{a.id}`'s first sentence in this chapter, "
+                    f"or quote `{a.member}`'s words in the plan's cast line"
+                ),
+                lint_only=is_lint_only,
+            ))
+
+    return out
+
+
 # Entry points -----------------------------------------------------------------------------------
 
 def _sentence_lines(text: str) -> dict[int, int]:
@@ -3914,7 +4046,8 @@ def chapter_refusals(
     text: str | None = None,
 ) -> list[story.Refusal]:
     """Return every word-picture refusal on a single staged chapter (`unshown_value`, `named_offscreen`,
-    and empty-container `lit_empty_label`), sorted by line number."""
+    empty-container `lit_empty_label`, and `wordless_label` when `REFUSE_WORDLESS_LABEL` is enabled),
+    sorted by line number."""
     from .lint import Seen as _Seen
 
     s = _Seen(plan, chapter, timeline, drawings, 0.0, list(spoken) if spoken is not None else None)
@@ -3937,6 +4070,12 @@ def chapter_refusals(
 
     for _, line, _, _, reason in lit_empty_container_faults(timeline, chapter, plan, drawings, spoken, text=text):
         refusals.append(story.Refusal(line, reason, "lit_empty_label"))
+
+    if REFUSE_WORDLESS_LABEL:
+        for f in wordless_label([s]):
+            line = sent_lines.get(f.sentence - 1, f.sentence)
+            reason = f"{f.says}; {f.fix}" if f.fix else f.says
+            refusals.append(story.Refusal(line, reason, "wordless_label"))
 
     refusals.sort(key=lambda r: (r.line, r.id))
     return refusals
@@ -3963,7 +4102,7 @@ def check_film(
     chapter: int | None = None,
     rules: frozenset[str] | None = None,
 ) -> list[SyncFinding]:
-    """Run selected (or all four) word-picture checks over a whole staged film, optionally filtered to one chapter."""
+    """Run selected (or all) word-picture checks over a whole staged film, optionally filtered to one chapter."""
     want = SYNC_IDS if rules is None else (rules & SYNC_IDS)
     found: list[SyncFinding] = []
     if "unshown_value" in want:
@@ -3974,6 +4113,8 @@ def check_film(
         found.extend(shown_unnamed(seens))
     if "wordless_part" in want:
         found.extend(wordless_part(seens))
+    if "wordless_label" in want:
+        found.extend(wordless_label(seens))
     if chapter is not None:
         found = [f for f in found if f.chapter == chapter]
     return sorted(found)

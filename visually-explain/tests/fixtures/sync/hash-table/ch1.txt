@@ -1,0 +1,54 @@
+B A hash table finds a key without looking at every entry.
+S A *hash table* finds a *key* without looking at every entry.
+> key_tag.alone (owl) @key
+S We don't search. We compute.
+> hold
+S The machine that computes is the *hash function*.
+> hasher.idle @machine
+S It turns a key into a number.
+> hasher.running @number
+S Your dictionary does this on every lookup.
+> hasher.idle @lookup
+
+B The function reads the letters.
+S The key goes in.
+> key_tag -> hasher.input_slot @in
+S The function reads each letter as its place in the alphabet.
+> hasher.running @reads
+S Owl is 15, 23 and 12.
+> hasher.running (15+23+12) @15
+S Those add up to 50.
+> hasher.running (50) @50
+S That's still just a big number.
+> hold
+
+B The modulo picks a bucket.
+S The table has eight *bucket*s, numbered 0 to 7.
+> table.filled @table
+S Other keys are already stored in them.
+> table.bucket_5 @stored
+S We need a number from 0 to 7.
+> table.bucket_0 @0
+S So we divide by 8 and keep the remainder.
+> hasher.running (50 mod 8) @divide
+S That's the *modulo*.
+> hasher.done (50 mod 8 = 2) @modulo
+S 50 modulo 8 is 2.
+> hasher.done (50 mod 8 = 2) @2
+
+B The lookup jumps to bucket 2.
+S Two is the bucket index.
+> table.bucket_2 @Two
+S The lookup for owl jumps straight to bucket 2.
+> key_tag.fed_in @straight
+> table.bucket_two_lit @bucket#2
+S It never visits the other seven.
+> table.bucket_7 @seven
+S One hash, one jump.
+> hasher.done @hash
+S Every other bucket stays untouched.
+> table.bucket_two_lit @untouched
+S We only look where the key can be.
+> table.bucket_2 @key
+S Whatever the table holds elsewhere doesn't matter.
+> table.bucket_two_lit @elsewhere

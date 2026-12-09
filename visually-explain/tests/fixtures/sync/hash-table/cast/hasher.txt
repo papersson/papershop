@@ -1,0 +1,35 @@
+# drawn for: night
+part hasher pivot 100 110
+ line 24 174 176 174 s=muted
+ rect 48 152 18 20 r3
+ rect 134 152 18 20 r3
+ rect 40 62 120 92 r10 f=accent2
+ rect 50 72 100 72 r6 s=muted
+ part gear_big pivot 92 108
+  ring 10 92 108 rect 88 82 8 9 r2
+  circle 92 108 22
+  circle 92 108 7
+  ring 4 92 108 line 92 101 92 90 s=muted
+ end
+ part gear_small pivot 130 90
+  ring 8 130 90 rect 127 75 6 6 r1
+  circle 130 90 12
+  circle 130 90 3
+ end
+ line 124 130 146 130 s=muted
+ circle 136 120 4
+ part input_slot pivot 100 36
+  poly 64 16 136 16 112 56 88 56
+  ellipse 100 16 36 5
+  line 92 40 108 40 s=muted
+  rect 84 54 32 10 r3
+ end
+ part output_chute pivot 174 146
+  rect 152 116 12 22 r3
+  poly 160 120 188 146 188 164 160 138
+  line 164 128 184 148 s=muted
+ end
+end
+pose idle
+pose running | input_slot y=6 | gear_big r=60 | gear_small r=-90
+pose done | gear_big r=120 | gear_small r=-180 | output_chute r=10 s=accent

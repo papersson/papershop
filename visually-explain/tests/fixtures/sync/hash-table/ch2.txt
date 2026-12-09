@@ -1,0 +1,40 @@
+B Owl's bucket is already taken.
+S A hash table finds a key without looking at every entry, because the hash function sends it to one bucket.
+> table.bucket_2 @bucket
+S Hashing never promises each key a bucket of its own.
+> hold
+S Dog was stored in bucket two already.
+> chain.first_entry (dog) @dog
+S Owl hashes there too.
+> key_tag.fed_in (owl) @owl
+S That's a *collision*: two keys that hash to the same bucket.
+> table.bucket_two_lit @collision
+
+B The bucket keeps both keys.
+S The table doesn't overwrite dog, and it doesn't hunt for another bucket.
+> chain.folded
+S It uses *chaining*: the bucket holds its entries as a short chain.
+> chain.compared @chain
+S Dog is the first entry.
+> chain.first_entry (dog) @first
+S Owl goes after it.
+> chain.second_entry (owl) @owl
+S The bucket just keeps both keys together.
+> hold
+
+B The lookup walks the chain.
+S The hash function already did the hard part.
+> hasher.done
+S Inside the bucket, the lookup walks the chain one entry at a time.
+> chain.first_entry @chain
+S It compares dog with owl.
+> chain.first_entry @dog
+S No match.
+> chain.compared
+S Then it compares owl with owl.
+> chain.second_entry @owl#2
+S Match.
+> chain.matched
+> key_tag.matched
+S Owl was found after two comparisons, and the other buckets were never opened.
+> hold

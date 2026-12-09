@@ -482,6 +482,365 @@ def _seats(d: cast.Drawing, part: str, guests: Sequence[tuple[float, float]], k:
     return out
 
 
+@dataclass(frozen=True)
+class _PartBox:
+    """An empty closed box inside a drawing part that can hold a value centred inside it."""
+    box: Box
+    shape_idx: int
+    fill: str
+    is_sole: bool
+
+
+@dataclass(frozen=True)
+class _BoxedPlacement:
+    """Placement decision for one active part value on a drawing."""
+    part: str
+    text: str
+    u: float
+    box: _PartBox | None
+    inside: bool
+    font_local: float
+
+
+def _point_in_poly(px: float, py: float, pts: Sequence[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(pts)
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        if (y0 > py) != (y1 > py):
+            denom = y1 - y0
+            if denom != 0.0 and px < x0 + (py - y0) * (x1 - x0) / denom:
+                inside = not inside
+    return inside
+
+
+def _sample_arc_py(
+    x0: float,
+    y0: float,
+    rx: float,
+    ry: float,
+    phi_deg: float,
+    large: bool,
+    sweep: bool,
+    x1: float,
+    y1: float,
+    steps: int = 8,
+) -> list[tuple[float, float]]:
+    if rx == 0.0 or ry == 0.0 or (x0 == x1 and y0 == y1):
+        return [(x1, y1)]
+    phi = math.radians(phi_deg)
+    cp, sp = math.cos(phi), math.sin(phi)
+    dx2, dy2 = (x0 - x1) / 2.0, (y0 - y1) / 2.0
+    x1p = cp * dx2 + sp * dy2
+    y1p = -sp * dx2 + cp * dy2
+    rx, ry = abs(rx), abs(ry)
+    lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+    if lam > 1.0:
+        s_lam = math.sqrt(lam)
+        rx *= s_lam
+        ry *= s_lam
+    rx2, ry2 = rx * rx, ry * ry
+    x1p2, y1p2 = x1p * x1p, y1p * y1p
+    num = max(0.0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2)
+    den = rx2 * y1p2 + ry2 * x1p2
+    coef = math.sqrt(num / den) if den > 0.0 else 0.0
+    if large == sweep:
+        coef = -coef
+    cxp = coef * rx * y1p / ry
+    cyp = -coef * ry * x1p / rx
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    cx = cp * cxp - sp * cyp + mx
+    cy = sp * cxp + cp * cyp + my
+    t0 = math.atan2((y1p - cyp) / ry, (x1p - cxp) / rx)
+    t1 = math.atan2((-y1p - cyp) / ry, (-x1p - cxp) / rx)
+    dt = (t1 - t0) % (2.0 * math.pi)
+    if not sweep:
+        dt = -((t0 - t1) % (2.0 * math.pi))
+    out: list[tuple[float, float]] = []
+    for k in range(1, steps + 1):
+        ang = t0 + dt * (k / steps)
+        ca, sa = math.cos(ang), math.sin(ang)
+        out.append((cx + cp * rx * ca - sp * ry * sa, cy + sp * rx * ca + cp * ry * sa))
+    return out
+
+
+def _closed_box_path(d_attr: str) -> Box | None:
+    """Bounding box of a single closed pill/rounded-box SVG path, or None if not a closed box path."""
+    s = d_attr.strip()
+    if not s or s[0] not in "Mm" or s[-1] not in "Zz":
+        return None
+    if len(re.findall(r"[Mm]", s)) != 1 or len(re.findall(r"[Zz]", s)) != 1:
+        return None
+    toks = cast.PATH.findall(s)
+    if not toks:
+        return None
+    heads = [i for i, tok in enumerate(toks) if tok.isalpha()]
+    pts: list[tuple[float, float]] = []
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    ctrl_x, ctrl_y = 0.0, 0.0
+    prev_cmd = ""
+    for i, j in zip(heads, [*heads[1:], len(toks)]):
+        cmd = toks[i]
+        up = cmd.upper()
+        arity = cast.ARITY.get(up, -1)
+        if arity < 0:
+            return None
+        try:
+            vals = [float(v) for v in toks[i + 1:j]]
+        except ValueError:
+            return None
+        if arity == 0:
+            if vals:
+                return None
+            if up == "Z":
+                cx, cy = sx, sy
+                prev_cmd = up
+            continue
+        if not vals or len(vals) % arity != 0:
+            return None
+        rel = cmd.islower()
+        for g in range(0, len(vals), arity):
+            ox, oy = (cx, cy) if rel else (0.0, 0.0)
+            if up == "M":
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                if g == 0:
+                    sx, sy = nx, ny
+                pts.append((nx, ny))
+                cx, cy = nx, ny
+            elif up == "L":
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                pts.append((nx, ny))
+                cx, cy = nx, ny
+            elif up == "H":
+                nx = ox + vals[g]
+                pts.append((nx, cy))
+                cx = nx
+            elif up == "V":
+                ny = oy + vals[g]
+                pts.append((cx, ny))
+                cy = ny
+            elif up == "Q":
+                qx, qy = ox + vals[g], oy + vals[g + 1]
+                nx, ny = ox + vals[g + 2], oy + vals[g + 3]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * cx + 2.0 * u * step * qx + step * step * nx,
+                        u * u * cy + 2.0 * u * step * qy + step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = qx, qy
+                cx, cy = nx, ny
+            elif up == "T":
+                qx, qy = (2.0 * cx - ctrl_x, 2.0 * cy - ctrl_y) if prev_cmd in ("Q", "T") else (cx, cy)
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * cx + 2.0 * u * step * qx + step * step * nx,
+                        u * u * cy + 2.0 * u * step * qy + step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = qx, qy
+                cx, cy = nx, ny
+            elif up == "C":
+                c1x, c1y = ox + vals[g], oy + vals[g + 1]
+                c2x, c2y = ox + vals[g + 2], oy + vals[g + 3]
+                nx, ny = ox + vals[g + 4], oy + vals[g + 5]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * u * cx + 3.0 * u * u * step * c1x + 3.0 * u * step * step * c2x + step * step * step * nx,
+                        u * u * u * cy + 3.0 * u * u * step * c1y + 3.0 * u * step * step * c2y + step * step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = c2x, c2y
+                cx, cy = nx, ny
+            elif up == "S":
+                c1x, c1y = (2.0 * cx - ctrl_x, 2.0 * cy - ctrl_y) if prev_cmd in ("C", "S") else (cx, cy)
+                c2x, c2y = ox + vals[g], oy + vals[g + 1]
+                nx, ny = ox + vals[g + 2], oy + vals[g + 3]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * u * cx + 3.0 * u * u * step * c1x + 3.0 * u * step * step * c2x + step * step * step * nx,
+                        u * u * u * cy + 3.0 * u * u * step * c1y + 3.0 * u * step * step * c2y + step * step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = c2x, c2y
+                cx, cy = nx, ny
+            elif up == "A":
+                rx, ry, phi_deg, flg_l, flg_s = vals[g], vals[g + 1], vals[g + 2], vals[g + 3], vals[g + 4]
+                nx, ny = ox + vals[g + 5], oy + vals[g + 6]
+                pts.extend(_sample_arc_py(cx, cy, rx, ry, phi_deg, bool(flg_l), bool(flg_s), nx, ny))
+                cx, cy = nx, ny
+            prev_cmd = up
+    if len(pts) < 3:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    w, h = max_x - min_x, max_y - min_y
+    if w <= 0.0 or h <= 0.0:
+        return None
+    area2 = 0.0
+    n = len(pts)
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        area2 += x0 * y1 - x1 * y0
+    if abs(area2) * 0.5 / (w * h) < 0.76:
+        return None
+    # Verify the inner 70% box corners lie inside the closed contour (rejects concave/notched shapes).
+    for ix, iy in (
+        (min_x + 0.15 * w, min_y + 0.15 * h),
+        (max_x - 0.15 * w, min_y + 0.15 * h),
+        (max_x - 0.15 * w, max_y - 0.15 * h),
+        (min_x + 0.15 * w, max_y - 0.15 * h),
+    ):
+        if not _point_in_poly(ix, iy, pts):
+            return None
+    return (min_x, min_y, w, h)
+
+
+def _elem_bbox(tag: str, at: dict[str, str]) -> Box | None:
+    """Axis-aligned bounding box of a single compiled drawing element in drawing units."""
+    nums_tr = [float(v) for v in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", at.get("transform", ""))]
+    m: _Affine = (
+        (nums_tr[0], nums_tr[1], nums_tr[2], nums_tr[3], nums_tr[4], nums_tr[5])
+        if len(nums_tr) == 6
+        else (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    )
+    f = lambda k: float(at.get(k, "0") or "0")
+    if tag == "rect":
+        x, y, w, h = f("x"), f("y"), f("width"), f("height")
+        xy = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    elif tag == "ellipse":
+        cx, cy, rx, ry = f("cx"), f("cy"), f("rx"), f("ry")
+        xy = [(cx - rx, cy - ry), (cx + rx, cy - ry), (cx + rx, cy + ry), (cx - rx, cy + ry)]
+    else:
+        raw_coords = at.get("points", "") + " " + re.sub(r"[Aa][^A-Za-z]*", " ", at.get("d", "")).translate(
+            str.maketrans("MLCQSTZHVmlcqstzhv", " " * 18)
+        )
+        v = [float(val) for val in re.findall(r"-?\d*\.?\d+", raw_coords)]
+        xy = list(zip(v[0::2], v[1::2]))
+    if not xy:
+        return None
+    tpts = [(m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]) for x, y in xy]
+    xs = [p[0] for p in tpts]
+    ys = [p[1] for p in tpts]
+    return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
+@functools.lru_cache(maxsize=512)
+def _part_box_from_frag(frag: str) -> _PartBox | None:
+    """Detect an empty closed box (a rect or closed pill path holding no other shape) in a leaf part fragment."""
+    if not frag or cast.PLACE.search(frag) is not None:
+        return None
+    raw_elems = re.findall(r"<(\w+) ([^>]*?)/>", frag)
+    if not raw_elems:
+        return None
+    bboxes: list[Box | None] = []
+    cands: list[tuple[int, Box, str]] = []
+    for idx, (tag, attrs) in enumerate(raw_elems):
+        at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
+        bboxes.append(_elem_bbox(tag, at))
+        if "transform" in at:
+            continue
+        if tag == "rect":
+            bx = float(at.get("x", "0") or "0")
+            by = float(at.get("y", "0") or "0")
+            bw = float(at.get("width", "0") or "0")
+            bh = float(at.get("height", "0") or "0")
+            if bw > 0.0 and bh > 0.0:
+                cands.append((idx, (bx, by, bw, bh), at.get("fill", "none")))
+        elif tag == "path":
+            pbox = _closed_box_path(at.get("d", ""))
+            if pbox is not None:
+                cands.append((idx, pbox, at.get("fill", "none")))
+    if len(raw_elems) == 1:
+        if len(cands) == 1:
+            idx0, box0, fill0 = cands[0]
+            if box0[2] >= 8.0 and box0[3] >= 6.0:
+                return _PartBox(box=box0, shape_idx=idx0, fill=fill0, is_sole=True)
+        return None
+
+    # Multi-shape leaf part (e.g. a chain entry card with an inner empty field box):
+    # look for a unique empty box enclosed by an outer frame with no other shape overlapping its interior.
+    qualifying: list[_PartBox] = []
+    for idx, (bx, by, bw, bh), fill in cands:
+        if bw < 24.0 or bh < 12.0 or bw < bh:
+            continue
+        inner: Box = (bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0)
+        has_enclosing = False
+        blocked = False
+        for j, ob in enumerate(bboxes):
+            if j == idx or ob is None:
+                continue
+            ox, oy, ow, oh = ob
+            if ox <= bx - 0.5 and oy <= by - 0.5 and ox + ow >= bx + bw + 0.5 and oy + oh >= by + bh + 0.5:
+                has_enclosing = True
+                continue
+            if _overlaps(inner, ob):
+                blocked = True
+                break
+        if has_enclosing and not blocked:
+            qualifying.append(_PartBox(box=(bx, by, bw, bh), shape_idx=idx, fill=fill, is_sole=False))
+    return qualifying[0] if len(qualifying) == 1 else None
+
+
+def _part_box(d: cast.Drawing, part: str) -> _PartBox | None:
+    """Return the empty closed box drawn for `part` (holding no other shape and no label), or None."""
+    if d.screen is not None or not part or part not in d.parts:
+        return None
+    if _in_label(d, part):
+        return None
+    return _part_box_from_frag(d.parts[part])
+
+
+def _box_font_size(box: Box, text: str) -> float:
+    """Font size in drawing units for `text` centred inside `box` with the stage's usual inner margin."""
+    _, _, bw, bh = box
+    return min(0.72 * bh, cast.FIT * bw / (cast.MONO * max(len(text), 1)))
+
+
+def _part_pose_scale(d: cast.Drawing, sh: dict[str, cast.Shift], part: str) -> float:
+    """Cumulative pose scale applied to `part` via its nesting chain."""
+    sc = 1.0
+    cur = part
+    while cur:
+        sc *= abs(sh.get(cur, cast.Shift()).scale)
+        cur = d.nesting.get(cur, "")
+    return sc
+
+
+def _part_value_placements(
+    a: Actor,
+    t: float,
+    d: cast.Drawing,
+    box: Box,
+    text_min: int,
+    sh: dict[str, cast.Shift] | None = None,
+) -> list[_BoxedPlacement]:
+    """Placement decision for every active part value on `a` at `t` (shared by renderer, layout check, and sync)."""
+    pws = _part_words(a, t, d, text_min=text_min)
+    if text_min <= TEXT_MIN or d.screen is not None or box[2] <= 0.0:
+        return [_BoxedPlacement(p, txt, u, None, False, 0.0) for p, txt, u in pws]
+    k = box[2] / d.box[2]
+    if sh is None:
+        sh = shifts(a, t, d)
+    out: list[_BoxedPlacement] = []
+    for p, txt, u in pws:
+        pb = _part_box(d, p)
+        if pb is None:
+            out.append(_BoxedPlacement(p, txt, u, None, False, 0.0))
+            continue
+        f_local = _box_font_size(pb.box, txt)
+        p_scale = _part_pose_scale(d, sh, p)
+        fits = f_local * k * p_scale >= text_min - 1e-6
+        out.append(_BoxedPlacement(p, txt, u, pb, fits, f_local if fits else 0.0))
+    return out
+
+
 def _said(
     d: cast.Drawing,
     part: str,
@@ -509,19 +868,26 @@ def _least(
     said: dict[str, str],
     *,
     value_font: int = VALUE_FONT,
+    text_min: int = TEXT_MIN,
 ) -> float:
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
     size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
+    def _part_word_box(drw: cast.Drawing, part_p: str, txt: str, scale_k: float) -> Box:
+        if text_min > TEXT_MIN and (pb := _part_box(drw, part_p)) is not None:
+            if _box_font_size(pb.box, txt) * scale_k >= text_min - 1e-6:
+                return pb.box
+        return _said(drw, part_p, txt, scale_k, value_font=value_font)
+
     k = 0.2
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
         placed = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [(g[1], g[2]) for g in guests], k))]
-        word_boxes: list[tuple[str | None, Box]] = [(None, _said(d, part, text, k, value_font=value_font)) for part, text in said.items()]
+        word_boxes: list[tuple[str | None, Box]] = [(None, _part_word_box(d, part, text, k)) for part, text in said.items()]
         for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in placed:  # a guest's own words, where it rests
             kg = bw * k / gd.box[2]
             word_boxes += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
-                           for x, y, w, h in (_said(gd, p, text, kg, value_font=value_font) for p, text in gsaid.items())]
+                           for x, y, w, h in (_part_word_box(gd, p, text, kg) for p, text in gsaid.items())]
         all_boxes: list[tuple[str | None, Box]] = [(g_id, b) for g_id, b, _ in placed] + word_boxes
         if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
                    for i, (g, p) in enumerate(all_boxes) for h, q in all_boxes[i + 1:]):
@@ -1024,6 +1390,8 @@ def _member_pill_boxes(
     values: Sequence[str],
     value_font: int,
     number_font: int,
+    *,
+    text_min: int = TEXT_MIN,
 ) -> list[Box]:
     """Screen-space boxes of pills and numbered-part digits drawn outside or over `d` at `box`."""
     if d.screen is not None or box[2] <= 0.0:
@@ -1034,6 +1402,9 @@ def _member_pill_boxes(
     for part, ptext in part_words.items():
         if not ptext or part not in d.parts:
             continue
+        if text_min > TEXT_MIN and (pb := _part_box(d, part)) is not None:
+            if _box_font_size(pb.box, ptext) * k >= text_min - 1e-6:
+                continue
         sx0, sy0, sw0, sh0 = _said(d, part, ptext, k, value_font=value_font)
         b0: Box = (box[0] + (sx0 - d.box[0]) * k, box[1] + (sy0 - d.box[1]) * k, sw0 * k, sh0 * k)
         flip = any(_overlaps(b0, q) for q in taken)
@@ -1075,19 +1446,26 @@ def _host_own_text_boxes(
     number_font: int,
     *,
     skip_label_parts: frozenset[str] = frozenset(),
+    text_min: int = TEXT_MIN,
 ) -> list[Box]:
-    """Screen-space boxes of a host's own texts (label, part pills, value pills, numbered-part digits)."""
-    out = _member_pill_boxes(d, box, part_words, values, value_font, number_font)
-    if (
-        d.screen is None
-        and d.label is not None
-        and has_label_words
-        and d.label[0] not in skip_label_parts
-        and box[2] > 0.0
-    ):
+    """Screen-space boxes of a host's own texts (label, part pills, boxed part values, value pills, numbered-part digits)."""
+    out = _member_pill_boxes(d, box, part_words, values, value_font, number_font, text_min=text_min)
+    if d.screen is None and box[2] > 0.0:
         k = box[2] / d.box[2]
-        _, lx, ly, lw, lh = d.label
-        out.append((box[0] + (lx - d.box[0]) * k, box[1] + (ly - d.box[1]) * k, lw * k, lh * k))
+        if text_min > TEXT_MIN:
+            for part, ptext in part_words.items():
+                if not ptext or part not in d.parts or part in skip_label_parts:
+                    continue
+                if (pb := _part_box(d, part)) is not None and _box_font_size(pb.box, ptext) * k >= text_min - 1e-6:
+                    bx, by, bw, bh = pb.box
+                    out.append((box[0] + (bx - d.box[0]) * k, box[1] + (by - d.box[1]) * k, bw * k, bh * k))
+        if (
+            d.label is not None
+            and has_label_words
+            and d.label[0] not in skip_label_parts
+        ):
+            _, lx, ly, lw, lh = d.label
+            out.append((box[0] + (lx - d.box[0]) * k, box[1] + (ly - d.box[1]) * k, lw * k, lh * k))
     return out
 
 
@@ -1655,7 +2033,7 @@ def timeline_faults(
                             _hidden_reason(who, part_s, cur_pose, member, d, offending, cue_sfx),
                         ))
                     if d.screen is None and _in_label(d, part_s):
-                        label_name, _, _ = _label_words(actor, t_show, d)
+                        label_name, _, _ = _label_words(actor, t_show, d, text_min=timeline.text_min)
                         if not label_name:
                             extra = (
                                 " (a value naming a later chapter's term is withheld until that chapter)"
@@ -2000,13 +2378,42 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                         s_part = sh.get(pid, cast.Shift())
                         m = _mul_affine(m, _shift_matrix(s_part, d.pivots[pid]))
                         part_op *= max(0.0, s_part.opacity)
-                    lw_name, lw_val, lw_u = _label_words(a, t, d)
+                    lw_name, lw_val, lw_u = _label_words(a, t, d, text_min=tl.text_min)
                     if lw_name and op * part_op > 0.05:
                         scale_m = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
                         for lbox, lf in _label_local_boxes(d.label, lw_name, lw_val, lw_u):
                             add_text("label", a.id, box, _transform_box(m, lbox), lf * scale_m)
 
-                for part, ptext, pu_in in _part_words(a, t, d):
+                for pl in _part_value_placements(a, t, d, box, tl.text_min, sh):
+                    part, ptext, pu_in = pl.part, pl.text, pl.u
+                    pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
+                    o = rest if "strong" in tl.look.ways and point and pu <= 0 else op
+                    if pl.inside and pl.box is not None:
+                        chain_pv: list[str] = []
+                        cur_pv = part
+                        while cur_pv:
+                            chain_pv.append(cur_pv)
+                            cur_pv = d.nesting.get(cur_pv, "")
+                        chain_pv.reverse()
+                        m_pv: _Affine = (k, 0.0, 0.0, k, box[0] - d.box[0] * k, box[1] + rise - d.box[1] * k)
+                        part_op_pv = 1.0
+                        for pid_pv in chain_pv:
+                            s_pv = sh.get(pid_pv, cast.Shift())
+                            m_pv = _mul_affine(m_pv, _shift_matrix(s_pv, d.pivots[pid_pv]))
+                            part_op_pv *= max(0.0, s_pv.opacity)
+                        if o * part_op_pv * pu_in > 0.05:
+                            bx_p, by_p, bw_p, bh_p = pl.box.box
+                            f_pv = pl.font_local
+                            tw_pv = len(ptext) * cast.MONO * f_pv
+                            lbox_pv: Box = (
+                                bx_p + bw_p / 2.0 - tw_pv / 2.0,
+                                by_p + bh_p / 2.0 + 0.36 * f_pv - 0.72 * f_pv,
+                                tw_pv,
+                                0.8 * f_pv,
+                            )
+                            scale_pv = math.sqrt(abs(m_pv[0] * m_pv[3] - m_pv[1] * m_pv[2]))
+                            add_text("part_value", f"{a.id}.{part}", box, _transform_box(m_pv, lbox_pv), f_pv * scale_pv)
+                        continue
                     px_box = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
                     sx, sy, sw, sh_b = _said(
                         d, part, ptext, k,
@@ -2016,8 +2423,6 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                     taken.append(px_box((sx, sy, sw, sh_b)))
                     pcx = box[0] + (sx + sw / 2 - d.box[0]) * k
                     pcy = box[1] + (sy - d.box[1]) * k
-                    pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
-                    o = rest if "strong" in tl.look.ways and point and pu <= 0 else op
                     if o * pu_in > 0.05:
                         ph = value_font * 1.5
                         tw = len(ptext) * MONO * value_font
@@ -2325,7 +2730,7 @@ def _stage_base(
         for _, c in changes:
             match c:
                 case direction.Light(who=who, part=part, value=value):
-                    if str(who) == a and value and not _in_label(d, part) and onset[id(c)][0] < until:
+                    if str(who) == a and value and not _in_label_value(d, str(part), text_min) and onset[id(c)][0] < until:
                         out[str(part)] = max(out.get(str(part), ""), _thin(value), key=len)
                 case (
                     direction.Pose()
@@ -2370,7 +2775,7 @@ def _stage_base(
         a: max(
             DOCK_MIN,
             word_need[a],
-            _least(drawings[instances[a].member], {}, said(a), value_font=value_font) if said(a) else 0.0,
+            _least(drawings[instances[a].member], {}, said(a), value_font=value_font, text_min=text_min) if said(a) else 0.0,
         )
         for a in drawn
     }
@@ -2392,7 +2797,7 @@ def _stage_base(
                 for dock, gs in seats.items() if str(dock.host) == a
             }
             if any(seated.values()) or part_words:
-                out[a] = _least(d, {p: g for p, g in seated.items() if g}, part_words, value_font=value_font)
+                out[a] = _least(d, {p: g for p, g in seated.items() if g}, part_words, value_font=value_font, text_min=text_min)
         return out
 
     def needs(until: float, focus: set[str]) -> dict[str, float]:
@@ -2652,6 +3057,9 @@ def _stage_base(
             for part_p, ptext in said(a, until_t).items():
                 if not ptext or part_p not in d_a.parts:
                     continue
+                if text_min > TEXT_MIN and (pb := _part_box(d_a, part_p)) is not None:
+                    if _box_font_size(pb.box, ptext) * k_est >= text_min - 1e-6:
+                        continue
                 _, sy, _, sh = _said(d_a, part_p, ptext, k_est, value_font=value_font)
                 bot_ov = (sy + sh - (d_a.box[1] + d_a.box[3])) * k_est
                 if bot_ov > 0.0:
@@ -2719,6 +3127,7 @@ def _stage_base(
                 if od.screen is None:
                     for tb in _member_pill_boxes(
                         od, ob, said(o, snap_until), _beat_values(o, b_idx, snap_until), value_font, number_font,
+                        text_min=text_min,
                     ):
                         hard_obstacles.append((o, tb))
 
@@ -2734,6 +3143,7 @@ def _stage_base(
                 value_font,
                 number_font,
                 skip_label_parts=targeted_parts,
+                text_min=text_min,
             ):
                 host_text_obstacles.append((host_id, tb))
 
@@ -2762,7 +3172,7 @@ def _stage_base(
                 else:
                     gw = min(w_full, max(DOCK_MIN, w_full * scale))
                 gh = gw * ar
-                rel_ex = tuple(_member_pill_boxes(gd, (0.0, 0.0, gw, gh), g_part_words, g_vals, value_font, number_font))
+                rel_ex = tuple(_member_pill_boxes(gd, (0.0, 0.0, gw, gh), g_part_words, g_vals, value_font, number_font, text_min=text_min))
                 out_specs.append(_GuestSpec(g_id, part_s, pbox, tcx, tcy, gw, gh, rel_ex))
             return out_specs
 
@@ -3784,7 +4194,7 @@ def _stage_base(
         tuple(sorted(set(keys))),
         look,
         tuple(out),
-        _camera(chapter, spans, onset, out, drawings, wide, look, value_font=value_font),
+        _camera(chapter, spans, onset, out, drawings, wide, look, value_font=value_font, text_min=text_min),
         tuple(zip(landed, begun, started, last_change)),
         text_min=text_min,
         shortfalls=tuple(sorted(shortfalls_by_key.values())),
@@ -3808,11 +4218,14 @@ def _reach(
     boxes: dict[str, Box] | None = None,
     *,
     value_font: int = VALUE_FONT,
+    text_min: int = TEXT_MIN,
 ) -> Box:
     """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
     k = box[2] / d.box[2]
-    for part, text, _ in _part_words(a, t, d):
-        x, y, w, h = _said(d, part, text, k, value_font=value_font)
+    for pl in _part_value_placements(a, t, d, box, text_min):
+        if pl.inside:
+            continue
+        x, y, w, h = _said(d, pl.part, pl.text, k, value_font=value_font)
         box = _union(box, (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
     for s, e, text in () if d.label else a.values:
         if s - FADE < t < e + FADE:
@@ -3909,6 +4322,7 @@ def _camera(
     look_style: cast.Look,
     *,
     value_font: int = VALUE_FONT,
+    text_min: int = TEXT_MIN,
 ) -> tuple[tuple[float, Aim], ...]:
     """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
     something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
@@ -3954,12 +4368,12 @@ def _camera(
         for i, (o, ob) in seen.items():  # what rests in it is part of the shot
             dock_to = _docked_to(o, t)
             if dock_to is not None and str(dock_to.host) == host and (host not in wide or str(dock_to) == f"{host}.{part}"):
-                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font))
+                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font, text_min=text_min))
                 inside.add(i)
                 if core is not None:
-                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font))
+                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font, text_min=text_min))
         if host not in wide and d.screen is None:
-            box = _union(box, _reach(a, t, hb, d, boxes, value_font=value_font))
+            box = _union(box, _reach(a, t, hb, d, boxes, value_font=value_font, text_min=text_min))
         cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
         z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
@@ -4550,7 +4964,7 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             body.append(_code(a, t, i, box, op, look.colours, look) if a.kind == "code" else
                         _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
-                                value_font=value_font, number_font=number_font))
+                                value_font=value_font, number_font=number_font, text_min=timeline.text_min))
         if len(views) == 2:
             out.append(f'<svg x="0" y="{j * tall:.0f}" width="{WIDTH}" height="{tall:.0f}" viewBox="{sight[0]:.2f} '
                        f'{sight[1]:.2f} {sight[2]:.2f} {sight[3]:.2f}">{"".join(body + top)}</svg>')
@@ -4579,9 +4993,10 @@ def _member(
     *,
     value_font: int = VALUE_FONT,
     number_font: int = NUMBER_FONT,
+    text_min: int = TEXT_MIN,
 ) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
-    parts, its words in its label, its parts' words beside them, and a value under a member with no label."""
+    parts, its words in its label, its parts' words inside their boxes or beside them, and a value under a member with no label."""
     k = box[2] / d.box[2]
     if d.screen is not None:
         return _screen(a, t, box, op, d, look, k, sight)
@@ -4593,14 +5008,38 @@ def _member(
          f'translate({-d.box[0]:.2f} {-d.box[1]:.2f})'
     point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - _pointed(look)) * point[1]) if point else op
-    words, taken = _label_words(a, t, d) if d.label else None, [] if taken is None else taken
+    words, taken = _label_words(a, t, d, text_min=text_min) if d.label else None, [] if taken is None else taken
+    placements = _part_value_placements(a, t, d, box, text_min, sh)
+    part_texts: dict[str, tuple[float, float, float, float, str, float, str]] = {
+        pl.part: (pl.box.box[0], pl.box.box[1], pl.box.box[2], pl.box.box[3], pl.text, pl.u, pl.box.fill)
+        for pl in placements
+        if pl.inside and pl.box is not None
+    }
+    hide_shapes: dict[str, frozenset[int]] = {
+        pl.part: frozenset({pl.box.shape_idx})
+        for pl in placements
+        if not pl.inside and pl.box is not None
+    }
+    def _draw_svg(
+        drw: cast.Drawing,
+        lk: cast.Look,
+        w_arg: tuple[str, str, float] | None = None,
+        pt_arg: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
+        hs_arg: dict[str, frozenset[int]] | None = None,
+    ) -> str:
+        if (pt_arg is not None and len(pt_arg) > 0) or (hs_arg is not None and len(hs_arg) > 0):
+            return cast.svg(drw, sh, lk, w_arg, pt_arg, hs_arg)
+        if w_arg is not None:
+            return cast.svg(drw, sh, lk, w_arg)
+        return cast.svg(drw, sh, lk)
+
     cut = ""
     if look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
         ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
-        cut = cast.svg(d, sh, ground).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
+        cut = _draw_svg(d, ground, hs_arg=hide_shapes or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
     shown = presence(a, t)
     held = lambda svg, o: _held(svg, o / shown if shown > 0 else 1.0, look)
-    out = [f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + cast.svg(d, sh, look, words if words and words[0] else None), rest)}</g>']
+    out = [f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None), rest)}</g>']
     col, under = look.colours, "underline" in look.ways
     if point:
         part, u = point
@@ -4609,6 +5048,8 @@ def _member(
             f'<g data-part="{c}"/>' for c in cast.PLACE.findall(f)) for p, f in d.parts.items()})  # its shapes only
         x, y, w, h = _extent(d, part)
         lit_words = words if words and words[0] and d.label is not None and d.label[0] in family else None  # the words it covers come with it
+        lit_part_texts = {p: v for p, v in part_texts.items() if p in family} or None
+        lit_hide = {p: v for p, v in hide_shapes.items() if p in family} or None
         # with the ways the part is drawn whole from the first frame of its pointing, so its words never dip
         # with the rest of the member going quiet under them; without, it eases in as it always did
         ring = (f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
@@ -4617,12 +5058,15 @@ def _member(
         if not (under and lit_words):  # not the label's words: the stage's own close ring, as without the ways (a
             # value said of the part is underlined on its pill, below, as well)
             if op * u > 0:
-                out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>{ring}</g>')
+                out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide)}</g>{ring}</g>')
         else:  # text: the part whole from the first frame of its pointing, so its words never dip, and underlined
-            out.append(f'<g opacity="{op:.3f}" transform="{at}">{cast.svg(alone, sh, look, lit_words)}</g>')
+            out.append(f'<g opacity="{op:.3f}" transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide)}</g>')
             if op * u > 0:
-                out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}")}</g>')
-    for part, text, u in _part_words(a, t, d):  # over everything, so what comes to rest never covers them
+                out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}", text_min=text_min)}</g>')
+    for pl in placements:  # over everything, so what comes to rest never covers them
+        if pl.inside:
+            continue
+        part, text, u = pl.part, pl.text, pl.u
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
         x, y, w, h = _said(
             d, part, text, k,
@@ -4719,16 +5163,26 @@ def _seen_accent(look: cast.Look, behind: str | None = None) -> str:
     return _accent_on(look.colours["accent"], behind or look.colours["paper"])
 
 
-def _label_line(a: Actor, t: float, d: cast.Drawing, box: Box, k: float, look: cast.Look, mark: str) -> str:
+def _label_line(
+    a: Actor,
+    t: float,
+    d: cast.Drawing,
+    box: Box,
+    k: float,
+    look: cast.Look,
+    mark: str,
+    *,
+    text_min: int = TEXT_MIN,
+) -> str:
     """The underline under a member's label words, when its pointed part holds the label: under the words the
     sentence said of it where the label shows them ("owl" of "owl 7"), else under all of them, as set."""
     assert d.label is not None
     label = d.label
-    name, value, _ = _label_words(a, t, d)
+    name, value, _ = _label_words(a, t, d, text_min=text_min)
     _, lx, ly, lw, lh = label
     f = _label_font(label, name, value)
     shown = f"{name} {value}".strip()
-    part, said = next(((p, v) for s, _, p, v in reversed(a.points) if _in_label(d, p) and s <= t + EPS), (label[0], ""))
+    part, said = next(((p, v) for s, _, p, v in reversed(a.points) if _in_label_value(d, p, text_min) and s <= t + EPS), (label[0], ""))
     at = re.search(rf"(?<!\S){re.escape(said)}(?!\S)", shown) if said else None
     i0, n = (at.start(), len(said)) if at else (0, len(shown))
     adv = min(cast.MONO * f, cast.FIT * lw / max(1, len(shown)))
@@ -4792,6 +5246,15 @@ def _in_label(d: cast.Drawing, part: str) -> bool:
     return bool(d.label) and (part == d.label[0] or _under(d, d.label[0], part))
 
 
+def _in_label_value(d: cast.Drawing, part: str, text_min: int = TEXT_MIN) -> bool:
+    """Whether a value written to `part` belongs in `d.label` (in 48 px films, only `d.label[0]` itself)."""
+    if d.label is None:
+        return False
+    if text_min > TEXT_MIN:
+        return part == d.label[0]
+    return part == d.label[0] or _under(d, d.label[0], part)
+
+
 def _strip(name: str, value: str) -> str:
     """A value less the name it repeats: "ant 3" on the card called ant says 3."""
     if story.redundant_value(value, name):
@@ -4809,25 +5272,25 @@ def _actor_name(inst: direction.InstanceName, plan: story.Plan) -> str | None:
     return story.standing_name(member) or None
 
 
-def _label_words(a: Actor, t: float, d: cast.Drawing) -> tuple[str, str, float]:
+def _label_words(a: Actor, t: float, d: cast.Drawing, *, text_min: int = TEXT_MIN) -> tuple[str, str, float]:
     """What a labelled member's label says at t: (name, value, how far the value is in). An instance's
     name or a member's standing name (from quoted words in its C line) stays on it, with its latest value
     beside; a member without either shows its latest value. Words on a member stay as long as it does,
     until a later value replaces them."""
     s, v = 0.0, ""
     name = a.name if a.name is not None else ""
-    for s1, v1 in sorted([(s, v) for s, _, v in a.values] + [(s, v) for s, _, p, v in a.points if v and _in_label(d, p)]):
+    for s1, v1 in sorted([(s, v) for s, _, v in a.values] + [(s, v) for s, _, p, v in a.points if v and _in_label_value(d, p, text_min)]):
         if s1 <= t + EPS and not (name != "" and story.redundant_value(v1, name)) and not set(v1.split()) <= set(v.split()):  # words it already shows are not news
             s, v = s1, v1
     return (name, _strip(name, v), ease((t - s) / FADE)) if name != "" else (v, "", 0.0)
 
 
-def _part_words(a: Actor, t: float, d: cast.Drawing) -> list[tuple[str, str, float]]:
+def _part_words(a: Actor, t: float, d: cast.Drawing, *, text_min: int = TEXT_MIN) -> list[tuple[str, str, float]]:
     """The words a sentence put on a part, (part, words, how far in): there from that sentence on, while
     the member is, until a later value on the same part replaces them."""
     out = {}
     for s, _, p, v in a.points:
-        if v and s - FADE < t and not _in_label(d, p):
+        if v and s - FADE < t and not _in_label_value(d, p, text_min):
             out[p] = (p, v, ease((t - s) / FADE))
     return list(out.values())
 
@@ -4848,7 +5311,7 @@ def _legible(
                 if who == inst and value:
                     said.append(_thin(value))
             case direction.Light(who=who, part=part, value=value):
-                if who == inst and value and _in_label(d, part):
+                if who == inst and value and _in_label_value(d, str(part), text_min):
                     said.append(_thin(value))
             case (
                 direction.Move()

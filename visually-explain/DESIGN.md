@@ -248,7 +248,10 @@ equivalent quantity during that sentence (`unshown_value`), unambiguously naming
 name (not governed by an absence word in the same clause) while neither the member nor its name
 appears visibly on screen during that sentence (`named_offscreen`), and lighting a visible drawing
 part shaped as an empty text container — bracket, pill, rounded box, or tag — with no words yet
-(extending `lit_empty_label`). When the first answer is refused for a recoverable 48 px layout size
+(extending `lit_empty_label`), and (guarded behind `sync.REFUSE_WORDLESS_LABEL`, currently `False`
+while lint runs over existing films) leaving a drawing member's declared `label` visible for a whole
+sentence with no words (`wordless_label`). Lint-only sync checks (`shown_unnamed`, `wordless_part`)
+are kept in `sync.LINT_ONLY_SYNC_IDS` rather than `story.REFUSAL_IDS`. When the first answer is refused for a recoverable 48 px layout size
 shortfall (`unreadable_text`), validation stages once more with `allow_shortfall=True` and reports
 any visibility (`stage.check_timeline`) and sync (`sync.chapter_refusals`) refusals in the same
 message so the single repair turn can mend all of them at once; the repair acceptance rule itself is
@@ -333,7 +336,16 @@ turns.
   rule in every film (`SCREEN_TYPE 18`, `LEAST_SCREEN 18`): a window's text is read in its close shot
   at about 50 px, and a 1600-unit window cannot reach 48 px in a wide shot.
   Legibility sizing (`_legible`) counts standing words plus every written value. A part's words sit
-  against the part, on the side away from the member's middle.
+  against the part, on the side away from the member's middle — except in films with the 48 px
+  `floor.txt` record, where if the part's drawing is an empty closed box (a `rect`, rounded or not,
+  or a closed pill path, holding no other shape and no label of its own, including an inner empty
+  field box inside a card), the stage sets the value centred inside that box at the film's floor
+  size or larger whenever it fits with the stage's usual inner margin (`cast.FIT` across, `0.72`
+  tall) and does not also draw a pill beside or under; when the value does not fit at the floor, it
+  goes beside the part as before and the empty box is hidden for as long as it would stand empty
+  beside its own words. Also in 48 px films, a value written to a part that is not the label's own
+  part (`d.label[0]`) never replaces the words the label is already showing: it sits in or beside
+  that part instead. Folders without `floor.txt` keep legacy part-value placement byte for byte.
 - **Pieces arrive one at a time.** A part some pose hides that a sentence names (`chain.bead_two
   (valine)`) shows from that sentence on, whatever the pose says, and never before.
 - **Things rest apart.** Members resting in one part sit side by side along its longer side in the order

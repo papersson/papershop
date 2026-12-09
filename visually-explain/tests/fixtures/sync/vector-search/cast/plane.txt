@@ -1,0 +1,25 @@
+# drawn for: night
+rect 14 12 292 136 r6 f=accent2
+rep 5 40 0 line 100 18 100 142 s=muted thin dash
+rep 2 0 80 line 20 40 300 40 s=muted thin dash
+part horizontal_axis pivot 60 80
+ line 20 80 298 80
+ poly 306 80 294 74 294 86
+ rep 5 40 0 line 100 76 100 84 thin
+end
+part vertical_axis pivot 60 80
+ line 60 144 60 24
+ poly 60 16 54 28 66 28
+ line 56 40 64 40 thin
+ line 56 120 64 120 thin
+end
+part origin pivot 60 80
+ arc 60 80 56 -90 90 s=muted dash
+ line 116 74 116 86
+ line 54 24 66 24
+ line 54 136 66 136
+ circle 60 80 6 f=paper
+end
+pose empty | origin o=0
+pose filled | origin o=1
+pose scored | origin o=1 s=accent

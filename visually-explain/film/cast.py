@@ -773,19 +773,34 @@ def _hues(colours: dict[str, str]) -> dict[str, str]:
 _HANDED: dict = {}
 
 
-def _hand(drawing: Drawing, pid: str, look: Look, fill: str | None) -> str:
+def _hand(
+    drawing: Drawing,
+    pid: str,
+    look: Look,
+    fill: str | None,
+    skip_shapes: frozenset[int] = frozenset(),
+) -> str:
     """A part's own shapes in the film's colours and hand. The same all film long, so made once."""
-    key = (drawing.member, pid, drawing.parts[pid], repr(look), fill)
+    key = (
+        (drawing.member, pid, drawing.parts[pid], repr(look), fill, skip_shapes)
+        if skip_shapes
+        else (drawing.member, pid, drawing.parts[pid], repr(look), fill)
+    )
     if key in _HANDED:
         return _HANDED[key]
     col, rnd, out = look.colours, random.Random(f"{look.seed}:{drawing.member}:{pid}"), []
     jig = lambda m: _f(float(m[0]) + rnd.gauss(0, 0.8 * look.wobble))  # a hand's unevenness; arc flags left alone
     shake = lambda a: {k: NUM.sub(jig, v) if k in ("points", "d") and not re.search(r"[Aa]", v) else v for k, v in a.items()}
     el = lambda tag, at: f"<{tag} " + " ".join(f'{k}="{v}"' for k, v in at.items()) + "/>"
+    shape_idx = 0
     for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", drawing.parts[pid]):
         at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
         if "data-part" in at:
             out.append(el(tag, at))
+            continue
+        cur_idx = shape_idx
+        shape_idx += 1
+        if cur_idx in skip_shapes:
             continue
         f, s = _recolour(at.get("fill", "none"), at.get("stroke"), fill)
         if fill and look.fill == "solid" and look.manner and at.get("fill") == "accent2":
@@ -855,17 +870,54 @@ def _words(label, name: str, value: str, u: float, look: Look, on: str | None = 
     return t(nx, ny, nf, name, ink) + (t(*b, value, hot, u) if b and u > 0 else "")  # on a recoloured mass: knocked out
 
 
-def svg(drawing: Drawing, shifts: dict[str, Shift], look: Look, words: tuple[str, str, float] | None = None) -> str:
+def _box_words(
+    box: tuple[float, float, float, float],
+    text: str,
+    op: float,
+    look: Look,
+    bfill: str,
+    fill: str | None = None,
+) -> str:
+    """A part's value set centred inside its own closed box, with the same inner margin as `_words`."""
+    if not text or op <= 0.0:
+        return ""
+    bx, by, bw, bh = box
+    f_sz = min(0.72 * bh, FIT * bw / (MONO * max(len(text), 1)))
+    rf, _ = _recolour(bfill, None, fill)
+    if fill is not None and fill != "" and look.fill == "solid" and look.manner and bfill == "accent2":
+        rf = "accent2"
+    col = "paper" if rf in ("accent", "ink") and look.fill != "line" else "ink"
+    op_s = f' opacity="{op:.3f}"' if op < 1.0 else ""
+    esc = text.replace("&", "&amp;").replace("<", "&lt;")
+    return (
+        f'<text x="{_f(bx + bw / 2)}" y="{_f(by + bh / 2 + 0.36 * f_sz)}" '
+        f'font-family="{LABEL_FONT}" font-weight="500" font-size="{_f(f_sz)}" '
+        f'text-anchor="middle" fill="{look.colours[col]}" stroke="none"{op_s}>{esc}</text>'
+    )
+
+
+def svg(
+    drawing: Drawing,
+    shifts: dict[str, Shift],
+    look: Look,
+    words: tuple[str, str, float] | None = None,
+    part_texts: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
+    hide_shapes: dict[str, frozenset[int]] | None = None,
+) -> str:
     """The member as an SVG group with each part shifted as given (a pose, or a point between two), and
     `words` (name, value, how far the value is in) set in its label. Coordinates are the drawing's own;
     the caller places `drawing.box`."""
     def part(pid: str, fill: str | None) -> str:
         s = shifts.get(pid, Shift()) if pid else Shift()
         fill, (px, py) = s.fill or fill, drawing.pivots[pid]
-        body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill))
+        skip = hide_shapes.get(pid, frozenset()) if hide_shapes is not None else frozenset()
+        body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill, skip))
         if words and drawing.label and drawing.label[0] == pid:
             mass = re.search(r'fill="(?!none|paper)', drawing.parts[pid])  # a recolour fills it, not just its line
             body += _words(drawing.label, *words, look, fill if mass else None)
+        if part_texts is not None and pid in part_texts:
+            bx, by, bw, bh, ptext, pop, bfill = part_texts[pid]
+            body += _box_words((bx, by, bw, bh), ptext, pop, look, bfill, fill)
         t = "" if (s.x, s.y, s.turn, s.scale) == (0, 0, 0, 1) else (
             f' transform="translate({_f(s.x + px)} {_f(s.y + py)}) rotate({_f(s.turn)}) scale({s.scale:.4f}) '
             f'translate({_f(-px)} {_f(-py)})"')

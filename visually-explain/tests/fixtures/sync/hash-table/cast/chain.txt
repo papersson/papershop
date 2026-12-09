@@ -1,0 +1,21 @@
+# drawn for: night
+part chain pivot 100 100
+ part first_entry pivot 80 52
+  rect 25 22 150 60 r8 f=accent2
+  line 135 22 135 82
+  rect 37 32 86 40 r6 s=muted
+  circle 155 52 6 f=ink
+ end
+ part second_entry pivot 80 142
+  line 155 58 155 104 s=muted
+  poly 149 100 161 100 155 111 s=muted
+  rect 25 112 150 60 r8 f=accent2
+  line 135 112 135 172
+  rect 37 122 86 40 r6 s=muted
+  circle 155 142 6
+  line 147 150 163 134 s=muted
+ end
+end
+pose folded | second_entry y=-80 s=0.9 o=0
+pose compared | first_entry x=-6 r=-6
+pose matched | second_entry s=accent s=1.05

@@ -1,0 +1,35 @@
+B The search box holds the words fix flat tyre.
+S The search box holds the words fix flat tyre.
+> query.card (fix flat tyre) @words
+S A search engine has to find documents that mean the same thing, even when they share no words with it.
+> doc_a.card @documents
+S The repair tip, patch a tube, is one of those documents.
+> doc_a.words @tip
+B Numbers stand in for meaning.
+S An *embedding* model reads a text and turns it into numbers.
+> plane.empty @embedding
+S It has learned from huge amounts of text where meanings belong.
+> hold
+S Those numbers are a *vector*, and here it has two of them.
+> query.plotted (0.8, 0.6) @vector
+S The query becomes 0.8 and 0.6.
+> query.point @0.8
+S Each number is a *dimension*, one direction in the space.
+> plane.horizontal_axis @dimension
+S Real models use hundreds.
+> plane.vertical_axis @hundreds
+B Close in meaning means close in place.
+S Patch a tube shares no word with the query, yet the model gives it 0.6 and 0.8.
+> doc_a.plotted (0.6, 0.8) @0.6
+S It lands right beside the query.
+> doc_a -- query @beside
+S Flat white shares the word flat, but gets 0.8 and negative 0.6.
+> doc_b.plotted (0.8, -0.6) @0.8#2
+S It lands far below.
+> doc_b -- query @far
+S Texts that mean alike land close together.
+> plane.filled @alike
+S Texts that don't land apart, whatever words they share.
+> doc_b.point @apart
+S Meaning became a position.
+> query.point @position

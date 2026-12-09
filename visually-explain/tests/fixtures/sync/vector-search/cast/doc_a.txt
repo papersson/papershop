@@ -1,0 +1,21 @@
+# drawn for: night
+part doc_a pivot 102 101
+ path M40 20 L136 20 L164 48 L164 182 L40 182 Z f=accent2 s=ink
+ pline 136 20 136 48 164 48 s=ink
+ circle 66 46 14 s=ink
+ circle 66 46 6 s=ink
+ line 80 46 96 46 s=muted
+ part words pivot 102 103
+  label 52 74 100 58
+ end
+ part point pivot 72 158 hidden
+  circle 72 158 15 s=muted
+  circle 72 158 8 s=ink
+ end
+ part score_tag pivot 127 157 hidden
+  rect 98 142 58 30 r15 s=ink
+ end
+end
+pose card
+pose plotted | point o=1 s=1.2 | words y=-4
+pose winner | point o=1 s=1.2 f=accent s=accent | score_tag o=1 | words y=-4

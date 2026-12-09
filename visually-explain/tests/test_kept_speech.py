@@ -645,7 +645,15 @@ def test_all_speaking_commands_use_kept_speech_without_synthesising(tmp_path, mo
 
     # 2. make and redo — mock writers to emit the fixture's exact text; `_ask` must NEVER be called
     plan_text = (FIXTURES / "hash" / "plan.txt").read_text()
-    ch1_text = (FIXTURES / "hash" / "ch1.txt").read_text()
+    ch1_text = (
+        (FIXTURES / "hash" / "ch1.txt")
+        .read_text()
+        .replace("> hasher.running (50)", "> hasher.running (15+23+12=50)")
+        .replace(
+            "> card:dog -> table.bucket_1 @bucket",
+            "> card:dog -> table.bucket_1 @bucket\n> hasher.running (26)",
+        )
+    )
     cast_texts = {p.stem: p.read_text() for p in (FIXTURES / "hash" / "cast").glob("*.txt")}
 
     def fake_plan(req, mins, src=None, log=print, on_line=None, audience=None, warn="", **k):

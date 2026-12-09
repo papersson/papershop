@@ -1,0 +1,61 @@
+# drawn for: night
+rect 12 32 296 108 r8 f=accent2
+line 18 132 302 132 s=muted
+part bucket_0 pivot 35 92
+ path M20 48 L20 114 Q20 120 26 120 L44 120 Q50 120 50 114 L50 48
+ line 16 48 24 48
+ line 46 48 54 48
+ line 25 108 45 108 s=muted thin
+ circle 35 132 3 s=muted
+end
+part bucket_1 pivot 71 92
+ path M56 48 L56 114 Q56 120 62 120 L80 120 Q86 120 86 114 L86 48
+ line 52 48 60 48
+ line 82 48 90 48
+ line 61 108 81 108 s=muted thin
+ circle 71 132 3 s=muted
+end
+part bucket_2 pivot 107 92
+ path M92 48 L92 114 Q92 120 98 120 L116 120 Q122 120 122 114 L122 48
+ line 88 48 96 48
+ line 118 48 126 48
+ line 97 108 117 108 s=muted thin
+ circle 107 132 3 s=muted
+end
+part bucket_3 pivot 143 92
+ path M128 48 L128 114 Q128 120 134 120 L152 120 Q158 120 158 114 L158 48
+ line 124 48 132 48
+ line 154 48 162 48
+ line 133 108 153 108 s=muted thin
+ circle 143 132 3 s=muted
+end
+part bucket_4 pivot 179 92
+ path M164 48 L164 114 Q164 120 170 120 L188 120 Q194 120 194 114 L194 48
+ line 160 48 168 48
+ line 190 48 198 48
+ line 169 108 189 108 s=muted thin
+ circle 179 132 3 s=muted
+end
+part bucket_5 pivot 215 92
+ path M200 48 L200 114 Q200 120 206 120 L224 120 Q230 120 230 114 L230 48
+ line 196 48 204 48
+ line 226 48 234 48
+ line 205 108 225 108 s=muted thin
+ circle 215 132 3 s=muted
+end
+part bucket_6 pivot 251 92
+ path M236 48 L236 114 Q236 120 242 120 L260 120 Q266 120 266 114 L266 48
+ line 232 48 240 48
+ line 262 48 270 48
+ line 241 108 261 108 s=muted thin
+ circle 251 132 3 s=muted
+end
+part bucket_7 pivot 287 92
+ path M272 48 L272 114 Q272 120 278 120 L296 120 Q302 120 302 114 L302 48
+ line 268 48 276 48
+ line 298 48 306 48
+ line 277 108 297 108 s=muted thin
+ circle 287 132 3 s=muted
+end
+pose filled
+pose bucket_two_lit | bucket_2 y=-6 s=1.12 s=accent

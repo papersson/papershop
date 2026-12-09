@@ -1,0 +1,10 @@
+T How does a hash table find a key without looking at every entry?
+R A hash table runs the key through a hash function to get the index of one bucket, then compares keys only among the entries in that bucket.
+X A hash table has 8 buckets, numbered 0 to 7. The hash function adds each letter's place in the alphabet (a=1 … z=26) and takes the remainder after dividing by 8 (modulo). Stored keys: cat = 3+1+20 = 24, and 24 mod 8 = 0, so bucket 0. dog = 4+15+7 = 26, and 26 mod 8 = 2, so bucket 2. ant = 1+14+20 = 35, and 35 mod 8 = 3, so bucket 3. eel = 5+5+12 = 22, and 22 mod 8 = 6, so bucket 6. owl = 15+23+12 = 50, and 50 mod 8 = 2, so bucket 2, with dog. Looking up owl: 50 mod 8 = 2, go straight to bucket 2, compare dog with owl (no match), compare owl with owl (match). That is 2 comparisons, not a scan of all 5 entries.
+L | thin light, mechanical
+C key_tag | the key being looked up | tag | alone, fed_in, matched | small
+C hasher | the hash function as a machine | input_slot, output_chute | idle, running, done | medium
+C table | the hash table as a row of 8 buckets | bucket_0, bucket_1, bucket_2, bucket_3, bucket_4, bucket_5, bucket_6, bucket_7 | filled, bucket_two_lit | wide
+C chain | the entries inside bucket 2 as a short chain | first_entry, second_entry | folded, compared, matched | medium
+H 1 The hash function turns the key into a bucket index, so the lookup jumps straight to one bucket of the hash table. | hash table, key, hash function, bucket, modulo | opens: key_tag showing "owl" alone on the screen | closes: key_tag fed_in, hasher done showing 50 mod 8 = 2, table with bucket_two_lit
+H 2 Two keys can land in one bucket, a collision, so chaining keeps them together and the lookup compares keys only inside that bucket. | collision, chaining | opens: key_tag fed_in, hasher done showing 50 mod 8 = 2, table with bucket_two_lit | closes: key_tag matched, table with bucket_two_lit, chain matched showing dog then owl

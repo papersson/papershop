@@ -1,0 +1,20 @@
+# drawn for: night
+rect 20 58 160 104 r10 f=accent2 s=ink
+path M24 60 L24 44 Q24 36 32 36 L78 36 Q86 36 90 44 L98 60 Z f=accent2 s=ink
+circle 48 46 5 s=ink
+line 52 50 57 55 s=ink
+line 32 150 168 150 s=muted thin
+part words pivot 100 106
+ label 32 76 136 60
+end
+part point pivot 168 24 hidden
+ line 162 58 168 32 s=muted
+ circle 168 24 8 s=ink
+ circle 168 24 3 s=ink
+end
+part score_tag pivot 144 160 hidden
+ rect 112 146 64 28 r14 s=ink
+end
+pose card
+pose plotted | point o=1 | words y=4
+pose matched | point o=1 s=1.4 s=accent | words y=4
