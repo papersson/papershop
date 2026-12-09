@@ -85,7 +85,7 @@ def quick(monkeypatch):
 
 
 def copy(tmp_path, name) -> Path:
-    return Path(shutil.copytree(FIXTURES / name, tmp_path / name))
+    return Path(shutil.copytree(FIXTURES / name, tmp_path / name, ignore=shutil.ignore_patterns(".cache")))
 
 
 def edit(path: Path, old: str, new: str) -> None:
