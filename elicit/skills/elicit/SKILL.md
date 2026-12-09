@@ -1,6 +1,6 @@
 ---
 name: elicit
-description: Rewrite a prompt into the brief a leading practitioner would write for themselves before starting, drawing on what the model already knows: who it is for and how it should land, whether it is the right thing to make, the fields that matter and their masters, the terms of art that should shape the work (from those fields and beyond them), what is uncertain, and above all what would make it exceptional. Shows the fields and the terms, then the brief. Use when asked to elicit, deepen or improve a prompt. It only rewrites; it never carries the prompt out, and does no research.
+description: Rewrite a prompt into the brief a leading practitioner would write for themselves before starting, drawing on what the model already knows: who it is for and how it should land, whether it is the right thing to make, the fields that matter and their masters, the terms of art that should shape the work (from those fields and beyond them), what is uncertain, and above all what would make it exceptional. For software it checks its own terms against a reference list of the user's, read only after making its own. Shows the fields and the terms, then a primer that teaches the user the ideas that shape the work, then the brief. Use when asked to elicit, deepen or improve a prompt. It only rewrites; it never carries the prompt out, and does no research.
 ---
 
 <!-- Why each part is there: DESIGN.md. The evidence: references/sources.md. -->
@@ -14,7 +14,8 @@ problem); it works from digested sources and familiar methods and judges itself 
 correct and forgettable (plain); it states shaky things as fact (overconfident); it adds more instead
 of better (bloated). "Act as an expert" fixes none of these. What fixes them is the content of
 experts' attention written into the prompt, with reasons. This skill writes it, from what you already
-know. Do no research. Do not carry the prompt out.
+know, and teaches the user the ideas that shape the work. Do no research beyond the one reference file
+below. Do not carry the prompt out.
 
 ## Name the fields
 
@@ -53,6 +54,11 @@ say the idea in plain words instead. Keep a term only if it is load-bearing: the
 different without it, and someone could check it was done. Leave out mood words (robust, clean, scalable) and products the user did not
 choose. Ten to twenty, strongest first; a term applied where it does not fit makes the work worse.
 
+For software work, and only once your own list is written, read `references/software.md` in full. It
+holds the terms the user returns to, by cluster, and a few house principles to consider for any code
+task. Add the ones you missed that pass the same load-bearing test, mark them as from the reference, and
+leave the rest. Reading it first would anchor your list on it and lose the terms only you would find.
+
 ## Think it through
 
 From the fields and the terms, settle:
@@ -67,11 +73,24 @@ From the fields and the terms, settle:
   has; the line between delightful and tacky; one stretch idea a master wouldn't have thought of;
 - what to leave out: cut scope, never craft.
 
+## Teach the user
+
+The user wants to understand the work, not only to hand it off, so write them a primer. Write it for a
+clever computer science graduate with little industry experience who has seen none of this conversation
+(outside software, a clever newcomer to the field). State the task cold in a few sentences, then say why
+it is hard. Then explain the three to five ideas that shape it most, a paragraph each: open on what goes
+wrong in this task without the idea, then name the term, say what it asks here, and where it fits, link
+it to what the reader already knows from their degree (idempotency is f(f(x)) = f(x)). Give the other
+load-bearing terms one line each, and end with the words worth keeping in a glossary. Define each term
+before you use it and write plain, full sentences. Before writing it out, reread it as that reader: each
+claim true and consistent with the others, nothing resting on context it doesn't give.
+
 ## Write
 
 First the fields: one line each, the field, its master and what they bring, then the three stances.
 Then the terms of art: one line each, the term, where it comes from, what it asks of this work, and
-how to check it. Then the brief, in a code block, in the user's voice, as a senior practitioner would
+how to check it, marking those from the reference. Then the primer, in the conversation, never in a
+file. Then the brief, in a code block, in the user's voice, as a senior practitioner would
 hand it to a capable colleague: full sentences, reasons, the judgement calls made openly. Use the terms
 where they apply, each with its reason, so the doer knows when it holds and when it does not. Give
 delight and taste the most room; correctness is the floor. Length is fine. End with how to tell it is

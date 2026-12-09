@@ -77,6 +77,38 @@ classes in BaxBench gave the best security and cost functional correctness. It g
 output and risks a list padded to look thorough, which the cap of ten to twenty and the reason on each
 term are there to stop.
 
+## Its own terms first, then the user's reference
+
+A user who works in one field again and again has terms they want considered every time. Mined from
+about 5,000 of the user's messages in December 2026, the draft list of 168 software terms showed that
+the user used 42 of them and the model 123: the user names a few anchor ideas and relies on the model
+for the rest, so the list is mostly the model's own vocabulary, written down and reviewed. It lives in
+one file, `references/software.md`, a heading per cluster and a sentence or two per term, because the
+skill reads it whole. At about 5,000 words that costs little, and splitting it would make the skill guess
+which clusters apply before it has thought about the task.
+
+The skill reads it only after writing its own list. A list read first anchors the model: it repeats the
+list and stops looking, and the terms only it would have found, often from fields nobody seated, are
+lost. Reading it afterwards turns it into a check for what was missed. Each added term passes the same
+load-bearing test as the others and is marked as from the reference, so over time the marks show what
+the model misses on its own and which entries never earn a place. It gives up the reference's influence
+on the first draft of the list, which is the point.
+
+## A primer for the user
+
+The brief teaches the doer. The user also wants to understand the work, and asked for it to be written
+for a clever computer science graduate with little industry experience, cold, as if the task were
+explained to someone else. So the skill writes a primer in the conversation, between the terms and the
+brief: the task stated cold, why it is hard, then three to five ideas a paragraph each, each opening on
+what goes wrong without the idea before naming it, and linked where it fits to what a graduate already
+knows. A name met attached to a problem the reader can already see is easier to keep. It stays in the
+conversation because it is for reading now; a file would be one more thing to open.
+
+When a fresh agent read the first sample primer cold, it found a wrong invariant ("changes to one row
+arrive in commit order", which at-least-once delivery breaks), a skipped step and undefined terms. The
+skill asks for a reread as that reader before writing the primer out. Whether a separate cold reader
+should be a step is open: it caught a correctness bug, and it costs an agent.
+
 ## Prose with reasons, not labelled fields
 
 A brief of labelled fragments reads as a form and invites literal compliance; it drops the reasons
@@ -97,8 +129,9 @@ serves what was asked, so the user decides.
 
 ## Lightweight on purpose
 
-No research, no files, no verifier agents, no doing the work. Elicit draws only on what the model
-already knows, which is the point: the knowledge is there and goes unused. Checking the result
+No research, no verifier agents, no doing the work. Elicit draws only on what the model already knows,
+which is the point: the knowledge is there and goes unused. The one file it reads, the software
+reference, is that same knowledge written down and reviewed by the user, read after the model's own pass. Checking the result
 belongs to whoever runs the brief. It gives up the facts research would add and the independent
 check a reviewer would give; the brief's uncertainty step marks what must be checked against a
 primary source.
@@ -114,6 +147,9 @@ fields and terms headings), the 0.3.0 briefs were about a third longer, and the 
 not the work made from them. On the backend prompt the 0.2.0 panel already carried the key terms;
 on the explainer, the email and the settings page, 0.3.0 named ideas the panel only implied
 (contiguity and redundancy from multimedia learning, the righting reflex, effective against
-configured state). Long briefs are wanted, even for small work. A fair test runs tasks sampled from many occupations three ways
+configured state). Long briefs are wanted, even for small work. The software reference and the primer (0.4.0) have not yet been tried on real prompts: one sample
+primer was written by hand and read cold by a fresh agent. A first trial would run the skill on a few
+of the user's past software prompts with and without the reference, and count the reference terms that
+changed the brief. A fair test runs tasks sampled from many occupations three ways
 (bare, with the skill, with an expert's context written in) against criteria sealed from whoever
 tunes the skill.

@@ -1,8 +1,8 @@
 # Sample primer: testing a change-data-capture service
 
 > About this sample: it shows the primer elicit would write for you beside the brief. The task is
-> illustrative and its details are assumed. It draws on `references/terms/software/verification.md` and
-> on clusters not yet written (distribution, derivation). A fresh agent read the first draft cold, and
+> illustrative and its details are assumed. It draws on the verification entries in `references/software.md` and
+> on the distribution and derivation clusters. A fresh agent read the first draft cold, and
 > this version fixes what it found: a wrong invariant, undefined terms and a skipped step.
 
 ## The task
