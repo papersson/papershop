@@ -1,0 +1,11 @@
+# drawn for: night
+part first pivot 48 100
+ rect 14 70 68 60 r6 f=accent2 s=ink
+end
+line 82 100 108 100 s=muted
+poly 116 100 106 94 106 106 s=muted
+part second pivot 152 100
+ rect 118 70 68 60 r6 f=accent2 s=ink
+end
+pose linked
+pose checked | first o=0.45 | second s=accent y=-6 s=1.06

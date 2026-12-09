@@ -1,0 +1,16 @@
+# drawn for: night
+part doc pivot 100 100
+ rect 20 36 160 128 r6 f=accent2
+ part words pivot 100 82
+  rect 32 50 136 64 r4 s=muted
+  label 36 54 128 56
+ end
+ part vector pivot 44 146 hidden
+  line 44 146 44 124 s=muted thin
+  line 44 146 156 146 s=muted thin
+  line 44 146 148 128
+  poly 148 128 136 126 140 136 f=ink
+ end
+end
+pose plain
+pose embedded | words y=-6 s=0.95 | vector o=1

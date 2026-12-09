@@ -1,0 +1,17 @@
+# drawn for: night
+part model pivot 100 100
+ rect 30 62 140 76 r6 f=accent2
+ label 40 70 120 60
+end
+part input pivot 100 29
+ rect 60 14 80 30 r4
+ line 100 44 100 54 s=muted
+ poly 94 52 106 52 100 60 s=muted
+end
+part output pivot 100 171 hidden
+ line 100 138 100 148 s=muted
+ poly 94 146 106 146 100 154 s=muted
+ rect 60 156 80 30 r4
+end
+pose idle
+pose running | input y=6 s=0.9 | output o=1

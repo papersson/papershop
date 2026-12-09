@@ -277,20 +277,35 @@ def test_a_refused_repair_gets_one_fresh_writer(monkeypatch, tmp_path, capsys):
     assert calls == [1, 1] and "refused after repair" in err
 
 
-@pytest.mark.parametrize("which", ["cast", "chapter"])
+@pytest.mark.parametrize("which", ["cast", "plan"])
 def test_a_film_that_cannot_be_made_fails_with_the_reason(monkeypatch, tmp_path, capsys, which):
     Film(monkeypatch, tmp_path)
     if which == "cast":
         monkeypatch.setattr(writers, "ask", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("claude: usage limit")))
         with pytest.raises(RuntimeError, match="no drawing of"):
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
-    else:  # three writers refused: two plain lines, no traceback (main prints a SystemExit's words alone)
-        monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no", "no_form")))
+    else:  # plan's three writers refused: two plain lines, no traceback, no film
+        monkeypatch.setattr(writers, "plan", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no", "no_form")))
         with pytest.raises(SystemExit) as e:
             asyncio.run(make.make("hash collisions", 1, tmp_path / "film"))
-        assert e.value.code == ("make: chapter 1's 3 writers each wrote lines the parser refused, even after a repair "
+        assert e.value.code == ("make: the plan's 3 writers each wrote lines the parser refused, even after a repair "
                                 "(the last: line 1: no); no film was made.\nRun the same command again for a new attempt.")
     assert not (tmp_path / "film" / "film.mp4").exists()
+
+
+def test_a_chapter_whose_writers_are_all_refused_still_hands_back_a_film(monkeypatch, tmp_path, capsys):
+    Film(monkeypatch, tmp_path)
+    monkeypatch.setattr(writers, "chapter", lambda *a, **k: (_ for _ in ()).throw(story.Refusal(1, "no", "no_form")))
+    film_dir = tmp_path / "film"
+    with pytest.raises(SystemExit) as e:
+        asyncio.run(make.make("hash collisions", 1, film_dir))
+    assert e.value.code == make.EXIT_NOT_CLEAN == 3
+    out_lines = capsys.readouterr().out.strip().splitlines()
+    assert out_lines[-1].startswith("film: not clean: chapter 1 was replaced by a title card")
+    assert str(film_dir / "faults.txt") in out_lines[-1]
+    assert (film_dir / "film.mp4").is_file()
+    assert (film_dir / "faults.txt").is_file()
+    assert "unstageable" in (film_dir / "faults.txt").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("which", ["plan", "chapter"])

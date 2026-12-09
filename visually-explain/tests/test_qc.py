@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import functools
 import hashlib
 import json
 import os
@@ -161,6 +160,10 @@ class _OfflineMakeHarness:
         )
         self.writer_calls: list[tuple[int, str]] = []
         self.writer_meta: list[tuple[int, str, bool, float | None, int]] = []
+        self.sentence_calls: list[tuple[int, int, int, str]] = []
+        self.sentence_meta: list[tuple[int, int, int, str, bool, float | None, int]] = []
+        self._scoped_word: dict[int, str] = {}
+        self._scoped_prev_k: dict[int, int] = {}
         self.join_targets: list[str] = []
         self.lock = threading.Lock()
 
@@ -169,6 +172,7 @@ class _OfflineMakeHarness:
         mp.setattr(words, "start", lambda: None)
         mp.setattr(writers, "plan", self._plan)
         mp.setattr(writers, "chapter", self._chapter)
+        mp.setattr(writers, "sentences", self._sentences)
         mp.setattr(writers, "ask", self._ask)
         mp.setattr(folder.Folder, "drawing", lambda self_f, text, m, **kw: f"drawing of {m.id}")
         mp.setattr(cast, "look", lambda plan: cast.Look({}, 3.0, 0))
@@ -233,6 +237,64 @@ class _OfflineMakeHarness:
                 seconds=0.01,
             )
         return ch, text
+
+    def _sentences(
+        self,
+        plan,
+        n,
+        previous,
+        k_start,
+        k_end,
+        note,
+        log=print,
+        on_line=None,
+        request="",
+        audience=None,
+        qc_notes="",
+        warn="",
+        pace=1.0,
+        record=None,
+        text_min=None,
+        validate=None,
+        drawings=None,
+        prev_fault=None,
+        repair_validate=None,
+        preexisting=frozenset(),
+        refusals_out=None,
+        hedge=True,
+        overall_deadline=None,
+        max_repairs=1,
+    ):
+        with self.lock:
+            self.sentence_calls.append((n, k_start, k_end, note))
+            self.sentence_meta.append((n, k_start, k_end, note, hedge, overall_deadline, max_repairs))
+            prev_k = self._scoped_prev_k.get(n, 10**9)
+            if k_start <= prev_k or n not in self._scoped_word:
+                queue_words = self.chapter_words.setdefault(n, ["table"])
+                self._scoped_word[n] = queue_words.pop(0) if len(queue_words) > 1 else queue_words[0]
+            self._scoped_prev_k[n] = k_start
+            word = self._scoped_word[n]
+        used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+        repl_lines: list[str] = []
+        for s_num in range(k_start, k_end + 1):
+            idx = s_num - 1
+            repl_lines.append(f"S The tag and the {word} rest here for sentence number {idx}.")
+            repl_lines.append(used[idx % 4])
+        repl = "\n".join(repl_lines)
+        spliced, _ = writers.splice_sentences(previous, k_start, k_end, repl)
+        ch = story.parse_chapter(spliced, plan, n, on_disk=True, text_min=text_min)
+        if record is not None:
+            record(
+                attempt=1,
+                repair=False,
+                accepted=True,
+                taken=True,
+                refusals=(),
+                text=repl,
+                tokens=len(repl) // 4,
+                seconds=0.01,
+            )
+        return ch, spliced
 
     def _ask(self, prompt, model="sonnet", on_line=None):
         who = prompt.rsplit("Brief: ", 1)[1].split(":")[0]
@@ -959,7 +1021,7 @@ def test_should_keep_rejects_worse_failed_or_partial_followup_report():
 
     assert before.sure_count == 4 and worse.sure_count == 5
     assert qc.should_keep(before, worse) is False
-    assert qc.should_keep(before, same) is True
+    assert qc.should_keep(before, same) is False
     assert qc.should_keep(before, better) is True
     assert qc.should_keep(before, failed) is False
     assert qc.should_keep(failed, better) is False
@@ -1335,8 +1397,10 @@ def test_cli_default_runs_qc_once_no_rewrite_and_no_qc_and_qc_rounds_1(monkeypat
         make.main(["make", "--request", "hash collisions", "--minutes", "1", "--out", str(dir_r1), "--qc-rounds", "1"])
     assert e_r1.value.code == 0
     out_r1 = capfd.readouterr().out.splitlines()
-    assert len(h_r1.writer_calls) == 2
-    assert "improved" in (dir_r1 / "ch1.txt").read_text(encoding="utf-8")
+    assert len(h_r1.writer_calls) == 1
+    assert [(c[1], c[2]) for c in h_r1.sentence_calls] == [(3, 3), (7, 7), (10, 11)]
+    ch1_r1 = (dir_r1 / "ch1.txt").read_text(encoding="utf-8")
+    assert "improved" in ch1_r1 and "initial" in ch1_r1
     assert (dir_r1 / "faults.txt").read_text(encoding="utf-8") == ""
     assert out_r1[-1] == f"film {dir_r1 / 'film.mp4'}"
     assert out_r1[-2].startswith("qc: added ") and " s to wall-clock time (" in out_r1[-2]
@@ -1354,7 +1418,7 @@ def test_cli_default_runs_qc_once_no_rewrite_and_no_qc_and_qc_rounds_1(monkeypat
     assert "--no-qc" in capfd.readouterr().err
 
 
-def test_make_qc_rounds_1_sends_top_three_sure_notes_and_keeps_improved_round(monkeypatch, tmp_path, capsys):
+def test_make_qc_rounds_1_sends_scoped_sure_notes_and_keeps_improved_round(monkeypatch, tmp_path, capsys):
     h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial", "improved"]})
     answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
     monkeypatch.setattr(writers, "start", lambda model: fake_qc.FakeClaudeProcess([answers.pop(0)]))
@@ -1387,20 +1451,35 @@ def test_make_qc_rounds_1_sends_top_three_sure_notes_and_keeps_improved_round(mo
     assert events == ["first", "qc-1", "qc-2", "film"]
     assert h.join_targets.count("film.mp4") == 1
 
-    # Writer got initial call (full effort) + 1 bounded rewrite with at most 3 sure notes (never the 4th sure or the likely note).
-    assert len(h.writer_calls) == 2
+    # Whole-chapter writer ran ONCE (full effort); QC round sent 3 scoped notes (s3, s7, s10-11), never likely s6.
+    assert len(h.writer_calls) == 1
     assert make.QC_REWRITE_DEADLINE == 150.0 and make.QC_REWRITE_REPAIRS == 3
     assert h.writer_meta[0][2:] == (True, None, 1)
-    assert h.writer_meta[1][2:] == (False, make.QC_REWRITE_DEADLINE, make.QC_REWRITE_REPAIRS)
+    assert [(c[1], c[2]) for c in h.sentence_calls] == [(3, 3), (7, 7), (10, 11)]
+    for _, _, _, _, hedge_v, dl_v, rep_v in h.sentence_meta:
+        assert hedge_v is False
+        assert dl_v is not None and 0.0 < dl_v <= make.QC_REWRITE_DEADLINE
+        assert rep_v == make.QC_REWRITE_REPAIRS
     valid = frozenset(range(1, 17))
     f_good, _ = qc.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid)
-    redo_point = h.writer_calls[1][1]
-    assert qc.QC_REWRITE_PREFIX in redo_point
-    assert f_good[0].note in redo_point and f_good[1].note in redo_point and f_good[2].note in redo_point
-    assert f_good[3].note not in redo_point and f_good[4].note not in redo_point
+    notes_by_span = {(c[1], c[2]): c[3] for c in h.sentence_calls}
+    assert f_good[1].note in notes_by_span[(3, 3)]
+    assert f_good[0].note in notes_by_span[(7, 7)]
+    assert f_good[2].note in notes_by_span[(10, 11)] and f_good[3].note in notes_by_span[(10, 11)]
+    assert all(f_good[4].note not in txt for txt in notes_by_span.values())
 
-    # Improved chapter was kept.
-    assert "improved" in (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    # Only faulted sentences changed; untouched sentences stayed byte-equal; polish.jsonl recorded the round.
+    ch1_text = (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    assert "improved" in ch1_text and "initial" in ch1_text
+    polish_rows = [json.loads(ln) for ln in (film_dir / "polish.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(polish_rows) == 1
+    assert polish_rows[0]["kind"] == "qc_round" and polish_rows[0]["round"] == 1
+    assert polish_rows[0]["sentences_changed"] == [3, 7, 10, 11]
+    assert polish_rows[0]["sure_before_n"] == 4 and polish_rows[0]["sure_after_n"] == 0
+    assert len(polish_rows[0]["sure_before"]) == 4 and polish_rows[0]["sure_after"] == []
+    assert polish_rows[0]["dropped"] == 0
+    assert polish_rows[0]["kept"] is True and len(polish_rows[0]["notes"]) == 3
+
     reports_saved = qc.read_reports(film_dir)
     assert len(reports_saved) == 2
     assert reports_saved[0].round == 1 and len(reports_saved[0].notes_sent) == 3 and reports_saved[0].kept is True
@@ -1434,12 +1513,12 @@ def test_make_qc_rounds_1_worse_round_restores_byte_for_byte(monkeypatch, tmp_pa
     asyncio.run(make.make("hash collisions", 1, film_dir, qc_rounds=1))
     out = capsys.readouterr().out.splitlines()
 
-    assert len(h.writer_calls) == 2
+    assert len(h.writer_calls) == 1 and len(h.sentence_calls) == 3
     assert any("restored previous version" in ln and "5 sure faults (was 4)" in ln for ln in out)
     assert out[-1] == f"film {film_dir / 'film.mp4'}"
     assert out[-2].startswith("qc: added ") and "ch1 4 -> 4 sure" in out[-2]
-    # Compare every file in the folder except qc.jsonl, attempts.jsonl, times.jsonl, faults.txt against baseline.
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    # Compare every file in the folder except logs/faults against baseline.
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
 
     # Standing faults remain round 1's 5 faults (4 sure, 1 likely); round 2 recorded with kept=False.
@@ -1447,6 +1526,10 @@ def test_make_qc_rounds_1_worse_round_restores_byte_for_byte(monkeypatch, tmp_pa
     assert [rep.kept for rep in reports_saved] == [True, False]
     fault_lines = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
     assert len(fault_lines) == 5
+    polish_rows = [json.loads(ln) for ln in (film_dir / "polish.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(polish_rows) == 1 and polish_rows[0]["kept"] is False
+    assert polish_rows[0]["sure_before_n"] == 4 and polish_rows[0]["sure_after_n"] == 5
+    assert len(polish_rows[0]["sure_before"]) == 4 and len(polish_rows[0]["sure_after"]) == 5
 
 
 def test_make_qc_rounds_1_failed_second_qc_restores_and_first_failure_does_not_fail_make(monkeypatch, tmp_path, capsys):
@@ -1470,7 +1553,7 @@ def test_make_qc_rounds_1_failed_second_qc_restores_and_first_failure_does_not_f
     asyncio.run(make.make("hash collisions", 1, film_dir, qc_rounds=1))
     out = capsys.readouterr().out.splitlines()
     assert any("qc failed" in ln and "restored previous version" in ln for ln in out)
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
     assert [rep.kept for rep in qc.read_reports(film_dir)] == [True, False]
 
@@ -1485,26 +1568,49 @@ def test_make_qc_rounds_1_failed_second_qc_restores_and_first_failure_does_not_f
 
 
 def test_make_qc_rounds_2_runs_at_most_two_rounds_and_stops_when_clean(monkeypatch, tmp_path, capsys):
-    # Case A: clean after round 1 -> stops early (1 rewrite, 2 reports, no 3rd report).
+    # Case A: clean after round 1 -> stops early (1 round of scoped notes, 2 reports, no 3rd report).
     h_a = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["v0", "v1", "v2"]})
     ans_a = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
     monkeypatch.setattr(writers, "start", lambda model: fake_qc.FakeClaudeProcess([ans_a.pop(0)]))
     dir_a = tmp_path / "stop_clean"
     asyncio.run(make.make("hash collisions", 1, dir_a, qc_rounds=2))
     _ = capsys.readouterr()
-    assert len(h_a.writer_calls) == 2
+    assert len(h_a.writer_calls) == 1 and len(h_a.sentence_calls) == 3
     assert [rep.round for rep in qc.read_reports(dir_a)] == [1, 2]
 
-    # Case B: faults remain after round 1 (4 -> 2 -> 2) -> runs 2 rewrites and 3 reports (no extra report).
+    # Case B: faults strictly decrease across both rounds (4 -> 2 -> 1) -> keeps both rounds and writes 2 polish rows.
+    one_sure = json.dumps({
+        "faults": [{
+            "sentence": 10,
+            "time": 26.5,
+            "category": "unreadable",
+            "sure": True,
+            "what": "Label still tight.",
+            "note": "Keep tag:guy clear of table.slot2's label in sentence 10.",
+        }],
+        "clean": [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16],
+    })
     h_b = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["v0", "v1", "v2"]})
-    ans_b = [_fixture("good_ch1.json"), _fixture("two_sure_ch1.json"), _fixture("two_sure_ch1.json")]
+    ans_b = [_fixture("good_ch1.json"), _fixture("two_sure_ch1.json"), one_sure]
     monkeypatch.setattr(writers, "start", lambda model: fake_qc.FakeClaudeProcess([ans_b.pop(0)]))
     dir_b = tmp_path / "two_rounds"
     asyncio.run(make.make("hash collisions", 1, dir_b, qc_rounds=2))
     _ = capsys.readouterr()
-    assert len(h_b.writer_calls) == 3
+    assert len(h_b.writer_calls) == 1 and len(h_b.sentence_calls) == 5
     assert [rep.round for rep in qc.read_reports(dir_b)] == [1, 2, 3]
     assert "v2" in (dir_b / "ch1.txt").read_text(encoding="utf-8")
+
+    # Case C: flat round 2 (4 -> 2 -> 2) is NOT kept and restores round 1's version.
+    h_c = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["v0", "v1", "v2"]})
+    ans_c = [_fixture("good_ch1.json"), _fixture("two_sure_ch1.json"), _fixture("two_sure_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_qc.FakeClaudeProcess([ans_c.pop(0)]))
+    dir_c = tmp_path / "flat_second"
+    asyncio.run(make.make("hash collisions", 1, dir_c, qc_rounds=2))
+    _ = capsys.readouterr()
+    assert len(h_c.writer_calls) == 1
+    assert [rep.kept for rep in qc.read_reports(dir_c)] == [True, True, False]
+    ch1_c = (dir_c / "ch1.txt").read_text(encoding="utf-8")
+    assert "v1" in ch1_c and "v2" not in ch1_c
 
 
 def test_make_chapters_qc_run_concurrently_and_join_film_once(monkeypatch, tmp_path, capsys):
@@ -1563,16 +1669,16 @@ def test_redo_qc_loop_keeps_improved_and_restores_worse_to_post_note_state(monke
     asyncio.run(make.redo(worse_dir, 1, "apply person note", qc_rounds=1))
     out_w = capsys.readouterr().out.splitlines()
     assert "apply person note" in h_w.writer_calls[0][1]
-    assert len(h_w.writer_calls) == 2
+    assert len(h_w.writer_calls) == 1 and len(h_w.sentence_calls) == 3
     assert any("restored previous version" in ln for ln in out_w)
     assert out_w[-1] == f"film {worse_dir / 'film.mp4'}"
     assert out_w[-2].startswith("qc: added ") and "ch1 4 -> 4 sure" in out_w[-2]
     assert "person_note_v1" in (worse_dir / "ch1.txt").read_text(encoding="utf-8")
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     assert _folder_snapshot(worse_dir, ignore_names=ignore) == _folder_snapshot(baseline_dir, ignore_names=ignore)
     assert h_w.join_targets.count("film.mp4") == 1
 
-    # 3. Redo with qc_rounds=1 where round 2 improves -> keeps improved chapter.
+    # 3. Redo with qc_rounds=1 where round 2 improves -> keeps improved chapter (only faulted sentences changed).
     good_dir = tmp_path / "good"
     shutil.copytree(film_dir, good_dir)
     h_g = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["person_note_v1", "improved_after_qc"]})
@@ -1580,7 +1686,8 @@ def test_redo_qc_loop_keeps_improved_and_restores_worse_to_post_note_state(monke
     monkeypatch.setattr(writers, "start", lambda model: fake_qc.FakeClaudeProcess([ans_g.pop(0)]))
     asyncio.run(make.redo(good_dir, 1, "apply person note", qc_rounds=1))
     out_g = capsys.readouterr().out.splitlines()
-    assert "improved_after_qc" in (good_dir / "ch1.txt").read_text(encoding="utf-8")
+    ch1_g = (good_dir / "ch1.txt").read_text(encoding="utf-8")
+    assert "improved_after_qc" in ch1_g and "person_note_v1" in ch1_g
     assert out_g[-1] == f"film {good_dir / 'film.mp4'}"
     assert out_g[-2].startswith("qc: added ") and "ch1 4 -> 0 sure" in out_g[-2]
     assert out_g[-3].startswith("qc: no faults [")
@@ -1636,42 +1743,27 @@ def test_make_qc_rewrite_is_bounded_to_one_writer_and_skips_second_qc_on_refusal
     asyncio.run(make.make("hash collisions", 1, base_dir, qc=False))
     _ = capsys.readouterr()
 
-    # Now make with qc_rounds=1 where the QC rewrite is refused after its repair turns.
-    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
-    orig_ch = h._chapter
-    rewrite_attempts: list[tuple[bool, float | None, int]] = []
+    # Now make with qc_rounds=1 where every scoped note is refused after its repair turns.
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    rewrite_attempts: list[tuple[int, int, bool, float | None, int]] = []
 
-    def failing_rewrite(
+    def failing_scoped(
         plan,
         n,
+        previous,
+        k_start,
+        k_end,
+        note,
         *a,
-        validate=None,
-        drawings=None,
-        prev_fault=None,
-        repair_validate=None,
         hedge=True,
         overall_deadline=None,
         max_repairs=1,
         **kw,
     ):
-        if "A note on the last version" in plan.heads[n - 1].point:
-            rewrite_attempts.append((hedge, overall_deadline, max_repairs))
-            raise story.Refusal(1, "beat 1: too crowded at 48 px", "unreadable_text")
-        return orig_ch(
-            plan,
-            n,
-            *a,
-            validate=validate,
-            drawings=drawings,
-            prev_fault=prev_fault,
-            repair_validate=repair_validate,
-            hedge=hedge,
-            overall_deadline=overall_deadline,
-            max_repairs=max_repairs,
-            **kw,
-        )
+        rewrite_attempts.append((k_start, k_end, hedge, overall_deadline, max_repairs))
+        raise story.Refusal(1, "beat 1: too crowded at 48 px", "unreadable_text")
 
-    monkeypatch.setattr(writers, "chapter", failing_rewrite)
+    monkeypatch.setattr(writers, "sentences", failing_scoped)
 
     qc_calls = 0
 
@@ -1686,15 +1778,20 @@ def test_make_qc_rewrite_is_bounded_to_one_writer_and_skips_second_qc_on_refusal
     asyncio.run(make.make("hash collisions", 1, film_dir, qc_rounds=1))
     out = capsys.readouterr().out.splitlines()
 
-    # Exactly ONE writer ran for the QC rewrite (no hedge, 150 s deadline, 3 repairs), NO second QC ran.
-    assert rewrite_attempts == [(False, make.QC_REWRITE_DEADLINE, make.QC_REWRITE_REPAIRS)]
+    # Each of the 3 scoped notes ran ONE writer (no hedge, bounded deadline, 3 repairs); NO second QC ran.
+    assert [(a[0], a[1], a[2], a[4]) for a in rewrite_attempts] == [
+        (3, 3, False, make.QC_REWRITE_REPAIRS),
+        (7, 7, False, make.QC_REWRITE_REPAIRS),
+        (10, 11, False, make.QC_REWRITE_REPAIRS),
+    ]
+    assert all(a[3] is not None and 0.0 < a[3] <= make.QC_REWRITE_DEADLINE for a in rewrite_attempts)
     assert qc_calls == 1
     assert any("rewrite not kept" in ln and "stayed as it was" in ln for ln in out)
     assert out[-1] == f"film {film_dir / 'film.mp4'}"
     assert out[-2].startswith("qc: added ") and "ch1 4 -> 4 sure" in out[-2]
 
     # Chapter stayed byte-for-byte identical to baseline; first QC pass stands in faults.txt.
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
     saved = qc.read_reports(film_dir)
     assert len(saved) == 2
@@ -1703,6 +1800,8 @@ def test_make_qc_rewrite_is_bounded_to_one_writer_and_skips_second_qc_on_refusal
     assert saved[1].error is not None and "too crowded" in saved[1].error
     fault_lines = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
     assert len(fault_lines) == 5
+    polish_rows = [json.loads(ln) for ln in (film_dir / "polish.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(polish_rows) == 1 and polish_rows[0]["kept"] is False and polish_rows[0]["skipped"] == 3
 
 
 def test_make_qc_rewrite_deadline_and_person_redo_keeps_three_writers(monkeypatch, tmp_path, capsys):
@@ -1731,24 +1830,21 @@ def test_make_qc_rewrite_deadline_and_person_redo_keeps_three_writers(monkeypatc
     assert time.monotonic() - t0 < 1.0
     assert len(started) == 1 and not started[0].alive
 
-    # 2. End-to-end `make(..., qc_rounds=1)`: slow QC rewrite hits `QC_REWRITE_DEADLINE`, restores chapter, no 2nd QC.
-    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
-    orig_ch = h._chapter
+    # 2. End-to-end `make(..., qc_rounds=1)`: slow scoped rewrite hits `QC_REWRITE_DEADLINE`, restores chapter, no 2nd QC.
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
     unblock = threading.Event()
     qc_calls = 0
 
-    def slow_qc_rewrite(plan, n, *a, **kw):
-        if "A note on the last version" in plan.heads[n - 1].point:
-            unblock.wait(timeout=5.0)
-            raise AssertionError("should have timed out")
-        return orig_ch(plan, n, *a, **kw)
+    def slow_scoped_rewrite(plan, n, previous, k_start, k_end, note, *a, **kw):
+        unblock.wait(timeout=5.0)
+        raise AssertionError("should have timed out")
 
     def one_qc(model: str):
         nonlocal qc_calls
         qc_calls += 1
         return fake_qc.FakeClaudeProcess([_fixture("good_ch1.json")])
 
-    monkeypatch.setattr(writers, "chapter", slow_qc_rewrite)
+    monkeypatch.setattr(writers, "sentences", slow_scoped_rewrite)
     monkeypatch.setattr(writers, "start", one_qc)
     monkeypatch.setattr(make, "QC_REWRITE_DEADLINE", 0.15)
 
@@ -1818,36 +1914,39 @@ def test_make_qc_rewrite_deadline_and_person_redo_keeps_three_writers(monkeypatc
 
 
 def test_make_qc_rewrite_allows_three_repairs_and_rejects_fourth_refusal(monkeypatch, tmp_path, capsys):
-    """QC rewrite bound: one writer, its first answer and up to three repair turns (150 s total),
-    with the fixed top sentence in the note and size-only acceptance after the first repair turn:
-    a writer refused three times then accepted is kept; refused four times is not kept."""
-    real_chapter = writers.chapter
+    """QC scoped rewrite bound: one writer, its first answer and up to three repair turns (150 s total),
+    with size-only acceptance after the first repair turn: a writer refused three times then accepted is kept;
+    refused four times is not kept."""
+    real_sentences = writers.sentences
     real_warm = writers.warm
 
-    bad1 = _chapter_text_16("bad1").replace("> tag.rest", "> tag.bogus1", 1)
-    bad2 = _chapter_text_16("bad2").replace("> tag.rest", "> tag.bogus2", 1)
-    bad3 = _chapter_text_16("bad3").replace("> tag.rest", "> tag.bogus3", 1)
-    bad4 = _chapter_text_16("bad4").replace("> tag.rest", "> tag.bogus4", 1)
-    good = _chapter_text_16("improved")
+    one_sure_s3 = json.dumps({
+        "faults": [{
+            "sentence": 3,
+            "time": 7.2,
+            "category": "wordless",
+            "sure": True,
+            "what": "The hasher number window is empty.",
+            "note": "Write the slot number inside sentence 3.",
+        }],
+        "clean": [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+    })
+    bad1 = "S The tag and the bad1 rest here for sentence number 2.\n> table.bogus1"
+    bad2 = "S The tag and the bad2 rest here for sentence number 2.\n> table.bogus2"
+    bad3 = "S The tag and the bad3 rest here for sentence number 2.\n> table.bogus3"
+    bad4 = "S The tag and the bad4 rest here for sentence number 2.\n> table.bogus4"
+    good = "S The tag and the improved rest here for sentence number 2.\n> table.empty"
 
     def run_case(out_dir: Path, writer_answers: list[str]) -> tuple[list[str], list[Fake], int]:
-        h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
-        initial_ch = h._chapter
+        _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
         monkeypatch.setattr(writers, "warm", real_warm)
         monkeypatch.setattr(writers, "_pool", {})
         monkeypatch.setattr(writers, "AHEAD", 0)
         monkeypatch.setattr(make, "warm", lambda *a, **k: None)
         monkeypatch.setattr(make, "_ready_drawings", lambda *a, **k: {})
+        monkeypatch.setattr(writers, "sentences", real_sentences)
 
-        @functools.wraps(real_chapter)
-        def dispatch_chapter(plan, n, *a, **kw):
-            if "A note on the last version" in plan.heads[n - 1].point:
-                return real_chapter(plan, n, *a, **kw)
-            return initial_ch(plan, n, *a, **kw)
-
-        monkeypatch.setattr(writers, "chapter", dispatch_chapter)
-
-        qc_answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+        qc_answers = [one_sure_s3, _fixture("clean_ch1.json")]
         writer_procs: list[Fake] = []
         qc_calls = 0
         call_idx = 0
@@ -1871,15 +1970,16 @@ def test_make_qc_rewrite_allows_three_repairs_and_rejects_fourth_refusal(monkeyp
     out_ok, procs_ok, reports_ok = run_case(dir_ok, [bad1, bad2, bad3, good])
     assert len(procs_ok) == 1
     assert len(procs_ok[0].prompts) == 4
-    assert qc.QC_REWRITE_PREFIX in procs_ok[0].prompts[0]
+    assert "Write the slot number inside sentence 3." in procs_ok[0].prompts[0]
     assert "bogus1" in procs_ok[0].prompts[1]
     assert "bogus2" in procs_ok[0].prompts[2]
     assert "bogus3" in procs_ok[0].prompts[3]
     assert reports_ok == 2
-    assert "improved" in (dir_ok / "ch1.txt").read_text(encoding="utf-8")
+    ch1_ok = (dir_ok / "ch1.txt").read_text(encoding="utf-8")
+    assert "improved" in ch1_ok and "initial" in ch1_ok
     assert (dir_ok / "faults.txt").read_text(encoding="utf-8") == ""
     assert out_ok[-1] == f"film {dir_ok / 'film.mp4'}"
-    assert out_ok[-2].startswith("qc: added ") and "ch1 4 -> 0 sure" in out_ok[-2]
+    assert out_ok[-2].startswith("qc: added ") and "ch1 1 -> 0 sure" in out_ok[-2]
 
     # 2. Refused four times (1st answer + all 3 repair turns) -> NOT KEPT, chapter stays, no 2nd QC.
     dir_fail = tmp_path / "four-refusals"
@@ -1888,9 +1988,10 @@ def test_make_qc_rewrite_allows_three_repairs_and_rejects_fourth_refusal(monkeyp
     assert len(procs_fail[0].prompts) == 4
     assert reports_fail == 1
     assert "initial" in (dir_fail / "ch1.txt").read_text(encoding="utf-8")
+    assert "improved" not in (dir_fail / "ch1.txt").read_text(encoding="utf-8")
     assert any("rewrite not kept" in ln and "stayed as it was" in ln for ln in out_fail)
     assert out_fail[-1] == f"film {dir_fail / 'film.mp4'}"
-    assert out_fail[-2].startswith("qc: added ") and "ch1 4 -> 4 sure" in out_fail[-2]
+    assert out_fail[-2].startswith("qc: added ") and "ch1 1 -> 1 sure" in out_fail[-2]
     saved_fail = qc.read_reports(dir_fail)
     assert len(saved_fail) == 2 and saved_fail[1].checker == "rewrite" and saved_fail[1].kept is False
     assert saved_fail[1].error is not None and "bogus4" in saved_fail[1].error
@@ -1956,7 +2057,7 @@ def _run_second_qc_abort(
     film_dir: Path,
     exc_factory: Callable[[], BaseException],
 ) -> tuple[dict[str, bytes], dict[str, bytes], dict[str, bytes]]:
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     before_round: dict[str, bytes] = {}
     during_round: dict[str, bytes] = {}
     with monkeypatch.context() as mp:
@@ -2020,7 +2121,7 @@ def test_make_qc_second_qc_cancelled_restores_byte_for_byte(monkeypatch, tmp_pat
     # Verify external task cancellation while the second QC pass is in flight completes rollback before exiting,
     # and the still-running worker thread writes nothing into the folder afterwards.
     film_dir2 = tmp_path / "second-qc-cancel-task"
-    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    ignore = frozenset({"qc.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt", "polish.jsonl"})
     before2: dict[str, bytes] = {}
     during2: dict[str, bytes] = {}
     after_exit_all: dict[str, bytes] = {}
@@ -2070,7 +2171,7 @@ def test_make_qc_second_qc_cancelled_restores_byte_for_byte(monkeypatch, tmp_pat
 
     _ = capsys.readouterr()
     assert second_finished.is_set()
-    assert calls == 2 and len(h2.writer_calls) == 2
+    assert calls == 2 and len(h2.writer_calls) == 1 and len(h2.sentence_calls) == 3
     assert during2["ch1.txt"] != before2["ch1.txt"]
     assert during2["ch1.mp4"] != before2["ch1.mp4"]
     assert during2[".cache/ch1.from"] != before2[".cache/ch1.from"]
@@ -2131,7 +2232,6 @@ def test_shared_figure_grown_in_accepted_qc_round_rebuilds_other_chapter_and_ren
         return "\n".join(lines) + "\n"
 
     ch1_init = fig_chapter("initial")
-    ch1_noted = fig_chapter("noted")
     ch1_grown = fig_chapter("grown", show_c=True)
     ch2_init = fig_chapter("second")
 
@@ -2196,21 +2296,38 @@ def test_shared_figure_grown_in_accepted_qc_round_rebuilds_other_chapter_and_ren
         overall_deadline=None,
         max_repairs=1,
     ):
-        point = plan.heads[n - 1].point
-        if qc.QC_REWRITE_PREFIX in point:
-            new = figure.asked(ch1_grown, plan)
-            used = writers.stand_ins(plan, new, text_min=text_min)
-            ch = story.parse_chapter(
-                ch1_grown, used, n, excuse=frozenset(p for v in new.values() for p in v), text_min=text_min
-            )
-            return ch, ch1_grown
-        return story.parse_chapter(ch1_noted, plan, n, text_min=text_min), ch1_noted
+        new = figure.asked(ch1_grown, plan)
+        used = writers.stand_ins(plan, new, text_min=text_min)
+        ch = story.parse_chapter(
+            ch1_grown, used, n, excuse=frozenset(p for v in new.values() for p in v), text_min=text_min
+        )
+        return ch, ch1_grown
+
+    def fake_sentences(
+        plan,
+        n,
+        previous,
+        k_start,
+        k_end,
+        note,
+        *a,
+        text_min=None,
+        **kw,
+    ):
+        blocks = writers.parse_sentence_blocks(previous)
+        repl_lines: list[str] = []
+        for s_num in range(k_start, k_end + 1):
+            blk = blocks[s_num - 1]
+            repl_lines.extend(ln.rstrip("\r\n").replace("box grown", "box polished") for ln in blk.raw_lines)
+        spliced, _ = writers.splice_sentences(previous, k_start, k_end, "\n".join(repl_lines))
+        return story.parse_chapter(spliced, plan, n, on_disk=True, text_min=text_min), spliced
 
     added_rect = (
         '<rect id="c" data-hidden="" x="1100" y="200" width="300" height="200" '
         'fill="accent2" stroke="ink" stroke-width="5"/>'
     )
     monkeypatch.setattr(writers, "chapter", fake_chapter)
+    monkeypatch.setattr(writers, "sentences", fake_sentences)
     monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: added_rect)
 
     qc_answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
@@ -2220,6 +2337,7 @@ def test_shared_figure_grown_in_accepted_qc_round_rebuilds_other_chapter_and_ren
     _ = capsys.readouterr()
 
     assert 'id="c"' in (film_dir / "cast" / "diag.svg").read_text(encoding="utf-8")
+    assert "box polished" in (film_dir / "ch1.txt").read_text(encoding="utf-8")
     assert (film_dir / "ch2.mp4").read_bytes() != ch2_mp4_before
     assert (film_dir / ".cache" / "ch2.from").read_bytes() != ch2_from_before
 

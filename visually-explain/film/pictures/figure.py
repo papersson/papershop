@@ -52,6 +52,7 @@ from .stage import FPS, HEIGHT, WIDTH
 WRITE = 0.9  # s a text takes to be written again: what goes fades, the rest close up, what comes fades in
 SLOW = 2.0  # "slowly": twice a change's time
 CARD_HOLD = 2.0  # s a card is wholly in: a heading read twice over, without a voice
+CARD_SUB_FONT = 54  # px of a two-line missing-chapter card's second line (the chapter's head line; >= stage.FLOOR)
 CARD_SILENCE = CARD_HOLD - stage.REST + stage.EXIT  # the card's silent sentence: with the rest after it, until
                                                     # it goes to the paper, it holds CARD_HOLD
 GONE = 1 - 0.4  # of a write: what goes has faded by 0.4, the rest slide from 0.3, what comes from 0.6
@@ -682,10 +683,28 @@ def _written(n: notation.Node, at: dict[str, str], text: tuple[str, str, float])
 
 
 def _card(text: str, look: cast.Look) -> str:
-    return (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            f'<text x="{WIDTH / 2}" y="{_num(HEIGHT / 2 + 0.36 * notation.CARD_FONT)}" text-anchor="middle" '
-            f'font-family="Geist" font-weight="600" font-size="{notation.CARD_FONT}" fill="{look.colours["ink"]}">'
-            f'{escape(text)}</text>')
+    bg = f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
+    if "\n" not in text:
+        return (f'{bg}<text x="{WIDTH / 2}" y="{_num(HEIGHT / 2 + 0.36 * notation.CARD_FONT)}" text-anchor="middle" '
+                f'font-family="Geist" font-weight="600" font-size="{notation.CARD_FONT}" fill="{look.colours["ink"]}">'
+                f'{escape(text)}</text>')
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return bg
+    sizes = [notation.CARD_FONT, *(CARD_SUB_FONT for _ in lines[1:])]
+    gap = 44.0
+    total_h = sum(sizes) + gap * (len(sizes) - 1)
+    y_cur = (HEIGHT - total_h) / 2.0
+    parts = [bg]
+    for line, sz in zip(lines, sizes):
+        cy = y_cur + sz / 2.0
+        parts.append(
+            f'<text x="{WIDTH / 2}" y="{_num(cy + 0.36 * sz)}" text-anchor="middle" '
+            f'font-family="Geist" font-weight="600" font-size="{sz}" fill="{look.colours["ink"]}">'
+            f'{escape(line)}</text>'
+        )
+        y_cur += sz + gap
+    return "".join(parts)
 
 
 def whole(fig: notation.Figure, look: cast.Look, out: Path) -> None:

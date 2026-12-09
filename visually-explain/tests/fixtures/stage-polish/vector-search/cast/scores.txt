@@ -1,0 +1,13 @@
+# drawn for: night
+rect 10 30 180 140 r6 f=accent2 s=ink
+label 30 38 140 48
+line 22 90 178 90 s=muted
+part tube_score pivot 58 128 hidden
+ rect 22 96 72 64 r4 s=ink
+end
+part recipe_score pivot 142 128 hidden
+ rect 106 96 72 64 r4 s=ink
+end
+pose hidden
+pose shown | tube_score o=1 | recipe_score o=1
+pose ranked | tube_score o=1 s=1.12 y=-2 s=accent | recipe_score o=1 s=0.88 y=6

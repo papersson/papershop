@@ -833,6 +833,11 @@ which calls a writer or a drawer:
     a single unfilled rounded outline box, a concentric 2-rect framed text box, an orthogonal 3-sided
     U/C-bracket `<polyline>` with optional perpendicular stem, or an empty tag (5-vertex pointed tag or
     pill/outline rect with optional eyelet/string and no interior marks).
+  - Stated-step checks (`sync.STATED_IDS`, controlled by `sync.STATED_REFUSALS`): all nine
+    (`bare_sentence`, `exit_only`, `unchanged_picture`, `held_picture`, `unshown_arithmetic`,
+    `absent_member`, `step_without_motion`, `loose_step_word`, and `unlit_numbered_part`) are
+    **lint-only** (`"(lint only)"`) and none refuses. False hits were found on 9 Dec; the
+    constant `sync.STATED_REFUSALS` turns one on.
 
 ## The scorecard
 
@@ -1011,6 +1016,104 @@ honest path the only one the tools support, and leave every scoring and every li
   images so they count twice all still work. They work because these commands do not defend against an agent
   that rewrites the user's files. The logs make an honest run checkable and a dishonest one a matter of forging
   files.
+
+## Polishing
+
+A whole-chapter `film redo --film F --chapter N --note TEXT` rewrites an entire chapter around the note. When a
+note applies to one run of sentences, a **scoped note** narrows the edit to those sentences alone:
+
+- **Targeting**: `film redo --film F --chapter N --sentence K[-L] --note TEXT` names 1-based sentences inside
+  chapter `N`, and `film redo --film F --film-sentence K[-L] --note TEXT` maps 1-based film-wide sentence numbers
+  (as QC and lookers count them) to their chapter and local sentence run without needing `--chapter`. Ranges that
+  span two chapters are refused. Without `--sentence` or `--film-sentence`, `film redo` is unchanged.
+- **Scoped writing and splice** (`film/prompts/sentences.md`, `writers.sentences`, `writers.splice_sentences`):
+  the writer sees the whole current chapter (with numbered `S` lines for context), the note, QC's last report words
+  about those sentences when `qc.jsonl` exists, the chapter taste rules (`film/taste.py`), and the direction rules
+  reused verbatim from `chapter.md`. It replies with only the replacement `S` and `>` lines for the named run (the
+  same count by default, or +/-1 within one beat when needed; never adding, removing or altering `B` or `T` lines,
+  and never answering outside sentences). The tool splices those lines back into `chN.txt` so every other line stays
+  byte-equal, then runs the full chapter parser, staging, visibility and sync checks (`_validate_candidate`,
+  including `lost_value`). Refusals inside the named run go back to the writer in the same scoped repair loop.
+- **Cannot be met**: if the writer replies `CANNOT: <reason>`, if a new refusal points at an untouched sentence
+  outside the named run, or if all writers and repairs run out, the command prints one line
+  (`film: the note cannot be met inside sentences K-L: <reason>`), exits non-zero, leaves `chN.txt`, audio and video
+  byte-equal, and records scoped attempts in `attempts.jsonl` (with `scope`) and an unkept row in `polish.jsonl`.
+- **Reuse and reporting** (`make.redo_sentences`): unchanged sentences reuse their cached speech pieces
+  (`.cache/voice/*.npz` and `kokoro_cache/` or `elevenlabs_cache/`). Video pieces (`.cache/segments/*.h264`) are
+  keyed on their frame SVGs and environment key rather than absolute chapter time, so unchanged beats whose SVGs
+  stay identical hit the piece cache even when earlier speech shifts their start frame. At the end of a scoped redo,
+  the command prints one line per beat (`beat B: unchanged, reused`, `beat B: changed (sentences K-L)`, or
+  `beat B: unchanged text, rebuilt (<why>)`) derived from `_build_frames`, followed by the spill list
+  (`film/spill.py`: `film: outside sentences K-L nothing on screen changed` or
+  `film: outside sentences K-L the screen changed in N sentence(s):` with one line per consecutive run
+  of sentences sharing a difference, printed before any word-count lint line — judging nothing and
+  never part of any keep rule), and appends a row to `<film>/polish.jsonl`
+  with timestamp, chapter, sentences, note, refusals met along the way (`refusals_met`), standing refusals
+  (`standing`: always `[]` for a kept answer; the refusals of the last attempt for one not kept), kept flag, duration,
+  per-beat reuse, `spill` rows (`[]` when none), and `chN.txt` SHA-256 hashes before and after. QC flags
+  (`--qc`/`--no-qc`, `--qc-rounds`, `--listen`) work as for whole-chapter redo.
+
+### QC rewrite rounds (`--qc-rounds N`)
+
+When `--qc-rounds N` is given on `make` or `redo`, QC's rewrite rounds send **scoped notes** rather than rewriting the
+whole chapter (`qc.scoped_notes_for`, `make._qc_loop_chapter`):
+
+- **Grouping sure faults**: every **sure** fault that names a valid sentence becomes a scoped note; faults on the same
+  or adjacent sentences merge into one note over a run of at most 3 sentences (`qc.SCOPED_RUN_MAX = 3`), splitting
+  longer runs. **Likely** faults are never sent. Sure faults naming no sentence are not sent; their count is printed
+  (`qc: N sure faults name no sentence and were not sent`).
+- **Sequential application, one lint repair pass, and per-note drop**: notes of one round are applied one after another
+  through `make.redo_sentences` (each bounded to one writer without hedging, `QC_REWRITE_REPAIRS = 3` repair turns,
+  sharing the round's `QC_REWRITE_DEADLINE = 150 s` budget), each validated as a scoped redo is. A note that cannot be
+  met is skipped and counted; the whole-chapter QC rewrite path is removed. Immediately after each note's splice,
+  chapter lint runs in memory: any new lint finding (not present before the round) sitting on a sentence that note
+  changed goes back **once** as a scoped note on that sentence, in lint's own words (message + fix), with
+  `repair_of_last=True` telling the writer it is a repair of its last answer (allowing cue-only timing fixes). Each
+  lint repair pass logs its own `kind: "lint_repair"` row (`chapter`, `round`, `sentences_changed`, `clean`, `seconds`)
+  to `<film>/polish.jsonl` and prints `qc: chapter N round R lint_repair: clean|not clean, sentences changed: ..., S s`.
+  If new lint findings remain after that one pass (or sit outside the note's changed sentences), that note alone is
+  dropped — restoring its sentences byte-for-byte — while the round's other clean notes remain for judging; dropped
+  notes are counted in `dropped` and in the round's printed line.
+- **Cheap check first, keep rule, retries, and logging**: after rendering the surviving notes, chapter lint runs
+  **before** follow-up QC so a round lint would reject never pays for a QC run. A round is kept only when sure faults
+  strictly decrease (`qc.should_keep`: `after.sure_count < before.sure_count`, never accepting a failed or partial
+  report against a complete one) and lint finds nothing new. Otherwise the chapter (`chN.txt`, speech, frames,
+  `chN.mp4`, `.cache/chN.from`) returns byte-for-byte to its pre-round state, and while rounds remain (`round_idx < N`)
+  the next round tries again from that same restored chapter and its same standing faults (without mentioning the
+  failed try). Every round appends one row (`kind: "qc_round"`) to `<film>/polish.jsonl` with round number, notes sent
+  and their sentences, sentences changed, `skipped`, `dropped`, `unnamed_sure`, per-sentence sure fault lists before
+  and after (`sure_before`, `sure_after`: `[{"sentence": k, "kind": ..., "says": ...}]`, or `null` when follow-up QC
+  did not run or failed) alongside counts (`sure_before_n`, `sure_after_n`), `spill` rows from kept scoped notes
+  (`[]` when none, also printed after each kept scoped note), kept flag, and elapsed seconds.
+- **Standalone (`film qc FILM [--chapter N] --rounds N`)**: polishes the rendered film as it stands (no rewrite first,
+  chapters one after another) through `_qc_loop_chapter`, re-joins `film.mp4`, writes `faults.txt`, and prints
+  `qc: chapter N round R: sure A -> B, kept|not kept, sentences changed: ...[, dropped: D], S s` per round.
+  Without `--rounds` (or `--rounds 0`), `film qc` stays read-only and behaves exactly as before.
+
+### Always handing back a film (`make`)
+
+Whenever the **plan** stands, `make` never leaves the person empty-handed (`film/make.py`, `film/folder.py`,
+`film/qc.py`, `film/lint.py`):
+
+- **Best refused attempt**: if all `WRITERS` writers and their repair turns are refused on chapter `N`, `make` collects
+  every refused candidate (from memory and `attempts.jsonl`), orders them by fewest refusals, and builds chapter `N`
+  from the first candidate that parses cleanly (lenient of editorial/quota refusals via
+  `story.parse_chapter(..., lenient=True)`, still rejecting broken syntax or invalid directions) and stages with
+  `allow_shortfall=True`.
+- **Placeholder title card**: if no attempt of chapter `N` can be parsed and staged at all, chapter `N` is replaced by
+  a plain ~3-second title card (`PLACEHOLDER_CARD_SECONDS = 96 / 30 = 3.2 s`, aligned to `frames.ALIGN = 32` AAC
+  packets) rendered through `pictures/figure.py`'s existing `Overlay(kind="card")` holding the chapter plan's `H` line
+  (`head.point`), so `film.mp4` still joins and the gap is visible.
+- **Recording and hand-off**: refused chapters are recorded in `<film>/refused.json` (`folder.write_refused`) and
+  written into `<film>/faults.txt` (`qc.format_build_refusals`) alongside any QC faults (QC still runs on such films as
+  on any). `film lint` reports standing build refusals and placeholder cards (`lint.refused_findings`) and exits `1`;
+  `film redo` notes that the chapter stands refused, defaults its note to fixing those refusals if none was given, and
+  clears the chapter from `refused.json` (refreshing `faults.txt`) once fixed cleanly.
+- **Exit status**: when one or more chapters were built from a refused attempt or placeholder card, `make` finishes
+  `film.mp4` and `faults.txt`, prints `film: not clean: chapter N was built from a refused attempt (K refusals), see
+  <faults.txt>` (or the title-card equivalent) as its last line, and exits with status `3` (`EXIT_NOT_CLEAN`). A clean
+  `make` exits `0` as before; when the **plan** itself fails to stand, `make` gives up with status `1` and writes no
+  `film.mp4`.
 
 ## Where each rule of the taste lives
 

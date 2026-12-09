@@ -1,0 +1,12 @@
+T Search by meaning: how a search engine finds documents that share no words with your query
+R An embedding model turns the query and every document into a vector, and the documents whose vectors point closest to the query's vector (highest cosine similarity) are the ones that mean the same.
+X Query "fix flat tyre" against documents "patch a bike tube" and "flat white recipe". Keyword search: the recipe shares 1 word ("flat"), the tube document shares 0, so keyword search ranks the recipe first. Toy embedding with 2 dimensions (real ones have hundreds), every vector length 1: query = (0.6, 0.8), tube = (0.8, 0.6), recipe = (-0.6, 0.8). Dot product with the query: tube 0.6×0.8 + 0.8×0.6 = 0.48 + 0.48 = 0.96; recipe 0.6×(-0.6) + 0.8×0.8 = -0.36 + 0.64 = 0.28. Because the lengths are 1, these dot products are the cosine similarities, so the tube document ranks first at 0.96 and the recipe second at 0.28.
+L | cool, technical
+C query | the search query, a plain labelled box holding "fix flat tyre" | words | plain, embedded | small
+C doc_tube | a document, a plain labelled box holding "patch a bike tube" | words | plain, embedded, winner | medium
+C doc_recipe | a document, a plain labelled box holding "flat white recipe" | words | plain, embedded | medium
+C model | the embedding model, a plain labelled box "embedding model" | input, output | idle, running | medium
+C plane | a 2-dimension plane drawn as two axes, holding the points as arrows from the origin | x_axis, y_axis, query_point, tube_point, recipe_point | empty, plotted, angles_marked | wide
+C scores | a row of two plain boxes titled "similarity" | tube_score, recipe_score | hidden, shown, ranked | medium
+H 1 The embedding model turns each text into a vector, a list of numbers, so texts with similar meaning land near each other even with no shared words. | embedding, vector, dimension | opens: the query "fix flat tyre" alone as a plain labelled box on a nearly empty screen | closes: the plane with the query_point, tube_point and recipe_point plotted, and the model
+H 2 Cosine similarity, the dot product of two length-1 vectors, scores how closely they point the same way, and ranking by it puts the tube document first at 0.96 and the recipe at 0.28. | cosine similarity, dot product | opens: the plane with the query_point, tube_point and recipe_point plotted, and the model | closes: the query, the model, the plane with angles_marked, and the scores ranked with tube_score 0.96 above recipe_score 0.28

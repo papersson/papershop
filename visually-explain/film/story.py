@@ -191,6 +191,7 @@ REFUSAL_IDS: dict[str, str] = {
     "too_many_new_parts": "A redo asks for more new diagram parts than the limit.",
     "too_many_quotes": "A cast line quotes more than one phrase in its description.",
     "unasked_new_part": "A diagram addition includes an element or id that was not asked for.",
+    "unchanged_answer": "A scoped note answer repeats the same narration words and directions (ignoring cue words) and changes nothing on screen.",
     "unknown_application": "A window or diagram names an unsupported application type.",
     "unknown_colour": "A diagram element or tint direction names an unknown colour.",
     "unknown_flag": "A window field or row uses an unknown flag.",
@@ -800,14 +801,18 @@ class _Pending:
 
 def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True,
                   excuse: frozenset[str] = frozenset(), pace: float = 1.0, on_disk: bool = False,
-                  *, text_min: int | None = None) -> Chapter:
+                  *, text_min: int | None = None, lenient: bool = False,
+                  check_word_count: bool = True) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
     leaves the idle members out of the plan instead (trimmed). `excuse`: names of figure parts not drawn yet
     (figure.stubbed); what a figure shows is checked without the faults that name them, which are checked once
     they are drawn, and every other fault is the chapter's. `pace`: voice speed relative to the local voice
-    when writing; `on_disk`: accept the fixed voice-independent disk range (DISK_WORDS, MOST_BEAT)."""
+    when writing; `on_disk`: read a chapter already on disk without refusing on chapter or beat word counts
+    (`lint.chapter_words` reports out-of-range counts); `check_word_count`: when False (scoped note path),
+    skip `wrong_word_count` and `beat_too_long` while keeping all other checks; `lenient`: accept a
+    syntactically valid, stageable refused chapter without raising soft editorial refusals."""
     (lo_words, hi_words), (prompt_lo, prompt_hi), beat_limit = (
         (DISK_WORDS, DISK_WORDS, MOST_BEAT) if on_disk else word_limits(pace)
     )
@@ -832,14 +837,17 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
         if pending:
             said_at.append(pending.where or [pending.line])
             if not pending.seen:
-                refusals.append(Refusal(pending.line, "a sentence needs a '>' line after it; write '> hold' if nothing changes", "missing_direction"))
+                if lenient:
+                    pending.changes.append(Hold())
+                else:
+                    refusals.append(Refusal(pending.line, "a sentence needs a '>' line after it; write '> hold' if nothing changes", "missing_direction"))
             elif not pending.changes and pending.dropped == pending.seen:  # every change was one the picture already showed
                 pending.changes.append(Hold())
-                if pending.introduces:
+                if pending.introduces and not lenient:
                     refusals.append(Refusal(pending.line, f"the sentence that introduces {pending.introduces[0]!r} changes nothing on screen: "
                                                           "its member already shows that; give it another pose or value, or point at a part", "unshown_term"))
             sentences.append(Sentence(pending.text, pending.words, pending.introduces, tuple(pending.changes), len(beats) - 1))
-            if len(sentences) > 1 and all(s.changes and _is_hold(s.changes[0]) for s in sentences[-2:]):
+            if not lenient and len(sentences) > 1 and all(s.changes and _is_hold(s.changes[0]) for s in sentences[-2:]):
                 refusals.append(Refusal(pending.line, "a second hold in a row leaves the picture still under two sentences; "
                                                       "change something on screen", "frozen"))
 
@@ -858,7 +866,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                                                     f"a beat shows at most {MOST_SCREENS}, so each can be read: "
                                                     "split it, one screen's work to a beat", "overfull"))
         said = sum(len(s.words) for s in here)
-        if beats and said > beat_limit:
+        if beats and said > beat_limit and check_word_count and not on_disk:
             refusals.append(Refusal(beat_lines[-1], f"this beat says {said} words; a beat has at most {beat_limit}: "
                                                     "split it with a new B line", "beat_too_long"))
 
@@ -893,7 +901,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 if cards and cards[-1][0] == len(beats):
                     fail("misplaced_line", "a second card in a row; one card stands between two beats")
                 cards.append((len(beats), body, k))
-                card_problem(body, k)
+                if not lenient:
+                    card_problem(body, k)
             elif tag == "B":
                 close()
                 long_beat()
@@ -913,32 +922,40 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     low = t.lower()
                     term = mine.get(low) or mine.get(low.removesuffix("es")) or mine.get(low.removesuffix("s"))
                     if term is None:
+                        if lenient:
+                            continue
                         other = next((h.n for h in plan.heads for x in h.terms if x.lower() == low), None)
                         fail("wrong_term_mark", (f"*{t}* belongs to chapter {other}" if other is not None else f"*{t}* is not a term of the plan") +
                              f"; chapter {n} introduces only {', '.join(head.terms) or 'nothing'}: unmark it")
                     if term.lower() in marked:
+                        if lenient:
+                            continue
                         fail("duplicate_term", f"*{t}* was already introduced on line {marked[term.lower()]}")
                     marked[term.lower()] = k
                     intro.append(term)
                 said = unmarked(body)
                 if "*" in said:
-                    fail("unmatched_star", "a term mark is *term*, with a star on each side")
+                    if lenient:
+                        said = said.replace("*", "")
+                    else:
+                        fail("unmatched_star", "a term mark is *term*, with a star on each side")
                 words = split_words(said)
-                rest = said  # what the voice rules below read: a long number gets its own reason, and only that one
-                for num in re.findall(r"\d[\d\s.,:/-]*\d", said):
-                    if not re.fullmatch(r"\d+(?:\.\d+){2,}", num.strip()) and _said_digits(num.strip()) >= LONG_NUMBER:
-                        fail("unsayable", f"{num.strip()!r} is a long number, and reading it aloud takes seconds: name what it is "
-                             "(the order number, the account) and let the picture show the digits")
-                        rest = rest.replace(num, " ")
-                if len(words) > MOST_WORDS:
-                    fail("sentence_too_long", f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
-                if bad := [f"the voice cannot say {f} (it says {s}): write {w}" for p, (f, s, w) in UNSAID.items()
-                           if re.search(p, rest)]:
-                    fail("unsayable", "; ".join(bad))
-                for t in [*mine, *later]:
-                    if _uses(said, t) and t not in marked:
-                        fail("early_term", f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
-                             f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
+                if not lenient:
+                    rest = said  # what the voice rules below read: a long number gets its own reason, and only that one
+                    for num in re.findall(r"\d[\d\s.,:/-]*\d", said):
+                        if not re.fullmatch(r"\d+(?:\.\d+){2,}", num.strip()) and _said_digits(num.strip()) >= LONG_NUMBER:
+                            fail("unsayable", f"{num.strip()!r} is a long number, and reading it aloud takes seconds: name what it is "
+                                 "(the order number, the account) and let the picture show the digits")
+                            rest = rest.replace(num, " ")
+                    if len(words) > MOST_WORDS:
+                        fail("sentence_too_long", f"{len(words)} words; a sentence has at most {MOST_WORDS}: split it")
+                    if bad := [f"the voice cannot say {f} (it says {s}): write {w}" for p, (f, s, w) in UNSAID.items()
+                               if re.search(p, rest)]:
+                        fail("unsayable", "; ".join(bad))
+                    for t in [*mine, *later]:
+                        if _uses(said, t) and t not in marked:
+                            fail("early_term", f"{t!r} belongs to chapter {later[t]}; say it another way here" if t in later else
+                                 f"{t!r} is used before it is introduced; mark the sentence that introduces it as *{mine[t]}*")
                 pending, skip = _Pending(k, said, words, tuple(intro), []), False
             else:
                 if not pending:
@@ -946,7 +963,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                 pending.seen += 1
                 fid = body.split(".", 1)[0] if body.split(".", 1)[0] in plan.figures else ""
                 most = FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES
-                if len(pending.changes) == most:
+                if not lenient and len(pending.changes) == most:
                     fail("too_many_directions", f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
                          f"{' in a figure beat' if most != MOST_CHANGES else ''}: give it a sentence of its own")
                 c = _change(body, plan, pending.words, fail)
@@ -962,17 +979,33 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     pending.dropped += 1
                     continue
                 if _is_hold(c) and pending.changes or pending.changes and _is_hold(pending.changes[0]):
-                    fail("hold_not_alone", "hold means nothing changes; it stands alone")
-                if _is_hold(c) and pending.introduces:
+                    if lenient:
+                        if _is_hold(c):
+                            continue
+                        pending.changes = [x for x in pending.changes if not _is_hold(x)]
+                    else:
+                        fail("hold_not_alone", "hold means nothing changes; it stands alone")
+                if not lenient and _is_hold(c) and pending.introduces:
                     fail("unshown_term", f"the sentence that introduces {pending.introduces[0]!r} shows nothing; the picture shows a term as it is said")
                 pending.changes.append(c)
         except Refusal as r:
+            if lenient:
+                raise
             refusals.append(r)
     close()
     long_beat()
     end = len(lines)
     if not sentences:
         raise Refusal(end, "the chapter has no sentences", "empty_beat")
+    if lenient:
+        beat_figs_lenient = tuple("" if f == "stage" else f for f in figs)
+        return Chapter(
+            n,
+            tuple(beats),
+            tuple(sentences),
+            beat_figs_lenient if any(beat_figs_lenient) else (),
+            tuple((b, t) for b, t, _ in cards),
+        )
     if not BEATS[0] <= len(beats) <= BEATS[1]:
         refusals.append(Refusal(1, f"{len(beats)} beats; a chapter has {BEATS[0]} to {BEATS[1]}, each one idea "
                                    "ending in a rest: start each with its own B line", "wrong_beat_count"))
@@ -982,7 +1015,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
         if t not in marked:
             refusals.append(Refusal(end, f"chapter {n} introduces {mine[t]!r} but no sentence marks it as *{mine[t]}*", "unmarked_term"))
     count = sum(len(s.words) for s in sentences)
-    if not lo_words <= count <= hi_words:
+    if check_word_count and not on_disk and not lo_words <= count <= hi_words:
         refusals.append(Refusal(end, f"{count} spoken words; a chapter is a minute, {prompt_lo} to {prompt_hi} words: "
                                      f"{'add' if count < lo_words else 'cut'} a sentence or two", "wrong_word_count"))
     beat_figs = tuple("" if f == "stage" else f for f in figs)

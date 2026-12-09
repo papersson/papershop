@@ -1,0 +1,43 @@
+B Kiwi's lookup ends in one look.
+S The key kiwi goes through the hash function and lands on 4.
+> key.lit
+> hash_fn.answered (4) @4
+S Slot 4 holds kiwi, found in one look.
+> table.slot_4 (kiwi) @kiwi
+S Pear sits in slot 0, and fig sits in slot 6.
+> table.slot_0 (pear) @pear
+> table.slot_6 (fig) @fig
+
+B Plum wants a slot that's taken.
+S Now we look up a new key, plum.
+> key.exit
+> plum_key.lit
+S Same steps as before: the hash function adds the letters and gets 62.
+> hash_fn.computing (62) @62
+S The remainder after dividing by eight is 6.
+> hash_fn.answered (6) @6
+S But slot 6 already holds fig.
+> table.slot_lit @slot
+
+B A shared slot becomes a short row.
+S That's a *collision*: two keys wanting one slot.
+> table.slot_6 (fig) @collision
+S Nobody gets overwritten, and nothing gets pushed out.
+> hold
+S The slot keeps a *chain*, a short row of entries that share it.
+> chain.linked @chain
+> chain.first (fig) @chain
+S Plum joins right behind fig.
+> chain.second (plum) @plum
+
+B The lookup still stays small.
+S To find plum, we go straight to slot 6.
+> table.slot_lit @slot
+S Is fig plum? No.
+> chain.first @fig
+S Is the next one? Yes.
+> chain.checked @Yes
+S A chain is short, so checking it costs almost nothing, and we never walk the whole table.
+> hold
+S Plum was found in two checks, and pear, kiwi and the rest of the table were never touched.
+> chain.checked @two

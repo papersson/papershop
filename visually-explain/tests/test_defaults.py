@@ -792,7 +792,7 @@ H 1 Meaning turns into arrows. | | opens: query | closes: space
 """
     bad_ch = (
         "B First idea.\n"
-        "S Vector search starts with the query card and an empty coordinate space sitting on the stage.\n"
+        "S Vector search starts with an open and bright coordinate space sitting clearly right on the stage.\n"
         "> space.empty\n"
         "S The query arrow points out from the origin across the middle of the bright empty space.\n"
         "> space.query_arrow\n"
@@ -879,25 +879,28 @@ H 1 Meaning turns into arrows. | | opens: query | closes: space
     assert made_rows[0]["text"] == bad_ch
     assert made_rows[1]["accepted"] is True and made_rows[1]["taken"] is True and made_rows[1]["text"] == good_ch
 
-    # 3. Three-round budget: persistent failure stops after 3 rounds * 2 turns = 6 attempts; chapter/drawing/film
-    #    are not published, while plan.txt, floor.txt, and attempts.jsonl remain in the folder to be read.
+    # 3. Three-round budget: persistent failure stops after 3 rounds * 2 turns = 6 attempts, hands back
+    #    the stageable refused attempt with faults.txt and refused.json, and exits EXIT_NOT_CLEAN (3).
     started.clear()
     scripts[:] = [[bad_ch, bad_ch], [bad_ch, bad_ch], [bad_ch, bad_ch], [bad_ch, bad_ch]]
     monkeypatch.setattr(writers, "_pool", {})
     rendered.clear()
     fail_dir = tmp_path / "failed_film"
-    with pytest.raises(SystemExit, match="3 writers"):
+    with pytest.raises(SystemExit) as exc_fail:
         asyncio.run(make.make("Vector search", 1, fail_dir))
+    assert exc_fail.value.code == make.EXIT_NOT_CLEAN == 3
     assert len(started) == make.WRITERS == 3
     assert sum(len(p.prompts) for p in started) == 6
     assert "three_arrows" in started[2].prompts[0]
-    assert rendered == []
+    assert len(rendered) == 1
     assert (fail_dir / "plan.txt").is_file()
     assert (fail_dir / stage.FLOOR_FILE).read_text().strip() == str(stage.FLOOR)
     assert (fail_dir / "attempts.jsonl").is_file()
-    assert not (fail_dir / "ch1.txt").exists()
-    assert not (fail_dir / "cast" / "space.txt").exists()
-    assert not (fail_dir / "film.mp4").exists()
+    assert (fail_dir / "film.mp4").is_file()
+    assert (fail_dir / "faults.txt").is_file()
+    ref_fail = folder.read_refused(fail_dir)
+    assert 1 in ref_fail and ref_fail[1].kind == "refused_attempt"
+    assert ref_fail[1].refusals and ref_fail[1].refusals[0].id == "lit_hidden_part"
     fail_rows = [json.loads(ln) for ln in (fail_dir / "attempts.jsonl").read_text().splitlines() if json.loads(ln)["for"] == "chapter"]
     assert len(fail_rows) == 6
     assert all(r["accepted"] is False and r["text"] == bad_ch and r["refusals"][0]["id"] == "lit_hidden_part" for r in fail_rows)
@@ -1399,7 +1402,7 @@ def _sample_vector_plan_and_chapters(chapters: int = 1) -> tuple[str, str, str]:
     )
     bad_ch = (
         "B First idea.\n"
-        "S Vector search starts with the query card and an empty coordinate space sitting on the stage.\n"
+        "S Vector search starts with an open and bright coordinate space sitting clearly right on the stage.\n"
         "> space.empty\n"
         "S The query arrow points out from the origin across the middle of the bright empty space.\n"
         "> space.query_arrow\n"
@@ -2656,10 +2659,14 @@ def test_round8_below_34_and_mixed_hidden_part_still_refused_on_repair(
     monkeypatch.setattr(writers, "ask_timed", tiny_m0_draw)
     scripts[:] = [[shortfall_ch, shortfall_ch]] * 3
     below_dir = tmp_path / "below_34_film"
-    with pytest.raises(SystemExit, match="3 writers"):
+    with pytest.raises(SystemExit) as exc_below:
         asyncio.run(make.make("Crowded cards", 1, below_dir))
+    assert exc_below.value.code == make.EXIT_NOT_CLEAN == 3
     assert len(started) == make.WRITERS == 3
-    assert not (below_dir / "ch1.txt").exists()
+    assert (below_dir / "film.mp4").is_file()
+    assert (below_dir / "faults.txt").is_file()
+    ref_below = folder.read_refused(below_dir)
+    assert 1 in ref_below and ref_below[1].kind == "placeholder_card"
     below_rows = [
         json.loads(ln)
         for ln in (below_dir / "attempts.jsonl").read_text().splitlines()
@@ -2678,10 +2685,14 @@ def test_round8_below_34_and_mixed_hidden_part_still_refused_on_repair(
     started.clear()
     scripts[:] = [[shortfall_ch, mixed_ch]] * 3
     mixed_dir = tmp_path / "mixed_film"
-    with pytest.raises(SystemExit, match="3 writers"):
+    with pytest.raises(SystemExit) as exc_mixed:
         asyncio.run(make.make("Crowded cards", 1, mixed_dir))
+    assert exc_mixed.value.code == make.EXIT_NOT_CLEAN == 3
     assert len(started) == make.WRITERS == 3
-    assert not (mixed_dir / "ch1.txt").exists()
+    assert (mixed_dir / "film.mp4").is_file()
+    assert (mixed_dir / "faults.txt").is_file()
+    ref_mixed = folder.read_refused(mixed_dir)
+    assert 1 in ref_mixed and ref_mixed[1].kind == "refused_attempt"
     mixed_rows = [
         json.loads(ln)
         for ln in (mixed_dir / "attempts.jsonl").read_text().splitlines()
@@ -3545,12 +3556,13 @@ S Fig hashes to six, and we find it right there.
 > index.plain (6) @six
 S Kiwi sits in slot four, and pear sits in slot zero.
 > table.slot_4 (kiwi 7)
+> table.slot_0 (pear 2) @zero
 S Fig waits in slot six, all by itself.
 > table.slot_6 (fig 3)
 B Plum lands in the same slot.
 S Now we add plum, and the hash function sends it to slot six as well.
-> key.plain (plum)
-> slot_code.mark 5 @six
+> slot_code.mark 5 @function
+> table.slot_6 @six
 S That's a *collision*: two different keys, one slot.
 > table.slot_6 @collision
 S The table doesn't turn plum away, and it doesn't overwrite fig.
@@ -3562,6 +3574,7 @@ S Two entries is a tiny crowd to check.
 B Looking inside the bucket.
 S Look up plum, and we jump straight to slot six.
 > key.lit (plum)
+> table.slot_6 @six
 S Slot six is the only place plum could be.
 > table.lit
 S Fig comes first. It isn't plum, so we move on.

@@ -1719,6 +1719,23 @@ from_checked = false
 where = { today = "once_more exhausting WRITERS = 3 (film/make.py:519,535)" }
 candidates = []
 
+[[entry]]
+id = "scoped-note"
+term = "scoped note"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 164
+links = ["chapter", "sentence", "piece", "repair"]
+is = "A scoped note is a revision note bound to a named run of sentences (`--sentence` or `--film-sentence`), spliced into the chapter so every other line stays byte-equal and unchanged speech and video pieces are reused."
+is_not = "A whole-chapter redo, which rewrites an entire chapter around a note."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "redo_sentences, film/prompts/sentences.md (film/make.py, film/writers.py)" }
+candidates = []
+
 # =============================================================================
 # THINGS — JUDGING
 # =============================================================================
@@ -3345,6 +3362,186 @@ retires = []
 from = "plain"
 from_checked = false
 where = { today = "lost_value (film/sync.py, film/story.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-bare-sentence"
+term = "bare_sentence"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 180
+links = ["sentence", "member", "value", "lint-only"]
+is = "A sentence states a concrete number, quoted phrase, or action while holding the picture, reverting a visible member to its resting pose with no value, or repeating the previous sentence's pose or lit part with no value (lint only)."
+is_not = "The unchanged_picture fault, which compares staged frame states rather than sentence directions."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "bare_sentence (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-exit-only"
+term = "exit_only"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 181
+links = ["sentence", "member", "lint-only"]
+is = "A sentence's only direction is an exit while the narration does not describe leaving, clearing, stepping aside, or a single-clause negated action over another visible member (controlled by STATED_REFUSALS)."
+is_not = "The bare_sentence fault, which checks holds, resting-pose reverts, and repeated poses or lit parts."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "exit_only (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-unchanged-picture"
+term = "unchanged_picture"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 182
+links = ["sentence", "direction", "frame", "lint-only"]
+is = "A sentence of six or more words after sentence 1 authors a non-hold direction whose staged frame state stays identical from start to end (controlled by STATED_REFUSALS)."
+is_not = "The held_picture lint check, which covers held pictures and opening shots; or the still check in film/checked.py, which fires only after seven seconds of continuous still speech or over 15 percent still sentences."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unchanged_picture (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-unshown-arithmetic"
+term = "unshown_arithmetic"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 183
+links = ["sentence", "value", "lint-only"]
+is = "A sentence states an arithmetic calculation (requiring binary minus/plus and excluding ratio idioms like N times in M) with two or more numbers while missing a spoken number on screen, or shows only bare operands with no operator symbol or computed result (lint only; controlled by STATED_REFUSALS)."
+is_not = "The unshown_value fault, which checks single spoken figures and accepts bare coordinate labels."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unshown_arithmetic (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-absent-member"
+term = "absent_member"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 184
+links = ["sentence", "member", "standing-name", "lint-only"]
+is = "A sentence after chapter 1 sentence 1 refers to a declared cast member by a distinctive short standing-name token, unique cast id, numbered-part stem, or definite role phrase while neither that member nor its bare noun or standing words appear visibly on screen (lint only; controlled by STATED_REFUSALS)."
+is_not = "The named_offscreen fault, which matches only full quoted standing names."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "absent_member (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-step-without-motion"
+term = "step_without_motion"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 185
+links = ["sentence", "lint-only"]
+is = "A sentence uses an explicit one-at-a-time sequential-iteration phrase (such as one at a time, one by one, step by step, in turn, one behind the other, one after another, same steps, or for each X) while making fewer than two distinct substantive visual changes (controlled by STATED_REFUSALS)."
+is_not = "The loose_step_word lint check, which covers static each-noun phrases and loose sequence words; or bare_sentence, which fires on zero visual changes."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "step_without_motion (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-unlit-numbered-part"
+term = "unlit_numbered_part"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 186
+links = ["sentence", "drawing", "diagram", "part", "lint-only"]
+is = "A sentence names a declared numbered part such as a slot or bucket number while no direction on that sentence targets it, targets a child part nested inside it, or sets a pose whose drawing uniquely accents or lifts it (lint only after false hits found on 9 Dec; sync.STATED_REFUSALS turns one on)."
+is_not = "The lit_empty_label fault, which refuses lighting an empty text-shaped part."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unlit_numbered_part (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-unchanged-answer"
+term = "unchanged_answer"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "sync"
+section = "faults-sync"
+order = 187
+links = ["scoped-note", "sentence", "direction", "cue", "refusal"]
+is = "A scoped note answer repeats the same narration words and directions as before once cue words are ignored, changing nothing on screen."
+is_not = "The unchanged_picture check, which compares staged frame states across a sentence rather than comparing a scoped note answer against the chapter before the edit."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unchanged_answer (film/writers.py, film/story.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-held-picture"
+term = "held_picture"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 188
+links = ["sentence", "frame", "hold-direction", "lint-only"]
+is = "A sentence of six or more words keeps the exact same staged frame state from its start to its end while holding the picture or opening a chapter (lint only)."
+is_not = "The unchanged_picture fault, which flags authored non-hold directions after sentence 1 that silently produce no frame change."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "held_picture (film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-loose-step-word"
+term = "loose_step_word"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "sync"
+section = "faults-sync"
+order = 189
+links = ["sentence", "lint-only"]
+is = "A sentence uses a loose sequence word (then, first, next, step) or static each-noun phrase while making fewer than two distinct substantive visual changes (lint only)."
+is_not = "The step_without_motion fault, which flags only explicit sequential-iteration phrases such as one at a time or one by one."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "loose_step_word (film/sync.py)" }
 candidates = []
 
 # =============================================================================

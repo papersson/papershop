@@ -20,7 +20,7 @@ GLOSSARY_MD: Path = ROOT / "GLOSSARY.md"
 GLOSSARY_SCRIPT: Path = ROOT / "script" / "glossary"
 PROMPTS_DIR: Path = ROOT / "film" / "prompts"
 
-PROMPT_NAMES: tuple[str, ...] = ("plan", "chapter", "drawing", "figure", "qc")
+PROMPT_NAMES: tuple[str, ...] = ("plan", "chapter", "sentences", "drawing", "figure", "qc")
 
 # Literal tokens of the notation, output schema, or SVG syntax that code reads directly,
 # scoped to the specific prompt(s) where each token is justified.
@@ -35,6 +35,10 @@ ALLOW_NOTATION_TOKENS: dict[str, dict[str, str]] = {
         r"\bcut paper\b": "request trigger phrase for the 'cut' look matched by film/cast.py:555 (ASKED)",
     },
     "chapter": {
+        r"\.quiet a;": "diagram dim direction verb '.quiet' in writers.figure_lines, parsed by film/figure.py:52,1015,1027 (VERBS, change)",
+        r"\.look a, b\b": "diagram light direction verb '.look' in writers.figure_lines, parsed by film/figure.py:52,1015,1029 (VERBS, change)",
+    },
+    "sentences": {
         r"\.quiet a;": "diagram dim direction verb '.quiet' in writers.figure_lines, parsed by film/figure.py:52,1015,1027 (VERBS, change)",
         r"\.look a, b\b": "diagram light direction verb '.look' in writers.figure_lines, parsed by film/figure.py:52,1015,1029 (VERBS, change)",
     },
@@ -138,6 +142,30 @@ ALLOW_ORDINARY_ENGLISH: dict[str, dict[str, str]] = {
         r"\bin words\b": "ordinary noun in taste.toml 7.7",
         r"\bthe words they use\b": "ordinary noun in writers.watching audience instruction",
         r"\bthese words from it\b": "ordinary noun in writers.chapter request-word instruction",
+    },
+    "sentences": {
+        r"\bgoes back\b": "ordinary adverb in chapter.md direction rules reused by sentences.md ('goes back to its own place')",
+        r"\bcoming back\b": "ordinary adverb in taste.toml 5.6 ('reply coming back')",
+        r"\bcard:22\b": "drawn physical card instance example in chapter.md direction rules reused by sentences.md",
+        r"\bstays clean\b": "ordinary adjective in taste.toml 6.8 ('picture stays clean')",
+        r"\bwarm close\b": "ordinary noun in taste.toml 3.5 ('a warm close')",
+        r"\bmember moves into\b": "ordinary verb in chapter.md direction rules reused by sentences.md",
+        r"\bwindow is read\b": "ordinary verb in chapter.md direction rules reused by sentences.md ('A window is read')",
+        r"\bshould read there\b": "ordinary verb in chapter.md direction rules reused by sentences.md",
+        r"\blists read aloud\b": "ordinary verb in taste.toml 3.1",
+        r"\bon[- ]screen\b": "viewer's display phrase used in glossary.toml ('on screen' / 'on-screen')",
+        r"\bwe've seen\b": "ordinary past participle in taste.toml 3.1",
+        r"\bstanding words\b": "member's standing-name words in chapter.md direction rules, FLOOR_48_CHAPTER, and _member_line",
+        r"\bstanding for words\b": "ordinary noun in taste.toml 7.7",
+        r"\bon-screen words\b": "ordinary noun in taste.toml 7.7",
+        r"\bshort words\b": "ordinary noun in writers.FLOOR_48_CHAPTER",
+        r"\blonger words\b": "ordinary noun in writers.FLOOR_48_CHAPTER",
+        r"\bplain words\b": "ordinary noun in taste.toml 3.2",
+        r"\bquoted words\b": "ordinary noun in chapter.md direction rules reused by sentences.md",
+        r"\bits words\b": "ordinary noun in chapter.md direction rules reused by sentences.md ('shows its words')",
+        r"\bgiving it words\b": "ordinary noun in chapter.md direction rules reused by sentences.md",
+        r"\bin words\b": "ordinary noun in taste.toml 7.7",
+        r"\bthe words they use\b": "ordinary noun in writers.watching audience instruction",
     },
     "drawing": {
         r"\bback to front\b": "ordinary drawing order phrase in drawing.md ('Draw back to front')",
@@ -420,6 +448,37 @@ def _capture_prompts_as_sent(
     captured.append(("chapter", "writers.chapter(ch1+48px+strong+window+code+diagram+grow)", ch_seen[0]))
     captured.append(("chapter", "writers.chapter(ch2+ending+48px+strong+window+code+diagram+grow)", ch_seen[1]))
 
+    # 2b. scoped sentences prompt via writers.sentences (standard and --words-only)
+    sent_seen: list[str] = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: sent_seen.append(prompt) or None)
+    writers.sentences(
+        strong_plan,
+        1,
+        previous_ch,
+        1,
+        1,
+        "Clarify the opening sentence.",
+        audience="computer science undergraduates",
+        qc_notes="- s1 (1.0s, unshown, sure): show note on the first cue.",
+        text_min=stage.FLOOR,
+        drawings=drawings,
+    )
+    writers.sentences(
+        strong_plan,
+        1,
+        previous_ch,
+        1,
+        1,
+        "Tighten the opening narration.",
+        audience="computer science undergraduates",
+        text_min=stage.FLOOR,
+        drawings=drawings,
+        words_only=True,
+    )
+    assert len(sent_seen) == 2
+    captured.append(("sentences", "writers.sentences(ch1+48px+strong+window+code+diagram+qc)", sent_seen[0]))
+    captured.append(("sentences", "writers.sentences(ch1+48px+words_only)", sent_seen[1]))
+
     # 3. drawing prompts via make.drawing across all four looks and all three sizes
     draw_seen: list[str] = []
     current_drawing: list[str] = [_BUCKET_DRAWING]
@@ -685,7 +744,7 @@ def test_retired_word_guard_catches_bare_uses_and_taste_regressions(tmp_path: Pa
         retired_patterns,
         _compiled_allow_patterns("qc", GLOSSARY_TOML),
     )
-    for other in ("plan", "chapter", "drawing", "figure"):
+    for other in ("plan", "chapter", "sentences", "drawing", "figure"):
         other_hits = _find_retired_hits(
             "- `clean`: list of sentence numbers.",
             f"non-qc-{other}",
@@ -700,7 +759,7 @@ def test_retired_word_guard_catches_bare_uses_and_taste_regressions(tmp_path: Pa
         retired_patterns,
         _compiled_allow_patterns("drawing", GLOSSARY_TOML),
     )
-    for other in ("plan", "chapter", "figure", "qc"):
+    for other in ("plan", "chapter", "sentences", "figure", "qc"):
         other_hits = _find_retired_hits(
             "curve 70 100 66 122 63 142 f=paper s=paper",
             f"non-drawing-{other}",
@@ -715,7 +774,7 @@ def test_retired_word_guard_catches_bare_uses_and_taste_regressions(tmp_path: Pa
         retired_patterns,
         _compiled_allow_patterns("plan", GLOSSARY_TOML),
     )
-    for other in ("chapter", "drawing", "figure", "qc"):
+    for other in ("chapter", "sentences", "drawing", "figure", "qc"):
         other_hits = _find_retired_hits(
             "Clean beats busy.",
             f"non-plan-{other}",

@@ -1,0 +1,38 @@
+# drawn for: night
+part plane pivot 160 140
+ rect 16 14 288 134 r6 f=accent2
+ arc 160 140 110 180 360 s=muted thin dash
+ part x_axis pivot 160 140
+  line 28 140 298 140
+  pline 288 134 298 140 288 146
+ end
+ part y_axis pivot 160 140
+  line 160 146 160 20
+  pline 154 30 160 20 166 30
+ end
+ part recipe_point pivot 94 52 hidden
+  line 160 140 94 52
+  poly 94 52 105.2 58.6 97.2 64.6
+  circle 94 52 4
+ end
+ part tube_point pivot 248 74 hidden
+  line 160 140 248 74
+  poly 248 74 241.4 85.2 235.4 77.2
+  circle 248 74 4
+ end
+ part query_point pivot 226 52 hidden
+  line 160 140 226 52
+  poly 226 52 222.8 64.6 214.8 58.6
+  circle 226 52 4
+ end
+ part angle_recipe pivot 160 140 hidden
+  arc 160 140 30 233.13 306.87 s=muted
+ end
+ part angle_tube pivot 160 140 hidden
+  arc 160 140 48 306.87 323.13
+  arc 160 140 54 306.87 323.13
+ end
+end
+pose empty
+pose plotted | recipe_point o=1 | tube_point o=1 | query_point o=1
+pose angles_marked | recipe_point o=1 | tube_point o=1 s=accent | query_point o=1 | angle_recipe o=1 | angle_tube o=1 s=accent

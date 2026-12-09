@@ -1,0 +1,10 @@
+# drawn for: night
+part query pivot 100 100
+ rect 16 56 168 88 r6 f=accent2
+ part words pivot 100 100
+  rect 26 66 148 68 r4
+  label 32 72 136 56
+ end
+end
+pose plain
+pose embedded | words y=-6 s=0.9 s=accent

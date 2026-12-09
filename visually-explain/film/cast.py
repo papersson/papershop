@@ -780,11 +780,12 @@ def _hand(
     look: Look,
     fill: str | None,
     skip_shapes: frozenset[int] = frozenset(),
+    box_overrides: tuple[tuple[int, tuple[float, float, float, float]], ...] = (),
 ) -> str:
     """A part's own shapes in the film's colours and hand. The same all film long, so made once."""
     key = (
-        (drawing.member, pid, drawing.parts[pid], repr(look), fill, skip_shapes)
-        if skip_shapes
+        (drawing.member, pid, drawing.parts[pid], repr(look), fill, skip_shapes, box_overrides)
+        if skip_shapes or box_overrides
         else (drawing.member, pid, drawing.parts[pid], repr(look), fill)
     )
     if key in _HANDED:
@@ -803,6 +804,11 @@ def _hand(
         shape_idx += 1
         if cur_idx in skip_shapes:
             continue
+        if box_overrides and tag == "rect":
+            for ov_idx, (ov_x, ov_y, ov_w, ov_h) in box_overrides:
+                if ov_idx == cur_idx:
+                    at["x"], at["y"], at["width"], at["height"] = _f(ov_x), _f(ov_y), _f(ov_w), _f(ov_h)
+                    break
         f, s = _recolour(at.get("fill", "none"), at.get("stroke"), fill)
         if fill and look.fill == "solid" and look.manner and at.get("fill") == "accent2":
             f, s = "accent2", fill  # a body keeps its quiet panel; a pose's colour goes to its outline
@@ -1142,6 +1148,7 @@ def svg(
     words: tuple[str, str, float] | None = None,
     part_texts: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
     hide_shapes: dict[str, frozenset[int]] | None = None,
+    box_overrides: dict[str, tuple[tuple[int, tuple[float, float, float, float]], ...]] | None = None,
 ) -> str:
     """The member as an SVG group with each part shifted as given (a pose, or a point between two), and
     `words` (name, value, how far the value is in) set in its label. Coordinates are the drawing's own;
@@ -1150,7 +1157,8 @@ def svg(
         s = shifts.get(pid, Shift()) if pid else Shift()
         fill, (px, py) = s.fill or fill, drawing.pivots[pid]
         skip = hide_shapes.get(pid, frozenset()) if hide_shapes is not None else frozenset()
-        body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill, skip))
+        ov = box_overrides.get(pid, ()) if box_overrides is not None else ()
+        body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill, skip, ov))
         if words and drawing.label and drawing.label[0] == pid:
             body += _words(drawing.label, *words, look, _label_bg(drawing, shifts, look, hide_shapes))
         if part_texts is not None and pid in part_texts:

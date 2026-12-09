@@ -142,6 +142,7 @@ Timed beats and timed title cards, close views of the stage, diagnostic stills a
 - **repair** — A repair is the writer's follow-up turn in the same conversation after a refusal, given the exact refusal message so it fixes only the fault and keeps the rest.
 - **hedge** — A hedge is a second writer attempt started in parallel when the first writer has not finished within its expected time, with the first accepted answer taken.
 - **give up** — Give up is the outcome when all writer attempts and repair turns for a plan or chapter are refused or time out, leaving no film rendered.
+- **scoped note** — A scoped note is a revision note bound to a named run of sentences (`--sentence` or `--film-sentence`), spliced into the chapter so every other line stays byte-equal and unchanged speech and video pieces are reused.
 
 ## Stage direction verbs
 
@@ -274,6 +275,16 @@ Each fault below reports a hidden or empty target on stage, or a mismatch betwee
 - **wordless_part** — A visible drawing or diagram part shaped to hold words never holds words or a value anywhere in the film (lint only).
 - **wordless_label** — A drawing member whose drawing declares a label is visible for a whole sentence while its label shows no words (currently lint only).
 - **lost_value** — In a later chapter, a drawing member's part that held a value when the previous chapter ended is empty when the member first appears while the chapter writes a value to at least one other part of it (controlled by LOST_VALUE_LINT_ONLY).
+- **bare_sentence** — A sentence states a concrete number, quoted phrase, or action while holding the picture, reverting a visible member to its resting pose with no value, or repeating the previous sentence's pose or lit part with no value (lint only).
+- **exit_only** — A sentence's only direction is an exit while the narration does not describe leaving, clearing, stepping aside, or a single-clause negated action over another visible member (controlled by STATED_REFUSALS).
+- **unchanged_picture** — A sentence of six or more words after sentence 1 authors a non-hold direction whose staged frame state stays identical from start to end (controlled by STATED_REFUSALS).
+- **unshown_arithmetic** — A sentence states an arithmetic calculation (requiring binary minus/plus and excluding ratio idioms like N times in M) with two or more numbers while missing a spoken number on screen, or shows only bare operands with no operator symbol or computed result (lint only; controlled by STATED_REFUSALS).
+- **absent_member** — A sentence after chapter 1 sentence 1 refers to a declared cast member by a distinctive short standing-name token, unique cast id, numbered-part stem, or definite role phrase while neither that member nor its bare noun or standing words appear visibly on screen (lint only; controlled by STATED_REFUSALS).
+- **step_without_motion** — A sentence uses an explicit one-at-a-time sequential-iteration phrase (such as one at a time, one by one, step by step, in turn, one behind the other, one after another, same steps, or for each X) while making fewer than two distinct substantive visual changes (controlled by STATED_REFUSALS).
+- **unlit_numbered_part** — A sentence names a declared numbered part such as a slot or bucket number while no direction on that sentence targets it, targets a child part nested inside it, or sets a pose whose drawing uniquely accents or lifts it (lint only after false hits found on 9 Dec; sync.STATED_REFUSALS turns one on).
+- **unchanged_answer** — A scoped note answer repeats the same narration words and directions as before once cue words are ignored, changing nothing on screen.
+- **held_picture** — A sentence of six or more words keeps the exact same staged frame state from its start to its end while holding the picture or opening a chapter (lint only).
+- **loose_step_word** — A sentence uses a loose sequence word (then, first, next, step) or static each-noun phrase while making fewer than two distinct substantive visual changes (lint only).
 
 ## Faults: QC categories
 

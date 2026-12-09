@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Run the stated-step checks across one or more film folders.
+
+Usage:
+    python visually-explain/script/measure-stated <folder>...
+    python visually-explain/script/measure-stated --summary <folder>...
+    python visually-explain/script/measure-stated --only bare_sentence,exit_only <folder>...
+
+Default output is one tab-separated row per finding (no header unless `--header` is passed):
+    film    chapter    sentence    id    kind    sentence_text    says
+
+where `kind` is `refusal` or `lint`. Films that cannot be staged are never fatal: one line is
+printed to stderr and measurement continues with the remaining folders.
+
+Film names use the trailing three path components (`<set>/<batch>/<film>`, e.g.
+`taste-in/films-6/hash-table`) and 1-based film-wide sentence numbers to join directly
+against `P3-sorting.md`.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from film import lint, sync
+
+type FindingRow = tuple[str, int, int, str, str, str, str]
+
+
+def film_label(folder: Path) -> str:
+    """Stable film identifier matching `P3-sorting.md` (`<set>/<batch>/<film>` when depth >= 3)."""
+    parts = folder.resolve().parts
+    if len(parts) >= 3:
+        return "/".join(parts[-3:])
+    return str(folder)
+
+
+def _tsv_cell(text: str) -> str:
+    """Normalise a string for a single tab-separated cell or single-line stderr notice."""
+    return " ".join(text.replace("\t", " ").splitlines())
+
+
+def _sentence_texts(seens: Sequence[lint.Seen]) -> dict[int, str]:
+    """Map 1-based film-wide sentence number to spoken sentence text."""
+    out: dict[int, str] = {}
+    num = 0
+    for s in seens:
+        for sen in s.ch.sentences:
+            num += 1
+            out[num] = sen.text
+    return out
+
+
+def _chapter_texts(folder: Path, seens: Sequence[lint.Seen]) -> dict[int, str]:
+    """Read raw `chN.txt` texts when present so `unchanged_picture` sees authored non-hold lines."""
+    out: dict[int, str] = {}
+    for s in seens:
+        path = folder / f"ch{s.ch.n}.txt"
+        if path.is_file():
+            out[s.ch.n] = path.read_text(encoding="utf-8")
+    return out
+
+
+def _rule_kind(rid: str) -> str:
+    """Whether `rid` is currently enforced as a refusal or lint-only."""
+    if rid in sync.STATED_IDS:
+        return "refusal" if rid in sync.STATED_REFUSALS else "lint"
+    return "lint" if rid in sync.LINT_ONLY_SYNC_IDS else "refusal"
+
+
+def measure_folder(
+    folder: Path,
+    rule_ids: Sequence[str],
+) -> tuple[str, list[FindingRow]]:
+    """Stage `folder` as `film lint` does and return `(film_name, rows)` for `rule_ids`."""
+    fname = film_label(folder)
+    seens = lint.seen(folder)
+    texts = _sentence_texts(seens)
+    ch_texts = _chapter_texts(folder, seens)
+    found = sync.check_film(seens, rules=frozenset(rule_ids), chapter_texts=ch_texts)
+    rows: list[FindingRow] = [
+        (
+            fname,
+            f.chapter,
+            f.sentence,
+            f.rule,
+            "lint" if f.lint_only else "refusal",
+            texts.get(f.sentence, ""),
+            f.says,
+        )
+        for f in found
+    ]
+    return fname, rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Measure stated-step checks across film folders."
+    )
+    parser.add_argument(
+        "folders",
+        nargs="+",
+        type=Path,
+        help="One or more film folders containing plan.txt, chN.txt, and cast/.",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print a tab-separated count table per rule id across the given films.",
+    )
+    parser.add_argument(
+        "--only",
+        default=None,
+        help="Comma-separated rule ids to run (defaults to all STATED_IDS).",
+    )
+    parser.add_argument(
+        "--header",
+        action="store_true",
+        help="Include a column header row in default per-finding output.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.only is not None:
+        raw_ids = [r.strip() for r in args.only.split(",") if r.strip()]
+        bad = sorted(set(raw_ids) - sync.SYNC_IDS)
+        if not raw_ids or bad:
+            detail = ", ".join(bad) if bad else "(empty)"
+            print(
+                f"measure-stated: unknown rule(s) in --only: {detail} "
+                f"(valid: {', '.join(sorted(sync.SYNC_IDS))})",
+                file=sys.stderr,
+            )
+            return 2
+        rule_ids: tuple[str, ...] = tuple(dict.fromkeys(raw_ids))
+    else:
+        rule_ids = sync.STATED_IDS
+
+    all_rows: list[FindingRow] = []
+    film_order: list[str] = []
+    counts: dict[str, dict[str, int]] = {rid: {} for rid in rule_ids}
+
+    for folder in args.folders:
+        try:
+            fname, rows = measure_folder(folder, rule_ids)
+        except SystemExit as e:
+            msg = e.code if isinstance(e.code, str) and e.code.strip() else f"{folder} cannot be staged"
+            print(f"measure-stated: {film_label(folder)} skipped: {_tsv_cell(msg)}", file=sys.stderr)
+            continue
+        except Exception as e:
+            msg = str(e) or type(e).__name__
+            print(f"measure-stated: {film_label(folder)} skipped: {_tsv_cell(msg)}", file=sys.stderr)
+            continue
+
+        if fname not in film_order:
+            film_order.append(fname)
+        for rid in rule_ids:
+            counts[rid].setdefault(fname, 0)
+        for row in rows:
+            all_rows.append(row)
+            counts[row[3]][fname] = counts[row[3]].get(fname, 0) + 1
+
+    if args.summary:
+        print("\t".join(["id", "kind", *film_order, "total"]))
+        for rid in rule_ids:
+            per_film = [counts[rid].get(fname, 0) for fname in film_order]
+            print("\t".join([rid, _rule_kind(rid), *(str(c) for c in per_film), str(sum(per_film))]))
+    else:
+        if args.header:
+            print("film\tchapter\tsentence\tid\tkind\tsentence_text\tsays")
+        for fname, chapter, sentence, rid, kind, text, says in all_rows:
+            print(
+                "\t".join([
+                    _tsv_cell(fname),
+                    str(chapter),
+                    str(sentence),
+                    rid,
+                    kind,
+                    _tsv_cell(text),
+                    _tsv_cell(says),
+                ])
+            )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

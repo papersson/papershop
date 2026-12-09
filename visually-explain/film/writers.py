@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Protocol, TypedDict
 
@@ -321,6 +321,7 @@ def write[T](
     hedge: bool = True,
     overall_deadline: float | None = None,
     max_repairs: int = 1,
+    repair_instruction: str | None = None,
 ) -> tuple[T, str]:
     """check(text) -> result, or a story.Refusal. Returns (result, text). A second attempt starts if
     the first has not finished its current turn by `deadline` (unless `hedge=False`), and the first to
@@ -412,7 +413,7 @@ def write[T](
             observed: list[story.Refusal] = []
             try:
                 out = _run_check(text)
-            except Declined:
+            except Declined as dec:
                 with cond:
                     turn_start.pop(n, None)
                     cond.notify_all()
@@ -420,7 +421,7 @@ def write[T](
                     _track_record(
                         record,
                         attempt=n, repair=False, accepted=False, taken=False,
-                        refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                        refusals=dec.refusals, text=text, tokens=timing["tokens"], seconds=timing["done"],
                     )
                 raise
             except story.Refusal as r:
@@ -457,18 +458,22 @@ def write[T](
                         if n == 1 and not hedged:
                             hedge_base = now_m
                         cond.notify_all()
-                    text, timing = w.say(
-                        f"{rep_prefix}The parser refused your answer at {last_r}. Write the whole answer again with only "
-                        "that fixed and everything else kept as it was, in the same format, nothing "
-                        "before or after it."
+                    repair_msg = (
+                        repair_instruction
+                        if repair_instruction is not None
+                        else (
+                            "Write the whole answer again with only that fixed and everything else kept as it was, "
+                            "in the same format, nothing before or after it."
+                        )
                     )
+                    text, timing = w.say(f"{rep_prefix}The parser refused your answer at {last_r}. {repair_msg}")
                     repaired = True
                     entry = {"what": what, "attempt": n, "repair": True, "started": round(t - started, 2), **timing}
                     observed = []
                     try:
                         out = _run_repair_check(text, observed)
                         break
-                    except Declined:
+                    except Declined as dec:
                         with cond:
                             turn_start.pop(n, None)
                             cond.notify_all()
@@ -476,7 +481,7 @@ def write[T](
                             _track_record(
                                 record,
                                 attempt=n, repair=True, accepted=False, taken=False,
-                                refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                                refusals=dec.refusals, text=text, tokens=timing["tokens"], seconds=timing["done"],
                             )
                         raise
                     except story.Refusal as again:
@@ -746,6 +751,25 @@ def _member_line(m: story.Member, d: cast.Drawing | None) -> str:
     return line
 
 
+def _member_lines(plan: story.Plan, draw_map: dict[str, cast.Drawing]) -> str:
+    return "\n".join(
+        [_member_line(m, draw_map.get(m.id)) for m in plan.cast.values()
+         if m.id not in plan.screens] +
+        [f"  {m.id}: a window ({plan.screens[m.id].app}); its parts, each one lit with {m.id}.part, and typed into "
+         f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
+         for m in plan.cast.values() if m.id in plan.screens] +
+        [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()] +
+        [figure_lines(f) for f in plan.figures.values()])
+
+
+def _chapter_direction_rules() -> str:
+    """Slice the direction-syntax rules straight from chapter.md so sentences.md reuses them verbatim."""
+    raw = (PROMPTS / "chapter.md").read_text()
+    start = raw.index("The directions, each optionally ending in @word")
+    end = raw.index("\n\nWhat each member can do, and nothing else:", start)
+    return raw[start:end]
+
+
 def chapter(
     plan: story.Plan,
     n: int,
@@ -790,14 +814,7 @@ def chapter(
         "{ending}": "End on the picture that sums the mechanism up, and stop. The last sentence says what happened "
                     "to the worked example, not what is on screen, and is no moral, lesson or recap." if n == last else
                     "End on your closing picture; the next chapter goes on from there.",
-        "{members}": "\n".join(
-            [_member_line(m, draw_map.get(m.id)) for m in plan.cast.values()
-             if m.id not in plan.screens] +
-            [f"  {m.id}: a window ({plan.screens[m.id].app}); its parts, each one lit with {m.id}.part, and typed into "
-             f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
-             for m in plan.cast.values() if m.id in plan.screens] +
-            [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()] +
-            [figure_lines(f) for f in plan.figures.values()]),
+        "{members}": _member_lines(plan, draw_map),
         "{n}": str(n), "{chapters}": str(last), "{point}": plan.heads[n - 1].point,
         "{asked}": f"In your first beat, say {'at least two' if len(asked) > 2 else 'one'} of these words "
                    f"from it, as they are written there: {', '.join(asked)}."
@@ -904,6 +921,10 @@ ASIDES = ("CANNOT", "LEFT")  # a writer's lines to the caller, after the chapter
 class Declined(Exception):
     """A writer's one line saying the note asks for what the film cannot hold."""
 
+    def __init__(self, reason: str, refusals: tuple[story.Refusal, ...] = ()) -> None:
+        super().__init__(reason)
+        self.refusals = refusals
+
 
 def asides(text: str) -> tuple[str, dict[str, list[str]]]:
     """A writer's answer as its chapter and its lines to the caller (CANNOT, LEFT), each kind in order; one that
@@ -974,22 +995,692 @@ def kept(
     plan: story.Plan,
     n: int,
     request: str = "",
-    excuse=frozenset(),
+    excuse: frozenset[str] = frozenset(),
     pace: float = 1.0,
     text_min: int | None = None,
+    *,
+    check_word_count: bool = True,
 ) -> story.Chapter:
     """Chapter n as the parser takes it from a writer. A member of a one-chapter film's plan that the chapter
     does not use is no refusal: the film leaves it out (make.chapter, story.trimmed), unless that leaves
-    too few, and then the writer is told to use it. `excuse`: parts not drawn yet (story.parse_chapter)."""
-    if text_min is None:
-        ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse) if pace == 1.0
-              else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace))
+    too few, and then the writer is told to use it. `excuse`: parts not drawn yet (story.parse_chapter).
+    With `check_word_count=False` (scoped path), chapter and beat word counts are lint only and never refused."""
+    if check_word_count:
+        if text_min is None:
+            ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse) if pace == 1.0
+                  else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace))
+        else:
+            ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, text_min=text_min) if pace == 1.0
+                  else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace, text_min=text_min))
+    elif text_min is None:
+        ch = (
+            story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, check_word_count=False)
+            if pace == 1.0
+            else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace, check_word_count=False)
+        )
     else:
-        ch = (story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, text_min=text_min) if pace == 1.0
-              else story.parse_chapter(text, plan, n, request, idle=False, excuse=excuse, pace=pace, text_min=text_min))
+        ch = (
+            story.parse_chapter(
+                text, plan, n, request, idle=False, excuse=excuse, text_min=text_min, check_word_count=False,
+            )
+            if pace == 1.0
+            else story.parse_chapter(
+                text, plan, n, request, idle=False, excuse=excuse, pace=pace, text_min=text_min, check_word_count=False,
+            )
+        )
     if len(plan.heads) == 1:
         try:
             story.trimmed(plan, [story.named(ch)], text_min=text_min)
         except story.Refusal as r:
             raise story.Refusal(len(text.splitlines()), r.reason, r.id) from None
     return ch
+
+
+_CHAPTER_WIDE_REFUSAL_IDS: frozenset[str] = frozenset({
+    "wrong_beat_count",
+    "unmarked_term",
+    "unused_member",
+    "missing_request_words",
+    "kept_lost",
+    "new_finding",
+})
+
+_SCOPED_LINT_ONLY_IDS: frozenset[str] = frozenset({
+    "wrong_word_count",
+    "beat_too_long",
+})
+
+_BRACKET_SENT_RE: re.Pattern[str] = re.compile(r"^\[(\d+)\]\s*(?:S\b.*)?$")
+_BEAT_NUM_RE: re.Pattern[str] = re.compile(r"\bbeat (\d+)\b")
+_CUE_TAIL_RE: re.Pattern[str] = re.compile(r"\s+@\S+(?:#\d+)?$")
+
+
+def _norm_direction_no_cue(line: str) -> str:
+    """Normalize a `> ...` direction line with any trailing `@word` / `@word#n` cue removed."""
+    body = line.strip()
+    if body.startswith(">"):
+        body = body[1:].strip()
+    body = _CUE_TAIL_RE.sub("", body).strip()
+    return " ".join(body.split())
+
+
+def _norm_direction_with_cue(line: str) -> str:
+    """Normalize a `> ...` direction line while keeping any trailing `@word` / `@word#n` cue."""
+    body = line.strip()
+    if body.startswith(">"):
+        body = body[1:].strip()
+    return " ".join(body.split())
+
+
+def scope_label(k_start: int, k_end: int) -> str:
+    """Human-readable label for a 1-based inclusive sentence run."""
+    return f"sentence {k_start}" if k_start == k_end else f"sentences {k_start}-{k_end}"
+
+
+@dataclasses.dataclass(frozen=True)
+class SentenceBlock:
+    """One 1-based sentence and its trailing direction lines in a chapter's raw text."""
+    index: int       # 1-based sentence number in the chapter
+    beat: int        # 0-based beat index
+    start_line: int  # 0-based index into splitlines(keepends=True) of the S line
+    end_line: int    # 0-based exclusive index immediately after its last > direction line
+    raw_lines: tuple[str, ...]
+    s_line: str      # stripped S line
+    spoken: str      # unmarked spoken text
+
+
+def parse_sentence_blocks(chapter_text: str) -> list[SentenceBlock]:
+    """Split raw chapter text into 1-based sentence blocks while keeping B, T and blank lines outside."""
+    lines = chapter_text.splitlines(keepends=True)
+    blocks: list[SentenceBlock] = []
+    beat = -1
+    cur_start: int | None = None
+    cur_end = 0
+    cur_beat = 0
+    cur_s = ""
+
+    def flush() -> None:
+        nonlocal cur_start
+        if cur_start is None:
+            return
+        blocks.append(SentenceBlock(
+            index=len(blocks) + 1,
+            beat=max(0, cur_beat),
+            start_line=cur_start,
+            end_line=cur_end,
+            raw_lines=tuple(lines[cur_start:cur_end]),
+            s_line=cur_s,
+            spoken=story.unmarked(cur_s[2:].strip()),
+        ))
+        cur_start = None
+
+    for i, raw_line in enumerate(lines):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("B "):
+            flush()
+            beat += 1
+        elif stripped.startswith("T "):
+            flush()
+        elif stripped.startswith("S "):
+            flush()
+            cur_start = i
+            cur_end = i + 1
+            cur_beat = beat
+            cur_s = stripped
+        elif stripped.startswith("> ") and cur_start is not None:
+            cur_end = i + 1
+    flush()
+    return blocks
+
+
+def number_chapter_sentences(chapter_text: str) -> str:
+    """Prefix each S line with its 1-based sentence number `[k]` for the scoped writer prompt."""
+    out: list[str] = []
+    idx = 0
+    for line in chapter_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("S "):
+            idx += 1
+            out.append(f"[{idx}] {stripped}")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _norm_words(text: str) -> tuple[str, ...]:
+    return tuple(w.lower() for w in story.split_words(story.unmarked(text)))
+
+
+def _format_block_lines(block_lines: Sequence[str], eol: str, trailing_eol: bool) -> list[str]:
+    if not block_lines:
+        return []
+    out = [f"{ln}{eol}" for ln in block_lines[:-1]]
+    out.append(f"{block_lines[-1]}{eol}" if trailing_eol else block_lines[-1])
+    return out
+
+
+def splice_sentences(
+    chapter_text: str,
+    k_start: int,
+    k_end: int,
+    answer_text: str,
+    *,
+    words_only: bool = False,
+    allow_cue_only: bool = False,
+) -> tuple[str, int]:
+    """Validate a scoped writer answer and splice it into `chapter_text`, keeping every line outside
+    sentences `k_start..k_end` byte-equal. Raises `Declined` on `CANNOT:` and `story.Refusal` on
+    format, B/T, count, or outside-sentence violations. When `words_only` is True, `unchanged_answer`
+    does not apply and any change to a direction line other than its `@cue` word is refused. When
+    `allow_cue_only` is True, a moved `@cue` counts as a change for `unchanged_answer`.
+    Returns `(spliced_text, new_sentence_count)`."""
+    blocks = parse_sentence_blocks(chapter_text)
+    if not (1 <= k_start <= k_end <= len(blocks)):
+        raise ValueError(f"sentence range {k_start}-{k_end} out of bounds for {len(blocks)} sentences")
+    label = scope_label(k_start, k_end)
+
+    non_empty: list[tuple[int, str]] = [
+        (i, ln.strip())
+        for i, ln in enumerate(answer_text.splitlines(), 1)
+        if ln.strip()
+    ]
+    for _, stripped in non_empty:
+        if stripped.startswith("CANNOT:") or stripped == "CANNOT" or stripped.startswith("CANNOT "):
+            reason = (
+                stripped.split(":", 1)[1].strip()
+                if stripped.startswith("CANNOT:")
+                else stripped[len("CANNOT"):].strip()
+            )
+            raise Declined(reason or f"cannot be met inside {label}")
+
+    if not non_empty:
+        raise story.Refusal(1, f"answer is empty; reply with {label} or CANNOT: <reason>", "empty_beat")
+
+    ans_blocks: list[tuple[int, str, list[str]]] = []
+    for line_no, stripped in non_empty:
+        if m := _BRACKET_SENT_RE.match(stripped):
+            num = int(m.group(1))
+            if not (k_start <= num <= k_end):
+                raise story.Refusal(
+                    line_no,
+                    f"answer includes sentence {num}, which is outside {label}; reply with only {label}",
+                    "misplaced_line",
+                )
+            raise story.Refusal(
+                line_no,
+                "omit sentence number brackets [N] in your reply; write plain S and > lines only",
+                "no_form",
+            )
+        if stripped == "B" or stripped.startswith("B "):
+            raise story.Refusal(
+                line_no,
+                f"do not include B lines; reply with only the replacement S and > lines for {label}",
+                "misplaced_line",
+            )
+        if stripped == "T" or stripped.startswith("T "):
+            raise story.Refusal(
+                line_no,
+                f"do not include T title card lines; reply with only the replacement S and > lines for {label}",
+                "misplaced_line",
+            )
+        if stripped.startswith("S "):
+            ans_blocks.append((line_no, stripped, []))
+        elif stripped.startswith("> "):
+            if not ans_blocks:
+                raise story.Refusal(line_no, "direction without an S line before it", "misplaced_line")
+            ans_blocks[-1][2].append(stripped)
+        else:
+            raise story.Refusal(
+                line_no,
+                f"reply must contain only S lines and > directions for {label}, or CANNOT: <reason>",
+                "no_form",
+            )
+
+    if not ans_blocks:
+        raise story.Refusal(1, f"answer has no S lines; reply with {label} or CANNOT: <reason>", "empty_beat")
+    for s_line_no, _, dirs in ans_blocks:
+        if not dirs:
+            raise story.Refusal(s_line_no, "sentence has no > direction line after it", "missing_direction")
+
+    inside_spoken = {_norm_words(b.spoken) for b in blocks[k_start - 1 : k_end]}
+    outside_spoken = {
+        b.index: _norm_words(b.spoken)
+        for b in blocks
+        if not (k_start <= b.index <= k_end)
+    }
+    for s_line_no, s_ln, _ in ans_blocks:
+        nw = _norm_words(s_ln[2:].strip())
+        if nw and nw not in inside_spoken:
+            if (hit := next((idx for idx, ow in outside_spoken.items() if ow == nw), None)) is not None:
+                raise story.Refusal(
+                    s_line_no,
+                    f"answer repeats sentence {hit}, which is outside {label}; reply with only {label}",
+                    "misplaced_line",
+                )
+
+    expected = k_end - k_start + 1
+    same_beat = blocks[k_start - 1].beat == blocks[k_end - 1].beat
+    if words_only:
+        min_count = expected
+        max_count = expected
+    else:
+        min_count = max(1, expected - 1) if same_beat else expected
+        max_count = (expected + 1) if same_beat else expected
+    if not (min_count <= len(ans_blocks) <= max_count):
+        if words_only:
+            raise story.Refusal(
+                1,
+                f"this note is about the narration alone: expected exactly {expected} sentence(s) for {label} "
+                f"so every direction line stays as it is, got {len(ans_blocks)}",
+                "no_form",
+            )
+        if same_beat:
+            raise story.Refusal(
+                1,
+                f"expected {expected} sentence(s) ({min_count} to {max_count}) for {label}, got {len(ans_blocks)}",
+                "misplaced_line",
+            )
+        raise story.Refusal(
+            1,
+            f"expected exactly {expected} sentence(s) for {label} (crosses a beat boundary), got {len(ans_blocks)}",
+            "misplaced_line",
+        )
+
+    orig_span = blocks[k_start - 1 : k_end]
+    if words_only:
+        for orig_blk, (s_line_no, _, dirs) in zip(orig_span, ans_blocks):
+            orig_dirs = tuple(
+                _norm_direction_no_cue(ln)
+                for ln in orig_blk.raw_lines[1:]
+                if ln.strip().startswith("> ")
+            )
+            new_dirs = tuple(_norm_direction_no_cue(d) for d in dirs)
+            if new_dirs != orig_dirs:
+                raise story.Refusal(
+                    s_line_no,
+                    f"this note is about the narration alone in {label}: keep every direction line "
+                    "as it is (only the S lines' words may change, and a @cue word may move to a "
+                    "word that still exists in the sentence)",
+                    "no_form",
+                )
+    elif len(ans_blocks) == len(orig_span) and all(
+        _norm_words(s_ln[2:].strip()) == _norm_words(orig_blk.spoken)
+        and tuple(
+            (_norm_direction_with_cue if allow_cue_only else _norm_direction_no_cue)(d)
+            for d in dirs
+        )
+        == tuple(
+            (_norm_direction_with_cue if allow_cue_only else _norm_direction_no_cue)(ln)
+            for ln in orig_blk.raw_lines[1:]
+            if ln.strip().startswith("> ")
+        )
+        for orig_blk, (_, s_ln, dirs) in zip(orig_span, ans_blocks)
+    ):
+        raise story.Refusal(
+            ans_blocks[0][0],
+            f"your answer changes nothing on screen in {label}: the note asks for a change; "
+            "write a direction that shows it (for a figure, a value on a part, e.g. "
+            "`> member.part (11 + 9 + 23 + 9)`), change the narration, or answer CANNOT: <reason>",
+            "unchanged_answer",
+        )
+
+    lines = chapter_text.splitlines(keepends=True)
+    eol = "\r\n" if "\r\n" in chapter_text else "\n"
+    eof_eol = bool(lines) and lines[-1].endswith(("\n", "\r\n"))
+
+    if same_beat:
+        lo = blocks[k_start - 1].start_line
+        hi = blocks[k_end - 1].end_line
+        trailing_eol = (hi < len(lines)) or eof_eol
+        flat = [ln for _, s_ln, dirs in ans_blocks for ln in (s_ln, *dirs)]
+        lines[lo:hi] = _format_block_lines(flat, eol, trailing_eol)
+    else:
+        for offset in range(expected - 1, -1, -1):
+            blk = blocks[k_start - 1 + offset]
+            lo, hi = blk.start_line, blk.end_line
+            trailing_eol = (hi < len(lines)) or eof_eol
+            _, s_ln, dirs = ans_blocks[offset]
+            lines[lo:hi] = _format_block_lines([s_ln, *dirs], eol, trailing_eol)
+
+    return "".join(lines), len(ans_blocks)
+
+
+def _beat_line_map(chapter_text: str) -> dict[int, int]:
+    """Map 1-based line numbers of `B ` lines to 1-based beat numbers."""
+    out: dict[int, int] = {}
+    beat_num = 0
+    for line_no, raw in enumerate(chapter_text.splitlines(), 1):
+        if raw.strip().startswith("B "):
+            beat_num += 1
+            out[line_no] = beat_num
+    return out
+
+
+def _sentence_for_line(blocks: Sequence[SentenceBlock], line_no: int) -> int | None:
+    """Return 1-based sentence index whose block contains 1-based `line_no`, or None."""
+    for blk in blocks:
+        if blk.start_line + 1 <= line_no <= blk.end_line:
+            return blk.index
+    return None
+
+
+def refusal_keys(err: story.Refusal, chapter_text: str) -> frozenset[tuple[str, str, int]]:
+    """Map each refusal item in `err` on `chapter_text` to a stable `(kind, id, index)` key."""
+    blocks = parse_sentence_blocks(chapter_text)
+    beat_lines = _beat_line_map(chapter_text)
+    keys: set[tuple[str, str, int]] = set()
+    for item in err.items:
+        if item.id in _CHAPTER_WIDE_REFUSAL_IDS:
+            continue
+        if item.id == "unreadable_text" and (m := _BEAT_NUM_RE.search(item.reason)):
+            keys.add(("beat", item.id, int(m.group(1))))
+            continue
+        if item.line in beat_lines:
+            keys.add(("beat", item.id, beat_lines[item.line]))
+            continue
+        if (s_idx := _sentence_for_line(blocks, item.line)) is not None:
+            keys.add(("sentence", item.id, s_idx))
+    return frozenset(keys)
+
+
+_NAMED_PART_RE = re.compile(r"`([a-z_]\w*\.\w+)`")
+
+
+def partition_scoped_refusals(
+    err: story.Refusal,
+    spliced_text: str,
+    k_start: int,
+    old_count: int,
+    new_count: int,
+    preexisting: frozenset[tuple[str, str, int]],
+) -> tuple[tuple[story.Refusal, ...], tuple[story.Refusal, ...], tuple[story.Refusal, ...]]:
+    """Partition refusal items in `err` into `(new_outside, preexisting_outside, actionable)`:
+    - `new_outside`: points outside the spliced run `k_start..k_end_new` and was not present before
+      the splice (counts as 'cannot be met inside its sentences').
+    - `preexisting_outside`: points outside the spliced run and was already present before the splice.
+    - `actionable`: points inside the spliced run or is chapter-wide (returned to the writer for repair)."""
+    blocks = parse_sentence_blocks(spliced_text)
+    beat_lines = _beat_line_map(spliced_text)
+    k_end_new = k_start + new_count - 1
+    delta = new_count - old_count
+    touched_beats = {blk.beat + 1 for blk in blocks if k_start <= blk.index <= k_end_new}
+    run_text = "".join(line for blk in blocks if k_start <= blk.index <= k_end_new for line in blk.raw_lines)
+    new_outside: list[story.Refusal] = []
+    pre_outside: list[story.Refusal] = []
+    actionable: list[story.Refusal] = []
+    for item in err.items:
+        if item.id in _SCOPED_LINT_ONLY_IDS:
+            continue
+        if item.id in _CHAPTER_WIDE_REFUSAL_IDS:
+            actionable.append(item)
+            continue
+        # a refusal from the stage may carry a line that is not the direction's own: when it names a
+        # part the answer's own directions write to, it is the answer's to repair
+        named = set(_NAMED_PART_RE.findall(item.reason)) if item.id == "unreadable_text" else set()
+        if named and any(f"> {name} " in run_text or f"> {name}\n" in run_text for name in named):
+            actionable.append(item)
+            continue
+        if item.id == "unreadable_text" and (m := _BEAT_NUM_RE.search(item.reason)):
+            b_num = int(m.group(1))
+            if b_num not in touched_beats:
+                if ("beat", item.id, b_num) in preexisting:
+                    pre_outside.append(item)
+                else:
+                    new_outside.append(item)
+                continue
+        if item.line in beat_lines:
+            b_num = beat_lines[item.line]
+            if b_num not in touched_beats:
+                if ("beat", item.id, b_num) in preexisting:
+                    pre_outside.append(item)
+                else:
+                    new_outside.append(item)
+                continue
+        if (s_idx := _sentence_for_line(blocks, item.line)) is not None:
+            if not (k_start <= s_idx <= k_end_new):
+                orig_idx = s_idx if s_idx < k_start else s_idx - delta
+                if ("sentence", item.id, orig_idx) in preexisting:
+                    pre_outside.append(item)
+                else:
+                    new_outside.append(item)
+                continue
+        actionable.append(item)
+    return tuple(new_outside), tuple(pre_outside), tuple(actionable)
+
+
+def outside_refusal_items(
+    err: story.Refusal,
+    spliced_text: str,
+    k_start: int,
+    old_count: int,
+    new_count: int,
+    preexisting: frozenset[tuple[str, str, int]],
+) -> tuple[story.Refusal, ...]:
+    """Return refusal items from `err` that point outside the spliced sentence run `k_start..k_end_new`
+    and were not present before the splice."""
+    new_outside, _, _ = partition_scoped_refusals(
+        err, spliced_text, k_start, old_count, new_count, preexisting,
+    )
+    return new_outside
+
+
+def sentences(
+    plan: story.Plan,
+    n: int,
+    previous: str,
+    k_start: int,
+    k_end: int,
+    note: str,
+    log: Callable[[dict[str, object]], object] = print,
+    on_line: Callable[[str], object] | None = None,
+    request: str = "",
+    audience: str | None = None,
+    qc_notes: str = "",
+    warn: str = "",
+    pace: float = 1.0,
+    record: AttemptRecordFn | None = None,
+    text_min: int | None = None,
+    validate: Callable[[str, story.Chapter, story.Plan], None] | None = None,
+    drawings: dict[str, cast.Drawing] | None = None,
+    prev_fault: tuple[story.Refusal, str] | None = None,
+    repair_validate: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = None,
+    preexisting: Callable[[], frozenset[tuple[str, str, int]]] | None = None,
+    refusals_out: list[story.Refusal] | None = None,
+    hedge: bool = True,
+    overall_deadline: float | None = None,
+    max_repairs: int = 1,
+    words_only: bool = False,
+    repair_of_last: bool = False,
+) -> tuple[story.Chapter, str]:
+    """Revise only sentences `k_start..k_end` (1-based inclusive) of chapter `n` under `note`,
+    splicing the answer into `previous` and validating the whole chapter."""
+    from .pictures import stage as stage_
+
+    blocks = parse_sentence_blocks(previous)
+    if not (1 <= k_start <= k_end <= len(blocks)):
+        raise ValueError(f"sentence range {k_start}-{k_end} out of bounds for chapter {n} ({len(blocks)} sentences)")
+    label = scope_label(k_start, k_end)
+    old_count = k_end - k_start + 1
+    same_beat = blocks[k_start - 1].beat == blocks[k_end - 1].beat
+    count_desc = "1 sentence" if old_count == 1 else f"{old_count} sentences"
+    if words_only:
+        count_flex = (
+            "because this note is about the narration alone, keep the exact same count of sentences so every "
+            "direction stays with its sentence."
+        )
+        change_rule = (
+            "- This note is about the narration alone: alter only the spoken text on each S line and keep "
+            "every direction line as it is (a @cue may move to a word that still exists in that sentence). "
+            "Altering any direction other than its @cue is refused."
+        )
+    elif repair_of_last:
+        count_flex = (
+            "you may answer with one more or one fewer sentence than named only if the note cannot be met otherwise "
+            "(at least one sentence in the beat)."
+            if same_beat
+            else "because this span crosses a beat boundary, keep the exact same count of sentences so each beat keeps its own sentences."
+        )
+        change_rule = (
+            "- This is a repair of your last answer: alter the narration, a direction, or its @cue so the lint "
+            "finding is cleared while keeping the improvement your last answer made."
+        )
+    else:
+        count_flex = (
+            "you may answer with one more or one fewer sentence than named only if the note cannot be met otherwise "
+            "(at least one sentence in the beat)."
+            if same_beat
+            else "because this span crosses a beat boundary, keep the exact same count of sentences so each beat keeps its own sentences."
+        )
+        change_rule = (
+            "- Your reply must alter what is on screen or spoken so the note is met; replying with the same "
+            "narration and directions (even with a moved @cue) leaves the picture as it was and is refused.\n"
+            "- When the note asks to show a calculation, write the numbers as a value on a part that can show "
+            "text, one step per direction."
+        )
+    draw_map = drawings or {}
+    floor_rules = FLOOR_48_CHAPTER if (text_min is not None and text_min > stage_.TEXT_MIN) else ""
+    dir_rules = _chapter_direction_rules().replace("{floor_rules}", floor_rules)
+    qc_block = f"\nQC's last report on these sentences:\n{qc_notes.strip()}\n" if qc_notes.strip() else ""
+    aud_line = f"{w}\n" if (w := watching(audience, "\n")) else ""
+    note_text = (
+        f"This is a repair of your last answer for {label}. "
+        f"Fix this lint finding while keeping the improvement your last answer made:\n{note.strip()}"
+        if repair_of_last
+        else note.strip()
+    )
+
+    fill = {
+        "{scope}": label,
+        "{n}": str(n),
+        "{chapters}": str(len(plan.heads)),
+        "{count}": str(old_count),
+        "{count_desc}": count_desc,
+        "{count_flex}": count_flex,
+        "{change_rule}": change_rule,
+        "{direction_rules}": dir_rules,
+        "{members}": _member_lines(plan, draw_map),
+        "{note}": note_text,
+        "{qc_notes}": qc_block,
+        "{chapter}": number_chapter_sentences(previous),
+        "{plan}": story.plan_text(dataclasses.replace(plan, ways=())),
+        AUDIENCE: aud_line,
+    }
+    prompt = taste.fill_prompt((PROMPTS / "sentences.md").read_text(), "chapter").replace("{audience}", AUDIENCE)
+    for k, v in fill.items():
+        prompt = prompt.replace(k, v)
+    if "strong" in plan.ways:
+        prompt += STRONG_LINE
+    if warn:
+        prompt += f"\n{warn}\n"
+
+    pre_box: list[frozenset[tuple[str, str, int]]] = []
+
+    def _get_preexisting() -> frozenset[tuple[str, str, int]]:
+        if not pre_box:
+            if preexisting is None:
+                pre_box.append(frozenset())
+            else:
+                pre_box.append(preexisting())
+        return pre_box[0]
+
+    def _record_refusals(err: story.Refusal) -> None:
+        if refusals_out is not None:
+            refusals_out.extend(err.items)
+
+    def _run_scoped_check(
+        raw_answer: str,
+        *,
+        is_repair: bool,
+        observed: list[story.Refusal] | None = None,
+    ) -> tuple[story.Chapter, str]:
+        try:
+            spliced, new_count = splice_sentences(
+                previous,
+                k_start,
+                k_end,
+                raw_answer,
+                words_only=words_only,
+                allow_cue_only=repair_of_last,
+            )
+        except story.Refusal as err:
+            _record_refusals(err)
+            raise
+        try:
+            ch = kept(spliced, plan, n, request, pace=pace, text_min=text_min, check_word_count=False)
+        except story.Refusal as err:
+            with pause_deadline():
+                pre = _get_preexisting()
+            new_outside, _, actionable = partition_scoped_refusals(
+                err, spliced, k_start, old_count, new_count, pre,
+            )
+            if new_outside:
+                if refusals_out is not None:
+                    refusals_out.extend(new_outside)
+                summary = "; ".join(f"line {item.line}: {item.reason}" for item in new_outside)
+                raise Declined(f"refusal outside {label} ({summary})", refusals=new_outside) from None
+            _record_refusals(err)
+            if actionable:
+                raise story.Refusal.combine(list(actionable)) from None
+            raise
+        try:
+            if is_repair and repair_validate is not None and observed is not None:
+                with pause_deadline():
+                    repair_validate(spliced, ch, plan, observed)
+            elif validate is not None:
+                with pause_deadline():
+                    validate(spliced, ch, plan)
+            return ch, spliced
+        except story.Refusal as err:
+            with pause_deadline():
+                pre = _get_preexisting()
+            new_outside, _, actionable = partition_scoped_refusals(
+                err, spliced, k_start, old_count, new_count, pre,
+            )
+            if new_outside:
+                if refusals_out is not None:
+                    refusals_out.extend(new_outside)
+                summary = "; ".join(f"line {item.line}: {item.reason}" for item in new_outside)
+                raise Declined(f"refusal outside {label} ({summary})", refusals=new_outside) from None
+            if not actionable:
+                return ch, spliced
+            if refusals_out is not None:
+                refusals_out.extend(actionable)
+            raise story.Refusal.combine(list(actionable)) from None
+
+    def _check_first(raw_answer: str) -> tuple[story.Chapter, str]:
+        return _run_scoped_check(raw_answer, is_repair=False)
+
+    def _check_repair(raw_answer: str, observed: list[story.Refusal]) -> tuple[story.Chapter, str]:
+        return _run_scoped_check(raw_answer, is_repair=True, observed=observed)
+
+    repair_inst = (
+        (
+            f"Reply again with ONLY the replacement S lines and their > direction lines for {label} "
+            "with that fixed, keeping every direction line as it is (a @cue may move to a word that "
+            "still exists), nothing before or after them, or one line: CANNOT: <reason>."
+        )
+        if words_only
+        else (
+            f"Reply again with ONLY the replacement S lines and their > direction lines for {label} "
+            "with that fixed, nothing before or after them, or one line: CANNOT: <reason>."
+        )
+    )
+    what = f"ch{n} s{k_start}" if k_start == k_end else f"ch{n} s{k_start}-{k_end}"
+    got = write(
+        prompt,
+        _check_first,
+        _expect(350),
+        what,
+        log,
+        on_line,
+        record=record,
+        prev_fault=prev_fault,
+        repair_check=_check_repair if repair_validate is not None else None,
+        hedge=hedge,
+        overall_deadline=overall_deadline,
+        max_repairs=max_repairs,
+        repair_instruction=repair_inst,
+    )
+    return got and got[0]

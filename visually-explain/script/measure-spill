@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Measure on-screen state that spills outside a scoped chapter edit.
+
+Usage:
+    python visually-explain/script/measure-spill BEFORE_FOLDER AFTER_TEXT --chapter N --sentences K-L
+    python visually-explain/script/measure-spill BEFORE_FOLDER AFTER_TEXT --chapter N --sentences K-L --summary
+
+Stages chapter N of BEFORE_FOLDER both as it stands and with chN.txt replaced by AFTER_TEXT in a
+temporary copy (never writing into BEFORE_FOLDER), maps sentences outside K-L by identical S lines,
+and compares what is visibly on screen at each outside sentence's start and end using `film/spill.py`
+and the stage's own timeline objects (`stage.presence`, `stage.light`, `stage._rendered_pose`,
+`stage._rendered_opacity`, `stage._label_words`, `stage._part_value_placements`, `pictures.figure`).
+
+Default output is one tab-separated row per difference (no header unless `--header` is passed):
+    chapter    sentence    sentence_text    member.part    what    before    after
+
+where `sentence` is the 1-based sentence number in the after chapter, `what` is one of
+`value`, `pose`, `lit`, `visible`, and pure timing or camera differences are ignored.
+`--summary` prints the count of rows and of sentences with a difference. Always exits 0.
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from film import cast, lint, make, screens, spill, story
+from film.direction import Direction
+from film.pictures import stage
+from film.spill import (
+    DiffKind,
+    Difference,
+    MemberState,
+    PartState,
+    diff_snapshots,
+    differences,
+    extract_s_lines,
+    format_cell,
+    map_outside_sentences,
+    parse_sentence_scope,
+    screen_snapshot,
+    shorten,
+    tsv_cell,
+)
+
+SpillRow = Difference
+compare_seens = differences
+
+
+def _ignore_heavy(directory: str, names: list[str]) -> set[str]:
+    """Skip large rendered media/frame caches when copying a film folder to a temp directory."""
+    base = Path(directory).name
+    ignored: set[str] = set()
+    for name in names:
+        if name.endswith((".mp4", ".png")):
+            ignored.add(name)
+        elif base == ".cache" and name in ("frames", "sound"):
+            ignored.add(name)
+    return ignored
+
+
+def _stage_chapter_lenient(root: Path, chapter_n: int) -> lint.Seen:
+    """Stage chapter `chapter_n` using lenient chapter parsing (e.g. 2-beat test chapters)."""
+    f = make.folder_of(root)
+    voice = make.folder_voice(root)
+    floor = make.folder_floor(root)
+    plan_path = root / "plan.txt"
+    if not plan_path.is_file():
+        raise SystemExit(f"film: {plan_path} is missing")
+
+    cast_dir = root / "cast"
+    figures: dict[str, str] = (
+        {p.stem: p.read_text(encoding="utf-8") for p in sorted(cast_dir.glob("*.svg"))}
+        if cast_dir.is_dir()
+        else {}
+    )
+    plan_text = plan_path.read_text(encoding="utf-8")
+    n_chapters = sum(1 for line in plan_text.splitlines() if line.startswith("H "))
+    plan = story.parse_plan(plan_text, n_chapters, figures, text_min=floor, on_disk=True)
+    if not 1 <= chapter_n <= len(plan.heads):
+        raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {chapter_n}")
+
+    ch_path = root / f"ch{chapter_n}.txt"
+    if not ch_path.is_file():
+        raise SystemExit(f"film: {ch_path} is missing")
+    ch = story.parse_chapter(
+        ch_path.read_text(encoding="utf-8"),
+        plan,
+        chapter_n,
+        on_disk=True,
+        text_min=floor,
+        lenient=True,
+    )
+
+    every: list[Direction] = []
+    if plan.screens:
+        for n in range(1, len(plan.heads) + 1):
+            if n == chapter_n:
+                other_ch = ch
+            else:
+                other_path = root / f"ch{n}.txt"
+                if not other_path.is_file():
+                    continue
+                other_ch = story.parse_chapter(
+                    other_path.read_text(encoding="utf-8"),
+                    plan,
+                    n,
+                    on_disk=True,
+                    text_min=floor,
+                    lenient=True,
+                )
+            for sen in other_ch.sentences:
+                every.extend(sen.changes)
+
+    used = sorted(story.named(ch) & set(plan.cast))
+    drawings: dict[str, cast.Drawing] = {}
+    for cid in used:
+        if cid in plan.screens:
+            drawings[cid] = screens.drawing(plan.screens[cid])
+        else:
+            d_path = cast_dir / f"{cid}.txt"
+            if not d_path.is_file():
+                raise SystemExit(f"film: {d_path} is missing")
+            drawings[cid] = f.drawing(d_path.read_text(encoding="utf-8"), plan.cast[cid])
+
+    speaker = make.Speaker(f, voice)
+    with speaker.pool() as submit:
+        futs = [submit(text, prev) for text, prev in speaker.pairs(ch.sentences)]
+        said = [fut.result() for fut in futs]
+
+    look = cast.look(plan)
+    tl = stage.stage(
+        ch,
+        plan,
+        drawings,
+        said,
+        look,
+        tuple(every) if (every and plan.screens) else (),
+        text_min=floor,
+        allow_shortfall=True,
+    )
+    return lint.Seen(plan, ch, tl, drawings, 0.0, said, voice, text_min=floor)
+
+
+def _stage_chapter_dir(root: Path, chapter_n: int) -> lint.Seen:
+    """Stage `chapter_n` via `lint.seen`, falling back to lenient chapter parsing if needed."""
+    try:
+        seens = lint.seen(root, only=chapter_n)
+    except SystemExit:
+        return _stage_chapter_lenient(root, chapter_n)
+    for s in seens:
+        if s.ch.n == chapter_n:
+            return s
+    raise SystemExit(f"measure-spill: chapter {chapter_n} not found in {root}")
+
+
+def stage_before_after(
+    before_folder: Path,
+    after_text: Path,
+    chapter_n: int,
+) -> tuple[lint.Seen, lint.Seen, str, str]:
+    """Stage chapter `chapter_n` before and after in an isolated temp copy of `before_folder`."""
+    if not before_folder.is_dir():
+        raise SystemExit(f"measure-spill: before folder not found: {before_folder}")
+    if not after_text.is_file():
+        raise SystemExit(f"measure-spill: after text file not found: {after_text}")
+
+    after_raw = after_text.read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="measure-spill-") as tmp:
+        work = Path(tmp) / "film"
+        shutil.copytree(before_folder, work, ignore=_ignore_heavy)
+        ch_file = work / f"ch{chapter_n}.txt"
+        if not ch_file.is_file():
+            raise SystemExit(f"measure-spill: {before_folder / f'ch{chapter_n}.txt'} is missing")
+        before_raw = ch_file.read_text(encoding="utf-8")
+        before_seen = _stage_chapter_dir(work, chapter_n)
+        ch_file.write_text(after_raw, encoding="utf-8")
+        after_seen = _stage_chapter_dir(work, chapter_n)
+    return before_seen, after_seen, before_raw, after_raw
+
+
+def measure_spill(
+    before_folder: Path,
+    after_text: Path,
+    chapter_n: int,
+    scope: tuple[int, int],
+) -> list[Difference]:
+    """Stage `chapter_n` before and after without modifying `before_folder` and return spill rows."""
+    before_seen, after_seen, before_raw, after_raw = stage_before_after(
+        before_folder, after_text, chapter_n
+    )
+    return spill.differences(
+        before_seen,
+        after_seen,
+        scope,
+        before_text=before_raw,
+        after_text=after_raw,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Measure on-screen state spilling outside a scoped chapter edit."
+    )
+    parser.add_argument(
+        "before_folder",
+        type=Path,
+        help="Film folder before the round (plan.txt, chN.txt, cast/, optional floor.txt).",
+    )
+    parser.add_argument(
+        "after_text",
+        type=Path,
+        help="File holding chapter N's text after the round.",
+    )
+    parser.add_argument(
+        "--chapter",
+        type=int,
+        required=True,
+        help="1-based chapter number N.",
+    )
+    parser.add_argument(
+        "--sentences",
+        required=True,
+        help="1-based scoped sentence range K-L (or single sentence K) in the before chapter.",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print the count of difference rows and of sentences with a difference.",
+    )
+    parser.add_argument(
+        "--header",
+        action="store_true",
+        help="Include a column header row in default per-difference output.",
+    )
+    args = parser.parse_args(argv)
+    before_folder: Path = args.before_folder
+    after_text: Path = args.after_text
+    chapter_n: int = args.chapter
+    sentences_spec: str = args.sentences
+    summary_only: bool = bool(args.summary)
+    include_header: bool = bool(args.header)
+
+    rows: list[Difference] = []
+    try:
+        scope = parse_sentence_scope(sentences_spec)
+        rows = measure_spill(before_folder, after_text, chapter_n, scope)
+    except SystemExit as e:
+        msg = e.code if isinstance(e.code, str) and e.code.strip() else f"{before_folder} cannot be staged"
+        print(f"measure-spill: {tsv_cell(msg)}", file=sys.stderr)
+    except Exception as e:
+        msg = str(e) or type(e).__name__
+        print(f"measure-spill: {tsv_cell(msg)}", file=sys.stderr)
+
+    if summary_only:
+        sent_count = len({r.sentence for r in rows})
+        print("rows\tsentences")
+        print(f"{len(rows)}\t{sent_count}")
+        return 0
+
+    if include_header:
+        print("chapter\tsentence\tsentence_text\tmember.part\twhat\tbefore\tafter")
+    for r in rows:
+        print(
+            "\t".join(
+                [
+                    str(r.chapter),
+                    str(r.sentence),
+                    shorten(r.sentence_text),
+                    r.target,
+                    r.what,
+                    format_cell(r.before),
+                    format_cell(r.after),
+                ]
+            )
+        )
+    return 0
+
+
+__all__ = [
+    "DiffKind",
+    "Difference",
+    "MemberState",
+    "PartState",
+    "SpillRow",
+    "compare_seens",
+    "diff_snapshots",
+    "differences",
+    "extract_s_lines",
+    "main",
+    "map_outside_sentences",
+    "measure_spill",
+    "parse_sentence_scope",
+    "screen_snapshot",
+    "stage_before_after",
+]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

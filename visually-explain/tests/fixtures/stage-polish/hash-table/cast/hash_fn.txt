@@ -1,0 +1,20 @@
+# drawn for: night
+part hash_fn pivot 100 100
+ part body pivot 100 100
+  rect 20 62 160 76 r6 f=accent2 s=ink
+  label 28 68 144 64
+ end
+ part input pivot 100 31
+  rect 50 14 100 34 r6 s=muted dash
+  line 100 48 100 60 s=ink
+  poly 95 55 105 55 100 61 f=ink s=ink
+ end
+ part result pivot 100 169 hidden
+  line 100 138 100 150 s=ink
+  poly 95 145 105 145 100 151 f=ink s=ink
+  rect 50 152 100 34 r6 s=ink
+ end
+end
+pose idle
+pose computing | input y=12 s=0.85 s=ink
+pose answered | input o=0.4 | result o=1 s=accent

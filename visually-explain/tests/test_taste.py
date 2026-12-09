@@ -125,6 +125,23 @@ def _capture_sent_prompts(
     return sent
 
 
+def _capture_sentences_prompt(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Capture the exact prompt sent by writers.sentences (which reuses chapter taste rules)."""
+    plan = story.parse_plan(HASH_PLAN, 1)
+    seen: list[str] = []
+    monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: seen.append(prompt) or (None, ""))
+    writers.sentences(
+        plan,
+        1,
+        "B One key.\nS One key arrives.\n> tag.rest\n",
+        1,
+        1,
+        "Clarify the sentence.",
+    )
+    assert len(seen) == 1
+    return seen[0]
+
+
 def test_every_rule_id_from_taste_v7_is_in_taste_toml_once() -> None:
     """Every numbered rule of the eight principles in taste-v7.md appears in taste.toml exactly once."""
     rules = taste.load(TASTE_TOML)
@@ -161,6 +178,24 @@ def test_each_prompt_sent_contains_its_rules_and_no_other(
                         f"{prompt_name} prompt unexpectedly contains rule {rule.id} ({other_prompt})"
                     )
         assert positions == sorted(positions), f"{prompt_name} rules not in taste.toml file order"
+
+    sent_sentences = _capture_sentences_prompt(monkeypatch)
+    assert taste.PLACEHOLDER not in sent_sentences
+    assert "{" not in sent_sentences
+    s_positions: list[int] = []
+    for rule in rules:
+        mine = rule.say_for("chapter")
+        if mine is not None:
+            assert sent_sentences.count(mine) == 1, (
+                f"sentences prompt must contain chapter rule {rule.id} once, found {sent_sentences.count(mine)}"
+            )
+            s_positions.append(sent_sentences.index(mine))
+        else:
+            for other_prompt, other_say in rule.say:
+                assert other_say not in sent_sentences, (
+                    f"sentences prompt unexpectedly contains rule {rule.id} ({other_prompt})"
+                )
+    assert s_positions == sorted(s_positions), "sentences rules not in taste.toml file order"
 
 
 def test_changing_one_say_in_temp_copy_changes_prompt_sent(
@@ -201,6 +236,17 @@ def test_changing_one_say_in_temp_copy_changes_prompt_sent(
     assert new_57_draw in after2["drawing"] and old_57_draw not in after2["drawing"]
     assert after2["plan"] == after["plan"]
 
+    # Editing a chapter rule also updates writers.sentences immediately
+    rule_35 = next(r for r in taste.load(tmp_copy) if r.id == "3.5")
+    old_35 = rule_35.say_for("chapter")
+    assert old_35 is not None
+    new_35 = "Sentinel chapter rule 3.5: finish with a human closing sentence."
+    before_s = _capture_sentences_prompt(monkeypatch)
+    assert old_35 in before_s
+    tmp_copy.write_text(tmp_copy.read_text(encoding="utf-8").replace(old_35, new_35, 1), encoding="utf-8")
+    after_s = _capture_sentences_prompt(monkeypatch)
+    assert new_35 in after_s and old_35 not in after_s
+
 
 def test_prompts_on_disk_have_no_say_and_exactly_one_placeholder(
     monkeypatch: pytest.MonkeyPatch,
@@ -211,7 +257,7 @@ def test_prompts_on_disk_have_no_say_and_exactly_one_placeholder(
     all_says: list[tuple[str, str]] = [(r.id, text) for r in rules for _, text in r.say]
     assert all_says
 
-    for prompt_name in taste.PROMPT_HOMES:
+    for prompt_name in (*taste.PROMPT_HOMES, "sentences"):
         disk = (writers.PROMPTS / f"{prompt_name}.md").read_text(encoding="utf-8")
         assert disk.count(taste.PLACEHOLDER) == 1, f"{prompt_name}.md must have {taste.PLACEHOLDER} once"
         for rid, text in all_says:
@@ -238,6 +284,8 @@ def test_prompts_on_disk_have_no_say_and_exactly_one_placeholder(
         writers.plan("How does a hash table work?", 1)
     with pytest.raises(taste.TasteError, match="chapter"):
         writers.chapter(plan, 1, request="How does a hash table work?")
+    with pytest.raises(taste.TasteError, match="chapter"):
+        writers.sentences(plan, 1, "B One key.\nS One key arrives.\n> tag.rest\n", 1, 1, "Clarify.")
     with pytest.raises(taste.TasteError, match="drawing"):
         asyncio.run(make.drawing(folder.Folder(tmp_path / "bad_draw"), plan.cast["tag"], plan))
     with pytest.raises(taste.TasteError, match="figure"):

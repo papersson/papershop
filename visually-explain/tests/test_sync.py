@@ -1660,6 +1660,7 @@ def test_review4_hidden_numbered_part_matches_renderer() -> None:
 def test_review5_size_shortfall_reports_sync_and_visibility_refusals_in_same_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Finding 5: when the first answer hits a recoverable 48 px size shortfall, validation stages
     once more with `allow_shortfall=True` so sync and visibility refusals are reported together on
@@ -1744,13 +1745,24 @@ H 1 Crowded cards explain meaning clearly. | | opens: m0 | closes: space
     assert {"unreadable_text", "unshown_value"} <= {r["id"] for r in rows[0]["refusals"]}
     assert rows[1]["accepted"] is True and rows[1]["repair"] is True
 
-    # 2. Acceptance rule unchanged: repair whose shortfall is waived but that leaves 0.48 unshown is still refused.
+    # 2. Acceptance rule unchanged: repair whose shortfall is waived but that leaves 0.48 unshown is still refused;
+    #    after all 3 writers are refused, `make` hands back a film built from the best refused attempt, lists the
+    #    refusal in faults.txt and the closing line, and exits 3.
     started.clear()
     scripts[:] = [[base_ch, still_unshown_ch]] * 3
     monkeypatch.setattr(writers, "_pool", {})
+    capsys.readouterr()
     out_still_bad = tmp_path / "combined_still_bad"
-    with pytest.raises(SystemExit, match="3 writers"):
+    with pytest.raises(SystemExit) as exc_bad:
         asyncio.run(make.make("Crowded cards", 1, out_still_bad))
+    assert exc_bad.value.code == make.EXIT_NOT_CLEAN == 3
+    bad_out = capsys.readouterr().out.strip().splitlines()
+    assert bad_out[-1] == (
+        f"film: not clean: chapter 1 was built from a refused attempt (1 refusal), see {out_still_bad / 'faults.txt'}"
+    )
+    assert (out_still_bad / "film.mp4").is_file()
+    faults_txt = (out_still_bad / "faults.txt").read_text(encoding="utf-8")
+    assert "unshown_value" in faults_txt and "0.48" in faults_txt
     bad_rows = [
         json.loads(ln)
         for ln in (out_still_bad / "attempts.jsonl").read_text().splitlines()
@@ -2626,7 +2638,7 @@ S Nothing is lost, and nothing else moves.
 B Only the bucket is compared.
 S Look up plum, and we jump straight to slot six.
 > key.lit @Look
-> index.lit (6) @six
+> table.slot_6 @six
 S Fig comes first. It isn't plum, so we move on.
 > table.slot_6 @Fig
 S Plum is next. It matches, and we get back five.

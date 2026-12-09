@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +55,7 @@ from .pictures import frames, stage
 
 QC_MODEL: str = writers.MODEL  # same default language model as the writers ("sonnet")
 QC_NOTES: int = 3  # at most this many sure faults' notes sent to a chapter's writer in one round
+SCOPED_RUN_MAX: int = 3  # at most this many adjacent sentences merged into one scoped QC note
 QC_DEADLINE: float = 300.0  # s: overall wall-clock deadline per QC pass (including its repair turn)
 TIME_TOLERANCE: float = 0.1  # s: rounding tolerance when checking fault times against chapter duration
 LISTEN_MODEL: str = "gemini-4-neon-high"
@@ -119,12 +120,21 @@ class SampleFrame:
 class Fault:
     """One fault of fact, legibility, timing or speech reported by QC or the listener."""
     chapter: int
-    sentence: int
+    sentence: int | None
     time: float
     category: Category
     sure: bool
     what: str
     note: str
+
+
+@dataclass(frozen=True)
+class ScopedNote:
+    """One scoped rewrite note targeting an inclusive 1-based sentence span `start..end`."""
+    start: int
+    end: int
+    note: str
+    faults: tuple[Fault, ...]
 
 
 @dataclass(frozen=True)
@@ -1171,7 +1181,7 @@ def merge_reports(primary: QcReport, listener: QcReport, *, seconds: float | Non
         return dataclasses.replace(primary, checker=combined_checker, seconds=elapsed, components=comps)
 
     merged: list[Fault] = []
-    index_by_key: dict[tuple[int, Category], int] = {}
+    index_by_key: dict[tuple[int | None, Category], int] = {}
     max_len = max(len(primary.faults), len(listener.faults))
     for rank in range(max_len):
         for source in (primary.faults, listener.faults):
@@ -1188,7 +1198,7 @@ def merge_reports(primary: QcReport, listener: QcReport, *, seconds: float | Non
                 if not existing.sure and fault.sure:
                     merged[existing_idx] = fault
 
-    faulted_sentences = {f.sentence for f in merged}
+    faulted_sentences = {f.sentence for f in merged if f.sentence is not None}
     merged_clean = tuple(sorted((set(primary.clean) | set(listener.clean)) - faulted_sentences))
     return QcReport(
         chapter=primary.chapter,
@@ -1225,9 +1235,74 @@ def notes_for(report: QcReport, *, limit: int = QC_NOTES) -> str | None:
     return f"{QC_REWRITE_PREFIX} {body}"
 
 
+def scoped_notes_for(
+    report: QcReport,
+    *,
+    max_sentence: int | None = None,
+    max_run: int = SCOPED_RUN_MAX,
+) -> tuple[tuple[ScopedNote, ...], int]:
+    """Group a QC report's sure faults into scoped notes, merging faults on the same or adjacent
+    sentences into runs of at most `max_run` (3) sentences (splitting longer runs).
+
+    Likely faults are never sent. Sure faults naming no valid sentence (`sentence is None`,
+    `sentence < 1`, or `sentence > max_sentence`) are not sent and are returned as the count."""
+    if not report.ok or max_run <= 0:
+        return (), 0
+    by_sent: dict[int, list[Fault]] = {}
+    unnamed = 0
+    for flt in report.faults:
+        if not flt.sure:
+            continue
+        sent = flt.sentence
+        if sent is None or sent < 1 or (max_sentence is not None and sent > max_sentence):
+            unnamed += 1
+            continue
+        by_sent.setdefault(sent, []).append(flt)
+    if not by_sent:
+        return (), unnamed
+    runs: list[list[int]] = []
+    for sent in sorted(by_sent):
+        if (
+            runs
+            and sent == runs[-1][-1] + 1
+            and (sent - runs[-1][0] + 1) <= max_run
+        ):
+            runs[-1].append(sent)
+        else:
+            runs.append([sent])
+    notes: list[ScopedNote] = []
+    for run in runs:
+        start, end = run[0], run[-1]
+        run_faults: list[Fault] = [flt for s_num in run for flt in by_sent[s_num]]
+        if len(run_faults) == 1:
+            note_text = _clean_line(run_faults[0].note)
+        else:
+            parts: list[str] = []
+            seen_notes: set[str] = set()
+            for flt in run_faults:
+                cleaned = _clean_line(flt.note)
+                if cleaned in seen_notes:
+                    continue
+                seen_notes.add(cleaned)
+                if start == end:
+                    parts.append(cleaned)
+                else:
+                    parts.append(f"s{flt.sentence}: {cleaned}")
+            note_text = parts[0] if len(parts) == 1 else "; ".join(parts)
+        notes.append(ScopedNote(start=start, end=end, note=note_text, faults=tuple(run_faults)))
+    return tuple(notes), unnamed
+
+
+def format_unnamed_sure(count: int) -> str:
+    """Format the one-line notice for sure faults that named no sentence and were not sent."""
+    if count == 1:
+        return "qc: 1 sure fault names no sentence and was not sent"
+    return f"qc: {count} sure faults name no sentence and were not sent"
+
+
 def should_keep(before: QcReport, after: QcReport) -> bool:
     """True when a rewrite round should be kept: both reports succeeded, an incomplete report never
-    approves against a complete one, and sure faults did not increase."""
+    approves against a complete one, and sure faults strictly went down."""
     if not before.ok or not after.ok:
         return False
     if before.complete and not after.complete:
@@ -1237,7 +1312,7 @@ def should_keep(before: QcReport, after: QcReport) -> bool:
         after_ok = {name for name, err in after.components if err is None}
         if before_ok and not before_ok.issubset(after_ok):
             return False
-    return after.sure_count <= before.sure_count
+    return after.sure_count < before.sure_count
 
 
 def _root_of(film_folder: Path | folder.Folder) -> Path:
@@ -1302,9 +1377,37 @@ def _append_reports_unlocked(root: Path, reports: Sequence[QcReport]) -> Path:
     return path
 
 
+def format_build_refusals(refused: Mapping[int, folder.RefusedChapter]) -> list[str]:
+    """Format build-time chapter refusals (and placeholder title cards) for `faults.txt`."""
+    lines: list[str] = []
+    for ch_n in sorted(refused):
+        rc = refused[ch_n]
+        if rc.kind == "placeholder_card":
+            if rc.card is not None and rc.card.strip():
+                card_desc = " / ".join(_clean_line(ln) for ln in rc.card.splitlines() if ln.strip())
+            else:
+                card_desc = f"Chapter {ch_n} couldn't be drawn"
+            lines.append(
+                f'ch{ch_n} refusal unstageable: no attempt could be staged; '
+                f'replaced by a 3s title card ("{card_desc}")'
+            )
+        for rec in rc.refusals:
+            reason = _clean_line(rec.reason)
+            if rec.sentence is not None and rec.sentence > 0:
+                where = f"ch{ch_n} s{rec.sentence}"
+            elif rec.line > 0:
+                where = f"ch{ch_n} line {rec.line}"
+            else:
+                where = f"ch{ch_n}"
+            lines.append(f"{where} refusal {rec.id}: {reason}")
+    return lines
+
+
 def _write_standing_unlocked(root: Path, reports: Sequence[QcReport]) -> list[Fault]:
     faults = standing_faults(reports)
-    text = "".join(f"{format_fault(f)}\n" for f in faults)
+    refused = folder.read_refused(root)
+    lines = [*format_build_refusals(refused), *(format_fault(f) for f in faults)]
+    text = "".join(f"{ln}\n" for ln in lines)
     folder.put(root / "faults.txt", text)
     return faults
 
@@ -1365,8 +1468,7 @@ def read_reports(film_folder: Path | folder.Folder) -> list[QcReport]:
             if (
                 isinstance(f_ch, int)
                 and not isinstance(f_ch, bool)
-                and isinstance(f_s, int)
-                and not isinstance(f_s, bool)
+                and (f_s is None or (isinstance(f_s, int) and not isinstance(f_s, bool)))
                 and isinstance(f_t, (int, float))
                 and not isinstance(f_t, bool)
                 and math.isfinite(f_t)
@@ -1432,7 +1534,12 @@ def standing_faults(reports: Sequence[QcReport]) -> list[Fault]:
 def format_fault(fault: Fault) -> str:
     """Format one standing fault line for `faults.txt` and terminal output."""
     level = "sure" if fault.sure else "likely"
-    return f"ch{fault.chapter} s{fault.sentence} {fault.time:.1f}s {fault.category} {level}: {fault.what}"
+    where = (
+        f"ch{fault.chapter} s{fault.sentence}"
+        if fault.sentence is not None and fault.sentence > 0
+        else f"ch{fault.chapter}"
+    )
+    return f"{where} {fault.time:.1f}s {fault.category} {level}: {fault.what}"
 
 
 def standing(film_folder: Path | folder.Folder, reports: Sequence[QcReport]) -> list[Fault]:

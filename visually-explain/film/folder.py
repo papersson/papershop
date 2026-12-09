@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 import wave
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -317,8 +317,117 @@ def _try_unlink_temp(p: Path) -> None:
             pass
 
 
-Command = Literal["make", "redo"]
+Command = Literal["make", "redo", "qc"]
 TargetKind = Literal["plan", "chapter", "drawing"]
+RefusedKind = Literal["refused_attempt", "placeholder_card"]
+REFUSED_FILE: str = "refused.json"
+
+
+@dataclass(frozen=True)
+class RefusalRecord:
+    """One refusal a chapter stood built with when all writer attempts were refused."""
+    id: str
+    line: int
+    sentence: int | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class RefusedChapter:
+    """Marker kept in `<film>/refused.json` for a chapter built from a refused attempt or placeholder card."""
+    chapter: int
+    kind: RefusedKind
+    card: str | None
+    refusals: tuple[RefusalRecord, ...]
+
+
+def read_refused(root: Path) -> dict[int, RefusedChapter]:
+    """Read `<film>/refused.json`, returning `{chapter_n: RefusedChapter}` (empty when absent)."""
+    path = root / REFUSED_FILE
+    if not path.is_file():
+        return {}
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[int, RefusedChapter] = {}
+    for key_str, item in raw.items():
+        if not isinstance(item, dict):
+            continue
+        raw_ch: object = item.get("chapter")
+        if isinstance(raw_ch, int) and not isinstance(raw_ch, bool):
+            ch_n = raw_ch
+        elif isinstance(key_str, str) and key_str.isdigit():
+            ch_n = int(key_str)
+        else:
+            continue
+        raw_kind: object = item.get("kind")
+        if raw_kind == "refused_attempt":
+            kind: RefusedKind = "refused_attempt"
+        elif raw_kind == "placeholder_card":
+            kind = "placeholder_card"
+        else:
+            continue
+        raw_card: object = item.get("card")
+        card: str | None = raw_card if isinstance(raw_card, str) else None
+        raw_refs: object = item.get("refusals")
+        recs: list[RefusalRecord] = []
+        if isinstance(raw_refs, list):
+            for entry in raw_refs:
+                if not isinstance(entry, dict):
+                    continue
+                r_id: object = entry.get("id")
+                r_line: object = entry.get("line")
+                r_sent: object = entry.get("sentence")
+                r_reason: object = entry.get("reason")
+                if (
+                    isinstance(r_id, str)
+                    and isinstance(r_line, int)
+                    and not isinstance(r_line, bool)
+                    and (r_sent is None or (isinstance(r_sent, int) and not isinstance(r_sent, bool)))
+                    and isinstance(r_reason, str)
+                ):
+                    recs.append(RefusalRecord(id=r_id, line=r_line, sentence=r_sent, reason=r_reason))
+        out[ch_n] = RefusedChapter(chapter=ch_n, kind=kind, card=card, refusals=tuple(recs))
+    return out
+
+
+def write_refused(root: Path, refused: Mapping[int, RefusedChapter]) -> None:
+    """Atomically write `<film>/refused.json`, or unlink it when `refused` is empty."""
+    path = root / REFUSED_FILE
+    if not refused:
+        path.unlink(missing_ok=True)
+        return
+    payload: dict[str, object] = {}
+    for ch_n in sorted(refused):
+        rc = refused[ch_n]
+        payload[str(ch_n)] = {
+            "chapter": rc.chapter,
+            "kind": rc.kind,
+            "card": rc.card,
+            "refusals": [
+                {"id": r.id, "line": r.line, "sentence": r.sentence, "reason": r.reason}
+                for r in rc.refusals
+            ],
+        }
+    put(path, json.dumps(payload, indent=1, sort_keys=True) + "\n")
+
+
+def clear_refused(root: Path, chapter: int) -> bool:
+    """Remove `chapter` from `<film>/refused.json`; return True if it was marked refused."""
+    cur = read_refused(root)
+    if chapter not in cur:
+        return False
+    cur.pop(chapter, None)
+    write_refused(root, cur)
+    return True
+
+
+def clear_all_refused(root: Path) -> None:
+    """Remove `<film>/refused.json` if present."""
+    (root / REFUSED_FILE).unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -330,9 +439,14 @@ class AttemptRecorder:
     chapter: int | None = None
     drawing: str | None = None
     writer: int = 1
+    scope: str | None = None
+    on_record: Callable[[str, tuple[story.Refusal, ...], bool], object] | None = None
 
     def for_writer(self, writer: int) -> AttemptRecorder:
-        return AttemptRecorder(self.folder, self.command, self.for_, self.chapter, self.drawing, writer)
+        return AttemptRecorder(
+            self.folder, self.command, self.for_, self.chapter, self.drawing,
+            writer, self.scope, self.on_record,
+        )
 
     def __call__(
         self,
@@ -346,6 +460,8 @@ class AttemptRecorder:
         tokens: int | None,
         seconds: float,
     ) -> None:
+        if self.on_record is not None:
+            self.on_record(text, refusals, accepted)
         self.folder.record_attempt(
             command=self.command,
             for_=self.for_,
@@ -360,6 +476,7 @@ class AttemptRecorder:
             text=text,
             tokens=tokens,
             seconds=seconds,
+            scope=self.scope,
         )
 
 
@@ -491,6 +608,7 @@ class Folder:
         text: str,
         tokens: int | None,
         seconds: float,
+        scope: str | None = None,
     ) -> None:
         """Append one attempt record as one JSON line to `<film folder>/attempts.jsonl` under a lock."""
         rec: dict[str, object] = {
@@ -508,6 +626,8 @@ class Folder:
             "tokens": tokens,
             "seconds": float(seconds),
         }
+        if scope is not None:
+            rec["scope"] = scope
         line = json.dumps(rec) + "\n"
         with self._attempts_lock:
             try:

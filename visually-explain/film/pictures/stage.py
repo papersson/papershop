@@ -263,6 +263,9 @@ class Actor:
     fills: tuple[tuple[float, str, str], ...] = ()  # screen: (starts, part, value) typed into a field, kept there
     away: tuple[tuple[float, float], ...] = ()  # (from, until): stepped out while the stage is too crowded for it
     name: str | None = dataclasses.field(default=None, repr=False, compare=False)  # instance name ("guy" for "tag:guy")
+    row_outside: frozenset[str] = dataclasses.field(default=frozenset(), repr=False, compare=False)
+    is_screen: bool = dataclasses.field(default=False, repr=False, compare=False)
+    grow_slack: tuple[float, float, float, float] | None = dataclasses.field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -491,6 +494,7 @@ class _PartBox:
     shape_idx: int
     fill: str
     is_sole: bool
+    is_rect: bool = False
 
 
 @dataclass(frozen=True)
@@ -502,6 +506,9 @@ class _BoxedPlacement:
     box: _PartBox | None
     inside: bool
     font_local: float
+    grown: bool = False
+    unfit: bool = False
+    extra_overrides: tuple[tuple[str, int, Box], ...] = ()
 
 
 def _point_in_poly(px: float, py: float, pts: Sequence[tuple[float, float]]) -> bool:
@@ -742,7 +749,7 @@ def _part_box_from_frag(frag: str) -> _PartBox | None:
     if not raw_elems:
         return None
     bboxes: list[Box | None] = []
-    cands: list[tuple[int, Box, str]] = []
+    cands: list[tuple[int, Box, str, bool]] = []
     for idx, (tag, attrs) in enumerate(raw_elems):
         at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
         bboxes.append(_elem_bbox(tag, at))
@@ -754,22 +761,32 @@ def _part_box_from_frag(frag: str) -> _PartBox | None:
             bw = float(at.get("width", "0") or "0")
             bh = float(at.get("height", "0") or "0")
             if bw > 0.0 and bh > 0.0:
-                cands.append((idx, (bx, by, bw, bh), at.get("fill", "none")))
+                cands.append((idx, (bx, by, bw, bh), at.get("fill", "none"), True))
         elif tag == "path":
             pbox = _closed_box_path(at.get("d", ""))
             if pbox is not None:
-                cands.append((idx, pbox, at.get("fill", "none")))
+                cands.append((idx, pbox, at.get("fill", "none"), False))
     if len(raw_elems) == 1:
         if len(cands) == 1:
-            idx0, box0, fill0 = cands[0]
+            idx0, box0, fill0, is_rect0 = cands[0]
             if box0[2] >= 8.0 and box0[3] >= 6.0:
-                return _PartBox(box=box0, shape_idx=idx0, fill=fill0, is_sole=True)
+                return _PartBox(box=box0, shape_idx=idx0, fill=fill0, is_sole=True, is_rect=is_rect0)
         return None
 
-    # Multi-shape leaf part (e.g. a chain entry card with an inner empty field box):
-    # look for a unique empty box enclosed by an outer frame with no other shape overlapping its interior.
+    # Multi-shape leaf part (e.g. a chain entry card with an inner empty field box, or a result/output
+    # box with a connector arrow pointing into it): look for a unique empty box with no other shape
+    # overlapping its interior, either enclosed by an outer frame or forming the main body of the part.
+    valid_bs = [b for b in bboxes if b is not None]
+    if valid_bs:
+        ux0 = min(b[0] for b in valid_bs)
+        uy0 = min(b[1] for b in valid_bs)
+        ux1 = max(b[0] + b[2] for b in valid_bs)
+        uy1 = max(b[1] + b[3] for b in valid_bs)
+        part_area = max((ux1 - ux0) * (uy1 - uy0), 1.0)
+    else:
+        part_area = 1.0
     qualifying: list[_PartBox] = []
-    for idx, (bx, by, bw, bh), fill in cands:
+    for idx, (bx, by, bw, bh), fill, is_rect in cands:
         if bw < 24.0 or bh < 12.0 or bw < bh:
             continue
         inner: Box = (bx + 0.5, by + 0.5, bw - 1.0, bh - 1.0)
@@ -785,8 +802,8 @@ def _part_box_from_frag(frag: str) -> _PartBox | None:
             if _overlaps(inner, ob):
                 blocked = True
                 break
-        if has_enclosing and not blocked:
-            qualifying.append(_PartBox(box=(bx, by, bw, bh), shape_idx=idx, fill=fill, is_sole=False))
+        if not blocked and (has_enclosing or bw * bh >= 0.35 * part_area):
+            qualifying.append(_PartBox(box=(bx, by, bw, bh), shape_idx=idx, fill=fill, is_sole=False, is_rect=is_rect))
     return qualifying[0] if len(qualifying) == 1 else None
 
 
@@ -939,6 +956,778 @@ def _inside_box_clear_of_digits(
         )
         for db in digit_boxes_d
     )
+
+
+@functools.lru_cache(maxsize=512)
+def _part_rows_cached(
+    parts_items: tuple[tuple[str, str], ...],
+    nesting_items: tuple[tuple[str, str], ...],
+    label_part: str | None,
+) -> tuple[tuple[str, ...], ...]:
+    """Horizontal rows of sibling parts (numbered or unnumbered boxes lined up in a row)."""
+    parts_map = dict(parts_items)
+    nesting_map = dict(nesting_items)
+    d = cast.Drawing(
+        "",
+        (0.0, 0.0, 1.0, 1.0),
+        parts_map,
+        {p: (0.0, 0.0) for p in parts_map},
+        nesting_map,
+        {},
+        (label_part, 0.0, 0.0, 1.0, 1.0) if label_part is not None else None,
+    )
+    numbered_set = frozenset(_numbered_parts(d))
+    by_parent: dict[str, list[str]] = {}
+    all_by_parent: dict[str, list[str]] = {}
+    box_of: dict[str, Box] = {}
+    for p, parent in nesting_map.items():
+        if not p or p not in parts_map:
+            continue
+        all_by_parent.setdefault(parent, []).append(p)
+        if _in_label(d, p):
+            continue
+        pb = _part_box_from_frag(parts_map[p])
+        if p in numbered_set or pb is not None:
+            by_parent.setdefault(parent, []).append(p)
+            box_of[p] = pb.box if pb is not None else _extent(d, p)
+
+    rows: list[tuple[str, ...]] = []
+    for parent, cands in by_parent.items():
+        if len(cands) < 2:
+            continue
+
+        def _aligned(pa: str, pb_id: str) -> bool:
+            ba, bb = box_of[pa], box_of[pb_id]
+            ov_y = min(ba[1] + ba[3], bb[1] + bb[3]) - max(ba[1], bb[1])
+            if ov_y < 0.5 * min(ba[3], bb[3]):
+                return False
+            cya, cyb = ba[1] + ba[3] / 2.0, bb[1] + bb[3] / 2.0
+            return abs(cya - cyb) <= 0.35 * max(ba[3], bb[3])
+
+        visited: set[str] = set()
+        for start in cands:
+            if start in visited:
+                continue
+            comp: list[str] = []
+            stack = [start]
+            visited.add(start)
+            while stack:
+                cur = stack.pop()
+                comp.append(cur)
+                for nxt in cands:
+                    if nxt not in visited and _aligned(cur, nxt):
+                        visited.add(nxt)
+                        stack.append(nxt)
+            if len(comp) < 2:
+                continue
+            comp.sort(key=lambda pid: (box_of[pid][0] + box_of[pid][2] / 2.0, pid))
+            ok_horiz = True
+            for i in range(len(comp) - 1):
+                ba, bb = box_of[comp[i]], box_of[comp[i + 1]]
+                if min(ba[0] + ba[2], bb[0] + bb[2]) - max(ba[0], bb[0]) > 2.0:
+                    ok_horiz = False
+                    break
+                if (bb[0] + bb[2] / 2.0) <= (ba[0] + ba[2] / 2.0) + 1e-3:
+                    ok_horiz = False
+                    break
+            if not ok_horiz:
+                continue
+            comp_set = set(comp)
+            non_row_sibs = [
+                _extent(d, q)
+                for q in all_by_parent.get(parent, ())
+                if q not in comp_set
+            ]
+            seg: list[str] = [comp[0]]
+            for i in range(len(comp) - 1):
+                ba, bb = box_of[comp[i]], box_of[comp[i + 1]]
+                split = False
+                for eq in non_row_sibs:
+                    q_cx = eq[0] + eq[2] / 2.0
+                    if ba[0] + ba[2] - 1.0 < q_cx < bb[0] + 1.0:
+                        if min(eq[1] + eq[3], max(ba[1] + ba[3], bb[1] + bb[3])) - max(eq[1], min(ba[1], bb[1])) > 0.0:
+                            split = True
+                            break
+                if split:
+                    if len(seg) >= 2:
+                        rows.append(tuple(seg))
+                    seg = [comp[i + 1]]
+                else:
+                    seg.append(comp[i + 1])
+            if len(seg) >= 2:
+                rows.append(tuple(seg))
+    rows.sort(key=lambda r: (min(box_of[p][1] for p in r), r))
+    return tuple(rows)
+
+
+def _part_rows(d: cast.Drawing) -> tuple[tuple[str, ...], ...]:
+    """Horizontal rows of sibling parts on `d` (numbered or unnumbered boxes in a line)."""
+    if d.screen is not None or not d.nesting:
+        return ()
+    label_part = d.label[0] if d.label is not None else None
+    return _part_rows_cached(tuple(sorted(d.parts.items())), tuple(sorted(d.nesting.items())), label_part)
+
+
+def _part_row(d: cast.Drawing, part: str) -> tuple[str, ...]:
+    """The horizontal sibling row containing `part`, or `()` if `part` is not in a row."""
+    for row in _part_rows(d):
+        if part in row:
+            return row
+    return ()
+
+
+def _numbered_rows(d: cast.Drawing) -> tuple[tuple[str, ...], ...]:
+    """Horizontal rows whose parts are all numbered parts (words-above-a-row-of-slots exception)."""
+    numbered_set = frozenset(_numbered_parts(d))
+    if not numbered_set:
+        return ()
+    return tuple(row for row in _part_rows(d) if all(p in numbered_set for p in row))
+
+
+def _numbered_row(d: cast.Drawing, part: str) -> tuple[str, ...]:
+    """The numbered-part horizontal row containing `part`, or `()` if none."""
+    for row in _numbered_rows(d):
+        if part in row:
+            return row
+    return ()
+
+
+def _is_cell_part(d: cast.Drawing, part: str) -> bool:
+    """Whether `part` is a box-like cell (not in a row of numbered parts) whose value must sit inside it."""
+    return _part_box(d, part) is not None and not _numbered_row(d, part)
+
+
+def _row_outside_parts(
+    d: cast.Drawing,
+    part_values: Sequence[tuple[str, str]],
+    k: float,
+    text_min: int,
+    number_font: int,
+    *,
+    pose_scales: dict[str, float] | None = None,
+    box: Box | None = None,
+    sh: dict[str, cast.Shift] | None = None,
+    rise: float = 0.0,
+) -> frozenset[str]:
+    """Numbered-row parts forced outside because at least one value written to that numbered row
+    does not fit inside at `text_min`."""
+    if text_min <= TEXT_MIN or d.screen is not None or k <= 0.0 or not part_values:
+        return frozenset()
+    rows = _numbered_rows(d)
+    if not rows:
+        return frozenset()
+    numbered = _numbered_parts(d)
+    out: set[str] = set()
+    for row in rows:
+        row_set = frozenset(row)
+        vals = [(p, txt) for p, txt in part_values if txt and p in row_set]
+        if not vals:
+            continue
+        any_outside = False
+        for p, txt in vals:
+            pb = _part_box(d, p)
+            if pb is None:
+                any_outside = True
+                break
+            f_loc = _box_font_size(pb.box, txt)
+            p_sc = pose_scales.get(p, 1.0) if pose_scales is not None else 1.0
+            if f_loc * k * p_sc < text_min - 1e-6:
+                any_outside = True
+                break
+            if p in numbered and not _inside_box_clear_of_digits(
+                d, p, pb, f_loc, txt, box, k, sh, rise, number_font, text_min=text_min,
+            ):
+                any_outside = True
+                break
+        if any_outside:
+            out.update(row)
+    return frozenset(out)
+
+
+def _actor_row_outside(
+    d: cast.Drawing,
+    home: Box,
+    moves: Sequence[Move],
+    poses: Sequence[tuple[float, str, str]],
+    points: Sequence[tuple[float, float, str, str]],
+    text_min: int,
+) -> frozenset[str]:
+    """Chapter-wide numbered-row placement decision for an actor: if any value written to a row of
+    numbered parts in the chapter cannot fit inside its box at any width/pose scale the actor holds
+    while that value is active, all values on that numbered row go outside."""
+    if text_min <= TEXT_MIN or d.screen is not None or d.box[2] <= 0.0:
+        return frozenset()
+    val_events = [(s, p, v) for s, _, p, v in points if v and not _in_label_value(d, p, text_min)]
+    if not val_events or not _numbered_rows(d):
+        return frozenset()
+
+    def _width_at(t: float) -> float:
+        w = home[2]
+        for m in moves:
+            if t < m.t0:
+                break
+            u = ease((t - m.t0) / (m.t1 - m.t0)) if m.t1 > m.t0 else 1.0
+            w = m.a[2] + (m.b[2] - m.a[2]) * u
+        return w
+
+    first_val_t = min(s for s, _, _ in val_events)
+    active_widths = [w for w in (_width_at(s) for s, _, _ in val_events) if w > 0.0]
+    active_widths.extend(m.b[2] for m in moves if m.b[2] > 0.0 and m.t1 >= first_val_t - FADE)
+    if not active_widths and home[2] > 0.0:
+        active_widths.append(home[2])
+    if not active_widths:
+        return frozenset()
+    min_k = min(active_widths) / d.box[2]
+    pose_names: set[str] = set()
+    for _, frm, to in poses:
+        pose_names.add(frm)
+        pose_names.add(to)
+    all_vals = [(p, v) for _, p, v in val_events]
+    min_scales: dict[str, float] = {}
+    for p, _ in all_vals:
+        if p in min_scales:
+            continue
+        scales = [
+            _part_pose_scale(d, d.poses.get(pn, {}), p)
+            for pn in pose_names
+            if _part_opacity(d, pn, p) > 1e-6
+        ]
+        min_scales[p] = min(scales) if scales else 1.0
+    return _row_outside_parts(
+        d, all_vals, min_k, text_min, _number_font(text_min), pose_scales=min_scales,
+    )
+
+
+def _part_affine(d: cast.Drawing, part: str, sh: dict[str, cast.Shift] | None) -> _Affine:
+    """Cumulative pose affine matrix of `part` in root drawing coordinates."""
+    m: _Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    if sh is None or not sh or not part:
+        return m
+    chain_p: list[str] = []
+    cur = part
+    while cur:
+        chain_p.append(cur)
+        cur = d.nesting.get(cur, "")
+    chain_p.reverse()
+    for pid in chain_p:
+        m = _mul_affine(m, _shift_matrix(sh.get(pid, cast.Shift()), d.pivots[pid]))
+    return m
+
+
+def _part_pose_turn(d: cast.Drawing, sh: dict[str, cast.Shift] | None, part: str) -> float:
+    """Sum of absolute pose rotations along `part`'s nesting chain."""
+    if sh is None or not sh:
+        return 0.0
+    total = 0.0
+    cur = part
+    while cur:
+        total += abs(sh.get(cur, cast.Shift()).turn)
+        cur = d.nesting.get(cur, "")
+    return total
+
+
+def _grow_part_box(
+    d: cast.Drawing,
+    part: str,
+    pb: _PartBox,
+    text: str,
+    k: float,
+    p_scale: float,
+    text_min: int,
+    *,
+    box: Box | None = None,
+    sh: dict[str, cast.Shift] | None = None,
+    rise: float = 0.0,
+) -> Box | None:
+    """Grow a non-row box-like rect part in drawing space to hold `text` at `text_min` px where there
+    is room inside `d.box` (and any enclosing frame) without colliding with other shapes or labels."""
+    if not pb.is_rect or k <= 0.0 or p_scale <= 0.0 or _part_pose_turn(d, sh, part) > 1e-3:
+        return None
+    bx, by, bw, bh = pb.box
+    need_w = text_min * cast.MONO * max(len(text), 1) / (cast.FIT * k * p_scale) + 0.05
+    need_h = text_min / (0.72 * k * p_scale) + 0.05
+    want_w = max(bw, need_w)
+    want_h = max(bh, need_h)
+
+    m_part = _part_affine(d, part, sh)
+    sc_x, sc_y, tx_p, ty_p = m_part[0], m_part[3], m_part[4], m_part[5]
+    if abs(sc_x) <= 1e-6 or abs(sc_y) <= 1e-6:
+        return None
+
+    def _root_to_local(rb: Box) -> Box:
+        x0 = (rb[0] - tx_p) / sc_x
+        y0 = (rb[1] - ty_p) / sc_y
+        x1 = (rb[0] + rb[2] - tx_p) / sc_x
+        y1 = (rb[1] + rb[3] - ty_p) / sc_y
+        lx, ly = min(x0, x1), min(y0, y1)
+        return (lx, ly, abs(x1 - x0), abs(y1 - y0))
+
+    dbox_loc = _root_to_local((d.box[0] + 1.0, d.box[1] + 1.0, max(d.box[2] - 2.0, 1.0), max(d.box[3] - 2.0, 1.0)))
+    lim_x0 = min(bx, dbox_loc[0])
+    lim_y0 = min(by, dbox_loc[1])
+    lim_x1 = max(bx + bw, dbox_loc[0] + dbox_loc[2])
+    lim_y1 = max(by + bh, dbox_loc[1] + dbox_loc[3])
+
+    obstacles: list[Box] = []
+    for pid, frag in d.parts.items():
+        m_pid = _part_affine(d, pid, sh) if pid != part else m_part
+        s_idx = 0
+        for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", frag):
+            at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
+            if "data-part" in at:
+                continue
+            cur_idx = s_idx
+            s_idx += 1
+            if pid == part and cur_idx == pb.shape_idx:
+                continue
+            eb = _elem_bbox(tag, at)
+            if eb is None:
+                continue
+            ob = eb if pid == part else _root_to_local(_transform_box(m_pid, eb))
+            ox, oy, ow, oh = ob
+            if ox <= bx - 0.5 and oy <= by - 0.5 and ox + ow >= bx + bw + 0.5 and oy + oh >= by + bh + 0.5:
+                lim_x0 = max(lim_x0, min(bx, ox + 2.0))
+                lim_y0 = max(lim_y0, min(by, oy + 2.0))
+                lim_x1 = min(lim_x1, max(bx + bw, ox + ow - 2.0))
+                lim_y1 = min(lim_y1, max(by + bh, oy + oh - 2.0))
+            else:
+                obstacles.append(ob)
+    if d.label is not None:
+        l_pid, lx, ly, lw, lh = d.label
+        lbox_raw: Box = (lx, ly, lw, lh)
+        lob = lbox_raw if l_pid == part else _root_to_local(_transform_box(_part_affine(d, l_pid, sh), lbox_raw))
+        obstacles.append(lob)
+
+    x_lo = max(lim_x0, bx + bw - want_w)
+    x_hi = min(lim_x1 - want_w, bx)
+    y_lo = max(lim_y0, by + bh - want_h)
+    y_hi = min(lim_y1 - want_h, by)
+    if x_lo > x_hi + 1e-6 or y_lo > y_hi + 1e-6:
+        return None
+
+    gx0 = min(max(bx + (bw - want_w) / 2.0, x_lo), x_hi)
+    gy0 = min(max(by + (bh - want_h) / 2.0, y_lo), y_hi)
+    xs_raw: list[float] = [gx0, bx, bx + bw - want_w, x_lo, x_hi]
+    ys_raw: list[float] = [gy0, by, by + bh - want_h, y_lo, y_hi]
+    for ox, oy, ow, oh in obstacles:
+        xs_raw.extend((ox - want_w - 0.5, ox + ow + 0.5))
+        ys_raw.extend((oy - want_h - 0.5, oy + oh + 0.5))
+    xs = _dedup_coords(xs_raw, x_lo, x_hi)
+    ys = _dedup_coords(ys_raw, y_lo, y_hi)
+
+    obs_pads = [(ob, 0.0 if _box_overlaps_pad(pb.box, ob, 0.5) else 0.45) for ob in obstacles]
+    orig_cx, orig_cy = bx + bw / 2.0, by + bh / 2.0
+    m_screen = (
+        _mul_affine((k, 0.0, 0.0, k, box[0] - d.box[0] * k, box[1] + rise - d.box[1] * k), m_part)
+        if box is not None
+        else None
+    )
+
+    for gx, gy in sorted(
+        ((x, y) for x in xs for y in ys),
+        key=lambda p: math.hypot((p[0] + want_w / 2.0) - orig_cx, (p[1] + want_h / 2.0) - orig_cy),
+    ):
+        cand: Box = (gx, gy, want_w, want_h)
+        if any(_overlaps(cand, ob) if pad == 0.0 else _box_overlaps_pad(cand, ob, pad) for ob, pad in obs_pads):
+            continue
+        if m_screen is not None:
+            sb = _transform_box(m_screen, cand)
+            if sb[0] < 0.0 or sb[1] < 0.0 or sb[0] + sb[2] > WIDTH or sb[1] + sb[3] > HEIGHT:
+                continue
+        return cand
+    return None
+
+
+def _actor_screen_bounds(a: Actor, box: Box) -> Box:
+    """Allowed screen-space box `(x0, y0, w, h)` for growing `a`'s cells and enclosing parent box."""
+    if a.grow_slack is None:
+        return (2.0, 2.0, float(WIDTH) - 4.0, float(HEIGHT) - 4.0)
+    sl_l, sl_r, sl_t, sl_b = a.grow_slack
+    x0 = max(2.0, box[0] - sl_l)
+    y0 = max(2.0, box[1] - sl_t)
+    x1 = min(float(WIDTH) - 2.0, box[0] + box[2] + sl_r)
+    y1 = min(float(HEIGHT) - 2.0, box[1] + box[3] + sl_b)
+    return (x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0))
+
+
+def _actor_grow_slack(
+    a: Actor,
+    tracks: Sequence[Actor],
+    d: cast.Drawing,
+    text_min: int,
+    seconds: float,
+    sentences: Sequence[tuple[float, float]],
+) -> tuple[float, float, float, float] | None:
+    """Maximum `(left, right, top, bottom)` screen-pixel expansion around `a` clear of other visible
+    members and frame edges while any box-like cell value on `a` is active."""
+    if text_min <= TEXT_MIN or a.kind != "drawing" or a.is_screen:
+        return None
+    cell_times = [
+        s for s, _, p, v in a.points
+        if v and not _in_label_value(d, p, text_min) and _is_cell_part(d, p)
+    ]
+    if not cell_times:
+        return None
+    first_t = min(cell_times)
+    end_t = min(a.leave, seconds)
+    raw_times: list[float] = [s + FADE for s in cell_times]
+    for s0, s1 in sentences:
+        raw_times.extend((s0 + 0.1, (s0 + s1) / 2.0, max(s0, s1 - 0.05)))
+    for tr_o in tracks:
+        for mv in tr_o.moves:
+            raw_times.append(mv.t1)
+    samples = sorted({
+        round(min(max(first_t, t), max(first_t, end_t - 0.01)), 3)
+        for t in raw_times
+        if math.isfinite(t) and first_t - EPS <= t <= end_t + EPS
+    })
+    if not samples:
+        samples = [first_t]
+
+    min_l, min_r, min_t, min_b = math.inf, math.inf, math.inf, math.inf
+    seen_any = False
+    for t in samples:
+        if presence(a, t) <= 0.05:
+            continue
+        seen_any = True
+        ab = place(a, t)
+        ax0, ay0, aw, ah = ab
+        ax1, ay1 = ax0 + aw, ay0 + ah
+        cl_l = max(0.0, ax0 - 8.0)
+        cl_r = max(0.0, float(WIDTH) - 8.0 - ax1)
+        cl_t = max(0.0, ay0 - 8.0)
+        cl_b = max(0.0, float(HEIGHT) - 8.0 - ay1)
+        dt_a = _docked_to(a, t)
+        for o in tracks:
+            if o.id == a.id or o.kind == "link" or presence(o, t) <= 0.05:
+                continue
+            dt_o = _docked_to(o, t)
+            if dt_o is not None and str(dt_o.host) == a.id:
+                continue
+            if dt_a is not None and str(dt_a.host) == o.id:
+                continue
+            ob = place(o, t)
+            ox0, oy0, ow, oh = ob
+            ox1, oy1 = ox0 + ow, oy0 + oh
+            if oy0 < ay1 + 8.0 and oy1 > ay0 - 8.0:
+                if ox1 <= ax0 + 1.0:
+                    cl_l = min(cl_l, max(0.0, ax0 - ox1 - 8.0))
+                if ox0 >= ax1 - 1.0:
+                    cl_r = min(cl_r, max(0.0, ox0 - ax1 - 8.0))
+            if ox0 < ax1 + 8.0 and ox1 > ax0 - 8.0:
+                if oy1 <= ay0 + 1.0:
+                    cl_t = min(cl_t, max(0.0, ay0 - oy1 - 8.0))
+                if oy0 >= ay1 - 1.0:
+                    cl_b = min(cl_b, max(0.0, oy0 - ay1 - 8.0))
+        min_l = min(min_l, cl_l)
+        min_r = min(min_r, cl_r)
+        min_t = min(min_t, cl_t)
+        min_b = min(min_b, cl_b)
+    if not seen_any:
+        return None
+    return (min_l, min_r, min_t, min_b)
+
+
+def _grow_row_and_parent(
+    d: cast.Drawing,
+    row: tuple[str, ...],
+    texts_by_part: dict[str, str],
+    k: float,
+    text_min: int,
+    *,
+    box: Box | None = None,
+    sh: dict[str, cast.Shift] | None = None,
+    rise: float = 0.0,
+    screen_bounds: Box | None = None,
+) -> tuple[dict[str, Box], tuple[tuple[str, int, Box], ...]] | None:
+    """Grow a box-like rect cell (or unnumbered horizontal row of cells) and its enclosing parent
+    rect(s) in root drawing space to hold `texts_by_part` at `text_min` px where there is room
+    clear of non-enclosing obstacles and inside `screen_bounds`.
+
+    Returns `(local_cell_boxes, extra_parent_overrides)` or `None` when it cannot fit."""
+    if not row or k <= 0.0:
+        return None
+    pb_of: dict[str, _PartBox] = {}
+    m_of: dict[str, _Affine] = {}
+    rb_of: dict[str, Box] = {}
+    want_rw: dict[str, float] = {}
+    want_rh: dict[str, float] = {}
+    for p in row:
+        pb = _part_box(d, p)
+        if pb is None or not pb.is_rect or _part_pose_turn(d, sh, p) > 1e-3:
+            return None
+        m_p = _part_affine(d, p, sh)
+        if abs(m_p[0]) <= 1e-6 or abs(m_p[3]) <= 1e-6:
+            return None
+        rb_p = _transform_box(m_p, pb.box)
+        pb_of[p] = pb
+        m_of[p] = m_p
+        rb_of[p] = rb_p
+        if p in texts_by_part:
+            txt_p = texts_by_part[p]
+            need_rw = text_min * cast.MONO * max(len(txt_p), 1) / (cast.FIT * k) + 0.05
+            need_rh = text_min / (0.72 * k) + 0.05
+            want_rw[p] = max(rb_p[2], need_rw)
+            want_rh[p] = max(rb_p[3], need_rh)
+        else:
+            want_rw[p] = rb_p[2]
+            want_rh[p] = rb_p[3]
+
+    def _inv_box(m_a: _Affine, rb: Box) -> Box:
+        sx, sy, tx_a, ty_a = m_a[0], m_a[3], m_a[4], m_a[5]
+        x0 = (rb[0] - tx_a) / sx
+        y0 = (rb[1] - ty_a) / sy
+        x1 = (rb[0] + rb[2] - tx_a) / sx
+        y1 = (rb[1] + rb[3] - ty_a) / sy
+        lx, ly = min(x0, x1), min(y0, y1)
+        return (lx, ly, abs(x1 - x0), abs(y1 - y0))
+
+    ux0 = min(rb_of[p][0] for p in row)
+    uy0 = min(rb_of[p][1] for p in row)
+    ux1 = max(rb_of[p][0] + rb_of[p][2] for p in row)
+    uy1 = max(rb_of[p][1] + rb_of[p][3] for p in row)
+    orig_cx, orig_cy = (ux0 + ux1) / 2.0, (uy0 + uy1) / 2.0
+
+    row_set = frozenset(row)
+    enclosing_rects: list[tuple[str, int, Box, _Affine, tuple[float, float, float, float]]] = []
+    hard_lim: list[Box] = []
+    obstacles: list[Box] = []
+    for pid, frag in d.parts.items():
+        m_pid = _part_affine(d, pid, sh)
+        s_idx = 0
+        for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", frag):
+            at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
+            if "data-part" in at:
+                continue
+            cur_idx = s_idx
+            s_idx += 1
+            if pid in row_set and cur_idx == pb_of[pid].shape_idx:
+                continue
+            eb = _elem_bbox(tag, at)
+            if eb is None:
+                continue
+            ob = _transform_box(m_pid, eb)
+            ox, oy, ow, oh = ob
+            if ox <= ux0 - 0.5 and oy <= uy0 - 0.5 and ox + ow >= ux1 + 0.5 and oy + oh >= uy1 + 0.5:
+                if tag == "rect" and _part_pose_turn(d, sh, pid) <= 1e-3 and abs(m_pid[0]) > 1e-6 and abs(m_pid[3]) > 1e-6:
+                    pad_l = min(max(ux0 - ox, 2.0), 12.0)
+                    pad_r = min(max((ox + ow) - ux1, 2.0), 12.0)
+                    pad_t = min(max(uy0 - oy, 2.0), 10.0)
+                    pad_b = min(max((oy + oh) - uy1, 2.0), 10.0)
+                    enclosing_rects.append((pid, cur_idx, ob, m_pid, (pad_l, pad_r, pad_t, pad_b)))
+                else:
+                    hard_lim.append((ox + 2.0, oy + 2.0, max(1.0, ow - 4.0), max(1.0, oh - 4.0)))
+            else:
+                obstacles.append(ob)
+    if d.label is not None:
+        l_pid, lx, ly, lw, lh = d.label
+        obstacles.append(_transform_box(_part_affine(d, l_pid, sh), (lx, ly, lw, lh)))
+
+    if box is not None:
+        sb_lim = screen_bounds if screen_bounds is not None else (2.0, 2.0, float(WIDTH) - 4.0, float(HEIGHT) - 4.0)
+        lim_x0 = d.box[0] + (sb_lim[0] - box[0]) / k
+        lim_y0 = d.box[1] + (sb_lim[1] - (box[1] + rise)) / k
+        lim_x1 = d.box[0] + (sb_lim[0] + sb_lim[2] - box[0]) / k
+        lim_y1 = d.box[1] + (sb_lim[1] + sb_lim[3] - (box[1] + rise)) / k
+    else:
+        lim_x0 = d.box[0] - d.box[2]
+        lim_y0 = d.box[1] - d.box[3]
+        lim_x1 = d.box[0] + 2.0 * d.box[2]
+        lim_y1 = d.box[1] + 2.0 * d.box[3]
+    for hx, hy, hw, hh in hard_lim:
+        lim_x0 = max(lim_x0, min(ux0, hx))
+        lim_y0 = max(lim_y0, min(uy0, hy))
+        lim_x1 = min(lim_x1, max(ux1, hx + hw))
+        lim_y1 = min(lim_y1, max(uy1, hy + hh))
+
+    max_pad_l = max((pds[0] for _, _, _, _, pds in enclosing_rects), default=0.0)
+    max_pad_r = max((pds[1] for _, _, _, _, pds in enclosing_rects), default=0.0)
+    max_pad_t = max((pds[2] for _, _, _, _, pds in enclosing_rects), default=0.0)
+    max_pad_b = max((pds[3] for _, _, _, _, pds in enclosing_rects), default=0.0)
+    row_lim_x0 = lim_x0 + max_pad_l
+    row_lim_x1 = lim_x1 - max_pad_r
+    row_lim_y0 = lim_y0 + max_pad_t
+    row_lim_y1 = lim_y1 - max_pad_b
+
+    gaps = [
+        max(2.0, rb_of[row[i + 1]][0] - (rb_of[row[i]][0] + rb_of[row[i]][2]))
+        for i in range(len(row) - 1)
+    ]
+    total_rw = sum(want_rw[p] for p in row) + sum(gaps)
+    max_rh = max(want_rh[p] for p in row)
+    if max_rh > (row_lim_y1 - row_lim_y0) + 1e-6:
+        return None
+
+    y_lo = max(row_lim_y0, min(uy0, uy1 - max_rh))
+    y_hi = min(row_lim_y1 - max_rh, max(uy0, uy1 - max_rh))
+    if y_lo > y_hi + 1e-6:
+        return None
+    ys_raw: list[float] = [orig_cy - max_rh / 2.0, uy0, uy1 - max_rh, y_lo, y_hi]
+    for _, oy, _, oh in obstacles:
+        ys_raw.extend((oy - max_rh - 0.5, oy + oh + 0.5))
+    ys = _dedup_coords(ys_raw, y_lo, y_hi)
+
+    candidates: list[tuple[float, dict[str, Box]]] = []
+    if total_rw <= (row_lim_x1 - row_lim_x0) + 1e-6:
+        x_lo = max(row_lim_x0, min(ux0, ux1 - total_rw))
+        x_hi = min(row_lim_x1 - total_rw, max(ux0, ux1 - total_rw))
+        if x_lo <= x_hi + 1e-6:
+            xs_raw: list[float] = [orig_cx - total_rw / 2.0, ux0, ux1 - total_rw, x_lo, x_hi]
+            for ox, _, ow, _ in obstacles:
+                xs_raw.extend((ox - total_rw - 0.5, ox + ow + 0.5))
+            xs = _dedup_coords(xs_raw, x_lo, x_hi)
+            for rx0 in xs:
+                for ry0 in ys:
+                    cmap: dict[str, Box] = {}
+                    cur_x = rx0
+                    for idx_r, p in enumerate(row):
+                        pw_p, ph_p = want_rw[p], want_rh[p]
+                        cmap[p] = (cur_x, ry0 + (max_rh - ph_p) / 2.0, pw_p, ph_p)
+                        cur_x += pw_p + (gaps[idx_r] if idx_r < len(gaps) else 0.0)
+                    disp = math.hypot((rx0 + total_rw / 2.0) - orig_cx, (ry0 + max_rh / 2.0) - orig_cy)
+                    candidates.append((disp, cmap))
+
+    if len(row) == 2:
+        p0, p1 = row
+        b0_x = rb_of[p0][0] + rb_of[p0][2] - want_rw[p0]
+        b1_x = rb_of[p1][0]
+        if b0_x + want_rw[p0] <= b1_x + 1e-6:
+            for ry0 in ys:
+                cmap_out: dict[str, Box] = {
+                    p0: (b0_x, ry0 + (max_rh - want_rh[p0]) / 2.0, want_rw[p0], want_rh[p0]),
+                    p1: (b1_x, ry0 + (max_rh - want_rh[p1]) / 2.0, want_rw[p1], want_rh[p1]),
+                }
+                cx_o = (b0_x + b1_x + want_rw[p1]) / 2.0
+                disp_o = math.hypot(cx_o - orig_cx, (ry0 + max_rh / 2.0) - orig_cy)
+                candidates.append((disp_o, cmap_out))
+
+    candidates.sort(key=lambda item: item[0])
+    obs_pads_by_part: dict[str, list[tuple[Box, float]]] = {
+        p: [(ob, 0.0 if _box_overlaps_pad(rb_of[p], ob, 0.5) else 0.45) for ob in obstacles]
+        for p in row
+    }
+
+    for _, cmap in candidates:
+        blocked = False
+        for p, cb in cmap.items():
+            if (
+                cb[0] < lim_x0 - 1e-6
+                or cb[1] < lim_y0 - 1e-6
+                or cb[0] + cb[2] > lim_x1 + 1e-6
+                or cb[1] + cb[3] > lim_y1 + 1e-6
+            ):
+                blocked = True
+                break
+            if any(
+                _overlaps(cb, ob) if pad == 0.0 else _box_overlaps_pad(cb, ob, pad)
+                for ob, pad in obs_pads_by_part[p]
+            ):
+                blocked = True
+                break
+        if blocked:
+            continue
+        nux0 = min(cb[0] for cb in cmap.values())
+        nuy0 = min(cb[1] for cb in cmap.values())
+        nux1 = max(cb[0] + cb[2] for cb in cmap.values())
+        nuy1 = max(cb[1] + cb[3] for cb in cmap.values())
+        enc_ovs: list[tuple[str, int, Box]] = []
+        enc_ok = True
+        for enc_pid, enc_idx, enc_ob, enc_m, (pl_m, pr_m, pt_m, pb_m) in enclosing_rects:
+            need_enc: Box = (
+                nux0 - pl_m,
+                nuy0 - pt_m,
+                (nux1 - nux0) + pl_m + pr_m,
+                (nuy1 - nuy0) + pt_m + pb_m,
+            )
+            grown_enc = _union(enc_ob, need_enc)
+            if (
+                grown_enc[0] < lim_x0 - 1e-6
+                or grown_enc[1] < lim_y0 - 1e-6
+                or grown_enc[0] + grown_enc[2] > lim_x1 + 1e-6
+                or grown_enc[1] + grown_enc[3] > lim_y1 + 1e-6
+            ):
+                enc_ok = False
+                break
+            enc_ovs.append((enc_pid, enc_idx, _inv_box(enc_m, grown_enc)))
+        if not enc_ok:
+            continue
+        local_cells = {p: _inv_box(m_of[p], cb) for p, cb in cmap.items()}
+        return (local_cells, tuple(enc_ovs))
+    return None
+
+
+def _fit_part_box_full(
+    d: cast.Drawing,
+    part: str,
+    text: str,
+    k: float,
+    p_scale: float,
+    text_min: int,
+    *,
+    box: Box | None = None,
+    sh: dict[str, cast.Shift] | None = None,
+    rise: float = 0.0,
+    number_font: int = NUMBER_FONT,
+    forced_outside: frozenset[str] = frozenset(),
+    screen_bounds: Box | None = None,
+) -> tuple[_PartBox | None, bool, float, bool, bool, tuple[tuple[str, int, Box], ...]]:
+    """Shared inside-box decision for one part value: returns
+    `(part_box, inside, font_local, grown, unfit, extra_overrides)`.
+
+    In 48 px films, a box-like part (cell) not in a row of numbered parts is placed inside its box
+    (growing the cell and its enclosing parent box where there is room) or marked `unfit=True`
+    (never placed outside). Rows of numbered parts keep the words-above-row exception."""
+    if text_min <= TEXT_MIN or d.screen is not None or k <= 0.0:
+        return (None, False, 0.0, False, False, ())
+    pb = _part_box(d, part)
+    if pb is None:
+        return (None, False, 0.0, False, False, ())
+    in_num_row = bool(_numbered_row(d, part))
+    if in_num_row and part in forced_outside:
+        return (pb, False, 0.0, False, False, ())
+    f_local = _box_font_size(pb.box, text)
+    numbered = _numbered_parts(d)
+    fits = f_local * k * p_scale >= text_min - 1e-6
+    if fits and part in numbered:
+        fits = _inside_box_clear_of_digits(d, part, pb, f_local, text, box, k, sh, rise, number_font, text_min=text_min)
+    if fits:
+        return (pb, True, f_local, False, False, ())
+    if in_num_row:
+        return (pb, False, 0.0, False, False, ())
+    gbox = _grow_part_box(d, part, pb, text, k, p_scale, text_min, box=box, sh=sh, rise=rise)
+    if gbox is not None:
+        gpb = dataclasses.replace(pb, box=gbox)
+        return (gpb, True, _box_font_size(gbox, text), True, False, ())
+    sol = _grow_row_and_parent(
+        d, (part,), {part: text}, k, text_min, box=box, sh=sh, rise=rise, screen_bounds=screen_bounds,
+    )
+    if sol is not None and part in sol[0]:
+        gbox2 = sol[0][part]
+        gpb2 = dataclasses.replace(pb, box=gbox2)
+        return (gpb2, True, _box_font_size(gbox2, text), True, False, sol[1])
+    return (pb, False, 0.0, False, True, ())
+
+
+def _fit_part_box(
+    d: cast.Drawing,
+    part: str,
+    text: str,
+    k: float,
+    p_scale: float,
+    text_min: int,
+    *,
+    box: Box | None = None,
+    sh: dict[str, cast.Shift] | None = None,
+    rise: float = 0.0,
+    number_font: int = NUMBER_FONT,
+    forced_outside: frozenset[str] = frozenset(),
+) -> tuple[_PartBox | None, bool, float, bool]:
+    """Shared inside-box decision for one part value: returns `(part_box, inside, font_local, grown)`."""
+    pb, inside, f_local, grown, _, _ = _fit_part_box_full(
+        d, part, text, k, p_scale, text_min,
+        box=box, sh=sh, rise=rise, number_font=number_font, forced_outside=forced_outside,
+    )
+    return (pb, inside, f_local, grown)
 
 
 def _pill_text_box_screen(pill_s: Box, value_font: int) -> Box:
@@ -1342,9 +2131,10 @@ def _part_pill_boxes(
     tip_specs: list[tuple[str, float, float, float, float, float, float, float]] = []
     # Each entry: (part, tx, ty, ux, uy, tip_dist, pw, ph)
     for part, text in items:
+        in_row = part in numbered or bool(_numbered_row(d, part))
         anchor = (
             _tip_anchor(d, part)
-            if (part not in numbered or _part_box(d, part) is None)
+            if (not in_row or _part_box(d, part) is None)
             else None
         )
         if anchor is not None:
@@ -1484,12 +2274,14 @@ def _part_pill_box(
     alternates so on, leaving an overlap to be refused only when neither place is free.
     """
     numbered = _numbered_parts(d) if text_min > TEXT_MIN else []
-    if text_min > TEXT_MIN and k > 0.0 and (part not in numbered or _part_box(d, part) is None) and _tip_anchor(d, part) is not None:
+    row_parts = _numbered_row(d, part) if text_min > TEXT_MIN else ()
+    in_row = part in numbered or bool(row_parts)
+    if text_min > TEXT_MIN and k > 0.0 and (not in_row or _part_box(d, part) is None) and _tip_anchor(d, part) is not None:
         return _part_pill_boxes(
             d, [(part, text)], k, taken_screen, box=box, label_screen_boxes=label_screen_boxes,
             value_font=value_font, number_font=number_font, text_min=text_min,
         )[part]
-    if text_min <= TEXT_MIN or part not in numbered or k <= 0.0:
+    if text_min <= TEXT_MIN or not in_row or k <= 0.0:
         b0 = _said(d, part, text, k, False, value_font=value_font)
         if box is not None:
             sb0: Box = (box[0] + (b0[0] - d.box[0]) * k, box[1] + (b0[1] - d.box[1]) * k, b0[2] * k, b0[3] * k)
@@ -1497,20 +2289,21 @@ def _part_pill_box(
                 return _said(d, part, text, k, True, value_font=value_font)
         return b0
 
+    peers: Sequence[str] = row_parts if row_parts else numbered
     x, y, w, _ = _extent(d, part)
     cx = x + w / 2.0
     pw = (len(text) * MONO + 1.0) * value_font / k
     ph = 1.5 * value_font / k
     tw = len(text) * MONO * value_font / k
-    col_w = _part_column_width(d, part, numbered)
+    col_w = _part_column_width(d, part, peers)
     wide_val = tw + 4.0 / k > col_w
-    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font, text_min=text_min)]
+    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font, text_min=text_min)] if part in numbered else []
     digit_bottom_d = (
         d.box[1] + (d.box[3] - cast.PAD) + 1.08 * number_font / k
         if digit_boxes_d
         else d.box[1] + (d.box[3] - cast.PAD)
     )
-    row_top_d = min(_extent(d, p)[1] for p in numbered)
+    row_top_d = min(_extent(d, p)[1] for p in peers)
     member_top_d = d.box[1] + cast.PAD
     taken_texts = (
         [_pill_text_box_screen(q, value_font) for q in taken_screen]
@@ -1601,19 +2394,71 @@ def _part_value_placements(
         sh = shifts(a, t, d)
     rise = RISE * (1.0 - ease((t - a.enter) / ENTER))
     number_font = _number_font(text_min)
-    numbered = _numbered_parts(d)
-    out: list[_BoxedPlacement] = []
-    for p, txt, u in pws:
-        pb = _part_box(d, p)
-        if pb is None:
-            out.append(_BoxedPlacement(p, txt, u, None, False, 0.0))
+    all_vals = [(p, v) for _, _, p, v in a.points if v and not _in_label_value(d, p, text_min)]
+    pose_scales = {p: _part_pose_scale(d, sh, p) for p, _ in all_vals}
+    forced_outside = a.row_outside | _row_outside_parts(
+        d, all_vals, k, text_min, number_font, pose_scales=pose_scales, box=box, sh=sh, rise=rise,
+    )
+    sb_lim = _actor_screen_bounds(a, box)
+
+    row_solutions: dict[tuple[str, ...], tuple[dict[str, Box], tuple[tuple[str, int, Box], ...]] | None] = {}
+    active_by_part: dict[str, str] = {p: txt for p, txt, _ in pws}
+    for row in _part_rows(d):
+        if _numbered_row(d, row[0]):
             continue
-        f_local = _box_font_size(pb.box, txt)
+        row_texts = {p: active_by_part[p] for p in row if p in active_by_part}
+        if not row_texts:
+            continue
+        needs_grow = False
+        for p, txt in row_texts.items():
+            pb_p = _part_box(d, p)
+            if pb_p is None:
+                continue
+            p_sc = _part_pose_scale(d, sh, p)
+            if _box_font_size(pb_p.box, txt) * k * p_sc < text_min - 1e-6:
+                needs_grow = True
+                break
+        if needs_grow:
+            row_solutions[row] = _grow_row_and_parent(
+                d, row, row_texts, k, text_min, box=box, sh=sh, rise=rise, screen_bounds=sb_lim,
+            )
+
+    out: list[_BoxedPlacement] = []
+    emitted_row_extras: set[tuple[str, ...]] = set()
+    for p, txt, u in pws:
         p_scale = _part_pose_scale(d, sh, p)
-        fits = f_local * k * p_scale >= text_min - 1e-6
-        if fits and p in numbered:
-            fits = _inside_box_clear_of_digits(d, p, pb, f_local, txt, box, k, sh, rise, number_font, text_min=text_min)
-        out.append(_BoxedPlacement(p, txt, u, pb, fits, f_local if fits else 0.0))
+        unnum_row = _part_row(d, p) if not _numbered_row(d, p) else ()
+        if unnum_row and unnum_row in row_solutions:
+            sol = row_solutions[unnum_row]
+            pb_p = _part_box(d, p)
+            if sol is not None and pb_p is not None and p in sol[0]:
+                gbox = sol[0][p]
+                gpb = dataclasses.replace(pb_p, box=gbox)
+                extras: list[tuple[str, int, Box]] = []
+                if unnum_row not in emitted_row_extras:
+                    emitted_row_extras.add(unnum_row)
+                    extras.extend(sol[1])
+                    for sib in unnum_row:
+                        if sib not in active_by_part and sib in sol[0]:
+                            pb_sib = _part_box(d, sib)
+                            if pb_sib is not None:
+                                extras.append((sib, pb_sib.shape_idx, sol[0][sib]))
+                is_grown = any(abs(a_c - b_c) > 1e-3 for a_c, b_c in zip(gbox, pb_p.box)) or bool(extras)
+                out.append(_BoxedPlacement(p, txt, u, gpb, True, _box_font_size(gbox, txt), is_grown, False, tuple(extras)))
+                continue
+            if pb_p is not None:
+                f_loc = _box_font_size(pb_p.box, txt)
+                if f_loc * k * p_scale >= text_min - 1e-6:
+                    out.append(_BoxedPlacement(p, txt, u, pb_p, True, f_loc, False, False))
+                else:
+                    out.append(_BoxedPlacement(p, txt, u, pb_p, False, 0.0, False, True))
+                continue
+        pb, fits, f_loc, grown, unfit, extras_single = _fit_part_box_full(
+            d, p, txt, k, p_scale, text_min,
+            box=box, sh=sh, rise=rise, number_font=number_font,
+            forced_outside=forced_outside, screen_bounds=sb_lim,
+        )
+        out.append(_BoxedPlacement(p, txt, u, pb, fits, f_loc, grown, unfit, extras_single))
     return out
 
 
@@ -1645,29 +2490,36 @@ def _least(
     *,
     value_font: int = VALUE_FONT,
     text_min: int = TEXT_MIN,
+    chapter_said: dict[str, str] | None = None,
 ) -> float:
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
     size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
     number_font = _number_font(text_min)
 
-    def _part_word_boxes(drw: cast.Drawing, part_said: dict[str, str], scale_k: float) -> list[Box]:
+    def _part_word_boxes(
+        drw: cast.Drawing,
+        part_said: dict[str, str],
+        scale_k: float,
+        all_said: dict[str, str] | None = None,
+    ) -> list[Box]:
         if not part_said:
             return []
         if text_min <= TEXT_MIN:
             return [_said(drw, p, txt, scale_k, value_font=value_font) for p, txt in part_said.items()]
         numbered_d = _numbered_parts(drw)
+        row_src = all_said if all_said is not None else part_said
+        forced_out = _row_outside_parts(drw, list(row_src.items()), scale_k, text_min, number_font)
         out_b: list[Box] = []
         outside_items: list[tuple[str, str]] = []
         for part_p, txt in part_said.items():
-            if (pb := _part_box(drw, part_p)) is not None:
-                f_loc = _box_font_size(pb.box, txt)
-                if f_loc * scale_k >= text_min - 1e-6 and (
-                    part_p not in numbered_d
-                    or _inside_box_clear_of_digits(drw, part_p, pb, f_loc, txt, None, scale_k, None, 0.0, number_font, text_min=text_min)
-                ):
-                    out_b.append(pb.box)
-                    continue
+            pb, inside, _, _, unfit, _ = _fit_part_box_full(
+                drw, part_p, txt, scale_k, 1.0, text_min,
+                number_font=number_font, forced_outside=forced_out,
+            )
+            if (inside or unfit) and pb is not None:
+                out_b.append(pb.box)
+                continue
             outside_items.append((part_p, txt))
         if outside_items:
             pill_map = _part_pill_boxes(
@@ -1677,7 +2529,8 @@ def _least(
             )
             for part_p, txt in outside_items:
                 px_p, py_p, pw_p, ph_p = pill_map[part_p]
-                if part_p in numbered_d and (_part_box(drw, part_p) is not None or _tip_anchor(drw, part_p) is None):
+                in_row_p = part_p in numbered_d or bool(_numbered_row(drw, part_p))
+                if in_row_p and (_part_box(drw, part_p) is not None or _tip_anchor(drw, part_p) is None):
                     tw_p = len(txt) * MONO * value_font / scale_k
                     cx_p = px_p + pw_p / 2.0
                     out_b.append((cx_p - tw_p / 2.0 - 2.0 / scale_k, py_p + 0.30 * value_font / scale_k, tw_p + 4.0 / scale_k, 0.8 * value_font / scale_k))
@@ -1689,7 +2542,7 @@ def _least(
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
         placed = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [(g[1], g[2]) for g in guests], k))]
-        word_boxes: list[tuple[str | None, Box]] = [(None, wb) for wb in _part_word_boxes(d, said, k)]
+        word_boxes: list[tuple[str | None, Box]] = [(None, wb) for wb in _part_word_boxes(d, said, k, chapter_said)]
         for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in placed:  # a guest's own words, where it rests
             kg = bw * k / gd.box[2]
             word_boxes += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
@@ -2198,6 +3051,7 @@ def _member_pill_boxes(
     number_font: int,
     *,
     text_min: int = TEXT_MIN,
+    forced_outside: frozenset[str] = frozenset(),
 ) -> list[Box]:
     """Screen-space boxes of pills and numbered-part digits drawn outside or over `d` at `box`."""
     if d.screen is not None or box[2] <= 0.0:
@@ -2205,23 +3059,24 @@ def _member_pill_boxes(
     k = box[2] / d.box[2]
     out: list[Box] = []
     taken: list[Box] = []
-    numbered = _numbered_parts(d)
     label_sboxes: list[Box] = (
         [(box[0] + (d.label[1] - d.box[0]) * k, box[1] + (d.label[2] - d.box[1]) * k, d.label[3] * k, d.label[4] * k)]
         if d.label is not None
         else []
     )
+    eff_outside = forced_outside | _row_outside_parts(
+        d, list(part_words.items()), k, text_min, number_font, box=box,
+    )
     outside_items: list[tuple[str, str]] = []
     for part, ptext in part_words.items():
         if not ptext or part not in d.parts:
             continue
-        if text_min > TEXT_MIN and (pb := _part_box(d, part)) is not None:
-            f_loc = _box_font_size(pb.box, ptext)
-            if f_loc * k >= text_min - 1e-6 and (
-                part not in numbered
-                or _inside_box_clear_of_digits(d, part, pb, f_loc, ptext, box, k, None, 0.0, number_font, text_min=text_min)
-            ):
-                continue
+        _, inside, _, _, unfit, _ = _fit_part_box_full(
+            d, part, ptext, k, 1.0, text_min,
+            box=box, number_font=number_font, forced_outside=eff_outside,
+        )
+        if inside or unfit:
+            continue
         outside_items.append((part, ptext))
     pill_map = _part_pill_boxes(
         d, outside_items, k, taken, box=box, label_screen_boxes=label_sboxes,
@@ -2262,16 +3117,27 @@ def _host_own_text_boxes(
     *,
     skip_label_parts: frozenset[str] = frozenset(),
     text_min: int = TEXT_MIN,
+    forced_outside: frozenset[str] = frozenset(),
 ) -> list[Box]:
     """Screen-space boxes of a host's own texts (label, part pills, boxed part values, value pills, numbered-part digits)."""
-    out = _member_pill_boxes(d, box, part_words, values, value_font, number_font, text_min=text_min)
+    out = _member_pill_boxes(
+        d, box, part_words, values, value_font, number_font,
+        text_min=text_min, forced_outside=forced_outside,
+    )
     if d.screen is None and box[2] > 0.0:
         k = box[2] / d.box[2]
         if text_min > TEXT_MIN:
+            eff_outside = forced_outside | _row_outside_parts(
+                d, list(part_words.items()), k, text_min, number_font, box=box,
+            )
             for part, ptext in part_words.items():
                 if not ptext or part not in d.parts or part in skip_label_parts:
                     continue
-                if (pb := _part_box(d, part)) is not None and _box_font_size(pb.box, ptext) * k >= text_min - 1e-6:
+                pb, inside, _, _ = _fit_part_box(
+                    d, part, ptext, k, 1.0, text_min,
+                    box=box, number_font=number_font, forced_outside=eff_outside,
+                )
+                if inside and pb is not None:
                     bx, by, bw, bh = pb.box
                     out.append((box[0] + (bx - d.box[0]) * k, box[1] + (by - d.box[1]) * k, bw * k, bh * k))
         if (
@@ -3207,6 +4073,20 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                     part, ptext, pu_in = pl.part, pl.text, pl.u
                     pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
                     o = rest if "strong" in tl.look.ways and point and pu <= 0 else op
+                    if pl.unfit:
+                        part_op_u = 1.0
+                        cur_u = part
+                        while cur_u:
+                            part_op_u *= max(0.0, sh.get(cur_u, cast.Shift()).opacity)
+                            cur_u = d.nesting.get(cur_u, "")
+                        if op * part_op_u * pu_in > 0.05:
+                            raise story.Refusal(
+                                sent_line,
+                                f"The value `{ptext}` on `{a.id}.{part}` cannot fit inside its box at {tl.text_min} px: "
+                                f"shorten the value (write the working one step at a time, each step short enough for the cell).",
+                                "unreadable_text",
+                            )
+                        continue
                     if pl.inside and pl.box is not None:
                         chain_pv: list[str] = []
                         cur_pv = part
@@ -3620,11 +4500,13 @@ def _stage_base(
         out: dict[str, float] = {}
         for a in drawn:
             d, part_words = drawings[instances[a].member], said(a, until)
+            chapter_words = said(a) if text_min > TEXT_MIN else None
             if skip_numbered_values and text_min > TEXT_MIN:
                 numbered_d = _numbered_parts(d)
+                row_d = {p for r in _numbered_rows(d) for p in r}
                 part_words = {
                     p: v for p, v in part_words.items()
-                    if p not in numbered_d and _tip_anchor(d, p) is None
+                    if p not in numbered_d and p not in row_d and _tip_anchor(d, p) is None
                 }
             seated: dict[str, list[_SeatedGuest]] = {
                 str(dock.part) if dock.part is not None else "": [
@@ -3634,7 +4516,14 @@ def _stage_base(
                 for dock, gs in seats.items() if str(dock.host) == a
             }
             if any(seated.values()) or part_words:
-                out[a] = _least(d, {p: g for p, g in seated.items() if g}, part_words, value_font=value_font, text_min=text_min)
+                out[a] = _least(
+                    d,
+                    {p: g for p, g in seated.items() if g},
+                    part_words,
+                    value_font=value_font,
+                    text_min=text_min,
+                    chapter_said=chapter_words,
+                )
         return out
 
     def needs(until: float, focus: set[str]) -> dict[str, float]:
@@ -3891,19 +4780,20 @@ def _stage_base(
                 continue
             k_est = max(MEMBER_MIN, need.get(a, 0.0)) / d_a.box[2]
             ov = 0.0
-            numbered_a = _numbered_parts(d_a)
             taken_est: list[Box] = []
             outside_est: list[tuple[str, str]] = []
+            forced_est = _row_outside_parts(
+                d_a, list(said(a).items()), k_est, text_min, number_font,
+            )
             for part_p, ptext in said(a, until_t).items():
                 if not ptext or part_p not in d_a.parts:
                     continue
-                if text_min > TEXT_MIN and (pb := _part_box(d_a, part_p)) is not None:
-                    f_loc = _box_font_size(pb.box, ptext)
-                    if f_loc * k_est >= text_min - 1e-6 and (
-                        part_p not in numbered_a
-                        or _inside_box_clear_of_digits(d_a, part_p, pb, f_loc, ptext, None, k_est, None, 0.0, number_font, text_min=text_min)
-                    ):
-                        continue
+                _, inside_p, _, _, unfit_p, _ = _fit_part_box_full(
+                    d_a, part_p, ptext, k_est, 1.0, text_min,
+                    number_font=number_font, forced_outside=forced_est,
+                )
+                if inside_p or unfit_p:
+                    continue
                 outside_est.append((part_p, ptext))
             pill_map_est = _part_pill_boxes(
                 d_a, outside_est, k_est, taken_est, box=None,
@@ -3975,15 +4865,23 @@ def _stage_base(
             if o in drawn:
                 od = drawings[instances[o].member]
                 if od.screen is None:
+                    o_forced = _row_outside_parts(
+                        od, list(said(o).items()), ob[2] / od.box[2] if od.box[2] > 0.0 else 0.0,
+                        text_min, number_font, box=ob,
+                    )
                     for tb in _member_pill_boxes(
                         od, ob, said(o, snap_until), _beat_values(o, b_idx, snap_until), value_font, number_font,
-                        text_min=text_min,
+                        text_min=text_min, forced_outside=o_forced,
                     ):
                         hard_obstacles.append((o, tb))
 
         targeted_parts = frozenset(str(g_dk.part) for _, g_dk in guests_list if g_dk.part is not None)
         host_text_obstacles: list[tuple[str, Box]] = []
         if host_d.screen is None:
+            h_forced = _row_outside_parts(
+                host_d, list(said(host_id).items()), host_box[2] / host_d.box[2] if host_d.box[2] > 0.0 else 0.0,
+                text_min, number_font, box=host_box,
+            )
             for tb in _host_own_text_boxes(
                 host_d,
                 host_box,
@@ -3994,6 +4892,7 @@ def _stage_base(
                 number_font,
                 skip_label_parts=targeted_parts,
                 text_min=text_min,
+                forced_outside=h_forced,
             ):
                 host_text_obstacles.append((host_id, tb))
 
@@ -4022,7 +4921,14 @@ def _stage_base(
                 else:
                     gw = min(w_full, max(DOCK_MIN, w_full * scale))
                 gh = gw * ar
-                rel_ex = tuple(_member_pill_boxes(gd, (0.0, 0.0, gw, gh), g_part_words, g_vals, value_font, number_font, text_min=text_min))
+                g_forced = _row_outside_parts(
+                    gd, list(said(g_id).items()), gw / gd.box[2] if gd.box[2] > 0.0 else 0.0,
+                    text_min, number_font, box=(0.0, 0.0, gw, gh),
+                )
+                rel_ex = tuple(_member_pill_boxes(
+                    gd, (0.0, 0.0, gw, gh), g_part_words, g_vals, value_font, number_font,
+                    text_min=text_min, forced_outside=g_forced,
+                ))
                 out_specs.append(_GuestSpec(g_id, part_s, pbox, tcx, tcy, gw, gh, rel_ex))
             return out_specs
 
@@ -5029,12 +5935,32 @@ def _stage_base(
                              typed=typed, marks=tuple(me.marks), lines=lines, away=tuple(away[a]), name=inst.name))
         else:
             first = plan.cast[member].poses[0]
-            out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], tuple(me.moves),
-                             tuple(me.poses) or ((-1.0, first, first),), tuple(me.values),
-                             tuple(me.points), tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]),
-                             name=_actor_name(inst, plan)))
+            d_a = drawings[member]
+            is_sc = d_a.screen is not None
+            poses_a = tuple(me.poses) or ((-1.0, first, first),)
+            points_a = tuple(me.points)
+            moves_a = tuple(me.moves)
+            row_out = (
+                _actor_row_outside(d_a, first_home[a], moves_a, poses_a, points_a, text_min)
+                if text_min > TEXT_MIN and not is_sc
+                else frozenset()
+            )
+            out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], moves_a,
+                             poses_a, tuple(me.values),
+                             points_a, tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]),
+                             name=_actor_name(inst, plan), row_outside=row_out, is_screen=is_sc))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
+    if text_min > TEXT_MIN:
+        out = [
+            dataclasses.replace(
+                a_o,
+                grow_slack=_actor_grow_slack(a_o, out, drawings[a_o.member], text_min, seconds, spans),
+            )
+            if a_o.kind == "drawing" and not a_o.is_screen and a_o.member in drawings
+            else a_o
+            for a_o in out
+        ]
     wide = {
         a for a in actors
         if a not in plan.code and _effective_size(plan.cast[instances[a].member], word_need.get(a, 0.0), text_min) == "wide"
@@ -5045,7 +5971,7 @@ def _stage_base(
         tuple(sorted(set(keys))),
         look,
         tuple(out),
-        _camera(chapter, spans, onset, out, drawings, wide, look, value_font=value_font, text_min=text_min),
+        _camera(chapter, spans, onset, out, drawings, wide, look, value_font=value_font, text_min=text_min, seconds=seconds),
         tuple(zip(landed, begun, started, last_change)),
         text_min=text_min,
         shortfalls=tuple(sorted(shortfalls_by_key.values())),
@@ -5073,32 +5999,271 @@ def _reach(
 ) -> Box:
     """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
     k = box[2] / d.box[2]
-    sh = shifts(a, t, d) if text_min > TEXT_MIN and d.screen is None else {}
-    label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
+    if text_min <= TEXT_MIN:
+        number_font = _number_font(text_min)
+        taken_r: list[Box] = []
+        outside_r = [pl for pl in _part_value_placements(a, t, d, box, text_min, None) if not pl.inside]
+        pill_map_r = _part_pill_boxes(
+            d, [(pl.part, pl.text) for pl in outside_r], k, taken_r, box=box,
+            label_screen_boxes=[], value_font=value_font,
+            number_font=number_font, text_min=text_min,
+        )
+        for pl in outside_r:
+            x, y, w, h = pill_map_r[pl.part]
+            sb_r: Box = (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
+            taken_r.append(sb_r)
+            box = _union(box, sb_r)
+        for s, e, text in () if d.label else a.values:
+            if s - FADE < t < e + FADE:
+                pw = len(text) * MONO * value_font + value_font
+                box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, value_font * 1.5))
+        return box
+
+    orig = box
+    reach = box
+    sh = shifts(a, t, d) if d.screen is None else {}
+    label_sboxes = _actor_label_screen_boxes(a, t, d, orig, k, sh, text_min=text_min)
     number_font = _number_font(text_min)
-    taken_r: list[Box] = []
-    outside_r = [pl for pl in _part_value_placements(a, t, d, box, text_min, sh or None) if not pl.inside]
-    pill_map_r = _part_pill_boxes(
-        d, [(pl.part, pl.text) for pl in outside_r], k, taken_r, box=box,
+    taken_48: list[Box] = []
+    all_pls = _part_value_placements(a, t, d, orig, text_min, sh or None)
+    if d.screen is None:
+        rise = RISE * (1.0 - ease((t - a.enter) / ENTER))
+        base_m: _Affine = (k, 0.0, 0.0, k, orig[0] - d.box[0] * k, orig[1] + rise - d.box[1] * k)
+        for pl in all_pls:
+            if pl.inside and pl.grown and pl.box is not None:
+                m_pv = _mul_affine(base_m, _part_affine(d, pl.part, sh))
+                reach = _union(reach, _transform_box(m_pv, pl.box.box))
+                for ov_part, _, ov_box in pl.extra_overrides:
+                    m_ov = _mul_affine(base_m, _part_affine(d, ov_part, sh))
+                    reach = _union(reach, _transform_box(m_ov, ov_box))
+        for _, db in _number_digit_boxes(d, k, number_font, text_min=text_min):
+            sb_d: Box = (orig[0] + (db[0] - d.box[0]) * k, orig[1] + (db[1] - d.box[1]) * k, db[2] * k, db[3] * k)
+            reach = _union(reach, sb_d)
+    outside_48 = [pl for pl in all_pls if not pl.inside and not pl.unfit]
+    pill_map_48 = _part_pill_boxes(
+        d, [(pl.part, pl.text) for pl in outside_48], k, taken_48, box=orig,
         label_screen_boxes=label_sboxes, value_font=value_font,
         number_font=number_font, text_min=text_min,
     )
-    for pl in outside_r:
-        x, y, w, h = pill_map_r[pl.part]
-        sb_r: Box = (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
-        taken_r.append(sb_r)
-        box = _union(box, sb_r)
+    for pl in outside_48:
+        x, y, w, h = pill_map_48[pl.part]
+        sb_48: Box = (orig[0] + (x - d.box[0]) * k, orig[1] + (y - d.box[1]) * k, w * k, h * k)
+        taken_48.append(sb_48)
+        reach = _union(reach, _pill_text_box_screen(sb_48, value_font))
     for s, e, text in () if d.label else a.values:
         if s - FADE < t < e + FADE:
-            pw = len(text) * MONO * value_font + value_font
-            box = _union(box, (box[0] + box[2] / 2 - pw / 2, box[1] + box[3] + 14, pw, value_font * 1.5))
-    return box
+            ph = value_font * 1.5
+            tw = len(text) * MONO * value_font
+            ty = orig[1] + orig[3] + 14 + ph * 0.68
+            reach = _union(reach, (orig[0] + orig[2] / 2 - tw / 2, ty - 0.72 * value_font, tw, 0.8 * value_font))
+    return reach
 
 
 def _cut(b: Box, cx: float, cy: float, vx: float, vy: float) -> bool:
     """True where the view centred at (cx, cy), vx by vy each side, takes some of box b and not all of it."""
     return not (b[0] + b[2] <= cx - vx or b[0] >= cx + vx or b[1] + b[3] <= cy - vy or b[1] >= cy + vy) \
         and not (b[0] >= cx - vx and b[0] + b[2] <= cx + vx and b[1] >= cy - vy and b[1] + b[3] <= cy + vy)
+
+
+def _cut_slack(b: Box, cx: float, cy: float, vx: float, vy: float, slack: float = 0.0) -> bool:
+    """True where the view centred at (cx, cy) with half-extents (vx, vy) cuts box `b` by more than `slack`."""
+    left, right = cx - vx, cx + vx
+    top, bottom = cy - vy, cy + vy
+    x0, y0, x1, y1 = b[0], b[1], b[0] + b[2], b[1] + b[3]
+    if x1 <= left + slack or x0 >= right - slack or y1 <= top + slack or y0 >= bottom - slack:
+        return False
+    if x0 >= left - slack and x1 <= right + slack and y0 >= top - slack and y1 <= bottom + slack:
+        return False
+    return True
+
+
+def _camera_rest_intervals(
+    camera_keys: Sequence[tuple[float, Aim]],
+    seconds: float,
+) -> list[tuple[int, float, float, Aim]]:
+    """Every rest interval of the camera as `(key_index, start, end, aim)` (`key_index == -1` before the first key)."""
+    home: Aim = (WIDTH / 2, HEIGHT / 2, 1.0)
+    if seconds <= 0.0:
+        return []
+    if not camera_keys:
+        return [(-1, 0.0, seconds, home)]
+    out: list[tuple[int, float, float, Aim]] = []
+    if camera_keys[0][0] > 1e-6:
+        out.append((-1, 0.0, min(camera_keys[0][0], seconds), home))
+    at: Aim = home
+    frm: Aim | None = None
+    to: Aim | None = None
+    start = 0.0
+    for idx, (when, aim_val) in enumerate(camera_keys):
+        if to is not None and frm is not None:
+            at = _toward(frm, to, ease((when - start) / CAMERA))
+        frm = at if len(at) == len(aim_val) else aim_val if len(aim_val) == 2 else home
+        to, start = aim_val, when
+        next_when = camera_keys[idx + 1][0] if idx + 1 < len(camera_keys) else seconds
+        r0 = when if frm == to else when + CAMERA
+        r1 = min(next_when, seconds)
+        if r0 <= r1 - 1e-6:
+            out.append((idx, r0, r1, to))
+    return out
+
+
+def cut_at_rest(
+    timeline: Timeline,
+    drawings: dict[str, cast.Drawing] | None = None,
+) -> list[tuple[float, str]]:
+    """Return `(time, member)` for every shown member cut by the frame edge at any camera rest view.
+    When `drawings` is given, also checks each non-screen drawing's full reach (part value pills,
+    grown boxes, and numbered-part digits). Passing cuts during camera moves are ignored."""
+    if timeline.seconds <= 0.0:
+        return []
+    n_frames = max(1, round(timeline.seconds * FPS))
+    overlays = getattr(timeline, "overlays", ())
+    value_font = _value_font(timeline.text_min)
+    out: list[tuple[float, str]] = []
+    for _, r0, r1, aim_val in _camera_rest_intervals(timeline.camera, timeline.seconds):
+        views: tuple[View, ...] = aim_val if len(aim_val) == 2 else (aim_val,)
+        tall = HEIGHT / len(views)
+        f0 = max(0, math.ceil(r0 * FPS - 1e-6))
+        f1 = min(n_frames - 1, math.floor(r1 * FPS + 1e-6))
+        if f0 > f1:
+            continue
+        reported: set[str] = set()
+        for fi in range(f0, f1 + 1):
+            t = fi / FPS
+            if overlays and any(ov.veil(t) >= 0.99 for ov in overlays):
+                continue
+            seen = scene(timeline, t)
+            boxes = {a.id: b for a, b, _ in seen}
+            for a, box, op in seen:
+                if a.kind == "link" or op <= 0.05 or a.id in reported:
+                    continue
+                d = drawings.get(a.member) if drawings is not None and a.kind == "drawing" else None
+                is_sc = a.is_screen or (d is not None and d.screen is not None)
+                check_box = (
+                    _reach(a, t, box, d, boxes, value_font=value_font, text_min=timeline.text_min)
+                    if d is not None and d.screen is None
+                    else box
+                )
+                for cx, cy, z in views:
+                    if is_sc and z > 1.0 + 1e-4:
+                        if box[0] <= cx <= box[0] + box[2] and box[1] <= cy <= box[1] + box[3]:
+                            continue
+                    vx, vy = WIDTH / (2.0 * z), tall / (2.0 * z)
+                    if _cut_slack(check_box, cx, cy, vx, vy, 1.0 / z):
+                        out.append((round(t, 2), a.id))
+                        reported.add(a.id)
+                        break
+    out.sort(key=lambda item: (item[0], item[1]))
+    return out
+
+
+def _enforce_uncut_rests(
+    keys: list[tuple[float, Aim]],
+    seconds: float,
+    tracks: Sequence[Actor],
+    drawings: dict[str, cast.Drawing],
+    look_style: cast.Look,
+    *,
+    value_font: int,
+    text_min: int,
+) -> list[tuple[float, Aim]]:
+    """Ensure every non-home single-view camera rest holds all visible members wholly in or wholly out.
+    Widens any rest view that cuts a member (using the smallest widening that clears all cuts across
+    the rest interval) or returns to `home` if widening drops below `NEAR`."""
+    home: View = (WIDTH / 2, HEIGHT / 2, 1.0)
+    if not keys or seconds <= 0.0:
+        return keys
+
+    def _dedup(ks: list[tuple[float, Aim]]) -> list[tuple[float, Aim]]:
+        clean: list[tuple[float, Aim]] = []
+        prev: Aim = home
+        for wt, am in ks:
+            if am == prev:
+                continue
+            clean.append((wt, am))
+            prev = am
+        return clean
+
+    cur = _dedup(keys)
+    n_frames = max(1, round(seconds * FPS))
+    look_tl = Timeline(seconds, (), (), look_style, tuple(tracks), text_min=text_min)
+
+    for _ in range(len(cur) + 2):
+        changed = False
+        for key_idx, r0, r1, aim_val in _camera_rest_intervals(cur, seconds):
+            if key_idx < 0 or len(aim_val) != 3:
+                continue
+            cx, cy, z = aim_val
+            if abs(z - 1.0) <= 1e-4:
+                continue
+            f0 = max(0, math.ceil(r0 * FPS - 1e-6))
+            f1 = min(n_frames - 1, math.floor(r1 * FPS + 1e-6))
+            if f0 > f1:
+                continue
+
+            frame_boxes: list[list[Box]] = []
+            any_cut = False
+            vx0, vy0 = WIDTH / (2.0 * z), HEIGHT / (2.0 * z)
+            for fi in range(f0, f1 + 1):
+                t = fi / FPS
+                seen = scene(look_tl, t)
+                boxes = {a.id: b for a, b, _ in seen}
+                row_b: list[Box] = []
+                for a, box, op in seen:
+                    if a.kind == "link" or op <= 0.05:
+                        continue
+                    d = drawings.get(a.member) if a.kind == "drawing" else None
+                    is_sc = a.is_screen or (d is not None and d.screen is not None)
+                    if is_sc and box[0] <= cx <= box[0] + box[2] and box[1] <= cy <= box[1] + box[3]:
+                        continue
+                    cb = (
+                        _reach(a, t, box, d, boxes, value_font=value_font, text_min=text_min)
+                        if d is not None and d.screen is None
+                        else box
+                    )
+                    row_b.append(cb)
+                    if not any_cut and _cut_slack(cb, cx, cy, vx0, vy0, 0.0):
+                        any_cut = True
+                frame_boxes.append(row_b)
+
+            if not any_cut:
+                continue
+
+            framed: Box | None = None
+            left0, right0 = cx - vx0, cx + vx0
+            top0, bot0 = cy - vy0, cy + vy0
+            for row_b in frame_boxes:
+                for cb in row_b:
+                    if not (cb[0] + cb[2] <= left0 or cb[0] >= right0 or cb[1] + cb[3] <= top0 or cb[1] >= bot0):
+                        framed = cb if framed is None else _union(framed, cb)
+
+            new_view: View = home
+            if framed is not None:
+                for _ in range(len(tracks) + 2):
+                    ncx = framed[0] + framed[2] / 2.0
+                    ncy = framed[1] + framed[3] / 2.0
+                    nz = min(z, CLOSE, WIDTH * SAFE[0] / framed[2], HEIGHT * SAFE[1] / framed[3])
+                    if nz < NEAR:
+                        new_view = home
+                        break
+                    nvx, nvy = WIDTH / (2.0 * nz), HEIGHT / (2.0 * nz)
+                    added = False
+                    for row_b in frame_boxes:
+                        for cb in row_b:
+                            if _cut_slack(cb, ncx, ncy, nvx, nvy, 0.0):
+                                framed = _union(framed, cb)
+                                added = True
+                    if not added:
+                        new_view = (ncx, ncy, nz)
+                        break
+
+            cur[key_idx] = (cur[key_idx][0], new_view)
+            changed = True
+            break
+        if not changed:
+            break
+        cur = _dedup(cur)
+    return cur
 
 
 SHOT_STEP = 1.02  # a window's close shot steps out by this, from the closest: fine enough to keep it close
@@ -5184,6 +6349,7 @@ def _camera(
     *,
     value_font: int = VALUE_FONT,
     text_min: int = TEXT_MIN,
+    seconds: float | None = None,
 ) -> tuple[tuple[float, Aim], ...]:
     """Close shots, so a phone reads what a sentence is about: from where a beat points at a part or puts
     something in one, sentence by sentence, back to the whole stage for a newcomer, anything else, and the
@@ -5193,7 +6359,7 @@ def _camera(
     byid = {a.id: a for a in tracks}
     keys: list[tuple[float, Aim]] = []
     home: View = (WIDTH / 2, HEIGHT / 2, 1.0)
-    look_tl = Timeline(0.0, (), (), look_style, tuple(tracks))
+    look_tl = Timeline(0.0, (), (), look_style, tuple(tracks), text_min=text_min)
 
     # a view's centre on one axis, slid to stay inside [lo, lo + size]; centred when it is wider
     def within(c: float, half: float, lo: float, size: float) -> float:
@@ -5219,7 +6385,7 @@ def _camera(
             ring = 3 * SCREEN_RING  # the ring round a part, its pad and its line, with room to spare
             core = (hb[0] + x * k - ring, hb[1] + y * k - ring, w * k + 2 * ring, h * k + 2 * ring)  # what must be whole: the pointed parts, labels, rings
             least = max(NEAR, SCREEN_SCALE / k)
-        elif host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
+        elif text_min <= TEXT_MIN and host in wide and part in d.pivots:  # the part with a neighbour each side, the host's whole height
             sib = sorted((p for p in d.nesting if d.nesting[p] == d.nesting.get(part, "")), key=lambda p: d.pivots[p][0])
             i = sib.index(part) if part in sib else 0
             ext = [_extent(d, p) for p in sib[max(0, i - 1):i + 2]] or [_extent(d, part)]
@@ -5228,20 +6394,49 @@ def _camera(
         inside = {host}
         for i, (o, ob) in seen.items():  # what rests in it is part of the shot
             dock_to = _docked_to(o, t)
-            if dock_to is not None and str(dock_to.host) == host and (host not in wide or str(dock_to) == f"{host}.{part}"):
-                box = _union(box, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font, text_min=text_min))
+            if dock_to is not None and str(dock_to.host) == host and (text_min > TEXT_MIN or host not in wide or str(dock_to) == f"{host}.{part}"):
+                od = drawings.get(o.member) if o.kind == "drawing" else None
+                oreach = _reach(o, t, ob, od, boxes, value_font=value_font, text_min=text_min) if od is not None else ob
+                box = _union(box, oreach)
                 inside.add(i)
                 if core is not None:
-                    core = _union(core, _reach(o, t, ob, drawings[o.member], boxes, value_font=value_font, text_min=text_min))
-        if host not in wide and d.screen is None:
+                    core = _union(core, oreach)
+        if (text_min > TEXT_MIN or host not in wide) and d.screen is None:
             box = _union(box, _reach(a, t, hb, d, boxes, value_font=value_font, text_min=text_min))
-        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-        z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
-        others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
+        if text_min > TEXT_MIN:
+            others: list[Box] = []
+            for i, (o, ob) in seen.items():
+                if i in inside or o.kind == "link":
+                    continue
+                od = drawings.get(o.member) if o.kind == "drawing" else None
+                others.append(
+                    _reach(o, t, ob, od, boxes, value_font=value_font, text_min=text_min)
+                    if od is not None and od.screen is None
+                    else ob
+                )
+        else:
+            others = [ob for i, (o, ob) in seen.items() if i not in inside and o.kind != "link"]
         if isinstance(d.screen, screens.Screen) and core is not None and tall == HEIGHT:  # a half of a split frames as before
+            cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+            z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])
             word_boxes = [(hb[0] + (x - d.box[0]) * k, hb[1] + (y - d.box[1]) * k, w * k, h * k)
                           for x, y, w, h in screens.texts(d.screen, {p: v for s, p, v in a.fills if s <= t or p in parts})]
             return _read_close(z, least, tall, hb, core, word_boxes, others)
+        if text_min > TEXT_MIN and d.screen is None:
+            framed = box
+            while True:
+                cx, cy = framed[0] + framed[2] / 2.0, framed[1] + framed[3] / 2.0
+                z = min(close, WIDTH * SAFE[0] / framed[2], tall * SAFE[1] / framed[3])
+                if z < least:
+                    return None
+                vx, vy = WIDTH / (2.0 * z), tall / (2.0 * z)
+                cut_obs = [ob for ob in others if _cut_slack(ob, cx, cy, vx, vy, 0.0)]
+                if not cut_obs:
+                    return cx, cy, z
+                for ob in cut_obs:
+                    framed = _union(framed, ob)
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        z = min(close, WIDTH * SAFE[0] / box[2], tall * SAFE[1] / box[3])  # framed as the stage frames its arrangement
         while z >= least:
             vx, vy = WIDTH / (2 * z), tall / (2 * z)
             if d.screen is not None:  # a window seen close fills the view: no paper past its edge while it goes on
@@ -5356,7 +6551,8 @@ def _camera(
         else none. A split is cut to once both windows rest (from the whole stage, if something glides first)."""
         (host, fields), *_ = about.items()
         if not is_screen(host):
-            return [(fields[-1][0] + LAND, aim(fields[-1][0] + CAMERA, host, [fields[-1][1]]))]  # after it lands
+            t_aim = fields[-1][0] + LAND + CAMERA if text_min > TEXT_MIN else fields[-1][0] + CAMERA
+            return [(fields[-1][0] + LAND, aim(t_aim, host, [fields[-1][1]]))]  # after it lands
         ps = max(spans[k][0] - GAP + 0.05, last[0] if last else 0.0)
         glide = [m for a in tracks for m in a.moves if m.t1 > ps - 0.05 and m.t0 < spans[k][1]]
         travel = 0.0 if len(about) == 2 else CAMERA
@@ -5413,7 +6609,14 @@ def _camera(
         if on is not None:  # the end is held on the whole stage
             out.append((spans[ks[-1]][1] + (0.05 if len(on) == 2 or b + 1 == len(chapter.beats) else REST * 0.6), home))
         keys += out
-    return tuple(sorted(keys, key=lambda e: e[0]))
+    sorted_keys = sorted(keys, key=lambda e: e[0])
+    if text_min > TEXT_MIN:
+        eff_seconds = seconds if seconds is not None else max((e for _, e in spans), default=0.0) + REST
+        sorted_keys = _enforce_uncut_rests(
+            sorted_keys, eff_seconds, tracks, drawings, look_style,
+            value_font=value_font, text_min=text_min,
+        )
+    return tuple(sorted_keys)
 
 
 def camera(timeline: Timeline, t: float) -> Aim:
@@ -5924,7 +7127,17 @@ def _member(
     hide_shapes: dict[str, frozenset[int]] = {
         pl.part: frozenset({pl.box.shape_idx})
         for pl in placements
-        if not pl.inside and pl.box is not None and pl.part not in numbered_set
+        if not pl.inside and not pl.unfit and pl.box is not None and pl.part not in numbered_set
+    }
+    box_ov_lists: dict[str, dict[int, Box]] = {}
+    for pl in placements:
+        if pl.inside and pl.grown and pl.box is not None:
+            box_ov_lists.setdefault(pl.part, {})[pl.box.shape_idx] = pl.box.box
+            for ov_part, ov_idx, ov_box in pl.extra_overrides:
+                box_ov_lists.setdefault(ov_part, {})[ov_idx] = ov_box
+    box_overrides: dict[str, tuple[tuple[int, Box], ...]] = {
+        pid: tuple(idx_map.items())
+        for pid, idx_map in box_ov_lists.items()
     }
     def _draw_svg(
         drw: cast.Drawing,
@@ -5932,7 +7145,10 @@ def _member(
         w_arg: tuple[str, str, float] | None = None,
         pt_arg: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
         hs_arg: dict[str, frozenset[int]] | None = None,
+        bo_arg: dict[str, tuple[tuple[int, Box], ...]] | None = None,
     ) -> str:
+        if bo_arg is not None and len(bo_arg) > 0:
+            return cast.svg(drw, sh, lk, w_arg, pt_arg, hs_arg, bo_arg)
         if (pt_arg is not None and len(pt_arg) > 0) or (hs_arg is not None and len(hs_arg) > 0):
             return cast.svg(drw, sh, lk, w_arg, pt_arg, hs_arg)
         if w_arg is not None:
@@ -5952,13 +7168,13 @@ def _member(
             stroke=CUT / k if look.fill == "flat" else look.stroke,
             colours={c: look.colours["paper"] for c in look.colours},
         )
-        ko = _knockout_svg(_draw_svg(d, ground, hs_arg=hide_shapes or None), look.colours["paper"])
+        ko = _knockout_svg(_draw_svg(d, ground, hs_arg=hide_shapes or None, bo_arg=box_overrides or None), look.colours["paper"])
         if shown > 0.0:
             out.append(f'<g opacity="{shown:.3f}" transform="{at}">{ko}</g>')
     elif look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
         ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
-        cut = _draw_svg(d, ground, hs_arg=hide_shapes or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
-    out.append(f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None), rest)}</g>')
+        cut = _draw_svg(d, ground, hs_arg=hide_shapes or None, bo_arg=box_overrides or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
+    out.append(f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None, box_overrides or None), rest)}</g>')
     col, under = look.colours, "underline" in look.ways
     if point:
         part, u = point
@@ -5969,6 +7185,15 @@ def _member(
         lit_words = words if words and words[0] and d.label is not None and d.label[0] in family else None  # the words it covers come with it
         lit_part_texts = {p: v for p, v in part_texts.items() if p in family} or None
         lit_hide = {p: v for p, v in hide_shapes.items() if p in family} or None
+        lit_overrides = {p: v for p, v in box_overrides.items() if p in family} or None
+        if lit_overrides is not None:
+            pb_lit = _part_box(d, part)
+            if part in lit_overrides and family == {part} and pb_lit is not None and pb_lit.is_sole:
+                x, y, w, h = lit_overrides[part][0][1]
+            else:
+                for ovs in lit_overrides.values():
+                    for _, ob in ovs:
+                        x, y, w, h = _union((x, y, w, h), ob)
         # with the ways the part is drawn whole from the first frame of its pointing, so its words never dip
         # with the rest of the member going quiet under them; without, it eases in as it always did
         ring = (f'<rect x="{box[0] + (x - d.box[0]) * k - 2 * RING:.1f}" y="{box[1] + (y - d.box[1]) * k - 2 * RING:.1f}" '
@@ -5977,13 +7202,13 @@ def _member(
         if not (under and lit_words):  # not the label's words: the stage's own close ring, as without the ways (a
             # value said of the part is underlined on its pill, below, as well)
             if op * u > 0:
-                out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide)}</g>{ring}</g>')
+                out.append(f'<g opacity="{op * u:.3f}"><g transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide, lit_overrides)}</g>{ring}</g>')
         else:  # text: the part whole from the first frame of its pointing, so its words never dip, and underlined
-            out.append(f'<g opacity="{op:.3f}" transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide)}</g>')
+            out.append(f'<g opacity="{op:.3f}" transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide, lit_overrides)}</g>')
             if op * u > 0:
                 out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}", text_min=text_min)}</g>')
     label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
-    outside_mem = [pl for pl in placements if not pl.inside]
+    outside_mem = [pl for pl in placements if not pl.inside and not pl.unfit]
     pill_map_mem = _part_pill_boxes(
         d, [(pl.part, pl.text) for pl in outside_mem], k, taken, box=box,
         label_screen_boxes=label_sboxes, value_font=value_font,

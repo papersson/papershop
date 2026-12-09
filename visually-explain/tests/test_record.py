@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from film import cast as film_cast
-from film import figure, folder, make, story, words, writers
+from film import figure, folder, make, story, sync, words, writers
 from film.pictures import frames
 from test_figure import CARD, HASH as FIG_HASH, HASH_PLAN as FIG_PLAN, SVG, swap
 from test_story import HASH, HASH_PLAN
@@ -91,11 +91,15 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                         assert branch.value in story.REFUSAL_IDS
                         used_ids.add(branch.value)
                 else:
-                    # Pass-through from another Refusal (.id), helper parameter (`id`), or figure._type_problems (`rid`)
+                    # Pass-through from another Refusal (.id), helper parameter (`id`), figure._type_problems (`rid`),
+                    # sync.chapter_refusals stated loop (`rid`), or make._read_chapter_attempts_from_disk (`r_id`)
+                    rel_path = path.relative_to(FILM_DIR).as_posix()
                     ok = (
                         (isinstance(id_arg, ast.Attribute) and id_arg.attr == "id")
                         or (isinstance(id_arg, ast.Name) and id_arg.id == "id")
-                        or (path.relative_to(FILM_DIR).as_posix() == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
+                        or (rel_path == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
+                        or (rel_path == "sync.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
+                        or (rel_path == "make.py" and isinstance(id_arg, ast.Name) and id_arg.id == "r_id")
                     )
                     assert ok, f"{path}:{node.lineno}: non-literal Refusal id {ast.dump(id_arg)}"
             elif name == "fail" and path.name in ("story.py", "screens.py", "figure.py"):
@@ -120,6 +124,10 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                     assert isinstance(arg, ast.Name) and arg.id == "rid", (
                         f"{path}:{node.lineno}: report() must take string literal id or rid from problem_details"
                     )
+        if path.relative_to(FILM_DIR).as_posix() == "sync.py":
+            for rid in sync.STATED_REFUSALS:
+                assert rid in story.REFUSAL_IDS, f"sync.STATED_REFUSALS: {rid!r}"
+                used_ids.add(rid)
         if path.relative_to(FILM_DIR).as_posix() == "figure.py":
             tp_fn = next(
                 (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_type_problems"),

@@ -1,0 +1,44 @@
+B Our query goes in, and a search engine has to find what it means.
+S This query, fix flat tyre, goes into a search engine.
+> query -> home @query
+S The document we want, patch a bike tube, shares no words with it.
+> doc_tube.words @tube
+S The recipe shares one word, flat, yet it means something else.
+> doc_tube.exit @recipe
+> doc_recipe.words @flat
+S A keyword match would rank the recipe first, and that's wrong.
+> doc_recipe.plain @first
+
+B A model turns each text into numbers.
+S We pass the query through an *embedding* model, which turns text into numbers that capture its meaning.
+> model.running @embedding
+> query -> model.input @query
+S Out comes a *vector*, a list of numbers standing for that text.
+> query.embedded (0.6, 0.8) @vector
+S The documents go through the same model.
+> doc_tube.embedded (0.8, 0.6) @documents
+> doc_recipe.embedded (-0.6, 0.8) @model
+S It has learned that fixing a tyre and patching a tube belong together.
+> doc_tube.winner @together
+
+B Each number is one direction to measure along.
+S Each number in the list is one *dimension*.
+> doc_tube.exit @dimension
+> doc_recipe.exit @dimension
+S Ours has two, so we can draw them; real ones have hundreds.
+> query.exit @two
+> plane.empty @draw
+
+B Meaning becomes position.
+S Now every text becomes a point we can place.
+> plane.x_axis @point
+> plane.plotted @place
+S The point for the query sits at the top, near the tube.
+> plane.query_point (query) @query
+> plane.tube_point (tube) @tube
+S The recipe lands off to the side.
+> plane.recipe_point (recipe) @side
+S Texts about similar things end up close together.
+> plane.tube_point @close
+S Meaning has become position.
+> model.idle @position

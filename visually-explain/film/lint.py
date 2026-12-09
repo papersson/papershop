@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TypedDict, assert_never
 
-from . import cast, screens, story, words
+from . import cast, folder, screens, story, words
 from .direction import (
     Dim,
     Direction,
@@ -841,6 +841,8 @@ def chapter_words(s: Seen) -> list[Finding]:
 def check(s: Seen) -> list[Finding]:
     """Every rule on one chapter, in the order a viewer meets them. What the stage's rules find while a figure or
     a card covers the frame is not seen, and is not said; `overrun` and `words` are always said."""
+    if not s.ch.sentences:
+        return []
     found = [f for rule in RULES for f in rule(s) if not s.covered(f.t)]
     found += late(s) + others(s) + chapter_words(s)
     return sorted(set(found))
@@ -861,10 +863,63 @@ def others(s: Seen) -> list[Finding]:
 
 # The command ---------------------------------------------------------------------------------------------------
 
+def refused_findings(root: Path, seens: Sequence[Seen], only: int | None = None) -> list[FindingDict]:
+    """Standing build-time refusals (and placeholder title cards) recorded in `<film>/refused.json`."""
+    refused = folder.read_refused(root)
+    if not refused:
+        return []
+    offsets: dict[int, int] = {}
+    acc = 0
+    for idx, s in enumerate(seens, 1):
+        offsets[idx] = acc
+        acc += len(s.ch.sentences)
+    out: list[FindingDict] = []
+    for ch_n in sorted(refused):
+        if only is not None and ch_n != only:
+            continue
+        rc = refused[ch_n]
+        base = offsets.get(ch_n, 0)
+        ch_start = round(seens[ch_n - 1].start, 2) if 1 <= ch_n <= len(seens) else 0.0
+        fix = f"run: film redo --film {root} --chapter {ch_n}"
+        if rc.kind == "placeholder_card":
+            card_desc = rc.card if rc.card is not None and rc.card else f"Chapter {ch_n}"
+            out.append({
+                "sentence": base + 1,
+                "seconds": ch_start,
+                "chapter": ch_n,
+                "rule": "unstageable",
+                "who": f"chapter {ch_n}",
+                "says": f'chapter {ch_n} stands refused (placeholder title card "{card_desc}"); no attempt could be staged',
+                "fix": fix,
+            })
+        for rec in rc.refusals:
+            if rec.sentence is not None and rec.sentence > 0:
+                sent_film = base + rec.sentence
+                if 1 <= ch_n <= len(seens) and rec.sentence <= len(seens[ch_n - 1].tl.sentences):
+                    sec = round(seens[ch_n - 1].start + seens[ch_n - 1].tl.sentences[rec.sentence - 1][0], 2)
+                else:
+                    sec = ch_start
+            else:
+                sent_film = base + 1
+                sec = ch_start
+            out.append({
+                "sentence": sent_film,
+                "seconds": sec,
+                "chapter": ch_n,
+                "rule": rec.id,
+                "who": f"chapter {ch_n}",
+                "says": f"chapter {ch_n} stands refused ({rec.id}): {rec.reason}",
+                "fix": fix,
+            })
+    return out
+
+
 def lint(root: Path, only: int | None = None) -> list[FindingDict]:
     """Every finding in the film as its folder's text stands now, numbered as `sheet` numbers sentences (from 1
     across the film) and timed in seconds into the film."""
-    return findings(seen(root, only), only)
+    seens = seen(root, only)
+    out = findings(seens, only) + refused_findings(root, seens, only)
+    return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
 
 
 def seen(root: Path, only: int | None = None) -> list[Seen]:
@@ -910,6 +965,8 @@ def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
 
 def measured(seens: list[Seen]) -> list[FindingDict]:
     """What the frozen test's measured checks would object to (film/checked.py), over the whole film."""
+    if not any(s.ch.sentences for s in seens):
+        return []
     from . import checked
     ends = [s.start + s.tl.seconds for s in seens]
     return [{"sentence": k + 1, "seconds": round(t, 2), "chapter": next(c for c, e in enumerate(ends, 1) if t < e or c == len(ends)),
@@ -990,13 +1047,15 @@ def main(
 
     try:
         seens = seen(root, only)
+        ref_found = refused_findings(root, seens, only)
         if want is None:
-            found = findings(seens, only)
+            found = sorted(findings(seens, only) + ref_found, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
             sync_items = sync.check_film(seens, chapter=only)
         else:
             hard_want = want - sync.SYNC_IDS
             sync_want = want & sync.SYNC_IDS
             found = [f for f in findings(seens, only) if f["rule"] in hard_want] if hard_want else []
+            found.extend(f for f in ref_found if f["rule"] in want)
             sync_items = sync.check_film(seens, chapter=only, rules=sync_want) if sync_want else []
     except SystemExit as e:
         print(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged", file=sys.stderr)

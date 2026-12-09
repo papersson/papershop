@@ -1,0 +1,36 @@
+B Three vectors sit on the plane, and one number should say how closely they agree.
+S Three vectors sit on the plane, and we want one number for how closely two of them point the same way.
+> plane.query_point @Three
+> plane.tube_point @two
+S That score is *cosine similarity*.
+> scores.shown @cosine
+S Think of it as the angle between them.
+> plane.angles_marked
+B The dot product turns two vectors into that score.
+S To compute it, we take the *dot product*: multiply matching entries, then add them up.
+> plane.x_axis @multiply
+> plane.y_axis @add
+S Multiply 0.6 by 0.8, then 0.8 by 0.6, and add.
+> plane.query_point (0.6, 0.8) @0.6
+> plane.tube_point (0.8, 0.6) @0.8
+S For the query and the tube document, that comes to 0.96.
+> scores.tube_score (0.96) @0.96
+S All our vectors have length one, so the dot product is the cosine similarity itself.
+> hold
+B The recipe points away, so it scores low.
+S The recipe vector leans the other way, at negative 0.6 and 0.8.
+> plane.recipe_point (-0.6, 0.8)
+S The same multiply and add gives only 0.28.
+> scores.recipe_score (0.28) @0.28
+S A smaller number means a wider gap between the directions.
+> plane.recipe_point
+B Sorting by score puts the tube document on top.
+S Now we sort by score.
+> scores.ranked
+S The tube document comes first at 0.96, with the recipe behind at 0.28.
+> scores.tube_score @0.96
+> scores.recipe_score @0.28
+S Keyword search would've put the recipe first, on one shared word.
+> scores.recipe_score
+S Our flat tyre query shared no words with the tube document, and it still landed on top.
+> query.embedded
