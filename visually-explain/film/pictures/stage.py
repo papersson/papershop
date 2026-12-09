@@ -186,6 +186,8 @@ LINK_WIDTH, LINK_CLEAR = 6, 22  # a link's line, and how far short of each membe
 
 
 type Box = tuple[float, float, float, float]
+type _Pt = tuple[float, float]
+type _Seg = tuple[_Pt, _Pt]
 type PosePoint = tuple[float, float, float]  # centre x, centre y, width
 type View = tuple[float, float, float]  # centre x, centre y, zoom
 type Aim = View | tuple[View, View]  # single view, or two halves of a split
@@ -819,9 +821,47 @@ def _numbered_parts(d: cast.Drawing) -> list[str]:
     return numbered if len(numbered) > 1 else []
 
 
-def _number_digit_boxes(d: cast.Drawing, k: float, number_font: int) -> list[tuple[str, Box]]:
-    """Drawing-unit text boxes of automatic digits under numbered parts of `d` at scale `k`."""
+def _shown_numbered_parts(d: cast.Drawing, k: float, text_min: int = TEXT_MIN) -> list[str]:
+    """Numbered parts of `d` whose automatic digits are drawn at scale `k`.
+
+    In legacy films (`text_min <= TEXT_MIN`), every numbered part (when there are two or more) gets
+    its digit, byte-for-byte unchanged. In 48 px films (`text_min > TEXT_MIN`), when `d`'s own
+    digits cannot all be set apart from each other at the floor size at scale `k`, none of `d`'s
+    digits are drawn.
+    """
     numbered = _numbered_parts(d)
+    if not numbered:
+        return []
+    if text_min <= TEXT_MIN:
+        return numbered
+    if k <= 0.0:
+        return []
+    number_font = _number_font(text_min)
+    spans: list[tuple[float, float]] = []
+    for p in numbered:
+        nx, _, nw, _ = _extent(d, p)
+        num_m = re.search(r"\d+$", p)
+        if num_m is None:
+            continue
+        cx = (nx + nw / 2.0) * k
+        tw = len(num_m[0]) * MONO * number_font
+        spans.append((cx - tw / 2.0, cx + tw / 2.0))
+    spans.sort()
+    for idx in range(len(spans) - 1):
+        if spans[idx][1] + 2.0 > spans[idx + 1][0]:
+            return []
+    return numbered
+
+
+def _number_digit_boxes(
+    d: cast.Drawing,
+    k: float,
+    number_font: int,
+    *,
+    text_min: int = TEXT_MIN,
+) -> list[tuple[str, Box]]:
+    """Drawing-unit text boxes of automatic digits under numbered parts of `d` at scale `k`."""
+    numbered = _shown_numbered_parts(d, k, text_min)
     if not numbered or k <= 0.0:
         return []
     out: list[tuple[str, Box]] = []
@@ -863,9 +903,11 @@ def _inside_box_clear_of_digits(
     sh: dict[str, cast.Shift] | None,
     rise: float,
     number_font: int,
+    *,
+    text_min: int = TEXT_MIN,
 ) -> bool:
     """Whether inside-box text for `part` stays clear of every numbered-part digit on `d`."""
-    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font)]
+    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font, text_min=text_min)]
     if not digit_boxes_d:
         return True
     bx_p, by_p, bw_p, bh_p = pb.box
@@ -937,6 +979,487 @@ def _actor_label_screen_boxes(
     return [_transform_box(m, lbox) for lbox, _ in _label_local_boxes(d.label, lw_name, lw_val, lw_u)]
 
 
+def _path_subpaths(d_attr: str) -> list[tuple[list[_Pt], bool]]:
+    """Sample every subpath of an SVG path `d` attribute into `(points, closed)` lists."""
+    toks = cast.PATH.findall(d_attr.strip())
+    if not toks:
+        return []
+    heads = [i for i, tok in enumerate(toks) if tok.isalpha()]
+    subpaths: list[tuple[list[_Pt], bool]] = []
+    pts: list[_Pt] = []
+    cx, cy = 0.0, 0.0
+    sx, sy = 0.0, 0.0
+    ctrl_x, ctrl_y = 0.0, 0.0
+    prev_cmd = ""
+    for i, j in zip(heads, [*heads[1:], len(toks)]):
+        cmd = toks[i]
+        up = cmd.upper()
+        arity = cast.ARITY.get(up, -1)
+        if arity < 0:
+            break
+        try:
+            vals = [float(v) for v in toks[i + 1:j]]
+        except ValueError:
+            break
+        if arity == 0:
+            if up == "Z":
+                if pts:
+                    subpaths.append((pts, True))
+                    pts = []
+                cx, cy = sx, sy
+                prev_cmd = up
+            continue
+        if not vals or len(vals) % arity != 0:
+            break
+        rel = cmd.islower()
+        for g in range(0, len(vals), arity):
+            ox, oy = (cx, cy) if rel else (0.0, 0.0)
+            if up == "M":
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                if g == 0:
+                    if pts:
+                        subpaths.append((pts, False))
+                    pts = [(nx, ny)]
+                    sx, sy = nx, ny
+                else:
+                    pts.append((nx, ny))
+                cx, cy = nx, ny
+            elif up == "L":
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                pts.append((nx, ny))
+                cx, cy = nx, ny
+            elif up == "H":
+                nx = ox + vals[g]
+                pts.append((nx, cy))
+                cx = nx
+            elif up == "V":
+                ny = oy + vals[g]
+                pts.append((cx, ny))
+                cy = ny
+            elif up == "Q":
+                qx, qy = ox + vals[g], oy + vals[g + 1]
+                nx, ny = ox + vals[g + 2], oy + vals[g + 3]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * cx + 2.0 * u * step * qx + step * step * nx,
+                        u * u * cy + 2.0 * u * step * qy + step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = qx, qy
+                cx, cy = nx, ny
+            elif up == "T":
+                qx, qy = (2.0 * cx - ctrl_x, 2.0 * cy - ctrl_y) if prev_cmd in ("Q", "T") else (cx, cy)
+                nx, ny = ox + vals[g], oy + vals[g + 1]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * cx + 2.0 * u * step * qx + step * step * nx,
+                        u * u * cy + 2.0 * u * step * qy + step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = qx, qy
+                cx, cy = nx, ny
+            elif up == "C":
+                c1x, c1y = ox + vals[g], oy + vals[g + 1]
+                c2x, c2y = ox + vals[g + 2], oy + vals[g + 3]
+                nx, ny = ox + vals[g + 4], oy + vals[g + 5]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * u * cx + 3.0 * u * u * step * c1x + 3.0 * u * step * step * c2x + step * step * step * nx,
+                        u * u * u * cy + 3.0 * u * u * step * c1y + 3.0 * u * step * step * c2y + step * step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = c2x, c2y
+                cx, cy = nx, ny
+            elif up == "S":
+                c1x, c1y = (2.0 * cx - ctrl_x, 2.0 * cy - ctrl_y) if prev_cmd in ("C", "S") else (cx, cy)
+                c2x, c2y = ox + vals[g], oy + vals[g + 1]
+                nx, ny = ox + vals[g + 2], oy + vals[g + 3]
+                for step in (0.25, 0.5, 0.75, 1.0):
+                    u = 1.0 - step
+                    pts.append((
+                        u * u * u * cx + 3.0 * u * u * step * c1x + 3.0 * u * step * step * c2x + step * step * step * nx,
+                        u * u * u * cy + 3.0 * u * u * step * c1y + 3.0 * u * step * step * c2y + step * step * step * ny,
+                    ))
+                ctrl_x, ctrl_y = c2x, c2y
+                cx, cy = nx, ny
+            elif up == "A":
+                rx, ry, phi_deg, flg_l, flg_s = vals[g], vals[g + 1], vals[g + 2], vals[g + 3], vals[g + 4]
+                nx, ny = ox + vals[g + 5], oy + vals[g + 6]
+                pts.extend(_sample_arc_py(cx, cy, rx, ry, phi_deg, bool(flg_l), bool(flg_s), nx, ny))
+                cx, cy = nx, ny
+            prev_cmd = up
+    if pts:
+        subpaths.append((pts, False))
+    return subpaths
+
+
+def _part_shapes_geom(d: cast.Drawing, part: str) -> tuple[tuple[_Pt, ...], tuple[_Seg, ...]]:
+    """Sampled boundary points and line segments of `part`'s own shapes (nested parts included), never using pivots."""
+    pts: list[_Pt] = []
+    segs: list[_Seg] = []
+
+    def _xform(m: tuple[float, float, float, float, float, float], x: float, y: float) -> _Pt:
+        return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+
+    def _add_poly(raw: Sequence[_Pt], m: tuple[float, float, float, float, float, float], closed: bool) -> None:
+        if not raw:
+            return
+        tp = [_xform(m, x, y) for x, y in raw]
+        pts.extend(tp)
+        for idx in range(len(tp) - 1):
+            segs.append((tp[idx], tp[idx + 1]))
+        if closed and len(tp) >= 2:
+            segs.append((tp[-1], tp[0]))
+
+    def walk(pid: str, m: tuple[float, float, float, float, float, float]) -> None:
+        frag = d.parts.get(pid, "")
+        for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", frag):
+            at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
+            if "data-part" in at:
+                walk(at["data-part"], m)
+                continue
+            nums_tr = [float(v) for v in re.findall(r"-?\d*\.?\d+(?:e[-+]?\d+)?", at.get("transform", ""))]
+            mm = _mul(m, (nums_tr[0], nums_tr[1], nums_tr[2], nums_tr[3], nums_tr[4], nums_tr[5])) if len(nums_tr) == 6 else m
+            if tag == "rect":
+                x = float(at.get("x", "0") or "0")
+                y = float(at.get("y", "0") or "0")
+                w = float(at.get("width", "0") or "0")
+                h = float(at.get("height", "0") or "0")
+                _add_poly([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], mm, True)
+            elif tag == "ellipse":
+                cx = float(at.get("cx", "0") or "0")
+                cy = float(at.get("cy", "0") or "0")
+                rx = float(at.get("rx", "0") or "0")
+                ry = float(at.get("ry", "0") or "0")
+                n_s = 32
+                ring = [
+                    (cx + rx * math.cos(2.0 * math.pi * k_s / n_s), cy + ry * math.sin(2.0 * math.pi * k_s / n_s))
+                    for k_s in range(n_s)
+                ]
+                _add_poly(ring, mm, True)
+            elif tag in ("polyline", "polygon"):
+                v = [float(x) for x in re.findall(r"-?\d*\.?\d+", at.get("points", ""))]
+                _add_poly(list(zip(v[0::2], v[1::2])), mm, tag == "polygon")
+            elif tag == "path":
+                for sp_pts, closed in _path_subpaths(at.get("d", "")):
+                    _add_poly(sp_pts, mm, closed)
+
+    walk(part, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+    return (tuple(pts), tuple(segs))
+
+
+def _point_seg_dist(px: float, py: float, a: _Pt, b: _Pt) -> float:
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-12:
+        return math.hypot(px - ax, py - ay)
+    u = min(1.0, max(0.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+    return math.hypot(px - (ax + u * dx), py - (ay + u * dy))
+
+
+def _point_part_dist(px: float, py: float, pts: Sequence[_Pt], segs: Sequence[_Seg]) -> float:
+    if segs:
+        return min(_point_seg_dist(px, py, a, b) for a, b in segs)
+    if pts:
+        return min(math.hypot(px - x, py - y) for x, y in pts)
+    return math.inf
+
+
+def _seg_intersect(a: _Pt, b: _Pt, c: _Pt, d_pt: _Pt) -> _Pt | None:
+    if (
+        max(a[0], b[0]) < min(c[0], d_pt[0]) - 1e-6
+        or max(c[0], d_pt[0]) < min(a[0], b[0]) - 1e-6
+        or max(a[1], b[1]) < min(c[1], d_pt[1]) - 1e-6
+        or max(c[1], d_pt[1]) < min(a[1], b[1]) - 1e-6
+    ):
+        return None
+    r_x, r_y = b[0] - a[0], b[1] - a[1]
+    s_x, s_y = d_pt[0] - c[0], d_pt[1] - c[1]
+    denom = r_x * s_y - r_y * s_x
+    if abs(denom) <= 1e-12:
+        return None
+    qpx, qpy = c[0] - a[0], c[1] - a[1]
+    t = (qpx * s_y - qpy * s_x) / denom
+    u = (qpx * r_y - qpy * r_x) / denom
+    if -1e-6 <= t <= 1.0 + 1e-6 and -1e-6 <= u <= 1.0 + 1e-6:
+        tc = min(1.0, max(0.0, t))
+        return (a[0] + tc * r_x, a[1] + tc * r_y)
+    return None
+
+
+def _parts_touch(
+    pts_a: Sequence[_Pt],
+    segs_a: Sequence[_Seg],
+    pts_b: Sequence[_Pt],
+    segs_b: Sequence[_Seg],
+    tol: float = 1.0,
+) -> bool:
+    for sa, sb in segs_a:
+        for sc, sd in segs_b:
+            if _seg_intersect(sa, sb, sc, sd) is not None:
+                return True
+    if any(_point_part_dist(px, py, pts_b, segs_b) <= tol for px, py in pts_a):
+        return True
+    return any(_point_part_dist(px, py, pts_a, segs_a) <= tol for px, py in pts_b)
+
+
+@functools.lru_cache(maxsize=512)
+def _tip_anchor_cached(
+    part: str,
+    parts_items: tuple[tuple[str, str], ...],
+    nesting_items: tuple[tuple[str, str], ...],
+) -> tuple[float, float, float, float, float] | None:
+    parts_map = dict(parts_items)
+    nesting_map = dict(nesting_items)
+    d = cast.Drawing("", (0.0, 0.0, 1.0, 1.0), parts_map, {p: (0.0, 0.0) for p in parts_map}, nesting_map, {})
+    parent = nesting_map[part]
+    sibs = [p for p in nesting_map if p != part and nesting_map[p] == parent and p in parts_map]
+    if not sibs:
+        return None
+    eb = _extent(d, part)
+    my_pts, my_segs = _part_shapes_geom(d, part)
+    if not my_pts:
+        return None
+    my_is_box = _part_box_from_frag(parts_map[part]) is not None
+    sib_geoms: list[tuple[tuple[_Pt, ...], tuple[_Seg, ...]]] = []
+    for s in sibs:
+        es = _extent(d, s)
+        strict = _overlaps(eb, es)
+        closed = (
+            eb[0] <= es[0] + es[2] + 1e-3
+            and es[0] <= eb[0] + eb[2] + 1e-3
+            and eb[1] <= es[1] + es[3] + 1e-3
+            and es[1] <= eb[1] + eb[3] + 1e-3
+        )
+        if not strict and not closed:
+            continue
+        s_pts, s_segs = _part_shapes_geom(d, s)
+        if not s_pts:
+            continue
+        if strict:
+            sib_geoms.append((s_pts, s_segs))
+        elif not my_is_box and _part_box_from_frag(parts_map[s]) is None and _parts_touch(my_pts, my_segs, s_pts, s_segs, 1.0):
+            sib_geoms.append((s_pts, s_segs))
+    if not sib_geoms:
+        return None
+
+    seen_keys: set[tuple[int, int]] = set()
+    cands: list[_Pt] = []
+
+    def _add_cand(pt: _Pt) -> None:
+        key = (round(pt[0] * 100.0), round(pt[1] * 100.0))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            cands.append(pt)
+
+    for pt in my_pts:
+        _add_cand(pt)
+    for sa, sb in my_segs:
+        for _, s_segs in sib_geoms:
+            for sc, sd in s_segs:
+                hit = _seg_intersect(sa, sb, sc, sd)
+                if hit is not None:
+                    _add_cand(hit)
+
+    scored: list[tuple[int, float, _Pt]] = []
+    for qx, qy in cands:
+        dists = [_point_part_dist(qx, qy, s_pts, s_segs) for s_pts, s_segs in sib_geoms]
+        touches = sum(1 for dist in dists if dist <= 2.0)
+        scored.append((touches, sum(dists), (qx, qy)))
+    best_touches = max(item[0] for item in scored)
+    best_total = min(item[1] for item in scored if item[0] == best_touches)
+    tied = [pt for touches, total, pt in scored if touches == best_touches and total <= best_total + 1e-2]
+    ox = sum(pt[0] for pt in tied) / len(tied)
+    oy = sum(pt[1] for pt in tied) / len(tied)
+
+    max_d = max(math.hypot(x - ox, y - oy) for x, y in my_pts)
+    if max_d <= 1e-6:
+        return None
+    far = [(x, y) for x, y in my_pts if math.hypot(x - ox, y - oy) >= max_d - 1e-2]
+    tx = sum(pt[0] for pt in far) / len(far)
+    ty = sum(pt[1] for pt in far) / len(far)
+    dx, dy = tx - ox, ty - oy
+    norm = math.hypot(dx, dy)
+    if norm <= 1e-6:
+        return None
+    return (tx, ty, dx / norm, dy / norm, norm)
+
+
+def _tip_anchor(d: cast.Drawing, part: str) -> tuple[float, float, float, float, float] | None:
+    """When `part`'s box overlaps a sibling part's box, return `(tx, ty, ux, uy, tip_dist)`:
+    its tip (the point of `part`'s own shapes farthest from the point the overlapping siblings
+    share, computed purely from geometry and never from pivots) and the outward unit direction
+    from that shared point to the tip. Returns `None` if `part` has no overlapping sibling."""
+    if d.screen is not None or part not in d.nesting or part not in d.parts:
+        return None
+    return _tip_anchor_cached(part, tuple(sorted(d.parts.items())), tuple(sorted(d.nesting.items())))
+
+
+def _part_pill_boxes(
+    d: cast.Drawing,
+    items: Sequence[tuple[str, str]],
+    k: float,
+    taken_screen: Sequence[Box],
+    *,
+    box: Box | None = None,
+    label_screen_boxes: Sequence[Box] = (),
+    value_font: int = VALUE_FONT,
+    number_font: int = NUMBER_FONT,
+    text_min: int = TEXT_MIN,
+    max_nudge_steps: int = 80,
+) -> dict[str, Box]:
+    """Drawing-unit pill rects for all outside part values on `d` at scale `k` (shared by renderer,
+    layout check, reach, and host sizing).
+
+    For legacy films (`text_min <= TEXT_MIN`), delegates sequentially to `_part_pill_box` (`_said`)
+    byte-for-byte identically. For 48 px films (`text_min > TEXT_MIN`), any part whose box overlaps
+    a sibling part's box is anchored beyond its geometric tip along the outward ray from the shared
+    origin; colliding tip-anchored pills are each nudged further outward along their own directions,
+    never swapped toward another part or to the origin.
+    """
+    if not items:
+        return {}
+    if text_min <= TEXT_MIN or k <= 0.0:
+        out_legacy: dict[str, Box] = {}
+        local_taken = list(taken_screen)
+        for part, text in items:
+            b = _part_pill_box(
+                d, part, text, k, local_taken, box=box, label_screen_boxes=label_screen_boxes,
+                value_font=value_font, number_font=number_font, text_min=text_min,
+            )
+            out_legacy[part] = b
+            if box is not None:
+                local_taken.append((box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k))
+            else:
+                local_taken.append(b)
+        return out_legacy
+
+    numbered = _numbered_parts(d)
+    out: dict[str, Box] = {}
+    local_taken = list(taken_screen)
+    tip_specs: list[tuple[str, float, float, float, float, float, float, float]] = []
+    # Each entry: (part, tx, ty, ux, uy, tip_dist, pw, ph)
+    for part, text in items:
+        anchor = (
+            _tip_anchor(d, part)
+            if (part not in numbered or _part_box(d, part) is None)
+            else None
+        )
+        if anchor is not None:
+            tx, ty, ux, uy, tip_dist = anchor
+            pw = (len(text) * MONO + 1.0) * value_font / k
+            ph = 1.5 * value_font / k
+            tip_specs.append((part, tx, ty, ux, uy, tip_dist, pw, ph))
+        else:
+            b = _part_pill_box(
+                d, part, text, k, local_taken, box=box, label_screen_boxes=label_screen_boxes,
+                value_font=value_font, number_font=number_font, text_min=text_min,
+            )
+            out[part] = b
+            if box is not None:
+                local_taken.append((box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k))
+            else:
+                local_taken.append(b)
+
+    if not tip_specs:
+        return out
+
+    gap = 8.0 / k
+    s_vals: list[float] = []
+    for _, _, _, ux, uy, _, pw, ph in tip_specs:
+        hw, hh = pw / 2.0, ph / 2.0
+        sx_lim = (hw + gap) / abs(ux) if abs(ux) > 1e-6 else math.inf
+        sy_lim = (hh + gap) / abs(uy) if abs(uy) > 1e-6 else math.inf
+        s_vals.append(min(sx_lim, sy_lim))
+
+    def _tip_rect(idx: int, s_dist: float) -> Box:
+        _, tx, ty, ux, uy, _, pw, ph = tip_specs[idx]
+        return (tx + s_dist * ux - pw / 2.0, ty + s_dist * uy - ph / 2.0, pw, ph)
+
+    def _to_screen(b: Box) -> Box:
+        assert box is not None
+        return (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
+
+    def _in_frame(b: Box) -> bool:
+        if box is None:
+            return True
+        tb = _pill_text_box_screen(_to_screen(b), value_font)
+        return tb[0] >= 0.0 and tb[1] >= 0.0 and tb[0] + tb[2] <= WIDTH and tb[1] + tb[3] <= HEIGHT
+
+    # External obstacles (already-placed pills and own label boxes)
+    ext_obs: list[Box] = []
+    if box is not None:
+        ext_obs.extend(_pill_text_box_screen(q, value_font) for q in local_taken)
+        ext_obs.extend(label_screen_boxes)
+    else:
+        ext_obs.extend(local_taken)
+        if d.label is not None:
+            _, lx, ly, lw, lh = d.label
+            ext_obs.append((lx, ly, lw, lh))
+
+    pad_d = 2.0 / k
+    step = 6.0 / k
+
+    def _pair_deficit(ra: Box, rb: Box) -> float:
+        ox = min(ra[0] + ra[2], rb[0] + rb[2]) - max(ra[0], rb[0]) + pad_d
+        oy = min(ra[1] + ra[3], rb[1] + rb[3]) - max(ra[1], rb[1]) + pad_d
+        if ox <= 0.0 or oy <= 0.0:
+            return 0.0
+        return min(ox, oy)
+
+    m = len(tip_specs)
+    for _ in range(max_nudge_steps):
+        rects = [_tip_rect(idx, s_vals[idx]) for idx in range(m)]
+        to_nudge: set[int] = set()
+        for ia in range(m):
+            for ib in range(ia + 1, m):
+                if _box_overlaps_pad(rects[ia], rects[ib], pad_d):
+                    ux_a, uy_a, td_a = tip_specs[ia][3], tip_specs[ia][4], tip_specs[ia][5]
+                    ux_b, uy_b, td_b = tip_specs[ib][3], tip_specs[ib][4], tip_specs[ib][5]
+                    if ux_a * ux_b + uy_a * uy_b > 0.995:
+                        to_nudge.add(ia if td_a > td_b else ib)
+                    else:
+                        ra_next = _tip_rect(ia, s_vals[ia] + step)
+                        rb_next = _tip_rect(ib, s_vals[ib] + step)
+                        ok_a = _in_frame(ra_next)
+                        ok_b = _in_frame(rb_next)
+                        options: list[tuple[float, int, tuple[int, ...]]] = []
+                        if ok_a:
+                            options.append((_pair_deficit(ra_next, rects[ib]), 1, (ia,)))
+                        if ok_b:
+                            options.append((_pair_deficit(rects[ia], rb_next), 1, (ib,)))
+                        if ok_a and ok_b:
+                            options.append((_pair_deficit(ra_next, rb_next), 2, (ia, ib)))
+                        if options:
+                            _, _, chosen = min(options, key=lambda item: (round(item[0], 6), item[1]))
+                            to_nudge.update(chosen)
+        if ext_obs:
+            for ia in range(m):
+                if box is not None:
+                    tb_s = _pill_text_box_screen(_to_screen(rects[ia]), value_font)
+                    if any(_box_overlaps_pad(tb_s, ob, 2.0) for ob in ext_obs):
+                        to_nudge.add(ia)
+                else:
+                    if any(_box_overlaps_pad(rects[ia], ob, pad_d) for ob in ext_obs):
+                        to_nudge.add(ia)
+        if not to_nudge:
+            break
+        moved = False
+        for ia in to_nudge:
+            cand_s = s_vals[ia] + step
+            if _in_frame(_tip_rect(ia, cand_s)):
+                s_vals[ia] = cand_s
+                moved = True
+        if not moved:
+            break
+
+    for idx in range(m):
+        out[tip_specs[idx][0]] = _tip_rect(idx, s_vals[idx])
+    return out
+
+
 def _part_pill_box(
     d: cast.Drawing,
     part: str,
@@ -953,12 +1476,19 @@ def _part_pill_box(
     """Drawing-unit pill rect for an outside part value (shared by renderer, layout check, and reach).
 
     For legacy films (`text_min <= TEXT_MIN`) or non-numbered parts, preserves `_said` exactly.
-    For 48 px films on a numbered part: avoids the digit boxes underneath, prefers directly above
-    the part (or above the member if the member's label occupies the space above the part), else
-    directly below the digit; a value wider than its column sits above the row centred on its part
-    so neighbouring wide values surface an overlap refusal if they truly collide.
+    For 48 px films on a part overlapping a sibling part: anchors beyond its geometric tip.
+    For 48 px films on a numbered part: avoids any drawn digit boxes underneath, prefers directly
+    above the part (or above the member if the member's label occupies the space above the part),
+    else directly below the digits' band; a value wider than its column starts above the row, moves
+    below the row (under the digits' band) when it would collide with one already above, and
+    alternates so on, leaving an overlap to be refused only when neither place is free.
     """
     numbered = _numbered_parts(d) if text_min > TEXT_MIN else []
+    if text_min > TEXT_MIN and k > 0.0 and (part not in numbered or _part_box(d, part) is None) and _tip_anchor(d, part) is not None:
+        return _part_pill_boxes(
+            d, [(part, text)], k, taken_screen, box=box, label_screen_boxes=label_screen_boxes,
+            value_font=value_font, number_font=number_font, text_min=text_min,
+        )[part]
     if text_min <= TEXT_MIN or part not in numbered or k <= 0.0:
         b0 = _said(d, part, text, k, False, value_font=value_font)
         if box is not None:
@@ -974,11 +1504,22 @@ def _part_pill_box(
     tw = len(text) * MONO * value_font / k
     col_w = _part_column_width(d, part, numbered)
     wide_val = tw + 4.0 / k > col_w
-    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font)]
-    digit_bottom_d = d.box[1] + (d.box[3] - cast.PAD) + 1.08 * number_font / k
+    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font, text_min=text_min)]
+    digit_bottom_d = (
+        d.box[1] + (d.box[3] - cast.PAD) + 1.08 * number_font / k
+        if digit_boxes_d
+        else d.box[1] + (d.box[3] - cast.PAD)
+    )
     row_top_d = min(_extent(d, p)[1] for p in numbered)
     member_top_d = d.box[1] + cast.PAD
-    taken_texts = [_pill_text_box_screen(q, value_font) for q in taken_screen]
+    taken_texts = (
+        [_pill_text_box_screen(q, value_font) for q in taken_screen]
+        if box is not None
+        else [
+            (q[0] + 0.5 * value_font / k, q[1] + 0.30 * value_font / k, max(0.0, q[2] - value_font / k), 0.8 * value_font / k)
+            for q in taken_screen
+        ]
+    )
 
     def _to_screen_text(py_d: float) -> Box:
         if box is None:
@@ -1000,9 +1541,12 @@ def _part_pill_box(
                 return False
             if check_taken and any(_box_overlaps_pad(tb_s, q, 2.0) for q in taken_texts):
                 return False
-        elif d.label is not None:
-            _, lx, ly, lw, lh = d.label
-            if _box_overlaps_pad(tb_d, (lx, ly, lw, lh), pad_d):
+        else:
+            if d.label is not None:
+                _, lx, ly, lw, lh = d.label
+                if _box_overlaps_pad(tb_d, (lx, ly, lw, lh), pad_d):
+                    return False
+            if check_taken and any(_box_overlaps_pad(tb_d, q, pad_d) for q in taken_texts):
                 return False
         return True
 
@@ -1010,16 +1554,26 @@ def _part_pill_box(
     y_above_member = min(row_top_d, member_top_d) - 8.0 / k - ph
     y_below_digit = digit_bottom_d + 8.0 / k
 
+    if wide_val:
+        if _fits(y_above_part, check_taken=False):
+            y_above_wide = y_above_part
+        elif abs(y_above_member - y_above_part) > 1e-3 and _fits(y_above_member, check_taken=False):
+            y_above_wide = y_above_member
+        else:
+            y_above_wide = y_above_part
+        wide_cands: list[float] = [y_above_wide, y_below_digit]
+        for py_c in wide_cands:
+            if _fits(py_c, check_taken=True):
+                return (cx - pw / 2.0, py_c, pw, ph)
+        for py_c in wide_cands:
+            if _fits(py_c, check_taken=False):
+                return (cx - pw / 2.0, py_c, pw, ph)
+        return (cx - pw / 2.0, y_above_wide, pw, ph)
+
     cands: list[float] = [y_above_part]
     if abs(y_above_member - y_above_part) > 1e-3:
         cands.append(y_above_member)
     cands.append(y_below_digit)
-
-    if wide_val:
-        for py_c in cands:
-            if _fits(py_c, check_taken=False):
-                return (cx - pw / 2.0, py_c, pw, ph)
-        return (cx - pw / 2.0, y_above_part, pw, ph)
 
     for py_c in cands:
         if _fits(py_c, check_taken=True):
@@ -1058,7 +1612,7 @@ def _part_value_placements(
         p_scale = _part_pose_scale(d, sh, p)
         fits = f_local * k * p_scale >= text_min - 1e-6
         if fits and p in numbered:
-            fits = _inside_box_clear_of_digits(d, p, pb, f_local, txt, box, k, sh, rise, number_font)
+            fits = _inside_box_clear_of_digits(d, p, pb, f_local, txt, box, k, sh, rise, number_font, text_min=text_min)
         out.append(_BoxedPlacement(p, txt, u, pb, fits, f_local if fits else 0.0))
     return out
 
@@ -1097,33 +1651,49 @@ def _least(
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
     number_font = _number_font(text_min)
 
-    def _part_word_box(drw: cast.Drawing, part_p: str, txt: str, scale_k: float) -> Box:
-        if text_min > TEXT_MIN and (pb := _part_box(drw, part_p)) is not None:
-            f_loc = _box_font_size(pb.box, txt)
-            if f_loc * scale_k >= text_min - 1e-6 and (
-                part_p not in _numbered_parts(drw)
-                or _inside_box_clear_of_digits(drw, part_p, pb, f_loc, txt, None, scale_k, None, 0.0, number_font)
-            ):
-                return pb.box
-        if text_min > TEXT_MIN and part_p in _numbered_parts(drw):
-            px_p, py_p, pw_p, _ = _part_pill_box(
-                drw, part_p, txt, scale_k, (), box=None,
+    def _part_word_boxes(drw: cast.Drawing, part_said: dict[str, str], scale_k: float) -> list[Box]:
+        if not part_said:
+            return []
+        if text_min <= TEXT_MIN:
+            return [_said(drw, p, txt, scale_k, value_font=value_font) for p, txt in part_said.items()]
+        numbered_d = _numbered_parts(drw)
+        out_b: list[Box] = []
+        outside_items: list[tuple[str, str]] = []
+        for part_p, txt in part_said.items():
+            if (pb := _part_box(drw, part_p)) is not None:
+                f_loc = _box_font_size(pb.box, txt)
+                if f_loc * scale_k >= text_min - 1e-6 and (
+                    part_p not in numbered_d
+                    or _inside_box_clear_of_digits(drw, part_p, pb, f_loc, txt, None, scale_k, None, 0.0, number_font, text_min=text_min)
+                ):
+                    out_b.append(pb.box)
+                    continue
+            outside_items.append((part_p, txt))
+        if outside_items:
+            pill_map = _part_pill_boxes(
+                drw, outside_items, scale_k, [], box=None,
                 value_font=value_font, number_font=number_font, text_min=text_min,
+                max_nudge_steps=4,
             )
-            tw_p = len(txt) * MONO * value_font / scale_k
-            cx_p = px_p + pw_p / 2.0
-            return (cx_p - tw_p / 2.0 - 2.0 / scale_k, py_p + 0.30 * value_font / scale_k, tw_p + 4.0 / scale_k, 0.8 * value_font / scale_k)
-        return _said(drw, part_p, txt, scale_k, value_font=value_font)
+            for part_p, txt in outside_items:
+                px_p, py_p, pw_p, ph_p = pill_map[part_p]
+                if part_p in numbered_d and (_part_box(drw, part_p) is not None or _tip_anchor(drw, part_p) is None):
+                    tw_p = len(txt) * MONO * value_font / scale_k
+                    cx_p = px_p + pw_p / 2.0
+                    out_b.append((cx_p - tw_p / 2.0 - 2.0 / scale_k, py_p + 0.30 * value_font / scale_k, tw_p + 4.0 / scale_k, 0.8 * value_font / scale_k))
+                else:
+                    out_b.append((px_p, py_p, pw_p, ph_p))
+        return out_b
 
     k = 0.2
     while k < 50:  # one member resting in two parts is there at two times: it never meets itself
         # guests apart from guests, words from words; words are drawn over whatever rests in a part
         placed = [(g[0], b, g) for part, guests in seated.items() for g, b in zip(guests, _seats(d, part, [(g[1], g[2]) for g in guests], k))]
-        word_boxes: list[tuple[str | None, Box]] = [(None, _part_word_box(d, part, text, k)) for part, text in said.items()]
+        word_boxes: list[tuple[str | None, Box]] = [(None, wb) for wb in _part_word_boxes(d, said, k)]
         for _, (bx, by, bw, _), (_, _, _, gd, gsaid) in placed:  # a guest's own words, where it rests
             kg = bw * k / gd.box[2]
             word_boxes += [(None, (bx + (x - gd.box[0]) * kg / k, by + (y - gd.box[1]) * kg / k, w * kg / k, h * kg / k))
-                           for x, y, w, h in (_part_word_box(gd, p, text, kg) for p, text in gsaid.items())]
+                           for x, y, w, h in _part_word_boxes(gd, gsaid, kg)]
         all_boxes: list[tuple[str | None, Box]] = [(g_id, b) for g_id, b, _ in placed] + word_boxes
         if not any(_overlaps(p, q) and (g is None) == (h is None) and (g is None or g != h)
                    for i, (g, p) in enumerate(all_boxes) for h, q in all_boxes[i + 1:]):
@@ -1641,6 +2211,7 @@ def _member_pill_boxes(
         if d.label is not None
         else []
     )
+    outside_items: list[tuple[str, str]] = []
     for part, ptext in part_words.items():
         if not ptext or part not in d.parts:
             continue
@@ -1648,13 +2219,16 @@ def _member_pill_boxes(
             f_loc = _box_font_size(pb.box, ptext)
             if f_loc * k >= text_min - 1e-6 and (
                 part not in numbered
-                or _inside_box_clear_of_digits(d, part, pb, f_loc, ptext, box, k, None, 0.0, number_font)
+                or _inside_box_clear_of_digits(d, part, pb, f_loc, ptext, box, k, None, 0.0, number_font, text_min=text_min)
             ):
                 continue
-        sx1, sy1, sw1, sh1 = _part_pill_box(
-            d, part, ptext, k, taken, box=box, label_screen_boxes=label_sboxes,
-            value_font=value_font, number_font=number_font, text_min=text_min,
-        )
+        outside_items.append((part, ptext))
+    pill_map = _part_pill_boxes(
+        d, outside_items, k, taken, box=box, label_screen_boxes=label_sboxes,
+        value_font=value_font, number_font=number_font, text_min=text_min,
+    )
+    for part, _ in outside_items:
+        sx1, sy1, sw1, sh1 = pill_map[part]
         b1: Box = (box[0] + (sx1 - d.box[0]) * k, box[1] + (sy1 - d.box[1]) * k, sw1 * k, sh1 * k)
         taken.append(b1)
         out.append(b1)
@@ -1665,17 +2239,15 @@ def _member_pill_boxes(
             pw = (len(vtext) * MONO + 1.0) * value_font
             ph = 1.5 * value_font
             out.append((box[0] + box[2] / 2.0 - pw / 2.0, box[1] + box[3] + 14.0, pw, ph))
-    numbered = [p for p in d.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
-    if len(numbered) > 1:
-        for p in numbered:
-            nx_p, _, nw_p, _ = _extent(d, p)
-            num_m = re.search(r"\d+$", p)
-            if num_m is None:
-                continue
-            tx = box[0] + (nx_p - d.box[0] + nw_p / 2.0) * k
-            ty = box[1] + (d.box[3] - cast.PAD) * k + number_font
-            tw = len(num_m[0]) * MONO * number_font
-            out.append((tx - tw / 2.0, ty - 0.72 * number_font, tw, 0.8 * number_font))
+    for p in _shown_numbered_parts(d, k, text_min):
+        nx_p, _, nw_p, _ = _extent(d, p)
+        num_m = re.search(r"\d+$", p)
+        if num_m is None:
+            continue
+        tx = box[0] + (nx_p - d.box[0] + nw_p / 2.0) * k
+        ty = box[1] + (d.box[3] - cast.PAD) * k + number_font
+        tw = len(num_m[0]) * MONO * number_font
+        out.append((tx - tw / 2.0, ty - 0.72 * number_font, tw, 0.8 * number_font))
     return out
 
 
@@ -2630,6 +3202,7 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                             label_sboxes.append(sb_lbl)
                             add_text("label", a.id, box, sb_lbl, lf * scale_m)
 
+                outside_pls: list[_BoxedPlacement] = []
                 for pl in _part_value_placements(a, t, d, box, tl.text_min, sh):
                     part, ptext, pu_in = pl.part, pl.text, pl.u
                     pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
@@ -2660,22 +3233,29 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                             scale_pv = math.sqrt(abs(m_pv[0] * m_pv[3] - m_pv[1] * m_pv[2]))
                             add_text("part_value", f"{a.id}.{part}", box, _transform_box(m_pv, lbox_pv), f_pv * scale_pv)
                         continue
-                    px_box = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
-                    sx, sy, sw, sh_b = _part_pill_box(
-                        d, part, ptext, k, taken, box=box, label_screen_boxes=label_sboxes,
-                        value_font=value_font, number_font=number_font, text_min=tl.text_min,
-                    )
-                    taken.append(px_box((sx, sy, sw, sh_b)))
-                    pcx = box[0] + (sx + sw / 2 - d.box[0]) * k
-                    pcy = box[1] + (sy - d.box[1]) * k
-                    if o * pu_in > 0.05:
-                        ph = value_font * 1.5
-                        tw = len(ptext) * MONO * value_font
-                        ty = pcy + ph * 0.68
-                        add_text("part_value", f"{a.id}.{part}", box, (pcx - tw / 2, ty - 0.72 * value_font, tw, 0.8 * value_font), float(value_font))
+                    outside_pls.append(pl)
 
-                numbered = [p for p in d.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
-                for p in numbered if len(numbered) > 1 else ():
+                if outside_pls:
+                    pill_map_chk = _part_pill_boxes(
+                        d, [(pl.part, pl.text) for pl in outside_pls], k, taken, box=box,
+                        label_screen_boxes=label_sboxes, value_font=value_font,
+                        number_font=number_font, text_min=tl.text_min,
+                    )
+                    for pl in outside_pls:
+                        part, ptext, pu_in = pl.part, pl.text, pl.u
+                        pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
+                        o = rest if "strong" in tl.look.ways and point and pu <= 0 else op
+                        sx, sy, sw, sh_b = pill_map_chk[part]
+                        taken.append((box[0] + (sx - d.box[0]) * k, box[1] + (sy - d.box[1]) * k, sw * k, sh_b * k))
+                        pcx = box[0] + (sx + sw / 2 - d.box[0]) * k
+                        pcy = box[1] + (sy - d.box[1]) * k
+                        if o * pu_in > 0.05:
+                            ph = value_font * 1.5
+                            tw = len(ptext) * MONO * value_font
+                            ty = pcy + ph * 0.68
+                            add_text("part_value", f"{a.id}.{part}", box, (pcx - tw / 2, ty - 0.72 * value_font, tw, 0.8 * value_font), float(value_font))
+
+                for p in _shown_numbered_parts(d, k, tl.text_min):
                     nx_p, ny_p, nw_p, nh_p = _extent(d, p)
                     lit = point is not None and (point[0] == p or bool(tl.look.ways) and any(
                         q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))
@@ -3040,8 +3620,12 @@ def _stage_base(
         out: dict[str, float] = {}
         for a in drawn:
             d, part_words = drawings[instances[a].member], said(a, until)
-            if skip_numbered_values and text_min > TEXT_MIN and (numbered_d := _numbered_parts(d)):
-                part_words = {p: v for p, v in part_words.items() if p not in numbered_d}
+            if skip_numbered_values and text_min > TEXT_MIN:
+                numbered_d = _numbered_parts(d)
+                part_words = {
+                    p: v for p, v in part_words.items()
+                    if p not in numbered_d and _tip_anchor(d, p) is None
+                }
             seated: dict[str, list[_SeatedGuest]] = {
                 str(dock.part) if dock.part is not None else "": [
                     (g, *guest(g), drawings[instances[g].member], said(g, until))
@@ -3308,6 +3892,8 @@ def _stage_base(
             k_est = max(MEMBER_MIN, need.get(a, 0.0)) / d_a.box[2]
             ov = 0.0
             numbered_a = _numbered_parts(d_a)
+            taken_est: list[Box] = []
+            outside_est: list[tuple[str, str]] = []
             for part_p, ptext in said(a, until_t).items():
                 if not ptext or part_p not in d_a.parts:
                     continue
@@ -3315,17 +3901,21 @@ def _stage_base(
                     f_loc = _box_font_size(pb.box, ptext)
                     if f_loc * k_est >= text_min - 1e-6 and (
                         part_p not in numbered_a
-                        or _inside_box_clear_of_digits(d_a, part_p, pb, f_loc, ptext, None, k_est, None, 0.0, number_font)
+                        or _inside_box_clear_of_digits(d_a, part_p, pb, f_loc, ptext, None, k_est, None, 0.0, number_font, text_min=text_min)
                     ):
                         continue
-                _, sy, _, sh = _part_pill_box(
-                    d_a, part_p, ptext, k_est, (), box=None,
-                    value_font=value_font, number_font=number_font, text_min=text_min,
-                )
+                outside_est.append((part_p, ptext))
+            pill_map_est = _part_pill_boxes(
+                d_a, outside_est, k_est, taken_est, box=None,
+                value_font=value_font, number_font=number_font, text_min=text_min,
+            )
+            for part_p, _ in outside_est:
+                sx, sy, sw, sh = pill_map_est[part_p]
+                taken_est.append((sx, sy, sw, sh))
                 bot_ov = (sy + sh - (d_a.box[1] + d_a.box[3])) * k_est
                 if bot_ov > 0.0:
                     ov = max(ov, bot_ov + 6.0)
-            if numbered_a:
+            if _shown_numbered_parts(d_a, k_est, text_min):
                 num_ov = number_font * 1.1 - cast.PAD * k_est
                 if num_ov > 0.0:
                     ov = max(ov, num_ov + 4.0)
@@ -4487,13 +5077,14 @@ def _reach(
     label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
     number_font = _number_font(text_min)
     taken_r: list[Box] = []
-    for pl in _part_value_placements(a, t, d, box, text_min, sh or None):
-        if pl.inside:
-            continue
-        x, y, w, h = _part_pill_box(
-            d, pl.part, pl.text, k, taken_r, box=box, label_screen_boxes=label_sboxes,
-            value_font=value_font, number_font=number_font, text_min=text_min,
-        )
+    outside_r = [pl for pl in _part_value_placements(a, t, d, box, text_min, sh or None) if not pl.inside]
+    pill_map_r = _part_pill_boxes(
+        d, [(pl.part, pl.text) for pl in outside_r], k, taken_r, box=box,
+        label_screen_boxes=label_sboxes, value_font=value_font,
+        number_font=number_font, text_min=text_min,
+    )
+    for pl in outside_r:
+        x, y, w, h = pill_map_r[pl.part]
         sb_r: Box = (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
         taken_r.append(sb_r)
         box = _union(box, sb_r)
@@ -5007,6 +5598,23 @@ def _pieces(a: Actor, d: cast.Drawing) -> dict[str, float]:
     return out
 
 
+def _dock_depth(a: Actor, t: float, byid: dict[str, Actor]) -> int:
+    """Nesting depth of `a`'s resting host chain at `t` (0 at home, 1 on a host, 2 on a guest, ...)."""
+    depth = 0
+    cur: Actor | None = a
+    while cur is not None and depth < 16:
+        target = _docked_to(cur, t)
+        if target is not None:
+            host_id = str(target.host)
+        elif d_str := docked(cur, t):
+            host_id = d_str.split(".", 1)[0]
+        else:
+            break
+        depth += 1
+        cur = byid.get(host_id)
+    return depth
+
+
 def scene(timeline: Timeline, t: float) -> list[tuple[Actor, Box, float]]:
     """Everyone visible at time t: (actor, box, opacity), back to front. What `frame` draws and tests measure."""
     byid = {a.id: a for a in timeline.tracks}
@@ -5017,6 +5625,8 @@ def scene(timeline: Timeline, t: float) -> list[tuple[Actor, Box, float]]:
             target = _docked_to(a, t)
             host = byid.get(str(target.host)) if target is not None else None
             out.append((a, place(a, t), p * max(light(a, t), light(host, t) if host else 0.0)))
+    if timeline.text_min > TEXT_MIN:
+        return sorted(out, key=lambda e: _dock_depth(e[0], t, byid))
     return sorted(out, key=lambda e: _docked_to(e[0], t) is not None)  # members resting in another are drawn over it
 
 
@@ -5249,6 +5859,30 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -
             + "".join(out) + "</svg>")
 
 
+_CLOSED_SHAPE = re.compile(r"<(rect|ellipse|polygon|path)\b([^>]*?)/>")
+
+
+def _knockout_svg(svg: str, paper: str) -> str:
+    """Make every closed shape in a paper-coloured silhouette opaque in `paper` so a host's
+    outline underneath never bleeds through a resting guest (even when dimmed or unfilled)."""
+    def _fill_closed(m: re.Match[str]) -> str:
+        tag, attrs = m.group(1), m.group(2)
+        if 'stroke-opacity="' in attrs:
+            return m.group(0)
+        if tag == "path":
+            dm = re.search(r'\bd="([^"]*)"', attrs)
+            if dm is None or not re.search(r"[Zz]", dm.group(1)):
+                return m.group(0)
+        if 'fill="none"' in attrs:
+            attrs = attrs.replace('fill="none"', f'fill="{paper}"', 1)
+        elif 'fill="' not in attrs:
+            attrs = f'{attrs} fill="{paper}"'
+        if 'stroke="none"' in attrs:
+            attrs = attrs.replace('stroke="none"', f'stroke="{paper}"', 1)
+        return f"<{tag}{attrs}/>"
+    return _CLOSED_SHAPE.sub(_fill_closed, svg.replace('stroke="none"', f'stroke="{paper}"'))
+
+
 def _member(
     a: Actor,
     t: float,
@@ -5306,12 +5940,25 @@ def _member(
         return cast.svg(drw, sh, lk)
 
     cut = ""
-    if look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
-        ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
-        cut = _draw_svg(d, ground, hs_arg=hide_shapes or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
     shown = presence(a, t)
     held = lambda svg, o: _held(svg, o / shown if shown > 0 else 1.0, look)
-    out = [f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None), rest)}</g>']
+    out: list[str] = []
+    is_docked = bool(docked(a, t)) or _docked_to(a, t) is not None
+    if text_min > TEXT_MIN and is_docked:
+        ground = dataclasses.replace(
+            look,
+            fill="solid",
+            shadow=0.0,
+            stroke=CUT / k if look.fill == "flat" else look.stroke,
+            colours={c: look.colours["paper"] for c in look.colours},
+        )
+        ko = _knockout_svg(_draw_svg(d, ground, hs_arg=hide_shapes or None), look.colours["paper"])
+        if shown > 0.0:
+            out.append(f'<g opacity="{shown:.3f}" transform="{at}">{ko}</g>')
+    elif look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
+        ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
+        cut = _draw_svg(d, ground, hs_arg=hide_shapes or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
+    out.append(f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None), rest)}</g>')
     col, under = look.colours, "underline" in look.ways
     if point:
         part, u = point
@@ -5336,16 +5983,16 @@ def _member(
             if op * u > 0:
                 out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}", text_min=text_min)}</g>')
     label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
-    for pl in placements:  # over everything, so what comes to rest never covers them
-        if pl.inside:
-            continue
+    outside_mem = [pl for pl in placements if not pl.inside]
+    pill_map_mem = _part_pill_boxes(
+        d, [(pl.part, pl.text) for pl in outside_mem], k, taken, box=box,
+        label_screen_boxes=label_sboxes, value_font=value_font,
+        number_font=number_font, text_min=text_min,
+    )
+    for pl in outside_mem:  # over everything, so what comes to rest never covers them
         part, text, u = pl.part, pl.text, pl.u
-        px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
-        x, y, w, h = _part_pill_box(
-            d, part, text, k, taken, box=box, label_screen_boxes=label_sboxes,
-            value_font=value_font, number_font=number_font, text_min=text_min,
-        )
-        taken.append(px((x, y, w, h)))
+        x, y, w, h = pill_map_mem[part]
+        taken.append((box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
         pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
         o = rest if "strong" in look.ways and point and pu <= 0 else op  # words of a part not pointed at: held back
@@ -5356,7 +6003,7 @@ def _member(
                                _drawn(a.points, part, t), f"{a.id}.{part}")
         if pill:
             (out if top is None else top).append(pill)
-    for p in numbered:  # "bucket three" can be seen to be bucket three
+    for p in _shown_numbered_parts(d, k, text_min):  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and (point[0] == p or bool(look.ways) and any(  # with the ways: every part pointed at
             q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))

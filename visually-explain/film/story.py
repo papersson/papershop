@@ -182,13 +182,13 @@ REFUSAL_IDS: dict[str, str] = {
     "outside_canvas": "A drawing shape, label, or diagram text extends outside its canvas or frame.",
     "overfull": "A beat, window, drawing, diagram, or light direction exceeds its item or density limit.",
     "part_pose_clash": "A cast member declares the same name as both a part and a pose.",
-    "quoted_contents": "A cast line quotes more than one phrase in its description.",
     "sentence_too_long": "A sentence exceeds the maximum word count.",
     "title_card_too_long": "A title card exceeds the word or pixel width limit.",
     "too_few_members": "The plan declares fewer cast members than the minimum.",
     "too_many_directions": "A sentence has more directions than the maximum allowed.",
     "too_many_members": "The plan declares more drawn cast members, code blocks, or windows than the maximum.",
     "too_many_new_parts": "A redo asks for more new diagram parts than the limit.",
+    "too_many_quotes": "A cast line quotes more than one phrase in its description.",
     "unasked_new_part": "A diagram addition includes an element or id that was not asked for.",
     "unknown_application": "A window or diagram names an unsupported application type.",
     "unknown_colour": "A diagram element or tint direction names an unknown colour.",
@@ -398,7 +398,7 @@ def parse_plan(
 ) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused.
-    `on_disk=True` skips `unquoted_words` and `quoted_contents` so existing plans already on disk keep loading."""
+    `on_disk=True` skips `unquoted_words` and `too_many_quotes` so existing plans already on disk keep loading."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
     c_refusals: list[Refusal] = []
     lines = text.splitlines()
@@ -464,7 +464,7 @@ def parse_plan(
                         f"`{cid}` quotes {len(phrases)} phrases: quote only the words the member itself always "
                         f"shows (its name or text); what its parts hold is written by the chapters as values, "
                         f"e.g. `> {cid}.{parts[0]} ({phrases[0]})`, and belongs in the X line.",
-                        "quoted_contents",
+                        "too_many_quotes",
                     )
                 )
             elif text_min is not None:

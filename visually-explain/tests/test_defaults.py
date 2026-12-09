@@ -1142,8 +1142,11 @@ def test_stage_refuses_unlabelled_long_value_overflowing_frame_at_48_px() -> Non
     assert "The value on `space` cannot fit in the frame at 48 px" in exc.value.reason
 
 
-def test_stage_refuses_overlapping_numbered_part_numbers_at_48_px() -> None:
-    """Finding 4: vertically stacked numbered parts whose bottom digits overlap at 48 px are refused."""
+def test_stage_suppresses_overlapping_numbered_part_numbers_at_48_px() -> None:
+    """In 48 px films (`floor.txt`), when a member's own automatic digits cannot all be set apart at
+    the floor size (e.g. vertically stacked numbered parts), the stage draws none of that member's
+    digits and refuses nothing, and `sync` reads the same decision; legacy mode (`text_min=TEXT_MIN`)
+    still draws them unchanged."""
     plan = story.Plan(
         "t", "r", "x 1", "paper",
         {"row": story.Member("row", "a stacked row", ("bucket_0", "bucket_1"), ("empty", "lit"), "medium")},
@@ -1154,10 +1157,19 @@ def test_stage_refuses_overlapping_numbered_part_numbers_at_48_px() -> None:
     ch = story.Chapter(1, ("one",), (
         _sent("The stacked buckets appear.", 0, Pose(_inst("row"), PoseName("empty"), cue=0)),
     ))
-    with pytest.raises(story.Refusal) as exc:
-        stage.stage(ch, plan, drawings, [_speak(ch.sentences[0])], LOOK, text_min=stage.FLOOR)
-    assert exc.value.id == "unreadable_text"
-    assert "The numbers on `row.bucket_0` and `row.bucket_1` overlap at 48 px" in exc.value.reason
+    sp = [_speak(ch.sentences[0])]
+    tl = stage.stage(ch, plan, drawings, sp, LOOK, text_min=stage.FLOOR)
+    t_mid = (tl.sentences[0][0] + tl.sentences[0][1]) / 2.0
+    texts = lint.read(stage.frame(tl, drawings, round(t_mid * stage.FPS)))[0]
+    assert not any(txt in ("0", "1") for txt, *_ in texts), texts
+    seen = lint.Seen(plan, ch, tl, drawings, spoken=sp)
+    assert not any(txt in ("0", "1") for txt, _ in sync._visible_text_entries_at(seen, t_mid))
+
+    # Legacy mode (no floor.txt) still draws the digits unchanged.
+    tl_leg = stage.stage(ch, plan, drawings, sp, LOOK, text_min=stage.TEXT_MIN)
+    t_leg = (tl_leg.sentences[0][0] + tl_leg.sentences[0][1]) / 2.0
+    texts_leg = lint.read(stage.frame(tl_leg, drawings, round(t_leg * stage.FPS)))[0]
+    assert {"0", "1"} <= {txt for txt, *_ in texts_leg}, texts_leg
 
 
 def test_stage_refuses_crowded_beat_at_48_px_and_advises_removing_things() -> None:
@@ -3315,13 +3327,33 @@ pose probed | bucket_1 y=-18 s=1.15 s=accent
     vis_b = sync._visible_texts_at(seen_b, t_b_end)
     assert "50" in vis_b and "23" in vis_b
 
-    # 3. Two wide values on neighbouring slots truly collide and give the new repair message
-    ch_collide = story.Chapter(1, ("Two wide values collide.",), (
+    # 3a. Two wide values on neighbouring slots alternate above and below (under the digits' band)
+    ch_two_wide = story.Chapter(1, ("Two wide values alternate.",), (
         _sent(
             "Neighbouring slots both hold long chains.",
             0,
             Light(_inst("slots"), PartName("slot_5"), "dog:4 owl:9", cue=0),
             Light(_inst("slots"), PartName("slot_6"), "cat:1 fox:2", cue=2),
+        ),
+    ))
+    sp_two = [_speak(s) for s in ch_two_wide.sentences]
+    tl_two = stage.stage(ch_two_wide, plan, drawings, sp_two, lk, text_min=stage.FLOOR)
+    _assert_48px_sampled_frames(tl_two, drawings, "two_wide_alternate")
+    t_two = tl_two.sentences[0][1] - 0.05
+    two_texts = lint.read(stage.frame(tl_two, drawings, round(t_two * stage.FPS)))[0]
+    y_above = next(x[2] for x in two_texts if x[0] == stage._thin("dog:4 owl:9"))
+    y_below = next(x[2] for x in two_texts if x[0] == stage._thin("cat:1 fox:2"))
+    y_digit = next(x[2] for x in two_texts if x[0] == "6")
+    assert y_above < y_digit < y_below, (y_above, y_digit, y_below)
+
+    # 3b. Three mutually colliding wide values refuse with T5's message when neither place is free
+    ch_collide = story.Chapter(1, ("Three wide values collide.",), (
+        _sent(
+            "Three neighbouring slots all hold long chains.",
+            0,
+            Light(_inst("slots"), PartName("slot_4"), "ant:3 bee:5 cod:6", cue=0),
+            Light(_inst("slots"), PartName("slot_5"), "dog:4 owl:9 elk:7", cue=1),
+            Light(_inst("slots"), PartName("slot_6"), "cat:1 fox:2 bat:8", cue=2),
         ),
     ))
     sp_col = [_speak(s) for s in ch_collide.sentences]
@@ -3344,4 +3376,950 @@ pose probed | bucket_1 y=-18 s=1.15 s=accent
     assert stage._part_pill_box(
         drawings["slots"], "slot_6", "eel", k_leg, (), box=box_leg, text_min=stage.TEXT_MIN,
     ) == stage._said(drawings["slots"], "slot_6", "eel", k_leg, False, value_font=stage.VALUE_FONT)
+
+
+def test_t8_suppressed_digits_and_alternating_wide_row_values_from_hash_table_runs() -> None:
+    """Brief T8 items 2 & 3 on fixtures cut from `films-4/hash-table/` and `logs/hash-table-gave-up-4/`:
+    1. `films-4` ch1 (`entries` with vertically stacked `entry_1..entry_3`): previously refused three
+       times for overlapping `entries.entry_1`/`entry_2` numbers; now stages cleanly at 48 px with
+       none of `entries`'s digits drawn (and `sync` sees none), while `table`'s horizontal digits
+       `0..7` still render; without `floor.txt`, `entries` renders its digits unchanged.
+    2. `films-4` ch2 (line 19) and `gave-up-4` ch2 (line 15): previously refused for `table.slot_4`
+       and `table.slot_6` overlapping at 48 px; now stage cleanly with `slot_4` above the row and
+       `slot_6` below the row (under the digits' band) whenever they would collide horizontally.
+    3. `gave-up-4` ch2 (line 10): no longer refused for `table.slot_4`/`table.slot_6` overlap;
+       refused only for the separate real overlap between `table.slot_6` and `lookup_code`.
+    4. Three alternating wide values (`slot_1`, `slot_3`, `slot_5`) alternate above / below / above;
+       three mutually colliding wide values (`slot_4`, `slot_5`, `slot_6`) refuse with T5's message.
+    """
+    from test_ways import BEFORE, digest
+
+    # --- 1. films-4/hash-table fixture ---
+    films4_plan_txt = """\
+T How does a hash table find a key without looking at every entry?
+R A hash table runs the key through a hash function to get a slot number, then looks only in that slot, comparing keys there.
+X The toy hash function adds each letter's place in the alphabet (a=1 … z=26) and takes the total mod 8, over a table of 8 slots numbered 0 to 7. Three entries: "kiwi" 7 totals 11+9+23+9 = 52, 52 mod 8 = slot 4. "pear" 2 totals 16+5+1+18 = 40, 40 mod 8 = slot 0. "fig" 3 totals 6+9+7 = 22, 22 mod 8 = slot 6. Looking up "fig" the slow way compares kiwi, pear, then fig, which is 3 comparisons, and it grows with every entry added. Looking it up by hash goes straight to slot 6, which is 1 comparison. Then "plum" 5 totals 16+12+21+13 = 62, 62 mod 8 = slot 6, the same slot as "fig". Slot 6 now holds fig 3 and plum 5, in that order. Looking up "plum" goes to slot 6, compares fig (no match), then plum (match), and returns 5.
+L | technical, quiet
+C entries | the stored entries in the order they were added | entry_1, entry_2, entry_3 | plain, scanning, found | medium
+C key | a plain labelled box holding the key being looked up | word | plain, lit | small
+C index | a plain labelled box holding the slot number the hash function returned | number | plain, lit | small
+C table | the hash table, a row of eight plain boxes numbered 0 to 7 | slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | empty, filled, lit | wide
+K slot_code python
+ def slot(key):
+ total = 0
+ for ch in key:
+ total += ord(ch) - 96
+ return total % 8
+H 1 A hash table runs the key through a hash function to get a slot number and goes straight to that slot instead of scanning the entries. | hash table, hash function | opens: entries | closes: table
+H 2 When two keys hash to the same slot, that slot holds both and only those few are compared. | collision, bucket | opens: table | closes: table
+"""
+    entries_txt = """\
+part entries pivot 108 102
+ rect 30 16 156 170 r6 f=accent2
+ part entry_1 pivot 109 48 hidden
+  rect 42 26 134 44 r4
+ end
+ part entry_2 pivot 109 102 hidden
+  rect 42 80 134 44 r4
+ end
+ part entry_3 pivot 109 156 hidden
+  rect 42 134 134 44 r4
+ end
+ part pointer pivot 22 48
+  line 10 48 30 48
+  poly 36 48 26 42 26 54 f=accent2
+ end
+end
+pose plain
+pose scanning | pointer y=54
+pose found | pointer y=108 | entry_1 o=1 | entry_2 o=1 | entry_3 o=1 s=accent
+"""
+    key_txt = "part word pivot 100 100\n rect 22 62 156 76 r6 f=accent2 s=ink\n label 34 72 132 56\nend\npose plain\npose lit | word s=1.1 s=accent\n"
+    index_txt = (
+        "part index pivot 100 100\n rect 20 50 160 100 r6 f=accent2 s=ink\n"
+        " part number pivot 100 100\n  rect 34 62 132 76 r4 s=ink\n  label 40 68 120 64\n end\nend\n"
+        "pose plain\npose lit | number s=accent s=1.1\n"
+    )
+    table_f4_txt = (
+        "rect 12 14 296 134 r6 f=accent2 s=ink\n"
+        + "".join(
+            f"part slot_{i} pivot {31 + 37 * i} 60\n rect {14 + 37 * i} 22 34 76 r4 s=muted\nend\n"
+            for i in range(8)
+        )
+        + "line 14 104 307 104 s=muted\nlabel 20 106 280 40\n"
+        + "pose empty\npose filled | slot_0 s=ink y=-4 | slot_4 s=ink y=-4 | slot_6 s=ink y=-4\n"
+        + "pose lit | slot_0 s=ink | slot_4 s=ink | slot_6 s=accent y=-8\n"
+    )
+    plan_f4 = story.parse_plan(films4_plan_txt, 2, text_min=stage.FLOOR)
+    lk_f4 = cast.look(plan_f4)
+
+    def _parse_allow_weak(txt: str, member: story.Member) -> cast.Drawing:
+        try:
+            return cast.parse_drawing(txt, member)
+        except story.Refusal as exc:
+            assert exc.drawing is not None
+            return exc.drawing
+
+    drawings_f4 = {
+        "entries": _parse_allow_weak(entries_txt, plan_f4.cast["entries"]),
+        "key": _parse_allow_weak(key_txt, plan_f4.cast["key"]),
+        "index": _parse_allow_weak(index_txt, plan_f4.cast["index"]),
+        "table": _parse_allow_weak(table_f4_txt, plan_f4.cast["table"]),
+    }
+
+    # films-4 ch1 repair (line 15): previously refused on overlapping entries.entry_1/entry_2 digits
+    ch1_f4_txt = """\
+B Three entries, and a table that finds one without looking at all of them.
+S A *hash table* finds a key without looking at every entry.
+> entries.plain @entry
+S Scanning them one by one gets slower with every entry we add.
+> entries.scanning @one
+S Looking up fig that way means comparing kiwi, then pear, then fig.
+> entries.found @fig
+
+B The key goes through a function first.
+S Say we want fig.
+> entries.exit
+> key.plain (fig) @fig
+S We run the key through a *hash function*, code that turns any key into a number.
+> slot_code.type 1-5 @hash
+S This one adds each letter's place in the alphabet.
+> slot_code.mark 4 @adds
+S Then it keeps the remainder after dividing by eight.
+> slot_code.mark 5 @remainder
+S The same key always gives the same number.
+> key.lit @same
+
+B The number is a slot.
+S For fig, that comes out as six.
+> index.lit (6) @six
+S That number is where fig lives.
+> index.plain @lives
+S Slot six, in a table of eight slots.
+> table.slot_6 (fig 3) @six#2
+S Kiwi and pear were filed the same way, into slots four and zero.
+> table.slot_4 (kiwi 7) @four
+> table.slot_0 (pear 2) @zero
+
+B We skip the scan.
+S So we go straight to slot six.
+> table.lit @six#3
+S Fig is sitting right there.
+> key.lit @Fig
+S We never search for it. We work out where it has to be.
+> index.plain @work
+S One comparison, instead of three.
+> index.lit @One
+S Every lookup does the same small job, however many entries we add.
+> table.filled @Every
+"""
+    ch1_f4 = story.parse_chapter(ch1_f4_txt, plan_f4, 1, text_min=stage.FLOOR)
+    sp1_f4 = [_speak(s) for s in ch1_f4.sentences]
+    tl1_f4 = stage.stage(ch1_f4, plan_f4, drawings_f4, sp1_f4, lk_f4, text_min=stage.FLOOR)
+    stage.check_timeline(tl1_f4, ch1_f4, plan_f4, drawings_f4, sp1_f4, text=ch1_f4_txt)
+    assert sync.chapter_refusals(tl1_f4, ch1_f4, plan_f4, drawings_f4, sp1_f4, text=ch1_f4_txt) == []
+    _assert_48px_sampled_frames(tl1_f4, drawings_f4, "t8_films4_ch1_entries")
+    # Beat 1: entries draws zero digits, and sync reports zero digits for entries
+    t_b1 = (tl1_f4.sentences[0][0] + tl1_f4.sentences[0][1]) / 2.0
+    b1_texts = lint.read(stage.frame(tl1_f4, drawings_f4, round(t_b1 * stage.FPS)))[0]
+    assert not any(x[0] in ("1", "2", "3") for x in b1_texts), b1_texts
+    seen1_f4 = lint.Seen(plan_f4, ch1_f4, tl1_f4, drawings_f4, spoken=sp1_f4)
+    assert not any(txt in ("1", "2", "3") for txt, _ in sync._visible_text_entries_at(seen1_f4, t_b1))
+    # Beat 3: table's 8 horizontal digits 0..7 are still drawn
+    t_b3 = tl1_f4.sentences[11][1] - 0.05
+    b3_words = {x[0] for x in lint.read(stage.frame(tl1_f4, drawings_f4, round(t_b3 * stage.FPS)))[0]}
+    assert {str(i) for i in range(8)} <= b3_words, b3_words
+
+    # Legacy mode without floor.txt: entries still draws digits 1, 2, 3 unchanged, and pinned hash film unchanged
+    tl1_leg = stage.stage(ch1_f4, plan_f4, drawings_f4, sp1_f4, lk_f4, text_min=stage.TEXT_MIN)
+    t_b1_leg = (tl1_leg.sentences[0][0] + tl1_leg.sentences[0][1]) / 2.0
+    b1_leg_words = {x[0] for x in lint.read(stage.frame(tl1_leg, drawings_f4, round(t_b1_leg * stage.FPS)))[0]}
+    assert {"1", "2", "3"} <= b1_leg_words, b1_leg_words
+    assert digest("hash") == BEFORE["hash"]
+
+    # films-4 ch2 (line 19): previously refused on table.slot_4 / table.slot_6 overlap
+    ch2_f4_19_txt = """\
+B Fig is one entry.
+S Fig hashes to six, and we find it right there.
+> key.plain (fig)
+> index.plain (6) @six
+S Kiwi sits in slot four, and pear sits in slot zero.
+> table.slot_4 (kiwi 7)
+S Fig waits in slot six, all by itself.
+> table.slot_6 (fig 3)
+B Plum lands in the same slot.
+S Now we add plum, and the hash function sends it to slot six as well.
+> key.plain (plum)
+> slot_code.mark 5 @six
+S That's a *collision*: two different keys, one slot.
+> table.slot_6 @collision
+S The table doesn't turn plum away, and it doesn't overwrite fig.
+> hold
+S Slot six holds both, in the order they arrived, and we call that a *bucket*.
+> table.slot_6 (fig 3, plum 5) @both
+S Two entries is a tiny crowd to check.
+> index.lit
+B Looking inside the bucket.
+S Look up plum, and we jump straight to slot six.
+> key.lit (plum)
+S Slot six is the only place plum could be.
+> table.lit
+S Fig comes first. It isn't plum, so we move on.
+> table.slot_6 @fig
+S Then plum matches, and we get back five.
+> key.lit (plum 5) @five
+S The hash function narrows the search to one slot, and the bucket finishes the job.
+> hold
+S Plum took two comparisons, and kiwi and pear were never touched.
+> table.slot_0 (pear 2) @pear
+"""
+    ch2_f4_19 = story.parse_chapter(ch2_f4_19_txt, plan_f4, 2, text_min=stage.FLOOR)
+    sp2_f4_19 = [_speak(s) for s in ch2_f4_19.sentences]
+    tl2_f4_19 = stage.stage(ch2_f4_19, plan_f4, drawings_f4, sp2_f4_19, lk_f4, text_min=stage.FLOOR)
+    stage.check_timeline(tl2_f4_19, ch2_f4_19, plan_f4, drawings_f4, sp2_f4_19, text=ch2_f4_19_txt)
+    assert sync.chapter_refusals(tl2_f4_19, ch2_f4_19, plan_f4, drawings_f4, sp2_f4_19, text=ch2_f4_19_txt) == []
+    _assert_48px_sampled_frames(tl2_f4_19, drawings_f4, "t8_films4_ch2_line19")
+    # Sentence 7: kiwi 7 sits above the row, fig 3, plum 5 sits below the row under the digits' band
+    t_s7 = tl2_f4_19.sentences[6][1] - 0.05
+    s7_texts = lint.read(stage.frame(tl2_f4_19, drawings_f4, round(t_s7 * stage.FPS)))[0]
+    y_kiwi = next(x[2] for x in s7_texts if x[0] == "kiwi 7")
+    y_bucket = next(x[2] for x in s7_texts if x[0] == "fig 3, plum 5")
+    y_d6 = next(x[2] for x in s7_texts if x[0] == "6" and x[2] > 600.0)
+    assert y_kiwi < y_d6 < y_bucket, (y_kiwi, y_d6, y_bucket)
+
+    # --- 2. logs/hash-table-gave-up-4 fixture ---
+    gu4_plan_txt = """\
+T How does a hash table find a key without looking at every entry?
+R A hash table runs the key through a hash function to get a slot number, jumps straight to that slot, and compares keys only among the few entries stored there.
+X The hash function adds each letter's place in the alphabet (a=1 … z=26), and the table has 8 slots, numbered 0 to 7, so the slot is the sum mod 8. "pear" is 16+5+1+18 = 40, and 40 mod 8 = 0, so it is stored as pear 3 in slot 0. "kiwi" is 11+9+23+9 = 52, and 52 mod 8 = 4, so it is stored as kiwi 7 in slot 4. "fig" is 6+9+7 = 22, and 22 mod 8 = 6, so it is stored as fig 2 in slot 6. Chapter 1 looks up "kiwi": slot 4 holds kiwi 7, found in one jump. Scanning the slots from 0 would pass slot 0 and the empty slots 1 to 3 first. Then "plum" is added: 16+12+21+13 = 62, and 62 mod 8 = 6, the same slot as fig, so slot 6 now holds fig 2 then plum 9. Chapter 2 looks up "plum": it jumps to slot 6, compares "fig" (not equal), compares "plum" (equal), and returns 9.
+L | cool, technical
+C key_kiwi | the key being looked up | word | waiting, hashed | small
+C key_plum | the second key being looked up, which lands in an occupied slot | word | waiting, hashed | small
+C hash_fn | the hash function | input, sum, output | idle, lit | medium
+C table | the hash table, a row of eight plain boxes, slots 0 to 7 | slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | scanning, one_slot_lit, filled, collided | wide
+K lookup_code python
+ def h(key):
+     return sum(ord(c) - 96 for c in key)
+ 
+ def get(table, key):
+     for k, v in table[h(key) % 8]:
+         if k == key:
+             return v
+H 1 A hash table turns the key into a slot number with a hash function and jumps straight to that slot, instead of scanning every entry. | hash table, hash function, slot | opens: key_kiwi | closes: table
+H 2 When two keys hash to the same slot, a collision, the lookup still jumps to that one slot and compares keys along its chain, never the whole table. | collision, chain | opens: table | closes: table
+"""
+    gu4_key_kiwi = "part word pivot 100 100\n rect 15 62 170 76 r6 f=accent2\n label 30 72 140 56\nend\npose waiting\npose hashed | word y=-24 s=0.85 s=accent\n"
+    gu4_key_plum = (
+        "part word pivot 100 60\n rect 25 15 150 90 r6 f=accent2 s=ink\n label 35 27 130 66\nend\n"
+        "part arrow pivot 100 110 hidden\n line 100 110 100 168 s=ink\n poly 89 164 111 164 100 182 s=ink\nend\n"
+        "pose waiting\npose hashed | arrow o=1 | word y=-4\n"
+    )
+    gu4_hash_fn = """\
+part hash_fn pivot 100 100
+ rect 72 58 56 84 r6 f=accent2 s=ink
+ line 58 100 68 100 s=ink
+ poly 70 100 64 96 64 104 f=ink s=ink
+ line 132 100 140 100 s=ink
+ poly 142 100 136 96 136 104 f=ink s=ink
+ part input pivot 34 100
+  rect 12 66 44 68 r6 s=ink
+ end
+ part sum pivot 100 100
+  line 80 74 106 100 s=muted
+  line 80 87 106 100 s=muted
+  line 80 100 106 100 s=muted
+  line 80 113 106 100 s=muted
+  line 80 126 106 100 s=muted
+  line 106 100 120 100 s=ink
+  circle 106 100 5 s=ink
+ end
+ part output pivot 166 100
+  rect 144 66 44 68 r6 s=ink
+ end
+end
+pose idle
+pose lit | input x=4 s=0.9 | sum s=1.08 r=8 | output s=1.12 s=accent
+"""
+    gu4_table = (
+        "part table pivot 160 80\n rect 10 30 300 100 r6 f=accent2\n line 14 128 307 128 s=muted\n"
+        + "".join(
+            f" part slot_{i} pivot {31 + 37 * i} 80\n  rect {14 + 37 * i} 40 34 80 r4\n end\n"
+            for i in range(8)
+        )
+        + "end\n"
+        + "pose scanning | slot_0 y=-14 | slot_1 y=-14 | slot_2 y=-14 | slot_3 y=-14\n"
+        + "pose one_slot_lit | slot_4 y=-14\n"
+        + "pose filled | slot_0 f=paper | slot_4 f=paper | slot_6 f=paper\n"
+        + "pose collided | slot_0 f=paper | slot_4 f=paper | slot_6 f=paper s=accent y=-14\n"
+    )
+    plan_gu4 = story.parse_plan(gu4_plan_txt, 2, text_min=stage.FLOOR)
+    lk_gu4 = cast.look(plan_gu4)
+    drawings_gu4 = {
+        "key_kiwi": _parse_allow_weak(gu4_key_kiwi, plan_gu4.cast["key_kiwi"]),
+        "key_plum": _parse_allow_weak(gu4_key_plum, plan_gu4.cast["key_plum"]),
+        "hash_fn": _parse_allow_weak(gu4_hash_fn, plan_gu4.cast["hash_fn"]),
+        "table": _parse_allow_weak(gu4_table, plan_gu4.cast["table"]),
+    }
+
+    # gave-up-4 ch2 writer 3 attempt 2 (line 15): previously refused for table.slot_4 / table.slot_6 overlap
+    ch2_gu4_15_txt = """\
+B 1
+S A hash table finds a key by jumping straight to one slot, never by scanning every entry.
+> key_kiwi.hashed
+> hash_fn.output (4) @slot
+S Kiwi went to slot four and had it to itself.
+> table.one_slot_lit
+> table.slot_4 (kiwi 7) @four
+S That was the easy case.
+> hold
+
+B 2
+S Now we add plum.
+> key_kiwi.exit
+> key_plum.word (plum)
+S The hash function adds up its letters and gets 62.
+> hash_fn.sum (62) @62
+S Dividing by eight leaves a remainder of 6.
+> hash_fn.output (6) @6
+> key_plum.hashed
+S That's slot six, and slot six is already taken.
+> table.slot_6 (fig 2) @six
+
+B 3
+S Fig lives there, so this is a *collision*: two keys wanting one slot.
+> table.collided @collision
+S The table doesn't push fig out.
+> table.slot_6 (fig 2) @fig
+S Plum simply joins it, and the entries sharing a slot form a *chain*.
+> table.slot_6 (fig 2 plum 9) @chain
+
+B 4
+S Now we look up plum.
+> lookup_code.type 1-7
+S The hash function sends us straight to slot six, and every other slot stays untouched.
+> table.one_slot_lit @six
+S Fig comes first. It's not equal to plum, so we move along the chain.
+> lookup_code.mark 5 @Fig
+S The next entry is plum, it's equal, and the lookup returns 9.
+> lookup_code.mark 6 @equal
+S Plum took two comparisons in one slot, and the other seven slots never saw it.
+> table.collided @two
+"""
+    ch2_gu4_15 = story.parse_chapter(ch2_gu4_15_txt, plan_gu4, 2, text_min=stage.FLOOR)
+    sp2_gu4_15 = [_speak(s) for s in ch2_gu4_15.sentences]
+    tl2_gu4_15 = stage.stage(ch2_gu4_15, plan_gu4, drawings_gu4, sp2_gu4_15, lk_gu4, text_min=stage.FLOOR)
+    stage.check_timeline(tl2_gu4_15, ch2_gu4_15, plan_gu4, drawings_gu4, sp2_gu4_15, text=ch2_gu4_15_txt)
+    # Beat 3 sentence 10: kiwi 7 and fig 2 plum 9 are both visible and disjoint from each other and digits 0..7
+    t_gu15_b3 = tl2_gu4_15.sentences[9][1] - 0.05
+    gu15_texts = lint.read(stage.frame(tl2_gu4_15, drawings_gu4, round(t_gu15_b3 * stage.FPS)))[0]
+    gu15_words = {x[0] for x in gu15_texts}
+    assert {"kiwi 7", "fig 2 plum 9", "4", "6"} <= gu15_words, gu15_texts
+    gu15_kiwi = next(x for x in gu15_texts if x[0] == "kiwi 7")
+    gu15_chain = next(x for x in gu15_texts if x[0] == "fig 2 plum 9")
+    assert not _box_hits((gu15_kiwi[1], gu15_kiwi[2], gu15_kiwi[3], gu15_kiwi[4]), (gu15_chain[1], gu15_chain[2], gu15_chain[3], gu15_chain[4]))
+
+    # gave-up-4 ch2 writer 1 repair (line 10): slot_4/slot_6 no longer collide; refused only for real
+    # overlap between table.slot_6 and lookup_code when both sit side by side in Beat 4
+    ch2_gu4_10_txt = """\
+B Slot four was easy.
+S Kiwi had slot four to itself, found in one jump.
+> hash_fn.output (4) @four
+> table.slot_4 (kiwi 7) @itself
+S That was one jump, with no scanning at all.
+> hash_fn.lit @jump
+S But slot six already holds fig.
+> table.slot_6 (fig 2) @fig
+
+B A new key arrives.
+S Now a new key, plum, shows up, and we hash it too.
+> key_kiwi.exit
+> key_plum.waiting (plum) @plum
+S Its letters sum to 62, and the remainder after dividing by eight is six.
+> hash_fn.sum (62) @62
+> hash_fn.output (6) @six
+S So plum is headed for fig's slot.
+> key_plum.hashed @headed
+
+B Two keys, one slot.
+S Slot six is taken, but nothing gets overwritten.
+> table.collided @overwritten
+S That's a *collision*: two keys, one slot.
+> table.slot_6 (fig 2, plum 9) @slot
+S The table simply keeps both, in the order they arrived.
+> table.slot_6 @both
+S Inside the slot they sit side by side as a *chain*, fig first and plum second.
+> table.slot_6 @chain
+
+B The lookup stays small.
+S To look up plum, we hash it and jump straight to slot six.
+> table.one_slot_lit @jump
+S The other slots never get a visit.
+> hold
+S The code loops over that one chain only.
+> lookup_code.type 1-7 @code
+> lookup_code.mark 5 @loops
+S We compare fig. It's not equal to plum, so we move on.
+> table.slot_6 (fig 2) @fig
+S Then we compare plum. They're equal, so we return 9.
+> table.slot_6 (fig 2, plum 9) @plum
+S Plum sat behind fig in slot six, and the lookup found its 9 after two comparisons.
+> table.collided @slot
+"""
+    ch2_gu4_10 = story.parse_chapter(ch2_gu4_10_txt, plan_gu4, 2, text_min=stage.FLOOR)
+    sp2_gu4_10 = [_speak(s) for s in ch2_gu4_10.sentences]
+    with pytest.raises(story.Refusal) as exc_gu10:
+        stage.stage(ch2_gu4_10, plan_gu4, drawings_gu4, sp2_gu4_10, lk_gu4, text_min=stage.FLOOR, allow_shortfall=True)
+    assert exc_gu10.value.id == "unreadable_text"
+    assert "table.slot_4" not in exc_gu10.value.reason
+    assert "`table.slot_6` and `lookup_code` overlap at 48 px" in exc_gu10.value.reason
+
+    # 3. Alternation across 3 wide values along the row: above -> below -> above
+    ch_alt = story.Chapter(1, ("Three wide values alternate.",), (
+        _sent(
+            "Three wide values alternate along the row.",
+            0,
+            Light(_inst("table"), PartName("slot_1"), "alpha:1 beta:2", cue=0),
+            Light(_inst("table"), PartName("slot_3"), "gamma:3 delta:4", cue=2),
+            Light(_inst("table"), PartName("slot_5"), "omega:5 zeta:6", cue=4),
+        ),
+    ))
+    sp_alt = [_speak(s) for s in ch_alt.sentences]
+    tl_alt = stage.stage(ch_alt, plan_gu4, drawings_gu4, sp_alt, lk_gu4, text_min=stage.FLOOR)
+    _assert_48px_sampled_frames(tl_alt, drawings_gu4, "t8_three_wide_alternate")
+    t_alt = tl_alt.sentences[0][1] - 0.05
+    alt_texts = lint.read(stage.frame(tl_alt, drawings_gu4, round(t_alt * stage.FPS)))[0]
+    y_1 = next(x[2] for x in alt_texts if x[0] == "alpha:1 beta:2")
+    y_3 = next(x[2] for x in alt_texts if x[0] == "gamma:3 delta:4")
+    y_5 = next(x[2] for x in alt_texts if x[0] == "omega:5 zeta:6")
+    y_dig = next(x[2] for x in alt_texts if x[0] == "3")
+    assert y_1 < y_dig < y_3 and y_5 < y_dig, (y_1, y_3, y_5, y_dig)
+
+    # 4. Three mutually colliding wide values on adjacent slots refuse with T5's message
+    ch_three_col = story.Chapter(1, ("Three mutually colliding wide values.",), (
+        _sent(
+            "Three adjacent slots all hold wide values.",
+            0,
+            Light(_inst("table"), PartName("slot_4"), "alpha:11 beta:22", cue=0),
+            Light(_inst("table"), PartName("slot_5"), "gamma:33 delta:44", cue=2),
+            Light(_inst("table"), PartName("slot_6"), "omega:55 zeta:66", cue=4),
+        ),
+    ))
+    sp_tc = [_speak(s) for s in ch_three_col.sentences]
+    with pytest.raises(story.Refusal) as exc_tc:
+        stage.stage(ch_three_col, plan_gu4, drawings_gu4, sp_tc, lk_gu4, text_min=stage.FLOOR)
+    assert exc_tc.value.id == "unreadable_text"
+    assert "shorten the value on `table.slot_6` or write it to a separate member" in exc_tc.value.reason
+
+
+def test_t9_vector_search_tip_anchored_values_and_guest_above_host() -> None:
+    """Brief T9 items 1 & 2 on the `films-4/vector-search/` fixture:
+    1. Overlapping sibling parts (`plane.query_point`, `plane.tube_point`, `plane.recipe_point`)
+       anchor their values beyond each part's geometric tip along the outward ray from their
+       shared origin: at every sentence naming them in ch1 and ch2, each value's text box is
+       strictly nearer its own part's tip than any other part's tip or the origin, with no overlap.
+    2. Moving every arrow's pivot to the shared origin `(160, 140)` yields the exact same placement.
+    3. Colliding tip-anchored values on tightly angled arrows nudge outward along their own rays,
+       never swapping toward another part or to the origin.
+    4. While `query` rests on `model.input` (both lit and quiet), `query`'s shapes come after
+       `model`'s (and `model.input`'s) in the staged SVG, preceded by an opaque paper knockout so
+       `model.input`'s outline never bleeds through dimmed `query` across `0.6, 0.8`.
+    5. Folders without `floor.txt` keep legacy placement and pinned legacy digests byte-for-byte.
+    """
+    import math
+    from test_ways import BEFORE, digest
+
+    vs_plan_txt = """\
+T Search by meaning: how a search engine finds documents that share no words with your query
+R An embedding model turns the query and every document into a vector, and the documents whose vectors point closest to the query's vector (highest cosine similarity) are the ones that mean the same.
+X Query "fix flat tyre" against documents "patch a bike tube" and "flat white recipe". Keyword search: the recipe shares 1 word ("flat"), the tube document shares 0, so keyword search ranks the recipe first. Toy embedding with 2 dimensions (real ones have hundreds), every vector length 1: query = (0.6, 0.8), tube = (0.8, 0.6), recipe = (-0.6, 0.8). Dot product with the query: tube 0.6×0.8 + 0.8×0.6 = 0.48 + 0.48 = 0.96; recipe 0.6×(-0.6) + 0.8×0.8 = -0.36 + 0.64 = 0.28. Because the lengths are 1, these dot products are the cosine similarities, so the tube document ranks first at 0.96 and the recipe second at 0.28.
+L | cool, technical
+C query | the search query, a plain labelled box holding "fix flat tyre" | words | plain, embedded | small
+C doc_tube | a document, a plain labelled box holding "patch a bike tube" | words | plain, embedded, winner | medium
+C doc_recipe | a document, a plain labelled box holding "flat white recipe" | words | plain, embedded | medium
+C model | the embedding model, a plain labelled box "embedding model" | input, output | idle, running | medium
+C plane | a 2-dimension plane drawn as two axes, holding the points as arrows from the origin | x_axis, y_axis, query_point, tube_point, recipe_point | empty, plotted, angles_marked | wide
+C scores | a row of two plain boxes titled "similarity" | tube_score, recipe_score | hidden, shown, ranked | medium
+H 1 The embedding model turns each text into a vector, a list of numbers, so texts with similar meaning land near each other even with no shared words. | embedding, vector, dimension | opens: the query "fix flat tyre" alone as a plain labelled box on a nearly empty screen | closes: the plane with the query_point, tube_point and recipe_point plotted, and the model
+H 2 Cosine similarity, the dot product of two length-1 vectors, scores how closely they point the same way, and ranking by it puts the tube document first at 0.96 and the recipe at 0.28. | cosine similarity, dot product | opens: the plane with the query_point, tube_point and recipe_point plotted, and the model | closes: the query, the model, the plane with angles_marked, and the scores ranked with tube_score 0.96 above recipe_score 0.28
+"""
+    vs_query = """\
+# drawn for: night
+part query pivot 100 100
+ rect 16 56 168 88 r6 f=accent2
+ part words pivot 100 100
+  rect 26 66 148 68 r4
+  label 32 72 136 56
+ end
+end
+pose plain
+pose embedded | words y=-6 s=0.9 s=accent
+"""
+    vs_doc_tube = """\
+# drawn for: night
+part doc pivot 100 100
+ part words pivot 100 70
+  rect 20 20 160 100 r6 f=accent2 s=ink
+  line 20 38 180 38 s=muted
+  label 30 46 140 64
+ end
+ part vector pivot 60 176 hidden
+  line 50 176 150 176 s=muted
+  line 60 186 60 130 s=muted
+  line 60 176 108 140 s=ink
+  poly 108 140 102 152 95 142 f=accent2 s=ink
+ end
+end
+pose plain
+pose embedded | vector o=1 | words y=-4
+pose winner | vector o=1 s=accent | words y=-4 s=accent s=1.05
+"""
+    vs_doc_recipe = """\
+# drawn for: night
+part doc pivot 100 100
+ rect 20 36 160 128 r6 f=accent2
+ part words pivot 100 82
+  rect 32 50 136 64 r4 s=muted
+  label 36 54 128 56
+ end
+ part vector pivot 44 146 hidden
+  line 44 146 44 124 s=muted thin
+  line 44 146 156 146 s=muted thin
+  line 44 146 148 128
+  poly 148 128 136 126 140 136 f=ink
+ end
+end
+pose plain
+pose embedded | words y=-6 s=0.95 | vector o=1
+"""
+    vs_model = """\
+# drawn for: night
+part model pivot 100 100
+ rect 30 62 140 76 r6 f=accent2
+ label 40 70 120 60
+end
+part input pivot 100 29
+ rect 60 14 80 30 r4
+ line 100 44 100 54 s=muted
+ poly 94 52 106 52 100 60 s=muted
+end
+part output pivot 100 171 hidden
+ line 100 138 100 148 s=muted
+ poly 94 146 106 146 100 154 s=muted
+ rect 60 156 80 30 r4
+end
+pose idle
+pose running | input y=6 s=0.9 | output o=1
+"""
+    vs_plane = """\
+# drawn for: night
+part plane pivot 160 140
+ rect 16 14 288 134 r6 f=accent2
+ arc 160 140 110 180 360 s=muted thin dash
+ part x_axis pivot 160 140
+  line 28 140 298 140
+  pline 288 134 298 140 288 146
+ end
+ part y_axis pivot 160 140
+  line 160 146 160 20
+  pline 154 30 160 20 166 30
+ end
+ part recipe_point pivot 94 52 hidden
+  line 160 140 94 52
+  poly 94 52 105.2 58.6 97.2 64.6
+  circle 94 52 4
+ end
+ part tube_point pivot 248 74 hidden
+  line 160 140 248 74
+  poly 248 74 241.4 85.2 235.4 77.2
+  circle 248 74 4
+ end
+ part query_point pivot 226 52 hidden
+  line 160 140 226 52
+  poly 226 52 222.8 64.6 214.8 58.6
+  circle 226 52 4
+ end
+ part angle_recipe pivot 160 140 hidden
+  arc 160 140 30 233.13 306.87 s=muted
+ end
+ part angle_tube pivot 160 140 hidden
+  arc 160 140 48 306.87 323.13
+  arc 160 140 54 306.87 323.13
+ end
+end
+pose empty
+pose plotted | recipe_point o=1 | tube_point o=1 | query_point o=1
+pose angles_marked | recipe_point o=1 | tube_point o=1 s=accent | query_point o=1 | angle_recipe o=1 | angle_tube o=1 s=accent
+"""
+    vs_scores = """\
+# drawn for: night
+rect 10 30 180 140 r6 f=accent2 s=ink
+label 30 38 140 48
+line 22 90 178 90 s=muted
+part tube_score pivot 58 128 hidden
+ rect 22 96 72 64 r4 s=ink
+end
+part recipe_score pivot 142 128 hidden
+ rect 106 96 72 64 r4 s=ink
+end
+pose hidden
+pose shown | tube_score o=1 | recipe_score o=1
+pose ranked | tube_score o=1 s=1.12 y=-2 s=accent | recipe_score o=1 s=0.88 y=6
+"""
+    vs_ch1_txt = """\
+B Our query goes in, and a search engine has to find what it means.
+S This query, fix flat tyre, goes into a search engine.
+> query -> home @query
+S The document we want, patch a bike tube, shares no words with it.
+> doc_tube.words @tube
+S The recipe shares one word, flat, yet it means something else.
+> doc_tube.exit @recipe
+> doc_recipe.words @flat
+S A keyword match would rank the recipe first, and that's wrong.
+> doc_recipe.plain @first
+
+B A model turns each text into numbers.
+S We pass the query through an *embedding* model, which turns text into numbers that capture its meaning.
+> model.running @embedding
+> query -> model.input @query
+S Out comes a *vector*, a list of numbers standing for that text.
+> query.embedded (0.6, 0.8) @vector
+S The documents go through the same model.
+> doc_tube.embedded (0.8, 0.6) @documents
+> doc_recipe.embedded (-0.6, 0.8) @model
+S It has learned that fixing a tyre and patching a tube belong together.
+> doc_tube.winner @together
+
+B Each number is one direction to measure along.
+S Each number in the list is one *dimension*.
+> doc_tube.exit @dimension
+> doc_recipe.exit @dimension
+S Ours has two, so we can draw them; real ones have hundreds.
+> query.exit @two
+> plane.empty @draw
+
+B Meaning becomes position.
+S Now every text becomes a point we can place.
+> plane.x_axis @point
+> plane.plotted @place
+S The point for the query sits at the top, near the tube.
+> plane.query_point (query) @query
+> plane.tube_point (tube) @tube
+S The recipe lands off to the side.
+> plane.recipe_point (recipe) @side
+S Texts about similar things end up close together.
+> plane.tube_point @close
+S Meaning has become position.
+> model.idle @position
+"""
+    vs_ch2_txt = """\
+B Three vectors sit on the plane, and one number should say how closely they agree.
+S Three vectors sit on the plane, and we want one number for how closely two of them point the same way.
+> plane.query_point @Three
+> plane.tube_point @two
+S That score is *cosine similarity*.
+> scores.shown @cosine
+S Think of it as the angle between them.
+> plane.angles_marked
+B The dot product turns two vectors into that score.
+S To compute it, we take the *dot product*: multiply matching entries, then add them up.
+> plane.x_axis @multiply
+> plane.y_axis @add
+S Multiply 0.6 by 0.8, then 0.8 by 0.6, and add.
+> plane.query_point (0.6, 0.8) @0.6
+> plane.tube_point (0.8, 0.6) @0.8
+S For the query and the tube document, that comes to 0.96.
+> scores.tube_score (0.96) @0.96
+S All our vectors have length one, so the dot product is the cosine similarity itself.
+> hold
+B The recipe points away, so it scores low.
+S The recipe vector leans the other way, at negative 0.6 and 0.8.
+> plane.recipe_point (-0.6, 0.8)
+S The same multiply and add gives only 0.28.
+> scores.recipe_score (0.28) @0.28
+S A smaller number means a wider gap between the directions.
+> plane.recipe_point
+B Sorting by score puts the tube document on top.
+S Now we sort by score.
+> scores.ranked
+S The tube document comes first at 0.96, with the recipe behind at 0.28.
+> scores.tube_score @0.96
+> scores.recipe_score @0.28
+S Keyword search would've put the recipe first, on one shared word.
+> scores.recipe_score
+S Our flat tyre query shared no words with the tube document, and it still landed on top.
+> query.embedded
+"""
+
+    def _parse_allow_weak(txt: str, mem: story.Member) -> cast.Drawing:
+        try:
+            return cast.parse_drawing(txt, mem)
+        except story.Refusal as exc:
+            drw = getattr(exc, "drawing", None)
+            if exc.id == "weak_pose" and isinstance(drw, cast.Drawing):
+                return drw
+            raise
+
+    plan = story.parse_plan(vs_plan_txt, 2, text_min=stage.FLOOR, on_disk=True)
+    lk = cast.look(plan)
+    drawings = {
+        "query": _parse_allow_weak(vs_query, plan.cast["query"]),
+        "doc_tube": _parse_allow_weak(vs_doc_tube, plan.cast["doc_tube"]),
+        "doc_recipe": _parse_allow_weak(vs_doc_recipe, plan.cast["doc_recipe"]),
+        "model": _parse_allow_weak(vs_model, plan.cast["model"]),
+        "plane": _parse_allow_weak(vs_plane, plan.cast["plane"]),
+        "scores": _parse_allow_weak(vs_scores, plan.cast["scores"]),
+    }
+    ch1 = story.parse_chapter(vs_ch1_txt, plan, 1, text_min=stage.FLOOR, on_disk=True)
+    ch2 = story.parse_chapter(vs_ch2_txt, plan, 2, text_min=stage.FLOOR, on_disk=True)
+    sp1 = [_speak(s) for s in ch1.sentences]
+    sp2 = [_speak(s) for s in ch2.sentences]
+    tl1 = stage.stage(ch1, plan, drawings, sp1, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    tl2 = stage.stage(ch2, plan, drawings, sp2, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    stage.check_timeline(tl1, ch1, plan, drawings, sp1, text=vs_ch1_txt)
+    seen1 = lint.Seen(plan, ch1, tl1, drawings, spoken=sp1, text_min=stage.FLOOR)
+    seen2 = lint.Seen(plan, ch2, tl2, drawings, spoken=sp2, text_min=stage.FLOOR)
+
+    def _assert_clean_sampled_frames(tl_in: stage.Timeline, drws: dict[str, cast.Drawing], label: str) -> None:
+        n_frames = max(1, round(tl_in.seconds * stage.FPS))
+        times: list[float] = []
+        for k_idx, (s0, s1) in enumerate(tl_in.sentences):
+            times.extend((s0 + 0.1, (s0 + s1) / 2, max(s0, s1 - 0.05)))
+            if k_idx < len(tl_in.rests):
+                times.append(tl_in.rests[k_idx][0])
+        sample_frames = sorted({min(max(0, round(t * stage.FPS)), n_frames - 1) for t in times})
+        for fi in sample_frames:
+            t = fi / stage.FPS
+            aim = stage.camera(tl_in, t)
+            whole_stage = len(aim) == 3 and abs(aim[2] - 1.0) <= 1e-4
+            raw_texts = lint._walk(stage.frame(tl_in, drws, fi))[0]
+            dedup: dict[tuple[str, float, float, float, float], lint.TextEntry] = {}
+            for entry in raw_texts:
+                key = (entry[0], round(entry[1], 1), round(entry[2], 1), round(entry[3], 1), round(entry[4], 1))
+                prev = dedup.get(key)
+                if prev is None or entry[6] > prev[6]:
+                    dedup[key] = entry
+            visible: list[lint.TextEntry] = []
+            for entry in dedup.values():
+                _, x, y, w, h, font_px, _ = entry
+                in_view = x + w > 0.0 and x < stage.WIDTH and y + h > 0.0 and y < stage.HEIGHT
+                if not whole_stage and not in_view:
+                    continue
+                assert font_px >= stage.TEXT_MIN - 0.5, f"{label} frame {fi}: {entry}"
+                if whole_stage:
+                    assert x >= -2.0 and y >= -2.0 and x + w <= stage.WIDTH + 2.0 and y + h <= stage.HEIGHT + 2.0, (
+                        f"{label} frame {fi} out of frame: {entry}"
+                    )
+                visible.append(entry)
+            for idx_a in range(len(visible)):
+                a_t = visible[idx_a]
+                for idx_b in range(idx_a + 1, len(visible)):
+                    b_t = visible[idx_b]
+                    assert not _box_hits((a_t[1], a_t[2], a_t[3], a_t[4]), (b_t[1], b_t[2], b_t[3], b_t[4])), (
+                        f"{label} frame {fi} overlap: {a_t} vs {b_t}"
+                    )
+
+    _assert_clean_sampled_frames(tl1, drawings, "t9_vector_search_ch1")
+    _assert_clean_sampled_frames(tl2, drawings, "t9_vector_search_ch2")
+
+    tips_local = {
+        "query_point": (226.0, 52.0),
+        "tube_point": (248.0, 74.0),
+        "recipe_point": (94.0, 52.0),
+    }
+    origin_local = (160.0, 140.0)
+
+    def _frame_pt(tl_in: stage.Timeline, drws: dict[str, cast.Drawing], t: float, local_pt: tuple[float, float]) -> tuple[float, float]:
+        a_pl = next(a for a in tl_in.tracks if a.id == "plane")
+        pb = stage.place(a_pl, t)
+        pd = drws["plane"]
+        k = pb[2] / pd.box[2]
+        sx = pb[0] + (local_pt[0] - pd.box[0]) * k
+        sy = pb[1] + (local_pt[1] - pd.box[1]) * k
+        aim = stage.camera(tl_in, t)
+        assert len(aim) == 3
+        cx, cy, z = aim
+        return (stage.WIDTH / 2.0 + (sx - cx) * z, stage.HEIGHT / 2.0 + (sy - cy) * z)
+
+    def _assert_near_own_tip(
+        tl_in: stage.Timeline,
+        drws: dict[str, cast.Drawing],
+        sent_idx: int,
+        expected: dict[str, str],
+    ) -> dict[str, tuple[float, float, float, float]]:
+        t = tl_in.sentences[sent_idx][1] - 0.05
+        fi = round(t * stage.FPS)
+        texts = lint.read(stage.frame(tl_in, drws, fi))[0]
+        aim = stage.camera(tl_in, t)
+        assert len(aim) == 3
+        cam_cx, cam_cy, cam_z = aim
+        tips_f = {p: _frame_pt(tl_in, drws, t, pt) for p, pt in tips_local.items()}
+        orig_f = _frame_pt(tl_in, drws, t, origin_local)
+        found: dict[str, tuple[float, float, float, float]] = {}
+        stage_found: dict[str, tuple[float, float, float, float]] = {}
+        for part_name, label_text in expected.items():
+            matches = [x for x in texts if x[0] == label_text]
+            assert len(matches) == 1, (part_name, label_text, texts)
+            _, tx, ty, tw, th, _ = matches[0]
+            found[part_name] = (tx, ty, tw, th)
+            stage_found[part_name] = (
+                (tx - stage.WIDTH / 2.0) / cam_z + cam_cx,
+                (ty - stage.HEIGHT / 2.0) / cam_z + cam_cy,
+                tw / cam_z,
+                th / cam_z,
+            )
+            cx_t, cy_t = tx + tw / 2.0, ty + th / 2.0
+            d_own = math.hypot(cx_t - tips_f[part_name][0], cy_t - tips_f[part_name][1])
+            d_orig = math.hypot(cx_t - orig_f[0], cy_t - orig_f[1])
+            assert d_own < d_orig, (part_name, label_text, d_own, d_orig)
+            for other_part, other_tip in tips_f.items():
+                if other_part == part_name:
+                    continue
+                d_other = math.hypot(cx_t - other_tip[0], cy_t - other_tip[1])
+                assert d_own < d_other, (part_name, other_part, label_text, d_own, d_other)
+        boxes_list = list(found.values())
+        for ia in range(len(boxes_list)):
+            for ib in range(ia + 1, len(boxes_list)):
+                assert not _box_hits(boxes_list[ia], boxes_list[ib]), (expected, found)
+        return stage_found
+
+    # 1. ch1 S12 (query, tube), ch1 S13 (query, tube, recipe), ch2 S5 (0.6, 0.8 & 0.8, 0.6), ch2 S8 (all three)
+    ch1_s12 = _assert_near_own_tip(tl1, drawings, 11, {"query_point": "query", "tube_point": "tube"})
+    ch1_s13 = _assert_near_own_tip(tl1, drawings, 12, {"query_point": "query", "tube_point": "tube", "recipe_point": "recipe"})
+    ch2_s5 = _assert_near_own_tip(tl2, drawings, 4, {"query_point": "0.6, 0.8", "tube_point": "0.8, 0.6"})
+    ch2_s8 = _assert_near_own_tip(tl2, drawings, 7, {"query_point": "0.6, 0.8", "tube_point": "0.8, 0.6", "recipe_point": "-0.6, 0.8"})
+
+    # sync.py text extraction reads the same part values at those sentences
+    st1 = sync.sentence_texts([seen1])
+    st2 = sync.sentence_texts([seen2])
+    assert {"query", "tube"} <= set(st1[11]["texts"])
+    assert {"query", "tube", "recipe"} <= set(st1[12]["texts"])
+    assert {"0.6, 0.8", "0.8, 0.6"} <= set(st2[4]["texts"])
+    assert {"0.6, 0.8", "0.8, 0.6", "-0.6, 0.8"} <= set(st2[7]["texts"])
+
+    # 2. Moving every arrow's pivot to the shared origin (160, 140) gives the exact same placement
+    vs_plane_origin_pivots = (
+        vs_plane
+        .replace("part recipe_point pivot 94 52 hidden", "part recipe_point pivot 160 140 hidden")
+        .replace("part tube_point pivot 248 74 hidden", "part tube_point pivot 160 140 hidden")
+        .replace("part query_point pivot 226 52 hidden", "part query_point pivot 160 140 hidden")
+    )
+    drawings_op = dict(drawings)
+    drawings_op["plane"] = _parse_allow_weak(vs_plane_origin_pivots, plan.cast["plane"])
+    tl1_op = stage.stage(ch1, plan, drawings_op, sp1, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    tl2_op = stage.stage(ch2, plan, drawings_op, sp2, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    def _assert_same_boxes(
+        got: dict[str, tuple[float, float, float, float]],
+        want: dict[str, tuple[float, float, float, float]],
+    ) -> None:
+        assert set(got) == set(want)
+        for key, want_b in want.items():
+            assert got[key] == pytest.approx(want_b, abs=0.05), (key, got[key], want_b)
+
+    _assert_same_boxes(_assert_near_own_tip(tl1_op, drawings_op, 11, {"query_point": "query", "tube_point": "tube"}), ch1_s12)
+    _assert_same_boxes(_assert_near_own_tip(tl1_op, drawings_op, 12, {"query_point": "query", "tube_point": "tube", "recipe_point": "recipe"}), ch1_s13)
+    _assert_same_boxes(_assert_near_own_tip(tl2_op, drawings_op, 4, {"query_point": "0.6, 0.8", "tube_point": "0.8, 0.6"}), ch2_s5)
+    _assert_same_boxes(_assert_near_own_tip(tl2_op, drawings_op, 7, {"query_point": "0.6, 0.8", "tube_point": "0.8, 0.6", "recipe_point": "-0.6, 0.8"}), ch2_s8)
+    assert stage._part_pill_boxes(
+        drawings_op["plane"],
+        [("query_point", "query"), ("tube_point", "tube"), ("recipe_point", "recipe")],
+        4.0, (), value_font=stage.FLOOR, number_font=stage.FLOOR, text_min=stage.FLOOR,
+    ) == stage._part_pill_boxes(
+        drawings["plane"],
+        [("query_point", "query"), ("tube_point", "tube"), ("recipe_point", "recipe")],
+        4.0, (), value_font=stage.FLOOR, number_font=stage.FLOOR, text_min=stage.FLOOR,
+    )
+
+    # 3. Tightly angled colliding tip pills nudge outward along their own rays, never swapping or reversing
+    tight_plane_txt = """\
+# drawn for: night
+part plane pivot 160 140
+ rect 16 14 288 134 r6 f=accent2
+ part a_vec pivot 160 140
+  line 160 140 226 52
+  circle 226 52 4
+ end
+ part b_vec pivot 160 140
+  line 160 140 236 60
+  circle 236 60 4
+ end
+end
+pose empty
+pose plotted | a_vec o=1 | b_vec o=1
+"""
+    tight_member = story.Member("plane", "tight arrows", ("a_vec", "b_vec"), ("empty", "plotted"), "wide")
+    tight_d = _parse_allow_weak(tight_plane_txt, tight_member)
+    tight_box: stage.Box = (115.0, 200.0, 1200.0, 1200.0 * tight_d.box[3] / tight_d.box[2])
+    tight_k = tight_box[2] / tight_d.box[2]
+    tight_pills = stage._part_pill_boxes(
+        tight_d, [("a_vec", "0.6, 0.8"), ("b_vec", "0.7, 0.7")], tight_k, (),
+        box=tight_box, value_font=stage.FLOOR, number_font=stage.FLOOR, text_min=stage.FLOOR,
+    )
+    pa, pb_t = tight_pills["a_vec"], tight_pills["b_vec"]
+    assert not _box_hits(pa, pb_t), (pa, pb_t)
+    ca = (pa[0] + pa[2] / 2.0, pa[1] + pa[3] / 2.0)
+    cb = (pb_t[0] + pb_t[2] / 2.0, pb_t[1] + pb_t[3] / 2.0)
+    # Both lie strictly outward beyond their own tips (farther from origin 160, 140 than the tip at ~114)
+    assert math.hypot(ca[0] - 160.0, ca[1] - 140.0) > 114.0
+    assert math.hypot(cb[0] - 160.0, cb[1] - 140.0) > 114.0
+    # Neither swapped toward the other ray: a_vec stays steeper (higher up, smaller y) than b_vec
+    assert ca[1] < cb[1] and ca[0] < cb[0], (ca, cb)
+
+    # 4. While query rests on model.input (S6 lit, S7 & S8 quiet), query's shapes come AFTER model's
+    #    in the staged SVG, and an opaque paper knockout precedes query's dimmed group at S7/S8
+    for sent_idx, expect_quiet in ((5, False), (6, True), (7, True)):
+        t_rest = tl1.sentences[sent_idx][1] - 0.05
+        order_ids = [a.id for a, _, _ in stage.scene(tl1, t_rest)]
+        assert "model" in order_ids and "query" in order_ids
+        assert order_ids.index("model") < order_ids.index("query"), (sent_idx, order_ids)
+        svg_str = stage.frame(tl1, drawings, round(t_rest * stage.FPS))
+        root = ET.fromstring(svg_str)
+        elems = list(root.iter())
+        model_input_rects = [
+            idx for idx, el in enumerate(elems)
+            if el.tag.endswith("rect")
+            and el.get("x") == "60" and el.get("y") == "14"
+            and el.get("width") == "80" and el.get("height") == "30"
+        ]
+        model_texts = [idx for idx, el in enumerate(elems) if el.tag.endswith("text") and "".join(el.itertext()) == "embedding model"]
+        query_texts = [idx for idx, el in enumerate(elems) if el.tag.endswith("text") and "".join(el.itertext()) in ("fix flat tyre", "0.6, 0.8")]
+        query_outer_rects = [
+            idx for idx, el in enumerate(elems)
+            if el.tag.endswith("rect")
+            and el.get("x") == "16" and el.get("y") == "56"
+            and el.get("width") == "168" and el.get("height") == "88"
+        ]
+        assert model_input_rects and model_texts and query_texts and query_outer_rects
+        assert max([*model_input_rects, *model_texts]) < min([*query_outer_rects, *query_texts]), (
+            sent_idx, model_input_rects, model_texts, query_outer_rects, query_texts,
+        )
+        # An opaque paper knockout of query's outer rect sits between model and query's body
+        paper_ko_rects = [
+            idx for idx in query_outer_rects
+            if elems[idx].get("fill") == lk.colours["paper"]
+        ]
+        assert paper_ko_rects, (sent_idx, "expected paper knockout rect for resting guest")
+        assert max([*model_input_rects, *model_texts]) < paper_ko_rects[0] < min(query_texts)
+        if expect_quiet:
+            # Verify the knockout group itself is at full opacity="1.000" while query is dimmed
+            parent_map = {child: parent for parent in elems for child in parent}
+            cur = elems[paper_ko_rects[0]]
+            ko_op = 1.0
+            while cur in parent_map:
+                cur = parent_map[cur]
+                if "opacity" in cur.attrib:
+                    ko_op *= float(cur.attrib["opacity"])
+            assert ko_op == pytest.approx(1.0), (sent_idx, ko_op)
+            cur_q = elems[query_texts[0]]
+            q_op = 1.0
+            while cur_q in parent_map:
+                cur_q = parent_map[cur_q]
+                if "opacity" in cur_q.attrib:
+                    q_op *= float(cur_q.attrib["opacity"])
+            assert q_op < 0.99, (sent_idx, q_op)
+
+    # 5. Legacy folders without floor.txt render byte-for-byte identically to pinned hashes
+    for name in ("hash", "closure", "loan", "fridge", "tcp"):
+        assert digest(name) == BEFORE[name], f"{name} drifted without floor.txt"
+
+
 

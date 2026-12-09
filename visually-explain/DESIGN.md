@@ -148,7 +148,7 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   a term being described. Its drawing must include a `label` box (`cast.parse_drawing` refuses a missing
   `label` with `missing_part`), and the label shows the standing name from first appearance for as long
   as the member stays, with any written value beside it rather than replacing it. When `on_disk=False`,
-  `story.parse_plan` refuses (`quoted_contents`, combined across all offending C lines) a C line that
+  `story.parse_plan` refuses (`too_many_quotes`, combined across all offending C lines) a C line that
   quotes more than one non-empty phrase; on disk (`on_disk=True`), the first non-empty quoted phrase is
   the standing name. In a 48 px film, a
   member with standing words is never laid out smaller than its words need: the stage decides the
@@ -260,8 +260,11 @@ name (not governed by an absence word in the same clause) while neither the memb
 appears visibly on screen during that sentence (`named_offscreen`), and lighting a visible drawing
 part shaped as an empty text container — bracket, pill, rounded box, or tag — with no words yet
 (extending `lit_empty_label`), and leaving a drawing member's declared `label` visible in a chapter
-with no words in any sentence in which the member is visible (`wordless_label`; a label empty for
-some sentences and filled later in the chapter stays lint only). Lint-only sync checks (`shown_unnamed`, `wordless_part`)
+with no words in any sentence in which the member is visible (`wordless_label`, refused only for a
+member whose C line quotes words or declares a words-holding part — the same test `unquoted_words`
+uses; for every other member, and for a label empty for some sentences before receiving words later
+in the chapter, the finding stays lint only, and its example names the member's words-holding part
+or declared label part, never a pose). Lint-only sync checks (`shown_unnamed`, `wordless_part`)
 are kept in `sync.LINT_ONLY_SYNC_IDS` rather than `story.REFUSAL_IDS`. When the first answer is refused for a recoverable 48 px layout size
 shortfall (`unreadable_text`), validation stages once more with `allow_shortfall=True` and reports
 any visibility (`stage.check_timeline`) and sync (`sync.chapter_refusals`) refusals in the same

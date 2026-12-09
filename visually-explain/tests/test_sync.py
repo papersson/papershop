@@ -2411,16 +2411,17 @@ H 2 Search ranks documents by cosine similarity. | cosine similarity, nearest ne
         story.parse_plan(raw, chapters, svgs)
 
 
-def test_t7_quoted_contents_plan_validation_and_all_fixture_plans_pass() -> None:
-    """Brief T7 items 1 & 5:
-    1. A C line with more than one quoted phrase is refused with `quoted_contents` (in `REFUSAL_IDS`),
+def test_t7_too_many_quotes_plan_validation_and_all_fixture_plans_pass() -> None:
+    """Brief T7 items 1 & 5 (renamed to `too_many_quotes` in T9):
+    1. A C line with more than one quoted phrase is refused with `too_many_quotes` (in `REFUSAL_IDS`),
        naming the member, quote count, and an example value direction.
     2. Both films-3/hash-table C lines (`list` with 4 quotes, `table` with 3 quotes) are refused
        together and individually; `on_disk=True` still loads historical plans.
     3. With one quoted phrase or none, both C lines pass.
     4. Every fixture plan (`tests/fixtures/*/plan.txt`, `incremental/fixtures/*/plan.txt`) still passes."""
-    assert "quoted_contents" in story.REFUSAL_IDS
-    assert story.REFUSAL_IDS["quoted_contents"].endswith(".")
+    assert "too_many_quotes" in story.REFUSAL_IDS
+    assert "quoted_contents" not in story.REFUSAL_IDS
+    assert story.REFUSAL_IDS["too_many_quotes"].endswith(".")
 
     bad_list = (
         'C list | the slow way, a row of four plain boxes "cat", "pig", "emu", "dog" in that order '
@@ -2448,9 +2449,9 @@ def test_t7_quoted_contents_plan_validation_and_all_fixture_plans_pass() -> None
     with pytest.raises(story.Refusal) as exc_both:
         story.parse_plan(films3_plan, 2)
     ref = exc_both.value
-    assert ref.id == "quoted_contents"
+    assert ref.id == "too_many_quotes"
     assert len(ref.items) == 2
-    assert [item.id for item in ref.items] == ["quoted_contents", "quoted_contents"]
+    assert [item.id for item in ref.items] == ["too_many_quotes", "too_many_quotes"]
     assert [item.line for item in ref.items] == [6, 8]
     assert ref.items[0].reason == (
         "`list` quotes 4 phrases: quote only the words the member itself always shows (its name or text); "
@@ -2475,13 +2476,13 @@ def test_t7_quoted_contents_plan_validation_and_all_fixture_plans_pass() -> None
     )
     with pytest.raises(story.Refusal) as exc_table:
         story.parse_plan(films3_plan.replace(bad_list, plain_list), 2)
-    assert exc_table.value.id == "quoted_contents"
+    assert exc_table.value.id == "too_many_quotes"
     assert len(exc_table.value.items) == 1
     assert exc_table.value.items[0].reason == ref.items[1].reason
 
     with pytest.raises(story.Refusal) as exc_list:
         story.parse_plan(films3_plan.replace(bad_table, plain_table), 2)
-    assert exc_list.value.id == "quoted_contents"
+    assert exc_list.value.id == "too_many_quotes"
     assert len(exc_list.value.items) == 1
     assert exc_list.value.items[0].reason == ref.items[0].reason
 
@@ -2538,3 +2539,185 @@ def test_folder_without_floor_txt_renders_identically_to_legacy_pins(tmp_path) -
     scores = [x for x in lint.read(svg_leg)[0] if x[0] == "0.96"]
     assert len(scores) == 1
     assert not lint.inside((scores[0][1], scores[0][2], scores[0][3], scores[0][4]), pill_box, slack=2.0)
+
+
+def test_t8_wordless_label_only_refuses_words_bearing_members_and_never_names_pose() -> None:
+    """Brief T8 item 1:
+    1. `films-4/hash-table` chapter 2 (attempt 1): `table` has no quoted words and no words-holding
+       part in its C line, while its drawing declares a top-level `label`. Chapter 2 now stages with
+       zero `wordless_label` refusals; `sync.wordless_label` reports it as lint only and never names
+       a pose (`table.empty`) in its fix.
+    2. A member whose C line quotes words (or declares a words-holding part, even with a top-level
+       `label`) and has an empty label all chapter is still refused (`lint_only=False`), and its
+       example names its words-holding part or label part, never a pose.
+    3. `drawing.md` carries the rule that a member with no quoted words and no words part gets no label.
+    """
+    import dataclasses
+
+    films4_plan = """\
+T How does a hash table find a key without looking at every entry?
+R A hash table runs the key through a hash function to get a slot number, then looks only in that slot, comparing keys there.
+X The toy hash function adds each letter's place in the alphabet (a=1 … z=26) and takes the total mod 8, over a table of 8 slots numbered 0 to 7. Three entries: "kiwi" 7 totals 11+9+23+9 = 52, 52 mod 8 = slot 4. "pear" 2 totals 16+5+1+18 = 40, 40 mod 8 = slot 0. "fig" 3 totals 6+9+7 = 22, 22 mod 8 = slot 6. Looking up "fig" the slow way compares kiwi, pear, then fig, which is 3 comparisons, and it grows with every entry added. Looking it up by hash goes straight to slot 6, which is 1 comparison. Then "plum" 5 totals 16+12+21+13 = 62, 62 mod 8 = slot 6, the same slot as "fig". Slot 6 now holds fig 3 and plum 5, in that order. Looking up "plum" goes to slot 6, compares fig (no match), then plum (match), and returns 5.
+L | technical, quiet
+C entries | the stored entries in the order they were added | entry_1, entry_2, entry_3 | plain, scanning, found | medium
+C key | a plain labelled box holding the key being looked up | word | plain, lit | small
+C index | a plain labelled box holding the slot number the hash function returned | number | plain, lit | small
+C table | the hash table, a row of eight plain boxes numbered 0 to 7 | slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | empty, filled, lit | wide
+K slot_code python
+ def slot(key):
+ total = 0
+ for ch in key:
+ total += ord(ch) - 96
+ return total % 8
+H 1 A hash table runs the key through a hash function to get a slot number and goes straight to that slot instead of scanning the entries. | hash table, hash function | opens: entries | closes: table
+H 2 When two keys hash to the same slot, that slot holds both and only those few are compared. | collision, bucket | opens: table | closes: table
+"""
+    key_txt = "part word pivot 100 100\n rect 22 62 156 76 r6 f=accent2 s=ink\n label 34 72 132 56\nend\npose plain\npose lit | word s=1.1 s=accent\n"
+    index_txt = (
+        "part index pivot 100 100\n rect 20 50 160 100 r6 f=accent2 s=ink\n"
+        " part number pivot 100 100\n  rect 34 62 132 76 r4 s=ink\n  label 40 68 120 64\n end\nend\n"
+        "pose plain\npose lit | number s=accent s=1.1\n"
+    )
+    table_txt = (
+        "rect 12 14 296 134 r6 f=accent2 s=ink\n"
+        + "".join(
+            f"part slot_{i} pivot {31 + 37 * i} 60\n rect {14 + 37 * i} 22 34 76 r4 s=muted\nend\n"
+            for i in range(8)
+        )
+        + "line 14 104 307 104 s=muted\nlabel 20 106 280 40\n"
+        + "pose empty\npose filled | slot_0 s=ink y=-4 | slot_4 s=ink y=-4 | slot_6 s=ink y=-4\n"
+        + "pose lit | slot_0 s=ink | slot_4 s=ink | slot_6 s=accent y=-8\n"
+    )
+    ch2_txt = """\
+B Fig sits alone in slot six.
+S Fig sits in slot six.
+> key.plain (fig) @Fig
+> table.slot_6 (fig 3) @slot
+S Kiwi and pear have slots of their own.
+> table.slot_4 (kiwi 7) @Kiwi
+> table.slot_0 (pear 2) @pear
+S The hash function sent fig to six, and that slot holds nothing else.
+> slot_code.type 1-5 @function
+> index.plain (6) @six
+
+B Plum lands on the same slot.
+S Now plum goes through the very same function.
+> key.plain (plum) @plum
+> slot_code.mark 5 @function
+S We get six again.
+> index.lit (6) @six
+S That's a *collision*: two different keys landing in one slot.
+> table.slot_6 @collision
+S Plum can't just overwrite fig.
+> hold
+
+B The slot keeps both.
+S So the slot keeps both.
+> table.slot_6 (fig 3, plum 5) @both
+S We call a slot that holds several entries, in the order they arrived, a *bucket*.
+> table.lit @bucket
+S Fig first, then plum.
+> table.slot_6 @Fig
+S Think of it as a short line at one door.
+> table.slot_6 @line
+S Nothing is lost, and nothing else moves.
+> hold
+
+B Only the bucket is compared.
+S Look up plum, and we jump straight to slot six.
+> key.lit @Look
+> index.lit (6) @six
+S Fig comes first. It isn't plum, so we move on.
+> table.slot_6 @Fig
+S Plum is next. It matches, and we get back five.
+> table.lit @five
+S Kiwi and pear never even got looked at.
+> table.slot_4 @Kiwi
+> table.slot_0 @pear
+S Only the few entries sharing a slot ever get compared.
+> hold
+S Plum shared a slot with fig, and two comparisons found it.
+> table.slot_6 @plum
+"""
+    plan = story.parse_plan(films4_plan, 2, text_min=stage.FLOOR)
+    lk = cast.look(plan)
+    drawings = {
+        "key": cast.parse_drawing(key_txt, plan.cast["key"]),
+        "index": cast.parse_drawing(index_txt, plan.cast["index"]),
+        "table": cast.parse_drawing(table_txt, plan.cast["table"]),
+    }
+    ch2 = story.parse_chapter(ch2_txt, plan, 2, text_min=stage.FLOOR)
+    sp2 = [_speak(s) for s in ch2.sentences]
+    tl2 = stage.stage(ch2, plan, drawings, sp2, lk, text_min=stage.FLOOR)
+    stage.check_timeline(tl2, ch2, plan, drawings, sp2, text=ch2_txt)
+    refs2 = sync.chapter_refusals(tl2, ch2, plan, drawings, sp2, text=ch2_txt)
+    assert refs2 == [], refs2
+
+    s2 = lint.Seen(plan, ch2, tl2, drawings, spoken=sp2)
+    wl_findings = sync.wordless_label([s2])
+    assert [(f.chapter, f.who, f.rule, f.lint_only) for f in wl_findings] == [
+        (2, "table", "wordless_label", True),
+    ]
+    assert "(lint only)" in wl_findings[0].says
+    for pose in plan.cast["table"].poses:
+        assert f"table.{pose}" not in wl_findings[0].fix, wl_findings[0].fix
+
+    # 2a. Member with quoted words in its C line and an empty label all chapter is still refused,
+    #     and the example names its label part, never a pose.
+    quoted_plan = story.Plan(
+        "Quoted card",
+        "A quoted member must show its words.",
+        "value 7",
+        "| precise",
+        {
+            "badge": story.Member("badge", 'a badge "fix flat"', ("face",), ("idle", "lit"), "medium"),
+            "note": story.Member("note", "a plain note", ("words",), ("idle", "lit"), "medium"),
+        },
+        {},
+        (story.Head(1, "Quoted.", (), "badge", "note"),),
+    )
+    badge_d = cast.parse_drawing(
+        "part face pivot 100 100\n rect 20 60 160 80 r6 f=accent2 s=ink\n label 30 70 140 60\nend\n"
+        "pose idle\npose lit | face y=-10 s=accent\n",
+        quoted_plan.cast["badge"],
+    )
+    # Top-level label (lbl_part == "") on a member with a words-holding part `words`
+    note_d = cast.parse_drawing(
+        "rect 20 60 160 80 r6 f=accent2 s=ink\nlabel 30 70 140 60\n"
+        "part words pivot 100 100\n rect 24 64 152 72 r4\nend\n"
+        "pose idle\npose lit | words y=-10 s=accent\n",
+        quoted_plan.cast["note"],
+    )
+    q_drawings = {"badge": badge_d, "note": note_d}
+    ch_q = story.Chapter(
+        1,
+        ("Both members appear.",),
+        (
+            _sent("The badge and note sit on screen.", 0, Pose(_inst("badge"), PoseName("idle")), Pose(_inst("note"), PoseName("idle"))),
+            _sent("They stay visible through the chapter.", 0, Hold()),
+        ),
+    )
+    sp_q = [_speak(s) for s in ch_q.sentences]
+    tl_q = stage.stage(ch_q, quoted_plan, q_drawings, sp_q, cast.look(quoted_plan), text_min=stage.FLOOR)
+    # Simulate an empty label on the quoted member `badge` all chapter (no standing name rendered)
+    tl_q_empty = dataclasses.replace(
+        tl_q,
+        tracks=tuple(dataclasses.replace(tr, name=None) if tr.id == "badge" else tr for tr in tl_q.tracks),
+    )
+    refs_q = sync.chapter_refusals(tl_q_empty, ch_q, quoted_plan, q_drawings, sp_q)
+    wl_q = [r for r in refs_q if r.id == "wordless_label"]
+    assert len(wl_q) == 2, wl_q
+    by_who = {
+        ("badge" if "`badge`" in r.reason else "note"): r.reason
+        for r in wl_q
+    }
+    assert set(by_who) == {"badge", "note"}
+    assert "`> badge.face (text)`" in by_who["badge"]
+    assert "badge.idle" not in by_who["badge"]
+    assert "`> note.words (text)`" in by_who["note"]
+    assert "note.idle" not in by_who["note"]
+
+    # 3. drawing.md states that a member with no quoted words and no words part gets no label.
+    drawing_prompt = (Path(__file__).resolve().parent.parent / "film" / "prompts" / "drawing.md").read_text(encoding="utf-8")
+    assert "A member whose brief quotes no words and names no words part gets no label." in drawing_prompt
+

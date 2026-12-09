@@ -2037,14 +2037,14 @@ def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
                 if pl.inside and stage._rendered_opacity(a, t, d, pl.part) <= VIS_FLOOR:
                     continue
                 out.append((pl.text, f"{a.id}.{pl.part} value"))
-        numbered = [p for p in d.nesting if (m := stage.PIECE.match(p)) is not None and m[2].isdigit()]
-        if len(numbered) > 1:
-            # Matches `stage._member`: the renderer draws every numbered part's digit whenever the
-            # actor is visible, without checking individual part opacity.
-            for p in numbered:
-                num_m = re.search(r"\d+$", p)
-                if num_m is not None:
-                    out.append((str(num_m.group(0)), f"{a.id}.{p} drawing"))
+        actor_box = stage.place(a, t)
+        k_act = actor_box[2] / d.box[2] if d.box[2] > 0.0 else 0.0
+        for p in stage._shown_numbered_parts(d, k_act, s.text_min):
+            # Matches `stage._member`: the renderer draws every shown numbered part's digit whenever
+            # the actor is visible, without checking individual part opacity.
+            num_m = re.search(r"\d+$", p)
+            if num_m is not None:
+                out.append((str(num_m.group(0)), f"{a.id}.{p} drawing"))
     return out
 
 
@@ -3942,11 +3942,14 @@ def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
     """Flag each drawing member with a declared `label` whose label shows no words.
 
     Two cases are distinguished in code:
-    - Whole-chapter (`lint_only=False`, refused in `make`/`redo`): the member is visible in the
-      chapter and its label shows no words (no standing name, no value) in every sentence of that
-      chapter in which the member is visible.
-    - Partial-chapter (`lint_only=True`, lint only): the label is empty for at least one whole
-      sentence, but receives words later in the same chapter (a slot waiting for its value).
+    - Whole-chapter (`lint_only=False`, refused in `make`/`redo`): the member's C line quotes words
+      or declares a words-holding part (the same test `unquoted_words` uses), the member is visible
+      in the chapter, and its label shows no words (no standing name, no value) in every sentence
+      of that chapter in which the member is visible.
+    - Lint only (`lint_only=True`): either the member's C line quotes no words and declares no
+      words-holding part (e.g. a container whose drawing declared an unused label), or the label is
+      empty for at least one whole sentence before receiving words later in the same chapter (a
+      slot waiting for its value).
 
     Not a finding: a label hidden in the pose shown; a member not yet entered or already gone;
     windows and code blocks.
@@ -4005,8 +4008,11 @@ def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
             if first_empty_ref is None:
                 continue
 
+            member = s.plan.cast.get(a.member)
+            wpart = next((p for p in member.parts if story.words_part(p)), None) if member is not None else None
+            has_own_words = member is not None and (bool(story.standing_name(member)) or wpart is not None)
             whole_chapter = not ever_has_words
-            is_lint_only = not whole_chapter
+            is_lint_only = not (whole_chapter and has_own_words)
 
             prev_val = ""
             for prev_s in seens:
@@ -4016,25 +4022,39 @@ def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
                         prev_val = pv
 
             sample_val = prev_val or "text"
-            if lbl_part:
-                cmd = f"> {a.id}.{lbl_part} ({sample_val})"
-            else:
-                member = s.plan.cast.get(a.member)
-                first_pose = member.poses[0] if member is not None and member.poses else "show"
-                cmd = f"> {a.id}.{first_pose} ({sample_val})"
+            member_parts = set(member.parts) if member is not None else set()
+            valid_lbl_part = lbl_part if lbl_part and lbl_part in member_parts else ""
+            example_part = valid_lbl_part or (wpart or "")
 
             if whole_chapter:
-                says = f"`{a.id}` is visible in this chapter with its declared label showing no words in any sentence"
+                says = (
+                    f"`{a.id}` is visible in this chapter with its declared label showing no words in any sentence"
+                    if not is_lint_only
+                    else f"`{a.id}` is visible in this chapter with its declared label showing no words in any sentence (lint only)"
+                )
             else:
                 says = (
                     f"`{a.id}` is visible for the whole sentence with its declared label showing no words "
                     f"before a value arrives (lint only)"
                 )
-            fix = (
-                f"write its words at its first sentence, e.g. `{cmd}`; "
-                f"a chapter does not inherit the last chapter's values "
-                f"(or quote `{a.member}`'s words in the plan's cast line)"
-            )
+            if example_part:
+                cmd = f"> {a.id}.{example_part} ({sample_val})"
+                fix = (
+                    f"write its words at its first sentence, e.g. `{cmd}`; "
+                    f"a chapter does not inherit the last chapter's values "
+                    f"(or quote `{a.member}`'s words in the plan's cast line)"
+                )
+            elif not has_own_words:
+                fix = (
+                    f"remove the unused label from `{a.member}`'s drawing "
+                    f"(or quote `{a.member}`'s words in the plan's cast line)"
+                )
+            else:
+                fix = (
+                    f"write its words at its first sentence; "
+                    f"a chapter does not inherit the last chapter's values "
+                    f"(or quote `{a.member}`'s words in the plan's cast line)"
+                )
             out.append(SyncFinding(
                 chapter=chapter_n,
                 sentence=first_empty_ref.global_idx + 1,

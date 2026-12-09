@@ -158,6 +158,8 @@ ALLOW_ORDINARY_ENGLISH: dict[str, dict[str, str]] = {
         r"\bwords in type\b": "ordinary noun in drawing.md",
         r"\bwords quoted\b": "ordinary noun in drawing.md",
         r"\bquotes words\b": "ordinary noun in drawing.md",
+        r"\bno words\b": "ordinary noun in drawing.md",
+        r"\bwords part\b": "ordinary noun in drawing.md",
         r"\bhold words\b": "ordinary noun in drawing.md",
         r"\bgives it words\b": "ordinary noun in drawing.md",
         r"\bstyle words\b": "ordinary noun in drawing.md",
