@@ -1,0 +1,29 @@
+rect 12 12 296 136 r6 f=accent2 s=ink
+label 60 16 200 48
+part slot_0 pivot 34.5 105
+ rect 18 70 33 70 r3 s=muted
+end
+part slot_1 pivot 70.5 105
+ rect 54 70 33 70 r3 s=muted
+end
+part slot_2 pivot 106.5 105
+ rect 90 70 33 70 r3 s=muted
+end
+part slot_3 pivot 142.5 105
+ rect 126 70 33 70 r3 s=muted
+end
+part slot_4 pivot 178.5 105
+ rect 162 70 33 70 r3 s=muted
+end
+part slot_5 pivot 214.5 105
+ rect 198 70 33 70 r3 s=muted
+end
+part slot_6 pivot 250.5 105
+ rect 234 70 33 70 r3 s=muted
+end
+part slot_7 pivot 286.5 105
+ rect 270 70 33 70 r3 s=muted
+end
+pose empty
+pose filled | slot_0 s=ink y=-4 | slot_2 s=ink y=-4 | slot_4 s=ink y=-4 | slot_6 s=ink y=-4
+pose lit | slot_0 s=ink y=-4 | slot_2 s=ink y=-4 | slot_4 s=ink y=-4 | slot_6 s=accent y=-4 s=1.1

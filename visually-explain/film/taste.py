@@ -13,11 +13,13 @@ from typing import Literal
 
 type PromptName = Literal["plan", "chapter", "figure", "drawing"]
 type Home = Literal["stage", "plan", "chapter", "figure", "drawing", "none"]
+type Covers = Literal["all", "part"]
 
 TASTE_FILE: Path = Path(__file__).resolve().parent.parent / "taste.toml"
 PLACEHOLDER: str = "{taste}"
 PROMPT_HOMES: tuple[PromptName, ...] = ("plan", "chapter", "figure", "drawing")
 HOMES: tuple[Home, ...] = ("stage", "plan", "chapter", "figure", "drawing", "none")
+COVERS: tuple[Covers, ...] = ("all", "part")
 
 _PROMPT_MAP: dict[str, PromptName] = {
     "plan": "plan",
@@ -33,8 +35,12 @@ _HOME_MAP: dict[str, Home] = {
     "drawing": "drawing",
     "none": "none",
 }
+_COVERS_MAP: dict[str, Covers] = {
+    "all": "all",
+    "part": "part",
+}
 _ALLOWED_KEYS: frozenset[str] = frozenset(
-    {"id", "principle", "rule", "home", "also", "say", "where", "why_not", "status"}
+    {"id", "principle", "rule", "home", "covers", "also", "say", "where", "why_not", "status"}
 )
 
 
@@ -50,6 +56,7 @@ class Rule:
     principle: str
     rule: str
     home: Home
+    covers: Covers | None = None
     also: tuple[PromptName, ...] = ()
     say: tuple[tuple[PromptName, str], ...] = ()
     where: str | None = None
@@ -125,6 +132,8 @@ def _parse_say(
         text = raw_say.strip()
         if not text:
             raise TasteError(f"rule {rid}: empty 'say' for prompt-homed rule")
+        if "{" in text or "}" in text:
+            raise TasteError(f"rule {rid}: 'say' must not contain '{{' or '}}'")
         return tuple((p, text) for p in targets)
     if isinstance(raw_say, dict):
         target_set = set(targets)
@@ -137,7 +146,10 @@ def _parse_say(
                 raise TasteError(f"rule {rid}: 'say' has prompt {raw_k!r} not in rule's prompts")
             if not isinstance(raw_v, str) or not raw_v.strip():
                 raise TasteError(f"rule {rid}: missing or empty 'say' for {prompt_name!r}")
-            by_prompt[prompt_name] = raw_v.strip()
+            text = raw_v.strip()
+            if "{" in text or "}" in text:
+                raise TasteError(f"rule {rid}: 'say' for {prompt_name!r} must not contain '{{' or '}}'")
+            by_prompt[prompt_name] = text
         for p in targets:
             if p not in by_prompt:
                 raise TasteError(f"rule {rid}: missing 'say' for {p!r}")
@@ -198,7 +210,20 @@ def load(path: Path | None = None) -> tuple[Rule, ...]:
                 f"rule {rid}: unknown home {raw_home!r}; expected one of {', '.join(HOMES)}"
             )
 
+        covers: Covers | None = None
+        raw_covers: object = entry.get("covers")
+        if home == "stage":
+            if not isinstance(raw_covers, str) or raw_covers not in _COVERS_MAP:
+                raise TasteError(
+                    f"rule {rid}: missing or invalid 'covers' for home 'stage'; expected one of {', '.join(COVERS)}"
+                )
+            covers = _COVERS_MAP[raw_covers]
+        elif raw_covers is not None:
+            raise TasteError(f"rule {rid}: 'covers' is only allowed when home = 'stage'")
+
         also = _parse_also(entry, home, rid)
+        if home == "stage" and covers == "all" and also:
+            raise TasteError(f"rule {rid}: 'also' is not allowed when covers = 'all'")
         home_prompt = _PROMPT_MAP.get(home)
         targets: tuple[PromptName, ...] = also if home_prompt is None else (home_prompt, *also)
         say = _parse_say(entry, home, targets, rid)
@@ -230,6 +255,7 @@ def load(path: Path | None = None) -> tuple[Rule, ...]:
                 principle=principle,
                 rule=rule_text,
                 home=home,
+                covers=covers,
                 also=also,
                 say=say,
                 where=where,
@@ -259,4 +285,6 @@ def fill_prompt(template: str, name: PromptName, path: Path | None = None) -> st
     count = template.count(PLACEHOLDER)
     if count != 1:
         raise TasteError(f"prompt {name!r} must contain {PLACEHOLDER} once, found {count}")
-    return template.replace(PLACEHOLDER, for_prompt(name, path))
+    filled = template.replace(PLACEHOLDER, for_prompt(name, path), 1)
+    assert PLACEHOLDER not in filled, f"prompt {name!r} still contains {PLACEHOLDER} after fill"
+    return filled

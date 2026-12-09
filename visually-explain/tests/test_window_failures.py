@@ -195,18 +195,24 @@ def test_the_plan_prompt_starts_from_how_the_field_teaches_it_and_names_no_sourc
     """The owner, 2 December: ground a film in canonical, established knowledge and terminology. The plan's writer
     recalls the field's own example, order and terms from what it knows, and names no source: it has read nothing,
     and an invented citation is worse than none."""
-    prompt = " ".join((Path(writers.__file__).parent / "prompts" / "plan.md").read_text().split())
-    assert "how standard textbooks teach this mechanism" in prompt
-    assert "their example, their order, their names for its parts" in prompt
+    from film import taste
+    rules = {r.id: r for r in taste.load()}
+    say_69 = rules["6.9"].say_for("plan")
+    say_37 = rules["3.7"].say_for("plan")
+    assert say_69 is not None and say_37 is not None
+    raw_plan = (Path(writers.__file__).parent / "prompts" / "plan.md").read_text()
+    prompt = " ".join(taste.fill_prompt(raw_plan, "plan").split())
+    assert " ".join(say_69.split()) in prompt
+    assert " ".join(say_37.split()) in prompt
     assert "name no book, author or source" in prompt and "an invented citation is worse than none" in prompt
-    assert "the field's established words" in prompt and "never a name coined for the film" in prompt
     # what the field's treatment cost when measured: TCP chapters ran to 214 words carrying every flag, and more terms
     # meant more refused chapters. A minute carries little of a textbook treatment, a chapter keeps to six terms, and
     # a plural or hyphened form is the term itself (plans nesting "public key" in "public-key encryption" were refused)
-    assert "Most of a textbook treatment stays out" in prompt and "only what one minute can say and show" in prompt
-    assert "A chapter introduces at most six terms" in prompt
+    assert "Leave most textbook treatment out" in prompt and "only what one minute can say and show" in prompt
+    assert "Terms: up to six per chapter" in prompt
     assert "a plural or hyphened form is the same term" in prompt
-    chapter = " ".join((Path(writers.__file__).parent / "prompts" / "chapter.md").read_text().split())
+    raw_chapter = (Path(writers.__file__).parent / "prompts" / "chapter.md").read_text()
+    chapter = " ".join(taste.fill_prompt(raw_chapter, "chapter").split())
     assert "*like this*, spelled as its H line spells it" in chapter
     assert "A term the request names is marked in the first sentence that says it" in chapter
 

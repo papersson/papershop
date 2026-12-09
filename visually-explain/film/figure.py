@@ -1110,11 +1110,11 @@ def inventory(fig: Figure) -> list[str]:
 
     def what(n: Node) -> str:
         words = [content(t) for t in n.walk() if t.tag == "text"]
-        kind = ("a text" if n.tag == "text" else "a line drawn along its length (draw it)" if n.get("id") in fig.drawn
+        kind = ("a text" if n.tag == "text" else "a line drawn along its stroke (draw it)" if n.get("id") in fig.drawn
                 else "a group" if n.tag == "g" else f"a {n.tag}")
         said = (f' reading "{words[0]}"' if n.tag == "text" else
                 f" holding {', '.join(repr(w) for w in words[:3])}" if words else "")
-        start = ", hidden at first" if n.get("id") in fig.hidden else ", quiet at first" if n.get("id") in fig.quiet else ""
+        start = ", hidden at first" if n.get("id") in fig.hidden else ", dimmed at first" if n.get("id") in fig.quiet else ""
         return f"{kind}{said}{on(n)}{start}"
     return ([f"{p}: {what(n)}" for p, n in fig.parts.items()] +
             [f"{p}: a place (move a part there)" for p in fig.places])

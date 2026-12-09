@@ -336,7 +336,7 @@ def build_prompt(
             lines.append(f"- {name}: {', '.join(labels)}")
 
     lines.append("")
-    lines.append("## Chapter script and stage directions")
+    lines.append("## Chapter script and directions")
     for k, (sen, span) in enumerate(zip(chapter.sentences, timeline.sentences)):
         s_num = k + 1
         t_start, t_end = span

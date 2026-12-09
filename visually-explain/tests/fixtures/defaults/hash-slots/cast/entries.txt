@@ -1,0 +1,20 @@
+part list pivot 100 100
+ rect 14 12 172 176 r6 f=accent2
+ line 26 26 26 170 s=muted
+ pline 20 162 26 172 32 162 s=muted
+ part entry_cat pivot 108 37
+  rect 40 20 136 34 r4
+ end
+ part entry_dog pivot 108 79
+  rect 40 62 136 34 r4
+ end
+ part entry_bee pivot 108 121
+  rect 40 104 136 34 r4
+ end
+ part entry_eel pivot 108 163
+  rect 40 146 136 34 r4
+ end
+end
+pose resting
+pose scanning | entry_cat o=0.4 | entry_dog o=0.4 | entry_bee x=6 s=1.06
+pose found | entry_cat o=0.4 | entry_dog o=0.4 | entry_bee o=0.4 | entry_eel x=6 s=1.06 s=accent

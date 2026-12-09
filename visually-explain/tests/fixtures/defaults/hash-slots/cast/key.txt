@@ -1,0 +1,14 @@
+part key pivot 100 80
+ part body pivot 100 80
+  rect 20 40 160 80 r6 f=accent2 s=ink
+ end
+ part word pivot 100 80 hidden
+  label 34 52 132 56
+ end
+ part out pivot 100 150 hidden
+  line 100 124 100 166 s=ink
+  poly 88 164 112 164 100 182 s=ink
+ end
+end
+pose asked
+pose hashed | key y=-14 | out o=1

@@ -813,6 +813,223 @@ def _part_pose_scale(d: cast.Drawing, sh: dict[str, cast.Shift], part: str) -> f
     return sc
 
 
+def _numbered_parts(d: cast.Drawing) -> list[str]:
+    """Parts of `d` drawn with automatic index digits beneath them (two or more numeric-suffix parts)."""
+    numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]
+    return numbered if len(numbered) > 1 else []
+
+
+def _number_digit_boxes(d: cast.Drawing, k: float, number_font: int) -> list[tuple[str, Box]]:
+    """Drawing-unit text boxes of automatic digits under numbered parts of `d` at scale `k`."""
+    numbered = _numbered_parts(d)
+    if not numbered or k <= 0.0:
+        return []
+    out: list[tuple[str, Box]] = []
+    dy = d.box[1] + (d.box[3] - cast.PAD) + 0.28 * number_font / k
+    dh = 0.8 * number_font / k
+    for p in numbered:
+        nx, _, nw, _ = _extent(d, p)
+        num_m = re.search(r"\d+$", p)
+        if num_m is None:
+            continue
+        dw = len(num_m[0]) * MONO * number_font / k
+        out.append((p, (nx + nw / 2.0 - dw / 2.0, dy, dw, dh)))
+    return out
+
+
+def _part_column_width(d: cast.Drawing, part: str, numbered: Sequence[str]) -> float:
+    """Horizontal column span (drawing units) of numbered `part` among its horizontal siblings."""
+    px, _, pw, _ = _extent(d, part)
+    cx = px + pw / 2.0
+    xs = sorted(e[0] + e[2] / 2.0 for p in numbered for e in [_extent(d, p)])
+    lefts = [xv for xv in xs if xv < cx - 1e-3]
+    rights = [xv for xv in xs if xv > cx + 1e-3]
+    pitches: list[float] = []
+    if lefts:
+        pitches.append(cx - lefts[-1])
+    if rights:
+        pitches.append(rights[0] - cx)
+    return min(pitches) if pitches else pw
+
+
+def _inside_box_clear_of_digits(
+    d: cast.Drawing,
+    part: str,
+    pb: _PartBox,
+    f_local: float,
+    text: str,
+    box: Box | None,
+    k: float,
+    sh: dict[str, cast.Shift] | None,
+    rise: float,
+    number_font: int,
+) -> bool:
+    """Whether inside-box text for `part` stays clear of every numbered-part digit on `d`."""
+    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font)]
+    if not digit_boxes_d:
+        return True
+    bx_p, by_p, bw_p, bh_p = pb.box
+    tw_pv = len(text) * cast.MONO * f_local
+    lbox_pv: Box = (
+        bx_p + bw_p / 2.0 - tw_pv / 2.0,
+        by_p + bh_p / 2.0 + 0.36 * f_local - 0.72 * f_local,
+        tw_pv,
+        0.8 * f_local,
+    )
+    if box is None:
+        return not any(_box_overlaps_pad(lbox_pv, db, 2.0 / k) for db in digit_boxes_d)
+    chain_pv: list[str] = []
+    cur_pv = part
+    while cur_pv:
+        chain_pv.append(cur_pv)
+        cur_pv = d.nesting.get(cur_pv, "")
+    chain_pv.reverse()
+    m_pv: _Affine = (k, 0.0, 0.0, k, box[0] - d.box[0] * k, box[1] + rise - d.box[1] * k)
+    sh_map = sh or {}
+    for pid_pv in chain_pv:
+        m_pv = _mul_affine(m_pv, _shift_matrix(sh_map.get(pid_pv, cast.Shift()), d.pivots[pid_pv]))
+    sb_pv = _transform_box(m_pv, lbox_pv)
+    return not any(
+        _box_overlaps_pad(
+            sb_pv,
+            (box[0] + (db[0] - d.box[0]) * k, box[1] + (db[1] - d.box[1]) * k, db[2] * k, db[3] * k),
+            2.0,
+        )
+        for db in digit_boxes_d
+    )
+
+
+def _pill_text_box_screen(pill_s: Box, value_font: int) -> Box:
+    """Screen-space text bbox corresponding to a pill knockout rect `pill_s`."""
+    tw = max(0.0, pill_s[2] - value_font)
+    return (pill_s[0] + 0.5 * value_font, pill_s[1] + 0.30 * value_font, tw, 0.8 * value_font)
+
+
+def _actor_label_screen_boxes(
+    a: Actor,
+    t: float,
+    d: cast.Drawing,
+    box: Box,
+    k: float,
+    sh: dict[str, cast.Shift],
+    *,
+    text_min: int = TEXT_MIN,
+) -> list[Box]:
+    """Screen-space bounding boxes of `a`'s active label texts at `t` (empty if no label or no words)."""
+    if d.label is None or d.screen is not None or box[2] <= 0.0:
+        return []
+    rise = RISE * (1.0 - ease((t - a.enter) / ENTER))
+    chain_p: list[str] = []
+    cur = d.label[0]
+    while cur:
+        chain_p.append(cur)
+        cur = d.nesting.get(cur, "")
+    chain_p.reverse()
+    m: _Affine = (k, 0.0, 0.0, k, box[0] - d.box[0] * k, box[1] + rise - d.box[1] * k)
+    part_op = 1.0
+    for pid in chain_p:
+        s_part = sh.get(pid, cast.Shift())
+        m = _mul_affine(m, _shift_matrix(s_part, d.pivots[pid]))
+        part_op *= max(0.0, s_part.opacity)
+    lw_name, lw_val, lw_u = _label_words(a, t, d, text_min=text_min)
+    if not lw_name or part_op <= 0.05:
+        return []
+    return [_transform_box(m, lbox) for lbox, _ in _label_local_boxes(d.label, lw_name, lw_val, lw_u)]
+
+
+def _part_pill_box(
+    d: cast.Drawing,
+    part: str,
+    text: str,
+    k: float,
+    taken_screen: Sequence[Box],
+    *,
+    box: Box | None = None,
+    label_screen_boxes: Sequence[Box] = (),
+    value_font: int = VALUE_FONT,
+    number_font: int = NUMBER_FONT,
+    text_min: int = TEXT_MIN,
+) -> Box:
+    """Drawing-unit pill rect for an outside part value (shared by renderer, layout check, and reach).
+
+    For legacy films (`text_min <= TEXT_MIN`) or non-numbered parts, preserves `_said` exactly.
+    For 48 px films on a numbered part: avoids the digit boxes underneath, prefers directly above
+    the part (or above the member if the member's label occupies the space above the part), else
+    directly below the digit; a value wider than its column sits above the row centred on its part
+    so neighbouring wide values surface an overlap refusal if they truly collide.
+    """
+    numbered = _numbered_parts(d) if text_min > TEXT_MIN else []
+    if text_min <= TEXT_MIN or part not in numbered or k <= 0.0:
+        b0 = _said(d, part, text, k, False, value_font=value_font)
+        if box is not None:
+            sb0: Box = (box[0] + (b0[0] - d.box[0]) * k, box[1] + (b0[1] - d.box[1]) * k, b0[2] * k, b0[3] * k)
+            if any(_overlaps(sb0, q) for q in taken_screen):
+                return _said(d, part, text, k, True, value_font=value_font)
+        return b0
+
+    x, y, w, _ = _extent(d, part)
+    cx = x + w / 2.0
+    pw = (len(text) * MONO + 1.0) * value_font / k
+    ph = 1.5 * value_font / k
+    tw = len(text) * MONO * value_font / k
+    col_w = _part_column_width(d, part, numbered)
+    wide_val = tw + 4.0 / k > col_w
+    digit_boxes_d = [db for _, db in _number_digit_boxes(d, k, number_font)]
+    digit_bottom_d = d.box[1] + (d.box[3] - cast.PAD) + 1.08 * number_font / k
+    row_top_d = min(_extent(d, p)[1] for p in numbered)
+    member_top_d = d.box[1] + cast.PAD
+    taken_texts = [_pill_text_box_screen(q, value_font) for q in taken_screen]
+
+    def _to_screen_text(py_d: float) -> Box:
+        if box is None:
+            return (cx - tw / 2.0, py_d + 0.30 * value_font / k, tw, 0.8 * value_font / k)
+        sx = box[0] + (cx - tw / 2.0 - d.box[0]) * k
+        sy = box[1] + (py_d + 0.30 * value_font / k - d.box[1]) * k
+        return (sx, sy, tw * k, 0.8 * value_font)
+
+    def _fits(py_d: float, *, check_taken: bool) -> bool:
+        tb_d: Box = (cx - tw / 2.0, py_d + 0.30 * value_font / k, tw, 0.8 * value_font / k)
+        pad_d = 2.0 / k
+        if any(_box_overlaps_pad(tb_d, db, pad_d) for db in digit_boxes_d):
+            return False
+        if box is not None:
+            tb_s = _to_screen_text(py_d)
+            if tb_s[1] < 0.0 or tb_s[1] + tb_s[3] > HEIGHT:
+                return False
+            if any(_box_overlaps_pad(tb_s, lb, 2.0) for lb in label_screen_boxes):
+                return False
+            if check_taken and any(_box_overlaps_pad(tb_s, q, 2.0) for q in taken_texts):
+                return False
+        elif d.label is not None:
+            _, lx, ly, lw, lh = d.label
+            if _box_overlaps_pad(tb_d, (lx, ly, lw, lh), pad_d):
+                return False
+        return True
+
+    y_above_part = (row_top_d if wide_val else y) - 8.0 / k - ph
+    y_above_member = min(row_top_d, member_top_d) - 8.0 / k - ph
+    y_below_digit = digit_bottom_d + 8.0 / k
+
+    cands: list[float] = [y_above_part]
+    if abs(y_above_member - y_above_part) > 1e-3:
+        cands.append(y_above_member)
+    cands.append(y_below_digit)
+
+    if wide_val:
+        for py_c in cands:
+            if _fits(py_c, check_taken=False):
+                return (cx - pw / 2.0, py_c, pw, ph)
+        return (cx - pw / 2.0, y_above_part, pw, ph)
+
+    for py_c in cands:
+        if _fits(py_c, check_taken=True):
+            return (cx - pw / 2.0, py_c, pw, ph)
+    for py_c in cands:
+        if _fits(py_c, check_taken=False):
+            return (cx - pw / 2.0, py_c, pw, ph)
+    return (cx - pw / 2.0, y_above_part, pw, ph)
+
+
 def _part_value_placements(
     a: Actor,
     t: float,
@@ -828,6 +1045,9 @@ def _part_value_placements(
     k = box[2] / d.box[2]
     if sh is None:
         sh = shifts(a, t, d)
+    rise = RISE * (1.0 - ease((t - a.enter) / ENTER))
+    number_font = _number_font(text_min)
+    numbered = _numbered_parts(d)
     out: list[_BoxedPlacement] = []
     for p, txt, u in pws:
         pb = _part_box(d, p)
@@ -837,6 +1057,8 @@ def _part_value_placements(
         f_local = _box_font_size(pb.box, txt)
         p_scale = _part_pose_scale(d, sh, p)
         fits = f_local * k * p_scale >= text_min - 1e-6
+        if fits and p in numbered:
+            fits = _inside_box_clear_of_digits(d, p, pb, f_local, txt, box, k, sh, rise, number_font)
         out.append(_BoxedPlacement(p, txt, u, pb, fits, f_local if fits else 0.0))
     return out
 
@@ -873,10 +1095,24 @@ def _least(
     """The least width in px a host is shown at so that what rests in its parts, each at its own least
     size, and its parts' words and theirs all sit apart: scaling the host is the first way to make room.
     `seated`: part -> guests as (id, least px, height / width, its drawing, its parts' words)."""
+    number_font = _number_font(text_min)
+
     def _part_word_box(drw: cast.Drawing, part_p: str, txt: str, scale_k: float) -> Box:
         if text_min > TEXT_MIN and (pb := _part_box(drw, part_p)) is not None:
-            if _box_font_size(pb.box, txt) * scale_k >= text_min - 1e-6:
+            f_loc = _box_font_size(pb.box, txt)
+            if f_loc * scale_k >= text_min - 1e-6 and (
+                part_p not in _numbered_parts(drw)
+                or _inside_box_clear_of_digits(drw, part_p, pb, f_loc, txt, None, scale_k, None, 0.0, number_font)
+            ):
                 return pb.box
+        if text_min > TEXT_MIN and part_p in _numbered_parts(drw):
+            px_p, py_p, pw_p, _ = _part_pill_box(
+                drw, part_p, txt, scale_k, (), box=None,
+                value_font=value_font, number_font=number_font, text_min=text_min,
+            )
+            tw_p = len(txt) * MONO * value_font / scale_k
+            cx_p = px_p + pw_p / 2.0
+            return (cx_p - tw_p / 2.0 - 2.0 / scale_k, py_p + 0.30 * value_font / scale_k, tw_p + 4.0 / scale_k, 0.8 * value_font / scale_k)
         return _said(drw, part_p, txt, scale_k, value_font=value_font)
 
     k = 0.2
@@ -1399,20 +1635,27 @@ def _member_pill_boxes(
     k = box[2] / d.box[2]
     out: list[Box] = []
     taken: list[Box] = []
+    numbered = _numbered_parts(d)
+    label_sboxes: list[Box] = (
+        [(box[0] + (d.label[1] - d.box[0]) * k, box[1] + (d.label[2] - d.box[1]) * k, d.label[3] * k, d.label[4] * k)]
+        if d.label is not None
+        else []
+    )
     for part, ptext in part_words.items():
         if not ptext or part not in d.parts:
             continue
         if text_min > TEXT_MIN and (pb := _part_box(d, part)) is not None:
-            if _box_font_size(pb.box, ptext) * k >= text_min - 1e-6:
+            f_loc = _box_font_size(pb.box, ptext)
+            if f_loc * k >= text_min - 1e-6 and (
+                part not in numbered
+                or _inside_box_clear_of_digits(d, part, pb, f_loc, ptext, box, k, None, 0.0, number_font)
+            ):
                 continue
-        sx0, sy0, sw0, sh0 = _said(d, part, ptext, k, value_font=value_font)
-        b0: Box = (box[0] + (sx0 - d.box[0]) * k, box[1] + (sy0 - d.box[1]) * k, sw0 * k, sh0 * k)
-        flip = any(_overlaps(b0, q) for q in taken)
-        if flip:
-            sx1, sy1, sw1, sh1 = _said(d, part, ptext, k, True, value_font=value_font)
-            b1: Box = (box[0] + (sx1 - d.box[0]) * k, box[1] + (sy1 - d.box[1]) * k, sw1 * k, sh1 * k)
-        else:
-            b1 = b0
+        sx1, sy1, sw1, sh1 = _part_pill_box(
+            d, part, ptext, k, taken, box=box, label_screen_boxes=label_sboxes,
+            value_font=value_font, number_font=number_font, text_min=text_min,
+        )
+        b1: Box = (box[0] + (sx1 - d.box[0]) * k, box[1] + (sy1 - d.box[1]) * k, sw1 * k, sh1 * k)
         taken.append(b1)
         out.append(b1)
     if d.label is None:
@@ -2365,6 +2608,7 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                 point = next(((p, _window(t, s, e)) for s, e, p, _ in a.points if s - FADE < t < e + FADE), None)
                 rest = op * (1.0 - (1.0 - _pointed(tl.look)) * point[1]) if point else op
 
+                label_sboxes: list[Box] = []
                 if d.label is not None:
                     chain_p: list[str] = []
                     cur = d.label[0]
@@ -2382,7 +2626,9 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                     if lw_name and op * part_op > 0.05:
                         scale_m = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
                         for lbox, lf in _label_local_boxes(d.label, lw_name, lw_val, lw_u):
-                            add_text("label", a.id, box, _transform_box(m, lbox), lf * scale_m)
+                            sb_lbl = _transform_box(m, lbox)
+                            label_sboxes.append(sb_lbl)
+                            add_text("label", a.id, box, sb_lbl, lf * scale_m)
 
                 for pl in _part_value_placements(a, t, d, box, tl.text_min, sh):
                     part, ptext, pu_in = pl.part, pl.text, pl.u
@@ -2415,10 +2661,9 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                             add_text("part_value", f"{a.id}.{part}", box, _transform_box(m_pv, lbox_pv), f_pv * scale_pv)
                         continue
                     px_box = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
-                    sx, sy, sw, sh_b = _said(
-                        d, part, ptext, k,
-                        any(_overlaps(px_box(_said(d, part, ptext, k, value_font=value_font)), q) for q in taken),
-                        value_font=value_font,
+                    sx, sy, sw, sh_b = _part_pill_box(
+                        d, part, ptext, k, taken, box=box, label_screen_boxes=label_sboxes,
+                        value_font=value_font, number_font=number_font, text_min=tl.text_min,
                     )
                     taken.append(px_box((sx, sy, sw, sh_b)))
                     pcx = box[0] + (sx + sw / 2 - d.box[0]) * k
@@ -2465,6 +2710,12 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                             msg = (
                                 f"The numbers on `{oa}` and `{ob}` overlap at {tl.text_min} px: "
                                 f"remove numbered parts or give their numbers separate places."
+                            )
+                        elif ka == "part_value" and kb == "part_value":
+                            target = ob if bb[2] >= ba[2] else oa
+                            msg = (
+                                f"Text on `{oa}` and `{ob}` overlap at {tl.text_min} px: "
+                                f"shorten the value on `{target}` or write it to a separate member."
                             )
                         else:
                             msg = (
@@ -2784,11 +3035,13 @@ def _stage_base(
         d = drawings[instances[a].member]
         return (max(DOCK_MIN, need[a]), d.box[3] / d.box[2])
 
-    def host_needs(until: float) -> dict[str, float]:
+    def host_needs(until: float, *, skip_numbered_values: bool = False) -> dict[str, float]:
         """Each host's least width so its resting guests (at text_min) and its parts' words sit apart."""
         out: dict[str, float] = {}
         for a in drawn:
             d, part_words = drawings[instances[a].member], said(a, until)
+            if skip_numbered_values and text_min > TEXT_MIN and (numbered_d := _numbered_parts(d)):
+                part_words = {p: v for p, v in part_words.items() if p not in numbered_d}
             seated: dict[str, list[_SeatedGuest]] = {
                 str(dock.part) if dock.part is not None else "": [
                     (g, *guest(g), drawings[instances[g].member], said(g, until))
@@ -3054,18 +3307,25 @@ def _stage_base(
                 continue
             k_est = max(MEMBER_MIN, need.get(a, 0.0)) / d_a.box[2]
             ov = 0.0
+            numbered_a = _numbered_parts(d_a)
             for part_p, ptext in said(a, until_t).items():
                 if not ptext or part_p not in d_a.parts:
                     continue
                 if text_min > TEXT_MIN and (pb := _part_box(d_a, part_p)) is not None:
-                    if _box_font_size(pb.box, ptext) * k_est >= text_min - 1e-6:
+                    f_loc = _box_font_size(pb.box, ptext)
+                    if f_loc * k_est >= text_min - 1e-6 and (
+                        part_p not in numbered_a
+                        or _inside_box_clear_of_digits(d_a, part_p, pb, f_loc, ptext, None, k_est, None, 0.0, number_font)
+                    ):
                         continue
-                _, sy, _, sh = _said(d_a, part_p, ptext, k_est, value_font=value_font)
+                _, sy, _, sh = _part_pill_box(
+                    d_a, part_p, ptext, k_est, (), box=None,
+                    value_font=value_font, number_font=number_font, text_min=text_min,
+                )
                 bot_ov = (sy + sh - (d_a.box[1] + d_a.box[3])) * k_est
                 if bot_ov > 0.0:
                     ov = max(ov, bot_ov + 6.0)
-            numbered_a = [p for p in d_a.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
-            if len(numbered_a) > 1:
+            if numbered_a:
                 num_ov = number_font * 1.1 - cast.PAD * k_est
                 if num_ov > 0.0:
                     ov = max(ov, num_ov + 4.0)
@@ -3466,6 +3726,7 @@ def _stage_base(
         w = {a: d_target for a, d_target in waits.items() if a in here and first_beat[a] == b}
         places: dict[str, Box] = {}
         hneeds = host_needs(beat_out[b]) if text_min > TEXT_MIN else {}
+        hneeds_hard = host_needs(beat_out[b], skip_numbered_values=True) if text_min > TEXT_MIN else {}
         extra_v = _extra_vroom_for(beat_out[b]) if text_min > TEXT_MIN else None
         beat_named_b = beat_named_map.get(b, set())
         check_until = beat_out[b]
@@ -3508,7 +3769,7 @@ def _stage_base(
         if text_min > TEXT_MIN:
             # Never shrink text under text_min when strict; with allow_shortfall, lay out as near
             # to text_min as fits (down to TEXT_MIN = 34), never overlapping/clipping/out of frame.
-            prob = _fit_problem(here, places, hneeds)
+            prob = _fit_problem(here, places, hneeds_hard)
             guest_prob = (
                 _guests_fit_in_layout(places, b, start, check_until, allow_sf=allow_shortfall)
                 if prob is None
@@ -3536,7 +3797,7 @@ def _stage_base(
                         c_boost.clear()
                     if (
                         solved_boost is not None
-                        and _fit_problem(here, solved_boost, hneeds) is None
+                        and _fit_problem(here, solved_boost, hneeds_hard) is None
                         and _guests_fit_in_layout(solved_boost, b, start, check_until, allow_sf=allow_shortfall) is None
                     ):
                         places = solved_boost
@@ -3566,7 +3827,7 @@ def _stage_base(
                             wn_scaled = word_need[a] * scale
                             base_w = max(DOCK_MIN, wn_scaled, MEMBER_MIN * bw / max(bw, bh))
                             if include_hosts:
-                                hn_a = hneeds.get(a, 0.0)
+                                hn_a = hneeds_hard.get(a, 0.0)
                                 if hn_a > 0.0:
                                     base_w = max(base_w, hn_a)
                             if boost_guests:
@@ -3586,7 +3847,7 @@ def _stage_base(
                             return None
                         w_try.pop(next(iter(w_try)))
                         c_flag.clear()
-                    if _fit_problem(here, solved_eff, hneeds, word_scale=scale, check_hosts=include_hosts) is not None:
+                    if _fit_problem(here, solved_eff, hneeds_hard, word_scale=scale, check_hosts=include_hosts) is not None:
                         return None
                     for a in here:
                         if a in plan.code:
@@ -3608,7 +3869,7 @@ def _stage_base(
                         fallback_places = cand_p
                         break
                 if fallback_places is None and (
-                    any(hneeds.get(a, 0.0) > 0.0 for a in here) or guest_prob is not None
+                    any(hneeds_hard.get(a, 0.0) > 0.0 for a in here) or guest_prob is not None
                 ):
                     for eff_try in range(text_min, TEXT_MIN - 1, -1):
                         if host_guest_needs and (
@@ -3672,7 +3933,7 @@ def _stage_base(
                                 sub, plan, drawings, needs(beat_out[b], focus), sub_w, home_time,
                                 valued, sub_crowded, instances, text_min=text_min,
                             )
-                            if sub_places is not None and not sub_crowded and _fit_problem(sub, sub_places, hneeds) is None:
+                            if sub_places is not None and not sub_crowded and _fit_problem(sub, sub_places, hneeds_hard) is None:
                                 fit_count = m_cnt
                                 break
                         mention_count: dict[str, int] = {
@@ -3705,7 +3966,7 @@ def _stage_base(
                             )
                     raise story.Refusal(b + 1, reason, "unreadable_text")
                 pw = places[culprit][2] if culprit in places else 0.0
-                hn = hneeds.get(culprit, 0.0)
+                hn = hneeds_hard.get(culprit, 0.0)
                 raise story.Refusal(
                     b + 1,
                     f"{beat_label}: `{culprit}` cannot fit its parts' words and resting members apart at {text_min} px "
@@ -4222,11 +4483,20 @@ def _reach(
 ) -> Box:
     """A member's box with the words it shows at t beside its parts and under it: what a view must hold."""
     k = box[2] / d.box[2]
-    for pl in _part_value_placements(a, t, d, box, text_min):
+    sh = shifts(a, t, d) if text_min > TEXT_MIN and d.screen is None else {}
+    label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
+    number_font = _number_font(text_min)
+    taken_r: list[Box] = []
+    for pl in _part_value_placements(a, t, d, box, text_min, sh or None):
         if pl.inside:
             continue
-        x, y, w, h = _said(d, pl.part, pl.text, k, value_font=value_font)
-        box = _union(box, (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
+        x, y, w, h = _part_pill_box(
+            d, pl.part, pl.text, k, taken_r, box=box, label_screen_boxes=label_sboxes,
+            value_font=value_font, number_font=number_font, text_min=text_min,
+        )
+        sb_r: Box = (box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k)
+        taken_r.append(sb_r)
+        box = _union(box, sb_r)
     for s, e, text in () if d.label else a.values:
         if s - FADE < t < e + FADE:
             pw = len(text) * MONO * value_font + value_font
@@ -5009,6 +5279,8 @@ def _member(
     point = next(((p, _window(t, s, e)) for s, e, p, v in a.points if s - FADE < t < e + FADE), None)
     rest = op * (1 - (1 - _pointed(look)) * point[1]) if point else op
     words, taken = _label_words(a, t, d, text_min=text_min) if d.label else None, [] if taken is None else taken
+    numbered = _numbered_parts(d)
+    numbered_set = frozenset(numbered)
     placements = _part_value_placements(a, t, d, box, text_min, sh)
     part_texts: dict[str, tuple[float, float, float, float, str, float, str]] = {
         pl.part: (pl.box.box[0], pl.box.box[1], pl.box.box[2], pl.box.box[3], pl.text, pl.u, pl.box.fill)
@@ -5018,7 +5290,7 @@ def _member(
     hide_shapes: dict[str, frozenset[int]] = {
         pl.part: frozenset({pl.box.shape_idx})
         for pl in placements
-        if not pl.inside and pl.box is not None
+        if not pl.inside and pl.box is not None and pl.part not in numbered_set
     }
     def _draw_svg(
         drw: cast.Drawing,
@@ -5063,15 +5335,15 @@ def _member(
             out.append(f'<g opacity="{op:.3f}" transform="{at}">{_draw_svg(alone, look, lit_words, lit_part_texts, lit_hide)}</g>')
             if op * u > 0:
                 out.append(f'<g opacity="{op * u:.3f}">{_label_line(a, t, d, box, k, look, f"{a.id}.{part}", text_min=text_min)}</g>')
+    label_sboxes = _actor_label_screen_boxes(a, t, d, box, k, sh, text_min=text_min) if text_min > TEXT_MIN else []
     for pl in placements:  # over everything, so what comes to rest never covers them
         if pl.inside:
             continue
         part, text, u = pl.part, pl.text, pl.u
         px = lambda b: (box[0] + (b[0] - d.box[0]) * k, box[1] + (b[1] - d.box[1]) * k, b[2] * k, b[3] * k)
-        x, y, w, h = _said(
-            d, part, text, k,
-            any(_overlaps(px(_said(d, part, text, k, value_font=value_font)), q) for q in taken),
-            value_font=value_font,
+        x, y, w, h = _part_pill_box(
+            d, part, text, k, taken, box=box, label_screen_boxes=label_sboxes,
+            value_font=value_font, number_font=number_font, text_min=text_min,
         )
         taken.append(px((x, y, w, h)))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
@@ -5084,8 +5356,7 @@ def _member(
                                _drawn(a.points, part, t), f"{a.id}.{part}")
         if pill:
             (out if top is None else top).append(pill)
-    numbered = [p for p in d.nesting if (m := PIECE.match(p)) and m[2].isdigit()]  # bucket_3, not line_to_s3
-    for p in numbered if len(numbered) > 1 else ():  # "bucket three" can be seen to be bucket three
+    for p in numbered:  # "bucket three" can be seen to be bucket three
         x, y, w, h = _extent(d, p)
         lit = point is not None and (point[0] == p or bool(look.ways) and any(  # with the ways: every part pointed at
             q == p and s - FADE < t < e + FADE for s, e, q, _ in a.points))

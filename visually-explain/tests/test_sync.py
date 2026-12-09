@@ -45,6 +45,7 @@ from film.direction import (
     Pose,
     PoseName,
     Target,
+    Type,
 )
 from film.pictures import frames, stage
 from test_polish import voice  # noqa: F401  (synthetic voice fixture for CLI tests)
@@ -585,7 +586,7 @@ def test_unshown_value_dotted_and_joined_numbers_and_figure_fixture() -> None:
         {},
         (story.Head(1, "Numbers.", (), "meter", "meter"),),
     )
-    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["meter"])}
     ch = story.Chapter(
         1,
         ("match", "miss"),
@@ -1359,7 +1360,7 @@ def test_review1_non_quantity_spans_not_refused_and_x_line_lint_only() -> None:
         {},
         (story.Head(1, "Spans.", ("Format 64",), "meter", "meter"),),
     )
-    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["meter"])}
     intro_sent = story.Sentence(
         "We define Format 64 here.",
         story.split_words("We define Format 64 here."),
@@ -1436,7 +1437,7 @@ def test_review2_equivalent_quantities_and_approximate_rounding() -> None:
         {},
         (story.Head(1, "Quantities.", (), "meter", "meter"),),
     )
-    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["meter"])}
     ch_ok = story.Chapter(
         1,
         ("equiv",),
@@ -1502,7 +1503,7 @@ def test_review3_named_offscreen_longest_first_common_words_and_inflections() ->
     )
     draw_flat = {
         "flat_card": cast.parse_drawing(CARD_DRAWING, plan_flat.cast["flat_card"]),
-        "coffee": cast.parse_drawing(CARD_DRAWING, plan_flat.cast["coffee"]),
+        "coffee": cast.parse_drawing(CARD_DRAWING.replace("  label 28 60 144 80\n", ""), plan_flat.cast["coffee"]),
     }
     ch_flat = story.Chapter(
         1,
@@ -1563,7 +1564,13 @@ def test_review3_named_offscreen_longest_first_common_words_and_inflections() ->
         {},
         (story.Head(1, "Refs.", (), "coffee", "coffee"),),
     )
-    draw_inf = {mid: cast.parse_drawing(CARD_DRAWING, m) for mid, m in plan_inf.cast.items()}
+    draw_inf = {
+        mid: cast.parse_drawing(
+            CARD_DRAWING.replace("  label 28 60 144 80\n", "") if mid == "coffee" else CARD_DRAWING,
+            m,
+        )
+        for mid, m in plan_inf.cast.items()
+    }
     ch_inf = story.Chapter(
         1,
         ("refs",),
@@ -1605,7 +1612,13 @@ def test_review3_named_offscreen_longest_first_common_words_and_inflections() ->
         {},
         (story.Head(1, "Refs.", (), "coffee", "coffee"),),
     )
-    draw_xq = {mid: cast.parse_drawing(CARD_DRAWING, m) for mid, m in plan_xq.cast.items()}
+    draw_xq = {
+        mid: cast.parse_drawing(
+            CARD_DRAWING.replace("  label 28 60 144 80\n", "") if mid == "coffee" else CARD_DRAWING,
+            m,
+        )
+        for mid, m in plan_xq.cast.items()
+    }
     ch_xq = story.Chapter(1, ("xq",), (_sent("We read quux now.", 0, Pose(_inst("coffee"), PoseName("plain"))),))
     seens_xq = _stage_film(plan_xq, [ch_xq], draw_xq)
     found_xq = sync.named_offscreen(seens_xq)
@@ -1782,7 +1795,7 @@ def test_review8_absence_word_exempts_only_governed_member() -> None:
     drawings = {
         "alpha": cast.parse_drawing(CARD_DRAWING, plan.cast["alpha"]),
         "beta": cast.parse_drawing(CARD_DRAWING, plan.cast["beta"]),
-        "gauge": cast.parse_drawing(METER_DRAWING, plan.cast["gauge"]),
+        "gauge": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["gauge"]),
     }
     ch = story.Chapter(
         1,
@@ -1818,7 +1831,7 @@ def test_review9_separated_units_and_leading_plus_and_scientific_notation() -> N
         {},
         (story.Head(1, "Units.", (), "meter", "meter"),),
     )
-    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["meter"])}
     ch = story.Chapter(
         1,
         ("units",),
@@ -2116,39 +2129,33 @@ pose lit | card f=accent s=1.05
     assert any(p == "card" and v == "0.8, 0.6" for p, v, _ in stage._part_words(a_n, t_n, d_n["q"], text_min=stage.FLOOR))
 
 
-def test_wordless_label_on_vector_search_ch2_and_flag_and_non_findings(monkeypatch) -> None:
-    """`wordless_label` fires on `vector-search` chapter 2's `query` with chapter-inheritance repair,
-    is guarded behind `sync.REFUSE_WORDLESS_LABEL` (False by default), and skips hidden labels,
-    not-yet-entered / exited members, and windows."""
+def test_wordless_label_on_vector_search_ch2_and_flag_and_non_findings() -> None:
+    """`wordless_label` refuses the whole-chapter empty label on `vector-search` chapter 2's `query`
+    with the chapter-inheritance repair message (`REFUSE_WORDLESS_LABEL` is gone), and skips hidden
+    labels, not-yet-entered / exited members, windows, and code blocks."""
+    assert not hasattr(sync, "REFUSE_WORDLESS_LABEL")
     root = FIXTURES / "sync" / "vector-search"
     seens = _stage_fixture_dir(root)
 
     found = sync.wordless_label(seens)
     assert [(f.chapter, f.who, f.rule, f.lint_only) for f in found] == [
-        (2, "query", "wordless_label", True),
+        (2, "query", "wordless_label", False),
     ]
     msg = found[0].says + "; " + found[0].fix
     assert "query" in msg
+    assert "write its words at its first sentence, e.g. `> query.words (fix flat tyre)`" in msg
     assert "a chapter does not inherit the last chapter's values" in msg
-    assert "> query.words (fix flat tyre)" in msg
     assert "plan's cast line" in msg
 
-    # Behind REFUSE_WORDLESS_LABEL: False by default -> no refusal; True -> refuses with id `wordless_label`.
-    assert sync.REFUSE_WORDLESS_LABEL is False
     s2 = seens[1]
-    assert not any(
-        r.id == "wordless_label"
-        for r in sync.chapter_refusals(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
-    )
-    with monkeypatch.context() as m:
-        m.setattr(sync, "REFUSE_WORDLESS_LABEL", True)
-        refs_on = sync.chapter_refusals(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
-        wl_refs = [r for r in refs_on if r.id == "wordless_label"]
-        assert len(wl_refs) == 1
-        assert "query" in wl_refs[0].reason
-        assert "a chapter does not inherit the last chapter's values" in wl_refs[0].reason
+    refs = sync.chapter_refusals(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
+    wl_refs = [r for r in refs if r.id == "wordless_label"]
+    assert len(wl_refs) == 1
+    assert "query" in wl_refs[0].reason
+    assert "write its words at its first sentence" in wl_refs[0].reason
+    assert "a chapter does not inherit the last chapter's values" in wl_refs[0].reason
 
-    # Non-findings: hidden label in pose, mid-sentence arrival / already-exited member, and a window.
+    # Non-findings: hidden label in pose, mid-sentence arrival / already-exited member, windows, and code blocks.
     hidden_lbl_drawing = """\
 # drawn for: night
 part body pivot 100 100
@@ -2162,14 +2169,14 @@ pose open | body f=accent | words o=1
 """
     plan_nf = story.Plan(
         "Non findings",
-        "Hidden labels, partial-sentence arrivals, exited members, and windows are not wordless_label.",
+        "Hidden labels, partial-sentence arrivals, exited members, windows, and code blocks are not wordless_label.",
         "value 7",
         "| precise",
         {
             "card": story.Member("card", "a box", ("words",), ("closed", "open"), "medium"),
             "other": story.Member("other", "another box", ("words",), ("plain", "lit"), "medium"),
         },
-        {},
+        {"snippet": story.Code("snippet", "python", ("x = 7",))},
         (story.Head(1, "NF.", (), "card", "card"),),
     )
     d_nf = {
@@ -2180,8 +2187,8 @@ pose open | body f=accent | words o=1
         1,
         ("non findings",),
         (
-            # `card` has its label hidden in `closed` -> NOT a finding.
-            _sent("The closed box waits quietly on stage.", 0, Pose(_inst("card"), PoseName("closed"))),
+            # `card` has its label hidden in `closed` -> NOT a finding; `snippet` is a code block -> never a finding.
+            _sent("The closed box waits quietly on stage.", 0, Pose(_inst("card"), PoseName("closed")), Type(_inst("snippet"), 1, 1, "1")),
             # `other` enters late in sentence 2 (cue=6) and immediately leaves at beat end -> not visible whole sentence.
             _sent(
                 "Only near the very end does it arrive.",
@@ -2193,10 +2200,215 @@ pose open | body f=accent | words o=1
     )
     seens_nf = _stage_film(plan_nf, [ch_nf], d_nf, text_min=stage.FLOOR, look=cast.look(plan_nf))
     assert sync.wordless_label(seens_nf) == []
+    assert not any(
+        r.id == "wordless_label"
+        for r in sync.chapter_refusals(seens_nf[0].tl, ch_nf, plan_nf, d_nf, seens_nf[0].spoken)
+    )
 
     # Application window fixture (`loan`) is never flagged as `wordless_label`.
     loan_seens = _stage_fixture_dir(FIXTURES / "loan")
     assert sync.wordless_label(loan_seens) == []
+
+
+def test_t6_films2_vector_search_wordless_label_refusal_repair_and_partial_lint_only() -> None:
+    """Brief T6 items 1 & 4:
+    1. films-2 vector-search case: chapter 1 with unquoted `query`, `doc_a`, `doc_b` boxes left
+       empty for the whole chapter is refused with `wordless_label` naming `query`, `doc_a`, and
+       `doc_b`, with the repair message.
+    2. Adding `> query.words (fix flat tyre)`, `> doc_a.words (repair punct)`, and
+       `> doc_b.words (chocolate cake)` at their first sentences passes validation with no
+       `wordless_label` refusal or lint finding.
+    3. A label empty for two sentences and then filled on sentence 3 is NOT refused (a slot waiting
+       for its value), and stays a lint-only finding."""
+    plan = story.Plan(
+        "How does a search engine find documents that mean the same thing as your query?",
+        "An embedding turns the query and every document into a vector.",
+        'The query "fix flat tyre" embeds to (3, 4); "repair puncture" to (4, 3); "chocolate cake" to (-4, 3).',
+        "| technical, dark, precise",
+        {
+            "query": story.Member("query", "the search query", ("words",), ("plain", "embedded"), "medium"),
+            "doc_a": story.Member("doc_a", "a document about repairing a puncture", ("words",), ("plain", "embedded"), "medium"),
+            "doc_b": story.Member("doc_b", "an unrelated document about cake", ("words",), ("plain", "embedded"), "medium"),
+            "embed": story.Member("embed", 'the embedding step, a plain labelled box "embed"', ("input", "output"), ("idle", "running"), "small"),
+        },
+        {},
+        (story.Head(1, "An embedding turns text into a vector.", (), "query", "embed"),),
+    )
+
+    def _box_drawing(poses: tuple[str, ...]) -> str:
+        lines = [
+            "# drawn for: night",
+            "part box pivot 100 100",
+            " rect 14 20 172 120 r6 f=accent2 s=ink",
+            " part words pivot 100 80",
+            "  label 24 44 152 72",
+            " end",
+            "end",
+            f"pose {poses[0]}",
+        ]
+        for pose in poses[1:]:
+            lines.append(f"pose {pose} | box y=-6 s=accent")
+        return "\n".join(lines) + "\n"
+
+    embed_drawing = """\
+# drawn for: night
+rect 30 64 140 72 r6 f=accent2 s=ink
+label 40 70 120 60
+part input pivot 100 30
+ rect 64 12 72 36 r6 s=ink dash
+end
+part output pivot 100 170
+ rect 64 152 72 36 r6 s=ink dash
+end
+pose idle
+pose running | input y=12 | output s=accent
+"""
+    drawings = {
+        "query": cast.parse_drawing(_box_drawing(("plain", "embedded")), plan.cast["query"]),
+        "doc_a": cast.parse_drawing(_box_drawing(("plain", "embedded")), plan.cast["doc_a"]),
+        "doc_b": cast.parse_drawing(_box_drawing(("plain", "embedded")), plan.cast["doc_b"]),
+        "embed": cast.parse_drawing(embed_drawing, plan.cast["embed"]),
+    }
+
+    # 1. Chapter 1 as written without words on query, doc_a, doc_b -> refused naming all three.
+    ch1_empty = story.Chapter(
+        1,
+        ("Empty boxes stand blank.", "Documents enter empty."),
+        (
+            _sent("The search query arrives first.", 0, Pose(_inst("query"), PoseName("plain"))),
+            _sent("A first document sits beside the query.", 0, Pose(_inst("doc_a"), PoseName("plain"))),
+            _sent("Both wait without any words on them.", 0, Pose(_inst("query"), PoseName("embedded"))),
+            _sent("The embedding step runs on the second document too.", 1, Pose(_inst("embed"), PoseName("idle")), Pose(_inst("doc_b"), PoseName("plain"))),
+            _sent("The cake document remains blank through the beat.", 1, Pose(_inst("doc_b"), PoseName("embedded"))),
+        ),
+    )
+    seens_empty = _stage_film(plan, [ch1_empty], drawings, text_min=stage.FLOOR, look=cast.look(plan))
+    refs_empty = sync.chapter_refusals(seens_empty[0].tl, ch1_empty, plan, drawings, seens_empty[0].spoken)
+    wl_refs = [r for r in refs_empty if r.id == "wordless_label"]
+    assert len(wl_refs) == 3, wl_refs
+    joined = "\n".join(r.reason for r in wl_refs)
+    for who in ("query", "doc_a", "doc_b"):
+        assert f"`{who}`" in joined
+        assert f"write its words at its first sentence, e.g. `> {who}.words (" in joined
+    assert "a chapter does not inherit the last chapter's values" in joined
+    assert "`embed`" not in joined
+
+    # 2. With > query.words (fix flat tyre) etc. added at their first sentences -> passes.
+    ch1_filled = story.Chapter(
+        1,
+        ("Boxes carry their words.", "Documents carry their words."),
+        (
+            _sent("The search query arrives first.", 0, Pose(_inst("query"), PoseName("plain")), Light(_inst("query"), PartName("words"), "fix flat tyre")),
+            _sent("A first document sits beside the query.", 0, Pose(_inst("doc_a"), PoseName("plain")), Light(_inst("doc_a"), PartName("words"), "repair punct")),
+            _sent("Both stay labelled while embedded.", 0, Pose(_inst("query"), PoseName("embedded"))),
+            _sent("The embedding step runs on the second document too.", 1, Pose(_inst("embed"), PoseName("idle")), Light(_inst("doc_b"), PartName("words"), "chocolate cake")),
+            _sent("The cake document keeps its words through the beat.", 1, Pose(_inst("doc_b"), PoseName("embedded"))),
+        ),
+    )
+    seens_filled = _stage_film(plan, [ch1_filled], drawings, text_min=stage.FLOOR, look=cast.look(plan))
+    refs_filled = sync.chapter_refusals(seens_filled[0].tl, ch1_filled, plan, drawings, seens_filled[0].spoken)
+    assert not any(r.id == "wordless_label" for r in refs_filled), refs_filled
+    assert sync.wordless_label(seens_filled) == []
+
+    # 3. A label empty for two sentences and then filled on sentence 3 -> NOT refused, still a lint finding.
+    ch_slot = story.Chapter(
+        1,
+        ("Slot waits for its value.",),
+        (
+            _sent("First the query box waits empty.", 0, Pose(_inst("query"), PoseName("plain"))),
+            _sent("Second it still waits for input.", 0, Hold()),
+            _sent("Third the words arrive inside the box.", 0, Light(_inst("query"), PartName("words"), "fix flat tyre")),
+        ),
+    )
+    seens_slot = _stage_film(plan, [ch_slot], drawings, text_min=stage.FLOOR, look=cast.look(plan))
+    refs_slot = sync.chapter_refusals(seens_slot[0].tl, ch_slot, plan, drawings, seens_slot[0].spoken)
+    assert not any(r.id == "wordless_label" for r in refs_slot), refs_slot
+    lint_slot = sync.wordless_label(seens_slot)
+    assert [(f.chapter, f.who, f.rule, f.lint_only) for f in lint_slot] == [
+        (1, "query", "wordless_label", True),
+    ]
+    assert "(lint only)" in lint_slot[0].says
+
+
+def test_t6_unquoted_words_plan_validation_and_all_fixture_plans_pass() -> None:
+    """Brief T6 item 5:
+    1. The films-2 vector-search plan is refused with `unquoted_words` naming all three unquoted
+       C lines (`query`, `doc_a`, `doc_b`).
+    2. With quoted words added to those three C lines, `story.parse_plan` accepts the plan.
+    3. Every fixture film's plan (`tests/fixtures/*/plan.txt`, `incremental/fixtures/*/plan.txt`)
+       still passes `story.parse_plan` as it is."""
+    films2_plan = """\
+T How does a search engine find documents that mean the same thing as your query, even when they share no words with it?
+R An embedding turns the query and every document into a vector, and the search returns the documents whose vectors point in nearly the same direction as the query's.
+X Toy embedding with 2 dimensions. Query "fix flat tyre" embeds to (3, 4); "repair puncture" to (4, 3); "chocolate cake" to (-4, 3). Cosine 0.96 vs 0.00.
+L | technical, dark, precise
+C query | the search query | words | plain, embedded | medium
+C doc_a | a document about repairing a puncture | words | plain, embedded, ranked_first | medium
+C doc_b | an unrelated document about cake | words | plain, embedded, ranked_last | medium
+C embed | the embedding step, a plain labelled box "embed" | input, output | idle, running | small
+C plane | a 2D plane with two axes where each vector is an arrow from the origin | x_axis, y_axis, query_arrow, doc_a_arrow, doc_b_arrow, angle_arc | empty, query_placed, all_placed, angle_shown | wide
+H 1 An embedding turns a text into a vector. | embedding, vector, dimension | opens: query | closes: plane
+H 2 Search ranks documents by cosine similarity. | cosine similarity, nearest neighbour | opens: plane | closes: doc_a
+"""
+    with pytest.raises(story.Refusal) as exc_info:
+        story.parse_plan(films2_plan, 2)
+    ref = exc_info.value
+    assert ref.id == "unquoted_words"
+    assert len(ref.items) == 3
+    assert [item.id for item in ref.items] == ["unquoted_words"] * 3
+    assert [item.line for item in ref.items] == [5, 6, 7]
+    assert '`query` has a part `words` and quotes no words: write them in its description, e.g. `the query "fix flat tyre"`, or rename the part if it holds none.' in ref.items[0].reason
+    assert "`doc_a` has a part `words` and quotes no words:" in ref.items[1].reason
+    assert "`doc_b` has a part `words` and quotes no words:" in ref.items[2].reason
+
+    # Prefix-modifier words-holding parts like `key_text` also refuse; non-text head nouns pass.
+    key_text_plan = films2_plan.replace(
+        "C query | the search query | words | plain, embedded | medium",
+        "C query | the search query | key_text | plain, embedded | medium",
+    ).replace(
+        "C doc_a | a document about repairing a puncture | words | plain, embedded, ranked_first | medium",
+        'C doc_a | a document "repair puncture" | words | plain, embedded, ranked_first | medium',
+    ).replace(
+        "C doc_b | an unrelated document about cake | words | plain, embedded, ranked_last | medium",
+        'C doc_b | an unrelated document "chocolate cake" | words | plain, embedded, ranked_last | medium',
+    )
+    with pytest.raises(story.Refusal) as exc_kt:
+        story.parse_plan(key_text_plan, 2)
+    assert exc_kt.value.id == "unquoted_words"
+    assert "`query` has a part `key_text` and quotes no words:" in exc_kt.value.reason
+
+    # With quotes on all three C lines, the plan passes.
+    quoted_plan = (
+        films2_plan
+        .replace(
+            "C query | the search query | words | plain, embedded | medium",
+            'C query | the search query "fix flat tyre" | words | plain, embedded | medium',
+        )
+        .replace(
+            "C doc_a | a document about repairing a puncture | words | plain, embedded, ranked_first | medium",
+            'C doc_a | a document "repair puncture" | words | plain, embedded, ranked_first | medium',
+        )
+        .replace(
+            "C doc_b | an unrelated document about cake | words | plain, embedded, ranked_last | medium",
+            'C doc_b | an unrelated document "chocolate cake" | words | plain, embedded, ranked_last | medium',
+        )
+    )
+    parsed = story.parse_plan(quoted_plan, 2)
+    assert story.standing_name(parsed.cast["query"]) == "fix flat tyre"
+    assert story.standing_name(parsed.cast["doc_a"]) == "repair puncture"
+    assert story.standing_name(parsed.cast["doc_b"]) == "chocolate cake"
+
+    # Every fixture film's plan (`tests/fixtures/*/plan.txt`, `incremental/fixtures/*/plan.txt`) passes as it is.
+    ve_root = Path(__file__).resolve().parent.parent
+    plan_files = sorted(
+        [*ve_root.glob("tests/fixtures/*/plan.txt"), *ve_root.glob("incremental/fixtures/*/plan.txt")]
+    )
+    assert len(plan_files) >= 5, plan_files
+    for pf in plan_files:
+        raw = pf.read_text(encoding="utf-8")
+        chapters = sum(ln.startswith("H ") for ln in raw.splitlines())
+        svgs = {p.stem: p.read_bytes().decode() for p in sorted((pf.parent / "cast").glob("*.svg"))}
+        story.parse_plan(raw, chapters, svgs)
 
 
 def test_folder_without_floor_txt_renders_identically_to_legacy_pins(tmp_path) -> None:

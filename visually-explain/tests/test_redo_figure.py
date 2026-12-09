@@ -110,10 +110,10 @@ def test_the_writer_of_a_redo_is_told_the_figures_parts_by_name(monkeypatch, tmp
         assert f"    {part}: " in prompt, part
     assert '    sum: a text reading "15 + 23 + 12", lying on func, hidden at first' in prompt
     assert '    title: a text reading "owl goes to slot ?"\n' in prompt  # on the paper
-    assert "    in_arrow: a line drawn along its length" in prompt and "    in_slot0: a place" in prompt
-    assert "hashing.write text (new words)" in prompt and "a drawer adds it to the figure" in prompt
-    assert "The figure does not draw card" in prompt
-    assert prompt.endswith(f"which the note is on; keep what the note does not ask to change:\n{HASH.strip()}\n")
+    assert "    in_arrow: a line drawn along its stroke (draw it)" in prompt and "    in_slot0: a place" in prompt
+    assert "hashing.write text (new text)" in prompt and "an illustrator adds it to the diagram" in prompt
+    assert "The diagram does not draw card" in prompt
+    assert prompt.endswith(f"which the note is on; keep what the note does not ask to revise:\n{HASH.strip()}\n")
 
 
 def test_a_new_part_is_drawn_after_everything_the_figure_had(monkeypatch, tmp_path, capsys):
@@ -489,7 +489,7 @@ def test_with_two_figures_each_is_checked_after_its_own_drawing(monkeypatch, tmp
     """F: hashing's fault goes back to hashing's drawer, and replication's drawer is asked once, for its own."""
     r = _two(monkeypatch, tmp_path, (THROUGH, ARROW, REP_ARROW))
     r.run()
-    assert ["The figure as it is now:\n<svg" in p for p in r.drawn] == [True] * 3
+    assert ["The diagram as it is now:\n<svg" in p for p in r.drawn] == [True] * 3
     assert "back_arrow" in r.drawn[1] and "rep_line" in r.drawn[2].split("The new parts to draw")[1]
     figs = make.Folder(r.root).plan().figures
     assert "back_arrow" in figs["hashing"].drawn and "rep_line" in figs["replication"].drawn

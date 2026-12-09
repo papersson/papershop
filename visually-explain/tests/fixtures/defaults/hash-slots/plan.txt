@@ -1,0 +1,13 @@
+T How does a hash table find a key without looking at every entry?
+R A hash table runs the key through a hash function to get a slot number, so a lookup goes straight to one slot instead of comparing against every entry, and keys that share a slot are told apart by comparing just those few.
+X toy hash function: add each letter's position in the alphabet (a=1), then take the sum mod 8, giving 8 slots numbered 0 to 7. cat = 3+1+20 = 24, 24 mod 8 = slot 0. dog = 4+15+7 = 26, 26 mod 8 = slot 2. bee = 2+5+5 = 12, 12 mod 8 = slot 4. eel = 5+5+12 = 22, 22 mod 8 = slot 6. fig = 6+9+7 = 22, 22 mod 8 = slot 6, the same as eel. Looking up "eel" in the plain list cat, dog, bee, eel takes 4 comparisons. With the hash, it takes 1 computation (22 mod 8 = 6) and 1 slot visit. Looking up "fig" goes to slot 6, compares against eel (no match), then fig (match): 2 comparisons.
+L | technical, dark screen
+C key | the key being looked up | word | asked, hashed | small
+C entries | the plain list of stored keys, scanned one by one the slow way | entry_cat, entry_dog, entry_bee, entry_eel | resting, scanning, found | medium
+C slots | the hash table, a row of eight plain boxes numbered 0 to 7 labelled "table of 8 slots" | slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | empty, filled, lit | wide
+C chain | the two keys sharing slot 6, a row of two plain boxes | first_entry, second_entry | single, paired, comparing | small
+K hash_code python
+ def h(key):
+ return sum(ord(c) - 96 for c in key) % 8
+H 1 A hash table turns the key into a slot number with a hash function, so a lookup jumps straight to one slot instead of scanning every entry. | hash table, hash function, slot | opens: entries, a row of four plain boxes holding cat, dog, bee, eel, on a nearly empty screen | closes: key "eel" with hash_code showing 22 mod 8 = 6, and slots with slot_0 cat, slot_2 dog, slot_4 bee, slot_6 eel lit
+H 2 When two keys hash to the same slot, a collision, the slot keeps a chain of them and the lookup compares only those few. | collision, chain | opens: key "eel", hash_code and slots with cat, dog, bee, eel filled and slot_6 lit | closes: key "fig" with hash_code showing 22 mod 8 = 6, slots with slot_6 lit, and chain holding eel then fig with fig matched

@@ -17,9 +17,10 @@ refusals use:
   becomes visible before the narration first names it (lint-only).
 - `wordless_part`: a drawing (`cast/*.txt`) or figure (`cast/*.svg`) part shaped to hold words
   is visible at some point in the film yet never holds words or a value (lint-only).
-- `wordless_label`: a drawing member declaring a `label` is visible for a whole sentence while its
-  label shows no words at any time in that sentence (lint finding, and refusal in `make`/`redo`
-  behind `REFUSE_WORDLESS_LABEL`).
+- `wordless_label`: a drawing member declaring a `label` is visible in a chapter while its label
+  shows no words in every sentence of that chapter in which the member is visible (refused in
+  `make` and `redo`), or is empty for a whole sentence before a value arrives later in the chapter
+  (lint only). Windows and code blocks are never findings.
 
 These checks live in their own module outside `film/pictures/stage.py` (which is part of
 `folder.FRAMES_CODE` and invalidates render caches).
@@ -71,8 +72,6 @@ type SyncRule = Literal[
     "wordless_part",
     "wordless_label",
 ]
-
-REFUSE_WORDLESS_LABEL: bool = False
 
 SYNC_IDS: frozenset[str] = frozenset({
     "unshown_value",
@@ -3940,56 +3939,81 @@ def _first_label_value_in(s: Seen, member_id: str, actor_id: str) -> str:
 
 
 def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
-    """Flag each drawing member with a declared `label` that is visible for a whole sentence while
-    its label shows no words (no standing words, no value) at any time in that sentence.
+    """Flag each drawing member with a declared `label` whose label shows no words.
 
-    Not a finding: a label hidden in the pose shown; a member not yet entered or already gone; a window.
+    Two cases are distinguished in code:
+    - Whole-chapter (`lint_only=False`, refused in `make`/`redo`): the member is visible in the
+      chapter and its label shows no words (no standing name, no value) in every sentence of that
+      chapter in which the member is visible.
+    - Partial-chapter (`lint_only=True`, lint only): the label is empty for at least one whole
+      sentence, but receives words later in the same chapter (a slot waiting for its value).
+
+    Not a finding: a label hidden in the pose shown; a member not yet entered or already gone;
+    windows and code blocks.
     """
     if not seens:
         return []
     refs = _film_sentences(seens)
     if not refs:
         return []
-    out: list[SyncFinding] = []
-    reported: set[tuple[int, str]] = set()
-    is_lint_only = not REFUSE_WORDLESS_LABEL
-    suffix = " (lint only)" if is_lint_only else ""
 
+    by_chapter: dict[int, list[_SentRef]] = {}
     for ref in refs:
-        s = ref.seen
-        samples = _sentence_samples(ref)
-        if not samples or any(s.covered(t) for t in samples):
+        by_chapter.setdefault(ref.chapter_n, []).append(ref)
+
+    out: list[SyncFinding] = []
+    for chapter_n, ch_refs in by_chapter.items():
+        s = ch_refs[0].seen
+        uncovered: list[tuple[_SentRef, list[float]]] = []
+        for ref in ch_refs:
+            samples = _sentence_samples(ref)
+            if samples and not any(s.covered(t) for t in samples):
+                uncovered.append((ref, samples))
+        if not uncovered:
             continue
+
+        seen_actors: set[str] = set()
         for a in s.tl.tracks:
-            if a.kind != "drawing":
+            if a.kind != "drawing" or a.id in seen_actors:
                 continue
-            key = (ref.chapter_n, a.id)
-            if key in reported:
-                continue
+            seen_actors.add(a.id)
             d = s.drawings.get(a.member)
             if d is None or d.screen is not None or d.label is None:
                 continue
-            if not all(stage.presence(a, t) > VIS_FLOOR for t in samples):
-                continue
             lbl_part = d.label[0]
-            if not all(stage._rendered_opacity(a, t, d, lbl_part) > VIS_FLOOR for t in samples):
+
+            first_empty_ref: _SentRef | None = None
+            ever_has_words = False
+            for ref, samples in uncovered:
+                sent_has_words = False
+                for t in samples:
+                    if stage.presence(a, t) > VIS_FLOOR and stage._rendered_opacity(a, t, d, lbl_part) > VIS_FLOOR:
+                        lw = stage._label_words(a, t, d, text_min=s.text_min)
+                        if lw[0] or lw[1]:
+                            sent_has_words = True
+                            ever_has_words = True
+                            break
+                if sent_has_words:
+                    continue
+                if (
+                    first_empty_ref is None
+                    and all(stage.presence(a, t) > VIS_FLOOR for t in samples)
+                    and all(stage._rendered_opacity(a, t, d, lbl_part) > VIS_FLOOR for t in samples)
+                ):
+                    first_empty_ref = ref
+
+            if first_empty_ref is None:
                 continue
-            if any(
-                (lw := stage._label_words(a, t, d, text_min=s.text_min))[0] or lw[1]
-                for t in samples
-            ):
-                continue
-            reported.add(key)
+
+            whole_chapter = not ever_has_words
+            is_lint_only = not whole_chapter
 
             prev_val = ""
-            has_earlier = False
             for prev_s in seens:
-                if prev_s.ch.n < ref.chapter_n:
-                    has_earlier = True
+                if prev_s.ch.n < chapter_n:
                     pv = _first_label_value_in(prev_s, a.member, a.id)
                     if pv:
                         prev_val = pv
-            inherited_cause = bool(prev_val) or (ref.chapter_n > 1 and not has_earlier)
 
             sample_val = prev_val or "text"
             if lbl_part:
@@ -3998,25 +4022,27 @@ def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
                 member = s.plan.cast.get(a.member)
                 first_pose = member.poses[0] if member is not None and member.poses else "show"
                 cmd = f"> {a.id}.{first_pose} ({sample_val})"
-            inherit_note = (
-                " (a chapter does not inherit the last chapter's values)"
-                if inherited_cause
-                else ""
+
+            if whole_chapter:
+                says = f"`{a.id}` is visible in this chapter with its declared label showing no words in any sentence"
+            else:
+                says = (
+                    f"`{a.id}` is visible for the whole sentence with its declared label showing no words "
+                    f"before a value arrives (lint only)"
+                )
+            fix = (
+                f"write its words at its first sentence, e.g. `{cmd}`; "
+                f"a chapter does not inherit the last chapter's values "
+                f"(or quote `{a.member}`'s words in the plan's cast line)"
             )
             out.append(SyncFinding(
-                chapter=ref.chapter_n,
-                sentence=ref.global_idx + 1,
-                seconds=ref.film_t0,
+                chapter=chapter_n,
+                sentence=first_empty_ref.global_idx + 1,
+                seconds=first_empty_ref.film_t0,
                 rule="wordless_label",
                 who=a.id,
-                says=(
-                    f"`{a.id}` is visible for the whole sentence with its declared label showing no words"
-                    f"{inherit_note}{suffix}"
-                ),
-                fix=(
-                    f"write `{cmd}` at `{a.id}`'s first sentence in this chapter, "
-                    f"or quote `{a.member}`'s words in the plan's cast line"
-                ),
+                says=says,
+                fix=fix,
                 lint_only=is_lint_only,
             ))
 
@@ -4046,8 +4072,7 @@ def chapter_refusals(
     text: str | None = None,
 ) -> list[story.Refusal]:
     """Return every word-picture refusal on a single staged chapter (`unshown_value`, `named_offscreen`,
-    empty-container `lit_empty_label`, and `wordless_label` when `REFUSE_WORDLESS_LABEL` is enabled),
-    sorted by line number."""
+    empty-container `lit_empty_label`, and whole-chapter `wordless_label`), sorted by line number."""
     from .lint import Seen as _Seen
 
     s = _Seen(plan, chapter, timeline, drawings, 0.0, list(spoken) if spoken is not None else None)
@@ -4071,11 +4096,12 @@ def chapter_refusals(
     for _, line, _, _, reason in lit_empty_container_faults(timeline, chapter, plan, drawings, spoken, text=text):
         refusals.append(story.Refusal(line, reason, "lit_empty_label"))
 
-    if REFUSE_WORDLESS_LABEL:
-        for f in wordless_label([s]):
-            line = sent_lines.get(f.sentence - 1, f.sentence)
-            reason = f"{f.says}; {f.fix}" if f.fix else f.says
-            refusals.append(story.Refusal(line, reason, "wordless_label"))
+    for f in wordless_label([s]):
+        if f.lint_only:
+            continue
+        line = sent_lines.get(f.sentence - 1, f.sentence)
+        reason = f"{f.says}; {f.fix}" if f.fix else f.says
+        refusals.append(story.Refusal(line, reason, "wordless_label"))
 
     refusals.sort(key=lambda r: (r.line, r.id))
     return refusals

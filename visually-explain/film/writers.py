@@ -687,14 +687,14 @@ def plan(
     return got and got[0]  # the plan and its text with the look named
 
 
-STRONG_LINE = ("\nEvery thing a sentence is about is named in that sentence's changes (a pose, a point, a move, a "
-               "value), because on the stage whatever a sentence's changes do not name is pushed far back while it is "
-               "spoken; a figure is drawn as always.\n")
+STRONG_LINE = ("\nEvery thing a sentence is about is named in that sentence's directions (a pose, a light, a move, a "
+               "value), because on the stage whatever a sentence's directions do not name is dimmed heavily while it is "
+               "spoken; a diagram is drawn as always.\n")
 FLOOR_48_CHAPTER = (
     "Stage rules at 48 px (follow these numbers):\n"
     "- Crowd limit: up to 4 members with short words on screen in one beat (standing name plus value up to 14 "
     "characters each, including with a wide member), or at most 2 with longer words (15 to 17 characters); a fifth "
-    "must leave first with exit. Example: `> encoder.exit` before `> vector_map.three_arrows`. Standing words are "
+    "must leave first with exit. Sample: `> encoder.exit` before `> vector_map.three_arrows`. Standing words are "
     "at most 33 characters.\n"
 )
 
@@ -728,7 +728,7 @@ def named_look(
     if line == plan.look:
         return plan, text
     text = re.sub(r"^L .*$", lambda _: f"L {line}", text, count=1, flags=re.M)
-    return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}, text_min=text_min), text
+    return story.parse_plan(text, minutes, {f.id: f.source for f in plan.figures.values()}, text_min=text_min, on_disk=True), text
 
 
 def _member_line(m: story.Member, d: cast.Drawing | None) -> str:
@@ -788,12 +788,12 @@ def chapter(
                      "\"Here are\", \"This is\", \"Imagine\" or a question." if n == 1 else
                      f"Pick up where chapter {n - 1} left off, on its closing picture, without recapping it.",
         "{ending}": "End on the picture that sums the mechanism up, and stop. The last sentence says what happened "
-                    "to the example, not what is on screen, and is no moral, lesson or recap." if n == last else
+                    "to the worked example, not what is on screen, and is no moral, lesson or recap." if n == last else
                     "End on your closing picture; the next chapter goes on from there.",
         "{members}": "\n".join(
             [_member_line(m, draw_map.get(m.id)) for m in plan.cast.values()
              if m.id not in plan.screens] +
-            [f"  {m.id}: a screen ({plan.screens[m.id].app}); its parts, each one pointed at with {m.id}.part, and typed into "
+            [f"  {m.id}: a window ({plan.screens[m.id].app}); its parts, each one lit with {m.id}.part, and typed into "
              f"with {m.id}.part (value), the value up to {story.SCREEN_VALUE} characters and kept there: {', '.join(m.parts)}"
              for m in plan.cast.values() if m.id in plan.screens] +
             [f"  {c.id}: a code block of {len(c.lines)} lines; it can type and mark" for c in plan.code.values()] +
@@ -815,10 +815,10 @@ def chapter(
         prompt += GROW_LINE.format(most=figure.MOST_NEW, ids=" or ".join(plan.figures))
         others = [m for m in [*plan.cast, *plan.code] if m not in plan.figures]
         if others:
-            prompt += (f"The figure does not draw {', '.join(others)}: each is a member of its own, on screen in beats "
+            prompt += (f"The diagram does not draw {', '.join(others)}: each is a member of its own, on screen in beats "
                        "of its own, and the chapter uses each of them.\n")
         if previous:
-            prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to change:\n{previous.strip()}\n"
+            prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to revise:\n{previous.strip()}\n"
     if warn:  # a fresh writer: what the one before it was refused for (make.once_more)
         prompt += f"\n{warn}\n"
     # a chapter is about 160 spoken words and their changes: 700-900 tokens
@@ -875,25 +875,25 @@ def chapter(
 def figure_lines(f) -> str:
     """A figure as a chapter's writer is told it: its verbs, and each part by its name with what it is."""
     v = (f"{f.id}.show a, b; {f.id}.hide a; {f.id}.quiet a; {f.id}.look a, b (at most {figure.LOOK_MOST}); "
-         f"{f.id}.draw line; {f.id}.move part -> place (or -> home); {f.id}.tint part accent; {f.id}.write text (new words)")
-    return (f"  {f.id}: a figure, the whole frame drawn for one idea ({f.stands_for}). A beat whose changes name it shows "
+         f"{f.id}.draw line; {f.id}.move part -> place (or -> home); {f.id}.tint part accent; {f.id}.write text (new text)")
+    return (f"  {f.id}: a diagram, the whole frame drawn for one idea ({f.stands_for}). A beat whose directions name it shows "
             f"it and nothing else, so give the other members beats of their own; at most {story.FIGURE_CHANGES} of its "
-            f"changes a sentence. Its changes: {v}, each optionally ending in slowly. Its parts, by these names "
+            f"directions a sentence. Its directions: {v}, each optionally ending in slowly. Its parts, by these names "
             "exactly, and nothing else:\n" + "\n".join(f"    {x}" for x in figure.inventory(f)))
 
 
-GROW_LINE = ("\nKeep every line of the last version below that the note does not ask to change, word for word, its "
-             "changes and their @words too. A sentence may carry up to three changes, so keep a look beside a new draw. "
-             "Use the figure's parts as they are: a note about the words needs no new part. Only if the note asks for "
-             "something {ids} does not show, name it as a new part in your changes, lower_snake, "
-             "and a drawer adds it to the figure after you, leaving every part it has as it is: a new line comes in with "
+GROW_LINE = ("\nKeep every line of the last version below that the note does not ask to revise, word for word, its "
+             "directions and their @word cues too. A sentence may carry up to three directions, so keep a light beside a new draw. "
+             "Use the diagram's parts as they are: a note about the narration needs no new part. Only if the note asks for "
+             "something {ids} does not show, name it as a new part in your directions, lower_snake, "
+             "and an illustrator adds it to the diagram after you, leaving every part it has as it is: a new line comes in with "
              "{ids}.draw new_name; anything else new, a text too, starts unseen and comes in with {ids}.show new_name on "
-             "the sentence it appears, and a new text's words change later with {ids}.write new_name (new words). Name a "
-             "new part only for what the figure does not have, never an old part under a new name, and at most {most} "
+             "the sentence it appears, and a new text updates later with {ids}.write new_name (new text). Name a "
+             "new part only for what the diagram does not have, never an old part under a new name, and at most {most} "
              "new parts in all.\n"
-             "A figure holds only lines, shapes and one-line texts in the film's colours, which appear, leave, go quiet, "
-             "are looked at, drawn along their length, moved to a place, tinted or rewritten. It holds no photo or "
-             "image, no second picture or diagram, no motion beyond those (nothing spins, flows or plays), no sound. "
+             "A diagram holds only lines, shapes and one-line texts in the film's colours, which appear, leave, dim, "
+             "are lit, drawn along their stroke, moved to a place, tinted or rewritten. It holds no photo or "
+             "image, no second picture, no motion beyond those (nothing spins, flows or plays), no sound. "
              "If the note asks only for what it cannot hold, answer with one line and nothing else: CANNOT <what the "
              "note asks> | <why the film cannot show it>. If part of it is possible, do that part, and after the "
              "chapter add one line: LEFT <what was left out> | <why>.\n")

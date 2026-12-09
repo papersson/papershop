@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from film import cast, direction, figure, folder, lint, make, screens, sound, story, words, writers
+from film import cast, direction, figure, folder, lint, make, screens, sound, story, sync, words, writers
 from film.direction import Exit, InstanceName, Light, Link, MemberId, Move, PartName, Pose, PoseName, Target
 from film.pictures import frames, stage
 from test_figure import HASH as FIG_HASH
@@ -3152,3 +3152,196 @@ def test_host_shortfall_accepts_after_one_repair_when_at_least_34px() -> None:
     tl_ok = stage.stage(ch, plan, drawings, sp, lk, text_min=stage.FLOOR, allow_shortfall=True)
     stage.check_timeline(tl_ok, ch, plan, drawings, sp, text=raw)
     assert all(sf.size >= stage.TEXT_MIN for sf in tl_ok.shortfalls)
+
+
+# J. Numbered-part values stay clear of automatic digits at 48 px ----------------------------------
+
+
+def test_numbered_part_value_avoids_digits_and_wide_neighbour_collision_gives_repair_message() -> None:
+    """In 48 px films (`floor.txt`), a value on a numbered part never lands on the part's own digit:
+    1. films-2 hash-table fixture (`slots` with 8 numbered boxes): `slot_6` values (both fitting and
+       wide) and full `ch1.txt` stage cleanly with every value text box clear of every digit box.
+    2. hash-table-gave-up-2 `table` (7 multi-shape numbered buckets): `table.bucket_1 (50)` and
+       `table.bucket_2 (23)` stage cleanly above their buckets, clear of every digit, and `sync`
+       extracts them identically.
+    3. Two wide values on neighbouring slots (`dog:4 owl:9`, `cat:1 fox:2`) give the repair message
+       naming the slot to shorten or move to a separate member.
+    4. A folder without `floor.txt` (`text_min=TEXT_MIN`) stages identically to legacy placement."""
+    from test_ways import BEFORE, digest
+
+    # 1. films-2 hash-table fixture (`tests/fixtures/defaults/hash-slots/`)
+    slots_dir = Path(__file__).parent / "fixtures" / "defaults" / "hash-slots"
+    f = folder.Folder(slots_dir)
+    assert stage.read_floor(slots_dir) == stage.FLOOR == 48
+    plan = f.plan(text_min=stage.FLOOR)
+    lk = cast.look(plan)
+    drawings = {
+        mid: f.drawing((slots_dir / "cast" / f"{mid}.txt").read_text(encoding="utf-8"), m, cache=False)
+        for mid, m in plan.cast.items()
+    }
+
+    # 1a. Both a short value ("eel") and a wide value ("dog:4 owl:9") on `slots.slot_6` stage with
+    #     no refusal at strict 48 px, clear of every digit ("0".."7") and clear of the table label.
+    for val in ("eel", "dog:4 owl:9"):
+        ch_one = story.Chapter(1, ("Slot six holds a key.",), (
+            _sent("The hash table has eight slots.", 0, Pose(_inst("slots"), PoseName("empty"), cue=0)),
+            _sent("Slot six holds the key.", 0, Light(_inst("slots"), PartName("slot_6"), val, cue=0)),
+        ))
+        sp_one = [_speak(s) for s in ch_one.sentences]
+        tl_one = stage.stage(ch_one, plan, drawings, sp_one, lk, text_min=stage.FLOOR)
+        stage.check_timeline(tl_one, ch_one, plan, drawings, sp_one)
+        _assert_48px_sampled_frames(tl_one, drawings, f"hash_slots_{val}")
+        t_check = tl_one.sentences[1][1] - 0.05
+        texts = lint.read(stage.frame(tl_one, drawings, round(t_check * stage.FPS)))[0]
+        expected = stage._thin(val)
+        val_hits = [x for x in texts if x[0] == expected]
+        digit_hits = [x for x in texts if x[0] in {str(d) for d in range(8)}]
+        assert val_hits and len(digit_hits) >= 8, (val_hits, digit_hits)
+        for v_t in val_hits:
+            vb: stage.Box = (v_t[1], v_t[2], v_t[3], v_t[4])
+            for d_t in digit_hits:
+                db: stage.Box = (d_t[1], d_t[2], d_t[3], d_t[4])
+                assert not _box_hits(vb, db), f"{val!r} box {vb} overlaps digit {d_t}"
+        seen_one = lint.Seen(plan, ch_one, tl_one, drawings, spoken=sp_one)
+        assert expected in sync._visible_texts_at(seen_one, t_check)
+
+    # 1b. Full ch1.txt from films-2 (previously refused with "Text on `slots.slot_6` and `slots.slot_6` overlap")
+    raw_ch1 = (slots_dir / "ch1.txt").read_text(encoding="utf-8")
+    ch1 = story.parse_chapter(raw_ch1, plan, 1, text_min=stage.FLOOR)
+    sp1 = [_speak(s) for s in ch1.sentences]
+    tl_ch1 = stage.stage(ch1, plan, drawings, sp1, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    stage.check_timeline(tl_ch1, ch1, plan, drawings, sp1, text=raw_ch1)
+    # Check Beat 3 where slot_6 (eel), slot_0 (cat), slot_2 (dog), slot_4 (bee) are all visible
+    tl_b3, f_b3 = stage.still(tl_ch1, 10)
+    b3_texts = lint.read(stage.frame(tl_b3, drawings, f_b3))[0]
+    b3_words = {x[0] for x in b3_texts}
+    assert {"eel", "cat", "dog", "bee", "0", "6"} <= b3_words, b3_texts
+
+    # 2. hash-table-gave-up-2 case: 7 multi-shape numbered buckets (`table.bucket_1 (50)`, `table.bucket_2 (23)`)
+    bucket_table_drawing = """\
+part table pivot 160 100
+ rect 12 118 296 22 r5 f=accent2
+ line 20 128 300 128 s=muted
+ part bucket_0 pivot 34 88
+  arc 34 56 16 180 360 s=muted
+  poly 16 56 52 56 47 116 21 116
+  ellipse 34 56 18 4
+  line 19 76 49 76 s=muted
+  circle 34 126 3 s=muted
+ end
+ part bucket_1 pivot 76 88
+  arc 76 56 16 180 360 s=muted
+  poly 58 56 94 56 89 116 63 116
+  ellipse 76 56 18 4
+  line 61 76 91 76 s=muted
+  circle 76 126 3 s=muted
+ end
+ part bucket_2 pivot 118 88
+  arc 118 56 16 180 360 s=muted
+  poly 100 56 136 56 131 116 105 116
+  ellipse 118 56 18 4
+  line 103 76 133 76 s=muted
+  circle 118 126 3 s=muted
+ end
+ part bucket_3 pivot 160 88
+  arc 160 56 16 180 360 s=muted
+  poly 142 56 178 56 173 116 147 116
+  ellipse 160 56 18 4
+  line 145 76 175 76 s=muted
+  circle 160 126 3 s=muted
+ end
+ part bucket_4 pivot 202 88
+  arc 202 56 16 180 360 s=muted
+  poly 184 56 220 56 215 116 189 116
+  ellipse 202 56 18 4
+  line 187 76 217 76 s=muted
+  circle 202 126 3 s=muted
+ end
+ part bucket_5 pivot 244 88
+  arc 244 56 16 180 360 s=muted
+  poly 226 56 262 56 257 116 231 116
+  ellipse 244 56 18 4
+  line 229 76 259 76 s=muted
+  circle 244 126 3 s=muted
+ end
+ part bucket_6 pivot 286 88
+  arc 286 56 16 180 360 s=muted
+  poly 268 56 304 56 299 116 273 116
+  ellipse 286 56 18 4
+  line 271 76 301 76 s=muted
+  circle 286 126 3 s=muted
+ end
+end
+pose empty
+pose filling | bucket_1 y=-14 r=-6 | bucket_2 y=-14 r=6
+pose probed | bucket_1 y=-18 s=1.15 s=accent
+"""
+    plan_b = story.Plan(
+        "Hash buckets",
+        "Keys hash to numbered buckets.",
+        "50 in bucket 1, 23 in bucket 2",
+        "night | cool, mechanical",
+        {
+            "table": story.Member(
+                "table",
+                "the hash table as a row of seven numbered buckets",
+                tuple(f"bucket_{i}" for i in range(7)),
+                ("empty", "filling", "probed"),
+                "wide",
+            ),
+        },
+        {},
+        (story.Head(1, "Buckets.", (), "table", "table"),),
+    )
+    dr_b = {"table": cast.parse_drawing(bucket_table_drawing, plan_b.cast["table"])}
+    ch_b = story.Chapter(1, ("Buckets hold keys.",), (
+        _sent("Bucket one holds fifty.", 0, Light(_inst("table"), PartName("bucket_1"), "50", cue=0)),
+        _sent("Bucket two holds twenty three.", 0, Light(_inst("table"), PartName("bucket_2"), "23", cue=0)),
+    ))
+    sp_b = [_speak(s) for s in ch_b.sentences]
+    tl_b = stage.stage(ch_b, plan_b, dr_b, sp_b, cast.look(plan_b), text_min=stage.FLOOR)
+    stage.check_timeline(tl_b, ch_b, plan_b, dr_b, sp_b)
+    _assert_48px_sampled_frames(tl_b, dr_b, "gave_up_2_buckets")
+    t_b_end = tl_b.sentences[1][1] - 0.05
+    b_texts = lint.read(stage.frame(tl_b, dr_b, round(t_b_end * stage.FPS)))[0]
+    val_50 = [x for x in b_texts if x[0] == "50"]
+    val_23 = [x for x in b_texts if x[0] == "23"]
+    b_digits = [x for x in b_texts if x[0] in {str(d) for d in range(7)}]
+    assert val_50 and val_23 and len(b_digits) >= 7, b_texts
+    for vt in (*val_50, *val_23):
+        for dt in b_digits:
+            assert not _box_hits((vt[1], vt[2], vt[3], vt[4]), (dt[1], dt[2], dt[3], dt[4]))
+    seen_b = lint.Seen(plan_b, ch_b, tl_b, dr_b, spoken=sp_b)
+    vis_b = sync._visible_texts_at(seen_b, t_b_end)
+    assert "50" in vis_b and "23" in vis_b
+
+    # 3. Two wide values on neighbouring slots truly collide and give the new repair message
+    ch_collide = story.Chapter(1, ("Two wide values collide.",), (
+        _sent(
+            "Neighbouring slots both hold long chains.",
+            0,
+            Light(_inst("slots"), PartName("slot_5"), "dog:4 owl:9", cue=0),
+            Light(_inst("slots"), PartName("slot_6"), "cat:1 fox:2", cue=2),
+        ),
+    ))
+    sp_col = [_speak(s) for s in ch_collide.sentences]
+    with pytest.raises(story.Refusal) as exc_col:
+        stage.stage(ch_collide, plan, drawings, sp_col, lk, text_min=stage.FLOOR)
+    assert exc_col.value.id == "unreadable_text"
+    assert "shorten the value on `slots.slot_6` or write it to a separate member" in exc_col.value.reason
+
+    # 4. A folder without `floor.txt` stages and renders identically to before
+    assert digest("hash") == BEFORE["hash"]
+    ch_legacy = story.Chapter(1, ("Legacy slot value.",), (
+        _sent("Slot six holds eel.", 0, Light(_inst("slots"), PartName("slot_6"), "eel", cue=0)),
+    ))
+    sp_leg = [_speak(s) for s in ch_legacy.sentences]
+    tl_leg = stage.stage(ch_legacy, plan, drawings, sp_leg, lk, text_min=stage.TEXT_MIN)
+    a_leg = next(a for a in tl_leg.tracks if a.id == "slots")
+    t_leg = tl_leg.sentences[0][1] - 0.05
+    box_leg = stage.place(a_leg, t_leg)
+    k_leg = box_leg[2] / drawings["slots"].box[2]
+    assert stage._part_pill_box(
+        drawings["slots"], "slot_6", "eel", k_leg, (), box=box_leg, text_min=stage.TEXT_MIN,
+    ) == stage._said(drawings["slots"], "slot_6", "eel", k_leg, False, value_font=stage.VALUE_FONT)
+

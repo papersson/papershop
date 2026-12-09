@@ -1,0 +1,40 @@
+B Four entries sit in a plain list, and the hash table skips the search through them.
+S Four entries sit in a plain list.
+> entries.scanning @entries
+S To find a key there, we'd have to check every entry in turn.
+> entries.entry_cat @find
+S A *hash table* finds it without looking at every one of them.
+> slots.empty @hash
+
+B The key itself gets turned into a number.
+S Say we look up eel.
+> entries.exit
+> key.asked (eel) @eel
+S A *hash function* turns that key into a number, using plain arithmetic.
+> hash_code.type 1-2 @hash
+S Add up each letter's place in the alphabet, and eel makes 22.
+> key.hashed (22) @22
+S Divide by eight, keep the remainder, and we get 6.
+> key.hashed (6) @6
+> hash_code.mark 2 @remainder
+
+B That number is the address of a box.
+S That number names a *slot*, one numbered box in the table's row of eight.
+> slots.slot_6 @slot
+S So eel is stored in slot six, and nowhere else.
+> slots.slot_6 (eel) @eel
+S Cat lands in slot zero, and dog in slot two.
+> slots.slot_0 (cat) @Cat
+> slots.slot_2 (dog) @dog
+S Bee takes slot four.
+> slots.slot_4 (bee) @four
+
+B Finding eel is now one calculation and one visit.
+S To find eel, we do the arithmetic once, and it hands us a six.
+> hash_code.mark 2 @six
+S Then we open slot six.
+> slots.slot_6 @six
+S No scanning, and the other three entries never get touched.
+> slots.lit @scanning
+S One calculation, one visit, and eel is found.
+> slots.lit @found

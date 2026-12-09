@@ -1696,7 +1696,7 @@ def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch,
     prompts = []
     monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
     writers.chapter(plan, 1, request="tag table")
-    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "e477ded5fcbac6414fa1a73990e43d123eaada63e8205c133751218b2692de9f"
+    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "85f76400ba962f2728ca713d07acec5f0ea26ac04ba7233db5d2be156eb7d6ca"
 
     # 2. Fixture films' pinned frames match suite's existing pins (test_ways.BEFORE)
     for name in ("hash", "closure", "loan"):

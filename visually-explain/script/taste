@@ -23,8 +23,9 @@ DESIGN_END: str = "<!-- taste:end -->"
 
 PROMPT_HOMES: tuple[str, ...] = ("plan", "chapter", "figure", "drawing")
 HOMES: tuple[str, ...] = ("stage", "plan", "chapter", "figure", "drawing", "none")
+COVERS: tuple[str, ...] = ("all", "part")
 ALLOWED_KEYS: frozenset[str] = frozenset(
-    {"id", "principle", "rule", "home", "also", "say", "where", "why_not", "status"}
+    {"id", "principle", "rule", "home", "covers", "also", "say", "where", "why_not", "status"}
 )
 
 
@@ -34,6 +35,7 @@ class Rule:
     principle: str
     rule: str
     home: str
+    covers: str | None
     also: tuple[str, ...]
     say: tuple[tuple[str, str], ...]
     say_shared: bool
@@ -86,6 +88,17 @@ def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
             raise ValueError(f"rule {rid}: unknown home {raw_home!r}; expected one of {', '.join(HOMES)}")
         home = raw_home
 
+        covers: str | None = None
+        raw_covers = entry.get("covers")
+        if home == "stage":
+            if not isinstance(raw_covers, str) or raw_covers not in COVERS:
+                raise ValueError(
+                    f"rule {rid}: missing or invalid 'covers' for home 'stage'; expected one of {', '.join(COVERS)}"
+                )
+            covers = raw_covers
+        elif raw_covers is not None:
+            raise ValueError(f"rule {rid}: 'covers' is only allowed when home = 'stage'")
+
         raw_also = entry.get("also")
         also_list: list[str] = []
         if raw_also is not None:
@@ -104,6 +117,8 @@ def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
                 seen_also.add(item)
                 also_list.append(item)
         also = tuple(also_list)
+        if home == "stage" and covers == "all" and also:
+            raise ValueError(f"rule {rid}: 'also' is not allowed when covers = 'all'")
 
         targets = (*((home,) if home in PROMPT_HOMES else ()), *also)
         raw_say = entry.get("say")
@@ -119,6 +134,8 @@ def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
                 text = raw_say.strip()
                 if not text:
                     raise ValueError(f"rule {rid}: empty 'say' for prompt-homed rule")
+                if "{" in text or "}" in text:
+                    raise ValueError(f"rule {rid}: 'say' must not contain '{{' or '}}'")
                 say_pairs = tuple((p, text) for p in targets)
                 say_shared = True
             elif isinstance(raw_say, dict):
@@ -129,7 +146,10 @@ def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
                         raise ValueError(f"rule {rid}: 'say' has prompt {raw_k!r} not in rule's prompts")
                     if not isinstance(raw_v, str) or not raw_v.strip():
                         raise ValueError(f"rule {rid}: missing or empty 'say' for {raw_k!r}")
-                    by_prompt[raw_k] = raw_v.strip()
+                    text = raw_v.strip()
+                    if "{" in text or "}" in text:
+                        raise ValueError(f"rule {rid}: 'say' for {raw_k!r} must not contain '{{' or '}}'")
+                    by_prompt[raw_k] = text
                 for p in targets:
                     if p not in by_prompt:
                         raise ValueError(f"rule {rid}: missing 'say' for {p!r}")
@@ -163,6 +183,7 @@ def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
                 principle=principle,
                 rule=rule_text,
                 home=home,
+                covers=covers,
                 also=also,
                 say=say_pairs,
                 say_shared=say_shared,
@@ -190,6 +211,8 @@ def render_taste_md(rules: list[Rule]) -> str:
             lines.append(f"## {p_num}. {r.principle}")
             lines.append("")
         home_tag = r.home
+        if r.covers is not None:
+            home_tag += f", covers {r.covers}"
         if r.also:
             home_tag += f", also {', '.join(r.also)}"
         if r.status is not None:
@@ -200,7 +223,7 @@ def render_taste_md(rules: list[Rule]) -> str:
         if r.why_not is not None:
             lines.append(f"  - *Why not:* {r.why_not}")
         if r.say:
-            if r.say_shared:
+            if r.say_shared and r.home != "stage":
                 lines.append(f"  - *Say:* {r.say[0][1]}")
             else:
                 for prompt_name, text in r.say:
@@ -220,7 +243,7 @@ def render_design_table(rules: list[Rule]) -> str:
     ]
     for r in rules:
         if r.home == "stage":
-            home_label = "the stage"
+            home_label = "the stage" if r.covers == "all" else "the stage (part)"
             detail = r.where if r.where is not None else ""
             if r.also:
                 prompts = ", ".join(f"`{p}.md`" for p in r.also)

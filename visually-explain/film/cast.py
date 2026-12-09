@@ -502,23 +502,23 @@ VEIL_QUIET = 0.35   # on a dark ground a quiet window keeps its light interior, 
                     # still the application; faded instead, a light window on a dark ground is a grey slab
 VEIL_POINTED = 0.2  # and the rest of a window while one of its fields is read: the field and its ring stand out
 MANNERS = {
-    "": "Default is stroke ink, no fill. Fill the main masses with a token; keep it to two or three colours.",
-    "night": "Manner: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
-             "Fill only the one or two main masses, with f=accent2 (a barely raised panel, so the subject reads as a "
-             "body); everything else is unfilled line. Never fill with accent, muted or ink. Secondary lines (strings, "
-             "rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. "
+    "": "Default is stroke ink, unfilled. Keep the main masses filled with a token; keep it to two or three colours.",
+    "night": "Drawing look: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
+             "Keep only the one or two main masses filled with f=accent2 (a barely raised panel, so the subject reads as a "
+             "body); everything else is unfilled line. Never use accent, muted or ink for fills. Secondary lines (strings, "
+             "rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the idea lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. "
              "Exact, rounded geometry; the silhouette and two telling features; "
              "no texture, hatching or decoration.",
-    "paper": "Manner: a calm, exact ink drawing, like a figure in a good textbook. Every shape is outlined in ink. "
-             "Fill the main masses with f=accent2, a pale wash a shade off the paper; leave the rest unfilled. "
-             "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. "
+    "paper": "Drawing look: a calm, exact ink drawing, like a diagram in a good textbook. Every shape is outlined in ink. "
+             "Keep the main masses filled with f=accent2, a pale wash a shade off the ground; leave everything else unfilled. "
+             "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the idea lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. "
              "Exact geometry, few details, no "
              "texture or hatching.",
-    "cut": "Manner: flat shapes cut from coloured paper, with no outlines at all, like a mid-century poster. Build the "
+    "cut": "Drawing look: flat shapes cut from coloured paper, with no outlines at all, like a mid-century poster. Build the "
            "subject from filled masses: main masses f=accent2, a second, darker tone for inner pieces and overlapping "
            "planes f=muted, holes and small details f=paper (knocked out) or f=ink. Never draw a mass as an outline and "
            "never give a filled shape a stroke. Use a line only where the thing really is a thin line (a string, a "
-           "wire). accent is the film's one colour, and it marks the moment the story lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose on the way there (stamped, checking), which changes by moving, turning or showing in ink. Bold, simple "
+           "wire). accent is the film's one colour, and it marks the moment the idea lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. Bold, simple "
            "silhouettes; depth from overlapping planes; few pieces.",
 }
 
@@ -940,8 +940,8 @@ def brief(member: story.Member, plan: story.Plan, lk: Look | None = None) -> str
             "wide": "wide: it spans the stage, a long row"}.get(member.size, "medium")
     others = [f"{m.id} ({m.stands_for})" for m in plan.cast.values() if m.id != member.id]
     seen = "" if lk.manner else f" Look: {plan.look}."  # a direction's manner speaks for itself
-    return (f"Film: {plan.title}.{seen}\nWhat the film shows: {plan.rule} Example: {plan.example}\n"
+    return (f"Film: {plan.title}.{seen}\nWhat the film shows: {plan.rule} Worked example: {plan.example}\n"
             f"Canvas {W}x{H}, size {size}. Keep everything inside 10..{W - 10} across and 10..{H - 10} down.\n"
             f"Brief: {member.id}: {member.stands_for}.\nParts: {', '.join(member.parts)}.\nPoses: {'; '.join(member.poses)}.\n"
-            + (f"The other members, which may come to rest in your parts: {'; '.join(others)}.\n" if others else "")
+            + (f"The other members, which may land in your parts: {'; '.join(others)}.\n" if others else "")
             + MANNERS[lk.manner] + "\n")

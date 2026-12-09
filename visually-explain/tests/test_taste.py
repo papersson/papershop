@@ -1,7 +1,13 @@
 """Tests for visually-explain/taste.toml, film/taste.py, script/taste, TASTE.md, and DESIGN.md."""
 from __future__ import annotations
 
+import ast
 import asyncio
+import dataclasses
+import importlib
+import importlib.machinery
+import importlib.util
+import re
 import shutil
 import subprocess
 import sys
@@ -145,7 +151,9 @@ def test_each_prompt_sent_contains_its_rules_and_no_other(
         for rule in rules:
             mine = rule.say_for(prompt_name)
             if mine is not None:
-                assert mine in prompt_text, f"{prompt_name} prompt missing rule {rule.id}"
+                assert prompt_text.count(mine) == 1, (
+                    f"{prompt_name} prompt must contain rule {rule.id} once, found {prompt_text.count(mine)}"
+                )
                 positions.append(prompt_text.index(mine))
             else:
                 for other_prompt, other_say in rule.say:
@@ -348,8 +356,36 @@ def test_taste_md_and_design_table_match_script(tmp_path: Path) -> None:
             "5.8",
         ),
         (
-            '[[rule]]\nid = "1.9"\nprinciple = "Lead"\nrule = "Stage rule."\nhome = "stage"\n',
+            '[[rule]]\nid = "1.9"\nprinciple = "Lead"\nrule = "Stage rule."\nhome = "stage"\ncovers = "all"\n',
             "1.9",
+        ),
+        (
+            '[[rule]]\nid = "1.10"\nprinciple = "Lead"\nrule = "Stage rule."\nhome = "stage"\nwhere = "`stage.FLOOR`"\n',
+            "1.10",
+        ),
+        (
+            '[[rule]]\nid = "1.11"\nprinciple = "Lead"\nrule = "Stage rule."\nhome = "stage"\ncovers = "most"\nwhere = "`stage.FLOOR`"\n',
+            "1.11",
+        ),
+        (
+            '[[rule]]\nid = "1.12"\nprinciple = "Lead"\nrule = "Stage rule."\nhome = "stage"\ncovers = "all"\nalso = ["chapter"]\nwhere = "`stage.FLOOR`"\nsay = "Do it."\n',
+            "1.12",
+        ),
+        (
+            '[[rule]]\nid = "1.13"\nprinciple = "Lead"\nrule = "Plan rule."\nhome = "plan"\ncovers = "all"\nsay = "Do it."\n',
+            "1.13",
+        ),
+        (
+            '[[rule]]\nid = "7.10"\nprinciple = "Clean"\nrule = "Brace in say."\nhome = "plan"\nsay = "Keep {taste} visible."\n',
+            "7.10",
+        ),
+        (
+            '[[rule]]\nid = "7.11"\nprinciple = "Clean"\nrule = "Close brace."\nhome = "plan"\nsay = "No } allowed."\n',
+            "7.11",
+        ),
+        (
+            '[[rule]]\nid = "7.12"\nprinciple = "Clean"\nrule = "Dict brace."\nhome = "plan"\nalso = ["chapter"]\n[rule.say]\nplan = "Fine."\nchapter = "Bad {x}."\n',
+            "7.12",
         ),
         (
             '[[rule]]\nid = "8.9"\nprinciple = "Look"\nrule = "Unhomed rule."\nhome = "none"\n',
@@ -370,3 +406,169 @@ def test_malformed_taste_file_refused_with_rule_id(
     msg = str(exc.value)
     assert "\n" not in msg
     assert expected_id in msg
+
+
+def test_fill_prompt_asserts_no_placeholder_remains(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fill_prompt replaces {taste} once and asserts no literal {taste} remains afterward."""
+    monkeypatch.setattr(taste, "for_prompt", lambda name, path=None: f"- Keep {taste.PLACEHOLDER} visible.")
+    with pytest.raises(AssertionError, match=re.escape(taste.PLACEHOLDER)):
+        taste.fill_prompt(f"Rules:\n{taste.PLACEHOLDER}\n", "plan")
+
+
+def test_taste_md_prints_rule_and_say_side_by_side_and_stage_covers() -> None:
+    """TASTE.md (rendered by script/taste) prints rule and say together for every rule with a say,
+    and shows covers all/part for every stage rule."""
+    loader = importlib.machinery.SourceFileLoader("taste_script_mod", str(TASTE_SCRIPT))
+    spec = importlib.util.spec_from_file_location("taste_script_mod", TASTE_SCRIPT, loader=loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["taste_script_mod"] = mod
+    spec.loader.exec_module(mod)
+    rules = mod.load_rules(TASTE_TOML)
+    rendered = mod.render_taste_md(rules)
+
+    for r in rules:
+        assert f"- **{r.id}**" in rendered
+        assert r.rule in rendered
+        if r.home == "stage":
+            assert r.covers in ("all", "part")
+            assert f"stage, covers {r.covers}" in rendered
+        for _, say_text in r.say:
+            assert rendered.count(say_text) == 1, f"expected say for {r.id} once in TASTE.md"
+
+
+_WHERE_MODULE_MAP: dict[str, str] = {
+    "stage": "film.pictures.stage",
+    "frames": "film.pictures.frames",
+    "cast": "film.cast",
+    "screens": "film.screens",
+    "story": "film.story",
+    "figure": "film.figure",
+    "lint": "film.lint",
+    "checked": "film.checked",
+    "sync": "film.sync",
+    "sound": "film.sound",
+    "words": "film.words",
+    "writers": "film.writers",
+    "make": "film.make",
+    "folder": "film.folder",
+    "score": "film.score",
+    "qc": "film.qc",
+    "judge": "film.judge",
+    "taste": "film.taste",
+}
+_BACKTICK_RE: re.Pattern[str] = re.compile(r"`([^`]+)`")
+_TEST_REF_RE: re.Pattern[str] = re.compile(r"^(test_[a-z0-9_]+\.py)::([A-Za-z_][A-Za-z0-9_]*)$")
+_MOD_ATTR_RE: re.Pattern[str] = re.compile(r"^([a-z_][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_.]*)$")
+_PIC_FIG_GROUP_RE: re.Pattern[str] = re.compile(r"`pictures/figure\.py`\s*\(([^)]+)\)")
+
+
+def _resolve_attr(obj: object, dotted: str) -> tuple[bool, object]:
+    cur: object = obj
+    for part in dotted.split("."):
+        if hasattr(cur, part):
+            cur = getattr(cur, part)
+        elif dataclasses.is_dataclass(cur) and any(f.name == part for f in dataclasses.fields(cur)):
+            cur = None
+        else:
+            return False, None
+    return True, cur
+
+
+def _check_where_references(where: str, rid: str) -> list[str]:
+    """Verify every backticked module.name and test_file.py::test_name in `where` exists."""
+    errors: list[str] = []
+    test_defs_cache: dict[str, set[str]] = {}
+
+    for token in _BACKTICK_RE.findall(where):
+        if m_test := _TEST_REF_RE.match(token):
+            test_file, test_name = m_test.group(1), m_test.group(2)
+            if test_file not in test_defs_cache:
+                path = ROOT / "tests" / test_file
+                if not path.is_file():
+                    errors.append(f"rule {rid}: missing test file tests/{test_file}")
+                    test_defs_cache[test_file] = set()
+                else:
+                    tree = ast.parse(path.read_text(encoding="utf-8"))
+                    test_defs_cache[test_file] = {
+                        node.name
+                        for node in tree.body
+                        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    }
+            if test_name not in test_defs_cache[test_file]:
+                errors.append(f"rule {rid}: missing test {test_file}::{test_name}")
+            continue
+
+        if token == "pictures/figure.py":
+            if not (ROOT / "film" / "pictures" / "figure.py").is_file():
+                errors.append(f"rule {rid}: missing film/pictures/figure.py")
+            continue
+
+        if token.endswith(".md"):
+            if not (ROOT / "film" / "prompts" / token).is_file():
+                errors.append(f"rule {rid}: missing film/prompts/{token}")
+            continue
+
+        lhs, sep, rhs = token.partition("=")
+        head = lhs.strip().split("(", 1)[0].split("[", 1)[0].strip()
+        if m_mod := _MOD_ATTR_RE.match(head):
+            mod_alias, attr_path = m_mod.group(1), m_mod.group(2)
+            full_mod = _WHERE_MODULE_MAP.get(mod_alias)
+            if full_mod is None:
+                errors.append(f"rule {rid}: unknown module alias {mod_alias!r} in `{token}`")
+                continue
+            mod = importlib.import_module(full_mod)
+            ok, val = _resolve_attr(mod, attr_path)
+            if not ok:
+                errors.append(f"rule {rid}: missing symbol `{head}` in {full_mod}")
+                continue
+            if sep and "(" not in lhs and "[" not in lhs:
+                try:
+                    expected = ast.literal_eval(rhs.strip())
+                except (SyntaxError, ValueError):
+                    expected = None
+                if expected is not None and val != expected:
+                    errors.append(
+                        f"rule {rid}: constant `{head}` is {val!r}, not {expected!r}"
+                    )
+
+    # Also verify symbols listed inside `pictures/figure.py` (`sym`, ...)
+    pic_fig = importlib.import_module("film.pictures.figure")
+    for m_group in _PIC_FIG_GROUP_RE.finditer(where):
+        for sym_tok in _BACKTICK_RE.findall(m_group.group(1)):
+            lhs, sep, rhs = sym_tok.partition("=")
+            sym = lhs.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", sym):
+                continue
+            if not hasattr(pic_fig, sym):
+                errors.append(f"rule {rid}: missing symbol `{sym}` in film.pictures.figure")
+            elif sep:
+                try:
+                    expected = ast.literal_eval(rhs.strip())
+                except (SyntaxError, ValueError):
+                    expected = None
+                if expected is not None and getattr(pic_fig, sym) != expected:
+                    errors.append(
+                        f"rule {rid}: constant pictures/figure.py `{sym}` is {getattr(pic_fig, sym)!r}, not {expected!r}"
+                    )
+
+    return errors
+
+
+def test_every_where_reference_in_taste_toml_exists() -> None:
+    """Every backticked module.name (with literal constants) and test_file.py::test_name in taste.toml exists."""
+    errors: list[str] = []
+    checked_count = 0
+    for rule in taste.load(TASTE_TOML):
+        if rule.where is None:
+            continue
+        checked_count += 1
+        errors.extend(_check_where_references(rule.where, rule.id))
+    assert checked_count > 0
+    assert not errors, "broken `where` references in taste.toml:\n" + "\n".join(errors)
+
+    # Guard against regressions: broken symbols, wrong constants, and missing tests are caught
+    assert _check_where_references("`checked.fill`", "x")
+    assert _check_where_references("`figure.card_text`", "x")
+    assert _check_where_references("`stage.GAP = 0.6`", "x")
+    assert _check_where_references("`test_voice.py::test_does_not_exist`", "x")

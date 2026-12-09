@@ -1,0 +1,13 @@
+part chain pivot 100 100
+ part first_entry pivot 49 100
+  rect 14 68 70 64 r6 f=accent2
+ end
+ part second_entry pivot 151 100 hidden
+  line 86 100 110 100 s=muted
+  poly 116 100 106 94 106 106 s=muted
+  rect 116 68 70 64 r6 f=accent2
+ end
+end
+pose single | first_entry x=51
+pose paired | second_entry o=1
+pose comparing | second_entry o=1 s=accent | first_entry y=8

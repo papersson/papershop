@@ -61,7 +61,7 @@ from .pictures import frames, stage
 DRAWER, STANDBY = "opus", "sonnet"  # opus draws best; sonnet is the second attempt for a late drawing
 LATE = 25.0  # s: an opus drawing takes 15 to 22 s, so one still going at 25 is stuck, not slow
 DRAWING_FLOOR_48 = (
-    " All words on screen are set at 48 px or larger, so a tight label makes the whole member too wide to fit beside others."
+    " All on-screen text is set at 48 px or larger, so a tight label makes the whole member too wide to fit beside others."
 )
 
 
@@ -3407,7 +3407,7 @@ def from_disk(
             raise at(name, text, r.line, str(r).split(": ", 1)[1]) from None
 
     figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}  # as Folder.plan reads them
-    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures, text_min=floor))
+    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures, text_min=floor, on_disk=True))
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
         raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")

@@ -54,6 +54,18 @@ class Member:
 
 _QUOTED = re.compile(r'"[^"]*"|“[^”]*”')
 
+WORDS_PARTS: frozenset[str] = frozenset({"words", "text", "title", "caption", "key"})
+
+
+def words_part(part: str) -> bool:
+    """Whether a C-line part id names a part meant to hold the member's own words.
+
+    Matches an exact head noun from `WORDS_PARTS` or an underscore-prefixed form ending in one
+    (e.g. `words`, `key_text`, `doc_title`), so modifier-prefix parts whose head noun is a physical
+    object or slot (`key_chute`, `text_slot`, `value_tag`, `name_tag`) do not match.
+    """
+    return part in WORDS_PARTS or any(part.endswith(f"_{w}") for w in WORDS_PARTS)
+
 
 def standing_name(member: Member) -> str:
     """The first quoted phrase in a cast member's description, or '' when it quotes nothing."""
@@ -184,6 +196,7 @@ REFUSAL_IDS: dict[str, str] = {
     "unknown_size": "A cast member declares a size other than small, medium, or wide.",
     "unmarked_term": "A chapter never marks a term it owns with *term*.",
     "unmatched_star": "A sentence contains an unmatched asterisk instead of a *term* pair.",
+    "unquoted_words": "A cast line declares a words-holding part without quoting any words in its description.",
     "unreadable_text": "Text in a diagram or on stage is too small, overlapped, on an edge or gradient, or lacks contrast.",
     "unsayable": "A sentence contains notation or a long number the voice cannot say cleanly.",
     "unshown_new_part": "A chapter names a new diagram part without showing it on any sentence.",
@@ -195,7 +208,7 @@ REFUSAL_IDS: dict[str, str] = {
     "unworked_example": "The plan's worked example contains no concrete numbers.",
     "value_too_long": "A value is missing brackets or exceeds the character or width limit.",
     "weak_pose": "Two consecutive poses of a drawing differ by too little of the canvas to see.",
-    "wordless_label": "A member whose drawing declares a label is visible for a whole sentence while the label shows no words.",
+    "wordless_label": "A member whose drawing declares a label is visible in a chapter while the label shows no words in any sentence.",
     "wrong_arguments": "A direction supplies the wrong kind or number of arguments for its verb.",
     "wrong_beat_count": "A chapter has fewer or more beats than allowed.",
     "wrong_canvas_size": "A diagram's root <svg> does not declare the 1920x1080 frame.",
@@ -374,10 +387,13 @@ def parse_plan(
     drawings: dict[str, str] | None = None,
     *,
     text_min: int | None = None,
+    on_disk: bool = False,
 ) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
-    (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused."""
+    (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused.
+    `on_disk=True` skips `unquoted_words` so existing plans already on disk keep loading."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
+    unquoted: list[Refusal] = []
     lines = text.splitlines()
 
     def word_id(k: int, mid: str) -> None:
@@ -446,6 +462,16 @@ def parse_plan(
                             "unreadable_text",
                         )
                     member_cand = Member(cid, f[1], parts, poses, raised)
+            if not on_disk and not standing_name(member_cand):
+                if (wpart := next((p for p in parts if words_part(p)), None)) is not None:
+                    unquoted.append(
+                        Refusal(
+                            k,
+                            f'`{cid}` has a part `{wpart}` and quotes no words: write them in its description, '
+                            f'e.g. `the {cid} "fix flat tyre"`, or rename the part if it holds none.',
+                            "unquoted_words",
+                        )
+                    )
             cast[cid] = member_cand
         elif tag == "K":
             m = re.fullmatch(rf"({NAME}) (\S+)", body)
@@ -533,6 +559,8 @@ def parse_plan(
                                           f"{a!r} too; keep one, or name one another way", "nested_term")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each", "wrong_chapter_count")
+    if unquoted:
+        raise Refusal.combine(unquoted)
     return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures, tuple(one.get("E", ())))
 
 
@@ -997,7 +1025,7 @@ def trimmed(plan: Plan, used: list[set[str]], *, text_min: int | None = None) ->
     left = Plan(plan.title, plan.rule, plan.example, plan.look, keep(plan.cast), keep(plan.code), plan.heads,
                 keep(plan.screens), keep(plan.figures), plan.ways)
     try:
-        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()}, text_min=text_min)
+        return parse_plan(plan_text(left), len(plan.heads), {f.id: f.source for f in left.figures.values()}, text_min=text_min, on_disk=True)
     except Refusal:
         check_cast(plan, used)
         raise
