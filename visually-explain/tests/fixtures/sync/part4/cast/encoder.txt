@@ -1,0 +1,32 @@
+# drawn for: night
+part encoder pivot 100 110
+ part body pivot 100 106
+  rect 28 54 144 104 r8 f=accent2
+  line 28 140 172 140 s=muted
+  rep 3 16 0 circle 128 149 3 s=muted
+  circle 44 149 4
+  line 70 158 62 166 s=muted
+  line 130 158 138 166 s=muted
+ end
+ label 42 68 116 62
+ part input_slot pivot 100 34
+  poly 48 16 152 16 126 52 74 52
+  line 74 52 74 56 s=muted
+  line 126 52 126 56 s=muted
+  line 60 24 140 24 s=muted thin
+ end
+ part output_tray pivot 100 175
+  path M40 166 L160 166 L152 184 L48 184 Z
+  line 52 172 148 172 s=muted thin
+ end
+ part rays pivot 100 170 hidden
+  line 38 172 16 156
+  pline 22 154 16 156 18 162
+  line 162 172 184 156
+  pline 178 154 184 156 182 162
+  line 34 180 14 176 s=muted
+  line 166 180 186 176 s=muted
+ end
+end
+pose idle
+pose encoding | input_slot y=6 s=0.92 | output_tray y=2 | rays o=1

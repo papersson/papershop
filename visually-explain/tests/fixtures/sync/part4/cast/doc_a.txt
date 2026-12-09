@@ -1,0 +1,21 @@
+# drawn for: night
+part doc_a pivot 100 100
+ part card_face pivot 100 100
+  path M40 18 L136 18 L160 42 L160 182 L40 182 Z f=accent2
+  pline 136 18 136 42 160 42
+  label 50 62 100 56
+  part vector pivot 60 170 hidden
+   line 60 170 60 128 s=muted
+   line 60 170 140 170 s=muted
+   line 60 170 88 133
+   poly 92 128 80 134 89 141 f=ink
+   circle 60 170 3 f=ink
+  end
+  part ribbon pivot 60 14 hidden
+   poly 50 14 70 14 70 54 60 46 50 54
+  end
+ end
+end
+pose waiting
+pose encoded | vector o=1 | card_face r=-3
+pose ranked_first | vector o=1 | ribbon o=1 s=accent

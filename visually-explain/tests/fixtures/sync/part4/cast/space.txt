@@ -1,0 +1,37 @@
+# drawn for: night
+part space pivot 160 80
+ rect 14 12 292 136 r8 f=accent2
+ part x_axis pivot 60 80
+  line 24 80 300 80
+  pline 290 74 300 80 290 86
+ end
+ part y_axis pivot 60 80
+  line 60 146 60 16
+  pline 54 26 60 16 66 26
+ end
+ part origin pivot 60 80
+  circle 60 80 5
+ end
+ part query_arrow pivot 116 38 hidden
+  line 60 80 108 44
+  poly 116 38 111 48 105 40
+ end
+ part puncture_arrow pivot 102 24 hidden
+  line 60 80 96 32
+  poly 102 24 100 35 92 29
+  part angle_a pivot 60 80 hidden
+   arc 60 80 34 307 323 s=muted
+  end
+ end
+ part coffee_arrow pivot 102 136 hidden
+  line 60 80 96 128
+  poly 102 136 100 125 92 131
+  part angle_b pivot 60 80 hidden
+   arc 60 80 22 -37 53 s=muted
+   pline 69 87 75 79 67 73
+  end
+ end
+end
+pose empty
+pose filled | query_arrow o=1 | puncture_arrow o=1 | coffee_arrow o=1
+pose angles_shown | query_arrow o=1 | puncture_arrow o=1 s=accent | coffee_arrow o=1 | angle_a o=1 s=accent | angle_b o=1

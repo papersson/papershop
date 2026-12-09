@@ -1,0 +1,12 @@
+T How a search engine finds documents that mean the same as your query with no shared words
+R An embedding model turns every text into a vector so that texts with similar meaning point in similar directions, and the search engine returns the documents whose vectors point closest to the query's vector.
+X query "fix flat tyre"; document A "bike puncture" shares no word with it; document B "flat white" (a coffee) shares the word "flat", so keyword search ranks B above A; the embedding model maps each text to a vector, shown here with 2 dimensions (real models use hundreds): query = (0.8, 0.6), A = (0.6, 0.8), B = (0.6, -0.8); each has length 1 (0.8² + 0.6² = 0.64 + 0.36 = 1; 0.6² + 0.8² = 0.36 + 0.64 = 1), so cosine similarity equals the dot product: query·A = 0.8 × 0.6 + 0.6 × 0.8 = 0.48 + 0.48 = 0.96 (about 16 degrees apart); query·B = 0.8 × 0.6 + 0.6 × (-0.8) = 0.48 - 0.48 = 0.00 (90 degrees apart); nearest neighbour is A, ranked first with 0.96, B last with 0.00
+L | cool, precise
+C query | the search query "fix flat tyre" | card_face, word_flat | typed, encoded | small
+C doc_a | a document "bike puncture" | card_face | waiting, encoded, ranked_first | small
+C doc_b | a document "flat white" | card_face, word_flat | waiting, keyword_match, encoded, ranked_last | small
+C encoder | the embedding model "encoder" | input_slot, output_tray | idle, encoding | medium
+C space | the plane the vectors live in, two axes from one origin | x_axis, y_axis, origin, query_arrow, puncture_arrow, coffee_arrow | empty, filled, angles_shown | wide
+C gauge | the cosine similarity meter comparing two arrows | angle_arc, score_readout | idle, measuring, ranked | medium
+H 1 The embedding model turns each text into a vector, and texts with similar meaning point the same way even when they share no words. | embedding, vector, dimension | opens: the query card "fix flat tyre" alone on the dark screen | closes: space filled, query_arrow at (0.8, 0.6), puncture_arrow at (0.6, 0.8), coffee_arrow at (0.6, -0.8), with query encoded beside it
+H 2 The search engine scores each document by the angle between its vector and the query's, and the closest one comes first. | cosine similarity, dot product, nearest neighbour | opens: space filled, query_arrow at (0.8, 0.6), puncture_arrow at (0.6, 0.8), coffee_arrow at (0.6, -0.8), with query encoded beside it | closes: space with angles_shown, gauge ranked showing "0.96 vs 0.00", doc_a ranked_first, doc_b ranked_last

@@ -1,0 +1,43 @@
+B A search query arrives, and keyword search finds the wrong document.
+S A search query arrives: fix flat tyre.
+> query.typed @query
+S Keyword search finds documents that share its words.
+> query.word_flat @words
+S So flat white, a coffee, wins on the word flat.
+> doc_b.keyword_match @wins
+> doc_b.word_flat @flat#2
+S Bike puncture means the same thing, but shares no words with the query, so it never shows up.
+> doc_b.exit @Bike
+> doc_a.waiting @puncture
+B A model turns each text's meaning into an arrow.
+S An *embedding* model reads a text and turns its meaning into numbers.
+> encoder.encoding @embedding
+> doc_a -> encoder.input_slot @reads
+S Those numbers form a *vector*: an arrow pointing in some direction.
+> doc_a.encoded @vector
+> doc_a -> encoder.output_tray @arrow
+S Similar meanings get similar directions, even with no shared words.
+> encoder.output_tray @directions
+> doc_a.exit @words
+S Flat white goes through the very same model.
+> doc_b -> encoder.input_slot @same
+> doc_b.encoded @model
+B The arrows land in a plane, each at its own direction.
+S Each number is one *dimension*, one axis; we draw two here, though real models use hundreds.
+> space.empty @dimension
+> space.y_axis @two
+S Bike puncture lands at 0.6, 0.8.
+> space.filled @lands
+> space.puncture_arrow (0.6, 0.8) @0.6
+S Flat white lands at 0.6, minus 0.8, pointing down and away.
+> space.coffee_arrow (0.6, -0.8) @minus
+B The query's arrow points the way bike puncture does.
+S The query, fix flat tyre, comes out at 0.8, 0.6.
+> query.encoded @query
+> space.query_arrow (0.8, 0.6) @0.8
+S Look how close that is to bike puncture.
+> space.puncture_arrow @puncture
+S No word in common, yet both arrows point nearly the same way.
+> space.query_arrow @same
+S Flat white shares a word and still points somewhere else entirely.
+> space.coffee_arrow @else

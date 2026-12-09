@@ -239,9 +239,16 @@ using the renderer's own functions (`presence`, `shifts`, `_label_words`, `_piec
 as a single source of truth shared with `film lint`: lighting a hidden or absent part
 (`lit_hidden_part`), moving to a hidden or absent target or linking to an absent member
 (`hidden_target`), and lighting a label part that has no words at that moment (`lit_empty_label`).
+Inside the same validation callback in `make` and `redo`, `sync.chapter_refusals` enforces three
+word-picture agreement refusals from the same staged timeline: speaking a written figure (a decimal,
+a sign, a percent/degree unit, or two or more digits) or a spelled-out decimal that does not appear
+visibly on screen during that sentence (`unshown_value`), naming a member's standing name while
+neither the member nor its name appears visibly on screen during that sentence (`named_offscreen`),
+and lighting a visible drawing part shaped as an empty text container — bracket, pill, rounded box,
+or tag — with no words yet (extending `lit_empty_label`).
 Reading or staging text already on disk (`render`, `staged`, `from_disk`, `sheet`, `still`, `score`,
-`inspect`) does not refuse on these three so existing films keep rendering; `film lint` reports them
-on any film as findings with the same three rule ids. On `film make`, plans that declare `F` figures
+`inspect`) does not refuse on any of these so existing films keep rendering; `film lint` reports them
+on any film as findings with the same rule ids. On `film make`, plans that declare `F` figures
 are validated at 48 px inside the plan repair loop before `plan.txt`, `floor.txt`, or `cast/<id>.svg`
 is published. Where the stage cannot fit all words on screen at a 48 px film's floor (`stage.FLOOR`,
 recorded in `floor.txt`) without shrinking, or where any visible stage-set text (label, member value
@@ -621,6 +628,7 @@ nothing else reaches into it.
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
 | `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
+| `sync` | trial word-picture agreement checks over the staged film (`unshown_value`, `named_offscreen`, `shown_unnamed`, `wordless_part`) | timelines → trial findings |
 | `looker` | a language model looks at each chapter's frames (and video with `--listen`) for faults of fact, legibility and timing | `Chapter`, timeline, drawings → `Look`, `looks.jsonl`, `faults.txt` |
 
 The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT] [--ways WAYS] [--voice VOICE] [--looks N] [--listen]` and `bin/film redo --film DIR --chapter N [--note TEXT] [--looks N] [--listen]`, as `verifier/INTERFACE.md` fixes them, alongside `bin/film look DIR [--chapter N] [--listen]`. `--audience` is one sentence on who watches and what they already know; it reaches the plan and chapter writers through the `{audience}` place in their prompts, which is empty without one, so their prompts are then exactly as before.
@@ -672,9 +680,16 @@ which calls a writer or a drawer:
   (`.cache/sheets.json` keeps each page's path and digest); any other file is left alone.
 - `bin/film still DIR --sentence N | --at SECONDS [--out PNG]` draws one frame at full size: the
   sentence's still, or the frame a player shows at that second (the one that started at or before it).
-- `bin/film lint DIR [--chapter N] [--json]` says what a viewer would see wrong in motion, which no
+- `bin/film lint DIR [--chapter N] [--json] [--only IDS] [--texts]` says what a viewer would see wrong in motion, which no
   still shows: one line a finding, `sentence N (S s): what is wrong; what would fix it`, numbered as
-  `sheet` numbers sentences. Exit 0 with none, 1 with findings, 2 when the folder cannot be staged.
+  `sheet` numbers sentences. Exit 0 with none (or with `"(lint only)"` notes alone), 1 with hard or
+  refusal-class findings (the two refusal sync ids — `unshown_value` refusal class and
+  `named_offscreen` — plus `lit_empty_label` count as findings like the visibility rules do;
+  `"(lint only)"` findings are printed and do **not** change the exit status so no existing fixture's
+  lint status changes), 2 when the folder cannot be staged or `--only` names an unknown rule. With `--only
+  unshown_value,named_offscreen,…`, only the named rules run and each finding prints as
+  `<id> ch<N> s<N> <start>s: <message>`. With `--texts`, prints every text visibly on screen during each
+  sentence (as plain text or JSON with `--json`) and exits 0.
   Its rules (`lint.py`, each written once; the tests run them too): every part a sentence points at
   is ringed in view at full strength for `READ`, a word said last included; a close shot is not left
   before its sentence ends; the camera moves once a sentence (twice for two fields of one window),
@@ -696,6 +711,61 @@ which calls a writer or a drawer:
   lint keeps. And, on the stage or a figure, a change the text wrote (typing, a value, a
   move, a figure's write) that the film finishes only after the next sentence has begun, which the
   sentence's still shows finished.
+- **Word-picture agreement checks (`film/sync.py`).** Four cross-chapter checks decided from the staged
+  timelines using the renderer's own visibility and text helpers (`stage.presence`,
+  `stage._rendered_opacity`, `stage._label_words`, `stage._part_words`, `pictures.figure.moment`) live
+  in `film/sync.py` (outside `stage.py`, which is part of `folder.FRAMES_CODE` and invalidates render
+  caches). All four ids (and `lit_empty_label`) are registered in `story.REFUSAL_IDS`. Refusal-class
+  checks run inside the writer's validation callback in `make` and `redo` (`sync.chapter_refusals`) and
+  exit 1 in `film lint`; lint-only findings carry `"(lint only)"` in their message, print without any
+  `trial:` prefix, and never trigger a refusal or change `film lint`'s exit status:
+  - `unshown_value`: every concrete *value* spoken in a sentence must appear as visible on-screen text
+    during that sentence (compared numerically as `Decimal` values, normalising minus/`negative`/`−`,
+    `zero`/`0.00`, `point six`/`0.6`, `90 degrees`/`90°`, `16 percent`/`16%`, thousands separators,
+    number words up to at least twenty and compounds, ignoring trailing units on screen, and extracting
+    trailing digits from a copy instance's own displayed name such as `key_card:k22` -> `k22` -> `22`;
+    `"half"` is not a value). **Refusal class (refused in `make` and `redo`):** written figures (a digit
+    token with a decimal point, a sign, a `%`/`°`/degrees/percent unit, or two or more digits) and
+    spelled-out decimals (`point six`, `zero point four eight`), still respecting the exclusions below.
+    **Lint-only (`"(lint only)"`):** number words other than spelled-out decimals (`length one`, `three`,
+    `two`) and single unsigned unitless non-decimal digits (`5`, `1`) when they appear in the film's data
+    values. **Value vs. count exclusions:** pronoun `"one"` (`"the closest one"`, `"one of"`), ordinals
+    (`"first"`, `"2nd"`), ordering labels (`"step 2"`, `"chapter 1"`), calendar years (`1900..2099` with
+    a year cue, unless in the film's data), decade nouns (`"1990s"`), vague plurals (`"hundreds"`),
+    `"half"`, and small counting words/digits immediately counting a following non-unit noun (`"two
+    dimensions"`, `"one axis"`, `"three documents"`, `"12 picks"`).
+  - `named_offscreen` (**refusal** in `make` and `redo`): a sentence speaks a member's `story.standing_name`
+    (whole words, case and punctuation ignored) while neither any actor of that member is visible nor its
+    standing name's words appear as visible text anywhere on screen during the sentence (e.g. a value on a
+    visible part that stands for it, such as `> space.coffee_arrow (flat white) @white`, or a label on
+    another visible member). Ignores sentences that explicitly state absence or departure (`"absent"`,
+    `"gone"`, `"missed"`, `"leaves"`, `"never shows up"`).
+  - `lit_empty_label` (widened **refusal** in `make` and `redo`, and hard finding in `lint.hidden_or_empty`):
+    in addition to `stage.timeline_faults` refusing a `Light` on a drawing's `label` part while empty,
+    `sync.lit_empty_container_faults` refuses lighting any visible non-label drawing part shaped as an empty
+    text container (pill, unfilled rounded box, concentric framed text box, orthogonal U/C-bracket, or
+    empty tag) that has no words on it at that moment, telling the writer to give it words or light the
+    member itself.
+  - `shown_unnamed` (**lint-only**, `"(lint only)"`, never a refusal): a cross-chapter timeline check on the
+    writer's reveal order for (1) standing-named members, (2) hidden drawing parts carrying a single
+    distinct value across the film, and (3) values displayed by `Pose`/`Light`/`Write`, matched strictly on
+    the specific instance or part that displays the value (preserving `:name` on copies such as `card:ant`).
+    **Why lint-only:** the check cannot reliably distinguish an unwanted spoiler from a legitimate
+    pre-narration label — for example `raft`'s term badges shown on servers before the narration speaks the
+    term number, `five-chapter-screen`'s map file names visible in a directory overview, or `tcp2`'s
+    sequence number carried across three parts — so refusing it would force false rewrites.
+    **Allowances:** backdrops never spoken anywhere are ignored; anything visible from `s1` and named in the
+    same beat is allowed; a displayed value may lead its first mention within the same beat by at most
+    `VALUE_BEAT_LEAD = 1` sentence (zero lead for a hidden value-carrying part revealed naked).
+  - `wordless_part` (**lint-only**, `"(lint only)"`, never a refusal): catches any visible drawing
+    (`cast/*.txt`) or figure (`cast/*.svg`) part shaped to hold words that never holds words or a value
+    anywhere in the film, even when never lit. Classified by **shape only** (no name-suffix fallback, so
+    objects like `segment.flag_tag` and `gate.reason_tag` are not flagged): a leaf part (not a wrapper with
+    nested parts, not a numbered sibling series, not a `Move` docking target or figure `data-place` holder,
+    and holding/overlapping no `<text>` in a figure) that is a `label` part, a capsule/pill (`rx >= 0.25 * h`),
+    a single unfilled rounded outline box, a concentric 2-rect framed text box, an orthogonal 3-sided
+    U/C-bracket `<polyline>` with optional perpendicular stem, or an empty tag (5-vertex pointed tag or
+    pill/outline rect with optional eyelet/string and no interior marks).
 
 ## The scorecard
 

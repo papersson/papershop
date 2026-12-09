@@ -1,0 +1,28 @@
+# drawn for: night
+part gauge pivot 100 110
+ path M14 110 A86 86 0 0 1 186 110 L186 176 Q186 186 176 186 L24 186 Q14 186 14 176 Z f=accent2
+ arc 100 110 72 180 360 s=muted
+ line 20 110 28 110 s=muted
+ line 43.4 53.4 49.1 59.1 s=muted
+ line 100 30 100 38 s=muted
+ line 156.6 53.4 150.9 59.1 s=muted
+ line 180 110 172 110 s=muted
+ part angle_arc pivot 135 75 hidden
+  arc 100 110 50 307 323 thick
+  arc 100 110 44 307 323 thin
+ end
+ line 100 110 144 77
+ poly 149.6 72.8 144.6 82.8 138.6 74.8 f=paper
+ part pointer pivot 100 110
+  line 100 110 133 66
+  poly 137.2 60.4 135.2 71.4 127.2 65.4 f=paper
+ end
+ circle 100 110 5 f=paper
+ part score_readout pivot 100 151
+  rect 34 120 132 62 r6
+  label 38 124 124 54
+ end
+end
+pose idle | pointer r=-74
+pose measuring | angle_arc o=1
+pose ranked | angle_arc o=1 | score_readout s=accent

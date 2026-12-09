@@ -1,0 +1,37 @@
+B The engine scores each document by the angle between its vector and the query's.
+S The search engine compares directions, not words.
+> space.filled
+S It scores each document by the angle between its vector and the query's vector.
+> query.card_face @query's
+> space.query_arrow @query's
+S That score is *cosine similarity*: the closer two vectors point, the higher it climbs.
+> gauge.measuring (cosine) @cosine
+B For vectors of length one, the score is the dot product, and the puncture document scores high.
+S Every vector here has length one, so the score is simply the *dot product*: multiply matching coordinates, then add.
+> gauge.score_readout (multiply, add) @dot
+S For the query and the puncture document, 0.8 times 0.6 gives 0.48.
+> space.puncture_arrow @puncture
+> gauge.score_readout (0.48) @0.48
+S Then 0.6 times 0.8 adds another 0.48.
+> gauge.score_readout (0.48 + 0.48) @another
+S Together that's 0.96, two vectors only about 16 degrees apart.
+> gauge.score_readout (0.96) @0.96
+> gauge.angle_arc (16 degrees) @16
+B The coffee document's terms cancel out to zero.
+S The coffee document starts the same way, with 0.48.
+> space.coffee_arrow @coffee
+> gauge.score_readout (0.48) @0.48
+S But its second coordinate is negative, so we subtract 0.48 instead.
+> gauge.score_readout (0.48 - 0.48) @subtract
+S Zero.
+> gauge.score_readout (0.00)
+S Those vectors sit 90 degrees apart, sharing no direction at all.
+> gauge.angle_arc (90 degrees) @90
+B The highest score comes first: the nearest neighbour wins.
+S The engine sorts documents by score, highest first.
+> space.angles_shown
+> gauge.ranked (0.96 vs 0.00) @score
+S The top result is the *nearest neighbour*: the document whose vector points closest to the query's.
+> doc_a.ranked_first @nearest
+S So bike puncture ranks first with 0.96, and flat white falls to last with zero, despite sharing the word flat.
+> doc_b.ranked_last @last

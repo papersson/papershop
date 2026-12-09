@@ -782,7 +782,10 @@ def unsaid(s: Seen) -> list[Finding]:
 
 def hidden_or_empty(s: Seen) -> list[Finding]:
     """A chapter on disk that points at a hidden/absent part, moves or links to a hidden/absent target,
-    or points at an empty label, decided from the staged timeline via the renderer's own functions."""
+    or points at an empty label or empty text container, decided from the staged timeline via the
+    renderer's own functions."""
+    from . import sync
+
     out: list[Finding] = []
     for k, _, t_rep, kind, who, reason in stage.timeline_faults(s.tl, s.ch, s.plan, s.drawings, s.spoken):
         if kind == "lit_hidden_part":
@@ -793,6 +796,8 @@ def hidden_or_empty(s: Seen) -> list[Finding]:
             out.append(Finding(k, t_rep, "lit_empty_label", who, reason))
         else:
             assert_never(kind)
+    for k, _, t_rep, who, reason in sync.lit_empty_container_faults(s.tl, s.ch, s.plan, s.drawings, s.spoken):
+        out.append(Finding(k, t_rep, "lit_empty_label", who, reason))
     return out
 
 
@@ -911,25 +916,113 @@ def measured(seens: list[Seen]) -> list[FindingDict]:
              "rule": rule, "who": who, "says": says, "fix": fix} for k, t, rule, who, says, fix in checked.film(seens)]
 
 
+def trial_findings(
+    seens: list[Seen],
+    only: int | None = None,
+    rules: frozenset[str] | None = None,
+) -> list[FindingDict]:
+    """Trial word-picture agreement findings (`film/sync.py`), numbered film-wide like `findings`."""
+    from . import sync
+    return sync.findings(seens, only, rules)
+
+
 def line(f: Mapping[str, object]) -> str:
     sec = f["seconds"]
     sec_s = f"{sec:.1f}" if isinstance(sec, (int, float)) else str(sec)
     return f"sentence {f['sentence']} ({sec_s} s): {f['says']}" + (f"; {f['fix']}" if f["fix"] else "")
 
 
-def main(root: Path, only: int | None, as_json: bool) -> int:
-    """0 with no findings, 1 with findings, 2 when the folder cannot be staged."""
+def only_line(f: Mapping[str, object]) -> str:
+    """One finding per line as `<id> ch<N> s<N> <start>s: <message>` (for `--only` and sync output)."""
+    sec = f["seconds"]
+    sec_s = f"{sec:.1f}" if isinstance(sec, (int, float)) else str(sec)
+    fix = f["fix"]
+    tail = f"; {fix}" if isinstance(fix, str) and fix else ""
+    return f"{f['rule']} ch{f['chapter']} s{f['sentence']} {sec_s}s: {f['says']}{tail}"
+
+
+def main(
+    root: Path,
+    only: int | None,
+    as_json: bool,
+    only_rules: str | None = None,
+    texts: bool = False,
+) -> int:
+    """0 with no refusal/hard findings, 1 with hard or refusal-class findings, 2 when the folder cannot
+    be staged or `--only` names an unknown rule.
+
+    Lint-only word-picture findings (`(lint only)` in the message) are printed without a `trial:`
+    prefix and never change the exit status. With `texts=True` (`--texts`), prints every text visibly
+    on screen during each sentence and exits 0.
+    """
+    from . import score, sync
+
+    if texts:
+        try:
+            seens = seen(root, only)
+            rows = sync.sentence_texts(seens, only)
+        except SystemExit as e:
+            print(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged", file=sys.stderr)
+            return 2
+        except Exception as e:
+            print(f"film: {root} cannot be staged: {e}", file=sys.stderr)
+            return 2
+        if as_json:
+            print(json.dumps(rows, indent=1))
+        else:
+            for row in rows:
+                sec_s = f"{row['seconds']:.1f}"
+                entries = row["sources"]
+                shown = ", ".join(f"{e['text']!r} ({e['source']})" for e in entries) if entries else "(none)"
+                print(f"ch{row['chapter']} s{row['sentence']} {sec_s}s: {row['text']!r} -> [{shown}]")
+        return 0
+
+    want: frozenset[str] | None = None
+    if only_rules is not None:
+        raw_ids = [r.strip() for r in only_rules.split(",") if r.strip()]
+        valid = set(score.RULES) | sync.SYNC_IDS
+        bad = sorted(set(raw_ids) - valid)
+        if not raw_ids or bad:
+            detail = ", ".join(bad) if bad else "(empty)"
+            print(f"film: unknown lint rule(s) in --only: {detail} (valid: {', '.join(sorted(valid))})", file=sys.stderr)
+            return 2
+        want = frozenset(raw_ids)
+
     try:
-        found = lint(root, only)
+        seens = seen(root, only)
+        if want is None:
+            found = findings(seens, only)
+            sync_items = sync.check_film(seens, chapter=only)
+        else:
+            hard_want = want - sync.SYNC_IDS
+            sync_want = want & sync.SYNC_IDS
+            found = [f for f in findings(seens, only) if f["rule"] in hard_want] if hard_want else []
+            sync_items = sync.check_film(seens, chapter=only, rules=sync_want) if sync_want else []
     except SystemExit as e:
         print(e.code if isinstance(e.code, str) else f"film: {root} cannot be staged", file=sys.stderr)
         return 2
     except Exception as e:  # a text that stages to an error (two members overlapping, a voice that will not start)
         print(f"film: {root} cannot be staged: {e}", file=sys.stderr)
         return 2
+
+    sync_dicts = [f.as_dict() for f in sync_items]
+    hard_sync = [f.as_dict() for f in sync_items if not f.lint_only]
+
+    if want is not None:
+        merged = sorted(found + sync_dicts, key=lambda f: (f["chapter"], f["sentence"], f["seconds"], f["rule"]))
+        if as_json:
+            print(json.dumps(merged, indent=1))
+        else:
+            for f in merged:
+                print(only_line(f))
+        return 1 if (found or hard_sync) else 0
+
     if as_json:
-        print(json.dumps(found, indent=1))
+        json_out = sorted(found + hard_sync, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
+        print(json.dumps(json_out, indent=1))
     else:
         for f in found:
             print(line(f))
-    return 1 if found else 0
+        for f in sync_dicts:
+            print(only_line(f))
+    return 1 if (found or hard_sync) else 0

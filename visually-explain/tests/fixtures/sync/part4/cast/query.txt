@@ -1,0 +1,14 @@
+# drawn for: night
+part card_face pivot 100 100
+ rect 14 60 172 80 r14 f=accent2
+ rect 20 66 160 68 r10 s=muted
+ circle 37 93 11
+ line 45 101 53 109 thick
+ label 60 74 118 44
+ part word_flat pivot 119 128
+  pline 96 122 96 129 142 129 142 122
+  line 119 129 119 134 s=muted
+ end
+end
+pose typed
+pose encoded | card_face r=-37 s=0.7 | word_flat o=0

@@ -1,0 +1,17 @@
+# drawn for: night
+part card_face pivot 100 100
+ path M30 20 L146 20 L170 44 L170 180 L30 180 Z f=accent2
+ pline 146 20 146 44 170 44
+ label 40 58 120 56
+ ellipse 100 168 34 5 s=muted
+ path M76 134 L124 134 Q122 162 100 162 Q78 162 76 134 Z
+ ellipse 100 134 24 4
+ path M123 140 Q137 140 135 149 Q133 156 120 155
+ part word_flat pivot 70 122 hidden
+  rect 42 117 60 9 r4
+ end
+end
+pose waiting
+pose keyword_match | word_flat o=1 s=1.1
+pose encoded | card_face r=-10 s=0.92
+pose ranked_last | card_face y=8 r=6 s=0.88 o=0.5

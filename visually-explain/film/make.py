@@ -32,7 +32,7 @@ from typing import Literal, NoReturn, assert_never, overload
 
 import numpy as np
 
-from . import cast, figure, folder, judge, lint, looker, screens, sound, story, words, writers
+from . import cast, figure, folder, judge, lint, looker, screens, sound, story, sync, words, writers
 from .direction import (
     Dim,
     Direction,
@@ -1256,7 +1256,15 @@ def _validate_candidate(
             ch, cand_plan, drawings, spoken, look, eff_every, film.text_min,
             allow_shortfall=allow_shortfall,
         )
-        stage.check_timeline(tl, ch, cand_plan, drawings, spoken, text=text)
+        refusals: list[story.Refusal] = []
+        try:
+            stage.check_timeline(tl, ch, cand_plan, drawings, spoken, text=text)
+        except story.Refusal as err:
+            refusals.extend(err.items)
+        refusals.extend(sync.chapter_refusals(tl, ch, cand_plan, drawings, spoken, text=text))
+        if refusals:
+            refusals.sort(key=lambda r: (r.line, r.id))
+            raise story.Refusal.combine(refusals)
         if observed is not None and tl.shortfalls:
             observed.extend(stage.shortfall_refusals(tl.shortfalls))
 
@@ -3817,6 +3825,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--json", action="store_true", help="the findings as a list of objects")
+    r.add_argument("--only", help="comma-separated rule ids to run alone (one finding per line: <id> ch<N> s<N> <start>s: <message>)")
+    r.add_argument("--texts", action="store_true", help="print every text visibly on screen during each sentence")
     r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
@@ -3875,7 +3885,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("--new-round", action="store_true")
     a = p.parse_args(argv)
     if a.command == "lint":  # 0 clean, 1 findings, 2 not staged: no writer, drawer or render to wait for
-        code = lint.main(a.film, a.chapter, a.json)
+        code = lint.main(a.film, a.chapter, a.json, a.only, a.texts)
         (_leave if _live_eleven() else sys.exit)(code)
     if a.command == "score":
         from . import score
