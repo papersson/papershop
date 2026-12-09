@@ -240,12 +240,20 @@ as a single source of truth shared with `film lint`: lighting a hidden or absent
 (`lit_hidden_part`), moving to a hidden or absent target or linking to an absent member
 (`hidden_target`), and lighting a label part that has no words at that moment (`lit_empty_label`).
 Inside the same validation callback in `make` and `redo`, `sync.chapter_refusals` enforces three
-word-picture agreement refusals from the same staged timeline: speaking a written figure (a decimal,
-a sign, a percent/degree unit, or two or more digits) or a spelled-out decimal that does not appear
-visibly on screen during that sentence (`unshown_value`), naming a member's standing name while
-neither the member nor its name appears visibly on screen during that sentence (`named_offscreen`),
-and lighting a visible drawing part shaped as an empty text container — bracket, pill, rounded box,
-or tag — with no words yet (extending `lit_empty_label`).
+word-picture agreement refusals from the same staged timeline: speaking a written figure outside
+non-quantity spans (a decimal, scientific notation, scale suffix, sign including leading `+`, any
+attached or separated unit from the unified unit table, or two or more digits), a spelled-out
+decimal, or a non-version spoken dotted number that does not appear visibly on screen as an
+equivalent quantity during that sentence (`unshown_value`), unambiguously naming a member's standing
+name (not governed by an absence word in the same clause) while neither the member nor its name
+appears visibly on screen during that sentence (`named_offscreen`), and lighting a visible drawing
+part shaped as an empty text container — bracket, pill, rounded box, or tag — with no words yet
+(extending `lit_empty_label`). When the first answer is refused for a recoverable 48 px layout size
+shortfall (`unreadable_text`), validation stages once more with `allow_shortfall=True` and reports
+any visibility (`stage.check_timeline`) and sync (`sync.chapter_refusals`) refusals in the same
+message so the single repair turn can mend all of them at once; the repair acceptance rule itself is
+unchanged (only eligible size shortfalls between 34 and 48 px are waived on repair, never visibility
+or sync refusals).
 Reading or staging text already on disk (`render`, `staged`, `from_disk`, `sheet`, `still`, `score`,
 `inspect`) does not refuse on any of these so existing films keep rendering; `film lint` reports them
 on any film as findings with the same rule ids. On `film make`, plans that declare `F` figures
@@ -721,31 +729,58 @@ which calls a writer or a drawer:
   timelines using the renderer's own visibility and text helpers (`stage.presence`,
   `stage._rendered_opacity`, `stage._label_words`, `stage._part_words`, `pictures.figure.moment`) live
   in `film/sync.py` (outside `stage.py`, which is part of `folder.FRAMES_CODE` and invalidates render
-  caches). All four ids (and `lit_empty_label`) are registered in `story.REFUSAL_IDS`. Refusal-class
-  checks run inside the writer's validation callback in `make` and `redo` (`sync.chapter_refusals`) and
-  exit 1 in `film lint`; lint-only findings carry `"(lint only)"` in their message, print without any
-  `trial:` prefix, and never trigger a refusal or change `film lint`'s exit status:
-  - `unshown_value`: every concrete *value* spoken in a sentence must appear as visible on-screen text
-    during that sentence (compared numerically as `Decimal` values, normalising minus/`negative`/`−`,
-    `zero`/`0.00`, `point six`/`0.6`, `90 degrees`/`90°`, `16 percent`/`16%`, thousands separators,
-    number words up to at least twenty and compounds, ignoring trailing units on screen, and extracting
-    trailing digits from a copy instance's own displayed name such as `key_card:k22` -> `k22` -> `22`;
-    `"half"` is not a value). **Refusal class (refused in `make` and `redo`):** written figures (a digit
-    token with a decimal point, a sign, a `%`/`°`/degrees/percent unit, or two or more digits) and
-    spelled-out decimals (`point six`, `zero point four eight`), still respecting the exclusions below.
-    **Lint-only (`"(lint only)"`):** number words other than spelled-out decimals (`length one`, `three`,
-    `two`) and single unsigned unitless non-decimal digits (`5`, `1`) when they appear in the film's data
-    values. **Value vs. count exclusions:** pronoun `"one"` (`"the closest one"`, `"one of"`), ordinals
-    (`"first"`, `"2nd"`), ordering labels (`"step 2"`, `"chapter 1"`), calendar years (`1900..2099` with
-    a year cue, unless in the film's data), decade nouns (`"1990s"`), vague plurals (`"hundreds"`),
-    `"half"`, and small counting words/digits immediately counting a following non-unit noun (`"two
-    dimensions"`, `"one axis"`, `"three documents"`, `"12 picks"`).
-  - `named_offscreen` (**refusal** in `make` and `redo`): a sentence speaks a member's `story.standing_name`
-    (whole words, case and punctuation ignored) while neither any actor of that member is visible nor its
-    standing name's words appear as visible text anywhere on screen during the sentence (e.g. a value on a
-    visible part that stands for it, such as `> space.coffee_arrow (flat white) @white`, or a label on
-    another visible member). Ignores sentences that explicitly state absence or departure (`"absent"`,
-    `"gone"`, `"missed"`, `"leaves"`, `"never shows up"`).
+  caches). All four ids (and `lit_empty_label`) are registered in `story.REFUSAL_IDS`, and findings
+  use `SyncFinding` / `SYNC_IDS`. Refusal-class checks run inside the writer's validation callback in
+  `make` and `redo` (`sync.chapter_refusals`) and exit 1 in `film lint`; when in doubt a finding is
+  lint-only, never a refusal. Lint-only findings carry `"(lint only)"` in their message, print without
+  any `trial:` prefix, and never trigger a refusal or change `film lint`'s exit status. Numbered parts'
+  digits count as text on screen whenever the actor is visible, matching `stage._member` as drawn
+  without checking individual part opacity. **Known gap:** text being typed into a window (`screens`)
+  or written into a figure (`pictures.figure`) counts from the start of its transition (and window
+  fills are read before `screens.fit()` ellipsis clipping); this errs toward not refusing:
+  - `unshown_value`: screen and speech meet as quantities (`Quantity`: `Decimal` value plus canonical
+    unit from one unified unit table covering attached and separated units and full-word aliases such as
+    `%`/`percent`/`per cent`, `°`/`°C`/`°F`/`degree(s)`, `ms`/`millisecond(s)`, `s`/`second(s)`,
+    `px`/`pixel(s)`, `Hz`/`kHz`, `bytes`/`KB`, `m`/`km`, `g`/`kg`). Equivalent displays satisfy each
+    other: `1000`, `1,000`, and `1k`; `0.5`, `1/2`, `½`, and `"half"` on screen; `50%`, `0.5`, `1/2`,
+    and `"half"` on screen; `1e-3` and `0.001`; `5 ms`, `5ms`, `0.005 s`, and `"five milliseconds"`;
+    number words on screen for spoken digits (`"twelve"` for `12`); and leading `+`/`-`/`−` signs
+    (`+5`, `minus 0.8`). A spoken figure introduced by `about`, `around`, `roughly`, `nearly`, `almost`,
+    `close to`, or `some` is satisfied by a screen value that rounds to it at the spoken precision
+    (`0.48` for `"about 0.5"`), while exact claims require exact equivalence. Ambiguous conversions
+    (such as binary `1024 bytes` vs decimal `1 KB`) stay lint-only. Copy identifiers like `k22` and
+    `k8` are not standalone numbers on screen. **Non-quantity spans set aside before refusal:** quoted
+    text and `*terms*` (including unmarked introduced terms), clock times (`12:30`), slashed forms
+    (`24/7`, `12/15`), versions (`version 2.1`, `v2.1`, `2.1.3`), a unitless number directly after an
+    all-capitals word (`HTTP 404`) or a label/rank word (`base`, `port`, `HTTP`, `error`, `code`,
+    `step`, `chapter`, `page`, `line`, `version`, `top`), phone-like strings (`555-0199`,
+    `(555) 123-4567`), any bare four-digit integer from `1000` to `2100` with no unit (a year), and
+    `"one in 100"` / `"N in M"` odds; nothing inside them is refused, and they are only reported
+    lint-only when the number appears in the plan's X line. **Refusal class (refused in `make` and
+    `redo`):** written figures outside set-aside spans (a decimal, scientific notation, scale suffix,
+    sign including leading `+`, any attached or separated unit, or two or more digits), spelled-out
+    decimals (`point six`, `zero point four eight`, `3 point 5`), and non-version spoken dotted numbers
+    (`192 dot 0 dot 2 dot 7`). **Lint-only (`"(lint only)"`):** number words other than spelled-out
+    decimals (`length one`, `three`, `two`), single unsigned unitless non-decimal digits (`5`, `1`) in
+    the film's data values, set-aside span numbers present in the plan's X line, and ambiguous quantity
+    conversions. **Excluded altogether:** pronoun `"one"`, ordinals (`"first"`, `"2nd"`), structural
+    ordering integers (`"step 2"`, `"chapter 1"`), decade nouns (`"1990s"`), vague plurals
+    (`"hundreds"`), spoken `"half"`, and small counting words/digits immediately counting a following
+    non-unit noun (`"two dimensions"`, `"one axis"`, `"three documents"`, `"12 picks"`).
+  - `named_offscreen` (**refusal** in `make` and `redo` for unambiguous references; **lint-only** for
+    ambiguous one-word names): resolves the longest declared `story.standing_name` first on unclaimed
+    tokens, applying possessive (`Alpha's`) and plural (`Alphas`, `flat whites`) matching only after
+    exact longest-first resolution. Flags a sentence speaking a member's standing name while neither any
+    actor of that member is visible nor its standing name's words appear visibly anywhere on screen
+    during the sentence (e.g. `> space.coffee_arrow (flat white) @white`). Refuses only unambiguous
+    references: a standing name of two or more words (not shared by two distinct members), or a one-word
+    name that is not a common English word (`"flat"`), not a word of any other member's standing name or
+    multi-word quoted phrase in the plan's X line, and not a lower-case dictionary-like word used inside
+    another quoted phrase in that sentence; ambiguous one-word matches are reported `"(lint only)"` and
+    never refused. An absence or departure word (`"absent"`, `"gone"`, `"missed"`, `"leaves"`,
+    `"never shows up"`, etc.) exempts only the member it governs — the resolved name nearest before or
+    after the absence word in the same clause (plus a coordinated `"and"`/`"or"` partner immediately
+    before it, such as `"Alpha and Beta are gone"`), not every name in the sentence.
   - `lit_empty_label` (widened **refusal** in `make` and `redo`, and hard finding in `lint.hidden_or_empty`):
     in addition to `stage.timeline_faults` refusing a `Light` on a drawing's `label` part while empty,
     `sync.lit_empty_container_faults` refuses lighting any visible non-label drawing part shaped as an empty

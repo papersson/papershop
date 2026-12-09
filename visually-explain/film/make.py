@@ -1253,16 +1253,33 @@ def _validate_candidate(
     eff_every = every if (every and cand_plan.screens) else ()
 
     def _stage_and_check() -> None:
-        tl = _stage_call(
-            ch, cand_plan, drawings, spoken, look, eff_every, film.text_min,
-            allow_shortfall=allow_shortfall,
-        )
-        refusals: list[story.Refusal] = []
+        size_refusals: list[story.Refusal] = []
+        stage_drawings: dict[str, cast.Drawing] = dict(drawings)
         try:
-            stage.check_timeline(tl, ch, cand_plan, drawings, spoken, text=text)
+            tl = _stage_call(
+                ch, cand_plan, stage_drawings, spoken, look, eff_every, film.text_min,
+                allow_shortfall=allow_shortfall,
+            )
+        except story.Refusal as err:
+            if allow_shortfall or not all(item.id == "unreadable_text" for item in err.items):
+                raise
+            # Recoverable size-only shortfall on the first answer: stage once more allowing
+            # the shortfall so visibility and sync refusals are reported in the same message.
+            stage_drawings = dict(drawings)
+            try:
+                tl = _stage_call(
+                    ch, cand_plan, stage_drawings, spoken, look, eff_every, film.text_min,
+                    allow_shortfall=True,
+                )
+            except story.Refusal:
+                raise err from None
+            size_refusals.extend(err.items)
+        refusals: list[story.Refusal] = list(size_refusals)
+        try:
+            stage.check_timeline(tl, ch, cand_plan, stage_drawings, spoken, text=text)
         except story.Refusal as err:
             refusals.extend(err.items)
-        refusals.extend(sync.chapter_refusals(tl, ch, cand_plan, drawings, spoken, text=text))
+        refusals.extend(sync.chapter_refusals(tl, ch, cand_plan, stage_drawings, spoken, text=text))
         if refusals:
             refusals.sort(key=lambda r: (r.line, r.id))
             raise story.Refusal.combine(refusals)

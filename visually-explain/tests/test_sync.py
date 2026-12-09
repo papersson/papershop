@@ -315,6 +315,9 @@ def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
         assert rid in story.REFUSAL_IDS
         assert story.REFUSAL_IDS[rid].endswith(".")
     assert list(story.REFUSAL_IDS) == sorted(story.REFUSAL_IDS)
+    assert hasattr(sync, "SyncFinding")
+    assert not hasattr(sync, "TrialFinding")
+    assert not hasattr(sync, "TRIAL_IDS")
 
 
 # 1. Number normaliser & refusal-class classifier tests ------------------------------------------
@@ -354,6 +357,7 @@ def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
         ("v2, S2, k22, and H2O", []),
         ("SHA-256 and 1.2.3 and 100msx", []),
         ("100ms, 5s, 48px, 0.5s", [Decimal("100"), Decimal("5"), Decimal("48"), Decimal("0.5")]),
+        ("5 ms, 5 milliseconds, +5, 1e-3, 1k", [Decimal("5"), Decimal("5"), Decimal("5"), Decimal("0.001"), Decimal("1000")]),
         ("192 dot 0 dot 2 dot 7", [Decimal("192")]),
         ("3 point 5", [Decimal("3.5")]),
         ("minus 3 point 5", [Decimal("-3.5")]),
@@ -446,7 +450,8 @@ def test_screen_number_normaliser(text: str, expected: list[Decimal]) -> None:
         ("Point six equals zero point four eight.", frozenset(), [Decimal("0.6"), Decimal("0.48")], [Decimal("0.6"), Decimal("0.48")]),
         ("It drops to -5 now.", frozenset(), [Decimal("-5")], [Decimal("-5")]),
         ("It answers: 192 dot 0 dot 2 dot 7.", frozenset(), [Decimal("192")], [Decimal("192")]),
-        ("Use version 2 dot 1 now.", frozenset(), [Decimal("2")], [Decimal("2")]),
+        ("Use version 2 dot 1 now.", frozenset(), [], []),
+        ("Address 2 dot 1 arrives.", frozenset(), [Decimal("2")], [Decimal("2")]),
         ("It weighs 3 point 5 kilograms.", frozenset(), [Decimal("3.5")], [Decimal("3.5")]),
     ],
 )
@@ -594,7 +599,7 @@ def test_unshown_value_dotted_and_joined_numbers_and_figure_fixture() -> None:
             _sent("Count 12 fails on decimal.", 1, Light(_inst("meter"), PartName("readout"), value="0.12")),
             _sent("Decimal 0.6 fails on ten point six.", 1, Light(_inst("meter"), PartName("readout"), value="10.6")),
             _sent("Decimal 3 point 5 fails on three.", 1, Light(_inst("meter"), PartName("readout"), value="3")),
-            _sent("Version 2 dot 1 fails on twenty.", 1, Light(_inst("meter"), PartName("readout"), value="20")),
+            _sent("Address 2 dot 1 fails on twenty.", 1, Light(_inst("meter"), PartName("readout"), value="20")),
             _sent("Address 192 dot 0 dot 2 dot 7 fails.", 1, Light(_inst("meter"), PartName("readout"), value="1920")),
         ),
     )
@@ -1316,3 +1321,523 @@ def test_cli_film_with_only_lint_only_findings_exits_0(
     lines = out.splitlines()
     assert lines and all("(lint only)" in ln and not ln.startswith("trial:") for ln in lines)
     assert any("wordless_part" in ln and "client.extra_pill" in ln for ln in lines)
+
+
+# 9. Review A5 regression tests (each accepted finding's trigger) --------------------------------
+
+HIDDEN_NUMBERED_DRAWING = """\
+part row pivot 100 80
+ rect 12 24 176 112 r6 f=accent2
+ part bucket_12 pivot 56 80 hidden
+  rect 24 44 64 72 r4 f=paper
+ end
+ part bucket_13 pivot 144 80
+  rect 112 44 64 72 r4 f=paper
+ end
+end
+pose plain
+pose both | bucket_12 o=1
+"""
+
+
+def test_review1_non_quantity_spans_not_refused_and_x_line_lint_only() -> None:
+    """Finding 1: non-quantity spans (versions, clock times, slashed forms, numbers after all-caps
+    or label/rank words, phone strings, quoted text, *terms*, bare years 1000..2100, and N-in-M
+    odds) are never refused, and are only reported lint-only when present in the plan's X line."""
+    plan = story.Plan(
+        "Non-quantities",
+        "Non-quantity spans do not trigger hard refusals.",
+        "score 0.48",
+        "paper",
+        {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
+        {},
+        (story.Head(1, "Spans.", ("Format 64",), "meter", "meter"),),
+    )
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    intro_sent = story.Sentence(
+        "We define Format 64 here.",
+        story.split_words("We define Format 64 here."),
+        ("Format 64",),
+        (Pose(_inst("meter"), PoseName("idle")),),
+        0,
+    )
+    ch = story.Chapter(
+        1,
+        ("spans",),
+        (
+            _sent("Use version 2.1.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Upgrade to v2.1 or 2.1.3.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("At 12:30 it starts.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("It runs 24/7.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("Launch is 12/15.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Use base 10.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("HTTP 404 means failure.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Listen on port 8080.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("The top 10 win.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Call 555-0199 or (555) 123-4567.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent('The card says "Room 404".', 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("We define *Base 64* here.", 0, Pose(_inst("meter"), PoseName("active"))),
+            intro_sent,
+            _sent("In 1899 it began.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("2024 was the turning point.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Only one in 100 succeeds, or 3 in 50.", 0, Pose(_inst("meter"), PoseName("active"))),
+        ),
+    )
+    seens = _stage_film(plan, [ch], drawings)
+    assert sync.unshown_value(seens) == []
+    assert sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken) == []
+
+    # When the number IS in the plan's X line, it may be reported lint-only, never refused.
+    plan_x = story.Plan(
+        "X-line spans",
+        "Non-quantity spans in X line are lint-only.",
+        "HTTP 404; base 10; 1899",
+        "paper",
+        {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
+        {},
+        (story.Head(1, "Spans.", (), "meter", "meter"),),
+    )
+    ch_x = story.Chapter(
+        1,
+        ("x",),
+        (
+            _sent("HTTP 404 means failure.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("Use base 10.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("In 1899 it began.", 0, Pose(_inst("meter"), PoseName("idle"))),
+        ),
+    )
+    seens_x = _stage_film(plan_x, [ch_x], drawings)
+    found_x = sync.unshown_value(seens_x)
+    assert [(f.sentence, f.who, f.lint_only) for f in found_x] == [
+        (1, "404", True),
+        (2, "10", True),
+        (3, "1899", True),
+    ]
+    assert all("(lint only)" in f.says for f in found_x)
+    assert sync.chapter_refusals(seens_x[0].tl, ch_x, plan_x, drawings, seens_x[0].spoken) == []
+
+
+def test_review2_equivalent_quantities_and_approximate_rounding() -> None:
+    """Finding 2: screen and speech meet as quantities (scale suffixes, fractions, vulgar fractions,
+    percent/ratio, scientific notation, unit aliases, number words on screen, and rounding under
+    explicit approximation); ambiguous conversions stay lint-only; exact mismatches still refuse."""
+    plan = story.Plan(
+        "Quantities",
+        "Equivalent quantities satisfy each other.",
+        "count 1000; 1,000; 0.5; 50%; 0.001; 5ms; 12; 1024 bytes",
+        "paper",
+        {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
+        {},
+        (story.Head(1, "Quantities.", (), "meter", "meter"),),
+    )
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    ch_ok = story.Chapter(
+        1,
+        ("equiv",),
+        (
+            _sent("The count is 1000.", 0, Pose(_inst("meter"), PoseName("idle"), value="1k")),
+            _sent("The count is 1,000.", 0, Pose(_inst("meter"), PoseName("active"), value="1k")),
+            _sent("The value is 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="1/2")),
+            _sent("The value is 0.5.", 0, Pose(_inst("meter"), PoseName("active"), value="½")),
+            _sent("The value is 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="half")),
+            _sent("The chance is 50%.", 0, Pose(_inst("meter"), PoseName("active"), value="0.5")),
+            _sent("The chance is 50%.", 0, Pose(_inst("meter"), PoseName("idle"), value="half")),
+            _sent("The step is 0.001.", 0, Pose(_inst("meter"), PoseName("active"), value="1e-3")),
+            _sent("The step is 1e-3.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.001")),
+            _sent("It takes 5ms.", 0, Pose(_inst("meter"), PoseName("active"), value="five milliseconds")),
+            _sent("It takes 5 ms.", 0, Pose(_inst("meter"), PoseName("idle"), value="five milliseconds")),
+            _sent("The count is 12.", 0, Pose(_inst("meter"), PoseName("active"), value="twelve")),
+            _sent("The score is about 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.48")),
+            _sent("The score is roughly 0.5.", 0, Pose(_inst("meter"), PoseName("active"), value="0.48")),
+            _sent("The score is close to 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.48")),
+        ),
+    )
+    seens_ok = _stage_film(plan, [ch_ok], drawings)
+    assert sync.unshown_value(seens_ok) == []
+    assert sync.chapter_refusals(seens_ok[0].tl, ch_ok, plan, drawings, seens_ok[0].spoken) == []
+
+    # Negative controls (exact claim mismatch & out-of-precision approx still refuse) + ambiguous byte conversion (lint-only).
+    ch_bad = story.Chapter(
+        1,
+        ("check",),
+        (
+            _sent("The score is 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.48")),
+            _sent("The score is about 0.5.", 0, Pose(_inst("meter"), PoseName("active"), value="0.44")),
+            _sent("The buffer is 1024 bytes.", 0, Pose(_inst("meter"), PoseName("idle"), value="1 KB")),
+        ),
+    )
+    seens_bad = _stage_film(plan, [ch_bad], drawings)
+    found_bad = sync.unshown_value(seens_bad)
+    assert [(f.sentence, f.who, f.lint_only) for f in found_bad] == [
+        (1, "0.5", False),
+        (2, "0.5", False),
+        (3, "1024 bytes", True),
+    ]
+    refs_bad = sync.chapter_refusals(seens_bad[0].tl, ch_bad, plan, drawings, seens_bad[0].spoken)
+    assert [(r.id, r.line) for r in refs_bad] == [("unshown_value", 1), ("unshown_value", 2)]
+
+
+def test_review3_named_offscreen_longest_first_common_words_and_inflections() -> None:
+    """Finding 3: longest declared name wins; common one-word names ('flat'), words of another
+    member's name or X-line quoted phrase, and lower-case words inside another quoted phrase are
+    lint-only (never refused); possessives and plurals resolve after that."""
+    # 1. Review trigger: absent member with common one-word standing name "flat" -> lint-only, never refused.
+    plan_flat = story.Plan(
+        "Coffee order",
+        "Common words are not hard-refused.",
+        "score 10",
+        "paper",
+        {
+            "flat_card": story.Member("flat_card", 'a label "flat"', ("face",), ("plain", "lit"), "small"),
+            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
+        },
+        {},
+        (story.Head(1, "Order.", (), "coffee", "coffee"),),
+    )
+    draw_flat = {
+        "flat_card": cast.parse_drawing(CARD_DRAWING, plan_flat.cast["flat_card"]),
+        "coffee": cast.parse_drawing(CARD_DRAWING, plan_flat.cast["coffee"]),
+    }
+    ch_flat = story.Chapter(
+        1,
+        ("order",),
+        (
+            _sent("We order a flat white.", 0, Pose(_inst("coffee"), PoseName("plain"))),
+            _sent("Fix a flat tyre.", 0, Pose(_inst("coffee"), PoseName("lit"))),
+            _sent("Two flats arrive.", 0, Pose(_inst("coffee"), PoseName("plain"))),
+        ),
+    )
+    seens_flat = _stage_film(plan_flat, [ch_flat], draw_flat)
+    found_flat = sync.named_offscreen(seens_flat)
+    assert [(f.sentence, f.who, f.lint_only) for f in found_flat] == [
+        (1, "flat_card", True),
+        (2, "flat_card", True),
+        (3, "flat_card", True),
+    ]
+    assert all("(lint only)" in f.says for f in found_flat)
+    assert sync.chapter_refusals(seens_flat[0].tl, ch_flat, plan_flat, draw_flat, seens_flat[0].spoken) == []
+
+    # 2. Longest declared name claims tokens first: "flat white" visible suppresses "flat" inside "flat white".
+    plan_long = story.Plan(
+        "Longest first",
+        "Longest declared standing name resolves first.",
+        "score 10",
+        "paper",
+        {
+            "flat_card": story.Member("flat_card", 'a label "flat"', ("face",), ("plain", "lit"), "small"),
+            "doc_b": story.Member("doc_b", 'document B "flat white"', ("face",), ("plain", "lit"), "small"),
+        },
+        {},
+        (story.Head(1, "Order.", (), "doc_b", "doc_b"),),
+    )
+    draw_long = {
+        "flat_card": cast.parse_drawing(CARD_DRAWING, plan_long.cast["flat_card"]),
+        "doc_b": cast.parse_drawing(CARD_DRAWING, plan_long.cast["doc_b"]),
+    }
+    ch_long = story.Chapter(
+        1,
+        ("order",),
+        (_sent("We order a flat white.", 0, Pose(_inst("doc_b"), PoseName("plain"))),),
+    )
+    seens_long = _stage_film(plan_long, [ch_long], draw_long)
+    assert sync.named_offscreen(seens_long) == []
+
+    # 3. Non-common one-word name inside another quoted phrase is lint-only; outside quotes, possessives & plurals refuse.
+    plan_inf = story.Plan(
+        "Inflections",
+        "Possessives and plurals match unambiguous names.",
+        "score 10",
+        "paper",
+        {
+            "quux": story.Member("quux", 'card "quux"', ("face",), ("plain", "lit"), "small"),
+            "alpha": story.Member("alpha", 'card "Alpha"', ("face",), ("plain", "lit"), "small"),
+            "doc_b": story.Member("doc_b", 'document "flat white"', ("face",), ("plain", "lit"), "small"),
+            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
+        },
+        {},
+        (story.Head(1, "Refs.", (), "coffee", "coffee"),),
+    )
+    draw_inf = {mid: cast.parse_drawing(CARD_DRAWING, m) for mid, m in plan_inf.cast.items()}
+    ch_inf = story.Chapter(
+        1,
+        ("refs",),
+        (
+            _sent('We read "big quux" now.', 0, Pose(_inst("coffee"), PoseName("plain"))),
+            _sent("We read quux now.", 0, Pose(_inst("coffee"), PoseName("lit"))),
+            _sent("Alpha's answer arrives.", 0, Pose(_inst("coffee"), PoseName("plain"))),
+            _sent("Two Alphas arrive.", 0, Pose(_inst("coffee"), PoseName("lit"))),
+            _sent("Two flat whites arrive.", 0, Pose(_inst("coffee"), PoseName("plain"))),
+        ),
+    )
+    seens_inf = _stage_film(plan_inf, [ch_inf], draw_inf)
+    found_inf = sync.named_offscreen(seens_inf)
+    assert [(f.sentence, f.who, f.lint_only) for f in found_inf] == [
+        (1, "quux", True),
+        (2, "quux", False),
+        (3, "alpha", False),
+        (4, "alpha", False),
+        (5, "doc_b", False),
+    ]
+    refs_inf = sync.chapter_refusals(seens_inf[0].tl, ch_inf, plan_inf, draw_inf, seens_inf[0].spoken)
+    assert [(r.id, r.line) for r in refs_inf] == [
+        ("named_offscreen", 2),
+        ("named_offscreen", 3),
+        ("named_offscreen", 4),
+        ("named_offscreen", 5),
+    ]
+
+    # 4. One-word name that is a word of a quoted phrase in the plan's X line is lint-only, never refused.
+    plan_xq = story.Plan(
+        "X-quoted",
+        "Words of X-line quoted phrases stay lint-only.",
+        'example "big quux" = 10',
+        "paper",
+        {
+            "quux": story.Member("quux", 'card "quux"', ("face",), ("plain", "lit"), "small"),
+            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
+        },
+        {},
+        (story.Head(1, "Refs.", (), "coffee", "coffee"),),
+    )
+    draw_xq = {mid: cast.parse_drawing(CARD_DRAWING, m) for mid, m in plan_xq.cast.items()}
+    ch_xq = story.Chapter(1, ("xq",), (_sent("We read quux now.", 0, Pose(_inst("coffee"), PoseName("plain"))),))
+    seens_xq = _stage_film(plan_xq, [ch_xq], draw_xq)
+    found_xq = sync.named_offscreen(seens_xq)
+    assert [(f.sentence, f.who, f.lint_only) for f in found_xq] == [(1, "quux", True)]
+    assert sync.chapter_refusals(seens_xq[0].tl, ch_xq, plan_xq, draw_xq, seens_xq[0].spoken) == []
+
+
+def test_review4_hidden_numbered_part_matches_renderer() -> None:
+    """Finding 4: numbered parts' digits are drawn by `stage._member` regardless of individual part
+    opacity, so `sync` counts them as visible text on screen and does not falsely refuse `12`."""
+    plan = story.Plan(
+        "Numbered parts",
+        "Hidden numbered parts still render their digits.",
+        "bucket 12, bucket 13",
+        "paper",
+        {
+            "row": story.Member("row", "a row of buckets", ("bucket_12", "bucket_13"), ("plain", "both"), "medium"),
+        },
+        {},
+        (story.Head(1, "Row.", (), "row", "row"),),
+    )
+    drawings = {"row": cast.parse_drawing(HIDDEN_NUMBERED_DRAWING, plan.cast["row"])}
+    ch = story.Chapter(
+        1,
+        ("one",),
+        (_sent("The number is 12.", 0, Pose(_inst("row"), PoseName("plain"))),),
+    )
+    seens = _stage_film(plan, [ch], drawings)
+    mid = sum(seens[0].tl.sentences[0]) / 2.0
+    svg_texts = [t for t, *_ in lint.read(stage.frame(seens[0].tl, drawings, round(mid * stage.FPS)))[0]]
+    assert "12" in svg_texts and "13" in svg_texts
+
+    rows = sync.sentence_texts(seens)
+    assert "12" in rows[0]["texts"] and "13" in rows[0]["texts"]
+    assert sync.unshown_value(seens) == []
+    assert sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken) == []
+
+
+def test_review5_size_shortfall_reports_sync_and_visibility_refusals_in_same_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 5: when the first answer hits a recoverable 48 px size shortfall, validation stages
+    once more with `allow_shortfall=True` so sync and visibility refusals are reported together on
+    the first attempt; the repair acceptance rule itself does not change."""
+    plan_text = """\
+T Crowded cards explain meaning
+R Too many cards at once cannot fit at forty eight pixels.
+X four cards 0.48
+L paper
+C m0 | first card "flat screen deals" | face | plain, lit | medium
+C m1 | second card "flat screen deals" | face | plain, lit | medium
+C m2 | third card "flat screen deals" | face | plain, lit | medium
+C m3 | fourth card "flat screen deals" | face | plain, lit | medium
+C space | a coordinate space | origin, query_arrow, coffee_arrow | empty, filled | wide
+H 1 Crowded cards explain meaning clearly. | | opens: m0 | closes: space
+"""
+    base_ch = (
+        "B First beat brings the cards onto the stage.\n"
+        "S Crowded cards start when the first two members step out onto the open stage together.\n"
+        "> m0.plain\n"
+        "> m1.plain\n"
+        "S Then two more members step right beside them so four cards are waiting in the beat.\n"
+        "> m2.plain\n"
+        "> m3.plain\n"
+        "S Each card carries standing words in its label box that must stay clearly readable throughout.\n"
+        "> m0.face\n"
+        "B Second beat names all four cards at once.\n"
+        "S Now the first two cards switch pose while every other card stays named in this beat.\n"
+        "> m0.lit\n"
+        "> m1.lit\n"
+        "S And the remaining two cards switch pose right beside them so nobody can step off stage.\n"
+        "> m2.lit\n"
+        "> m3.lit\n"
+        "S Putting four wide labels side by side leaves far too little room for large crisp text.\n"
+        "> m0.face\n"
+        "S The score is 0.48.\n"
+        "> m0.plain\n"
+        "B Third beat shows the space cleanly.\n"
+        "S Next the wide coordinate space arrives in full view so every arrow sits ready for inspection.\n"
+        "> space.filled\n"
+        "S Removing extra cards from one beat leaves every remaining label large, clear, and easy to read.\n"
+        "> space.query_arrow\n"
+        "S That keeps each phrase bold and sharp on a small phone screen from beginning to end.\n"
+        "> m3.plain\n"
+    )
+    repaired_ch = base_ch.replace("S The score is 0.48.\n", "S The score stays clear.\n", 1)
+    still_unshown_ch = base_ch
+    vis_and_size_ch = repaired_ch.replace("> space.filled\n", "> space.empty\n", 1)
+
+    drawings_by_id = {
+        "m0": CARD_DRAWING,
+        "m1": CARD_DRAWING,
+        "m2": CARD_DRAWING,
+        "m3": CARD_DRAWING,
+        "space": SPACE_RECT_DRAWING,
+    }
+
+    # 1. First answer has BOTH 48 px shortfall AND unshown_value (0.48): both reported together; repair succeeds in one turn.
+    started: list[Fake] = []
+    scripts: list[list[str]] = [[base_ch, repaired_ch]]
+
+    def _start(model: str) -> Fake:
+        f = Fake(scripts.pop(0), 0.0)
+        started.append(f)
+        return f
+
+    _patch_make_runtime(monkeypatch, plan_text, drawings_by_id, [])
+    monkeypatch.setattr(writers, "start", _start)
+
+    out_ok = tmp_path / "combined_ok"
+    asyncio.run(make.make("Crowded cards", 1, out_ok))
+    assert (out_ok / "film.mp4").is_file()
+    assert len(started) == 1 and len(started[0].prompts) == 2
+    assert "48 px" in started[0].prompts[1] and "0.48" in started[0].prompts[1]
+    rows = [
+        json.loads(ln)
+        for ln in (out_ok / "attempts.jsonl").read_text().splitlines()
+        if json.loads(ln)["for"] == "chapter"
+    ]
+    assert len(rows) == 2
+    assert rows[0]["accepted"] is False
+    assert {"unreadable_text", "unshown_value"} <= {r["id"] for r in rows[0]["refusals"]}
+    assert rows[1]["accepted"] is True and rows[1]["repair"] is True
+
+    # 2. Acceptance rule unchanged: repair whose shortfall is waived but that leaves 0.48 unshown is still refused.
+    started.clear()
+    scripts[:] = [[base_ch, still_unshown_ch]] * 3
+    monkeypatch.setattr(writers, "_pool", {})
+    out_still_bad = tmp_path / "combined_still_bad"
+    with pytest.raises(SystemExit, match="3 writers"):
+        asyncio.run(make.make("Crowded cards", 1, out_still_bad))
+    bad_rows = [
+        json.loads(ln)
+        for ln in (out_still_bad / "attempts.jsonl").read_text().splitlines()
+        if json.loads(ln)["for"] == "chapter"
+    ]
+    repairs = [r for r in bad_rows if r["repair"] is True]
+    assert len(repairs) == 3
+    assert all(r["accepted"] is False and any(x["id"] == "unshown_value" for x in r["refusals"]) for r in repairs)
+
+    # 3. Visibility refusal (`lit_hidden_part`) is also reported alongside size shortfall on the first attempt.
+    started.clear()
+    scripts[:] = [[vis_and_size_ch, repaired_ch]]
+    monkeypatch.setattr(writers, "_pool", {})
+    out_vis = tmp_path / "combined_vis"
+    asyncio.run(make.make("Crowded cards", 1, out_vis))
+    vis_rows = [
+        json.loads(ln)
+        for ln in (out_vis / "attempts.jsonl").read_text().splitlines()
+        if json.loads(ln)["for"] == "chapter"
+    ]
+    assert len(vis_rows) == 2
+    assert {"unreadable_text", "lit_hidden_part"} <= {r["id"] for r in vis_rows[0]["refusals"]}
+    assert vis_rows[1]["accepted"] is True
+
+
+def test_review8_absence_word_exempts_only_governed_member() -> None:
+    """Finding 8: an absence word exempts only the member it governs in the same clause, not every
+    absent member named elsewhere in the sentence."""
+    plan = story.Plan(
+        "Clause absence",
+        "Absence words govern only their own member.",
+        "score 10",
+        "paper",
+        {
+            "alpha": story.Member("alpha", 'card "Alpha"', ("face",), ("plain", "lit"), "small"),
+            "beta": story.Member("beta", 'card "Beta"', ("face",), ("plain", "lit"), "small"),
+            "gauge": story.Member("gauge", "the score gauge", ("readout",), ("idle", "active"), "medium"),
+        },
+        {},
+        (story.Head(1, "Absence.", (), "gauge", "gauge"),),
+    )
+    drawings = {
+        "alpha": cast.parse_drawing(CARD_DRAWING, plan.cast["alpha"]),
+        "beta": cast.parse_drawing(CARD_DRAWING, plan.cast["beta"]),
+        "gauge": cast.parse_drawing(METER_DRAWING, plan.cast["gauge"]),
+    }
+    ch = story.Chapter(
+        1,
+        ("absence",),
+        (
+            _sent("Alpha is gone, while Beta supplies the answer.", 0, Pose(_inst("gauge"), PoseName("idle"))),
+            _sent("Alpha is gone and Beta supplies the answer.", 0, Pose(_inst("gauge"), PoseName("active"))),
+            _sent("Alpha and Beta are gone.", 0, Pose(_inst("gauge"), PoseName("idle"))),
+        ),
+    )
+    seens = _stage_film(plan, [ch], drawings)
+    found = sync.named_offscreen(seens)
+    assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == [
+        (1, 1, "beta", False),
+        (1, 2, "beta", False),
+    ]
+    refs = sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken)
+    assert [(r.id, r.line) for r in refs] == [
+        ("named_offscreen", 1),
+        ("named_offscreen", 2),
+    ]
+
+
+def test_review9_separated_units_and_leading_plus_and_scientific_notation() -> None:
+    """Finding 9: separated units (`5 ms`, `5 milliseconds`), leading `+` (`+5`), and scientific
+    notation (`1e-3`) are recognized uniformly and refused when not shown on screen."""
+    plan = story.Plan(
+        "Units and signs",
+        "Whitespace and unary plus do not drop enforcement.",
+        "5 ms; +5; 1e-3",
+        "paper",
+        {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
+        {},
+        (story.Head(1, "Units.", (), "meter", "meter"),),
+    )
+    drawings = {"meter": cast.parse_drawing(METER_DRAWING, plan.cast["meter"])}
+    ch = story.Chapter(
+        1,
+        ("units",),
+        (
+            _sent("It takes 5 ms.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("It takes 5 milliseconds.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("It takes 5ms.", 0, Pose(_inst("meter"), PoseName("idle"))),
+            _sent("The value is +5.", 0, Pose(_inst("meter"), PoseName("active"))),
+            _sent("The step is 1e-3.", 0, Pose(_inst("meter"), PoseName("idle"))),
+        ),
+    )
+    seens = _stage_film(plan, [ch], drawings)
+    found = sync.unshown_value(seens)
+    assert [(f.sentence, f.who, f.lint_only) for f in found] == [
+        (1, "5 ms", False),
+        (2, "5 milliseconds", False),
+        (3, "5ms", False),
+        (4, "+5", False),
+        (5, "1e-3", False),
+    ]
+    refs = sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken)
+    assert [(r.id, r.line) for r in refs] == [
+        ("unshown_value", 1),
+        ("unshown_value", 2),
+        ("unshown_value", 3),
+        ("unshown_value", 4),
+        ("unshown_value", 5),
+    ]
