@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline fake `claude` and `agy` CLIs for testing `film/looker.py` without calling any language model.
+"""Offline fake `claude` and `agy` CLIs for testing `film/qc.py` without calling any language model.
 
 Speaks:
 - `claude` mode (`--mode claude` or argv[0] == "claude"): line-delimited `stream-json` on stdin/stdout,
@@ -56,7 +56,7 @@ def _append_log(log_path: Path, entry: dict[str, JsonValue]) -> None:
 def _next_answer(state_path: Path, key: str, answers: list[str]) -> str:
     """Pull the next scripted answer for `key` using a file-locked counter across concurrent processes."""
     if not answers:
-        raise RuntimeError(f"fake_looker: no scripted answer for {key}")
+        raise RuntimeError(f"fake_qc: no scripted answer for {key}")
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with open(state_path, "a+", encoding="utf-8") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -320,7 +320,7 @@ def install_fake_bins(
         wrapper = bin_dir / name
         wrapper.write_text(
             f"#!/bin/sh\n"
-            f'export VE_FAKE_LOOKER_CFG="{cfg_path}"\n'
+            f'export VE_FAKE_QC_CFG="{cfg_path}"\n'
             f'exec "{py}" "{script}" --mode {name} "$@"\n',
             encoding="utf-8",
         )
@@ -338,9 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         prog = Path(sys.argv[0]).name
         mode = "agy" if "agy" in prog else "claude"
 
-    cfg_raw = os.environ.get("VE_FAKE_LOOKER_CFG", "")
+    cfg_raw = os.environ.get("VE_FAKE_QC_CFG", "")
     if not cfg_raw or not Path(cfg_raw).is_file():
-        sys.stderr.write("fake_looker: missing VE_FAKE_LOOKER_CFG\n")
+        sys.stderr.write("fake_qc: missing VE_FAKE_QC_CFG\n")
         return 2
     cfg = json.loads(Path(cfg_raw).read_text(encoding="utf-8"))
     if mode == "agy":

@@ -3,7 +3,7 @@
     {
       "sentence": 2,
       "time": 3.0,
-      "category": "voice",
+      "category": "misspoken",
       "sure": true,
       "what": "Word stressed wrongly.",
       "note": "Reword sentence 2."

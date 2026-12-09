@@ -3,7 +3,7 @@
     {
       "sentence": 7,
       "time": 18.4,
-      "category": "not_shown",
+      "category": "unshown",
       "sure": true,
       "what": "Sentence 7 says guy arrives with key 7, but the tag shows no label while it is spoken.",
       "note": "Show tag:guy with its value visible when guy is named in sentence 7."
@@ -11,7 +11,7 @@
     {
       "sentence": 3,
       "time": 7.2,
-      "category": "empty_words",
+      "category": "wordless",
       "sure": true,
       "what": "The hasher number window is empty while the sentence names the slot number.",
       "note": "Write the computed slot number inside hasher.number_window during sentence 3."

@@ -3,7 +3,7 @@
     {
       "sentence": 3,
       "time": 7.2,
-      "category": "empty_words",
+      "category": "wordless",
       "sure": true,
       "what": "The hasher number window is empty while the sentence names the slot number.",
       "note": "Write the computed slot number inside hasher.number_window during sentence 3."

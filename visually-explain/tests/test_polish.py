@@ -607,7 +607,7 @@ def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
     monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
     make.main(["make", "--request", "r", "--minutes", "1", "--out", str(tmp_path / "f"), "--audience", "Nurses."])
     assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses.", None, None), "code": 0,  # last: no --ways, no --voice
-                    "kw": {"looks": 1, "listen": False}}  # the command line looks once by default; the function's own default is 0
+                    "kw": {"qc": True, "qc_rounds": 0, "listen": False}}  # the command line runs QC once with 0 rewrite rounds; the function's own default is off
 
 
 # A film with a figure and a card ------------------------------------------------------------------
