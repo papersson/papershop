@@ -2162,7 +2162,7 @@ def direction_landing(
     val_wait: float | None = None,
     sent_end: float | None = None,
 ) -> float | None:
-    """Landing time in seconds for a stage direction, shared by staging and looker cue framing.
+    """Landing time in seconds for a stage direction, shared by staging and QC cue framing.
 
     Returns None for `Hold` and diagram directions (which `pictures/figure.py` times).
     """

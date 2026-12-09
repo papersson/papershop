@@ -396,12 +396,12 @@ def sheet(svgs: list[str], first: int, out: Path) -> None:
          f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>{"".join(tiles)}</svg>', out)
 
 
-# A looker sheet holds at most six frames (3 by 2) on a 1920x1080 canvas: each frame is 640x360 px
+# A QC sheet holds at most six frames (3 by 2) on a 1920x1080 canvas: each frame is 640x360 px
 # (exact 1/3 scale, so 48 px film text stays readable) with an unobstructed label bar above it.
-LOOK_ACROSS: int = 3
-LOOK_DOWN: int = 2
-LOOK_SHEET: int = LOOK_ACROSS * LOOK_DOWN
-LOOK_LABEL_BAR: float = 48.0
+QC_ACROSS: int = 3
+QC_DOWN: int = 2
+QC_SHEET: int = QC_ACROSS * QC_DOWN
+QC_LABEL_BAR: float = 48.0
 
 
 _TAG_RE = re.compile(r"<(?![!/])[^>]+>")
@@ -448,28 +448,28 @@ def _isolate_svg_ids(inner: str, prefix: str) -> str:
 
 
 def labelled_sheet_svg(svgs: Sequence[str], labels: Sequence[str]) -> str:
-    """Up to LOOK_SHEET frames laid out 3 by 2 on a 1920x1080 SVG, each 640x360 px with its label above it."""
+    """Up to QC_SHEET frames laid out 3 by 2 on a 1920x1080 SVG, each 640x360 px with its label above it."""
     if len(svgs) != len(labels):
         raise ValueError(f"labelled_sheet: {len(svgs)} frames but {len(labels)} labels")
-    if len(svgs) > LOOK_SHEET:
-        raise ValueError(f"labelled_sheet: at most {LOOK_SHEET} frames per sheet, got {len(svgs)}")
-    w = WIDTH / LOOK_ACROSS
-    h = HEIGHT / LOOK_ACROSS
-    row_h = HEIGHT / LOOK_DOWN
-    pad_y = (row_h - (LOOK_LABEL_BAR + h)) / 2.0
+    if len(svgs) > QC_SHEET:
+        raise ValueError(f"labelled_sheet: at most {QC_SHEET} frames per sheet, got {len(svgs)}")
+    w = WIDTH / QC_ACROSS
+    h = HEIGHT / QC_ACROSS
+    row_h = HEIGHT / QC_DOWN
+    pad_y = (row_h - (QC_LABEL_BAR + h)) / 2.0
     tiles: list[str] = []
     for k, (svg, label) in enumerate(zip(svgs, labels)):
-        x = (k % LOOK_ACROSS) * w
-        y_bar = (k // LOOK_ACROSS) * row_h + pad_y
-        y_tile = y_bar + LOOK_LABEL_BAR
-        inner = _isolate_svg_ids(svg[svg.index(">") + 1:], f"look-{k}-")
+        x = (k % QC_ACROSS) * w
+        y_bar = (k // QC_ACROSS) * row_h + pad_y
+        y_tile = y_bar + QC_LABEL_BAR
+        inner = _isolate_svg_ids(svg[svg.index(">") + 1:], f"qc-{k}-")
         tiles.append(
-            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{LOOK_LABEL_BAR:.1f}" fill="#111"/>'
+            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{QC_LABEL_BAR:.1f}" fill="#111"/>'
             f'<text x="{x + 14.0:.1f}" y="{y_bar + 33.0:.1f}" font-family="Geist Mono" font-size="26" '
             f'font-weight="600" fill="#fff">{escape(label)}</text>'
             f'<svg x="{x:.1f}" y="{y_tile:.1f}" width="{w:.1f}" height="{h:.1f}" '
             f'viewBox="0 0 {WIDTH} {HEIGHT}">{inner}'
-            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{LOOK_LABEL_BAR + h:.1f}" '
+            f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{QC_LABEL_BAR + h:.1f}" '
             f'fill="none" stroke="#000" stroke-width="2"/>'
         )
     return (
@@ -480,7 +480,7 @@ def labelled_sheet_svg(svgs: Sequence[str], labels: Sequence[str]) -> str:
 
 
 def labelled_sheet(svgs: Sequence[str], labels: Sequence[str], out: Path) -> None:
-    """Up to LOOK_SHEET frames as one 1920x1080 PNG, 3 by 2, each 640x360 px with its label above it."""
+    """Up to QC_SHEET frames as one 1920x1080 PNG, 3 by 2, each 640x360 px with its label above it."""
     _png(labelled_sheet_svg(svgs, labels), out)
 
 

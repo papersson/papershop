@@ -1,12 +1,12 @@
-"""The look: a language model inspects each rendered chapter for faults of fact, legibility and timing.
+"""QC: a language model inspects each rendered chapter for faults of fact, legibility and timing.
 
-The looker sees frame sheets (at most six 640x360 px frames per 1920x1080 sheet, each labelled with
+QC sees frame sheets (at most six 640x360 px frames per 1920x1080 sheet, each labelled with
 sentence number and time) alongside the film's request, audience, and per-sentence words, times and
-stage directions. With `--listen`, `agy` also watches `chN.mp4` with its sound and its faults are
-merged before the top `LOOK_NOTES` sure faults are chosen as one note.
+stage directions. With `--listen`, the listener (`agy`) also watches `chN.mp4` with its sound and
+its faults are merged before the top `QC_NOTES` sure faults are chosen as one note.
 
-All functions here are typed and pure except for process calls and atomic file writes, so `film look`
-(stage A) and `make`/`redo` (stage B) share the same core.
+All functions here are typed and pure except for process calls and atomic file writes, so `film qc`
+and `make`/`redo` share the same core.
 """
 from __future__ import annotations
 
@@ -53,60 +53,60 @@ from .direction import (
 from .pictures import figure as pic_figure
 from .pictures import frames, stage
 
-LOOK_MODEL: str = writers.MODEL  # same default language model as the writers ("sonnet")
-LOOK_NOTES: int = 3  # at most this many sure faults' notes sent to a chapter's writer in one round
-LOOK_DEADLINE: float = 300.0  # s: overall wall-clock deadline per look (including its repair turn)
+QC_MODEL: str = writers.MODEL  # same default language model as the writers ("sonnet")
+QC_NOTES: int = 3  # at most this many sure faults' notes sent to a chapter's writer in one round
+QC_DEADLINE: float = 300.0  # s: overall wall-clock deadline per QC pass (including its repair turn)
 TIME_TOLERANCE: float = 0.1  # s: rounding tolerance when checking fault times against chapter duration
 LISTEN_MODEL: str = "gemini-4-neon-high"
 PROMPTS: Path = Path(__file__).parent / "prompts"
 
 type Category = Literal[
-    "not_shown",
-    "empty_words",
+    "unshown",
+    "wordless",
     "unreadable",
     "mistimed",
     "empty_frame",
-    "voice",
+    "misspoken",
 ]
 
 CATEGORIES: tuple[Category, ...] = (
-    "not_shown",
-    "empty_words",
+    "unshown",
+    "wordless",
     "unreadable",
     "mistimed",
     "empty_frame",
-    "voice",
+    "misspoken",
 )
 VISUAL_CATEGORIES: tuple[Category, ...] = (
-    "not_shown",
-    "empty_words",
+    "unshown",
+    "wordless",
     "unreadable",
     "mistimed",
     "empty_frame",
 )
 _CATEGORY_MAP: dict[str, Category] = {
-    "not_shown": "not_shown",
-    "empty_words": "empty_words",
+    "unshown": "unshown",
+    "wordless": "wordless",
     "unreadable": "unreadable",
     "mistimed": "mistimed",
     "empty_frame": "empty_frame",
-    "voice": "voice",
+    "misspoken": "misspoken",
 }
 
 type FrameFn = Callable[[stage.Timeline, dict[str, cast.Drawing], int], str]
 type AttemptCallback = Callable[[dict[str, object]], object]
 type StagedChapter = tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing], list[words.Spoken]]
 
-_LOOKS_LOCK = threading.Lock()
+_QC_LOCK = threading.Lock()
 
 
-class LookParseError(ValueError):
-    """A looker's answer did not parse strictly into the fixed JSON schema."""
+class QCParseError(ValueError):
+    """A QC answer did not parse strictly into the fixed JSON schema."""
 
 
 @dataclass(frozen=True)
 class SampleFrame:
-    """One frame chosen for a sentence on a looker sheet."""
+    """One frame chosen for a sentence on a QC sheet."""
     sentence: int  # 1-based sentence number within the chapter
     frame: int     # 0-based frame index in the chapter timeline
     time: float    # frame / FPS in seconds
@@ -117,7 +117,7 @@ class SampleFrame:
 
 @dataclass(frozen=True)
 class Fault:
-    """One fault of fact, legibility, timing or voice reported by a looker."""
+    """One fault of fact, legibility, timing or speech reported by QC or the listener."""
     chapter: int
     sentence: int
     time: float
@@ -128,11 +128,11 @@ class Fault:
 
 
 @dataclass(frozen=True)
-class Look:
-    """Result of one look at one chapter; `error` is set when the looker failed without failing the film."""
+class QcReport:
+    """Result of one QC pass on one chapter; `error` is set when QC failed without failing the film."""
     chapter: int
     round: int
-    looker: str
+    checker: str
     seconds: float
     faults: tuple[Fault, ...]
     clean: tuple[int, ...]
@@ -222,9 +222,9 @@ def choose_frames(
     is identical to the immediately preceding kept frame in the same sentence is dropped.
     """
     if len(chapter.sentences) != len(timeline.sentences):
-        raise ValueError("look: sentence/timeline count mismatch")
+        raise ValueError("qc: sentence/timeline count mismatch")
     if timeline.cues and len(timeline.cues) != len(chapter.sentences):
-        raise ValueError("look: sentence/timeline count mismatch")
+        raise ValueError("qc: sentence/timeline count mismatch")
     render_frame: FrameFn = stage.frame if frame_fn is None else frame_fn
     total = frames.frame_count(timeline)
     if total < 1 or not chapter.sentences:
@@ -279,8 +279,8 @@ def render_sheets(
     """Render `samples` to 3-by-2 labelled PNG sheets in `out_dir` (at most 6 frames per sheet)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     result: list[tuple[Path, tuple[str, ...]]] = []
-    for page_idx, start in enumerate(range(0, len(samples), frames.LOOK_SHEET), 1):
-        chunk = samples[start : start + frames.LOOK_SHEET]
+    for page_idx, start in enumerate(range(0, len(samples), frames.QC_SHEET), 1):
+        chunk = samples[start : start + frames.QC_SHEET]
         path = out_dir / f"{prefix}-{page_idx}.png"
         svgs = [s.svg for s in chunk]
         labels = tuple(s.label for s in chunk)
@@ -311,10 +311,10 @@ def build_prompt(
     sheet_labels: Sequence[tuple[str, Sequence[str]]] = (),
     video_name: str | None = None,
 ) -> str:
-    """Build the looker's text prompt: instructions, film metadata, and per-sentence script + directions."""
+    """Build the QC text prompt: instructions, film metadata, and per-sentence script + directions."""
     if len(chapter.sentences) != len(timeline.sentences):
-        raise ValueError("look: sentence/timeline count mismatch")
-    instructions = (PROMPTS / "look.md").read_text(encoding="utf-8").strip()
+        raise ValueError("qc: sentence/timeline count mismatch")
+    instructions = (PROMPTS / "qc.md").read_text(encoding="utf-8").strip()
     lines: list[str] = [
         instructions,
         "",
@@ -328,10 +328,10 @@ def build_prompt(
 
     if video_name is not None:
         lines.append(
-            f"Video: {video_name} (watch with sound; you may report `voice` faults as well as visual faults)."
+            f"Video: {video_name} (watch with sound; you may report `misspoken` faults as well as visual faults)."
         )
     elif sheet_labels:
-        lines.append("Frame sheets attached (silent; do not report `voice` faults):")
+        lines.append("Frame sheets attached (silent; do not report `misspoken` faults):")
         for name, labels in sheet_labels:
             lines.append(f"- {name}: {', '.join(labels)}")
 
@@ -360,18 +360,18 @@ def parse_answer(
     *,
     chapter: int,
     valid_sentences: frozenset[int],
-    allow_voice: bool = False,
+    allow_misspoken: bool = False,
     duration: float | None = None,
 ) -> tuple[tuple[Fault, ...], tuple[int, ...]]:
-    """Strictly parse a looker's JSON reply into `(faults, clean)`.
+    """Strictly parse a QC JSON reply into `(faults, clean)`.
 
     Accepts one JSON object, optionally enclosed in one complete JSON code fence; rejects any
     other surrounding prose. Validates times against `duration` with `TIME_TOLERANCE` (0.1 s).
-    Raises `LookParseError` with a specific reason on any syntax, schema, type, or value violation.
+    Raises `QCParseError` with a specific reason on any syntax, schema, type, or value violation.
     """
     text = raw.strip()
     if not text:
-        raise LookParseError("empty answer")
+        raise QCParseError("empty answer")
     if text.startswith("```"):
         m = _FENCE_RE.fullmatch(text)
         if m is not None and "```" not in m.group(1):
@@ -379,75 +379,75 @@ def parse_answer(
     try:
         loaded: object = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise LookParseError(f"invalid JSON at line {exc.lineno} column {exc.colno}: {exc.msg}") from None
+        raise QCParseError(f"invalid JSON at line {exc.lineno} column {exc.colno}: {exc.msg}") from None
 
     if not isinstance(loaded, dict):
-        raise LookParseError("top-level JSON value must be an object with keys 'faults' and 'clean'")
+        raise QCParseError("top-level JSON value must be an object with keys 'faults' and 'clean'")
 
     keys = {str(k) for k in loaded}
     if keys != {"faults", "clean"}:
-        raise LookParseError(f"top-level JSON object must have exact keys 'faults' and 'clean', got {sorted(keys)}")
+        raise QCParseError(f"top-level JSON object must have exact keys 'faults' and 'clean', got {sorted(keys)}")
 
     raw_faults: object = loaded.get("faults")
     raw_clean: object = loaded.get("clean")
     if not isinstance(raw_faults, list):
-        raise LookParseError("'faults' must be a list")
+        raise QCParseError("'faults' must be a list")
     if not isinstance(raw_clean, list):
-        raise LookParseError("'clean' must be a list")
+        raise QCParseError("'clean' must be a list")
 
     faults: list[Fault] = []
     faulted_sentences: set[int] = set()
     expected_fault_keys = {"sentence", "time", "category", "sure", "what", "note"}
     for idx, entry in enumerate(raw_faults):
         if not isinstance(entry, dict):
-            raise LookParseError(f"faults[{idx}] must be an object")
+            raise QCParseError(f"faults[{idx}] must be an object")
         entry_keys = {str(k) for k in entry}
         if entry_keys != expected_fault_keys:
-            raise LookParseError(
+            raise QCParseError(
                 f"faults[{idx}] must have exact keys {sorted(expected_fault_keys)}, got {sorted(entry_keys)}"
             )
 
         raw_sent: object = entry.get("sentence")
         if not isinstance(raw_sent, int) or isinstance(raw_sent, bool):
-            raise LookParseError(f"faults[{idx}].sentence must be an integer")
+            raise QCParseError(f"faults[{idx}].sentence must be an integer")
         if raw_sent not in valid_sentences:
-            raise LookParseError(
+            raise QCParseError(
                 f"faults[{idx}].sentence {raw_sent} is not in chapter sentences {sorted(valid_sentences)}"
             )
 
         raw_time: object = entry.get("time")
         if not isinstance(raw_time, (int, float)) or isinstance(raw_time, bool) or not math.isfinite(raw_time):
-            raise LookParseError(f"faults[{idx}].time must be a finite number")
+            raise QCParseError(f"faults[{idx}].time must be a finite number")
         t_val = float(raw_time)
         if t_val < 0.0:
-            raise LookParseError(f"faults[{idx}].time must be non-negative, got {t_val}")
+            raise QCParseError(f"faults[{idx}].time must be non-negative, got {t_val}")
         if duration is not None and t_val > duration + TIME_TOLERANCE:
-            raise LookParseError(
+            raise QCParseError(
                 f"faults[{idx}].time {t_val} exceeds chapter duration {duration:.1f}s"
             )
 
         raw_cat: object = entry.get("category")
         if not isinstance(raw_cat, str) or raw_cat not in _CATEGORY_MAP:
-            raise LookParseError(
+            raise QCParseError(
                 f"faults[{idx}].category must be one of {', '.join(CATEGORIES)}, got {raw_cat!r}"
             )
         cat = _CATEGORY_MAP[raw_cat]
-        if cat == "voice" and not allow_voice:
-            raise LookParseError(
-                f"faults[{idx}].category 'voice' is only allowed when listening to video with sound"
+        if cat == "misspoken" and not allow_misspoken:
+            raise QCParseError(
+                f"faults[{idx}].category 'misspoken' is only allowed when listening to video with sound"
             )
 
         raw_sure: object = entry.get("sure")
         if not isinstance(raw_sure, bool):
-            raise LookParseError(f"faults[{idx}].sure must be a boolean (true or false)")
+            raise QCParseError(f"faults[{idx}].sure must be a boolean (true or false)")
 
         raw_desc: object = entry.get("what")
         if not isinstance(raw_desc, str) or not raw_desc.strip():
-            raise LookParseError(f"faults[{idx}].what must be a non-empty string")
+            raise QCParseError(f"faults[{idx}].what must be a non-empty string")
 
         raw_note: object = entry.get("note")
         if not isinstance(raw_note, str) or not raw_note.strip():
-            raise LookParseError(f"faults[{idx}].note must be a non-empty string")
+            raise QCParseError(f"faults[{idx}].note must be a non-empty string")
 
         faults.append(
             Fault(
@@ -466,15 +466,15 @@ def parse_answer(
     seen_clean: set[int] = set()
     for idx, item in enumerate(raw_clean):
         if not isinstance(item, int) or isinstance(item, bool):
-            raise LookParseError(f"clean[{idx}] must be an integer")
+            raise QCParseError(f"clean[{idx}] must be an integer")
         if item not in valid_sentences:
-            raise LookParseError(
+            raise QCParseError(
                 f"clean[{idx}] {item} is not in chapter sentences {sorted(valid_sentences)}"
             )
         if item in seen_clean:
-            raise LookParseError(f"clean lists sentence {item} more than once")
+            raise QCParseError(f"clean lists sentence {item} more than once")
         if item in faulted_sentences:
-            raise LookParseError(f"sentence {item} appears in both 'faults' and 'clean'")
+            raise QCParseError(f"sentence {item} appears in both 'faults' and 'clean'")
         seen_clean.add(item)
         clean.append(item)
 
@@ -502,7 +502,7 @@ def _image_content_blocks(
     return blocks
 
 
-class _LookSession:
+class _QCSession:
     """One `claude` stream-json process started via `writers.start`, able to send image content blocks.
 
     Bounded by one overall wall-clock `deadline` across sending requests, reading replies, and the
@@ -510,7 +510,7 @@ class _LookSession:
     """
 
     def __init__(self, model: str, *, deadline: float | None = None) -> None:
-        self._deadline = (time.monotonic() + LOOK_DEADLINE) if deadline is None else deadline
+        self._deadline = (time.monotonic() + QC_DEADLINE) if deadline is None else deadline
         self.proc = writers.start(model)
         stdin = self.proc.stdin
         stdout = self.proc.stdout
@@ -541,7 +541,7 @@ class _LookSession:
         left = self._deadline - time.monotonic()
         if left <= 0.0:
             self.close()
-            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+            raise RuntimeError(f"claude timed out after {QC_DEADLINE:.0f} s")
         return left
 
     def _write_bounded(self, payload: bytes) -> None:
@@ -563,7 +563,7 @@ class _LookSession:
         left = self._remaining()
         if not done.wait(timeout=left):
             self.close()
-            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+            raise RuntimeError(f"claude timed out after {QC_DEADLINE:.0f} s")
         if err:
             raise err[0]
 
@@ -645,7 +645,7 @@ class _LookSession:
         code = self._wait_bounded(max(0.0, self._deadline - time.monotonic()))
         if code is None:
             self.close()
-            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+            raise RuntimeError(f"claude timed out after {QC_DEADLINE:.0f} s")
         raise RuntimeError(f"claude exited before answering (code {code})")
 
     def _next(self) -> bytes:
@@ -656,7 +656,7 @@ class _LookSession:
         except queue.Empty:
             self.close()
             if time.monotonic() >= self._deadline:
-                raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s") from None
+                raise RuntimeError(f"claude timed out after {QC_DEADLINE:.0f} s") from None
             raise RuntimeError(f"claude wrote nothing for {writers.SILENT:.0f} s") from None
 
     def close(self) -> None:
@@ -694,7 +694,7 @@ def _first_line(exc: BaseException) -> str:
 def _attempt_record(
     chapter: int,
     round_n: int,
-    looker_name: str,
+    checker_name: str,
     *,
     repair: bool,
     accepted: bool,
@@ -705,7 +705,7 @@ def _attempt_record(
     return {
         "chapter": chapter,
         "round": round_n,
-        "looker": looker_name,
+        "checker": checker_name,
         "repair": repair,
         "accepted": accepted,
         "error": error,
@@ -717,7 +717,7 @@ def _attempt_record(
     }
 
 
-def look_chapter(
+def qc_chapter(
     chapter: story.Chapter,
     timeline: stage.Timeline,
     drawings: dict[str, cast.Drawing],
@@ -726,45 +726,45 @@ def look_chapter(
     audience: str | None = None,
     spoken: Sequence[words.Spoken] | None = None,
     round_n: int = 1,
-    model: str = LOOK_MODEL,
+    model: str = QC_MODEL,
     frame_fn: FrameFn | None = None,
     sheets_dir: Path | None = None,
     on_attempt: AttemptCallback | None = None,
-) -> Look:
-    """Have the `claude` looker inspect one chapter's rendered frame sheets and return a typed `Look`.
+) -> QcReport:
+    """Have QC (`claude`) inspect one chapter's rendered frame sheets and return a typed `QcReport`.
 
     On a parse error, asks once more on the same process. If it fails twice or cannot be reached,
-    returns a failed `Look` (`ok == False`, `error` set) instead of raising so the film is not lost.
+    returns a failed `QcReport` (`ok == False`, `error` set) instead of raising so the film is not lost.
     """
-    looker_name = f"claude:{model}"
+    checker_name = f"claude:{model}"
     t0 = time.monotonic()
     if not chapter.sentences:
-        return Look(chapter=chapter.n, round=round_n, looker=looker_name, seconds=0.0, faults=(), clean=())
+        return QcReport(chapter=chapter.n, round=round_n, checker=checker_name, seconds=0.0, faults=(), clean=())
 
     valid_sentences = frozenset(range(1, len(chapter.sentences) + 1))
-    deadline = t0 + LOOK_DEADLINE
+    deadline = t0 + QC_DEADLINE
     owned_tmp: Path | None = None
-    session: _LookSession | None = None
+    session: _QCSession | None = None
     try:
         samples = choose_frames(chapter, timeline, drawings, spoken, frame_fn=frame_fn)
         if sheets_dir is not None:
             work_dir = sheets_dir
         else:
-            owned_tmp = Path(tempfile.mkdtemp(prefix=f"look-ch{chapter.n}-"))
+            owned_tmp = Path(tempfile.mkdtemp(prefix=f"qc-ch{chapter.n}-"))
             work_dir = owned_tmp
         sheets = render_sheets(samples, work_dir, prefix=f"ch{chapter.n}-sheet")
         sheet_meta = [(path.name, labels) for path, labels in sheets]
         prompt = build_prompt(chapter, timeline, request=request, audience=audience, sheet_labels=sheet_meta)
         content = _image_content_blocks(sheets, prompt)
 
-        session = _LookSession(model, deadline=deadline)
+        session = _QCSession(model, deadline=deadline)
         raw, timing = session.say(content)
         try:
             faults, clean = parse_answer(
                 raw,
                 chapter=chapter.n,
                 valid_sentences=valid_sentences,
-                allow_voice=False,
+                allow_misspoken=False,
                 duration=timeline.seconds,
             )
             if on_attempt is not None:
@@ -772,7 +772,7 @@ def look_chapter(
                     _attempt_record(
                         chapter.n,
                         round_n,
-                        looker_name,
+                        checker_name,
                         repair=False,
                         accepted=True,
                         error=None,
@@ -780,21 +780,21 @@ def look_chapter(
                         timing=timing,
                     )
                 )
-            return Look(
+            return QcReport(
                 chapter=chapter.n,
                 round=round_n,
-                looker=looker_name,
+                checker=checker_name,
                 seconds=round(time.monotonic() - t0, 3),
                 faults=faults,
                 clean=clean,
             )
-        except LookParseError as first_err:
+        except QCParseError as first_err:
             if on_attempt is not None:
                 on_attempt(
                     _attempt_record(
                         chapter.n,
                         round_n,
-                        looker_name,
+                        checker_name,
                         repair=False,
                         accepted=False,
                         error=str(first_err),
@@ -813,16 +813,16 @@ def look_chapter(
                     raw2,
                     chapter=chapter.n,
                     valid_sentences=valid_sentences,
-                    allow_voice=False,
+                    allow_misspoken=False,
                     duration=timeline.seconds,
                 )
-            except LookParseError as second_err:
+            except QCParseError as second_err:
                 if on_attempt is not None:
                     on_attempt(
                         _attempt_record(
                             chapter.n,
                             round_n,
-                            looker_name,
+                            checker_name,
                             repair=True,
                             accepted=False,
                             error=str(second_err),
@@ -830,10 +830,10 @@ def look_chapter(
                             timing=timing2,
                         )
                     )
-                return Look(
+                return QcReport(
                     chapter=chapter.n,
                     round=round_n,
-                    looker=looker_name,
+                    checker=checker_name,
                     seconds=round(time.monotonic() - t0, 3),
                     faults=(),
                     clean=(),
@@ -844,7 +844,7 @@ def look_chapter(
                     _attempt_record(
                         chapter.n,
                         round_n,
-                        looker_name,
+                        checker_name,
                         repair=True,
                         accepted=True,
                         error=None,
@@ -852,19 +852,19 @@ def look_chapter(
                         timing=timing2,
                     )
                 )
-            return Look(
+            return QcReport(
                 chapter=chapter.n,
                 round=round_n,
-                looker=looker_name,
+                checker=checker_name,
                 seconds=round(time.monotonic() - t0, 3),
                 faults=faults2,
                 clean=clean2,
             )
     except Exception as exc:
-        return Look(
+        return QcReport(
             chapter=chapter.n,
             round=round_n,
-            looker=looker_name,
+            checker=checker_name,
             seconds=round(time.monotonic() - t0, 3),
             faults=(),
             clean=(),
@@ -905,7 +905,7 @@ def decode_agy_envelope(raw: str) -> str:
     """Decode the `--output-format json` CLI envelope from `agy` (matching `verifier/judges.py`).
 
     Rejects an error envelope or empty/missing response so CLI diagnostics are never treated as
-    model-answer text.
+    language-model answer text.
     """
     idx = raw.find("{")
     if idx < 0:
@@ -930,10 +930,10 @@ def _run_agy(
     model: str,
     add_dir: Path,
     *,
-    timeout: float = LOOK_DEADLINE,
+    timeout: float = QC_DEADLINE,
 ) -> tuple[str, float]:
     if timeout <= 0.0:
-        raise RuntimeError(f"agy timed out after {LOOK_DEADLINE:.0f} s")
+        raise RuntimeError(f"agy timed out after {QC_DEADLINE:.0f} s")
     t0 = time.monotonic()
     cmd = [
         agy_bin,
@@ -959,7 +959,7 @@ def _run_agy(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"agy timed out after {LOOK_DEADLINE:.0f} s") from None
+        raise RuntimeError(f"agy timed out after {QC_DEADLINE:.0f} s") from None
     elapsed = time.monotonic() - t0
     if res.returncode != 0:
         detail = _clean_line(res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}")
@@ -978,17 +978,17 @@ def listen_chapter(
     model: str = LISTEN_MODEL,
     agy_bin: str | None = None,
     on_attempt: AttemptCallback | None = None,
-) -> Look:
-    """Have `agy` watch `chN.mp4` with its sound and return a typed `Look` (`voice` faults allowed)."""
-    looker_name = f"agy:{model}"
+) -> QcReport:
+    """Have the listener (`agy`) watch `chN.mp4` with its sound and return a typed `QcReport` (`misspoken` faults allowed)."""
+    checker_name = f"agy:{model}"
     t0 = time.monotonic()
     if not chapter.sentences:
-        return Look(chapter=chapter.n, round=round_n, looker=looker_name, seconds=0.0, faults=(), clean=())
+        return QcReport(chapter=chapter.n, round=round_n, checker=checker_name, seconds=0.0, faults=(), clean=())
     if not video_path.is_file():
-        return Look(
+        return QcReport(
             chapter=chapter.n,
             round=round_n,
-            looker=looker_name,
+            checker=checker_name,
             seconds=round(time.monotonic() - t0, 3),
             faults=(),
             clean=(),
@@ -996,10 +996,10 @@ def listen_chapter(
         )
     resolved_agy = agy_bin if agy_bin is not None else find_agy()
     if resolved_agy is None:
-        return Look(
+        return QcReport(
             chapter=chapter.n,
             round=round_n,
-            looker=looker_name,
+            checker=checker_name,
             seconds=round(time.monotonic() - t0, 3),
             faults=(),
             clean=(),
@@ -1007,7 +1007,7 @@ def listen_chapter(
         )
 
     valid_sentences = frozenset(range(1, len(chapter.sentences) + 1))
-    deadline = t0 + LOOK_DEADLINE
+    deadline = t0 + QC_DEADLINE
     work_dir: Path | None = None
     try:
         work_dir = Path(tempfile.mkdtemp(prefix=f"listen-ch{chapter.n}-"))
@@ -1029,34 +1029,34 @@ def listen_chapter(
                 raw,
                 chapter=chapter.n,
                 valid_sentences=valid_sentences,
-                allow_voice=True,
+                allow_misspoken=True,
                 duration=timeline.seconds,
             )
             if on_attempt is not None:
                 on_attempt({
                     "chapter": chapter.n,
                     "round": round_n,
-                    "looker": looker_name,
+                    "checker": checker_name,
                     "repair": False,
                     "accepted": True,
                     "error": None,
                     "text": raw,
                     "done": sec1,
                 })
-            return Look(
+            return QcReport(
                 chapter=chapter.n,
                 round=round_n,
-                looker=looker_name,
+                checker=checker_name,
                 seconds=round(time.monotonic() - t0, 3),
                 faults=faults,
                 clean=clean,
             )
-        except LookParseError as first_err:
+        except QCParseError as first_err:
             if on_attempt is not None:
                 on_attempt({
                     "chapter": chapter.n,
                     "round": round_n,
-                    "looker": looker_name,
+                    "checker": checker_name,
                     "repair": False,
                     "accepted": False,
                     "error": str(first_err),
@@ -1078,25 +1078,25 @@ def listen_chapter(
                     raw2,
                     chapter=chapter.n,
                     valid_sentences=valid_sentences,
-                    allow_voice=True,
+                    allow_misspoken=True,
                     duration=timeline.seconds,
                 )
-            except LookParseError as second_err:
+            except QCParseError as second_err:
                 if on_attempt is not None:
                     on_attempt({
                         "chapter": chapter.n,
                         "round": round_n,
-                        "looker": looker_name,
+                        "checker": checker_name,
                         "repair": True,
                         "accepted": False,
                         "error": str(second_err),
                         "text": raw2,
                         "done": sec2,
                     })
-                return Look(
+                return QcReport(
                     chapter=chapter.n,
                     round=round_n,
-                    looker=looker_name,
+                    checker=checker_name,
                     seconds=round(time.monotonic() - t0, 3),
                     faults=(),
                     clean=(),
@@ -1106,26 +1106,26 @@ def listen_chapter(
                 on_attempt({
                     "chapter": chapter.n,
                     "round": round_n,
-                    "looker": looker_name,
+                    "checker": checker_name,
                     "repair": True,
                     "accepted": True,
                     "error": None,
                     "text": raw2,
                     "done": sec2,
                 })
-            return Look(
+            return QcReport(
                 chapter=chapter.n,
                 round=round_n,
-                looker=looker_name,
+                checker=checker_name,
                 seconds=round(time.monotonic() - t0, 3),
                 faults=faults2,
                 clean=clean2,
             )
     except Exception as exc:
-        return Look(
+        return QcReport(
             chapter=chapter.n,
             round=round_n,
-            looker=looker_name,
+            checker=checker_name,
             seconds=round(time.monotonic() - t0, 3),
             faults=(),
             clean=(),
@@ -1136,39 +1136,39 @@ def listen_chapter(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
-def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) -> Look:
-    """Merge a primary (sheet) look and a listener (video) look for the same chapter.
+def merge_reports(primary: QcReport, listener: QcReport, *, seconds: float | None = None) -> QcReport:
+    """Merge a primary (sheet) report and a listener (video) report for the same chapter.
 
-    Preserves each component's success or failure in `components`. A partially successful look
+    Preserves each component's success or failure in `components`. A partially successful report
     reports available faults, while `complete` is False so `should_keep` never approves a rewrite
-    against a fully successful look.
+    against a fully successful report.
 
     When both succeed, faults are interleaved by rank in their own lists (first of each, then
     second of each, primary first), deduplicating on `(sentence, category)` and promoting `sure`
-    when either looker is sure.
+    when either QC or the listener is sure.
     """
-    combined_looker = f"{primary.looker}+{listener.looker}"
+    combined_checker = f"{primary.checker}+{listener.checker}"
     elapsed = round(primary.seconds + listener.seconds, 3) if seconds is None else round(seconds, 3)
     comps: tuple[tuple[str, str | None], ...] = (
-        (primary.looker, primary.error),
-        (listener.looker, listener.error),
+        (primary.checker, primary.error),
+        (listener.checker, listener.error),
     )
 
     if not primary.ok and not listener.ok:
-        return Look(
+        return QcReport(
             chapter=primary.chapter,
             round=primary.round,
-            looker=combined_looker,
+            checker=combined_checker,
             seconds=elapsed,
             faults=(),
             clean=(),
-            error=f"{primary.looker}: {primary.error}; {listener.looker}: {listener.error}",
+            error=f"{primary.checker}: {primary.error}; {listener.checker}: {listener.error}",
             components=comps,
         )
     if not primary.ok:
-        return dataclasses.replace(listener, looker=combined_looker, seconds=elapsed, components=comps)
+        return dataclasses.replace(listener, checker=combined_checker, seconds=elapsed, components=comps)
     if not listener.ok:
-        return dataclasses.replace(primary, looker=combined_looker, seconds=elapsed, components=comps)
+        return dataclasses.replace(primary, checker=combined_checker, seconds=elapsed, components=comps)
 
     merged: list[Fault] = []
     index_by_key: dict[tuple[int, Category], int] = {}
@@ -1190,10 +1190,10 @@ def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) 
 
     faulted_sentences = {f.sentence for f in merged}
     merged_clean = tuple(sorted((set(primary.clean) | set(listener.clean)) - faulted_sentences))
-    return Look(
+    return QcReport(
         chapter=primary.chapter,
         round=primary.round,
-        looker=combined_looker,
+        checker=combined_checker,
         seconds=elapsed,
         faults=tuple(merged),
         clean=merged_clean,
@@ -1201,32 +1201,32 @@ def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) 
     )
 
 
-# Section 3: notes selection, keep-or-revert rule, `looks.jsonl`, and `faults.txt` ------------------
+# Section 3: notes selection, keep-or-revert rule, `qc.jsonl`, and `faults.txt` -------------------
 
-LOOK_REWRITE_PREFIX = (
+QC_REWRITE_PREFIX = (
     "Keep every direction that already works; change only what these notes name, "
     "and do not add members to a beat."
 )
 
 
-def selected_notes(look: Look, *, limit: int = LOOK_NOTES) -> tuple[str, ...]:
+def selected_notes(report: QcReport, *, limit: int = QC_NOTES) -> tuple[str, ...]:
     """At most `limit` sure faults' notes, most harmful first; likely faults are never chosen."""
-    if not look.ok or limit <= 0:
+    if not report.ok or limit <= 0:
         return ()
-    return tuple(_clean_line(f.note) for f in look.faults if f.sure)[:limit]
+    return tuple(_clean_line(f.note) for f in report.faults if f.sure)[:limit]
 
 
-def notes_for(look: Look, *, limit: int = LOOK_NOTES) -> str | None:
+def notes_for(report: QcReport, *, limit: int = QC_NOTES) -> str | None:
     """One single-line note text combining the fixed rewrite guard and up to `limit` sure faults' notes, or None if none."""
-    notes = selected_notes(look, limit=limit)
+    notes = selected_notes(report, limit=limit)
     if not notes:
         return None
     body = notes[0] if len(notes) == 1 else " ".join(f"{idx}. {note}" for idx, note in enumerate(notes, 1))
-    return f"{LOOK_REWRITE_PREFIX} {body}"
+    return f"{QC_REWRITE_PREFIX} {body}"
 
 
-def should_keep(before: Look, after: Look) -> bool:
-    """True when a rewrite round should be kept: both looks succeeded, an incomplete look never
+def should_keep(before: QcReport, after: QcReport) -> bool:
+    """True when a rewrite round should be kept: both reports succeeded, an incomplete report never
     approves against a complete one, and sure faults did not increase."""
     if not before.ok or not after.ok:
         return False
@@ -1245,12 +1245,12 @@ def _root_of(film_folder: Path | folder.Folder) -> Path:
 
 
 @contextlib.contextmanager
-def _looks_transaction(root: Path) -> Generator[None]:
-    """Serialize `looks.jsonl` append, history read, and `faults.txt` replacement across threads and processes."""
+def _qc_transaction(root: Path) -> Generator[None]:
+    """Serialize `qc.jsonl` append, history read, and `faults.txt` replacement across threads and processes."""
     lock_dir = root / ".cache"
     lock_dir.mkdir(parents=True, exist_ok=True)
-    with _LOOKS_LOCK:
-        with open(lock_dir / ".looks.lock", "a+b") as lf:
+    with _QC_LOCK:
+        with open(lock_dir / ".qc.lock", "a+b") as lf:
             fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 yield
@@ -1270,58 +1270,58 @@ def _fault_to_dict(f: Fault) -> dict[str, object]:
     }
 
 
-def _look_to_dict(look: Look) -> dict[str, object]:
+def _report_to_dict(report: QcReport) -> dict[str, object]:
     rec: dict[str, object] = {
-        "chapter": look.chapter,
-        "round": look.round,
-        "looker": look.looker,
-        "seconds": round(look.seconds, 3),
-        "faults": [_fault_to_dict(f) for f in look.faults],
-        "clean": list(look.clean),
-        "notes_sent": list(look.notes_sent),
-        "kept": look.kept,
-        "error": look.error,
+        "chapter": report.chapter,
+        "round": report.round,
+        "checker": report.checker,
+        "seconds": round(report.seconds, 3),
+        "faults": [_fault_to_dict(f) for f in report.faults],
+        "clean": list(report.clean),
+        "notes_sent": list(report.notes_sent),
+        "kept": report.kept,
+        "error": report.error,
     }
-    if look.components:
+    if report.components:
         rec["components"] = [
-            {"looker": name, "ok": err is None, "error": err}
-            for name, err in look.components
+            {"checker": name, "ok": err is None, "error": err}
+            for name, err in report.components
         ]
     return rec
 
 
-def _append_looks_unlocked(root: Path, looks: Sequence[Look]) -> Path:
+def _append_reports_unlocked(root: Path, reports: Sequence[QcReport]) -> Path:
     root.mkdir(parents=True, exist_ok=True)
-    path = root / "looks.jsonl"
-    if not looks:
+    path = root / "qc.jsonl"
+    if not reports:
         return path
-    payload = "".join(json.dumps(_look_to_dict(lk)) + "\n" for lk in looks)
+    payload = "".join(json.dumps(_report_to_dict(rep)) + "\n" for rep in reports)
     with open(path, "a", encoding="utf-8") as fh:
         fh.write(payload)
         fh.flush()
     return path
 
 
-def _write_standing_unlocked(root: Path, looks: Sequence[Look]) -> list[Fault]:
-    faults = standing_faults(looks)
+def _write_standing_unlocked(root: Path, reports: Sequence[QcReport]) -> list[Fault]:
+    faults = standing_faults(reports)
     text = "".join(f"{format_fault(f)}\n" for f in faults)
     folder.put(root / "faults.txt", text)
     return faults
 
 
-def keep(film_folder: Path | folder.Folder, look: Look) -> Path:
-    """Append one JSON line for `look` to `<film folder>/looks.jsonl` (locked across threads/processes)."""
+def keep(film_folder: Path | folder.Folder, report: QcReport) -> Path:
+    """Append one JSON line for `report` to `<film folder>/qc.jsonl` (locked across threads/processes)."""
     root = _root_of(film_folder)
-    with _looks_transaction(root):
-        return _append_looks_unlocked(root, (look,))
+    with _qc_transaction(root):
+        return _append_reports_unlocked(root, (report,))
 
 
-def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
-    """Read back typed `Look` records from `<film folder>/looks.jsonl`."""
-    path = _root_of(film_folder) / "looks.jsonl"
+def read_reports(film_folder: Path | folder.Folder) -> list[QcReport]:
+    """Read back typed `QcReport` records from `<film folder>/qc.jsonl`."""
+    path = _root_of(film_folder) / "qc.jsonl"
     if not path.is_file():
         return []
-    out: list[Look] = []
+    out: list[QcReport] = []
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         if not raw_line.strip():
             continue
@@ -1330,7 +1330,7 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
             continue
         ch_n: object = rec.get("chapter")
         rnd: object = rec.get("round")
-        lkr: object = rec.get("looker")
+        chk: object = rec.get("checker")
         secs: object = rec.get("seconds")
         raw_faults: object = rec.get("faults")
         raw_clean: object = rec.get("clean")
@@ -1343,7 +1343,7 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
             or isinstance(ch_n, bool)
             or not isinstance(rnd, int)
             or isinstance(rnd, bool)
-            or not isinstance(lkr, str)
+            or not isinstance(chk, str)
             or not isinstance(secs, (int, float))
             or isinstance(secs, bool)
             or not math.isfinite(secs)
@@ -1392,7 +1392,7 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
             for c_item in raw_comps:
                 if not isinstance(c_item, dict):
                     continue
-                c_name: object = c_item.get("looker")
+                c_name: object = c_item.get("checker")
                 c_err: object = c_item.get("error")
                 if isinstance(c_name, str) and (c_err is None or isinstance(c_err, str)):
                     comps.append((c_name, c_err))
@@ -1401,10 +1401,10 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
         kept_val = raw_kept if isinstance(raw_kept, bool) else None
         err_val = raw_err if isinstance(raw_err, str) else None
         out.append(
-            Look(
+            QcReport(
                 chapter=ch_n,
                 round=rnd,
-                looker=lkr,
+                checker=chk,
                 seconds=float(secs),
                 faults=tuple(faults),
                 clean=clean_tuple,
@@ -1417,12 +1417,12 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
     return out
 
 
-def standing_faults(looks: Sequence[Look]) -> list[Fault]:
-    """Return the faults still standing after the last kept successful look for each chapter."""
-    latest_by_chapter: dict[int, Look] = {}
-    for lk in looks:
-        if lk.ok and lk.kept is not False:
-            latest_by_chapter[lk.chapter] = lk
+def standing_faults(reports: Sequence[QcReport]) -> list[Fault]:
+    """Return the faults still standing after the last kept successful QC report for each chapter."""
+    latest_by_chapter: dict[int, QcReport] = {}
+    for rep in reports:
+        if rep.ok and rep.kept is not False:
+            latest_by_chapter[rep.chapter] = rep
     out: list[Fault] = []
     for ch_n in sorted(latest_by_chapter):
         out.extend(latest_by_chapter[ch_n].faults)
@@ -1435,99 +1435,99 @@ def format_fault(fault: Fault) -> str:
     return f"ch{fault.chapter} s{fault.sentence} {fault.time:.1f}s {fault.category} {level}: {fault.what}"
 
 
-def standing(film_folder: Path | folder.Folder, looks: Sequence[Look]) -> list[Fault]:
-    """Compute standing faults from `looks`, write `<film folder>/faults.txt`, and return them."""
+def standing(film_folder: Path | folder.Folder, reports: Sequence[QcReport]) -> list[Fault]:
+    """Compute standing faults from `reports`, write `<film folder>/faults.txt`, and return them."""
     root = _root_of(film_folder)
-    with _looks_transaction(root):
-        return _write_standing_unlocked(root, looks)
+    with _qc_transaction(root):
+        return _write_standing_unlocked(root, reports)
 
 
-def record_and_standing(film_folder: Path | folder.Folder, new_looks: Sequence[Look]) -> list[Fault]:
-    """Atomically append `new_looks` to `looks.jsonl`, read full history, update `faults.txt`, and return standing faults."""
+def record_and_standing(film_folder: Path | folder.Folder, new_reports: Sequence[QcReport]) -> list[Fault]:
+    """Atomically append `new_reports` to `qc.jsonl`, read full history, update `faults.txt`, and return standing faults."""
     root = _root_of(film_folder)
-    with _looks_transaction(root):
-        if new_looks:
-            _append_looks_unlocked(root, new_looks)
-        return _write_standing_unlocked(root, read_looks(root))
+    with _qc_transaction(root):
+        if new_reports:
+            _append_reports_unlocked(root, new_reports)
+        return _write_standing_unlocked(root, read_reports(root))
 
 
 def refresh_standing(film_folder: Path | folder.Folder) -> list[Fault]:
-    """Read full `looks.jsonl` history under lock, update `faults.txt`, and return standing faults."""
+    """Read full `qc.jsonl` history under lock, update `faults.txt`, and return standing faults."""
     root = _root_of(film_folder)
-    with _looks_transaction(root):
-        return _write_standing_unlocked(root, read_looks(root))
+    with _qc_transaction(root):
+        return _write_standing_unlocked(root, read_reports(root))
 
 
-def format_sure_changes(looks: Sequence[Look]) -> str:
-    """Format per-chapter before/after sure-fault counts for the closing `look:` line."""
-    by_ch: dict[int, list[Look]] = {}
-    for lk in looks:
-        if lk.looker == "rewrite":
+def format_sure_changes(reports: Sequence[QcReport]) -> str:
+    """Format per-chapter before/after sure-fault counts for the closing `qc:` line."""
+    by_ch: dict[int, list[QcReport]] = {}
+    for rep in reports:
+        if rep.checker == "rewrite":
             continue
-        by_ch.setdefault(lk.chapter, []).append(lk)
+        by_ch.setdefault(rep.chapter, []).append(rep)
     parts: list[str] = []
     for ch_n in sorted(by_ch):
-        ch_lks = by_ch[ch_n]
-        first_ok = next((lk for lk in ch_lks if lk.ok), None)
+        ch_reps = by_ch[ch_n]
+        first_ok = next((rep for rep in ch_reps if rep.ok), None)
         if first_ok is None:
             continue
         last_kept = first_ok
-        for lk in ch_lks:
-            if lk.ok and lk.kept is not False:
-                last_kept = lk
+        for rep in ch_reps:
+            if rep.ok and rep.kept is not False:
+                last_kept = rep
         parts.append(f"ch{ch_n} {first_ok.sure_count} -> {last_kept.sure_count} sure")
     return ", ".join(parts)
 
 
-def format_report(faults: Sequence[Fault], looks: Sequence[Look]) -> list[str]:
-    """Format the summary lines printed by `film look` (and at the end of `make`/`redo`)."""
-    actual_looks = [lk for lk in looks if lk.looker != "rewrite"]
+def format_report(faults: Sequence[Fault], reports: Sequence[QcReport]) -> list[str]:
+    """Format the summary lines printed by `film qc` (and at the end of `make`/`redo`)."""
+    actual_reports = [rep for rep in reports if rep.checker != "rewrite"]
     lines: list[str] = []
-    for lk in actual_looks:
-        if not lk.ok:
-            lines.append(f"look: chapter {lk.chapter} did not run ({lk.error})")
-        elif lk.failed_components:
-            for comp_name, comp_err in lk.failed_components:
-                lines.append(f"look: chapter {lk.chapter} {comp_name} did not run ({comp_err})")
+    for rep in actual_reports:
+        if not rep.ok:
+            lines.append(f"qc: chapter {rep.chapter} did not run ({rep.error})")
+        elif rep.failed_components:
+            for comp_name, comp_err in rep.failed_components:
+                lines.append(f"qc: chapter {rep.chapter} {comp_name} did not run ({comp_err})")
 
-    multi_round = any(lk.round > 1 for lk in actual_looks) or len({lk.chapter for lk in actual_looks}) < len(actual_looks)
+    multi_round = any(rep.round > 1 for rep in actual_reports) or len({rep.chapter for rep in actual_reports}) < len(actual_reports)
     timing_parts: list[str] = []
-    for lk in actual_looks:
-        tag = f"ch{lk.chapter} r{lk.round}" if multi_round else f"ch{lk.chapter}"
-        if lk.ok:
-            timing_parts.append(f"{tag} {lk.seconds:.1f}s")
+    for rep in actual_reports:
+        tag = f"ch{rep.chapter} r{rep.round}" if multi_round else f"ch{rep.chapter}"
+        if rep.ok:
+            timing_parts.append(f"{tag} {rep.seconds:.1f}s")
         else:
-            timing_parts.append(f"{tag} failed {lk.seconds:.1f}s")
+            timing_parts.append(f"{tag} failed {rep.seconds:.1f}s")
     timings = ", ".join(timing_parts)
     timing_suffix = f" [{timings}]" if timings else ""
     if not faults:
-        lines.append(f"look: no faults{timing_suffix}")
+        lines.append(f"qc: no faults{timing_suffix}")
         return lines
 
     sure_n = sum(1 for f in faults if f.sure)
     likely_n = len(faults) - sure_n
     noun = "fault" if len(faults) == 1 else "faults"
-    lines.append(f"look: {len(faults)} {noun} ({sure_n} sure, {likely_n} likely){timing_suffix}")
+    lines.append(f"qc: {len(faults)} {noun} ({sure_n} sure, {likely_n} likely){timing_suffix}")
     for fault in faults:
         lines.append(format_fault(fault))
     return lines
 
 
-# Standalone `film look` runner -------------------------------------------------------------------
+# Standalone `film qc` runner ---------------------------------------------------------------------
 
-def look_film(
+def qc_film(
     film_folder: Path | folder.Folder,
     chapters: Sequence[StagedChapter],
     *,
     request: str,
     audience: str | None = None,
     listen: bool = False,
-    model: str = LOOK_MODEL,
+    model: str = QC_MODEL,
     listen_model: str = LISTEN_MODEL,
     round_n: int = 1,
     say: Callable[[str], object] = print,
-) -> tuple[list[Look], list[Fault]]:
-    """Look at all given staged chapters in parallel, append to `looks.jsonl`, write `faults.txt`, and print."""
+) -> tuple[list[QcReport], list[Fault]]:
+    """Run QC on all given staged chapters in parallel, append to `qc.jsonl`, write `faults.txt`, and print."""
     agy_bin = require_agy() if listen else None
     root = _root_of(film_folder)
     if not chapters:
@@ -1536,10 +1536,10 @@ def look_film(
             say(line)
         return [], faults
 
-    def _inspect_one(item: StagedChapter) -> Look:
+    def _inspect_one(item: StagedChapter) -> QcReport:
         ch, tl, d, said = item
         if not listen:
-            return look_chapter(
+            return qc_chapter(
                 ch,
                 tl,
                 d,
@@ -1553,7 +1553,7 @@ def look_film(
         video = root / f"ch{ch.n}.mp4"
         with ThreadPoolExecutor(max_workers=2) as pair_ex:
             fut_primary = pair_ex.submit(
-                look_chapter,
+                qc_chapter,
                 ch,
                 tl,
                 d,
@@ -1576,13 +1576,13 @@ def look_film(
             )
             primary = fut_primary.result()
             listener = fut_listen.result()
-        return merge_looks(primary, listener, seconds=time.monotonic() - t0)
+        return merge_reports(primary, listener, seconds=time.monotonic() - t0)
 
     with ThreadPoolExecutor(max_workers=len(chapters)) as ex:
-        looks = list(ex.map(_inspect_one, chapters))
+        reports = list(ex.map(_inspect_one, chapters))
 
-    looks.sort(key=lambda lk: lk.chapter)
-    faults = record_and_standing(root, looks)
-    for line in format_report(faults, looks):
+    reports.sort(key=lambda rep: rep.chapter)
+    faults = record_and_standing(root, reports)
+    for line in format_report(faults, reports):
         say(line)
-    return looks, faults
+    return reports, faults

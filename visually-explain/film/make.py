@@ -32,7 +32,8 @@ from typing import Literal, NoReturn, assert_never, overload
 
 import numpy as np
 
-from . import cast, figure, folder, judge, lint, looker, screens, sound, story, sync, words, writers
+from . import cast, figure, folder, judge, lint, screens, sound, story, sync, words, writers
+from . import qc as qc_
 from .direction import (
     Dim,
     Direction,
@@ -1098,8 +1099,8 @@ def _estimate_spoken(ch: story.Chapter) -> list[words.Spoken]:
 
 
 VALIDATE_WAIT = 180.0  # s: overall wall-clock deadline for one candidate validation (drawings, speech, staging, lint)
-LOOK_REWRITE_DEADLINE = 150.0  # s: one overall deadline for a look's rewrite round (one writer + up to three repairs)
-LOOK_REWRITE_REPAIRS = 3  # repair turns after the first answer for a look's rewrite round
+QC_REWRITE_DEADLINE = 150.0  # s: one overall deadline for a QC rewrite round (one writer + up to three repairs)
+QC_REWRITE_REPAIRS = 3  # repair turns after the first answer for a QC rewrite round
 
 
 class ValidationTimeout(TimeoutError):
@@ -1849,13 +1850,14 @@ def given_up(whose: str, r: story.Refusal) -> SystemExit:
                       f"(the last: {_first(r)}); no film was made.\nRun the same command again for a new attempt.")
 
 
-def _validate_looks_arg(looks: int, listen: bool) -> str | None:
-    if looks < 0:
-        raise SystemExit(f"film: --looks must be 0 or greater, got {looks}")
-    return looker.require_agy() if listen else None
+def _validate_qc_args(qc_on: bool, qc_rounds: int, listen: bool) -> tuple[bool, str | None]:
+    if qc_rounds < 0:
+        raise SystemExit(f"film: --qc-rounds must be 0 or greater, got {qc_rounds}")
+    run_qc = qc_on or qc_rounds > 0
+    return run_qc, (qc_.require_agy() if listen else None)
 
 
-async def _staged_for_look(
+async def _staged_for_qc(
     film: Film,
     n: int,
     ch: story.Chapter,
@@ -1895,11 +1897,11 @@ async def _inspect_chapter_async(
     round_n: int,
     listen: bool,
     agy_bin: str | None,
-) -> looker.Look:
-    """Run the sheet looker (and in parallel the `agy` listener when `--listen` is on) for one chapter."""
+) -> qc_.QcReport:
+    """Run QC (and in parallel the `agy` listener when `--listen` is on) for one chapter."""
     if not listen:
         return await asyncio.to_thread(
-            looker.look_chapter,
+            qc_.qc_chapter,
             ch,
             tl,
             drawings,
@@ -1912,7 +1914,7 @@ async def _inspect_chapter_async(
     video = film.f / f"ch{ch.n}.mp4"
     primary, listener = await asyncio.gather(
         asyncio.to_thread(
-            looker.look_chapter,
+            qc_.qc_chapter,
             ch,
             tl,
             drawings,
@@ -1922,7 +1924,7 @@ async def _inspect_chapter_async(
             round_n=round_n,
         ),
         asyncio.to_thread(
-            looker.listen_chapter,
+            qc_.listen_chapter,
             ch,
             tl,
             video,
@@ -1932,7 +1934,7 @@ async def _inspect_chapter_async(
             agy_bin=agy_bin,
         ),
     )
-    return looker.merge_looks(primary, listener, seconds=time.monotonic() - t0)
+    return qc_.merge_reports(primary, listener, seconds=time.monotonic() - t0)
 
 
 async def _resolved[T](value: T) -> T:
@@ -1940,7 +1942,7 @@ async def _resolved[T](value: T) -> T:
     return value
 
 
-async def _look_loop_chapter(
+async def _qc_loop_chapter(
     film: Film,
     n: int,
     ch: story.Chapter,
@@ -1954,21 +1956,21 @@ async def _look_loop_chapter(
     after_step: object,
     rewrite_fn: Callable[[str], Awaitable[tuple[story.Chapter, str, bool]]],
     concurrent_chapters: bool,
-) -> tuple[story.Chapter, folder.ChapterRef, list[looker.Look], object, bool]:
-    """Run up to `max_rounds` look-and-rewrite rounds on chapter `n`.
+) -> tuple[story.Chapter, folder.ChapterRef, list[qc_.QcReport], object, bool]:
+    """Run QC on chapter `n` and up to `max_rounds` rewrite rounds (0 for report only).
 
-    Every look is appended to `looks.jsonl` and `faults.txt` is kept current. A round whose
-    follow-up look fails, is incomplete against a complete look, or raises sure faults is restored
+    Every report is appended to `qc.jsonl` and `faults.txt` is kept current. A round whose
+    follow-up QC fails, is incomplete against a complete report, or raises sure faults is restored
     byte for byte from its pre-round snapshot and announced in one line.
     """
-    chapter_looks: list[looker.Look] = []
+    chapter_reports: list[qc_.QcReport] = []
     cur_ch = ch
     cur_ref = ref
     changed = False
 
-    tl1, draw1, sp1 = await _staged_for_look(film, n, cur_ch)
-    t_look1: asyncio.Task[looker.Look] = film.start_step(
-        f"ch{n} look 1",
+    tl1, draw1, sp1 = await _staged_for_qc(film, n, cur_ch)
+    t_qc1: asyncio.Task[qc_.QcReport] = film.start_step(
+        f"ch{n} qc 1",
         lambda: _inspect_chapter_async(
             film,
             cur_ch,
@@ -1982,29 +1984,35 @@ async def _look_loop_chapter(
             agy_bin=agy_bin,
         ),
         [after_step],
-        meta={"cached": False, "reason": "look round 1"},
+        meta={"cached": False, "reason": "qc round 1"},
     )
-    cur_look = await t_look1
-    last_step: object = t_look1
+    cur_report = await t_qc1
+    last_step: object = t_qc1
 
-    if not cur_look.ok:
-        rec_lk = dataclasses.replace(cur_look, notes_sent=(), kept=None)
-        chapter_looks.append(rec_lk)
-        await asyncio.to_thread(looker.record_and_standing, film.f, [rec_lk])
-        return cur_ch, cur_ref, chapter_looks, last_step, changed
+    if not cur_report.ok:
+        rec_rep = dataclasses.replace(cur_report, notes_sent=(), kept=None)
+        chapter_reports.append(rec_rep)
+        await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_rep])
+        return cur_ch, cur_ref, chapter_reports, last_step, changed
 
-    notes = looker.selected_notes(cur_look)
-    note_text = looker.notes_for(cur_look)
+    if max_rounds <= 0:
+        rec_rep = dataclasses.replace(cur_report, notes_sent=(), kept=True)
+        chapter_reports.append(rec_rep)
+        await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_rep])
+        return cur_ch, cur_ref, chapter_reports, last_step, changed
+
+    notes = qc_.selected_notes(cur_report)
+    note_text = qc_.notes_for(cur_report)
     if note_text is None:
-        rec_lk = dataclasses.replace(cur_look, notes_sent=(), kept=True)
-        chapter_looks.append(rec_lk)
-        await asyncio.to_thread(looker.record_and_standing, film.f, [rec_lk])
-        return cur_ch, cur_ref, chapter_looks, last_step, changed
+        rec_rep = dataclasses.replace(cur_report, notes_sent=(), kept=True)
+        chapter_reports.append(rec_rep)
+        await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_rep])
+        return cur_ch, cur_ref, chapter_reports, last_step, changed
 
-    rec_lk = dataclasses.replace(cur_look, notes_sent=notes, kept=True)
-    chapter_looks.append(rec_lk)
-    await asyncio.to_thread(looker.record_and_standing, film.f, [rec_lk])
-    cur_look = rec_lk
+    rec_rep = dataclasses.replace(cur_report, notes_sent=notes, kept=True)
+    chapter_reports.append(rec_rep)
+    await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_rep])
+    cur_report = rec_rep
 
     for round_idx in range(1, max_rounds + 1):
         assert note_text is not None
@@ -2076,7 +2084,7 @@ async def _look_loop_chapter(
         plan_changed = False
         redo_err: list[BaseException] = []
         t_redo: asyncio.Task[tuple[story.Chapter, folder.ChapterRef] | None] | None = None
-        t_next_look: asyncio.Task[looker.Look] | None = None
+        t_next_qc: asyncio.Task[qc_.QcReport] | None = None
 
         async def _do_redo(note_arg: str = round_note) -> tuple[story.Chapter, folder.ChapterRef] | None:
             nonlocal plan_changed
@@ -2127,16 +2135,16 @@ async def _look_loop_chapter(
                 f"ch{n} redo {round_idx}",
                 _do_redo,
                 [last_step],
-                meta={"cached": False, "reason": f"look round {round_idx} rewrite"},
+                meta={"cached": False, "reason": f"qc round {round_idx} rewrite"},
             )
             redo_res = await t_redo
             if redo_res is None:
                 await _restore(plan_changed)
                 why = _first(redo_err[0]) if redo_err else "rewrite failed"
-                rec_skip = looker.Look(
+                rec_skip = qc_.QcReport(
                     chapter=n,
                     round=round_idx + 1,
-                    looker="rewrite",
+                    checker="rewrite",
                     seconds=round(time.monotonic() - redo_t0, 3),
                     faults=(),
                     clean=(),
@@ -2144,17 +2152,17 @@ async def _look_loop_chapter(
                     kept=False,
                     error=why,
                 )
-                chapter_looks.append(rec_skip)
-                await asyncio.to_thread(looker.record_and_standing, film.f, [rec_skip])
-                say(f"look: chapter {n} round {round_idx} rewrite not kept ({why}); chapter stayed as it was")
+                chapter_reports.append(rec_skip)
+                await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_skip])
+                say(f"qc: chapter {n} round {round_idx} rewrite not kept ({why}); chapter stayed as it was")
                 last_step = t_redo
                 break
             new_ch, new_ref = redo_res
 
             next_round = round_idx + 1
-            tl_next, draw_next, sp_next = await _staged_for_look(film, n, new_ch)
-            t_next_look = film.start_step(
-                f"ch{n} look {next_round}",
+            tl_next, draw_next, sp_next = await _staged_for_qc(film, n, new_ch)
+            t_next_qc = film.start_step(
+                f"ch{n} qc {next_round}",
                 lambda: _inspect_chapter_async(
                     film,
                     new_ch,
@@ -2168,54 +2176,54 @@ async def _look_loop_chapter(
                     agy_bin=agy_bin,
                 ),
                 [t_redo],
-                meta={"cached": False, "reason": f"look round {next_round}"},
+                meta={"cached": False, "reason": f"qc round {next_round}"},
             )
-            after_look = await t_next_look
-            last_step = t_next_look
+            after_report = await t_next_qc
+            last_step = t_next_qc
 
-            if not looker.should_keep(cur_look, after_look):
+            if not qc_.should_keep(cur_report, after_report):
                 await _restore(plan_changed)
                 cur_ch, cur_ref = prev_ch, prev_ref
-                rec_after = dataclasses.replace(after_look, notes_sent=(), kept=False)
-                chapter_looks.append(rec_after)
-                await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
-                if not after_look.ok:
-                    say(f"look: chapter {n} round {round_idx} look failed ({after_look.error}); restored previous version")
-                elif cur_look.complete and not after_look.complete:
-                    say(f"look: chapter {n} round {round_idx} look incomplete; restored previous version")
+                rec_after = dataclasses.replace(after_report, notes_sent=(), kept=False)
+                chapter_reports.append(rec_after)
+                await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_after])
+                if not after_report.ok:
+                    say(f"qc: chapter {n} round {round_idx} qc failed ({after_report.error}); restored previous version")
+                elif cur_report.complete and not after_report.complete:
+                    say(f"qc: chapter {n} round {round_idx} qc incomplete; restored previous version")
                 else:
                     say(
-                        f"look: chapter {n} round {round_idx} had {after_look.sure_count} sure faults "
-                        f"(was {cur_look.sure_count}); restored previous version"
+                        f"qc: chapter {n} round {round_idx} had {after_report.sure_count} sure faults "
+                        f"(was {cur_report.sure_count}); restored previous version"
                     )
                 break
 
             more_rounds = round_idx < max_rounds
-            next_notes = looker.selected_notes(after_look) if more_rounds else ()
-            next_note_text = looker.notes_for(after_look) if more_rounds else None
-            rec_after = dataclasses.replace(after_look, notes_sent=next_notes, kept=True)
-            await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
+            next_notes = qc_.selected_notes(after_report) if more_rounds else ()
+            next_note_text = qc_.notes_for(after_report) if more_rounds else None
+            rec_after = dataclasses.replace(after_report, notes_sent=next_notes, kept=True)
+            await asyncio.to_thread(qc_.record_and_standing, film.f, [rec_after])
         except BaseException:
             try:
                 if t_redo is not None and not t_redo.done():
                     t_redo.cancel()
                     await asyncio.gather(t_redo, return_exceptions=True)
-                if t_next_look is not None and not t_next_look.done():
-                    t_next_look.cancel()
-                    await asyncio.gather(t_next_look, return_exceptions=True)
+                if t_next_qc is not None and not t_next_qc.done():
+                    t_next_qc.cancel()
+                    await asyncio.gather(t_next_qc, return_exceptions=True)
             finally:
                 _restore_sync(plan_changed)
             raise
 
         cur_ch, cur_ref = new_ch, new_ref
         changed = True
-        chapter_looks.append(rec_after)
-        cur_look = rec_after
+        chapter_reports.append(rec_after)
+        cur_report = rec_after
         note_text = next_note_text
         if note_text is None:
             break
 
-    return cur_ch, cur_ref, chapter_looks, last_step, changed
+    return cur_ch, cur_ref, chapter_reports, last_step, changed
 
 
 def _rewrite_plain_chapter(
@@ -2229,8 +2237,8 @@ def _rewrite_plain_chapter(
     command: folder.Command,
     request: str | None = None,
 ) -> tuple[story.Chapter, str, bool]:
-    """Rewrite chapter `n` with `note_text` for a look round: one writer, its first answer and up to
-    three repair turns (`LOOK_REWRITE_REPAIRS`), under one overall deadline (`LOOK_REWRITE_DEADLINE`)."""
+    """Rewrite chapter `n` with `note_text` for a QC round: one writer, its first answer and up to
+    three repair turns (`QC_REWRITE_REPAIRS`), under one overall deadline (`QC_REWRITE_DEADLINE`)."""
     assert film.plan is not None
     plan = film.plan
     noted = dataclasses.replace(
@@ -2242,7 +2250,7 @@ def _rewrite_plain_chapter(
             for h in plan.heads
         ),
     )
-    deadline_s = LOOK_REWRITE_DEADLINE
+    deadline_s = QC_REWRITE_DEADLINE
     write_end = time.monotonic() + deadline_s
     rec = folder.AttemptRecorder(film.f, command, "chapter", chapter=n).for_writer(1)
 
@@ -2267,27 +2275,33 @@ def _rewrite_plain_chapter(
             drawings=_ready_drawings(film, noted),
             hedge=False,
             overall_deadline=deadline_s,
-            max_repairs=LOOK_REWRITE_REPAIRS,
+            max_repairs=QC_REWRITE_REPAIRS,
         )
 
     if _accepts_kw(writers.chapter, "overall_deadline"):
         ch_new, text_new = _run_one()
     else:
-        ch_new, text_new = _run_bounded(write_end, n, "look rewrite", _run_one, budget_s=deadline_s)
+        ch_new, text_new = _run_bounded(write_end, n, "qc rewrite", _run_one, budget_s=deadline_s)
     return ch_new, text_new, False
 
 
-def _print_look_wallclock(film: Film, t_without_looks: float, looks: Sequence[looker.Look] = ()) -> None:
-    """Print one closing line reporting wall-clock time added by looks and per-chapter sure counts."""
+def _print_qc_wallclock(
+    film: Film,
+    t_without_qc: float,
+    reports: Sequence[qc_.QcReport] = (),
+    *,
+    rounds: int = 0,
+) -> None:
+    """Print one closing line reporting wall-clock time added by QC (and per-chapter sure counts when rounds > 0)."""
     t_done = time.monotonic()
     join_info = film.steps.get("film")
     join_dur = 0.0 if (join_info is None or join_info[3]) else max(0.0, join_info[1] - join_info[0])
     total_s = max(0.0, t_done - film.f.t0)
-    without_s = max(0.0, (t_without_looks - film.f.t0) + join_dur)
+    without_s = max(0.0, (t_without_qc - film.f.t0) + join_dur)
     added_s = max(0.0, total_s - without_s)
-    changes = looker.format_sure_changes(looks)
+    changes = qc_.format_sure_changes(reports) if rounds > 0 else ""
     suffix = f"; {changes}" if changes else ""
-    say(f"look: added {added_s:.1f}s to wall-clock time (total {total_s:.1f}s, without looks {without_s:.1f}s){suffix}")
+    say(f"qc: added {added_s:.1f} s to wall-clock time (total {total_s:.1f} s, without qc {without_s:.1f} s){suffix}")
 
 
 async def make(
@@ -2298,12 +2312,13 @@ async def make(
     audience: str | None = None,
     ways: str | None = None,
     voice: str | None = None,
-    looks: int = 0,
+    qc: bool = False,
+    qc_rounds: int = 0,
     listen: bool = False,
 ) -> None:
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
     voice_ = voice_of(voice)
-    agy_bin = _validate_looks_arg(looks, listen)
+    run_qc, agy_bin = _validate_qc_args(qc, qc_rounds, listen)
     warm(voice_)
     with frames.pin_tools():
         film, loop = Film(out, voice_, command="make", text_min=stage.FLOOR), asyncio.get_running_loop()
@@ -2396,12 +2411,12 @@ async def make(
                 return run
 
             tasks = [asyncio.ensure_future(chapter(film, n, written(n), fresh=True)) for n in range(1, len(film.plan.heads) + 1)]
-            all_run_looks: list[looker.Look] = []
+            all_run_reports: list[qc_.QcReport] = []
             final_steps: list[object] | None = None
-            t_without_looks: float | None = None
-            any_look_changed = False
+            t_without_qc: float | None = None
+            any_qc_changed = False
 
-            if looks == 0:
+            if not run_qc:
                 if film.voice.is_local or len(tasks) == 1:
                     await tasks[0]
                 else:
@@ -2443,9 +2458,9 @@ async def make(
                     await asyncio.gather(*tasks)
                     renders_done_at.append(time.monotonic())
 
-                async def _run_chapter_look(
+                async def _run_chapter_qc(
                     ch_num: int,
-                ) -> tuple[story.Chapter, folder.ChapterRef, list[looker.Look], object, bool]:
+                ) -> tuple[story.Chapter, folder.ChapterRef, list[qc_.QcReport], object, bool]:
                     ch_init, ref_init = await tasks[ch_num - 1]
                     if ch_num == 1:
                         await first_announced.wait()
@@ -2464,14 +2479,14 @@ async def make(
                             request,
                         )
 
-                    return await _look_loop_chapter(
+                    return await _qc_loop_chapter(
                         film,
                         ch_num,
                         ch_init,
                         ref_init,
                         request=request,
                         audience=audience,
-                        max_rounds=looks,
+                        max_rounds=qc_rounds,
                         listen=listen,
                         agy_bin=agy_bin,
                         after_step=film.file_steps[ch_num],
@@ -2481,29 +2496,29 @@ async def make(
 
                 announce_task = asyncio.ensure_future(_announce_first())
                 track_task = asyncio.ensure_future(_track_renders())
-                look_tasks = [asyncio.ensure_future(_run_chapter_look(k)) for k in range(1, n_chapters + 1)]
+                qc_tasks = [asyncio.ensure_future(_run_chapter_qc(k)) for k in range(1, n_chapters + 1)]
                 try:
                     await announce_task
-                    look_results = list(await asyncio.gather(*look_tasks))
+                    qc_results = list(await asyncio.gather(*qc_tasks))
                     await track_task
                 except BaseException:
-                    for lt in look_tasks:
-                        lt.cancel()
+                    for qt in qc_tasks:
+                        qt.cancel()
                     track_task.cancel()
                     announce_task.cancel()
-                    await asyncio.gather(*look_tasks, track_task, announce_task, return_exceptions=True)
+                    await asyncio.gather(*qc_tasks, track_task, announce_task, return_exceptions=True)
                     raise
-                t_without_looks = renders_done_at[0] if renders_done_at else time.monotonic()
-                done = [(ch_f, ref_f) for ch_f, ref_f, _, _, _ in look_results]
-                final_steps = [step_f for _, _, _, step_f, _ in look_results]
-                any_look_changed = any(ch_changed for _, _, _, _, ch_changed in look_results)
-                for _, _, ch_lks, _, _ in look_results:
-                    all_run_looks.extend(ch_lks)
+                t_without_qc = renders_done_at[0] if renders_done_at else time.monotonic()
+                done = [(ch_f, ref_f) for ch_f, ref_f, _, _, _ in qc_results]
+                final_steps = [step_f for _, _, _, step_f, _ in qc_results]
+                any_qc_changed = any(ch_changed for _, _, _, _, ch_changed in qc_results)
+                for _, _, ch_reps, _, _ in qc_results:
+                    all_run_reports.extend(ch_reps)
 
-            if len(done) > 1 and (film.plan.screens or any_look_changed):
+            if len(done) > 1 and (film.plan.screens or any_qc_changed):
                 film.every = tuple(c for ch, _ in done for s in ch.sentences for c in s.changes)
                 film.window_sizes = window_sizes(film.plan, film.every)
-                if any_look_changed:
+                if any_qc_changed:
                     refreshed = await asyncio.gather(*(
                         _produce_chapter(
                             film, n, ch, *film.chapter_ready[n], film.window_sizes,
@@ -2525,7 +2540,7 @@ async def make(
                         refreshed = await asyncio.gather(*(
                             _produce_chapter(
                                 film, n, ch, *film.chapter_ready[n], film.window_sizes,
-                                record_steps=(looks == 0),
+                                record_steps=(not run_qc),
                             )
                             for n, ch in stale
                         ))
@@ -2544,14 +2559,14 @@ async def make(
                 sfs = film.chapter_shortfalls.get(ch_n)
                 if sfs is not None and len(sfs) > 0:
                     say(_format_shortfalls(ch_n, sfs, film.text_min))
-            if looks > 0:
+            if run_qc:
                 path = await finish(film, [e for _, e in done], after=final_steps, announce=False)
-                faults = await asyncio.to_thread(looker.refresh_standing, film.f)
-                all_run_looks.sort(key=lambda lk: (lk.chapter, lk.round))
-                for line in looker.format_report(faults, all_run_looks):
+                faults = await asyncio.to_thread(qc_.refresh_standing, film.f)
+                all_run_reports.sort(key=lambda rep: (rep.chapter, rep.round))
+                for line in qc_.format_report(faults, all_run_reports):
                     say(line)
-                assert t_without_looks is not None
-                _print_look_wallclock(film, t_without_looks, all_run_looks)
+                assert t_without_qc is not None
+                _print_qc_wallclock(film, t_without_qc, all_run_reports, rounds=qc_rounds)
                 say(f"film {path}")
                 log(film.waited_on("film"))
             else:
@@ -2915,13 +2930,14 @@ async def redo(
     root: Path,
     n: int,
     note: str | None,
-    looks: int = 0,
+    qc: bool = False,
+    qc_rounds: int = 0,
     listen: bool = False,
 ) -> None:
     """Chapter n written again (with the note to its writer), and every other chapter reused as it is. In a
     film with a figure, the writer is told the figure's parts and may name new ones, which the drawer adds
     (grow) before anything is written; a note it cannot meet stops with one line (stop) and changes nothing."""
-    agy_bin = _validate_looks_arg(looks, listen)
+    run_qc, agy_bin = _validate_qc_args(qc, qc_rounds, listen)
     folder_of(root)  # no folder: one line, before a writer is started
     voice_ = folder_voice(root)
     floor = folder_floor(root)
@@ -3114,14 +3130,14 @@ async def redo(
                 await chapter(film, n, _redo_write, fresh=True)
 
             line_fut: asyncio.Future[str] | None = None
-            if looks == 0 and lints is not None and ch is not None and said is not None:
+            if not run_qc and lints is not None and ch is not None and said is not None:
                 line_fut = asyncio.ensure_future(asyncio.to_thread(summary, lints, ch, said))
             film.every = _every(from_disk(film.f, text_min=film.text_min)[1])  # then every chapter laid out for the whole film, as render does
             assert film.plan is not None
             film.window_sizes = window_sizes(film.plan, film.every)
             done = list(await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1))))
 
-            if looks == 0:
+            if not run_qc:
                 await finish(film, [e for _, e in done])
                 if not film.voice.is_local:
                     log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
@@ -3129,11 +3145,11 @@ async def redo(
                     say(await line_fut)
                     lints.flush()
             else:
-                t_before_looks = time.monotonic()
+                t_before_qc = time.monotonic()
                 req_path = film.f / "request.txt"
                 req_str = req_path.read_text(encoding="utf-8").strip() if req_path.is_file() else film.plan.title
 
-                async def _redo_look_rewrite(note_str: str) -> tuple[story.Chapter, str, bool]:
+                async def _redo_qc_rewrite(note_str: str) -> tuple[story.Chapter, str, bool]:
                     assert film.plan is not None
                     cur_plan = film.plan
                     if not cur_plan.figures:
@@ -3170,7 +3186,7 @@ async def redo(
                         ),
                     )
 
-                    deadline_s = LOOK_REWRITE_DEADLINE
+                    deadline_s = QC_REWRITE_DEADLINE
                     write_end = time.monotonic() + deadline_s
 
                     def _v_fig(t: str, c: story.Chapter, p: story.Plan) -> None:
@@ -3215,7 +3231,7 @@ async def redo(
                                 drawings=_ready_drawings(film, fig_noted),
                                 hedge=False,
                                 overall_deadline=deadline_s,
-                                max_repairs=LOOK_REWRITE_REPAIRS,
+                                max_repairs=QC_REWRITE_REPAIRS,
                             )
                         finally:
                             _VALIDATION_DEADLINE.at = None
@@ -3224,7 +3240,7 @@ async def redo(
                         ch_new, raw_text = await asyncio.to_thread(_w_fig)
                     else:
                         ch_new, raw_text = await asyncio.to_thread(
-                            _run_bounded, write_end, n, "look rewrite", _w_fig, budget_s=deadline_s,
+                            _run_bounded, write_end, n, "qc rewrite", _w_fig, budget_s=deadline_s,
                         )
                     clean_text, _ = writers.asides(raw_text)
                     plan_mod = False
@@ -3249,18 +3265,18 @@ async def redo(
                     fig_lints.flush()
                     return ch_new, clean_text, plan_mod
 
-                final_ch, final_ref, ch_looks, last_look_step, changed = await _look_loop_chapter(
+                final_ch, final_ref, ch_reports, last_qc_step, changed = await _qc_loop_chapter(
                     film,
                     n,
                     done[n - 1][0],
                     done[n - 1][1],
                     request=req_str,
                     audience=audience,
-                    max_rounds=looks,
+                    max_rounds=qc_rounds,
                     listen=listen,
                     agy_bin=agy_bin,
                     after_step=film.file_steps[n],
-                    rewrite_fn=_redo_look_rewrite,
+                    rewrite_fn=_redo_qc_rewrite,
                     concurrent_chapters=False,
                 )
                 done[n - 1] = (final_ch, final_ref)
@@ -3283,15 +3299,15 @@ async def redo(
                         for (ch_k, _), entry in zip(done, refreshed)
                     ]
                 final_steps: list[object] = [
-                    last_look_step if k == n else film.file_steps[k]
+                    last_qc_step if k == n else film.file_steps[k]
                     for k in range(1, len(done) + 1)
                     if k == n or k in film.file_steps
                 ]
                 path = await finish(film, [e for _, e in done], after=final_steps, announce=False)
-                faults = await asyncio.to_thread(looker.refresh_standing, film.f)
-                for line in looker.format_report(faults, ch_looks):
+                faults = await asyncio.to_thread(qc_.refresh_standing, film.f)
+                for line in qc_.format_report(faults, ch_reports):
                     say(line)
-                _print_look_wallclock(film, t_before_looks, ch_looks)
+                _print_qc_wallclock(film, t_before_qc, ch_reports, rounds=qc_rounds)
                 say(f"film {path}")
                 log(film.waited_on("film"))
                 if not film.voice.is_local:
@@ -3566,15 +3582,15 @@ def still(root: Path, sentence: int | None, at: float | None, out: Path | None) 
     say(f"still {out}")
 
 
-def look(root: Path, chapter_n: int | None = None, listen: bool = False) -> None:
-    """Have a language model look at each rendered chapter (all in parallel), keeping looks.jsonl and faults.txt.
+def qc(root: Path, chapter_n: int | None = None, listen: bool = False) -> None:
+    """Run QC on each rendered chapter (all in parallel), keeping qc.jsonl and faults.txt.
 
     Verifies every requested chapter against its published render (`_built_chapter_ref`,
     `_pic_input_digests`, `_input_diff`) and stages only the chapters asked for; refuses before
-    staging or calling either looker if any requested chapter has changed since rendering.
+    staging or calling QC or the listener if any requested chapter has changed since rendering.
     """
     if listen:
-        looker.require_agy()
+        qc_.require_agy()
     f = folder_of(root)
     voice = folder_voice(root)
     floor = folder_floor(root)
@@ -3626,7 +3642,7 @@ def look(root: Path, chapter_n: int | None = None, listen: bool = False) -> None
             _stale(n)
         verified.append((n, ch, d, said, ref))
 
-    items: list[looker.StagedChapter] = []
+    items: list[qc_.StagedChapter] = []
     for n, ch, d, said, ref in verified:
         stage_drawings = dict(d)
         try:
@@ -3649,7 +3665,7 @@ def look(root: Path, chapter_n: int | None = None, listen: bool = False) -> None
     request = req_path.read_text(encoding="utf-8").strip() if req_path.is_file() else plan.title
     aud_path = f / "audience.txt"
     audience = writers.audience_of(aud_path.read_text(encoding="utf-8")) if aud_path.is_file() else None
-    looker.look_film(f, items, request=request, audience=audience, listen=listen, say=say)
+    qc_.qc_film(f, items, request=request, audience=audience, listen=listen, say=say)
 
 
 def _built_chapter_ref(f: Folder, n: int) -> folder.ChapterRef | None:
@@ -3798,13 +3814,19 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     m.add_argument("--audience", help="who watches and what they already know, in one sentence")
     m.add_argument("--ways", help=f"how the film leads the eye, of: {', '.join(story.WAYS)} (\"strong, underline\")")
     m.add_argument("--voice", help="narration voice: local (default), elevenlabs (spuds), elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
-    m.add_argument("--looks", type=int, default=1, help="maximum look-and-rewrite rounds per chapter (default 1; 0 for none)")
+    m.add_argument("--qc", action=argparse.BooleanOptionalAction, default=True,
+                   help="run QC on each rendered chapter (default: on; --no-qc to skip)")
+    m.add_argument("--qc-rounds", type=int, default=0,
+                   help="maximum QC rewrite rounds per chapter (default: 0, report only)")
     m.add_argument("--listen", action="store_true", help="also watch and listen to each chapter's video with agy")
     r = sub.add_parser("redo")
     r.add_argument("--film", type=Path, required=True)
     r.add_argument("--chapter", type=int, required=True)
     r.add_argument("--note")
-    r.add_argument("--looks", type=int, default=1, help="maximum look-and-rewrite rounds on the chapter (default 1; 0 for none)")
+    r.add_argument("--qc", action=argparse.BooleanOptionalAction, default=True,
+                   help="run QC on the rendered chapter (default: on; --no-qc to skip)")
+    r.add_argument("--qc-rounds", type=int, default=0,
+                   help="maximum QC rewrite rounds on the chapter (default: 0, report only)")
     r.add_argument("--listen", action="store_true", help="also watch and listen to the chapter's video with agy")
     r = sub.add_parser("render", help="the film again from the text in its folder, with no writer or drawer")
     r.add_argument("film", type=Path)
@@ -3830,7 +3852,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
-    r = sub.add_parser("look", help="have a language model look at each rendered chapter and list standing faults")
+    r = sub.add_parser("qc", help="run QC on each rendered chapter and list standing faults")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
     r.add_argument("--listen", action="store_true", help="also watch and listen to each chapter's video with agy")
@@ -3897,10 +3919,12 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     async def run() -> None:
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
         if a.command == "make":
+            if not a.qc and a.qc_rounds > 0:
+                raise SystemExit("film: --no-qc cannot be combined with --qc-rounds")
             source = a.source.read_text(errors="replace") if a.source else None
             await make(
                 a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
-                looks=a.looks, listen=a.listen,
+                qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
             )
         elif a.command == "render":
             await render(a.film, a.chapter, a.voice, a.keep_speech)
@@ -3910,10 +3934,12 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
         elif a.command == "inspect":
             await asyncio.to_thread(inspect_film, a.film, a.chapter)
-        elif a.command == "look":
-            await asyncio.to_thread(look, a.film, a.chapter, a.listen)
+        elif a.command == "qc":
+            await asyncio.to_thread(qc, a.film, a.chapter, a.listen)
         else:
-            await redo(a.film, a.chapter, a.note, looks=a.looks, listen=a.listen)
+            if not a.qc and a.qc_rounds > 0:
+                raise SystemExit("film: --no-qc cannot be combined with --qc-rounds")
+            await redo(a.film, a.chapter, a.note, qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen)
 
     code, loop = 0, asyncio.new_event_loop()
     try:  # not asyncio.run: on leaving it would wait for every thread, a late second attempt among them
