@@ -69,6 +69,10 @@ Use checks that find what hand-written examples miss, and that can't be passed u
   hypothesis about how it degrades. It complements simulation.
 - **Linearizability checking** (Kingsbury's Jepsen; Elle, 2020). Record a concurrent history under
   faults and check it against the consistency model the system claims.
+- **Conservation invariant, the bank test** (Kingsbury's Jepsen). A total no operation may change, such
+  as money or stock, checked after every step under concurrency; lost updates show up as a wrong sum.
+- **Compile-fail tests** (Rust `compile_fail` doctests; trybuild). Keep each misuse the types forbid as a
+  test that must go on failing to compile, so a loosened type is noticed.
 - **Sanitizers: ASan, TSan, UBSan** (Google). Instrument test and fuzz builds so memory errors, data
   races and undefined behaviour crash at their cause instead of corrupting data quietly.
 - **Smoke test.** A fast end-to-end check that the system starts and its main path works, run before
@@ -214,6 +218,8 @@ Each fact has one owner, values don't change underneath you, and history is kept
   them.
 - **Append-only log** (Kreps, The Log, 2013). Record changes as an ordered, immutable sequence and derive
   state from it.
+- **Double-entry ledger** (Pacioli, 1494). Record each movement as an entry whose two legs cancel, and
+  derive balances from the entries, so money cannot appear from nothing.
 - **Bitemporal data** (Snodgrass). Store when a fact was true and when it was recorded, so history can
   be corrected without being rewritten.
 - **Normalization** (Codd, 1970). Store each fact once; denormalize only as a maintained derivation.
@@ -226,6 +232,8 @@ Each fact has one owner, values don't change underneath you, and history is kept
   store instants in UTC.
 - **Falsehoods programmers believe** (McKenzie, 2010). Names, time, addresses and money break the
   obvious model; check designs against the lists.
+- **Money in integer minor units.** Hold amounts as whole cents in an integer, never a float, so
+  arithmetic is exact and rounding is a parsing rule.
 
 ## Errors, crashes and recovery
 
@@ -235,6 +243,11 @@ Every failure is either a value someone handles or a crash the system restarts f
   studied came from mishandled errors that the code had signalled.
 - **Defects vs expected errors** (Duffy, The Error Model, 2016). Bugs abort; expected failures are
   values in the type that callers handle.
+- **Input, business, infrastructure, bug.** Four kinds of failure with four homes: input errors come
+  back as a list, business errors one at a time, infrastructure errors in their own type to be retried,
+  and bugs abort with no variant.
+- **Accumulate vs short-circuit: applicative vs monadic validation** (McBride and Paterson, 2008; cats
+  `Validated`). Independent checks report together; a check that needs an earlier result stops the run.
 - **Fail fast** (Shore, 2004). Stop at the first broken assumption, close to its cause.
 - **Define errors out of existence** (Ousterhout, 2018). Change the semantics so the error can't happen,
   as when deleting a missing file counts as success.
@@ -259,6 +272,7 @@ consistency you need.
   delivery plus idempotent handling.
 - **Idempotency, idempotency keys** (Stripe). Doing it twice equals doing it once, which makes retries
   safe.
+  Decide whether a rejection is stored under its key too, or a retry can later succeed.
 - **End-to-end argument** (Saltzer, Reed and Clark, 1984). Correctness checks belong at the endpoints;
   lower layers can only help with performance.
 - **Linearizability vs serializability** (Herlihy and Wing, 1990; Papadimitriou, 1979). Real-time order
@@ -296,6 +310,11 @@ isolation you rely on.
   your isolation level allows and close it where it matters.
 - **Optimistic concurrency control, compare-and-swap, ETags** (Kung and Robinson, 1981). Read a version,
   write only if it is unchanged, and retry on conflict.
+- **Atomic check-and-write, conditional update.** A rule about shared state holds only if its check and
+  its write are one step in the store (`UPDATE … WHERE balance >= $1`). A type or a `CHECK` constraint
+  sees one value, never the race between two transactions.
+- **Pessimistic locking, lock ordering** (`SELECT … FOR UPDATE`). Lock the rows you will change, from read
+  to commit, always in the same order, so opposite operations cannot deadlock.
 - **Single writer principle** (Thompson). One writer per piece of state removes contention and locks.
 - **Structured concurrency** (Smith, 2018). Tasks live in a scope that waits for them, so none leaks and
   cancellation propagates.
@@ -482,6 +501,8 @@ which shifts several of these; the entries say how.
 - **Chesterton's fence** (Chesterton). Find out why something is there before removing it; this matters
   more when an agent deletes code it doesn't understand.
 - **Gall's law** (Gall, 1975). A complex system that works evolved from a simple system that worked.
+- **Closed types, open world** (Hickey, Effective Programs, 2017). Business rules keep changing, and a
+  rule held in a type costs more to change, so put in types what is stable.
 - **Tracer bullet, walking skeleton, vertical slice** (Hunt and Thomas; Cockburn). A thin slice through
   every layer, end to end, first.
 - **Throwaway prototype, spike.** Build to learn, then discard; agents make this cheap, so prototype
