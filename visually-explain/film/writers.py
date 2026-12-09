@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Protocol, TypedDict
 
-from . import cast, figure, story
+from . import cast, figure, story, taste
 
 # Sonnet for plan and chapters: it ranked first of three for narration that sounds like a person
 # (judge mean rank 2.1 against opus 3.4, haiku 5.0), and it is the one model that obeys thinking off.
@@ -671,9 +671,9 @@ def plan(
     """The plan for a film, and its text. source is the text the request came with (code, a page). warn: one
     sentence naming what an earlier writer was refused for (make.once_more), added at the end."""
     src = f"\nThe request came with this source:\n{source}\n" if source else ""
-    prompt = (PROMPTS / "plan.md").read_text().replace("{audience}", AUDIENCE).replace("{minutes}", str(minutes)).replace(
-        "{chapters}", str(minutes)).replace("{request}", request).replace("{source}", src).replace(
-        AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
+    prompt = taste.fill_prompt((PROMPTS / "plan.md").read_text(), "plan").replace("{audience}", AUDIENCE).replace(
+        "{minutes}", str(minutes)).replace("{chapters}", str(minutes)).replace("{request}", request).replace(
+        "{source}", src).replace(AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
     # a plan is about 450 tokens and 70 more per chapter (the spike's outlines: 430-800)
     check = lambda t: (
         story.parse_plan(look_named(no_ways(t), request), minutes, text_min=text_min),
@@ -806,7 +806,7 @@ def chapter(
         "{plan}": story.plan_text(dataclasses.replace(plan, ways=())),  # last, so nothing in it is taken for a placeholder
         AUDIENCE: watching(audience, " " if n == 1 and asked else ""),
     }
-    prompt = (PROMPTS / "chapter.md").read_text().replace("{audience}", AUDIENCE)
+    prompt = taste.fill_prompt((PROMPTS / "chapter.md").read_text(), "chapter").replace("{audience}", AUDIENCE)
     for k, v in fill.items():
         prompt = prompt.replace(k, v)
     if "strong" in plan.ways:  # the one thing a chapter's writer is told of the ways: what is not named goes far back

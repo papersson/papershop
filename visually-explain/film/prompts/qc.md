@@ -1,6 +1,6 @@
 You are inspecting one chapter of a narrated explainer film to find what is wrong.
 
-Go through the chapter sentence by sentence against the script and stage directions below. Find every place where the chapter fails as an explanation in a way someone could point at in a frame (or hear in the sound, when you are given a video):
+Go through the chapter sentence by sentence against the script and directions below. Find every place where the chapter fails as an explanation in a way someone could spot in a frame (or hear in the sound, when you are given a video):
 
 - `unshown`: the sentence names or describes something the picture does not show while it is spoken, or the picture shows something else.
 - `wordless`: a box, label or field that should hold words and is empty.

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Generate visually-explain/TASTE.md and the DESIGN.md taste table from taste.toml.
+
+Usage:
+    python visually-explain/script/taste          # write TASTE.md and update DESIGN.md
+    python visually-explain/script/taste --check  # exit 1 if either differs
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent.parent
+DEFAULT_TOML: Path = ROOT / "taste.toml"
+DEFAULT_TASTE_MD: Path = ROOT / "TASTE.md"
+DEFAULT_DESIGN_MD: Path = ROOT / "DESIGN.md"
+
+DESIGN_START: str = "<!-- taste:start -->"
+DESIGN_END: str = "<!-- taste:end -->"
+
+PROMPT_HOMES: tuple[str, ...] = ("plan", "chapter", "figure", "drawing")
+HOMES: tuple[str, ...] = ("stage", "plan", "chapter", "figure", "drawing", "none")
+ALLOWED_KEYS: frozenset[str] = frozenset(
+    {"id", "principle", "rule", "home", "also", "say", "where", "why_not", "status"}
+)
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    principle: str
+    rule: str
+    home: str
+    also: tuple[str, ...]
+    say: tuple[tuple[str, str], ...]
+    say_shared: bool
+    where: str | None
+    why_not: str | None
+    status: str | None
+
+
+def _req_str(entry: dict[str, object], key: str, rid: str) -> str:
+    val = entry.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"rule {rid}: missing or empty {key!r}")
+    return val.strip()
+
+
+def load_rules(toml_path: Path = DEFAULT_TOML) -> list[Rule]:
+    """Read and validate visually-explain/taste.toml in file order."""
+    with toml_path.open("rb") as fh:
+        data: object = tomllib.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError(f"{toml_path}: expected top-level TOML table")
+    raw_rules = data.get("rule")
+    if not isinstance(raw_rules, list) or not raw_rules:
+        raise ValueError(f"{toml_path}: expected non-empty [[rule]] list")
+
+    rules: list[Rule] = []
+    seen_ids: set[str] = set()
+    for idx, raw_entry in enumerate(raw_rules, 1):
+        if not isinstance(raw_entry, dict):
+            raise ValueError(f"{toml_path}: rule #{idx} is not a table")
+        entry: dict[str, object] = {str(k): v for k, v in raw_entry.items()}
+
+        raw_id = entry.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise ValueError(f"{toml_path}: rule #{idx} has missing or empty 'id'")
+        rid = raw_id.strip()
+        if rid in seen_ids:
+            raise ValueError(f"rule {rid}: duplicate id")
+        seen_ids.add(rid)
+
+        unknown = sorted(k for k in entry if k not in ALLOWED_KEYS)
+        if unknown:
+            raise ValueError(f"rule {rid}: unknown field(s) {', '.join(unknown)}")
+
+        principle = _req_str(entry, "principle", rid)
+        rule_text = _req_str(entry, "rule", rid)
+
+        raw_home = entry.get("home")
+        if not isinstance(raw_home, str) or raw_home not in HOMES:
+            raise ValueError(f"rule {rid}: unknown home {raw_home!r}; expected one of {', '.join(HOMES)}")
+        home = raw_home
+
+        raw_also = entry.get("also")
+        also_list: list[str] = []
+        if raw_also is not None:
+            if not isinstance(raw_also, list):
+                raise ValueError(f"rule {rid}: 'also' must be a list of prompt names")
+            seen_also: set[str] = set()
+            for item in raw_also:
+                if not isinstance(item, str) or item not in PROMPT_HOMES:
+                    raise ValueError(
+                        f"rule {rid}: unknown prompt {item!r} in 'also'; expected one of {', '.join(PROMPT_HOMES)}"
+                    )
+                if item == home:
+                    raise ValueError(f"rule {rid}: 'also' repeats home {home!r}")
+                if item in seen_also:
+                    raise ValueError(f"rule {rid}: duplicate prompt {item!r} in 'also'")
+                seen_also.add(item)
+                also_list.append(item)
+        also = tuple(also_list)
+
+        targets = (*((home,) if home in PROMPT_HOMES else ()), *also)
+        raw_say = entry.get("say")
+        say_pairs: tuple[tuple[str, str], ...] = ()
+        say_shared = True
+        if not targets:
+            if raw_say is not None:
+                raise ValueError(f"rule {rid}: unexpected 'say' for home {home!r}")
+        else:
+            if raw_say is None:
+                raise ValueError(f"rule {rid}: missing 'say' for prompt-homed rule")
+            if isinstance(raw_say, str):
+                text = raw_say.strip()
+                if not text:
+                    raise ValueError(f"rule {rid}: empty 'say' for prompt-homed rule")
+                say_pairs = tuple((p, text) for p in targets)
+                say_shared = True
+            elif isinstance(raw_say, dict):
+                by_prompt: dict[str, str] = {}
+                target_set = set(targets)
+                for raw_k, raw_v in raw_say.items():
+                    if not isinstance(raw_k, str) or raw_k not in target_set:
+                        raise ValueError(f"rule {rid}: 'say' has prompt {raw_k!r} not in rule's prompts")
+                    if not isinstance(raw_v, str) or not raw_v.strip():
+                        raise ValueError(f"rule {rid}: missing or empty 'say' for {raw_k!r}")
+                    by_prompt[raw_k] = raw_v.strip()
+                for p in targets:
+                    if p not in by_prompt:
+                        raise ValueError(f"rule {rid}: missing 'say' for {p!r}")
+                say_pairs = tuple((p, by_prompt[p]) for p in targets)
+                say_shared = False
+            else:
+                raise ValueError(f"rule {rid}: 'say' must be a string or table of strings")
+
+        where: str | None = None
+        if home == "stage":
+            where = _req_str(entry, "where", rid)
+        elif entry.get("where") is not None:
+            raise ValueError(f"rule {rid}: 'where' is only allowed when home = 'stage'")
+
+        why_not: str | None = None
+        if home == "none":
+            why_not = _req_str(entry, "why_not", rid)
+        elif entry.get("why_not") is not None:
+            raise ValueError(f"rule {rid}: 'why_not' is only allowed when home = 'none'")
+
+        status: str | None = None
+        raw_status = entry.get("status")
+        if raw_status is not None:
+            if not isinstance(raw_status, str) or not raw_status.strip():
+                raise ValueError(f"rule {rid}: 'status' must be a non-empty string")
+            status = raw_status.strip()
+
+        rules.append(
+            Rule(
+                id=rid,
+                principle=principle,
+                rule=rule_text,
+                home=home,
+                also=also,
+                say=say_pairs,
+                say_shared=say_shared,
+                where=where,
+                why_not=why_not,
+                status=status,
+            )
+        )
+    return rules
+
+
+def render_taste_md(rules: list[Rule]) -> str:
+    """Render deterministic Markdown for visually-explain/TASTE.md."""
+    lines: list[str] = [
+        "# Taste",
+        "",
+        "Generated from `taste.toml` by `script/taste`. Do not edit by hand.",
+    ]
+    current_principle: str | None = None
+    for r in rules:
+        if r.principle != current_principle:
+            current_principle = r.principle
+            p_num = r.id.split(".", 1)[0]
+            lines.append("")
+            lines.append(f"## {p_num}. {r.principle}")
+            lines.append("")
+        home_tag = r.home
+        if r.also:
+            home_tag += f", also {', '.join(r.also)}"
+        if r.status is not None:
+            home_tag += f" — {r.status}"
+        lines.append(f"- **{r.id}** *({home_tag})* — {r.rule}")
+        if r.where is not None:
+            lines.append(f"  - *Where:* {r.where}")
+        if r.why_not is not None:
+            lines.append(f"  - *Why not:* {r.why_not}")
+        if r.say:
+            if r.say_shared:
+                lines.append(f"  - *Say:* {r.say[0][1]}")
+            else:
+                for prompt_name, text in r.say:
+                    lines.append(f"  - *Say (`{prompt_name}`):* {text}")
+    return "\n".join(lines) + "\n"
+
+
+def _escape_cell(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
+def render_design_table(rules: list[Rule]) -> str:
+    """Render the Markdown table inserted between marker comments in DESIGN.md."""
+    lines: list[str] = [
+        "| Rule | The rule | Home | Code, prompt, or reason |",
+        "|---|---|---|---|",
+    ]
+    for r in rules:
+        if r.home == "stage":
+            home_label = "the stage"
+            detail = r.where if r.where is not None else ""
+            if r.also:
+                prompts = ", ".join(f"`{p}.md`" for p in r.also)
+                detail = f"{detail} Also: {prompts}."
+        elif r.home == "none":
+            home_label = "nowhere yet"
+            detail = r.why_not if r.why_not is not None else ""
+        else:
+            home_label = "a writer's prompt"
+            prompts = [r.home, *r.also]
+            detail = ", ".join(f"`{p}.md`" for p in prompts)
+        if r.status is not None:
+            detail = f"{detail} ({r.status})"
+        lines.append(
+            f"| {_escape_cell(r.id)} | {_escape_cell(r.rule)} | {home_label} | {_escape_cell(detail)} |"
+        )
+    return "\n".join(lines)
+
+
+def update_design(design_text: str, table: str) -> str:
+    """Replace the content between DESIGN_START and DESIGN_END with `table`."""
+    start_count = design_text.count(DESIGN_START)
+    end_count = design_text.count(DESIGN_END)
+    if start_count != 1 or end_count != 1:
+        raise ValueError(
+            f"DESIGN.md must contain {DESIGN_START!r} and {DESIGN_END!r} once each "
+            f"(found {start_count} and {end_count})"
+        )
+    start_idx = design_text.index(DESIGN_START)
+    end_idx = design_text.index(DESIGN_END)
+    if end_idx < start_idx:
+        raise ValueError(f"DESIGN.md has {DESIGN_END!r} before {DESIGN_START!r}")
+    before = design_text[: start_idx + len(DESIGN_START)]
+    after = design_text[end_idx:]
+    return f"{before}\n{table}\n{after}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Generate visually-explain/TASTE.md and the DESIGN.md taste table from taste.toml."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 1 when TASTE.md or DESIGN.md differs from what would be written.",
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=DEFAULT_TOML,
+        help="Path to taste.toml (default: visually-explain/taste.toml).",
+    )
+    parser.add_argument(
+        "--taste-out",
+        type=Path,
+        default=DEFAULT_TASTE_MD,
+        help="Path to TASTE.md (default: visually-explain/TASTE.md).",
+    )
+    parser.add_argument(
+        "--design",
+        type=Path,
+        default=DEFAULT_DESIGN_MD,
+        help="Path to DESIGN.md (default: visually-explain/DESIGN.md).",
+    )
+    args = parser.parse_args(argv)
+
+    rules = load_rules(args.input)
+    rendered_taste = render_taste_md(rules)
+    table = render_design_table(rules)
+
+    if not args.design.is_file():
+        print(f"{args.design} does not exist", file=sys.stderr)
+        return 1
+    existing_design = args.design.read_text(encoding="utf-8")
+    rendered_design = update_design(existing_design, table)
+
+    if args.check:
+        stale: list[str] = []
+        if not args.taste_out.is_file() or args.taste_out.read_text(encoding="utf-8") != rendered_taste:
+            stale.append(args.taste_out.name)
+        if existing_design != rendered_design:
+            stale.append(args.design.name)
+        if stale:
+            print(
+                f"{', '.join(stale)} out of date; run visually-explain/script/taste",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    args.taste_out.write_text(rendered_taste, encoding="utf-8")
+    args.design.write_text(rendered_design, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

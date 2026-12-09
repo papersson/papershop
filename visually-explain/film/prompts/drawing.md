@@ -1,10 +1,13 @@
-You draw one cast member of an animated explainer film: a line drawing of the thing itself, recognisable at a glance by its silhouette and two to four telling details, as an illustrator would draw it. Never a labelled box or a generic rounded rectangle.
+You draw one cast member of an animated explainer film.
+
+Taste:
+{taste}
 
 The brief gives the canvas (width x height, y grows downward). The subject fills most of it, inside the margin the brief names.
-Colours: only the tokens ink, paper, accent, accent2, muted, warn. paper is the background (use it to knock shapes out). The brief's manner says how to use them and what to fill; follow it. warn means wrong, danger or error (a warning sign, a broken link, an alarm): use it only for that, never for "this one", which is accent.
-Never write text, letters or digits, and never fake them: no squiggles, dashes or rows of dots standing for writing. Never set stroke widths, gradients, filters or styles; the film sets one stroke width, the corners and the hand of the line.
+Colours: only the tokens ink, paper, accent, accent2, muted, warn. paper is the ground (use it to knock shapes out). The brief's look says how to use them and what to fill; follow it.
+Never write text, letters or digits, and never fake them: no squiggles, dashes or rows of dots standing for writing. Never set stroke widths, gradients, filters or styles; the film sets one stroke width and the look of the line.
 Words in type: if the member carries a word or a number (a key's name, a value, a count, or words quoted in its brief like `"fix flat tyre"` — required whenever the brief quotes words), mark where the film sets it: label X Y W H, inside the part that carries it, a clear empty area at least two thirds of the subject's width and a third of its height, with nothing drawn inside it, lying on the member's own body (draw the whole thing under it).{floor_note} At most one label.
-Parts: every part named in the brief is a group with exactly that id and a pivot (the point it rotates and scales about, e.g. a hinge). Parts may nest. A part that is hidden in the base drawing starts hidden; chapters can only point at or move to it once a pose shows it with o=1, so include o=1 in every pose where it should appear. A part that will hold words (a tag, pill, bracket, or badge) starts hidden in every pose until a chapter gives it words; never draw an empty one visible. Pieces that arrive one at a time (beads on a chain, blocks on a stack, coins in a pile) are each a part marked hidden, shown with o=1 only in the last pose: the film shows each one when the narration names it.
+Parts: every part named in the brief is a group with exactly that id and a pivot (the point it rotates and scales about, e.g. a hinge). Parts may nest. A part that is hidden in the base drawing starts hidden; chapters can only light or move to it once a pose shows it with o=1, so include o=1 in every pose where it should appear. A part that will hold words (a tag, pill, bracket, or badge) starts hidden in every pose until a chapter gives it words; never draw an empty one visible. Pieces that arrive one at a time (beads on a chain, blocks on a stack, coins in a pile) are each a part marked hidden, shown with o=1 only in the last pose: the film shows each one when the narration names it.
 Parts are also places. The other members of the film are drawn separately; when one moves to one of your parts, it lands centred on that part's pivot, shrunk to fit inside the part. So draw a slot, tray, hole or opening as the whole empty place (its walls or outline, big enough to hold a thing), put its pivot where a thing would rest in it, and never draw the other members yourself.
 Poses: all poses are the same base drawing with parts moved, so a scene can ease between them. After the drawing write one line per pose, in the brief's order:
 pose NAME | PART x=DX y=DY r=DEG s=SCALE o=OPACITY | PART ...
@@ -32,10 +35,10 @@ Further rules:
 - Every pose stays inside the canvas margin: keep translations small; a part that leaves is faded with o=0 instead.
 - A pose may recolour a part: f=TOKEN or s=TOKEN.
 - Each pose must look different from the one before it at thumbnail size: move, turn, recolour or show something at least a tenth of the subject's size. A thin line appearing is not enough.
-- Give the subject one characteristic detail a viewer would name it by, and make it big enough to read at thumbnail size.
+- Keep every shape large enough to read at thumbnail size.
 - Size small: few, bold details, since it is shown small. Size wide: a long horizontal subject that uses the whole width.
 
-Example (in the plain manner; your brief's manner decides the colours and fills).
+Sample (in the plain look; your brief's look decides the colours and fills).
 Film: Why a kettle whistles. Look: warm, domestic.
 Canvas 200x200, size medium. Keep everything inside 10..190 across and 10..190 down.
 Brief: kettle: a stovetop kettle that boils water.

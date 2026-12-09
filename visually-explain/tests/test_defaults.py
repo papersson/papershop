@@ -2244,8 +2244,8 @@ def test_prompts_gate_48_px_numbers_to_48_px_films_and_share_standing_and_visibi
     asyncio.run(make.drawing(f, plan.cast["query"], plan, text_min=stage.FLOOR))
     d_legacy, d_48 = draw_prompts
     assert "{" not in d_legacy and "{" not in d_48
-    assert "48 px" not in d_legacy and "quoted in its brief" in d_legacy
-    assert "48 px" in d_48 and "quoted in its brief" in d_48
+    assert make.DRAWING_FLOOR_48 not in d_legacy and "quoted in its brief" in d_legacy
+    assert make.DRAWING_FLOOR_48 in d_48 and "quoted in its brief" in d_48
 
 
 # G. Round 7: crowded 48 px row fitting (margins/gaps + second row) and offline vs4 evidence -------

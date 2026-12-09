@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Generate visually-explain/GLOSSARY.md from visually-explain/glossary.toml.
+
+Usage:
+    python visually-explain/script/glossary          # write GLOSSARY.md
+    python visually-explain/script/glossary --check  # exit 1 if GLOSSARY.md differs
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent.parent
+DEFAULT_TOML: Path = ROOT / "glossary.toml"
+DEFAULT_OUT: Path = ROOT / "GLOSSARY.md"
+
+
+def render_markdown(toml_path: Path = DEFAULT_TOML) -> str:
+    """Render deterministic Markdown for GLOSSARY.md from glossary.toml."""
+    with toml_path.open("rb") as fh:
+        data = tomllib.load(fh)
+
+    sections = data.get("section")
+    entries = data.get("entry")
+    if not isinstance(sections, list) or not isinstance(entries, list):
+        raise ValueError(f"{toml_path}: expected [[section]] and [[entry]] arrays")
+
+    section_ids: set[str] = set()
+    for sec in sections:
+        sec_id = sec["id"]
+        if sec_id in section_ids:
+            raise ValueError(f"{toml_path}: duplicate section id {sec_id!r}")
+        section_ids.add(sec_id)
+
+    seen_entries: set[str] = set()
+    by_section: dict[str, list[dict[str, object]]] = {sec["id"]: [] for sec in sections}
+    for entry in entries:
+        entry_id = entry["id"]
+        if entry_id in seen_entries:
+            raise ValueError(f"{toml_path}: duplicate entry id {entry_id!r}")
+        seen_entries.add(entry_id)
+        sec_id = entry["section"]
+        if sec_id not in by_section:
+            raise ValueError(f"{toml_path}: entry {entry_id!r} references unknown section {sec_id!r}")
+        by_section[sec_id].append(entry)
+
+    lines: list[str] = [
+        "# Glossary",
+        "",
+        "Generated from `glossary.toml` by `script/glossary`. Do not edit by hand.",
+    ]
+
+    for sec in sections:
+        sec_id = str(sec["id"])
+        sec_entries = sorted(
+            by_section[sec_id],
+            key=lambda e: (int(str(e["order"])), str(e["id"])),
+        )
+        if not sec_entries:
+            continue
+        lines.append("")
+        lines.append(f"## {sec['title']}")
+        lines.append("")
+        lines.append(str(sec["lead"]))
+        lines.append("")
+        for entry in sec_entries:
+            term = str(entry["term"])
+            definition = str(entry["is"])
+            raw_retires = entry.get("retires", [])
+            retires = [str(r) for r in raw_retires] if isinstance(raw_retires, list) else []
+            line = f"- **{term}** — {definition}"
+            if retires:
+                line += f" *Replaces: {', '.join(retires)}.*"
+            lines.append(line)
+
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Generate visually-explain/GLOSSARY.md from visually-explain/glossary.toml."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 1 when GLOSSARY.md differs from what would be written.",
+    )
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=DEFAULT_TOML,
+        help="Path to glossary.toml (default: visually-explain/glossary.toml).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUT,
+        help="Path to GLOSSARY.md (default: visually-explain/GLOSSARY.md).",
+    )
+    args = parser.parse_args(argv)
+
+    rendered = render_markdown(args.input)
+    if args.check:
+        if not args.output.is_file():
+            print(f"{args.output} does not exist; run visually-explain/script/glossary", file=sys.stderr)
+            return 1
+        existing = args.output.read_text(encoding="utf-8")
+        if existing != rendered:
+            print(f"{args.output.name} is out of date; run visually-explain/script/glossary", file=sys.stderr)
+            return 1
+        return 0
+
+    args.output.write_text(rendered, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

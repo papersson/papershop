@@ -32,7 +32,7 @@ from typing import Literal, NoReturn, assert_never, overload
 
 import numpy as np
 
-from . import cast, figure, folder, judge, lint, screens, sound, story, sync, words, writers
+from . import cast, figure, folder, judge, lint, screens, sound, story, sync, taste, words, writers
 from . import qc as qc_
 from .direction import (
     Dim,
@@ -60,7 +60,6 @@ from .pictures import frames, stage
 
 DRAWER, STANDBY = "opus", "sonnet"  # opus draws best; sonnet is the second attempt for a late drawing
 LATE = 25.0  # s: an opus drawing takes 15 to 22 s, so one still going at 25 is stuck, not slow
-DRAWING = (Path(__file__).parent / "prompts" / "drawing.md").read_text()
 DRAWING_FLOOR_48 = (
     " All words on screen are set at 48 px or larger, so a tight label makes the whole member too wide to fit beside others."
 )
@@ -423,7 +422,8 @@ async def drawing(
     text_min: int = stage.TEXT_MIN,
 ) -> tuple[str, cast.Drawing]:
     floor_note = DRAWING_FLOOR_48 if text_min > stage.TEXT_MIN else ""
-    prompt = f"{DRAWING.replace('{floor_note}', floor_note)}\n\n{cast.brief(m, plan)}"
+    raw_drawing = (writers.PROMPTS / "drawing.md").read_text()
+    prompt = f"{taste.fill_prompt(raw_drawing, 'drawing').replace('{floor_note}', floor_note)}\n\n{cast.brief(m, plan)}"
     mark = cast.drawn_for(cast.look(plan))  # kept with the drawing: the manner it was drawn in (lint's `manner`)
 
     type _DrawOutcome = tuple[int, str, str, cast.Drawing, writers.Timing, tuple[story.Refusal, ...]]
@@ -2594,7 +2594,6 @@ async def make(
             film.close()
 
 
-FIGURE = (Path(__file__).parent / "prompts" / "figure.md").read_text()
 KINDS = {"line": "a line the chapter draws along its length", "text": "a text the chapter writes",
          "place": "a place a part is moved to", "part": "a part the chapter shows"}
 
@@ -2632,8 +2631,13 @@ def grow(
     ch: story.Chapter | None = None
     for k, (fid, names) in enumerate(new.items()):
         fig = plan.figures[fid]
-        prompt = FIGURE.replace("{parts}", "\n".join(f"  {p}: {KINDS[x]}" for p, x in names.items())).replace(
-            "{sentences}", uses(text, fid, names)).replace("{figure}", fig.source)
+        raw_figure = (writers.PROMPTS / "figure.md").read_text()
+        prompt = (
+            taste.fill_prompt(raw_figure, "figure")
+            .replace("{parts}", "\n".join(f"  {p}: {KINDS[x]}" for p, x in names.items()))
+            .replace("{sentences}", uses(text, fid, names))
+            .replace("{figure}", fig.source)
+        )
         later = dict(list(new.items())[k + 1:])  # figures not drawn yet keep their stand-ins, and their faults wait
         answer, why, last_err = "", None, None
         for attempt in range(2):

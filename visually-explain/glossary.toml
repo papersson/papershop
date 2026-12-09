@@ -1,0 +1,3442 @@
+# Single source for the film tool's one language — version 1, awaiting the owner's lock (6 December 2026).
+# Defines every thing, quality and fault once across the making, the film and the judging.
+#
+# Rules of the language:
+# 1. One word per thing, one thing per word, in taste, notation, code, prompts, findings and talk.
+# 2. Keep three kinds apart: things (parts and steps), qualities (craft terms), faults (check reports).
+#    A quality never names a folder or a type.
+# 3. A thing is written (order, no time) or timed (seconds); if both, use two words or a qualifier.
+# 4. Write "language model", never a bare "model", for an LLM.
+# 5. Never coin a word; where no trade has one, use the plainest word.
+
+# =============================================================================
+# READING SECTIONS (ORDER AND LEAD-INS)
+# =============================================================================
+
+[[section]]
+id = "film-and-source"
+part = "core"
+title = "The film and its source"
+short = "Film and source"
+lead = "A film begins as source, and the making turns it into frames and sound."
+
+[[section]]
+id = "plan"
+part = "core"
+title = "The plan and its lines"
+short = "The plan"
+lead = "The plan is written first so every chapter of a film starts from the same shared lines."
+
+[[section]]
+id = "script"
+part = "core"
+title = "The script"
+short = "The script"
+lead = "Each chapter is written as beats of sentences and directions, in order with no times yet."
+
+[[section]]
+id = "cast-and-diagrams"
+part = "core"
+title = "The cast and diagrams"
+short = "Cast and diagrams"
+lead = "The plan declares cast members for the stage and diagrams that take the whole frame for a beat."
+
+[[section]]
+id = "speech-and-timing"
+part = "core"
+title = "Speech and timing"
+short = "Speech and timing"
+lead = "Once a writer drafts the sentences, the voice turns each sentence into spoken, and timing produces timed cues and timed directions."
+
+[[section]]
+id = "stage-timeline-sound"
+part = "core"
+title = "Stage, timeline and sound"
+short = "Stage, timeline and sound"
+lead = "In time, instances stand on the stage, one subject is lit while the rest is dimmed, and the timeline renders into frames and sound."
+
+[[section]]
+id = "checks-and-findings"
+part = "core"
+title = "Checks and findings"
+short = "Checks and findings"
+lead = "Checks inspect the text and the timeline, reporting faults as refusals or findings."
+
+[[section]]
+id = "scorecards-and-judges"
+part = "core"
+title = "Scorecards, judges and contexts"
+short = "Scorecards and judges"
+lead = "Findings and qualities collect under eight principles on a scorecard, while a judge compares two versions of a film and returns a verdict."
+
+[[section]]
+id = "drawing-and-notation"
+part = "reference"
+title = "Drawing and notation details"
+short = "Drawing and notation"
+lead = "The finer elements inside a drawing, a diagram or a direction."
+
+[[section]]
+id = "timing-and-build"
+part = "reference"
+title = "Timing, camera and build details"
+short = "Timing and build"
+lead = "Timed beats and timed title cards, close views of the stage, diagnostic stills and cached pieces of a film."
+
+[[section]]
+id = "stage-verbs"
+part = "reference"
+title = "Stage direction verbs"
+short = "Stage verbs"
+lead = "These eight direction verbs act on the stage, and two of them also act inside a diagram."
+
+[[section]]
+id = "diagram-verbs"
+part = "reference"
+title = "Diagram direction verbs"
+short = "Diagram verbs"
+lead = "Six more direction verbs act only inside a diagram, followed by slowly and the full list of direction verbs."
+
+[[section]]
+id = "principles"
+part = "reference"
+title = "The eight principles"
+short = "Eight principles"
+lead = "In order from one to eight, the eight principles under which every quality and finding is grouped on a scorecard."
+
+[[section]]
+id = "qualities-attention"
+part = "reference"
+title = "Qualities: eye, sync and narration"
+short = "Qualities: eye, sync, narration"
+lead = "Nine qualities under the first three principles—eye, sync and narration."
+
+[[section]]
+id = "qualities-craft"
+part = "reference"
+title = "Qualities: pacing, pictures, examples and coherence"
+short = "Qualities: breath to coherence"
+lead = "Seven qualities under principles four through seven—breath, picture, real and coherence."
+
+[[section]]
+id = "faults-attention"
+part = "reference"
+title = "Faults: attention and motion"
+short = "Faults: attention and motion"
+lead = "Each fault below reports a problem with what is lit or moving on screen."
+
+[[section]]
+id = "faults-timing"
+part = "reference"
+title = "Faults: camera and timing"
+short = "Faults: camera and timing"
+lead = "Each fault below reports a restless camera, a mistimed close view or timed direction, or a visual picture staying unchanged while the voice speaks."
+
+[[section]]
+id = "faults-narration"
+part = "reference"
+title = "Faults: narration and pacing"
+short = "Faults: narration and pacing"
+lead = "Each fault below reports repeated wording, early terms, an unseen window, insufficient pauses or an overlong pause without visual change, or a film or chapter out of bounds in pace or length."
+
+[[section]]
+id = "faults-layout"
+part = "reference"
+title = "Faults: picture, layout and look"
+short = "Faults: picture and look"
+lead = "Each fault below reports an empty or unfilled frame, tiny or piled members, small window text, a drawing off the film's look, or a crowded or clashing diagram."
+
+[[section]]
+id = "faults-sync"
+part = "reference"
+title = "Faults: visibility and word-picture sync"
+short = "Faults: visibility and sync"
+lead = "Each fault below reports a hidden or empty target on stage, or a mismatch between what a sentence says and what the picture shows."
+
+[[section]]
+id = "faults-qc"
+part = "reference"
+title = "Faults: QC categories"
+short = "Faults: QC"
+lead = "The six fault categories that QC and the listener report on a rendered chapter."
+
+# =============================================================================
+# THINGS — MAKING (WRITTEN)
+# =============================================================================
+
+[[entry]]
+id = "source"
+term = "source"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "film-and-source"
+order = 2
+links = ["plan", "chapter", "drawing"]
+is = "The source is the plan, the chapters and the drawings together, kept as text files before anything is timed or rendered."
+is_not = "The film, which is the delivered video and sound made from it. The plan, which is only the shared contract file."
+retires = ["story (the texts together)"]
+from = "plain"
+from_checked = false
+where = { today = "plan.txt, chN.txt, cast/* (film/story.py:1)" }
+candidates = []
+
+[[entry]]
+id = "plan"
+term = "plan"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 4
+links = ["chapter", "mechanism", "worked-example", "look", "cast", "chapter-plan"]
+is = "The plan is the text that fixes what every chapter shares before any chapter is written: the title, the mechanism, the worked example, the look, the cast and the chapter plans."
+is_not = "A chapter, which holds one minute of sentences and directions. The source, which includes chapters and drawings as well."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Plan (film/story.py:40, plan.txt)" }
+candidates = []
+
+[[entry]]
+id = "mechanism"
+term = "mechanism"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 5
+links = ["plan", "film"]
+is = "The mechanism is the one sentence in the plan that states how the subject works across the whole film."
+is_not = "The worked example on the X line, which computes one concrete case. A check, which tests a film for a fault."
+retires = ["rule (for the plan's R line)"]
+from = "plain"
+from_checked = false
+where = { tag = "R", today = "Plan.rule (film/story.py:42)" }
+candidates = []
+
+[[entry]]
+id = "worked-example"
+term = "worked example"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 6
+links = ["plan"]
+is = "A worked example is the line in the plan that works out one small concrete case with every value computed."
+is_not = "The mechanism on the R line, which states how the subject works in general. The worked-example effect, which is the craft quality that this line serves."
+retires = ["example (for the plan's X line)"]
+from = "plain"
+from_checked = false
+where = { tag = "X", today = "Plan.example (film/story.py:260)" }
+candidates = []
+
+[[entry]]
+id = "chapter-plan"
+term = "chapter plan"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 7
+links = ["plan", "chapter", "term"]
+is = "A chapter plan is the one H line in the plan that fixes a chapter's point, the terms it owns, and how it opens and closes."
+is_not = "A chapter, which is the full text of beats, sentences and directions written from it."
+retires = ["head", "Head"]
+from = "plain"
+from_checked = false
+where = { tag = "H", today = "Head (film/story.py:30)" }
+candidates = []
+
+[[entry]]
+id = "chapter"
+term = "chapter"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 11
+links = ["film", "writer", "beat"]
+is = "A chapter is one minute of the film as text, from one writer: three to five beats."
+is_not = "A beat, which is one idea inside it. A timeline, which is this chapter once every second is filled in. A chapter plan, which is its one-line brief in the plan."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Chapter (film/story.py:74, chN.txt)" }
+candidates = []
+
+[[entry]]
+id = "beat"
+term = "beat"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 12
+links = ["sentence", "pause"]
+is = "A beat is a run of sentences on one idea, ending in a pause."
+is_not = "A sentence, which is one written line inside it. A chapter, which holds three to five beats. A timed beat, which records the start and end of a beat. A pause, which is the silence at its end."
+retires = []
+from = "Screenwriting: one story point or shift of idea in a scene."
+from_checked = false
+where = { tag = "B", today = "beat (film/story.py:76,103)" }
+candidates = []
+
+[[entry]]
+id = "sentence"
+term = "sentence"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 14
+links = []
+is = "A sentence is one line of words to be spoken, at most twenty-four words, written in order without times."
+is_not = "Spoken, which is the same line recorded as audio with word times. A beat, which groups several sentences on one idea. A direction, which says what happens on screen under it."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "S", today = "Sentence (film/story.py:65)" }
+frame = { id = "sentence", start = "written" }
+candidates = []
+
+[[entry]]
+id = "direction"
+term = "direction"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 16
+links = ["sentence"]
+is = "A direction is a line under a sentence that says what happens on screen, with no time yet."
+is_not = "A cue, which identifies the sentence word that times a direction. A timed direction, which is the same instruction once it has a start and end time."
+retires = ["change (for the written line)", "Change (parsed class)", "stage direction", "stage directions", "> line"]
+from = "Theatre: a stage direction."
+from_checked = false
+where = { tag = ">", today = "Change (film/story.py:54)" }
+frame = { id = "direction", start = "written" }
+candidates = []
+
+[[entry]]
+id = "direction-verbs"
+term = "direction verbs"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 78
+links = ["light", "move", "link", "exit", "type", "mark", "diagram", "show", "hide", "dim", "draw", "tint", "write"]
+is = "The fourteen direction verbs are pose, light, move, link, exit, type, mark, hold; in a diagram also show, hide, dim, draw, tint, write."
+note = "The pose and hold verbs are defined under pose direction and hold direction."
+is_not = "A direction applies a verb to its required arguments, optionally naming a cue."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Change.verb (film/story.py:55, film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "pose-direction"
+term = "pose direction"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "stage-verbs"
+order = 63
+links = ["instance", "pose"]
+is = "A pose direction tells an instance to take a named pose."
+is_not = "A pose, which is the named configuration of a drawing's parts. Move, which sends an instance to another placement rather than changing its pose in place."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "id.pose", today = "pose direction (film/story.py:446)" }
+candidates = []
+
+[[entry]]
+id = "hold-direction"
+term = "hold direction"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "stage-verbs"
+order = 70
+links = ["sentence"]
+is = "A hold direction requests no new visual action during its sentence."
+is_not = "A hold, which is the timed stretch where the picture is kept still while the voice may speak."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "hold", today = "hold direction (film/story.py:388)" }
+candidates = []
+
+[[entry]]
+id = "light"
+term = "light"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 64
+links = ["member", "part", "diagram"]
+is = "Light makes a member's part, or one or more diagram parts, lit: shown at full strength while the rest is dimmed."
+is_not = "A signal, which is the mark on screen a lit thing carries. The look, which is the film's shared colours, line and type."
+retires = ["pointed at", ".look (diagram verb)", "point (the verb, 5 to 6 December 2026)"]
+from = "plain"
+from_checked = false
+where = { tag = "id.part / f.point", today = "id.part; .look in a diagram (film/story.py:55, film/figure.py:25,849)" }
+candidates = []
+
+[[entry]]
+id = "move"
+term = "move"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 65
+links = ["instance", "member", "part", "home", "diagram", "place"]
+is = "Move sends an instance to another member, part or home, or shifts a diagram part to a place or home."
+is_not = "Link, which joins two instances with a line without sending either elsewhere. A pose direction, which tells an instance to take a named pose in place."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "-> / f.move", today = "-> on stage; .move in a diagram (film/story.py:55,403, film/figure.py:25,869)" }
+candidates = []
+
+[[entry]]
+id = "link"
+term = "link"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 66
+links = ["instance", "stage"]
+is = "Link connects two instances on the stage with a line."
+is_not = "Move, which sends one instance to another placement rather than connecting two instances in place."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "--", today = "-- (film/story.py:55)" }
+candidates = []
+
+[[entry]]
+id = "exit"
+term = "exit"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 67
+links = ["instance", "stage"]
+is = "Exit removes an instance from the stage."
+is_not = "Hide, which removes a part from view inside a diagram rather than taking an instance off the stage."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "exit", today = "exit (film/story.py:55)" }
+candidates = []
+
+[[entry]]
+id = "type"
+term = "type"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 68
+links = ["code-block", "sound"]
+is = "Type enters source lines into a code block on screen, with key clicks in the sound."
+is_not = "Mark, which highlights one numbered line already shown in a code block. Write, which replaces text inside a diagram part."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "type", today = "type (film/story.py:55)" }
+candidates = []
+
+[[entry]]
+id = "mark"
+term = "mark"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "stage-verbs"
+order = 69
+links = ["code-block"]
+is = "Mark highlights one numbered line already shown in a code block."
+is_not = "Type, which enters new lines of code into a code block. Light, which makes a member's part or diagram parts lit while the rest is dimmed."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "mark", today = "mark (film/story.py:55,431)" }
+candidates = []
+
+[[entry]]
+id = "show"
+term = "show"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 71
+links = ["part", "diagram"]
+is = "Show reveals a hidden part inside a diagram."
+is_not = "Hide, which removes a diagram part from view. Draw, which traces a path inside a diagram into view along its stroke."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "f.show", today = ".show (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "hide"
+term = "hide"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 72
+links = ["part", "diagram"]
+is = "Hide removes a visible part from view inside a diagram."
+is_not = "Dim, which keeps a diagram part visible at reduced opacity. Exit, which removes an instance from the stage."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "f.hide", today = ".hide (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "dim"
+term = "dim"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 73
+links = ["diagram", "part"]
+is = "Dim lowers a diagram part's visual strength while keeping it visible."
+is_not = "Dimmed, which is the resulting timed state on screen. Hide, which removes a part from view altogether."
+retires = [".quiet (diagram verb)"]
+from = "plain"
+from_checked = false
+where = { tag = "f.dim", today = ".quiet (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "draw"
+term = "draw"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 74
+links = ["diagram"]
+is = "Draw traces a line or path inside a diagram into view along its stroke."
+is_not = "Show, which reveals a hidden diagram part all at once. Drawing, which is a posable member on the stage."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "f.draw", today = ".draw (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "tint"
+term = "tint"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 75
+links = ["diagram", "part", "look"]
+is = "Tint changes the colour of a diagram part to another role in the look."
+is_not = "Light, which makes a part lit without changing its colour role."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "f.tint", today = ".tint (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "write"
+term = "write"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "diagram-verbs"
+order = 76
+links = ["diagram", "part"]
+is = "Write replaces the text shown inside a diagram part."
+is_not = "Type, which enters lines of code into a code block with key clicks. Writer, which is a language model that authors text."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "f.write", today = ".write (film/figure.py:25)" }
+candidates = []
+
+[[entry]]
+id = "cue"
+term = "cue"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 17
+links = ["sentence", "direction"]
+is = "A cue is the word of its sentence that a direction lands on."
+is_not = "A timed cue, which is the instant that cue word is spoken. A direction, which says what happens on screen. A signal, which is the mark on screen saying where to look."
+retires = ["Change.word", "synch point", "the word it lands on"]
+from = "Stage management: the word or signal in a script that calls an action."
+from_checked = false
+where = { tag = "@word", today = "Change.word (film/story.py:60,375)" }
+frame = { id = "cue", start = "written" }
+candidates = []
+
+[[entry]]
+id = "term"
+term = "term"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 15
+links = ["film", "chapter", "sentence"]
+is = "A term is a word of the subject that the film teaches, owned by one chapter and introduced by one sentence."
+is_not = "A cue, which identifies the sentence word that times a direction. A value, which is short display text supplied by a direction rather than a subject word taught by the film."
+retires = ["key term", "star mark"]
+from = "Textbooks: a subject term."
+from_checked = false
+where = { tag = "*term*", today = "Head.terms, Sentence.introduces (film/story.py:34,68)" }
+candidates = []
+
+[[entry]]
+id = "value"
+term = "value"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "drawing-and-notation"
+order = 55
+links = ["direction", "instance", "part"]
+is = "A value is the short text supplied by a direction for an instance or one of its parts to display."
+is_not = "A term, which is a subject word the film teaches and introduces in a sentence. A label area, which is the rectangle reserved in a drawing for its displayed name."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "(value)", today = "Change.value (film/story.py:59,438)" }
+candidates = []
+
+[[entry]]
+id = "place"
+term = "place"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "drawing-and-notation"
+order = 56
+links = ["diagram", "part"]
+is = "A place is a named, undrawn region specifying where a diagram part goes and how large it becomes."
+is_not = "A part, which is a named component of a drawing, window or diagram rather than an undrawn destination region. Home, which is an instance's placement in the current stage layout or a diagram part's original placement."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "place (film/figure.py:26,869)" }
+candidates = []
+
+[[entry]]
+id = "home"
+term = "home"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "drawing-and-notation"
+order = 57
+links = ["instance", "stage", "diagram", "part", "move"]
+is = "Home is an instance's placement in the current stage layout, or a diagram part's original placement, to which a move returns it."
+is_not = "A place, which is a named, undrawn destination region in a diagram and not where an instance or part already belongs."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "home", today = "home destination (film/story.py:403, film/figure.py:869)" }
+candidates = []
+
+[[entry]]
+id = "slowly"
+term = "slowly"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "diagram-verbs"
+order = 77
+links = ["diagram", "direction", "move", "light"]
+is = "Slowly doubles a diagram direction's nominal duration, subject to move timing constraints, and has no effect on light."
+is_not = "A direction verb, which names the visual action itself rather than modifying its duration."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "slowly", today = "slowly modifier (film/figure.py:26)" }
+candidates = []
+
+[[entry]]
+id = "title-card"
+term = "title card"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "script"
+order = 13
+links = ["ground", "beat"]
+is = "A title card is one silent line of type, alone on the ground, between two beats."
+is_not = "A timed title card, which records when a title card appears and disappears. The film's title on the plan's T line, which is metadata and does not occupy film time. A scorecard, which groups findings and measured quantities."
+retires = ["card (divider between beats)"]
+from = "Film: an intertitle or title card shown between scenes."
+from_checked = false
+where = { tag = "T (chapter)", today = "Chapter.cards (film/story.py:79,554)" }
+candidates = []
+
+[[entry]]
+id = "cast"
+term = "cast"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 18
+links = ["member", "plan", "stage", "drawing", "window", "code-block"]
+is = "The cast is all members the plan declares for the stage: drawings of objects, windows and code blocks, never people or faces."
+is_not = "A member, which is one declared item in the cast. A diagram, which takes the whole frame and never stands on the stage."
+retires = ["drawn characters (plan prompt)"]
+from = "Theatre: the cast of a play (narrowed here to drawn objects, windows and code blocks, never people or faces)."
+from_checked = false
+where = { today = "Plan.cast (film/story.py:45, cast/)" }
+candidates = []
+
+[[entry]]
+id = "member"
+term = "member"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 19
+links = ["plan", "stage", "chapter"]
+is = "A member is one thing the plan declares for the stage, drawn or typeset, under a name every chapter shares."
+is_not = "The cast, which is all of a film's members together. An instance, which is a member placed on screen with a time. A part, which is a named component inside a drawing, window or diagram."
+retires = []
+from = "Theatre and Macromedia Director: a cast member."
+from_checked = false
+where = { tag = "C / W / K", today = "Member (film/story.py:14)" }
+frame = { id = "cast" }
+candidates = []
+
+[[entry]]
+id = "drawing"
+term = "drawing"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 20
+links = ["member", "part", "pivot", "pose"]
+is = "A drawing is a member drawn once in named parts that turn on pivots, together with its poses."
+is_not = "A diagram, which takes the whole frame for a beat and is not placed by the stage. A window, which is a typeset depiction of an application window rather than drawn parts. A code block, which displays numbered lines of source code."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "C", today = "Drawing (film/cast.py:51, cast/<id>.txt)" }
+candidates = []
+
+[[entry]]
+id = "code-block"
+term = "code block"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "cast-and-diagrams"
+order = 21
+links = ["member", "direction", "type", "mark"]
+is = "A code block is a member declared with a programming language and numbered source lines that directions can type or mark."
+is_not = "A window, which depicts an application window with named parts. A drawing, which is custom vector art with named parts and poses."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "K", today = "Member code block (film/story.py:23,426)" }
+candidates = []
+
+[[entry]]
+id = "part"
+term = "part"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 24
+links = ["drawing", "window", "diagram", "direction"]
+is = "A part is a named component of a drawing, window or diagram that a direction can address."
+is_not = "A pose, which is a named configuration of a drawing's parts. A place, which is a named, undrawn destination region in a diagram. A member, which is placed whole on the stage."
+retires = ["dock", "seat", "host"]
+from = "plain"
+from_checked = false
+where = { tag = "id.part", today = "Member.parts (film/story.py:17, film/cast.py:40-58)" }
+frame = { id = "drawing", start = "parts" }
+candidates = []
+
+[[entry]]
+id = "pivot"
+term = "pivot"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "drawing-and-notation"
+order = 53
+links = ["drawing", "part", "instance"]
+is = "A pivot is the point about which a drawing part rotates and at which an arriving instance is placed."
+is_not = "A part, which is the drawn component itself rather than its rotation or arrival point. A place, which is an undrawn destination region in a diagram."
+retires = []
+from = "Animation and geometry: a pivot point."
+from_checked = false
+where = { today = "pivot (film/cast.py:55,251)" }
+candidates = []
+
+[[entry]]
+id = "label-area"
+term = "label area"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "drawing-and-notation"
+order = 54
+links = ["drawing"]
+is = "A label area is the rectangle reserved in a drawing for its displayed name."
+is_not = "A value, which is the short text supplied by a direction for an instance or part to display. A part, which is an addressable component of a drawing, window or diagram."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "label box (film/cast.py:58,263)" }
+candidates = []
+
+[[entry]]
+id = "pose"
+term = "pose"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 25
+links = ["drawing", "part"]
+is = "A pose is a named configuration of a drawing's parts, including their positions, rotations, sizes, visibility and colours."
+is_not = "A pose direction, which tells an instance to take a named pose. A part, which is one component of a drawing. A timed direction, which is the timed transition into the pose."
+retires = []
+from = "Animation: a key pose."
+from_checked = false
+where = { tag = "id.pose", today = "Member.poses, Drawing.poses (film/story.py:18, film/cast.py:40-58)" }
+frame = { id = "drawing", start = "poses" }
+candidates = []
+
+[[entry]]
+id = "window"
+term = "window"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 22
+links = ["member"]
+is = "A window is a member depicting an application window, typeset from its declared content and application colours."
+is_not = "A drawing, which is custom vector art with named parts and poses. A code block, which displays numbered lines of source code. The viewer's screen, which is the whole video display."
+retires = ["screen (for an application window)", "Screen"]
+from = "Interface design: an application window."
+from_checked = false
+where = { tag = "W", today = "Screen (film/screens.py:80, film/story.py:48)" }
+candidates = []
+
+[[entry]]
+id = "diagram"
+term = "diagram"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 23
+links = ["frame", "beat", "part"]
+is = "A diagram is one visual picture drawn to take the whole frame for a beat, with named parts."
+is_not = "A drawing, which is one posable member placed by code on the stage. The stage, where code decides every position. A close view, which shows an enlarged region of the stage."
+retires = ["figure", "Figure"]
+from = "Information design: a diagram showing structure and relations."
+from_checked = false
+where = { tag = "F", today = "Figure (film/figure.py:156, cast/<id>.svg)" }
+candidates = []
+
+[[entry]]
+id = "look"
+term = "look"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 9
+links = ["film", "plan"]
+is = "The look is the film's shared colours, line and type, set once in the plan."
+is_not = "The ground, which is the surface the look starts from. A signal choice, which specifies the mark to use on the plan's E line. Palette, which is principle 8 judging legibility, layout fit and consistency with the look."
+retires = ["manner (drawing style)", "hand (drawing style)"]
+from = "Film: a production's look."
+from_checked = false
+where = { tag = "L", today = "Look (film/cast.py:23, film/story.py:44)" }
+candidates = []
+
+[[entry]]
+id = "ground"
+term = "ground"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "plan"
+order = 8
+links = ["film", "look"]
+is = "The ground is the surface all pictures of one film are drawn on, from which the look starts."
+is_not = "The look, which is the film's shared colours, line and type built on top of the ground."
+retires = ["paper (as background colour token)", "background"]
+from = "Painting: the prepared surface a picture is made on."
+from_checked = false
+where = { tag = "L", today = "ground / paper token (film/cast.py:443)" }
+candidates = []
+
+[[entry]]
+id = "signal-choice"
+term = "signal choice"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+added_on_review = true
+section = "plan"
+order = 10
+links = []
+is = "A signal choice specifies the mark to use."
+is_not = "A signal, which is that mark on screen. The look, which sets the film's shared colours, line and type."
+retires = []
+from = "plain"
+from_checked = false
+where = { tag = "E", today = "Plan.ways (film/story.py:50,124)" }
+candidates = []
+
+[[entry]]
+id = "request"
+term = "request"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "film-and-source"
+order = 135
+links = ["film", "plan", "audience"]
+is = "The request is the viewer's one-sentence prompt stating what the film should explain."
+is_not = "The plan, which is the shared contract written from the request. The audience, which states who watches and what they already know."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "request.txt, --request (film/make.py)" }
+candidates = []
+
+[[entry]]
+id = "audience"
+term = "audience"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "film-and-source"
+order = 136
+links = ["request", "plan", "writer"]
+is = "The audience is an optional one-sentence description of who watches the film and what they already know, passed to the plan and chapter writers."
+is_not = "The request, which states the subject to explain. An outside looker, who watches a finished film to count faults."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "audience.txt, --audience (film/writers.py:642)" }
+candidates = []
+
+[[entry]]
+id = "standing-name"
+term = "standing name"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "cast-and-diagrams"
+order = 137
+links = ["member", "label-area", "value"]
+is = "A standing name is the first quoted phrase in a cast member's plan line, shown in its drawing's label from its first frame while any written value sits beside it rather than replacing it."
+is_not = "A value, which is short text supplied by a chapter direction. A label area, which is the rectangle reserved in the drawing to hold displayed words."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "standing_name (film/story.py:58)" }
+candidates = []
+
+[[entry]]
+id = "numbered-part"
+term = "numbered part"
+kind = "thing"
+context = "making"
+side = "written"
+status = "decided"
+section = "drawing-and-notation"
+order = 138
+links = ["part", "drawing", "value"]
+is = "A numbered part is a drawing part whose name ends in a number, on which the stage sets that number automatically."
+is_not = "A value, which is short text supplied by a chapter direction. A label area, which holds a member's name or standing name."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "numbered-part digits (film/pictures/stage.py:93)" }
+candidates = []
+
+# =============================================================================
+# THINGS — FILM (TIMED)
+# =============================================================================
+
+[[entry]]
+id = "film"
+term = "film"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "film-and-source"
+order = 1
+links = ["chapter", "frame", "sound", "voice", "look"]
+is = "A film is the delivered whole: ordered chapters joined with frames and sound under one voice and one look."
+is_not = "A chapter, which is one minute of it as text. The source, which is the text and drawings it is built from. The making, which is the process that turns source into a film."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Film (film/make.py:148, film.mp4)" }
+candidates = []
+
+[[entry]]
+id = "spoken"
+term = "spoken"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "speech-and-timing"
+order = 28
+links = ["sentence"]
+is = "Spoken is a sentence once turned into audio, carrying the start and end second of each word."
+is_not = "A sentence, which is the written text before speech. Sound, which mixes all spoken sentences and key clicks for a whole chapter."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Spoken (film/words.py:213)" }
+frame = { id = "sentence", start = "timed" }
+candidates = []
+
+[[entry]]
+id = "timed-direction"
+term = "timed direction"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "speech-and-timing"
+order = 30
+links = ["direction"]
+is = "A timed direction is what a direction becomes once it has a start and end second on screen."
+is_not = "A direction, which is the written line under a sentence before it has a time. A timed cue, which is the instant a cue word is spoken. A pose, which is a configuration rather than the timed transition into it."
+retires = ["Event", "landing"]
+from = "plain"
+from_checked = false
+where = { today = "Event (film/pictures/figure.py:64); Actor tuples (film/pictures/stage.py:142-151)" }
+frame = { id = "direction", start = "timed" }
+candidates = []
+
+[[entry]]
+id = "timed-cue"
+term = "timed cue"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+added_on_review = true
+section = "speech-and-timing"
+order = 29
+links = ["cue"]
+is = "A timed cue is the instant that cue word is spoken."
+is_not = "A cue, which is the written word of its sentence before speech. A timed direction, which spans the start and end seconds of a visual action."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "word time for Change.word (film/words.py:213)" }
+frame = { id = "cue", start = "timed" }
+candidates = []
+
+[[entry]]
+id = "timed-beat"
+term = "timed beat"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+added_on_review = true
+section = "timing-and-build"
+order = 58
+links = ["beat", "film", "sentence", "pause"]
+is = "A timed beat is a beat's interval in the film, derived from its sentences' times and the pauses between beats."
+is_not = "A beat, which is the written run of sentences before timing. A pause, which is the silent stretch at a beat's end."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "beat span on timeline (film/pictures/stage.py:106)" }
+candidates = []
+
+[[entry]]
+id = "timed-title-card"
+term = "timed title card"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+added_on_review = true
+section = "timing-and-build"
+order = 59
+links = ["title-card"]
+is = "A timed title card records when a title card appears and disappears."
+is_not = "A title card, which is the written line between two beats before timing. A pause is a stretch with no voice and may coincide with a timed title card."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "card span on timeline (film/story.py:554)" }
+candidates = []
+
+[[entry]]
+id = "signal"
+term = "signal"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 37
+links = ["signal-choice", "lit"]
+is = "A signal is the mark on screen, specified by a signal choice and carried by a lit thing."
+is_not = "A signal choice, which specifies the mark to use in the plan. A cue identifies the sentence word that times a direction. Signaling, which is the craft quality this mark serves."
+retires = ["way", "ways", "strong (signal option)"]
+from = "A local use of plain 'signal' for an attention mark, informed by Mayer's signaling principle."
+from_checked = false
+where = { today = "signal rendering (film/cast.py:35)" }
+candidates = []
+
+[[entry]]
+id = "pause"
+term = "pause"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "speech-and-timing"
+order = 31
+links = ["voice", "sentence", "beat"]
+is = "A pause is a stretch with no voice, short after a sentence and longer after a beat."
+is_not = "A hold, which keeps the picture still while the voice may speak. A beat, which is the written run of sentences before the pause. A timed beat, which records the beat's start and end."
+retires = ["rest (silence)", "gap", "breath (silence)", "GAP", "REST", "BREATH"]
+from = "Speech research: a silent pause."
+from_checked = false
+where = { today = "GAP, REST, BREATH (film/pictures/stage.py:25-28)" }
+candidates = []
+
+[[entry]]
+id = "hold"
+term = "hold"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "speech-and-timing"
+order = 32
+links = ["voice"]
+is = "A hold is a stretch where the picture is kept still while the voice may speak."
+is_not = "A hold direction, which is the written instruction requesting no new visual action during a sentence. A pause, which is a stretch with no voice. The moving_under_close fault, which reports a member moving while the camera holds a close view."
+retires = []
+from = "Animation: a hold keeping a drawing unchanged across frames."
+from_checked = false
+where = { today = "HOLD (film/pictures/stage.py:29)" }
+frame = { id = "pause", start = "hold" }
+candidates = []
+
+[[entry]]
+id = "instance"
+term = "instance"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 34
+links = ["member"]
+is = "An instance is a member on screen, with a time, position and state of its own."
+is_not = "A member, which is declared once in the plan with no time; several instances can share one member."
+retires = ["Actor", "standing", "second instance"]
+from = "Computing and animation software: an instance placed on a stage."
+from_checked = false
+where = { tag = "id:name", today = "Actor (film/pictures/stage.py:135)" }
+candidates = []
+
+[[entry]]
+id = "stage"
+term = "stage"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 33
+links = ["cast"]
+is = "The stage is the place the cast stands, where code decides every position, size and time."
+is_not = "A diagram, where positions are drawn whole for a beat. The camera, which determines which region or regions of the stage fill the frame. Staging, which is the craft quality of presenting one clear idea."
+retires = ["pictures (package)", "whole stage"]
+from = "Theatre: the stage where action is placed."
+from_checked = false
+where = { today = "stage (film/pictures/stage.py:1)" }
+candidates = []
+
+[[entry]]
+id = "camera"
+term = "camera"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+added_on_review = true
+section = "stage-timeline-sound"
+order = 38
+links = ["stage", "frame"]
+is = "The camera determines which region or regions of the stage fill the frame at a given time."
+is_not = "The stage, which is the space where instances stand. A close view, which shows an enlarged region of the stage."
+retires = []
+from = "Film: the camera framing a shot."
+from_checked = false
+where = { today = "camera (film/pictures/stage.py:114)" }
+candidates = []
+
+[[entry]]
+id = "close-view"
+term = "close view"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+added_on_review = true
+section = "timing-and-build"
+order = 60
+links = ["stage"]
+is = "A close view shows an enlarged region of the stage."
+is_not = "The camera, which determines which region or regions of the stage fill the frame over time. A diagram, which is a full-frame drawn picture rather than an enlarged stage region."
+retires = []
+from = "Film: a close shot or close view."
+from_checked = false
+where = { today = "close view (film/lint.py:303)" }
+candidates = []
+
+[[entry]]
+id = "lit"
+term = "lit"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 35
+links = ["sentence"]
+is = "Lit is the state of what a sentence is about, shown at full strength while it is said."
+is_not = "Dimmed, which is the weaker state of everything else on screen while a sentence's subject is lit. A signal, which is the mark on screen a lit thing carries."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "lit (film/pictures/stage.py:1399)" }
+frame = { id = "signal" }
+candidates = []
+
+[[entry]]
+id = "dimmed"
+term = "dimmed"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 36
+links = ["sentence", "lit"]
+is = "Dimmed is the state of everything else on screen while a sentence's subject is lit, still visible and weaker."
+is_not = "Lit, which is the full-strength state of what the sentence is about. Hide removes a diagram part from view; dim keeps it visible at reduced opacity."
+retires = [
+  "quiet (opacity)",
+  "held back",
+  "HELD",
+  "stepped back",
+  "pushed back",
+  "set back",
+  "faded (as a state)",
+  "darkened",
+  "veiled",
+  "veil",
+  "data-quiet",
+]
+from = "plain"
+from_checked = false
+where = { today = "HELD, VEIL, data-quiet (film/cast.py:34, film/lint.py:84)" }
+frame = { id = "signal" }
+candidates = []
+
+[[entry]]
+id = "timeline"
+term = "timeline"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 39
+links = ["chapter", "timed-direction"]
+is = "A timeline is a chapter with every second filled in: when each word is spoken and when each timed direction starts and ends."
+is_not = "A chapter, which is ordered text with no times. A frame, which is one picture sampled from the timeline at a single instant."
+retires = ["Seen", "figure.seam"]
+from = "Film editing: a timeline."
+from_checked = false
+where = { today = "Timeline (film/pictures/stage.py:106)" }
+candidates = []
+
+[[entry]]
+id = "frame"
+term = "frame"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 40
+links = ["timeline"]
+is = "A frame is one of the thirty pictures of a second, drawn from the timeline."
+is_not = "A still, which is a diagnostic image of a sentence's completed visual result with highlights preserved and later actions suppressed. A timeline, which spans the whole chapter in continuous seconds."
+retires = []
+from = "Film: a single image in a sequence."
+from_checked = false
+where = { today = "frames (film/pictures/frames.py:40,193)" }
+candidates = []
+
+[[entry]]
+id = "still"
+term = "still"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "timing-and-build"
+order = 61
+links = ["sentence"]
+is = "A still is a diagnostic image of a sentence's completed visual result, with its highlights preserved and later sentences' actions suppressed."
+is_not = "A frame, which is any single 1/30 s image drawn from the unmodified timeline. The frozen fault, which flags a visual picture staying unchanged for too long during speech."
+retires = []
+from = "Film: a still image taken from a film."
+from_checked = false
+where = { today = "still (film/pictures/stage.py:1241, bin/film still)" }
+frame = { id = "frame", start = "still" }
+candidates = []
+
+[[entry]]
+id = "sound"
+term = "sound"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 41
+links = ["frame", "spoken", "sentence", "chapter"]
+is = "Sound is what is heard with the frames: the spoken sentences and key clicks mixed for a whole chapter at one loudness."
+is_not = "Spoken, which is one unmixed sentence clip with word times. Voice, which is what produces spoken audio."
+retires = []
+from = "Film sound: the mixed audio track."
+from_checked = false
+where = { today = "sound (film/sound.py:1)" }
+candidates = []
+
+[[entry]]
+id = "guest"
+term = "guest"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 140
+links = ["instance", "host", "part", "stage"]
+is = "A guest is an instance that has moved to rest on a part of another member on the stage, centred on that part and clear of every member other than its host."
+is_not = "A host, which is the member whose part the guest rests on. A part, which is a named component of a drawing rather than a moving instance."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "guest placement (film/pictures/stage.py)" }
+candidates = []
+
+[[entry]]
+id = "host"
+term = "host"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "stage-timeline-sound"
+order = 141
+links = ["member", "part", "guest", "stage"]
+is = "A host is the member on the stage whose part one or more guest instances rest on."
+is_not = "A guest, which is the instance resting on the host's part. A part, which is the named component inside the host."
+note = "Collides with retired host under part."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Target.host, host placement (film/direction.py, film/pictures/stage.py)" }
+candidates = []
+
+[[entry]]
+id = "sheet"
+term = "sheet"
+kind = "thing"
+context = "film"
+side = "timed"
+status = "decided"
+section = "timing-and-build"
+order = 155
+links = ["still", "frame", "qc"]
+is = "A sheet is a single full-frame diagnostic PNG showing a grid of labelled stills or sampled QC frames side by side."
+is_not = "A still, which is one full-size diagnostic image of a single sentence. A frame, which is one raw 1/30 s picture of the video."
+retires = []
+from = "Photography: a contact sheet."
+from_checked = false
+where = { today = "bin/film sheet, labelled_sheet (film/pictures/frames.py, film/qc.py:273)" }
+candidates = []
+
+# =============================================================================
+# THINGS — MAKING (TOOLS AND PROCESS)
+# =============================================================================
+
+[[entry]]
+id = "making"
+term = "making"
+kind = "thing"
+context = "making"
+status = "decided"
+added_on_review = true
+section = "film-and-source"
+order = 3
+links = ["source", "film"]
+is = "The making is the process that turns source into a film."
+is_not = "The film, which is the delivered video and sound made by it. The judging, which evaluates films with findings, scorecards, judges and verdicts."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "film/make.py (film/make.py:1)" }
+candidates = []
+
+[[entry]]
+id = "writer"
+term = "writer"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "speech-and-timing"
+order = 26
+links = ["plan", "chapter", "drawing"]
+is = "A writer is a language model asked for one text: the plan, one chapter or one drawing."
+is_not = "A judge, which is a language model asked to compare two finished versions. A check, which uses code and no language model."
+retires = ["drawer"]
+from = "plain"
+from_checked = false
+where = { today = "writers (film/writers.py:87)" }
+candidates = []
+
+[[entry]]
+id = "voice"
+term = "voice"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "speech-and-timing"
+order = 27
+links = ["sentence", "spoken"]
+is = "The voice turns a written sentence into spoken: its sound, and the time each word starts."
+is_not = "Sound, which is a chapter's mixed audio track. Narration, which is principle 3 judging whether the script sounds like a person."
+retires = ["words (speech module)"]
+from = "Plain 'voice', used here for the speech-producing component; related to film voice-over."
+from_checked = false
+where = { today = "words module, voice.txt (film/words.py:1,994)" }
+candidates = []
+
+[[entry]]
+id = "piece"
+term = "piece"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 62
+links = ["film"]
+is = "A piece is a cached unit of the finished film stored under what it was made from, so an edit remakes only what it touches."
+is_not = "A part, which is a named component of a drawing, window or diagram. A frame, which is one picture rather than an encoded cache unit."
+retires = ["segment (encoded video piece)", "segments (encoded video pieces)"]
+from = "plain"
+from_checked = false
+where = { today = "cache segments and buckets (film/folder.py:430,677)" }
+candidates = []
+
+[[entry]]
+id = "context"
+term = "context"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "scorecards-and-judges"
+order = 52
+links = ["making", "film", "judging"]
+is = "A context is one of the three bounded domains of the tool: the making, the film and the judging."
+is_not = "Kind distinguishes things, qualities and faults; context distinguishes the making, the film and the judging."
+note = "A boundary of ownership and lifetime inside which every word has one meaning; any thing that crosses from one into another changes type at one explicit edge. In judging, coherence names principle 7; coherence principle names the craft quality filed under it."
+crossings = ["narration: in the judging, principle 3; in the film, the spoken narration the voice speaks.", "palette: in the judging, principle 8; in the making, the look's palette of colours.", "picture: in the judging, principle 5; in the film, the visual picture shown on screen."]
+retires = []
+from = "Domain-driven design: a bounded context."
+from_checked = false
+where = { today = "implicit across film/ modules" }
+candidates = []
+
+[[entry]]
+id = "language-model"
+term = "language model"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "speech-and-timing"
+order = 139
+links = ["writer", "qc", "listener", "judge"]
+is = "A language model is the LLM called behind a writer, QC, the listener, or a judge; always written as language model, never a bare model."
+is_not = "A check, which runs deterministic code with no language model."
+retires = ["model (for an LLM)"]
+from = "plain"
+from_checked = false
+where = { today = "claude and agy calls (film/writers.py:55, film/qc.py:56)" }
+candidates = []
+
+[[entry]]
+id = "kept-speech"
+term = "kept speech"
+kind = "thing"
+context = "making"
+side = "timed"
+status = "decided"
+section = "timing-and-build"
+order = 156
+links = ["spoken", "voice", "film"]
+is = "Kept speech is a film folder's stored local voice audio and word times in kokoro_cache/, saved as 16-bit compressed files so later renders reproduce the exact same timings and frames on any CPU."
+is_not = "Spoken, which is any sentence's audio and word times in memory. The voice, which synthesises speech when no kept entry exists."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "kokoro_cache/, --keep-speech (film/words.py:46)" }
+candidates = []
+
+[[entry]]
+id = "floor"
+term = "floor"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 157
+links = ["film", "stage", "shortfall"]
+is = "The floor is a film's recorded minimum type size in pixels at 1080p, written to floor.txt (48 for new films; absent means legacy 34) so stage layout, diagram checks and lint share one reading limit."
+is_not = "A shortfall, which records a specific beat where stage text fell between 34 px and the 48 px floor after repair."
+note = "Collides with contrast and opacity floors in DESIGN.md and film/sync.py."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "FLOOR = 48, floor.txt (film/pictures/stage.py:94-95)" }
+candidates = []
+
+[[entry]]
+id = "shortfall"
+term = "shortfall"
+kind = "thing"
+context = "making"
+side = "timed"
+status = "decided"
+section = "timing-and-build"
+order = 158
+links = ["floor", "repair", "finding"]
+is = "A shortfall is a beat where stage text could not fit at the 48 px floor after a writer's repair turn and was accepted between 34 px and 48 px without overlap or clipping, recorded in attempts.jsonl and reported by lint."
+is_not = "The floor, which is the film's target minimum type size. A refusal, which rejects text below 34 px or any overlapping text."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Shortfall (film/pictures/stage.py:198)" }
+candidates = []
+
+[[entry]]
+id = "attempt"
+term = "attempt"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 159
+links = ["writer", "refused-attempt", "repair"]
+is = "An attempt is one writer call producing a draft plan, chapter or drawing, logged to attempts.jsonl with its refusals, tokens, duration and whether it was accepted and taken."
+is_not = "A repair, which is a follow-up turn inside the same writer conversation after a refusal. A round, which re-renders and re-inspects a chapter after QC."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "attempts.jsonl, AttemptRecorder (film/writers.py:94, film/folder.py)" }
+candidates = []
+
+[[entry]]
+id = "refused-attempt"
+term = "refused attempt"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 160
+links = ["attempt", "refusal", "repair"]
+is = "A refused attempt is a writer attempt whose draft was rejected by parser, staging or sync checks and not accepted."
+is_not = "A refusal, which is the specific rule violation and line message that caused the attempt to be rejected."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "attempts.jsonl accepted=False (film/writers.py:434)" }
+candidates = []
+
+[[entry]]
+id = "repair"
+term = "repair"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 161
+links = ["writer", "refusal", "attempt"]
+is = "A repair is the writer's follow-up turn in the same conversation after a refusal, given the exact refusal message so it fixes only the fault and keeps the rest."
+is_not = "A fresh writer, which starts a new conversation after a writer's repair is also refused. A QC rewrite round, which revises a rendered chapter from QC notes."
+note = "Collides with QC's JSON-parse repair turn in film/qc.py and code's automatic fix-ups in DESIGN.md."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "repair turn (film/writers.py:442,465)" }
+candidates = []
+
+[[entry]]
+id = "hedge"
+term = "hedge"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 162
+links = ["writer", "attempt"]
+is = "A hedge is a second writer attempt started in parallel when the first writer has not finished within its expected time, with the first accepted answer taken."
+is_not = "A repair, which follows a refusal in the same writer conversation."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "hedge (film/writers.py:321,582)" }
+candidates = []
+
+[[entry]]
+id = "give-up"
+term = "give up"
+kind = "thing"
+context = "making"
+status = "decided"
+section = "timing-and-build"
+order = 163
+links = ["writer", "refusal", "attempt"]
+is = "Give up is the outcome when all writer attempts and repair turns for a plan or chapter are refused or time out, leaving no film rendered."
+is_not = "A refusal, which rejects one draft and still allows a repair turn or another writer."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "once_more exhausting WRITERS = 3 (film/make.py:519,535)" }
+candidates = []
+
+# =============================================================================
+# THINGS — JUDGING
+# =============================================================================
+
+[[entry]]
+id = "check"
+term = "check"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 42
+links = ["film", "timeline", "fault"]
+is = "A check is one programmed test, run by code with no language model, that inspects a film's text or timeline for one fault."
+is_not = "A judge, which asks a language model to pick between two versions. A fault, which is what the check reports."
+retires = ["rule (for a check)"]
+from = "plain"
+from_checked = false
+where = { today = "lint, checked, parser rules (film/lint.py:1, film/checked.py:1)" }
+candidates = []
+
+[[entry]]
+id = "fault"
+term = "fault"
+kind = "fault"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 43
+links = ["check", "film", "timeline"]
+is = "A fault is a named defect that a check reports on a film's text or timeline."
+is_not = "A verdict, which is a judge's answer on two versions. A quality, which names a craft property of a good film rather than a concrete defect."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "rule id (film/score.py:33)" }
+frame = { id = "check" }
+candidates = []
+
+[[entry]]
+id = "refusal"
+term = "refusal"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 44
+links = ["fault", "making"]
+is = "A refusal is a fault found in the text, naming the offending line and stopping the making there."
+is_not = "A finding, which is a fault found in the timeline and reported without stopping the making."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Refusal (film/story.py:82)" }
+frame = { id = "check", start = "refusal" }
+candidates = []
+
+[[entry]]
+id = "finding"
+term = "finding"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 45
+links = ["fault", "timeline", "making"]
+is = "A finding is a fault found in the timeline, naming the moment and reported without stopping the making."
+is_not = "A refusal, which is a fault found in the text that stops the making. A scorecard, which groups all findings and measured quantities under eight principles."
+retires = []
+from = "Auditing: a documented finding."
+from_checked = false
+where = { today = "Finding (film/lint.py:44)" }
+frame = { id = "check", start = "finding" }
+candidates = []
+
+[[entry]]
+id = "scorecard"
+term = "scorecard"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 48
+links = ["film", "finding", "principle"]
+is = "A scorecard groups a film's findings and measured quantities under eight principles, with notes on what those measurements do not judge."
+is_not = "A finding, which is one located fault. A verdict, which is a judge's answer after viewing two versions. A title card, which is a silent line of type between two beats."
+retires = ["score card", "card (scorecard)"]
+from = "Quality engineering: a scorecard."
+from_checked = false
+where = { today = "score.card (film/score.py:21,240)" }
+candidates = []
+
+[[entry]]
+id = "judge"
+term = "judge"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 49
+links = ["film"]
+is = "A judge is a language model shown two versions of a film to pick the better one, allowed to decide only while it agrees with the owner's own picks."
+is_not = "A writer, which is a language model asked to author text. A check, which runs code with no language model."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "judge (film/judge.py:26)" }
+candidates = []
+
+[[entry]]
+id = "verdict"
+term = "verdict"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 50
+links = ["judge", "film"]
+is = "A verdict is the answer a judge returns after comparing two versions of a film."
+is_not = "A fault, which is what a code check reports. A scorecard, which groups findings and measured quantities with no language model."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "verdict (film/judge.py:44, film/make.py:1747)" }
+candidates = []
+
+[[entry]]
+id = "principle"
+term = "principle"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 46
+links = ["finding", "quality", "scorecard"]
+is = "A principle is one of the owner's eight taste headings under which findings and qualities are grouped on a scorecard."
+is_not = "A quality, which is one specific craft property sitting under a heading. A fault, which is one concrete defect."
+retires = ["dimension"]
+from = "plain"
+from_checked = false
+where = { today = "dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "quality"
+term = "quality"
+kind = "thing"
+context = "judging"
+status = "decided"
+added_on_review = true
+section = "scorecards-and-judges"
+order = 47
+links = ["film"]
+is = "A quality is a named craft property describing what makes a film good, paired with a named mistake."
+is_not = "A principle, which is one of the eight headings under which qualities and findings are grouped. A fault, which is a concrete defect reported by a check."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "craft terms in glossary (glossary/visual/index.html)" }
+candidates = []
+
+[[entry]]
+id = "eye"
+term = "eye"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 79
+links = ["sentence"]
+is = "“Lead the eye” means the viewer's attention goes straight to the one thing the sentence is about while everything else does not compete for attention through unrelated movement or emphasis."
+is_not = "Sync, which aligns words and pictures in time and space rather than directing attention to one subject."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "eye dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "sync"
+term = "sync"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 80
+links = []
+is = "“Words and picture stay in sync” means what is shown and where it is labelled match what is spoken at that moment, with no spoken narration printed on screen."
+is_not = "Eye, which leads attention to one subject rather than keeping spoken narration and visuals aligned."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "sync dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "narration"
+term = "narration"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 81
+links = ["term"]
+is = "“A person is talking to you” means the sentences sound like a person talking, fit the ear, and introduce every unfamiliar term before using it."
+is_not = "Voice, which is what turns a written sentence into spoken audio and word times."
+retires = ["voice (as a principle name)"]
+from = "plain"
+from_checked = false
+where = { today = "voice dimension (film/score.py:24, film/judge.py:26)" }
+candidates = []
+
+[[entry]]
+id = "breath"
+term = "breath"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 82
+links = ["film", "pause"]
+is = "“Let it breathe” means the film gives the viewer pauses, unhurried motion and lasting on-screen facts so each idea can sink in."
+is_not = "Pause, which is one silent stretch without voice rather than the whole pacing principle."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "breath dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "picture"
+term = "picture"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 83
+links = []
+is = "“The picture is the explanation” means every idea gets a visual representation shaped and moving like the real subject, with objects keeping their identity."
+is_not = "Palette, which judges legibility, layout fit and consistency with the look rather than how well visuals explain the subject."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "picture dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "real"
+term = "real"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 84
+links = ["film", "window"]
+is = "“Real and concrete, in the order a mind needs” means the film teaches through actual code, actual windows and one concrete worked example in learning order."
+is_not = "Coherence, which cuts decorative clutter rather than requiring genuine concrete content."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "real dimension (film/score.py:21)" }
+candidates = []
+
+[[entry]]
+id = "coherence"
+term = "coherence"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 85
+links = []
+is = "“Everything on screen means something” means nothing stays on screen unless it teaches the subject."
+is_not = "Coherence principle, which is the one learning-research craft quality filed under this principle."
+retires = ["clean (as a principle name)"]
+from = "plain"
+from_checked = false
+where = { today = "clean dimension (film/score.py:29)" }
+candidates = []
+
+[[entry]]
+id = "palette"
+term = "palette"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "principles"
+order = 86
+links = ["frame", "film", "look"]
+is = "“It looks made, and your films look like one set” means every frame is legible, cleanly laid out and true to the film's look."
+is_not = "Look, which is the film's shared colours, line and type set once in the plan."
+retires = ["look (as a principle name)"]
+from = "plain"
+from_checked = false
+where = { today = "look dimension (film/score.py:30, film/judge.py:26)" }
+candidates = []
+
+[[entry]]
+id = "judging"
+term = "judging"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 51
+links = ["context", "finding", "scorecard", "judge", "verdict", "making", "film"]
+is = "The judging is the third context, holding findings, scorecards, judges and verdicts, separate from the making and the film because it outlives any one build."
+is_not = "The making, which turns source into a film and stops on refusals. The film, which is the timed work a viewer watches."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "score.py, judge.py (film/score.py:1, film/judge.py:1)" }
+candidates = []
+
+[[entry]]
+id = "lint-only"
+term = "lint only"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 142
+links = ["finding", "refusal", "check"]
+is = "Lint only marks a finding reported by film lint for inspection without refusing the chapter during making and without changing film lint's exit status."
+is_not = "A refusal, which stops a writer's draft during making and triggers a repair turn. A hard finding, which causes film lint to exit non-zero."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "SyncFinding.lint_only, LINT_ONLY_SYNC_IDS (film/sync.py:85,104)" }
+candidates = []
+
+[[entry]]
+id = "qc"
+term = "QC"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 143
+links = ["chapter", "sheet", "listener", "qc-report", "qc-fault"]
+is = "QC is the inspecting pass on a rendered chapter, where a language model reads labelled frame sheets for concrete faults of fact, legibility and timing, never taste."
+is_not = "A check, which runs code with no language model. A judge, which compares two versions of a film for taste. The look, which is the film's shared colours, line and type."
+retires = ["look (as the inspecting pass)", "looker"]
+from = "Post-production: quality control, checking a cut for technical faults with timecodes and never taste."
+from_checked = false
+where = { today = "qc (film/qc.py:1, film/prompts/qc.md, bin/film qc)" }
+candidates = []
+
+[[entry]]
+id = "listener"
+term = "listener"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 144
+links = ["qc", "sound", "qc-report"]
+is = "The listener is QC's optional pass that watches a chapter's rendered video with its sound, reporting spoken faults alongside visual ones."
+is_not = "Frame QC, which inspects silent labelled frame sheets without audio. The voice, which turns written sentences into spoken audio."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "listen_chapter (film/qc.py, --listen)" }
+candidates = []
+
+[[entry]]
+id = "qc-report"
+term = "QC report"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 145
+links = ["qc", "qc-fault", "round"]
+is = "A QC report is the record of one QC pass on a chapter: its round, checker, duration, faults, clean sentences, notes sent, whether the round was kept, and any error."
+is_not = "A scorecard, which collects code-check findings and measured quantities under eight principles. A finding, which is one defect reported by a code check."
+retires = ["Check (for a QC pass record)"]
+from = "plain"
+from_checked = false
+where = { today = "QcReport (film/qc.py:131, qc.jsonl)" }
+candidates = []
+
+[[entry]]
+id = "qc-fault"
+term = "fault (QC)"
+kind = "fault"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 146
+links = ["qc", "qc-report", "sure", "likely"]
+is = "A QC fault is one concrete defect of fact, legibility, timing or speech that QC or the listener reports on a rendered chapter, carrying a sentence, time, category, certainty and fix note."
+is_not = "A finding, which is reported by a deterministic code check on the timeline. A refusal, which stops a writer's draft before rendering."
+note = "Called fault (Fault) in film/qc.py and DESIGN.md; collides with existing fault (a check's defect)."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Fault (film/qc.py:119, faults.txt)" }
+candidates = []
+
+[[entry]]
+id = "sure"
+term = "sure"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 147
+links = ["qc-fault", "likely", "round"]
+is = "Sure is a QC fault's higher certainty level, used only when the supplied frames or audible passage directly show the fault and a concrete harm to understanding."
+is_not = "Likely, which marks a QC fault inferred across unsampled frames or uncertain readings."
+note = "Collides with sure on a user's pick in picks.json."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Fault.sure = True (film/qc.py:125)" }
+candidates = []
+
+[[entry]]
+id = "likely"
+term = "likely"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 148
+links = ["qc-fault", "sure", "round"]
+is = "Likely is a QC fault's lower certainty level, used when a QC fault depends on an inferred transition, an unsampled interval or an uncertain reading; likely faults are reported but never trigger a rewrite round."
+is_not = "Sure, which marks a directly demonstrated QC fault that may trigger a rewrite round."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "Fault.sure = False (film/qc.py:125)" }
+candidates = []
+
+[[entry]]
+id = "round"
+term = "round"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 149
+links = ["qc", "qc-report", "writer"]
+is = "A round in QC is one bounded cycle of inspecting a rendered chapter, sending up to three sure faults as notes to a writer, re-rendering, and running QC again to decide whether to keep the rewrite."
+is_not = "A repair, which is a writer's immediate follow-up turn after a parser or staging refusal inside one attempt."
+note = "Collides with writer rounds (WRITERS = 3), polishing rounds, and judging sitting rounds in picks.json."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "--qc-rounds, QcReport.round (film/qc.py:134, film/make.py)" }
+candidates = []
+
+[[entry]]
+id = "outside-looker"
+term = "outside looker"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "checks-and-findings"
+order = 150
+links = ["qc", "sure", "likely"]
+is = "An outside looker is an independent reader outside the tool that watches a finished film (as frame sheets or video with sound) to count sure and likely faults without knowing how the film was made."
+is_not = "QC, which is the inspecting pass built into the tool. A judge, which compares two versions of a film pairwise for taste."
+note = "Reuses the retired word looker; collision open for the coordinator."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "external evaluation runs (outside film/)" }
+candidates = []
+
+[[entry]]
+id = "baseline"
+term = "baseline"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 151
+links = ["scorecard"]
+is = "A baseline is a saved scorecard file against which later polishing runs are compared so measured numbers and shown counts do not drift."
+is_not = "A verdict, which is a judge's pairwise choice between two versions."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "film score --save / --against (film/score.py)" }
+candidates = []
+
+[[entry]]
+id = "pick"
+term = "pick"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 152
+links = ["judge", "blind-set", "licence"]
+is = "A pick is one pairwise choice made by the user between two versions of a still or film, kept with its principle, sitting and certainty in picks.json."
+is_not = "A verdict, which is a language-model judge's answer on a pair."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "picks.json (film/judge.py:26)" }
+candidates = []
+
+[[entry]]
+id = "blind-set"
+term = "blind set"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 153
+links = ["pick", "judge", "licence"]
+is = "A blind set is a shuffled, unlabelled copy of pairs in both orders (set1 and set2), kept apart from its key so a judge is tested without position bias."
+is_not = "The picks folder, which holds the user's own choices and answers."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "film judge blind (film/judge.py)" }
+candidates = []
+
+[[entry]]
+id = "licence"
+term = "licence"
+kind = "thing"
+context = "judging"
+status = "decided"
+section = "scorecards-and-judges"
+order = 154
+links = ["judge", "pick", "verdict"]
+is = "A licence is the hash-checked record stating which principles a judge has earned permission to decide after agreeing with the user's sure picks in both orders."
+is_not = "A verdict, which is the judge's decision on one specific pair."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "NAME.licence.json (film/judge.py:32)" }
+candidates = []
+
+# =============================================================================
+# QUALITIES — BY PRINCIPLE
+# =============================================================================
+
+[[entry]]
+id = "signaling"
+term = "signaling"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 1
+section = "qualities-attention"
+order = 87
+links = []
+is = "A mark shows the eye where to look: the server that is answering lights up as it is named."
+is_not = "Signaling directs attention to the relevant material; focus plus context preserves surrounding information while making that material more prominent. Staging, which keeps competing changes out of the same moment."
+mistake = "All objects stay equally bright while the voice names one, leaving the viewer to hunt for it."
+checked_today = "Partly checked: unread tests an existing highlight and unsaid checks dimmed spoken names, but nothing requires the right object to light up."
+retires = []
+from = "Learning research · Richard Mayer"
+from_checked = true
+where = { today = "Lead the eye; lit; ways (film/lint.py:222, film/lint.py:654)" }
+candidates = []
+
+[[entry]]
+id = "focus-plus-context"
+term = "focus plus context"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 1
+section = "qualities-attention"
+order = 88
+links = ["dimmed"]
+is = "The subject stays prominent while its surroundings remain visible and dimmed."
+is_not = "Signaling directs attention to the relevant material; focus plus context preserves surrounding information while making that material more prominent."
+mistake = "The active object stands alone in an empty frame with its surroundings cleared away."
+checked_today = "No check requires the surrounding objects to stay visible while one object is explained."
+retires = []
+from = "Information visualization · George Furnas"
+from_checked = false
+where = { today = "dimming in stage and lint; nearby unseen (film/checked.py:494)" }
+candidates = []
+
+[[entry]]
+id = "staging"
+term = "staging"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 1
+section = "qualities-attention"
+order = 89
+links = []
+is = "Each moment presents one idea so clearly that it can't be misread: only the query moves, and everything else holds still."
+is_not = "The stage, which is the timed place code lays members out on. Signaling, which marks one thing rather than clearing competing action."
+mistake = "A second unrelated change happens at the same moment and splits the viewer's eye."
+checked_today = "Partly checked: movers and busy catch some competing movement, but brief distractions and disappearing labels can pass."
+retires = []
+from = "Animation · Thomas and Johnston, The Illusion of Life"
+from_checked = true
+where = { today = "One place to look; one change at a time (film/checked.py:387, film/lint.py:586)" }
+candidates = []
+
+[[entry]]
+id = "temporal-contiguity"
+term = "temporal contiguity"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 2
+section = "qualities-attention"
+order = 90
+links = []
+is = "Say it and show it at the same moment: the arrow leaves on the word “asks”, not a second later."
+is_not = "Spatial contiguity, which keeps words and things close in space rather than in time. A cue, which is the word that anchors a direction."
+mistake = "A change arrives after the sentence that names it or runs on into the next sentence."
+checked_today = "Caught: late reports a timed direction whose completed result is visible for less than half the interval from 30% to 95% through its spoken sentence, and overrun reports one continuing past the start of the next sentence."
+retires = []
+from = "Learning research · Richard Mayer"
+from_checked = false
+where = { today = "Words and picture stay in sync; @word; late and overrun (film/checked.py:521, film/lint.py:615)" }
+candidates = []
+
+[[entry]]
+id = "spatial-contiguity"
+term = "spatial contiguity"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 2
+section = "qualities-attention"
+order = 91
+links = []
+is = "A name or a number is written on the thing it belongs to: the address on the server, not in a table beside it."
+is_not = "Temporal contiguity, which aligns words and pictures in time. Redundancy principle, which forbids printing spoken narration on screen."
+mistake = "Split attention: making the viewer look in two places to get one idea, such as a caption or numbered key on one side and the visual picture on the other."
+checked_today = "Asked only in the drawing prompt; distant labels and separate numbered keys can still pass."
+retires = []
+from = "Learning research · Richard Mayer (mistake named split attention by John Sweller)"
+from_checked = false
+where = { today = "Words on their things (film/prompts/drawing.md:6)" }
+frame = [{ id = "spatial-contiguity" }, { id = "split-attention", note = "Its named mistake: split attention" }]
+candidates = []
+
+[[entry]]
+id = "redundancy-principle"
+term = "redundancy principle"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 2
+section = "qualities-attention"
+order = 92
+links = ["sentence"]
+is = "Don't print the spoken narration on screen while it is being spoken: labels of a few words help, whole sentences hurt."
+is_not = "Spatial contiguity, which governs where short labels sit rather than whether spoken prose is duplicated."
+mistake = "The spoken sentence is also printed on screen as a subtitle while the voice speaks it."
+checked_today = "Partly checked: short value limits block some sentences, but no check compares screen words with spoken words."
+retires = []
+from = "Learning research · Richard Mayer"
+from_checked = false
+where = { today = "taste 2.3 and 2.5; value length refusal (film/story.py:441)" }
+candidates = []
+
+[[entry]]
+id = "personalization-principle"
+term = "personalization principle"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 3
+section = "qualities-attention"
+order = 93
+links = []
+is = "Talk like one person to another, with “we” and “you”: “we try the next slot”, not “the next slot is tried”."
+is_not = "Writing for the ear, which governs sentence length and spoken order rather than conversational tone."
+mistake = "Stiff, impersonal passive phrasing distances the speaker from the viewer."
+checked_today = "Asked only in the chapter prompt; stiff wording still passes."
+retires = []
+from = "Learning research · Richard Mayer"
+from_checked = false
+where = { today = "A person is talking to you; LLMese (film/prompts/chapter.md:13)" }
+candidates = []
+
+[[entry]]
+id = "writing-for-the-ear"
+term = "writing for the ear"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 3
+section = "qualities-attention"
+order = 94
+links = ["sentence"]
+is = "Sentences are made to be heard once: short, in the order a person would say them, with no lists read aloud."
+is_not = "Personalization principle, which governs conversational tone rather than spoken sentence structure."
+mistake = "Long nested clauses or read-aloud lists force the listener to hold half a sentence in memory."
+checked_today = "Partly checked: sentences over 24 words are refused, but shorter nested sentences can still pass."
+retires = []
+from = "Broadcast news writing · Mervin Block"
+from_checked = false
+where = { today = "said aloud by a voice; 24-word refusal (film/story.py:599, film/prompts/chapter.md:15)" }
+candidates = []
+
+[[entry]]
+id = "introduce-before-use"
+term = "introduce before use"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 3
+section = "qualities-attention"
+order = 95
+links = []
+is = "Name the parts before the explanation uses them: say what a resolver is before the query reaches it."
+is_not = "A term, which is one subject word owned by a chapter and marked where it is introduced."
+mistake = "An unfamiliar technical word or acronym is used in an explanation before being introduced."
+checked_today = "Partly checked: declared terms need marked introductions and early display triggers early_term, but undeclared or unexplained terms can pass."
+note = "This is weaker than Mayer's pre-training principle, which prepares learners with the names and characteristics of the main concepts before the explanation."
+retires = ["pre-training (as this quality's name)"]
+from = "plain"
+from_checked = false
+where = { today = "Terms; *term* mark (film/story.py:604, film/checked.py:421)" }
+frame = { id = "pre-training" }
+candidates = []
+
+[[entry]]
+id = "segmenting"
+term = "segmenting"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 4
+section = "qualities-craft"
+order = 96
+links = ["film", "sentence", "pause"]
+is = "The film presents short runs of sentences separated by pauses: the collision lands, a pause, then the fix."
+is_not = "A beat, which is a written run of sentences on one idea; a timed beat, which records its start and end; and a pause, which is the silence after it."
+mistake = "Sentences run straight into one another with no pause after a completed idea."
+checked_today = "Partly checked: unpaused checks pauses overall and beat length is capped, but a missing pause after an important point can pass."
+retires = []
+from = "Adapted from Mayer's segmenting principle: the film inserts pauses between segments but does not provide learner-controlled progression."
+from_checked = true
+where = { today = "beat; rests check (film/checked.py:180, film/story.py:527)" }
+candidates = []
+
+[[entry]]
+id = "transient-information-effect"
+term = "transient information effect"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 4
+section = "qualities-craft"
+order = 97
+links = []
+is = "Spoken words are gone the moment they are said, so the visual picture has to hold what the viewer needs next: the first address stays written on its server."
+is_not = "Segmenting, which adds pauses between ideas rather than keeping earlier facts visible on screen."
+mistake = "Information needed for a later step is only spoken or briefly flashed and disappears from view."
+checked_today = "Asked only in the chapter prompt; no check requires information needed later to stay written."
+retires = []
+from = "Cognitive load research · Leahy and Sweller"
+from_checked = false
+where = { today = "Let it breathe; rate and stretch checks (film/prompts/chapter.md:34,44)" }
+candidates = []
+
+[[entry]]
+id = "apprehension-principle"
+term = "apprehension principle"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 4
+section = "qualities-craft"
+order = 98
+links = []
+is = "The representation can be readily and accurately perceived and understood."
+is_not = "Congruence principle, which requires the representation's structure and content to correspond to the intended understanding. Staging, which keeps competing changes out of the same moment."
+mistake = "Several changes happen at once or flash past too quickly for the eye to follow."
+checked_today = "Partly checked: direction limits and movers catch some overload, but several fast movements can pass."
+retires = []
+from = "Research on animation · Tversky and colleagues"
+from_checked = true
+where = { today = "mostly still; busy check (film/story.py:614, film/checked.py:387)" }
+candidates = []
+
+[[entry]]
+id = "congruence-principle"
+term = "congruence principle"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 5
+section = "qualities-craft"
+order = 99
+links = []
+is = "The representation's structure and content correspond to the understanding the viewer should form."
+is_not = "Apprehension principle, which requires the representation to be readily and accurately perceived and understood rather than matching the intended understanding's structure. Object constancy, which governs whether a moving thing keeps its identity."
+mistake = "Generic shapes or movement paths contradict how the real mechanism works."
+checked_today = "No check requires a shape or motion path to match how the real mechanism works."
+retires = []
+from = "Research on animation · Barbara Tversky and colleagues"
+from_checked = true
+where = { today = "The picture is the explanation; never generic boxes (film/story.py:403 checks targets only)" }
+candidates = []
+
+[[entry]]
+id = "object-constancy"
+term = "object constancy"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 5
+section = "qualities-craft"
+order = 100
+links = []
+is = "A thing that persists stays the same thing through a change: the key slides into its slot, and no new key pops up there."
+is_not = "Congruence principle, which requires the representation's structure and content to match the intended understanding rather than tracking one object's identity."
+mistake = "A persistent thing vanishes in one place and pops in as a copy elsewhere with no continuous move."
+checked_today = "Partly checked: diagram_clash catches overlapping hide and show inside one diagram, but swaps elsewhere can pass."
+retires = []
+from = "Interface animation · Robertson, Card and Mackinlay"
+from_checked = false
+where = { today = "keeps identity; -> move (film/pictures/figure.py:612, film/lint.py:702)" }
+candidates = []
+
+[[entry]]
+id = "worked-example-effect"
+term = "worked-example effect"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 6
+section = "qualities-craft"
+order = 101
+links = []
+is = "The worked-example effect is the learning advantage novices can gain from studying worked solutions rather than solving equivalent problems unaided."
+is_not = "A worked example (the plan's X line), which is the written text carrying one concrete case in a specific film."
+mistake = "Abstract placeholders like N or server 1 stand in for concrete values, or steps are skipped."
+checked_today = "Partly checked: the X line must contain a digit, but abstract names and skipped steps can still pass."
+note = "In a film, this is applied by walking through one small real case with every step shown, such as two keys that both land in slot two."
+retires = []
+from = "Cognitive load research · Sweller and Cooper"
+from_checked = true
+where = { today = "plan X line; the one example (film/story.py:260, film/prompts/plan.md:8)" }
+frame = { id = "worked-example" }
+candidates = []
+
+[[entry]]
+id = "coherence-principle"
+term = "coherence principle"
+kind = "quality"
+context = "judging"
+status = "decided"
+principle = 7
+section = "qualities-craft"
+order = 102
+links = ["diagram"]
+is = "Leave out whatever doesn't teach, whether or not it is decorative: no decorative grid behind a diagram that measures nothing."
+is_not = "Coherence, which is principle 7 on the scorecard; coherence principle is the one craft quality filed under that principle. Focus plus context, which keeps useful teaching context dimmed rather than removing it as decoration."
+mistake = "Decorative grids, clouds, icons or extra titles clutter the frame without teaching the mechanism."
+checked_today = "Partly checked: unused cast members and some crowded diagrams are caught, but decoration inside a used drawing can pass."
+retires = []
+from = "Learning research · Richard Mayer"
+from_checked = false
+where = { today = "Everything on screen means something; clean (film/story.py:689, film/checked.py:578)" }
+candidates = []
+
+# =============================================================================
+# FAULTS — THE 32 FAULT IDS
+# =============================================================================
+
+[[entry]]
+id = "fault-unread"
+term = "unread"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "signaling"
+section = "faults-attention"
+order = 103
+links = ["part", "light"]
+is = "A part selected by light is not wholly visible at full strength for the required reading time."
+is_not = "The unsaid fault, which reports a member named in a sentence left dimmed instead of lit."
+retires = ["read (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "read (film/lint.py:222)" }
+candidates = []
+
+[[entry]]
+id = "fault-unsaid"
+term = "unsaid"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "signaling"
+section = "faults-attention"
+order = 104
+links = ["member", "sentence", "dimmed", "lit"]
+is = "A member named in a sentence is left dimmed instead of lit."
+is_not = "The unread fault, which reports a part selected by light that is not wholly visible at full strength for the required reading time."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unsaid (film/lint.py:654)" }
+candidates = []
+
+[[entry]]
+id = "fault-movers"
+term = "movers"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-attention"
+order = 105
+links = ["frame", "camera"]
+is = "Separated instances move in at least half the frames of a one-second interval while the camera holds and those instances occupy less than half the drawn area."
+is_not = "The busy fault, which counts how much of a chapter's spoken frames contain motion."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "movers (film/checked.py:387)" }
+candidates = []
+
+[[entry]]
+id = "fault-busy"
+term = "busy"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-attention"
+order = 106
+links = ["chapter", "frame"]
+is = "More than thirty percent of a chapter's spoken frames contain motion."
+is_not = "The movers fault, which reports separated objects moving across a one-second hold while occupying less than half the drawn area."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "busy (film/lint.py:586)" }
+candidates = []
+
+[[entry]]
+id = "fault-arrives"
+term = "arrives"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-attention"
+order = 107
+links = ["instance", "camera"]
+is = "An instance enters or moves into another while the camera moves, except for an entrance the camera is moving toward to reveal."
+is_not = "The early fault, which reports the camera setting off toward an instance too long before that instance begins to enter. The moving_under_close fault, which reports a member moving while the camera holds a close view."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "arrives (film/lint.py:397)" }
+candidates = []
+
+[[entry]]
+id = "fault-moving-under-close"
+term = "moving_under_close"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-attention"
+order = 108
+links = ["member", "camera", "close-view"]
+is = "A member moves while the camera holds a close view."
+is_not = "The glide fault, which reports a member beginning to glide during a spoken sentence in a close view when not already reported as moving_under_close. A hold, which is a stretch where the picture is kept still while the voice may speak."
+retires = ["held (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "held (film/lint.py:451)" }
+candidates = []
+
+[[entry]]
+id = "fault-glide"
+term = "glide"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-attention"
+order = 109
+links = ["member", "spoken", "sentence", "close-view", "fault-moving-under-close"]
+is = "A member begins to glide during a spoken sentence while visible in a close view, unless already reported as moving_under_close."
+is_not = "The moving_under_close fault, which reports a member moving while the camera holds a close view. The swerve fault, which flags a camera shift that changes course before settling."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "glide (film/lint.py:451)" }
+candidates = []
+
+[[entry]]
+id = "fault-double-move"
+term = "double_move"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-timing"
+order = 110
+links = ["camera", "sentence"]
+is = "More than one camera shift happens within a single sentence."
+is_not = "The movers fault, which reports separated objects moving while the camera holds rather than multiple camera shifts in one sentence."
+retires = ["moves (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "moves (film/lint.py:347)" }
+candidates = []
+
+[[entry]]
+id = "fault-swerve"
+term = "swerve"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-timing"
+order = 111
+links = ["camera"]
+is = "A camera shift changes course before settling."
+is_not = "The out_and_back fault, which flags the camera pulling out and immediately returning to the same close view."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "swerve (film/lint.py:347)" }
+candidates = []
+
+[[entry]]
+id = "fault-out-and-back"
+term = "out_and_back"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "staging"
+section = "faults-timing"
+order = 112
+links = ["camera", "close-view"]
+is = "The camera pulls out and immediately returns to the same close view."
+is_not = "The swerve fault, which flags a camera changing course mid-move."
+retires = ["back (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "back (film/lint.py:347)" }
+candidates = []
+
+[[entry]]
+id = "fault-late"
+term = "late"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-timing"
+order = 113
+links = ["timed-direction", "spoken", "sentence"]
+is = "A timed direction's completed result is visible for less than half the interval from 30% to 95% through its spoken sentence."
+is_not = "The overrun fault, which flags a timed direction continuing past the start of the next sentence. The early fault, which reports the camera setting off toward an instance too long before that instance begins to enter."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "late (film/checked.py:521)" }
+candidates = []
+
+[[entry]]
+id = "fault-overrun"
+term = "overrun"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-timing"
+order = 115
+links = ["timed-direction", "sentence"]
+is = "A timed direction continues past the start of the next sentence."
+is_not = "The late fault, which reports a timed direction whose completed result is visible for less than half the interval from 30% to 95% through its spoken sentence."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "overrun (film/lint.py:615)" }
+candidates = []
+
+[[entry]]
+id = "fault-early"
+term = "early"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-timing"
+order = 114
+links = ["camera", "instance"]
+is = "The camera sets off toward an instance too long before that instance begins to enter."
+is_not = "The arrives fault, which reports an instance entering or moving into another while the camera moves. The late fault, which reports a timed direction whose completed result is visible for too little of its spoken sentence."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "early (film/lint.py:397)" }
+candidates = []
+
+[[entry]]
+id = "fault-cut-short"
+term = "cut_short"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-timing"
+order = 116
+links = ["close-view", "sentence"]
+is = "A close view leaves its subject before the sentence finishes."
+is_not = "The overrun fault, which flags a timed direction running past its sentence into the next."
+retires = ["close (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "close (film/lint.py:303)" }
+candidates = []
+
+[[entry]]
+id = "fault-frozen"
+term = "frozen"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-timing"
+order = 117
+links = ["voice"]
+is = "The visual picture stays unchanged for too long while the voice keeps speaking."
+is_not = "The dead_air fault, which flags excessive silence with no visual change. A still, which is a diagnostic image of a sentence's completed visual result."
+retires = ["still (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "still (film/checked.py:355)" }
+candidates = []
+
+[[entry]]
+id = "fault-repeat"
+term = "repeat"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "narration"
+section = "faults-narration"
+order = 118
+links = ["film"]
+is = "Too high a proportion of eight-word sequences repeats wording used earlier in the film."
+is_not = "The wrong_word_count fault, which flags a chapter whose spoken word count is out of bounds."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "repeat (film/checked.py:244)" }
+candidates = []
+
+[[entry]]
+id = "fault-early-term"
+term = "early_term"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "introduce-before-use"
+section = "faults-narration"
+order = 119
+links = ["term", "chapter", "sentence"]
+is = "A term owned by a chapter is displayed on screen before the sentence that introduces it."
+is_not = "The unseen fault, which reports a window used in directions that is never shown whole and still in the film. A term, which is the subject word itself."
+retires = ["term (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "term (film/checked.py:421)" }
+candidates = []
+
+[[entry]]
+id = "fault-unseen"
+term = "unseen"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "introduce-before-use"
+section = "faults-narration"
+order = 120
+links = ["window", "direction", "film"]
+is = "A window used in directions is never shown whole and still in the film."
+is_not = "The early_term fault, which flags a declared term displayed before its introduction."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unseen (film/checked.py:494)" }
+candidates = []
+
+[[entry]]
+id = "fault-unpaused"
+term = "unpaused"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "segmenting"
+section = "faults-narration"
+order = 121
+links = ["pause", "sentence", "beat"]
+is = "Pauses between sentences and beats are too few or too brief."
+is_not = "The dead_air fault, which flags a silent stretch with no visual change longer than the permitted interval."
+retires = ["rests (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "rests (film/checked.py:180)" }
+candidates = []
+
+[[entry]]
+id = "fault-dead-air"
+term = "dead_air"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "segmenting"
+section = "faults-narration"
+order = 122
+links = []
+is = "A pause with no visual change runs longer than the permitted duration."
+is_not = "The unpaused fault, which flags too little pause time. The frozen fault, which flags an unchanged visual picture during speech."
+retires = ["dead (fault id)"]
+from = "Adapted from broadcasting's unintended silence, narrowed here to excessive silence without visual change."
+from_checked = false
+where = { today = "dead (film/checked.py:333)" }
+candidates = []
+
+[[entry]]
+id = "fault-crowded"
+term = "crowded"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "coherence-principle"
+section = "faults-layout"
+order = 128
+links = ["diagram", "part"]
+is = "Too many unrelated previously revealed diagram parts are left lit at once."
+is_not = "The piled fault, which flags members overlapping on the stage."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "crowded (film/checked.py:578)" }
+candidates = []
+
+[[entry]]
+id = "fault-too-fast"
+term = "too_fast"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "breath"
+section = "faults-narration"
+order = 123
+links = []
+is = "Average speaking pace exceeds the permitted maximum."
+is_not = "The rushed fault, which reports a fifteen-word run spoken above the permitted pace rather than overall average speaking pace."
+retires = ["rate (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "rate (film/checked.py:155)" }
+candidates = []
+
+[[entry]]
+id = "fault-rushed"
+term = "rushed"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "breath"
+section = "faults-narration"
+order = 124
+links = ["pause"]
+is = "A fifteen-word run is spoken above the permitted pace, counting each intervening pause only up to a quarter second."
+is_not = "The too_fast fault, which reports overall average speaking pace above the permitted maximum rather than a single fifteen-word run."
+retires = ["stretch (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "stretch (film/checked.py:155)" }
+candidates = []
+
+[[entry]]
+id = "fault-wrong-length"
+term = "wrong_length"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "breath"
+section = "faults-narration"
+order = 125
+links = ["film"]
+is = "A film's duration or spoken word count falls below the minimum for its requested number of minutes."
+is_not = "The wrong_word_count fault, which checks a single chapter's spoken word count against its target chapter range rather than the film-wide minimum for duration and word count."
+retires = ["length (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "length (film/checked.py:204)" }
+candidates = []
+
+[[entry]]
+id = "fault-wrong-word-count"
+term = "wrong_word_count"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "breath"
+section = "faults-narration"
+order = 126
+links = ["chapter"]
+is = "A chapter's spoken word count falls outside its target range."
+is_not = "The wrong_length fault, which checks the whole film's duration and spoken word count against the minimum for its requested minutes rather than one chapter's word-count range."
+retires = ["words (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "words (film/lint.py:689)" }
+candidates = []
+
+[[entry]]
+id = "fault-empty"
+term = "empty"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-layout"
+order = 127
+links = ["frame"]
+is = "A frame is empty during speech."
+is_not = "The unfilled fault, which reports staged members occupying too little of a non-empty frame."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "empty (film/checked.py:219)" }
+candidates = []
+
+[[entry]]
+id = "fault-tiny"
+term = "tiny"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 129
+links = ["member", "window"]
+is = "A stationary member at its own position falls below the minimum size, or text outside windows falls below the minimum text size."
+is_not = "The small fault, which reports window text below the minimum size while its sentence reads it."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "tiny (film/lint.py:487)" }
+candidates = []
+
+[[entry]]
+id = "fault-small"
+term = "small"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 130
+links = ["window", "sentence"]
+is = "Window text falls below the minimum size while its sentence reads it."
+is_not = "The tiny fault, which reports a stationary member at its own position below the minimum size, or text outside windows below the minimum text size."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "small (film/lint.py:511)" }
+candidates = []
+
+[[entry]]
+id = "fault-piled"
+term = "piled"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 131
+links = ["member", "stage"]
+is = "Two or more members overlap on the stage."
+is_not = "The crowded fault, which flags too many bright unrelated parts in a diagram."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "piled (film/lint.py:538)" }
+candidates = []
+
+[[entry]]
+id = "fault-unfilled"
+term = "unfilled"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 132
+links = ["member", "frame"]
+is = "The staged members occupy too little of the frame."
+is_not = "The empty fault, which reports an empty frame during speech."
+retires = ["fill (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "fill (film/lint.py:559)" }
+candidates = []
+
+[[entry]]
+id = "fault-wrong-style"
+term = "wrong_style"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 133
+links = ["drawing", "film", "look"]
+is = "A drawing's stroke or surface style does not match the film's look."
+is_not = "The tiny and small faults, which check member size and text size rather than drawing style."
+retires = ["manner (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "manner (film/score.py:33)" }
+candidates = []
+
+[[entry]]
+id = "fault-diagram-clash"
+term = "diagram_clash"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 134
+links = ["diagram", "show", "hide", "direction", "fault"]
+is = "Structural or timing conflicts occur inside a diagram, such as overlapping show and hide directions; this bundles several faults to be split later."
+is_not = "The crowded fault, which flags too many unrelated parts left bright. A diagram, which is the full-frame visual picture itself."
+retires = ["figure (fault id)"]
+from = "plain"
+from_checked = false
+where = { today = "figure (film/pictures/figure.py:612, film/lint.py:702)" }
+candidates = []
+
+[[entry]]
+id = "fault-unreadable-text"
+term = "unreadable_text"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-layout"
+order = 164
+links = ["floor", "shortfall", "stage", "diagram"]
+is = "Text on the stage or in a diagram is below the film's floor, overlaps other text, sits across an edge or gradient, lacks contrast, or leaves the frame."
+is_not = "The tiny fault, which checks legacy member and text sizes after staging. The unreadable QC fault, which a language model reports from rendered frames."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unreadable_text (film/story.py:187, film/score.py:88)" }
+candidates = []
+
+[[entry]]
+id = "fault-lit-hidden-part"
+term = "lit_hidden_part"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-sync"
+order = 165
+links = ["light", "part", "timeline"]
+is = "A direction lights a drawing part that is hidden or absent at that moment on the staged timeline."
+is_not = "The hidden_target fault, which reports moving or linking to a hidden or absent target."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "lit_hidden_part (film/story.py:144, film/score.py:81)" }
+candidates = []
+
+[[entry]]
+id = "fault-hidden-target"
+term = "hidden_target"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-sync"
+order = 166
+links = ["move", "link", "part", "member"]
+is = "A direction moves or links to a drawing part or member that is hidden or absent at that moment on the staged timeline."
+is_not = "The lit_hidden_part fault, which reports lighting a hidden drawing part."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "hidden_target (film/story.py:138, film/score.py:82)" }
+candidates = []
+
+[[entry]]
+id = "fault-lit-empty-label"
+term = "lit_empty_label"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-sync"
+order = 167
+links = ["light", "label-area", "part"]
+is = "A direction lights a member's label part or an empty text container (bracket, pill, rounded box or tag) that holds no words at that moment."
+is_not = "The wordless_label and wordless_part faults, which report unlit empty labels or text-shaped parts."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "lit_empty_label (film/story.py:143, film/sync.py:13, film/score.py:83)" }
+candidates = []
+
+[[entry]]
+id = "fault-unshown-value"
+term = "unshown_value"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-sync"
+order = 168
+links = ["sentence", "value", "lint-only"]
+is = "A sentence speaks a figure or spelled-out decimal that does not appear visibly on screen as an equivalent quantity during that sentence (refusal for written figures and spelled-out decimals; lint only for number words and single digits)."
+is_not = "The named_offscreen fault, which reports a member's standing name spoken while off screen. The unshown QC fault, which covers any spoken idea missing from rendered frames."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unshown_value (film/sync.py:8, film/story.py:191)" }
+candidates = []
+
+[[entry]]
+id = "fault-named-offscreen"
+term = "named_offscreen"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "temporal-contiguity"
+section = "faults-sync"
+order = 169
+links = ["sentence", "standing-name", "member"]
+is = "A sentence speaks a member's standing name while neither that member nor its name appears visibly on screen during that sentence."
+is_not = "The unshown_value fault, which checks spoken numbers rather than cast members' standing names."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "named_offscreen (film/sync.py:11, film/story.py:160)" }
+candidates = []
+
+[[entry]]
+id = "fault-shown-unnamed"
+term = "shown_unnamed"
+kind = "fault"
+context = "judging"
+status = "decided"
+quality = "introduce-before-use"
+section = "faults-sync"
+order = 170
+links = ["standing-name", "part", "value", "lint-only"]
+is = "A standing-named member, a value-carrying hidden part, or a displayed value appears on screen before the narration first names it (lint only)."
+is_not = "The early_term fault, which flags a declared subject term shown before its introduction sentence."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "shown_unnamed (film/sync.py:16,86)" }
+candidates = []
+
+[[entry]]
+id = "fault-wordless-part"
+term = "wordless_part"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-sync"
+order = 171
+links = ["drawing", "diagram", "part", "lint-only"]
+is = "A visible drawing or diagram part shaped to hold words never holds words or a value anywhere in the film (lint only)."
+is_not = "The lit_empty_label fault, which refuses lighting an empty text container. The wordless_label fault, which checks a drawing's declared label."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "wordless_part (film/sync.py:18,87)" }
+candidates = []
+
+[[entry]]
+id = "fault-wordless-label"
+term = "wordless_label"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-sync"
+order = 172
+links = ["drawing", "label-area", "lint-only"]
+is = "A drawing member whose drawing declares a label is visible for a whole sentence while its label shows no words (currently lint only)."
+is_not = "The lit_empty_label fault, which refuses lighting an empty label. The wordless_part fault, which checks non-label text-shaped parts."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "wordless_label (film/sync.py:20, film/story.py:198)" }
+candidates = []
+
+# =============================================================================
+# FAULTS — THE 6 QC FAULT CATEGORIES
+# =============================================================================
+
+[[entry]]
+id = "qc-unshown"
+term = "unshown"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "sync"
+section = "faults-qc"
+order = 173
+links = ["qc", "qc-fault", "sentence"]
+is = "QC fault: the sentence names or describes something the rendered picture does not show while it is spoken, or the picture shows something else."
+is_not = "The unshown_value check, which runs code to match spoken numbers against staged text."
+retires = ["not_shown"]
+from = "plain"
+from_checked = false
+where = { today = "unshown (film/qc.py:64, film/prompts/qc.md:5)" }
+candidates = []
+
+[[entry]]
+id = "qc-wordless"
+term = "wordless"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-qc"
+order = 174
+links = ["qc", "qc-fault", "label-area"]
+is = "QC fault: a box, label or field in the rendered frame that should hold words stands empty."
+is_not = "The wordless_part and wordless_label checks, which inspect the staged timeline in code."
+retires = ["empty_words"]
+from = "plain"
+from_checked = false
+where = { today = "wordless (film/qc.py:65, film/prompts/qc.md:6)" }
+candidates = []
+
+[[entry]]
+id = "qc-unreadable"
+term = "unreadable"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "palette"
+section = "faults-qc"
+order = 175
+links = ["qc", "qc-fault", "floor"]
+is = "QC fault: text or shapes in the rendered frame overlap, are cut off, or are too small to read on a phone."
+is_not = "The unreadable_text check, which checks staged geometry in code before rendering."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "unreadable (film/qc.py:66, film/prompts/qc.md:7)" }
+candidates = []
+
+[[entry]]
+id = "qc-mistimed"
+term = "mistimed"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "sync"
+section = "faults-qc"
+order = 176
+links = ["qc", "qc-fault", "sentence"]
+is = "QC fault: the rendered picture changes too early or too late for the spoken words, or contradicts them."
+is_not = "The late and overrun checks, which measure timed-direction intervals on the timeline in code."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "mistimed (film/qc.py:67, film/prompts/qc.md:8)" }
+candidates = []
+
+[[entry]]
+id = "qc-empty-frame"
+term = "empty_frame"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "picture"
+section = "faults-qc"
+order = 177
+links = ["qc", "qc-fault", "frame"]
+is = "QC fault: the subject is missing or so small in the rendered frame that the viewer cannot identify or follow what the sentence explains."
+is_not = "The empty check, which fires only on a literally blank screen under 0.3% inked pixels across speech."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "empty_frame (film/qc.py:68, film/prompts/qc.md:9)" }
+candidates = []
+
+[[entry]]
+id = "qc-misspoken"
+term = "misspoken"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "narration"
+section = "faults-qc"
+order = 178
+links = ["qc", "listener", "qc-fault", "sound"]
+is = "QC fault (listener only): a word in the chapter's video audio is mispronounced or wrongly stressed, a pause is odd, or a sentence is cut off."
+is_not = "The unsayable refusal, which catches known bad notation in written text before speech."
+retires = ["voice (as a QC fault category)"]
+from = "plain"
+from_checked = false
+where = { today = "misspoken (film/qc.py:69, film/prompts/qc.md:10)" }
+candidates = []
