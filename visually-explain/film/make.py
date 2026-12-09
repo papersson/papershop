@@ -2017,8 +2017,45 @@ async def _look_loop_chapter(
             else frozenset()
         )
 
+        def _should_restore_plan(plan_changed_flag: bool) -> bool:
+            return (
+                plan_changed_flag
+                or (not concurrent_chapters and film.plan is not prev_plan)
+                or (prev_plan is not None and len(prev_plan.heads) == 1)
+            )
+
+        def _restore_state(restore_plan_flag: bool) -> None:
+            if prev_plan is not None and restore_plan_flag:
+                film.plan = prev_plan
+            if prev_ready is not None:
+                film.chapter_ready[n] = prev_ready
+            else:
+                film.chapter_ready.pop(n, None)
+            if prev_sizes is not None:
+                film.chapter_sizes[n] = prev_sizes
+            else:
+                film.chapter_sizes.pop(n, None)
+            if prev_shortfalls is not None:
+                film.chapter_shortfalls[n] = prev_shortfalls
+            else:
+                film.chapter_shortfalls.pop(n, None)
+            if prev_staged is not None:
+                film.chapter_staged[n] = prev_staged
+            else:
+                film.chapter_staged.pop(n, None)
+
+        def _restore_sync(plan_changed_flag: bool) -> None:
+            restore_plan_flag = _should_restore_plan(plan_changed_flag)
+            film.f.restore_chapter(
+                snap,
+                restore_plan=restore_plan_flag,
+                restore_cast=True,
+                keep_cast=keep_cast,
+            )
+            _restore_state(restore_plan_flag)
+
         async def _restore(plan_changed_flag: bool) -> None:
-            restore_plan_flag = plan_changed_flag or (prev_plan is not None and len(prev_plan.heads) == 1)
+            restore_plan_flag = _should_restore_plan(plan_changed_flag)
             await asyncio.to_thread(
                 film.f.restore_chapter,
                 snap,
@@ -2026,19 +2063,12 @@ async def _look_loop_chapter(
                 restore_cast=True,
                 keep_cast=keep_cast,
             )
-            if prev_plan is not None and restore_plan_flag:
-                film.plan = prev_plan
-            if prev_ready is not None:
-                film.chapter_ready[n] = prev_ready
-            if prev_sizes is not None:
-                film.chapter_sizes[n] = prev_sizes
-            if prev_shortfalls is not None:
-                film.chapter_shortfalls[n] = prev_shortfalls
-            if prev_staged is not None:
-                film.chapter_staged[n] = prev_staged
+            _restore_state(restore_plan_flag)
 
         plan_changed = False
         redo_err: list[BaseException] = []
+        t_redo: asyncio.Task[tuple[story.Chapter, folder.ChapterRef] | None] | None = None
+        t_next_look: asyncio.Task[looker.Look] | None = None
 
         async def _do_redo(note_arg: str = round_note) -> tuple[story.Chapter, folder.ChapterRef] | None:
             nonlocal plan_changed
@@ -2083,82 +2113,95 @@ async def _look_loop_chapter(
                 redo_err.append(exc)
                 return None
 
-        redo_t0 = time.monotonic()
-        t_redo: asyncio.Task[tuple[story.Chapter, folder.ChapterRef] | None] = film.start_step(
-            f"ch{n} redo {round_idx}",
-            _do_redo,
-            [last_step],
-            meta={"cached": False, "reason": f"look round {round_idx} rewrite"},
-        )
-        redo_res = await t_redo
-        if redo_res is None:
-            await _restore(plan_changed)
-            why = _first(redo_err[0]) if redo_err else "rewrite failed"
-            rec_skip = looker.Look(
-                chapter=n,
-                round=round_idx + 1,
-                looker="rewrite",
-                seconds=round(time.monotonic() - redo_t0, 3),
-                faults=(),
-                clean=(),
-                notes_sent=(),
-                kept=False,
-                error=why,
+        try:
+            redo_t0 = time.monotonic()
+            t_redo = film.start_step(
+                f"ch{n} redo {round_idx}",
+                _do_redo,
+                [last_step],
+                meta={"cached": False, "reason": f"look round {round_idx} rewrite"},
             )
-            chapter_looks.append(rec_skip)
-            await asyncio.to_thread(looker.record_and_standing, film.f, [rec_skip])
-            say(f"look: chapter {n} round {round_idx} rewrite not kept ({why}); chapter stayed as it was")
-            last_step = t_redo
-            break
-        new_ch, new_ref = redo_res
-
-        next_round = round_idx + 1
-        tl_next, draw_next, sp_next = await _staged_for_look(film, n, new_ch)
-        t_next_look: asyncio.Task[looker.Look] = film.start_step(
-            f"ch{n} look {next_round}",
-            lambda: _inspect_chapter_async(
-                film,
-                new_ch,
-                tl_next,
-                draw_next,
-                sp_next,
-                request=request,
-                audience=audience,
-                round_n=next_round,
-                listen=listen,
-                agy_bin=agy_bin,
-            ),
-            [t_redo],
-            meta={"cached": False, "reason": f"look round {next_round}"},
-        )
-        after_look = await t_next_look
-        last_step = t_next_look
-
-        if not looker.should_keep(cur_look, after_look):
-            await _restore(plan_changed)
-            cur_ch, cur_ref = prev_ch, prev_ref
-            rec_after = dataclasses.replace(after_look, notes_sent=(), kept=False)
-            chapter_looks.append(rec_after)
-            await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
-            if not after_look.ok:
-                say(f"look: chapter {n} round {round_idx} look failed ({after_look.error}); restored previous version")
-            elif cur_look.complete and not after_look.complete:
-                say(f"look: chapter {n} round {round_idx} look incomplete; restored previous version")
-            else:
-                say(
-                    f"look: chapter {n} round {round_idx} had {after_look.sure_count} sure faults "
-                    f"(was {cur_look.sure_count}); restored previous version"
+            redo_res = await t_redo
+            if redo_res is None:
+                await _restore(plan_changed)
+                why = _first(redo_err[0]) if redo_err else "rewrite failed"
+                rec_skip = looker.Look(
+                    chapter=n,
+                    round=round_idx + 1,
+                    looker="rewrite",
+                    seconds=round(time.monotonic() - redo_t0, 3),
+                    faults=(),
+                    clean=(),
+                    notes_sent=(),
+                    kept=False,
+                    error=why,
                 )
-            break
+                chapter_looks.append(rec_skip)
+                await asyncio.to_thread(looker.record_and_standing, film.f, [rec_skip])
+                say(f"look: chapter {n} round {round_idx} rewrite not kept ({why}); chapter stayed as it was")
+                last_step = t_redo
+                break
+            new_ch, new_ref = redo_res
+
+            next_round = round_idx + 1
+            tl_next, draw_next, sp_next = await _staged_for_look(film, n, new_ch)
+            t_next_look = film.start_step(
+                f"ch{n} look {next_round}",
+                lambda: _inspect_chapter_async(
+                    film,
+                    new_ch,
+                    tl_next,
+                    draw_next,
+                    sp_next,
+                    request=request,
+                    audience=audience,
+                    round_n=next_round,
+                    listen=listen,
+                    agy_bin=agy_bin,
+                ),
+                [t_redo],
+                meta={"cached": False, "reason": f"look round {next_round}"},
+            )
+            after_look = await t_next_look
+            last_step = t_next_look
+
+            if not looker.should_keep(cur_look, after_look):
+                await _restore(plan_changed)
+                cur_ch, cur_ref = prev_ch, prev_ref
+                rec_after = dataclasses.replace(after_look, notes_sent=(), kept=False)
+                chapter_looks.append(rec_after)
+                await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
+                if not after_look.ok:
+                    say(f"look: chapter {n} round {round_idx} look failed ({after_look.error}); restored previous version")
+                elif cur_look.complete and not after_look.complete:
+                    say(f"look: chapter {n} round {round_idx} look incomplete; restored previous version")
+                else:
+                    say(
+                        f"look: chapter {n} round {round_idx} had {after_look.sure_count} sure faults "
+                        f"(was {cur_look.sure_count}); restored previous version"
+                    )
+                break
+
+            more_rounds = round_idx < max_rounds
+            next_notes = looker.selected_notes(after_look) if more_rounds else ()
+            next_note_text = looker.notes_for(after_look) if more_rounds else None
+            rec_after = dataclasses.replace(after_look, notes_sent=next_notes, kept=True)
+            await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
+        except BaseException:
+            try:
+                if t_redo is not None and not t_redo.done():
+                    t_redo.cancel()
+                    await asyncio.gather(t_redo, return_exceptions=True)
+                if t_next_look is not None and not t_next_look.done():
+                    t_next_look.cancel()
+                    await asyncio.gather(t_next_look, return_exceptions=True)
+            finally:
+                _restore_sync(plan_changed)
+            raise
 
         cur_ch, cur_ref = new_ch, new_ref
         changed = True
-        more_rounds = round_idx < max_rounds
-        next_notes = looker.selected_notes(after_look) if more_rounds else ()
-        next_note_text = looker.notes_for(after_look) if more_rounds else None
-        rec_after = dataclasses.replace(after_look, notes_sent=next_notes, kept=True)
         chapter_looks.append(rec_after)
-        await asyncio.to_thread(looker.record_and_standing, film.f, [rec_after])
         cur_look = rec_after
         note_text = next_note_text
         if note_text is None:
@@ -2348,6 +2391,7 @@ async def make(
             all_run_looks: list[looker.Look] = []
             final_steps: list[object] | None = None
             t_without_looks: float | None = None
+            any_look_changed = False
 
             if looks == 0:
                 if film.voice.is_local or len(tasks) == 1:
@@ -2439,34 +2483,46 @@ async def make(
                         lt.cancel()
                     track_task.cancel()
                     announce_task.cancel()
+                    await asyncio.gather(*look_tasks, track_task, announce_task, return_exceptions=True)
                     raise
                 t_without_looks = renders_done_at[0] if renders_done_at else time.monotonic()
                 done = [(ch_f, ref_f) for ch_f, ref_f, _, _, _ in look_results]
                 final_steps = [step_f for _, _, _, step_f, _ in look_results]
+                any_look_changed = any(ch_changed for _, _, _, _, ch_changed in look_results)
                 for _, _, ch_lks, _, _ in look_results:
                     all_run_looks.extend(ch_lks)
 
-            if len(done) > 1 and film.plan.screens:
+            if len(done) > 1 and (film.plan.screens or any_look_changed):
                 film.every = tuple(c for ch, _ in done for s in ch.sentences for c in s.changes)
                 film.window_sizes = window_sizes(film.plan, film.every)
-                stale = [
-                    (n, ch)
-                    for n, (ch, _) in enumerate(done, 1)
-                    if any(
-                        film.window_sizes.get(sid) != film.chapter_sizes.get(n, {}).get(sid)
-                        for sid in (story.named(ch) & set(film.plan.screens))
-                    )
-                ]
-                if stale:
+                if any_look_changed:
                     refreshed = await asyncio.gather(*(
                         _produce_chapter(
                             film, n, ch, *film.chapter_ready[n], film.window_sizes,
-                            record_steps=(looks == 0),
+                            record_steps=False,
                         )
-                        for n, ch in stale
+                        for n, (ch, _) in enumerate(done, 1)
                     ))
-                    for (n, ch), entry in zip(stale, refreshed):
-                        done[n - 1] = (ch, entry)
+                    done = [(ch, entry) for (ch, _), entry in zip(done, refreshed)]
+                else:
+                    stale = [
+                        (n, ch)
+                        for n, (ch, _) in enumerate(done, 1)
+                        if any(
+                            film.window_sizes.get(sid) != film.chapter_sizes.get(n, {}).get(sid)
+                            for sid in (story.named(ch) & set(film.plan.screens))
+                        )
+                    ]
+                    if stale:
+                        refreshed = await asyncio.gather(*(
+                            _produce_chapter(
+                                film, n, ch, *film.chapter_ready[n], film.window_sizes,
+                                record_steps=(looks == 0),
+                            )
+                            for n, ch in stale
+                        ))
+                        for (n, ch), entry in zip(stale, refreshed):
+                            done[n - 1] = (ch, entry)
             if len(done) > 1:
                 try:
                     story.check_cast(film.plan, [story.named(ch) for ch, _ in done])
@@ -3200,26 +3256,24 @@ async def redo(
                     concurrent_chapters=False,
                 )
                 done[n - 1] = (final_ch, final_ref)
-                if changed and film.plan.screens and len(done) > 1:
-                    film.every = tuple(c for ch_i, _ in done for s in ch_i.sentences for c in s.changes)
+                if changed:
+                    film.every = tuple(
+                        c for ch_i, _ in done
+                        for s in ch_i.sentences
+                        for c in s.changes
+                    )
                     film.window_sizes = window_sizes(film.plan, film.every)
-                    stale = [
-                        (k, ch_k)
-                        for k, (ch_k, _) in enumerate(done, 1)
-                        if any(
-                            film.window_sizes.get(sid) != film.chapter_sizes.get(k, {}).get(sid)
-                            for sid in (story.named(ch_k) & set(film.plan.screens))
+                    refreshed = await asyncio.gather(*(
+                        _produce_chapter(
+                            film, k, ch_k, *film.chapter_ready[k],
+                            film.window_sizes, record_steps=False,
                         )
+                        for k, (ch_k, _) in enumerate(done, 1)
+                    ))
+                    done = [
+                        (ch_k, entry)
+                        for (ch_k, _), entry in zip(done, refreshed)
                     ]
-                    if stale:
-                        refreshed = await asyncio.gather(*(
-                            _produce_chapter(
-                                film, k, ch_k, *film.chapter_ready[k], film.window_sizes, record_steps=False,
-                            )
-                            for k, ch_k in stale
-                        ))
-                        for (k, ch_k), entry in zip(stale, refreshed):
-                            done[k - 1] = (ch_k, entry)
                 final_steps: list[object] = [
                     last_look_step if k == n else film.file_steps[k]
                     for k in range(1, len(done) + 1)

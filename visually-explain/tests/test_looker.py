@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -1833,3 +1834,295 @@ def test_make_look_rewrite_allows_three_repairs_and_rejects_fourth_refusal(monke
     assert len(sf_proc.prompts) == 3
     assert recorded[-1][0] is True and recorded[-1][1] is True and recorded[-1][2] is True
     assert len(recorded[-1][3]) == 1
+
+
+# --- Stage B round 5: rollback on any abort & shared-figure refresh before final join ------------
+
+
+def _run_second_look_abort(
+    monkeypatch: pytest.MonkeyPatch,
+    film_dir: Path,
+    exc_factory: Callable[[], BaseException],
+) -> tuple[dict[str, bytes], dict[str, bytes], dict[str, bytes]]:
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    before_round: dict[str, bytes] = {}
+    during_round: dict[str, bytes] = {}
+    with monkeypatch.context() as mp:
+        _OfflineMakeHarness(mp, chapters=1, chapter_words={1: ["initial", "unaccepted_candidate"]})
+        orig_look = looker.look_chapter
+        look_calls = 0
+
+        def scripted_look(ch, tl, drawings, **kw):
+            nonlocal look_calls
+            look_calls += 1
+            if look_calls == 1:
+                before_round.update(_folder_snapshot(film_dir, ignore_names=ignore))
+                return orig_look(ch, tl, drawings, **kw)
+            during_round.update(_folder_snapshot(film_dir, ignore_names=ignore))
+            raise exc_factory()
+
+        mp.setattr(looker, "look_chapter", scripted_look)
+        mp.setattr(
+            writers, "start", lambda model: fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+        )
+
+        exc_type = type(exc_factory())
+        with pytest.raises(exc_type):
+            asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+
+    after_abort = _folder_snapshot(film_dir, ignore_names=ignore)
+    return before_round, during_round, after_abort
+
+
+def test_make_look_second_look_exception_restores_byte_for_byte(monkeypatch, tmp_path, capsys):
+    """Finding 1: an unexpected exception in the second look restores every file byte for byte before re-raising."""
+    film_dir = tmp_path / "second-look-error"
+    before, during, after = _run_second_look_abort(
+        monkeypatch, film_dir, lambda: RuntimeError("second look exploded")
+    )
+    _ = capsys.readouterr()
+    assert during["ch1.txt"] != before["ch1.txt"]
+    assert during["ch1.mp4"] != before["ch1.mp4"]
+    assert during[".cache/ch1.from"] != before[".cache/ch1.from"]
+    assert after == before
+    assert b"initial" in after["ch1.txt"] and b"unaccepted_candidate" not in after["ch1.txt"]
+    assert len(looker.read_looks(film_dir)) == 1
+    assert len((film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()) == 5
+
+
+def test_make_look_second_look_cancelled_restores_byte_for_byte(monkeypatch, tmp_path, capsys):
+    """Finding 1: `asyncio.CancelledError` during the second look (raised directly or via task cancellation)
+    restores every file byte for byte before propagating."""
+    film_dir = tmp_path / "second-look-cancel-raise"
+    before, during, after = _run_second_look_abort(
+        monkeypatch, film_dir, lambda: asyncio.CancelledError("cancelled in second look")
+    )
+    _ = capsys.readouterr()
+    assert during["ch1.txt"] != before["ch1.txt"]
+    assert during["ch1.mp4"] != before["ch1.mp4"]
+    assert during[".cache/ch1.from"] != before[".cache/ch1.from"]
+    assert after == before
+    assert b"initial" in after["ch1.txt"] and b"unaccepted_candidate" not in after["ch1.txt"]
+    assert len(looker.read_looks(film_dir)) == 1
+
+    # Also verify external task cancellation while the second look is in flight completes rollback before exiting,
+    # and the still-running worker thread writes nothing into the folder afterwards.
+    film_dir2 = tmp_path / "second-look-cancel-task"
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    before2: dict[str, bytes] = {}
+    during2: dict[str, bytes] = {}
+    after_exit_all: dict[str, bytes] = {}
+    entered_second = threading.Event()
+    release_second = threading.Event()
+    second_finished = threading.Event()
+    calls = 0
+
+    with monkeypatch.context() as mp:
+        h2 = _OfflineMakeHarness(mp, chapters=1, chapter_words={1: ["initial", "unaccepted_candidate"]})
+        orig_look = looker.look_chapter
+
+        def blocking_second_look(ch, tl, drawings, **kw):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                before2.update(_folder_snapshot(film_dir2, ignore_names=ignore))
+                return orig_look(ch, tl, drawings, **kw)
+            during2.update(_folder_snapshot(film_dir2, ignore_names=ignore))
+            entered_second.set()
+            release_second.wait(timeout=5.0)
+            second_finished.set()
+            return looker.Look(chapter=ch.n, round=kw.get("round_n", 2), looker="claude:sonnet", seconds=0.0, faults=(), clean=())
+
+        mp.setattr(looker, "look_chapter", blocking_second_look)
+        mp.setattr(
+            writers, "start", lambda model: fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+        )
+
+        async def _cancel_mid_second_look() -> None:
+            task = asyncio.create_task(make.make("hash collisions", 1, film_dir2, looks=1))
+            try:
+                while not entered_second.is_set() and not task.done():
+                    await asyncio.sleep(0.01)
+                assert entered_second.is_set()
+                assert not task.done()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not second_finished.is_set()
+                assert _folder_snapshot(film_dir2, ignore_names=ignore) == before2
+                after_exit_all.update(_folder_snapshot(film_dir2))
+            finally:
+                release_second.set()
+
+        asyncio.run(_cancel_mid_second_look())
+
+    _ = capsys.readouterr()
+    assert second_finished.is_set()
+    assert calls == 2 and len(h2.writer_calls) == 2
+    assert during2["ch1.txt"] != before2["ch1.txt"]
+    assert during2["ch1.mp4"] != before2["ch1.mp4"]
+    assert during2[".cache/ch1.from"] != before2[".cache/ch1.from"]
+    assert _folder_snapshot(film_dir2) == after_exit_all
+    assert _folder_snapshot(film_dir2, ignore_names=ignore) == before2
+    assert b"initial" in before2["ch1.txt"] and b"unaccepted_candidate" in during2["ch1.txt"]
+    assert len(looker.read_looks(film_dir2)) == 1
+    assert len((film_dir2 / "faults.txt").read_text(encoding="utf-8").splitlines()) == 5
+
+
+def test_shared_figure_grown_in_accepted_look_round_rebuilds_other_chapter_and_render_is_noop(
+    monkeypatch, tmp_path, capsys,
+):
+    """Finding 4: when two chapters share a figure and chapter 1's accepted look round grows it in `cast/`,
+    chapter 2 is rebuilt before the final join so `film render` afterwards rebuilds nothing and bytes match."""
+    film_dir = tmp_path / "shared-fig"
+    (film_dir / "cast").mkdir(parents=True)
+
+    diag_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <rect id="a" x="100" y="200" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>\n'
+        '  <rect id="b" x="600" y="200" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>\n'
+        "</svg>\n"
+    )
+    aux_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <rect id="x" x="100" y="200" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>\n'
+        "</svg>\n"
+    )
+    plan_text = (
+        "T Two chapters sharing a diagram\n"
+        "R Two boxes show step one and step two clearly.\n"
+        "X box 1 and box 2\n"
+        "L paper | calm\n"
+        "F diag | two boxes in a diagram\n"
+        "F aux | an auxiliary box\n"
+        "H 1 First chapter on diagram | | opens: box a | closes: box b\n"
+        "H 2 Second chapter on diagram | | opens: box a | closes: box b\n"
+    )
+    ordinals = (
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    )
+
+    def fig_chapter(word: str, *, show_c: bool = False) -> str:
+        lines: list[str] = []
+        for idx, ord_w in enumerate(ordinals):
+            if idx % 4 == 0:
+                lines.append(f"B Beat {ordinals[idx // 4]} explains the shared boxes.")
+            lines.append(f"S The shared diagram shows box {word} at step number {ord_w}.")
+            if idx < 12:
+                if show_c and idx == 0:
+                    lines.append("> diag.show c")
+                else:
+                    lines.append("> diag.look a" if idx % 2 == 0 else "> diag.look b")
+            else:
+                lines.append("> aux.look x")
+        return "\n".join(lines) + "\n"
+
+    ch1_init = fig_chapter("initial")
+    ch1_noted = fig_chapter("noted")
+    ch1_grown = fig_chapter("grown", show_c=True)
+    ch2_init = fig_chapter("second")
+
+    (film_dir / "plan.txt").write_text(plan_text, encoding="utf-8")
+    (film_dir / "request.txt").write_text("shared diagram\n", encoding="utf-8")
+    (film_dir / "floor.txt").write_text(f"{stage.FLOOR}\n", encoding="utf-8")
+    (film_dir / "cast" / "diag.svg").write_text(diag_svg, encoding="utf-8")
+    (film_dir / "cast" / "aux.svg").write_text(aux_svg, encoding="utf-8")
+    (film_dir / "ch1.txt").write_text(ch1_init, encoding="utf-8")
+    (film_dir / "ch2.txt").write_text(ch2_init, encoding="utf-8")
+
+    render_calls: list[int] = []
+    audio_calls: list[int] = []
+    join_calls: list[str] = []
+
+    def spy_render(tl, drawings, out: Path) -> None:
+        render_calls.append(len(tl.sentences))
+        out.write_bytes(hashlib.sha256(repr(tl).encode()).digest())
+
+    def spy_audio(samples, out: Path, cuts=None) -> None:
+        audio_calls.append(len(samples))
+        out.write_bytes(hashlib.sha256(samples.tobytes()).digest())
+
+    def spy_join(pics, audio, out: Path, frame_counts=None) -> None:
+        join_calls.append(out.name)
+        out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        )
+
+    monkeypatch.setattr(writers, "warm", lambda *a, **k: None)
+    monkeypatch.setattr(words, "start", lambda: None)
+    monkeypatch.setattr(words, "_ask", _fake_ask)
+    monkeypatch.setattr(frames, "render", spy_render)
+    monkeypatch.setattr(frames, "encode_audio", spy_audio)
+    monkeypatch.setattr(frames, "join", spy_join)
+    monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
+
+    asyncio.run(make.render(film_dir))
+    _ = capsys.readouterr()
+    ch2_mp4_before = (film_dir / "ch2.mp4").read_bytes()
+    ch2_from_before = (film_dir / ".cache" / "ch2.from").read_bytes()
+
+    def fake_chapter(
+        plan,
+        n,
+        log=print,
+        on_line=None,
+        request="",
+        audience=None,
+        grow=False,
+        previous=None,
+        keep=None,
+        warn="",
+        pace=1.0,
+        record=None,
+        text_min=None,
+        validate=None,
+        drawings=None,
+        prev_fault=None,
+        repair_validate=None,
+        hedge=True,
+        overall_deadline=None,
+        max_repairs=1,
+    ):
+        point = plan.heads[n - 1].point
+        if looker.LOOK_REWRITE_PREFIX in point:
+            new = figure.asked(ch1_grown, plan)
+            used = writers.stand_ins(plan, new, text_min=text_min)
+            ch = story.parse_chapter(
+                ch1_grown, used, n, excuse=frozenset(p for v in new.values() for p in v), text_min=text_min
+            )
+            return ch, ch1_grown
+        return story.parse_chapter(ch1_noted, plan, n, text_min=text_min), ch1_noted
+
+    added_rect = (
+        '<rect id="c" data-hidden="" x="1100" y="200" width="300" height="200" '
+        'fill="accent2" stroke="ink" stroke-width="5"/>'
+    )
+    monkeypatch.setattr(writers, "chapter", fake_chapter)
+    monkeypatch.setattr(writers, "ask", lambda prompt, model="sonnet", on_line=None: added_rect)
+
+    look_answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([look_answers.pop(0)]))
+
+    asyncio.run(make.redo(film_dir, 1, "reword chapter one", looks=1))
+    _ = capsys.readouterr()
+
+    assert 'id="c"' in (film_dir / "cast" / "diag.svg").read_text(encoding="utf-8")
+    assert (film_dir / "ch2.mp4").read_bytes() != ch2_mp4_before
+    assert (film_dir / ".cache" / "ch2.from").read_bytes() != ch2_from_before
+
+    render_calls.clear()
+    audio_calls.clear()
+    join_calls.clear()
+    ignore = frozenset({"times.jsonl"})
+    before_render = _folder_snapshot(film_dir, ignore_names=ignore)
+    film_from_before = (film_dir / ".cache" / "film.from").read_bytes()
+
+    asyncio.run(make.render(film_dir))
+    _ = capsys.readouterr()
+
+    assert render_calls == []
+    assert audio_calls == []
+    assert join_calls == []
+    assert _folder_snapshot(film_dir, ignore_names=ignore) == before_render
+    assert (film_dir / ".cache" / "film.from").read_bytes() == film_from_before
