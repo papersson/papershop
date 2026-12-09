@@ -247,6 +247,7 @@ Each fault below reports repeated wording, early terms, an unseen window, insuff
 - **rushed** — A fifteen-word run is spoken above the permitted pace, counting each intervening pause only up to a quarter second. *Replaces: stretch (fault id).*
 - **wrong_length** — A film's duration or spoken word count falls below the minimum for its requested number of minutes. *Replaces: length (fault id).*
 - **wrong_word_count** — A chapter's spoken word count falls outside its target range. *Replaces: words (fault id).*
+- **spoken_letter** — A sentence narrates standalone single letters in a letter list or after letter, letters, spelled, or spell rather than writing the letter's number or naming the whole word (lint only).
 
 ## Faults: picture, layout and look
 
@@ -261,6 +262,7 @@ Each fault below reports an empty or unfilled frame, tiny or piled members, smal
 - **wrong_style** — A drawing's stroke or surface style does not match the film's look. *Replaces: manner (fault id).*
 - **diagram_clash** — Structural or timing conflicts occur inside a diagram, such as overlapping show and hide directions; this bundles several faults to be split later. *Replaces: figure (fault id).*
 - **unreadable_text** — Text on the stage or in a diagram is below the film's floor, overlaps other text, sits across an edge or gradient, lacks contrast, or leaves the frame.
+- **small_subject** — The lit subject is narrower than the width floor and lower than the height floor across one or more consecutive sentences, so it reads small on a phone (lint only).
 
 ## Faults: visibility and word-picture sync
 

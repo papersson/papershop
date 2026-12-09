@@ -913,6 +913,33 @@ def test_cover_is_what_is_drawn_not_a_box():
     assert not [w for _, _, w in runtime.findings(ch, plan, [speak(s) for s in ch.sentences]) if "syn_label" in w]
 
 
+def test_marker_units_user_space_on_use_measures_pixels_not_strokes():
+    """`markerUnits="userSpaceOnUse"` measures markerWidth in user-space pixels, not stroke widths;
+    omitted `markerUnits` keeps SVG's `strokeWidth` default."""
+    label = '<text id="label" x="600" y="990" font-size="56">letters add up</text>'
+    px_defs = (
+        '<defs><marker id="px_head" viewBox="0 0 18 14" refX="16" refY="7" '
+        'markerWidth="18" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto">'
+        '<path d="M 0 0 L 18 7 L 0 14 Z" fill="ink"/></marker></defs>'
+    )
+    sw_defs = (
+        '<defs><marker id="sw_head" viewBox="0 0 18 14" refX="16" refY="7" '
+        'markerWidth="18" markerHeight="14" orient="auto">'
+        '<path d="M 0 0 L 18 7 L 0 14 Z" fill="ink"/></marker></defs>'
+    )
+    # 18 px arrowhead on a 5 px stroke, ending 30 px left of the label: passes under userSpaceOnUse
+    # (18 px < 32 px), refuses under default strokeWidth (18 * 5 = 90 px > 32 px).
+    line_px_clear = '<line id="a" x1="200" y1="975" x2="570" y2="975" stroke="ink" stroke-width="5" marker-end="url(#px_head)"/>'
+    line_px_hit = '<line id="a" x1="200" y1="975" x2="590" y2="975" stroke="ink" stroke-width="5" marker-end="url(#px_head)"/>'
+    line_sw_hit = '<line id="a" x1="200" y1="975" x2="570" y2="975" stroke="ink" stroke-width="5" marker-end="url(#sw_head)"/>'
+    line_sw_clear = '<line id="a" x1="200" y1="975" x2="500" y2="975" stroke="ink" stroke-width="5" marker-end="url(#sw_head)"/>'
+
+    plan_of(HASH_PLAN, hashing=_with(px_defs + label + line_px_clear))
+    drawing_refused(_with(px_defs + label + line_px_hit), r"the <line> on line \d+ \(a\) lies over label")
+    drawing_refused(_with(sw_defs + label + line_sw_hit), r"the <line> on line \d+ \(a\) lies over label")
+    plan_of(HASH_PLAN, hashing=_with(sw_defs + label + line_sw_clear))
+
+
 @pytest.mark.parametrize("attr, why", [  # breaker 1, findings 6, 7, 9, 11: each names what to write instead
     ('letter-spacing="120"', "letter-spacing on <text> is not measured.*spaced letters are not measured"),
     ('word-spacing="1500"', "word-spacing .*single spaces"), ('dx="900"', "dx .*put the offset into x"),

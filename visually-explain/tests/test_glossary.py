@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from film import cast, direction, folder, make, qc, story, taste, writers
+from film import cast, direction, final, folder, make, qc, story, taste, writers
 from film.pictures import stage
 
 ROOT: Path = Path(__file__).resolve().parent.parent
@@ -20,7 +20,21 @@ GLOSSARY_MD: Path = ROOT / "GLOSSARY.md"
 GLOSSARY_SCRIPT: Path = ROOT / "script" / "glossary"
 PROMPTS_DIR: Path = ROOT / "film" / "prompts"
 
-PROMPT_NAMES: tuple[str, ...] = ("plan", "chapter", "sentences", "drawing", "figure", "qc")
+PROMPT_NAMES: tuple[str, ...] = (
+    "plan",
+    "chapter",
+    "sentences",
+    "drawing",
+    "figure",
+    "qc",
+    "premise",
+    "spines",
+    "sketch",
+    "repair",
+    "judge",
+    "detail",
+    "teachback",
+)
 
 # Literal tokens of the notation, output schema, or SVG syntax that code reads directly,
 # scoped to the specific prompt(s) where each token is justified.
@@ -61,6 +75,26 @@ ALLOW_NOTATION_TOKENS: dict[str, dict[str, str]] = {
         r'"clean":': "QC JSON output key 'clean' parsed by film/qc.py:388,392 (parse_answer)",
         r"`clean`": "QC JSON output key 'clean' documented in qc.md, parsed by film/qc.py:388,392 (parse_answer)",
     },
+    "premise": {
+        r"^Length:": "premise card field 'Length:' parsed by film/final.py (read_premise)",
+    },
+    "spines": {
+        r"^Length:": "premise card field 'Length:' included via {premise} in spines.md, parsed by film/final.py (read_premise)",
+    },
+    "sketch": {
+        r"^Length:": "premise card field 'Length:' included via {premise} in sketch.md, parsed by film/final.py (read_premise)",
+        r"\bink, paper, accent, accent2, muted, warn\b": "diagram colour token list ('paper') read by film/figure.py:407,594,612",
+        r"`\.look`": "diagram light direction verb '.look' parsed by film/figure.py:52,1015,1029",
+        r"`\.quiet`": "diagram dim direction verb '.quiet' parsed by film/figure.py:52,1015,1027",
+    },
+    "repair": {},
+    "judge": {
+        r"^Length:": "premise card field 'Length:' included via {premise} in judge.md, parsed by film/final.py (read_premise)",
+    },
+    "detail": {
+        r"^Length:": "premise card field 'Length:' included via {premise} in detail.md, parsed by film/final.py (read_premise)",
+    },
+    "teachback": {},
 }
 
 # Exact ordinary-English phrases where a retired word appears in an unrelated sense,
@@ -212,6 +246,26 @@ ALLOW_ORDINARY_ENGLISH: dict[str, dict[str, str]] = {
         r"\bfor the words\b": "ordinary noun in qc.md",
         r"\bquery's words\b": "ordinary noun in qc.md",
     },
+    "premise": {
+        r"\bpremise card\b": "premise card document name in premise.md",
+    },
+    "spines": {
+        r"\bpremise card\b": "premise card document name in spines.md",
+    },
+    "sketch": {
+        r"\bpremise card\b": "premise card document name in sketch.md",
+        r"\bon[- ]screen\b": "viewer's display phrase in sketch.md",
+        r"\bspoken words\b": "ordinary noun in sketch.md",
+        r"\b8 words\b": "ordinary noun in sketch.md ('at most 8 words each')",
+    },
+    "repair": {},
+    "judge": {
+        r"\bpremise card\b": "premise card document name in judge.md",
+    },
+    "detail": {
+        r"\bpremise card\b": "premise card document name in detail.md",
+    },
+    "teachback": {},
 }
 
 _PAREN_NOTE_RE: re.Pattern[str] = re.compile(r"\s*\([^)]*\)$")
@@ -593,6 +647,88 @@ def _capture_prompts_as_sent(
     )
     captured.append(("qc", "qc.build_prompt(sheets)", qc_sheets))
     captured.append(("qc", "qc.build_prompt(video)", qc_video))
+
+    # 6. final-stage prompts via final._prompt
+    sample_premise = (
+        "# Premise card\n\n"
+        "Subject: How does a binary heap stay ordered?\n"
+        "Audience: computer science undergraduates\n"
+        "Length: 2 minutes\n"
+        "Takeaway: Each inserted item sifts upward until its parent is smaller.\n"
+        "Keep: nothing\n"
+        "Notes: none"
+    )
+    sample_spine = "An inserted item sifts upward on a binary tree until its parent is smaller."
+    captured.append((
+        "premise",
+        "final._prompt(premise)",
+        final._prompt(
+            "premise",
+            subject="How does a binary heap stay ordered?",
+            audience="computer science undergraduates",
+            length="2 minutes",
+            output="takeaway.txt",
+        ),
+    ))
+    captured.append((
+        "spines",
+        "final._prompt(spines)",
+        final._prompt("spines", premise=sample_premise, output="spines.md"),
+    ))
+    captured.append((
+        "sketch",
+        "final._prompt(sketch)",
+        final._prompt(
+            "sketch",
+            premise=sample_premise,
+            spine=sample_spine,
+            other_spines="- b: A flat array stores parent and child indices.\n- c: Removing the root sifts downward.",
+            minutes="2",
+            folder="/tmp/sketch-a",
+            film_folder="/tmp/sketch-a/film",
+            docs="- reference/DESIGN.md\n- reference/GLOSSARY.md\n- reference/TASTE.md",
+            examples="- reference/examples/dns",
+            extra="",
+        ),
+    ))
+    captured.append((
+        "repair",
+        "final._prompt(repair)",
+        final._prompt(
+            "repair",
+            folder="/tmp/sketch-a",
+            film_folder="/tmp/sketch-a/film",
+            spine=sample_spine,
+            findings="ch1.txt: line 5: unknown member",
+        ),
+    ))
+    captured.append((
+        "judge",
+        "final._prompt(judge)",
+        final._prompt(
+            "judge",
+            premise=sample_premise,
+            taste="TASTE.md",
+            films="- a: a.mp4\n- b: b.mp4\n- c: c.mp4",
+            output="prediction.md",
+        ),
+    ))
+    captured.append((
+        "detail",
+        "final._prompt(detail)",
+        final._prompt(
+            "detail",
+            premise=sample_premise,
+            spine=sample_spine,
+            watch="Watch the whole cut with sound: previous/film/film.mp4",
+            output="notes.md",
+        ),
+    ))
+    captured.append((
+        "teachback",
+        "final._prompt(teachback)",
+        final._prompt("teachback", video="film.mp4", output="retelling.txt"),
+    ))
 
     return captured
 

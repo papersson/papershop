@@ -1,0 +1,77 @@
+You are writing a page-one explainer film from this premise card.
+
+{premise}
+
+## Your teaching spine (binding)
+
+{spine}
+
+Keep this spine: it fixes your order of ideas and your central visual picture. Different means a
+different spine and central picture — swapping names, samples, or colours on another spine does
+not count.
+
+## Not yours (do not tell it this approach)
+
+{other_spines}
+{extra}
+## What makes this film good
+
+- **One picture to remember:** build around one concrete central diagram or mechanism that holds
+  the whole explanation together.
+- **A clear turn:** know the exact moment where the viewer's intuition flips or the mechanism
+  clicks, and give it room to land (a beat pause or silent `T` title card works well).
+- **Every beat earns its place:** cut throat-clearing, meta-talk ("In this video..."), and chapter
+  recaps that repeat what the viewer already saw.
+- **The eye knows where to look:** one thing lit at full strength, everything else dimmed; keep the
+  subject large and legible on a phone display.
+- **Sound like a person talking to you:** direct, concrete, varied sentence rhythm, and a warm
+  ending.
+
+## What to open for the exact format and taste
+
+Open these files inside `{folder}` before writing so your plan, chapters, and SVG diagrams match
+the tool's checks:
+{docs}
+
+Sample film folders and diagram SVGs on other subjects (for form only — never copy their topic):
+{examples}
+
+## What to write (in this order, inside `{folder}` only)
+
+1. `{folder}/treatment.md`:
+   - State the one picture the viewer will remember and where the turn is.
+   - Then write the film beat by beat: what is said, what is on screen, what shifts, and why each
+     beat is there.
+2. `{film_folder}/` (ready for `film lint` and `film render`):
+   - `request.txt`: the subject line from the premise card.
+   - `audience.txt`: the audience line from the premise card.
+   - `floor.txt`: `48` (the 48 px type floor at 1920x1080).
+   - `plan.txt`: `T`, `R`, `X` (every value worked out), `L night | <mood>` (unless the request
+     asks for another ground), `F` diagrams (and/or `C`, `K`, `W` members), and `H` chapter lines —
+     roughly {minutes} minute(s) total (one chapter per minute, 150 to 165 spoken words per
+     chapter; 140 to 185 accepted with the local voice).
+   - `ch1.txt` (and `ch2.txt`, … matching your `H` lines): `B` beats (3 to 5 per chapter, at most
+     70 spoken words each), `S` sentences (at most 24 spoken words each), `>` directions, and
+     optional `T` title card lines (at most 8 words each, never two in a row).
+   - `cast/<id>.svg` for every `F` diagram you declare (and `cast/<id>.txt` for any `C` member).
+
+## Hard limits the tool checks afterwards
+
+- **48 px type floor:** every `<text>` in a 1920x1080 SVG diagram (`viewBox="0 0 1920 1080"`, at
+  most 400 elements, depth 24) must be at least `font-size="48"` in `Geist` or `Geist Mono`,
+  wholly inside the frame, wholly on the ground or one solid shape (never across an edge or under
+  another shape/arrow), with no overlapping text. Keep the subject large.
+- **Named colours only:** use ink, paper, accent, accent2, muted, warn or none (or
+  subject hue names `red`..`violet` only when colour is the subject). Never hex codes, `style`,
+  `class`, `tspan`, or `dominant-baseline`.
+- **Correct, visible numbers:** recompute every number you show or say so every value is exact,
+  and show every spoken number visibly on screen during the sentence that says it. Values on drawn
+  members take at most 14 characters (40 on windows); never narrate numbers of 7 digits or more.
+- **No bare spoken "a":** never narrate a bare "a" as a letter or variable (the local voice says
+  bare "a" as "uh"); name it another term or rephrase naturally.
+- **Terms and pacing:** mark each term on its `H` line once with `*term*` in the sentence that
+  introduces it; keep its label `data-hidden=""` until that sentence. Use at most 2 directions per
+  sentence on the stage and at most 3 directions per sentence in a diagram beat, at most 3 parts
+  in `.look`, and hide or `.quiet` finished parts so frames never crowd.
+
+Do not run any shell commands. Write only inside `{folder}`.

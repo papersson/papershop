@@ -28,6 +28,9 @@ refusals use:
   currently all lint-only (`STATED_REFUSALS` is empty) — `bare_sentence`, `exit_only`,
   `unchanged_picture`, `held_picture`, `unshown_arithmetic`, `absent_member`,
   `step_without_motion`, `loose_step_word`, and `unlit_numbered_part`.
+- Additional lint-only checks: `small_subject` (lit subject narrower than `share.WIDTH_FLOOR`
+  and lower than `share.HEIGHT_FLOOR` across consecutive sentences) and `spoken_letter`
+  (narrated standalone single letters in a letter list or after `letter`/`letters`/`spelled`/`spell`).
 
 These checks live in their own module outside `film/pictures/stage.py` (which is part of
 `folder.FRAMES_CODE` and invalidates render caches).
@@ -88,6 +91,8 @@ type SyncRule = Literal[
     "step_without_motion",
     "loose_step_word",
     "unlit_numbered_part",
+    "small_subject",
+    "spoken_letter",
 ]
 
 STATED_IDS: tuple[SyncRule, ...] = (
@@ -114,6 +119,8 @@ SYNC_IDS: frozenset[str] = frozenset({
     "wordless_part",
     "wordless_label",
     "lost_value",
+    "small_subject",
+    "spoken_letter",
     *STATED_IDS,
 })
 
@@ -132,6 +139,8 @@ _STATED_LINT_DESCS: dict[str, str] = {
 LINT_ONLY_SYNC_IDS: dict[str, str] = {
     "shown_unnamed": "A named member, value-carrying part, or value appears on screen before the narration names it.",
     "wordless_part": "A visible drawing or diagram part shaped to hold words never holds words or a value.",
+    "small_subject": "The lit subject is narrower than the width floor and lower than the height floor across one or more consecutive sentences.",
+    "spoken_letter": "A sentence narrates a bare 'a' as a letter or variable, which the voice says as 'uh'.",
     **{rid: desc for rid, desc in _STATED_LINT_DESCS.items() if rid not in STATED_REFUSALS},
 }
 
@@ -5797,6 +5806,221 @@ def unlit_numbered_part(seens: Sequence[Seen]) -> list[SyncFinding]:
     return out
 
 
+_LETTER_UNIT: str = r"""(?:['"‘“][A-Za-z]['"’”]|[A-Za-z])"""
+_LETTER_BOUND_L: str = r"""(?<![A-Za-z0-9_'’\-])(?<![A-Za-z]\.)"""
+_LETTER_BOUND_R: str = r"""(?![A-Za-z0-9_'’\-])(?!\.[A-Za-z])"""
+_LETTER_SINGLE: str = rf"{_LETTER_BOUND_L}{_LETTER_UNIT}{_LETTER_BOUND_R}"
+_LETTER_SEP: str = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
+_LETTER_INTRO_RE: re.Pattern[str] = re.compile(
+    rf"\b(?:letters?|spelled|spell)\b(?:\s*:\s*|\s+){_LETTER_SINGLE}(?:{_LETTER_SEP}{_LETTER_SINGLE})*",
+    re.IGNORECASE,
+)
+_LETTER_LIST_RE: re.Pattern[str] = re.compile(
+    rf"{_LETTER_SINGLE}(?:{_LETTER_SEP}{_LETTER_SINGLE})+"
+)
+_LETTER_TOK_RE: re.Pattern[str] = re.compile(_LETTER_SINGLE)
+_INTRO_HEAD_RE: re.Pattern[str] = re.compile(r"[A-Za-z]+")
+_NEXT_WORD_RE: re.Pattern[str] = re.compile(r"\s+[A-Za-z]+")
+_A_NON_ARTICLE_NEXT: frozenset[str] = frozenset({
+    "is",
+    "was",
+    "are",
+    "were",
+    "be",
+    "becomes",
+    "equals",
+    "gives",
+    "makes",
+    "counts",
+    "maps",
+    "means",
+    "represents",
+    "denotes",
+    "sits",
+    "stands",
+    "goes",
+    "comes",
+    "turns",
+    "adds",
+    "gets",
+    "has",
+    "takes",
+    "starts",
+    "ends",
+    "plus",
+    "minus",
+    "times",
+    "divided",
+    "over",
+    "squared",
+    "cubed",
+    "and",
+    "or",
+    "to",
+    "so",
+    "then",
+    "which",
+    "that",
+    "while",
+    "when",
+    "where",
+    "if",
+    "as",
+    "than",
+    "in",
+    "on",
+    "at",
+    "for",
+    "from",
+    "by",
+    "with",
+    "into",
+    "onto",
+    "after",
+    "before",
+    "until",
+    "without",
+})
+_SPOKEN_NUM_WORD: str = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|"
+    r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand|million|half|quarter)\b"
+)
+_VAR_LET_A_RE: re.Pattern[str] = re.compile(r"\b[Ll]et\s+a\s+be\b")
+_VAR_A_EQUALS_RE: re.Pattern[str] = re.compile(rf"(?:^A|{_LETTER_BOUND_L}a)\s+equals\b")
+_VAR_A_IS_NUM_RE: re.Pattern[str] = re.compile(
+    rf"(?:^A|{_LETTER_BOUND_L}a)\s+is\s+(?:(?:minus|negative)\s+)?(?:-?\d+(?:\.\d+)?|{_SPOKEN_NUM_WORD})"
+)
+_VAR_OP_A_RE: re.Pattern[str] = re.compile(rf"\b(?:[Tt]imes|[Pp]lus)\s+a{_LETTER_BOUND_R}")
+_VAR_OF_A_RE: re.Pattern[str] = re.compile(r"\b[Oo]f\s+a\s*[.!?]+\s*$")
+
+
+def _is_article_or_pronoun_tail(
+    text: str,
+    end_pos: int,
+    letter: str,
+    quoted: bool,
+) -> bool:
+    """Whether an unquoted trailing `a` or `I` is acting as an English article or pronoun."""
+    if quoted:
+        return False
+    nm = _NEXT_WORD_RE.match(text, end_pos)
+    if nm is None:
+        return False
+    nxt = nm.group(0).strip().casefold()
+    if letter == "a" or letter == "I":
+        return nxt not in _A_NON_ARTICLE_NEXT
+    return False
+
+
+def _extract_letter_tokens(seq_text: str, seq_offset: int) -> list[tuple[str, bool, int]]:
+    """Extract `(letter, quoted, abs_end)` for each single-letter token in `seq_text`."""
+    tokens: list[tuple[str, bool, int]] = []
+    for tm in _LETTER_TOK_RE.finditer(seq_text):
+        raw_tok = tm.group(0)
+        quoted = len(raw_tok) == 3
+        ch = raw_tok[1] if quoted else raw_tok
+        tokens.append((ch, quoted, seq_offset + tm.end()))
+    return tokens
+
+
+def _speaks_bare_a(text: str) -> bool:
+    """Whether `text` uses bare lowercase `a` as a spoken letter or variable."""
+    # (b) right after `letter`/`letters`/`spelled`/`spell`, whatever follows
+    for m in _LETTER_INTRO_RE.finditer(text):
+        raw_m = m.group(0)
+        head_m = _INTRO_HEAD_RE.match(raw_m)
+        if head_m is None:
+            continue
+        seq_offset = m.start() + head_m.end()
+        tokens = _extract_letter_tokens(raw_m[head_m.end():], seq_offset)
+        if tokens and tokens[0][0] == "a":
+            return True
+        while tokens and _is_article_or_pronoun_tail(
+            text, tokens[-1][2], tokens[-1][0], tokens[-1][1]
+        ):
+            tokens.pop()
+        if len(tokens) >= 2 and any(ch == "a" for ch, _, _ in tokens):
+            return True
+
+    # (a) inside a list of single letters (`p, a, and y`)
+    for m in _LETTER_LIST_RE.finditer(text):
+        tokens = _extract_letter_tokens(m.group(0), m.start())
+        while tokens and _is_article_or_pronoun_tail(
+            text, tokens[-1][2], tokens[-1][0], tokens[-1][1]
+        ):
+            tokens.pop()
+        if len(tokens) >= 2 and any(ch == "a" for ch, _, _ in tokens):
+            return True
+
+    # (c) as a variable: Let a be..., a equals..., a is <number>, times a, plus a, of a.
+    if _VAR_LET_A_RE.search(text) is not None:
+        return True
+    if _VAR_A_EQUALS_RE.search(text) is not None:
+        return True
+    if _VAR_A_IS_NUM_RE.search(text) is not None:
+        return True
+    for m in _VAR_OP_A_RE.finditer(text):
+        nm = _NEXT_WORD_RE.match(text, m.end())
+        if nm is None or nm.group(0).strip().casefold() in _A_NON_ARTICLE_NEXT:
+            return True
+    if _VAR_OF_A_RE.search(text) is not None:
+        return True
+    return False
+
+
+def spoken_letter(seens: Sequence[Seen]) -> list[SyncFinding]:
+    """Flag narrated bare `a` used as a letter or variable (lint only).
+
+    The local voice says a bare `a` as `uh`. Never flags the article `a` before a noun or
+    adjective, `I`, `x and y`, or any other letter. Never a refusal.
+    """
+    out: list[SyncFinding] = []
+    for ref in _film_sentences(seens):
+        if _is_card_covered(ref):
+            continue
+        text = ref.text
+        if not _speaks_bare_a(text):
+            continue
+        out.append(SyncFinding(
+            chapter=ref.chapter_n,
+            sentence=ref.global_idx + 1,
+            seconds=ref.film_t0,
+            rule="spoken_letter",
+            who="a",
+            says=f'"{text}" speaks a bare `a` as a letter or variable (lint only)',
+            fix="the voice says a bare 'a' as 'uh': name it another way",
+            lint_only=True,
+        ))
+    return out
+
+
+def small_subject(seens: Sequence[Seen]) -> list[SyncFinding]:
+    """Flag consecutive runs of sentences where the lit subject is narrower than `share.WIDTH_FLOOR`
+    and lower than `share.HEIGHT_FLOOR` (lint only). Never a refusal."""
+    from . import share
+
+    rows = share.measure_film(seens)
+    runs = share.small_subject_runs(rows)
+    return [
+        SyncFinding(
+            chapter=run.chapter,
+            sentence=run.start_sentence,
+            seconds=run.seconds,
+            rule="small_subject",
+            who=run.who(),
+            says=run.says(),
+            fix=(
+                "frame the lit subject larger (at least 40% of the frame's width or height) "
+                "by widening the part, lighting a larger group, or moving closer"
+            ),
+            lint_only=True,
+        )
+        for run in runs
+    ]
+
+
 # Entry points -----------------------------------------------------------------------------------
 
 def _sentence_lines(text: str) -> dict[int, int]:
@@ -5954,6 +6178,10 @@ def check_film(
         found.extend(loose_step_word(seens))
     if "unlit_numbered_part" in want:
         found.extend(unlit_numbered_part(seens))
+    if "small_subject" in want:
+        found.extend(small_subject(seens))
+    if "spoken_letter" in want:
+        found.extend(spoken_letter(seens))
     if chapter is not None:
         found = [f for f in found if f.chapter == chapter]
     return sorted(found)

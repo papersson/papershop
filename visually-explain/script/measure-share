@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Measure the lit subject's frame share across one or more film folders.
+
+Usage:
+    python visually-explain/script/measure-share <folder>...
+    python visually-explain/script/measure-share --summary <folder>...
+
+Default output is one tab-separated row per sentence (no header unless `--header` is passed):
+    folder    chapter    sentence    width_share    height_share    area_share    measured    sentence_text
+
+With `--summary`, prints one tab-separated row per folder with the median and lowest quartile (Q1)
+of width share and area share, and the count of sentences under each candidate width threshold
+(0.25, 0.33, 0.40, 0.50).
+
+Films that cannot be staged are never fatal: one line is printed to stderr and measurement
+continues with the remaining folders.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+ROOT: Path = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from film import lint, share, spill
+
+
+def film_label(folder: Path) -> str:
+    """Stable folder identifier (`<set>/<batch>/<film>` when path depth >= 3)."""
+    parts = folder.resolve().parts
+    if len(parts) >= 3:
+        return "/".join(parts[-3:])
+    return str(folder)
+
+
+def _tsv_cell(text: str) -> str:
+    """Normalise text for a single tab-separated cell or single-line stderr notice."""
+    return " ".join(text.replace("\t", " ").splitlines())
+
+
+def measure_folder(folder: Path) -> tuple[str, list[share.SentenceShare]]:
+    """Stage `folder` as `film lint` does and return `(folder_label, rows)`."""
+    fname = film_label(folder)
+    seens = lint.seen(folder)
+    return fname, share.measure_film(seens)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Measure how much of the 1920x1080 frame the lit subject takes per sentence."
+    )
+    parser.add_argument(
+        "folders",
+        nargs="+",
+        type=Path,
+        help="One or more film folders containing plan.txt, chN.txt, and cast/.",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print per-folder median and lowest quartile of width and area shares, plus threshold counts.",
+    )
+    parser.add_argument(
+        "--header",
+        action="store_true",
+        help="Include a column header row in default per-sentence output.",
+    )
+    args = parser.parse_args(argv)
+
+    all_rows: list[tuple[str, share.SentenceShare]] = []
+    summaries: list[share.FolderSummary] = []
+
+    for folder in args.folders:
+        try:
+            fname, rows = measure_folder(folder)
+        except SystemExit as e:
+            msg = e.code if isinstance(e.code, str) and e.code.strip() else f"{folder} cannot be staged"
+            print(f"measure-share: {film_label(folder)} skipped: {_tsv_cell(msg)}", file=sys.stderr)
+            continue
+        except Exception as e:
+            msg = str(e) or type(e).__name__
+            print(f"measure-share: {film_label(folder)} skipped: {_tsv_cell(msg)}", file=sys.stderr)
+            continue
+
+        summaries.append(share.summarize_folder(fname, rows))
+        for row in rows:
+            all_rows.append((fname, row))
+
+    if args.summary:
+        th_cols = [f"lt_{th:.2f}" for th in share.CANDIDATE_THRESHOLDS]
+        print("\t".join(["folder", "sentences", "median_width", "q1_width", "median_area", "q1_area", *th_cols]))
+        for sm in summaries:
+            counts = [str(sm.under_width.get(th, 0)) for th in share.CANDIDATE_THRESHOLDS]
+            print(
+                "\t".join([
+                    _tsv_cell(sm.folder),
+                    str(sm.sentences),
+                    f"{sm.median_width:.3f}",
+                    f"{sm.q1_width:.3f}",
+                    f"{sm.median_area:.3f}",
+                    f"{sm.q1_area:.3f}",
+                    *counts,
+                ])
+            )
+    else:
+        if args.header:
+            print("folder\tchapter\tsentence\twidth_share\theight_share\tarea_share\tmeasured\tsentence_text")
+        for fname, row in all_rows:
+            measured_cell = ",".join(row.measured) if row.measured else "(none)"
+            print(
+                "\t".join([
+                    _tsv_cell(fname),
+                    str(row.chapter),
+                    str(row.sentence),
+                    f"{row.width_share:.3f}",
+                    f"{row.height_share:.3f}",
+                    f"{row.area_share:.3f}",
+                    _tsv_cell(measured_cell),
+                    spill.shorten(row.text),
+                ])
+            )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

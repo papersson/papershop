@@ -838,6 +838,19 @@ which calls a writer or a drawer:
     `absent_member`, `step_without_motion`, `loose_step_word`, and `unlit_numbered_part`) are
     **lint-only** (`"(lint only)"`) and none refuses. False hits were found on 9 Dec; the
     constant `sync.STATED_REFUSALS` turns one on.
+  - `small_subject` (**lint-only**, `"(lint only)"`, never a refusal; measurement in `film/share.py`
+    and `script/measure-share`): measures the lit subject's share of the 1920x1080 frame at each
+    sentence's end — for a stage beat, the lit members (or their actively lit parts / window fields)
+    projected through the camera; for a figure beat, the parts lit by `.look` (else all unquiet
+    visible painted elements). Fires one finding per run of consecutive sentences in a chapter where
+    the lit subject is narrower than `share.WIDTH_FLOOR` (`0.40`) **and** lower than
+    `share.HEIGHT_FLOOR` (`0.40`), so wide horizontal bars and tall columns do not false-hit.
+  - `spoken_letter` (**lint-only**, `"(lint only)"`, never a refusal; in `film/sync.py`):
+    conservatively flags narrated standalone single letters when they sit in a comma/`and`/`or`
+    letter list (`p, a, and y`) or follow `letter`/`letters`/`spelled`/`spell` (`the letters k, i, w, i`),
+    advising the writer to write the letter's number or name the whole word instead. Does not flag
+    `a` as an article, `I` as a pronoun, space-separated codons (`A U G`), or single capital labels
+    after a noun (`slot A`).
 
 ## The scorecard
 

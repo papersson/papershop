@@ -3544,6 +3544,42 @@ from_checked = false
 where = { today = "loose_step_word (film/sync.py)" }
 candidates = []
 
+[[entry]]
+id = "fault-small-subject"
+term = "small_subject"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "picture"
+section = "faults-layout"
+order = 190
+links = ["frame", "sentence", "lint-only"]
+is = "The lit subject is narrower than the width floor and lower than the height floor across one or more consecutive sentences, so it reads small on a phone (lint only)."
+is_not = "The tiny fault, which checks legacy member and text sizes; or the unfilled fault, which checks overall stage framing rather than the lit subject's share per sentence."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "small_subject (film/share.py, film/sync.py)" }
+candidates = []
+
+[[entry]]
+id = "fault-spoken-letter"
+term = "spoken_letter"
+kind = "fault"
+context = "judging"
+status = "proposed"
+principle = "voice"
+section = "faults-narration"
+order = 191
+links = ["sentence", "lint-only"]
+is = "A sentence narrates standalone single letters in a letter list or after letter, letters, spelled, or spell rather than writing the letter's number or naming the whole word (lint only)."
+is_not = "Ordinary articles (a), pronouns (I), space-separated codons (A U G), or single capital labels after a noun (slot A)."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "spoken_letter (film/sync.py)" }
+candidates = []
+
 # =============================================================================
 # FAULTS — THE 6 QC FAULT CATEGORIES
 # =============================================================================

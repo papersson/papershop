@@ -1,0 +1,941 @@
+"""Tests for `film sketch` and `film detail` (`film/final.py`), using stand-in model families only."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from film import final, final_io, story, words
+
+FIXTURE_TCP: Path = Path(__file__).resolve().parent / "fixtures" / "tcp"
+PNG_MAGIC: bytes = b"\x89PNG\r\n\x1a\n"
+
+VALID_SPINES: str = """# Spines
+
+## Approaches taught
+1. Start from two strangers on an unreliable wire agreeing on starting sequence numbers.
+2. Start from a broken two-message handshake and show why the third message closes the hole.
+3. Start from two ledgers keeping byte counts in sync across an echo delay.
+4. Start from a phone call where both people check they can hear and be heard.
+
+## Chosen
+a: Two strangers on an unreliable wire must confirm both starting sequence numbers in three trips.
+b: A two-message handshake leaves the server blind; folding SYN and ACK fixes it in three.
+c: Two byte-count ledgers stay synchronized once each side hears its own starting count echoed back.
+
+## Why they differ
+a: Builds forward from first principles on one shared wire diagram.
+b: Breaks a naive two-message protocol first, then derives the third message from the failure.
+c: Frames the handshake around two side-by-side sequence ledgers rather than message arrows.
+"""
+
+
+def _copy_tcp_fixture(film_dir: Path) -> None:
+    if film_dir.exists():
+        shutil.rmtree(film_dir)
+    shutil.copytree(FIXTURE_TCP, film_dir, ignore=shutil.ignore_patterns(".cache"))
+
+
+def _seed_local_speech_cache(film_dir: Path) -> None:
+    """Pre-populate `film/kokoro_cache/` with synthetic local speech so real `lint`/`render` run offline."""
+    plan_text = (film_dir / "plan.txt").read_text(encoding="utf-8")
+    chapters = sum(1 for ln in plan_text.splitlines() if ln.startswith("H "))
+    plan = story.parse_plan(plan_text, chapters, on_disk=True)
+    ch = story.parse_chapter((film_dir / "ch1.txt").read_text(encoding="utf-8"), plan, 1, on_disk=True)
+    local_dir = film_dir / words.LOCAL_CACHE
+    local_dir.mkdir(parents=True, exist_ok=True)
+    for sent in ch.sentences:
+        ws = story.split_words(sent.text)
+        tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+        audio = np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, dtype=np.float32)
+        words._write_local_cache(words.local_cache_path(local_dir, sent.text), sent.text, audio, tokens)
+
+
+def _fake_tool(
+    lint_fn: Callable[[Path], tuple[int, str]] | None = None,
+    render_fn: Callable[[Path], tuple[int, str]] | None = None,
+) -> Callable[..., tuple[int, str]]:
+    def run(name: str, folder: Path, *extra: str) -> tuple[int, str]:
+        del extra
+        if name == "lint":
+            if lint_fn is not None:
+                return lint_fn(folder)
+            return 0, ""
+        if name == "render":
+            if render_fn is not None:
+                return render_fn(folder)
+            (folder / "film.mp4").write_bytes(b"fake-mp4-data")
+            (folder / "film.json").write_text(
+                json.dumps({"chapters": [{"chapter": 1, "start": 0.0, "end": 62.5}]}),
+                encoding="utf-8",
+            )
+            return 0, "rendered"
+        return 2, f"unexpected tool {name}"
+
+    return run
+
+
+def _fake_sheet(film_dir: Path, out: Path) -> bool:
+    if not (film_dir / "film.mp4").is_file():
+        return False
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(PNG_MAGIC + b"sheet")
+    return True
+
+
+def _write_sketch_files(folder: Path, *, broken: bool = False) -> None:
+    (folder / "treatment.md").write_text("# Treatment\n\nBeat 1: open on client and server.\n", encoding="utf-8")
+    _copy_tcp_fixture(folder / "film")
+    if broken:
+        ch1 = folder / "film" / "ch1.txt"
+        ch1.write_text(ch1.read_text(encoding="utf-8") + "\n> nobody.idle\n", encoding="utf-8")
+
+
+def _base_writer(
+    calls: list[tuple[str, str, Path, tuple[str, ...]]],
+    *,
+    broken_slots: set[str] | None = None,
+    fail_on: set[tuple[str, str]] | None = None,
+    spines_texts: list[str] | None = None,
+    write_prediction: bool = True,
+    write_treatment: bool = True,
+    write_detail_files: bool = True,
+) -> Callable[[final.Family, str, Path], None]:
+    broken = set(broken_slots or ())
+    failing = set(fail_on or ())
+    spines_queue = list(spines_texts) if spines_texts is not None else [VALID_SPINES]
+
+    def standin(family: final.Family, prompt: str, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        entries = tuple(sorted(p.name for p in folder.iterdir()))
+        calls.append((family.name, prompt, folder, entries))
+        if "takeaway.txt" in prompt:
+            (folder / "takeaway.txt").write_text(
+                "Each side must hear its own starting sequence number acknowledged. "
+                "Folding the server's SYN and ACK into one trip makes three messages enough.\n",
+                encoding="utf-8",
+            )
+            return
+        if "spines.md" in prompt and "## Approaches taught" in prompt:
+            text = spines_queue.pop(0) if len(spines_queue) > 1 else spines_queue[0]
+            (folder / "spines.md").write_text(text, encoding="utf-8")
+            return
+        if "prediction.md" in prompt and "Prediction: a" in prompt:
+            if write_prediction:
+                (folder / "prediction.md").write_text(
+                    "Prediction: b\n"
+                    "Sketch b shows why two messages fail before introducing the third.\n"
+                    "The central sequence-number picture stays clear and readable throughout.\n",
+                    encoding="utf-8",
+                )
+            return
+        if "notes.md" in prompt and "Plussing" in prompt:
+            (folder / "notes.md").write_text(
+                "# Director notes\n\n"
+                "- Beat 2: the acknowledgment jump from 1000 to 1001 goes by too fast; hold on the increment so the +1 lands visually.\n",
+                encoding="utf-8",
+            )
+            return
+        if "retelling.txt" in prompt and "no other context" in prompt:
+            (folder / "retelling.txt").write_text(
+                "A client and server each choose a starting sequence number. "
+                "The server combines its acknowledgment with its own number so both confirm in three trips. "
+                "Without that third reply, the server could never know its own number arrived.\n",
+                encoding="utf-8",
+            )
+            return
+        if "refusals or findings (verbatim)" in prompt:
+            _copy_tcp_fixture(folder / "film")
+            return
+        if (folder.name, family.name) in failing:
+            (folder / "junk.txt").write_text("leftover partial output\n", encoding="utf-8")
+            raise final.FamilyFailed(family.name, "simulated outage")
+        if "Detail round" in prompt and not write_detail_files:
+            return
+        slot = folder.name.removeprefix("sketch-")
+        should_break = slot in broken
+        if should_break:
+            broken.discard(slot)
+        _write_sketch_files(folder, broken=should_break)
+        if not write_treatment:
+            (folder / "treatment.md").unlink(missing_ok=True)
+
+    return standin
+
+
+def test_sketch_full_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 62.5)
+
+    out_dir = (tmp_path / "run").resolve()
+    rc = final.sketch("Why does TCP need a three-way handshake?", "backend engineers", 1.0, out_dir)
+    assert rc == 0
+
+    # Premise and spines run in their own work folders; no model is ever started in DIR itself.
+    assert all(folder != out_dir for _, _, folder, _ in calls)
+    premise_calls = [(fam, p, f, e) for fam, p, f, e in calls if "takeaway.txt" in p]
+    assert len(premise_calls) == 1 and premise_calls[0][2] == out_dir / "premise-work"
+    spines_calls = [
+        (fam, p, f, e) for fam, p, f, e in calls if "spines.md" in p and "## Approaches taught" in p
+    ]
+    assert len(spines_calls) == 1 and spines_calls[0][2] == out_dir / "spines-work"
+    assert "premise.md" in spines_calls[0][3]
+
+    premise = (out_dir / "premise.md").read_text(encoding="utf-8")
+    assert "Subject: Why does TCP need a three-way handshake?" in premise
+    assert "Audience: backend engineers" in premise
+    assert "Length: 1 minute" in premise
+    assert "Keep: nothing" in premise
+    assert "Notes: none" in premise
+
+    spines = final.parse_spines((out_dir / "spines.md").read_text(encoding="utf-8"))
+    assert set(spines) == {"a", "b", "c"}
+
+    for slot in ("a", "b", "c"):
+        sdir = out_dir / f"sketch-{slot}"
+        assert (sdir / "treatment.md").is_file()
+        assert (sdir / "film" / "film.mp4").is_file()
+        assert (sdir / "film" / "floor.txt").read_text(encoding="utf-8") == "48\n"
+        assert (sdir / "film" / "request.txt").read_text(encoding="utf-8").strip() == "Why does TCP need a three-way handshake?"
+        assert (out_dir / f"sheet-{slot}.png").read_bytes().startswith(PNG_MAGIC)
+        # Model's own folder holds local reference copies (docs + text/SVG examples, no media).
+        ref_dir = sdir / "reference"
+        for doc_name in ("DESIGN.md", "GLOSSARY.md", "TASTE.md"):
+            assert (ref_dir / doc_name).is_file()
+        ex_files = [p for p in (ref_dir / "examples").rglob("*") if p.is_file()]
+        assert ex_files
+        assert all(p.suffix.lower() in {".txt", ".svg", ".md"} for p in ex_files)
+        assert any(p.suffix.lower() == ".svg" for p in ex_files)
+
+    sketch_prompts = {folder.name: prompt for _, prompt, folder, _ in calls if folder.name.startswith("sketch-")}
+    assert set(sketch_prompts) == {"sketch-a", "sketch-b", "sketch-c"}
+    for slot in ("a", "b", "c"):
+        p = sketch_prompts[f"sketch-{slot}"]
+        assert spines[slot] in p
+        for other in ("a", "b", "c"):
+            if other != slot:
+                assert spines[other] in p
+        assert "not yours" in p.lower()
+        assert "reference/DESIGN.md" in p and "reference/TASTE.md" in p
+        assert "prompts/figure.md" not in p and "prompts/chapter.md" not in p
+
+    # Judge runs in fresh DIR/judging/ holding ONLY premise.md, TASTE.md, and a|b|c.mp4.
+    judge_calls = [(fam, prompt, folder, entries) for fam, prompt, folder, entries in calls if "prediction.md" in prompt]
+    assert len(judge_calls) == 1
+    judge_family, judge_prompt, judge_folder, judge_entries = judge_calls[0]
+    assert judge_family == "gemini"
+    assert judge_folder == out_dir / "judging"
+    assert judge_entries == ("TASTE.md", "a.mp4", "b.mp4", "c.mp4", "premise.md")
+    assert "TASTE.md" in judge_prompt
+    for slot in ("a", "b", "c"):
+        assert f"{slot}.mp4" in judge_prompt
+    for fam_name in ("gemini", "claude", "gpt"):
+        assert fam_name not in judge_prompt.lower()
+    assert (out_dir / "prediction.md").read_text(encoding="utf-8").startswith("Prediction: b")
+    assert not (judge_folder / "prediction.md").exists()
+
+    summary = (out_dir / "sketches.md").read_text(encoding="utf-8")
+    assert "prediction" not in summary.lower()
+    assert "judge" not in summary.lower()
+    for slot, fam in (("a", "gemini"), ("b", "claude"), ("c", "gpt")):
+        assert f"## Sketch {slot}" in summary
+        assert f"- Spine: {spines[slot]}" in summary
+        assert f"- Family: {fam}" in summary
+        assert "- Length: 62.5 s" in summary
+        assert "- Repair turns: 0" in summary
+        assert "- Failures: none" in summary
+
+    stdout_lines = capsys.readouterr().out.strip().splitlines()
+    assert any(line.startswith("sketch: premise card written") for line in stdout_lines)
+    assert stdout_lines[-3:] == [
+        f"sketch-a: {out_dir / 'sketch-a' / 'film' / 'film.mp4'}",
+        f"sketch-b: {out_dir / 'sketch-b' / 'film' / 'film.mp4'}",
+        f"sketch-c: {out_dir / 'sketch-c' / 'film' / 'film.mp4'}",
+    ]
+
+
+def test_existing_premise_spines_and_rendered_sketch_kept_and_incomplete_archived(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    out_dir.mkdir()
+    custom_premise = (
+        "# Premise card\n\n"
+        "Subject: Custom TCP topic\n"
+        "Audience: curious builders\n"
+        "Length: 2 minutes\n"
+        "Takeaway: Patrik edited this takeaway by hand.\n"
+        "Keep: nothing\n"
+        "Notes: none\n"
+    )
+    (out_dir / "premise.md").write_text(custom_premise, encoding="utf-8")
+    (out_dir / "spines.md").write_text(VALID_SPINES, encoding="utf-8")
+
+    # Pre-create a rendered sketch-a (must be kept without rewriting) and an incomplete sketch-b (must be archived).
+    sketch_a = out_dir / "sketch-a"
+    (sketch_a / "film").mkdir(parents=True)
+    (sketch_a / "treatment.md").write_text("hand-edited treatment\n", encoding="utf-8")
+    (sketch_a / "film" / "film.mp4").write_bytes(b"kept-video")
+    (sketch_a / "film" / "film.json").write_text(
+        json.dumps({"chapters": [{"chapter": 1, "start": 0.0, "end": 55.0}]}), encoding="utf-8"
+    )
+    sketch_b = out_dir / "sketch-b"
+    sketch_b.mkdir()
+    (sketch_b / "partial.txt").write_text("incomplete draft\n", encoding="utf-8")
+
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 55.0)
+
+    rc = final.sketch("Ignored new request", "ignored audience", 5.0, out_dir)
+    assert rc == 0
+    assert (out_dir / "premise.md").read_text(encoding="utf-8") == custom_premise
+    assert (out_dir / "spines.md").read_text(encoding="utf-8") == VALID_SPINES
+    assert not any("takeaway.txt" in p for _, p, _, _ in calls)
+    assert not any("Approaches taught" in p for _, p, _, _ in calls)
+    assert not any(folder == sketch_a for _, _, folder, _ in calls)
+    assert (sketch_a / "treatment.md").read_text(encoding="utf-8") == "hand-edited treatment\n"
+    assert (sketch_a / "film" / "film.mp4").read_bytes() == b"kept-video"
+    assert (out_dir / ".failed" / "sketch-b-1" / "partial.txt").read_text(encoding="utf-8") == "incomplete draft\n"
+    assert (sketch_b / "film" / "film.mp4").is_file()
+    assert "sketch: a kept" in capsys.readouterr().out
+    # Without an earlier sketches.md record, kept sketch-a records Family: unknown.
+    sketch_a_summary = (out_dir / "sketches.md").read_text(encoding="utf-8").split("## Sketch b")[0]
+    assert "- Family: unknown" in sketch_a_summary
+
+    # With an earlier sketches.md whose spine differs from spines.md, keep the old spine + family and flag it.
+    old_spine = "An earlier wire diagram from a previous run."
+    (out_dir / "sketches.md").write_text(
+        f"# Sketches\n\n## Sketch a\n- Spine: {old_spine}\n- Family: claude\n"
+        f"- Film: {sketch_a / 'film' / 'film.mp4'}\n- Length: 55.0 s\n- Repair turns: 0\n- Failures: none\n",
+        encoding="utf-8",
+    )
+    rc2 = final.sketch("Ignored", "ignored", 5.0, out_dir)
+    assert rc2 == 0
+    out2 = capsys.readouterr().out
+    assert "sketch: a kept (written for an earlier spine)" in out2
+    sketch_a_summary2 = (out_dir / "sketches.md").read_text(encoding="utf-8").split("## Sketch b")[0]
+    assert f"- Spine: {old_spine} (written for an earlier spine)" in sketch_a_summary2
+    assert "- Family: claude" in sketch_a_summary2
+
+
+def test_lint_refusal_repaired_once_then_renders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+
+    def lint_fn(film_dir: Path) -> tuple[int, str]:
+        ch1 = (film_dir / "ch1.txt").read_text(encoding="utf-8")
+        if "nobody.idle" in ch1:
+            return 2, "ch1.txt: line 45: unknown member 'nobody'"
+        return 0, ""
+
+    monkeypatch.setattr(final, "write", _base_writer(calls, broken_slots={"a"}))
+    monkeypatch.setattr(final, "tool", _fake_tool(lint_fn=lint_fn))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    out_dir = (tmp_path / "run").resolve()
+    rc = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_dir)
+    assert rc == 0
+    assert (out_dir / "sketch-a" / "film" / "film.mp4").is_file()
+    assert not (out_dir / "sketch-a" / "lint.txt").exists()
+
+    repair_calls = [p for _, p, folder, _ in calls if folder.name == "sketch-a" and "refusals or findings (verbatim)" in p]
+    assert len(repair_calls) == 1
+    assert "unknown member 'nobody'" in repair_calls[0]
+    assert "teaching spine" in repair_calls[0].lower()
+
+    summary = (out_dir / "sketches.md").read_text(encoding="utf-8")
+    sketch_a_block = summary.split("## Sketch b")[0]
+    assert "- Repair turns: 1" in sketch_a_block
+
+
+def test_remaining_lint_findings_saved_and_do_not_block_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+
+    def persistent_lint(film_dir: Path) -> tuple[int, str]:
+        if film_dir.parent.name == "sketch-a":
+            return 1, "1.3: busy: four things move at once"
+        return 0, ""
+
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool(lint_fn=persistent_lint))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    out_dir = (tmp_path / "run").resolve()
+    rc = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_dir)
+    assert rc == 0
+    assert (out_dir / "sketch-a" / "film" / "film.mp4").is_file()
+    assert "1.3: busy: four things move at once" in (out_dir / "sketch-a" / "lint.txt").read_text(encoding="utf-8")
+    sketch_a_block = (out_dir / "sketches.md").read_text(encoding="utf-8").split("## Sketch b")[0]
+    assert f"- Repair turns: {final.LINT_REPAIRS}" in sketch_a_block
+
+
+def test_lint_repair_rollback_preserves_rendered_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    work_dir = tmp_path / "sketch-a"
+    film_dir = work_dir / "film"
+    _copy_tcp_fixture(film_dir)
+    orig_treatment = "# Treatment v1\n\nBeat 1: keep this treatment intact.\n"
+    (work_dir / "treatment.md").write_text(orig_treatment, encoding="utf-8")
+    keep_dir = tmp_path / ".keep" / "sketch-a"
+    card = final.PremiseCard("TCP", "engineers", "Three trips.", "1 minute", "nothing", "none")
+
+    def lint_fn(folder: Path) -> tuple[int, str]:
+        text = (folder / "ch1.txt").read_text(encoding="utf-8")
+        if "BROKEN_BY_REPAIR" in text:
+            return 2, "ch1.txt: line 1: syntax error"
+        return 1, "1.2: busy: three moves at once"
+
+    def render_fn(folder: Path) -> tuple[int, str]:
+        (folder / "film.mp4").write_bytes(b"good-v1-video")
+        return 0, "rendered"
+
+    def breaking_repair(family: final.Family, prompt: str, folder: Path) -> None:
+        del family, prompt
+        # Rollback copy lives outside the model's folder (never inside work_dir).
+        assert not (folder / "film.before-repair").exists()
+        assert (keep_dir / "film" / "film.mp4").read_bytes() == b"good-v1-video"
+        assert (keep_dir / "treatment.md").read_text(encoding="utf-8") == orig_treatment
+        (folder / "film" / "ch1.txt").write_text("BROKEN_BY_REPAIR\n", encoding="utf-8")
+        (folder / "film" / "film.mp4").unlink(missing_ok=True)
+        (folder / "treatment.md").write_text("DAMAGED BY REPAIR\n", encoding="utf-8")
+
+    monkeypatch.setattr(final, "tool", _fake_tool(lint_fn=lint_fn, render_fn=render_fn))
+    monkeypatch.setattr(final, "write", breaking_repair)
+
+    video, repairs, err = final._lint_and_render(work_dir, final.FAMILIES["claude"], card, "wire")
+    assert err == ""
+    assert video == film_dir / "film.mp4"
+    assert repairs == 1
+    assert (film_dir / "film.mp4").read_bytes() == b"good-v1-video"
+    assert "BROKEN_BY_REPAIR" not in (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    assert (work_dir / "treatment.md").read_text(encoding="utf-8") == orig_treatment
+    assert not (work_dir / "film.before-repair").exists()
+    assert not keep_dir.is_relative_to(work_dir)
+    assert "1.2: busy: three moves at once" in (work_dir / "lint.txt").read_text(encoding="utf-8")
+
+    # Replacing film/ with a symlink during repair counts as failed and restores both without touching target.
+    ext_dir = tmp_path / "external_target"
+    ext_dir.mkdir()
+    (ext_dir / "keep_ext.txt").write_text("untouched\n", encoding="utf-8")
+    (ext_dir / "film.mp4").write_bytes(b"external-video")
+
+    def symlink_repair(family: final.Family, prompt: str, folder: Path) -> None:
+        del family, prompt
+        shutil.rmtree(folder / "film")
+        (folder / "film").symlink_to(ext_dir)
+        (folder / "treatment.md").write_text("SYMLINK ATTACK TREATMENT\n", encoding="utf-8")
+
+    monkeypatch.setattr(final, "write", symlink_repair)
+    video_s, repairs_s, err_s = final._lint_and_render(work_dir, final.FAMILIES["claude"], card, "wire")
+    assert err_s == "" and video_s == film_dir / "film.mp4" and repairs_s == 1
+    assert not film_dir.is_symlink() and film_dir.is_dir()
+    assert (film_dir / "film.mp4").read_bytes() == b"good-v1-video"
+    assert (work_dir / "treatment.md").read_text(encoding="utf-8") == orig_treatment
+    assert (ext_dir / "keep_ext.txt").read_text(encoding="utf-8") == "untouched\n"
+
+    # Also rolls back if the lint-repair turn raises FamilyFailed after damaging film/ and treatment.md.
+    def crashing_repair(family: final.Family, prompt: str, folder: Path) -> None:
+        del prompt
+        (folder / "film" / "film.mp4").unlink(missing_ok=True)
+        (folder / "treatment.md").write_text("CRASHED TREATMENT\n", encoding="utf-8")
+        raise final.FamilyFailed(family.name, "crash during repair")
+
+    monkeypatch.setattr(final, "write", crashing_repair)
+    video2, repairs2, err2 = final._lint_and_render(work_dir, final.FAMILIES["claude"], card, "wire")
+    assert err2 == ""
+    assert video2 == film_dir / "film.mp4"
+    assert repairs2 == 1
+    assert (film_dir / "film.mp4").read_bytes() == b"good-v1-video"
+    assert (work_dir / "treatment.md").read_text(encoding="utf-8") == orig_treatment
+
+
+def test_voice_txt_removed_before_lint_and_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    work_dir = tmp_path / "sketch-a"
+    film_dir = work_dir / "film"
+    _copy_tcp_fixture(film_dir)
+    (film_dir / "voice.txt").write_text("elevenlabs paid_voice\n", encoding="utf-8")
+    seen_voice: list[tuple[str, bool]] = []
+
+    def check_tool(name: str, folder: Path, *extra: str) -> tuple[int, str]:
+        del extra
+        seen_voice.append((name, (folder / "voice.txt").exists()))
+        if name == "lint":
+            # Even if something re-creates voice.txt before render, it must be removed again.
+            (folder / "voice.txt").write_text("elevenlabs paid_voice\n", encoding="utf-8")
+            return 0, ""
+        (folder / "film.mp4").write_bytes(b"ok")
+        return 0, ""
+
+    monkeypatch.setattr(final, "tool", check_tool)
+    card = final.PremiseCard("TCP", "engineers", "Three trips.", "1 minute", "nothing", "none")
+    video, _, err = final._lint_and_render(work_dir, final.FAMILIES["claude"], card, "wire")
+    assert err == "" and video == film_dir / "film.mp4"
+    assert seen_voice == [("lint", False), ("render", False)]
+
+
+def test_family_failure_falls_back_to_next_family_and_preserves_all_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    # Both gemini and claude fail on sketch-a before gpt succeeds; both attempts stay under .failed/.
+    monkeypatch.setattr(
+        final, "write", _base_writer(calls, fail_on={("sketch-a", "gemini"), ("sketch-a", "claude")})
+    )
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    out_dir = (tmp_path / "run").resolve()
+    rc = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_dir)
+    assert rc == 0
+    assert (out_dir / "sketch-a" / "film" / "film.mp4").is_file()
+    assert not (out_dir / "sketch-a" / "junk.txt").exists()
+    assert (out_dir / ".failed" / "sketch-a-1" / "junk.txt").is_file()
+    assert (out_dir / ".failed" / "sketch-a-2" / "junk.txt").is_file()
+
+    sketch_a_block = (out_dir / "sketches.md").read_text(encoding="utf-8").split("## Sketch b")[0]
+    assert "- Family: gpt" in sketch_a_block
+    assert "gemini: simulated outage" in sketch_a_block
+    assert "claude: simulated outage" in sketch_a_block
+
+    # Missing treatment.md counts as a family failure too.
+    out_notr = tmp_path / "no_treatment"
+    monkeypatch.setattr(final, "write", _base_writer([], write_treatment=False))
+    rc_notr = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_notr)
+    assert rc_notr == 1
+    assert "did not write treatment.md" in capsys.readouterr().out
+
+
+def test_missing_prediction_and_stale_sheet_ffmpeg_failure_exit_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Judge writes nothing -> exit 1, prediction reported missing, rendered films still listed.
+    out_nopred = (tmp_path / "no_pred").resolve()
+    monkeypatch.setattr(final, "write", _base_writer([], write_prediction=False))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 60.0)
+    rc1 = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_nopred)
+    assert rc1 == 1
+    out1 = capsys.readouterr().out
+    assert "prediction: could not be made" in out1
+    for slot in ("a", "b", "c"):
+        assert f"sketch-{slot}: {out_nopred / f'sketch-{slot}' / 'film' / 'film.mp4'}" in out1
+
+    # Old sheet-b.png exists and real make_sheet's ffmpeg fails -> exit 1 and stale sheet removed.
+    out_nosheet = (tmp_path / "no_sheet").resolve()
+    out_nosheet.mkdir()
+    (out_nosheet / "sheet-b.png").write_bytes(PNG_MAGIC + b"stale-old-sheet")
+
+    def fake_media(argv: Sequence[str], timeout: int, label: str) -> tuple[int, str]:
+        del timeout
+        if label == "ffprobe":
+            return 0, "60.0"
+        out_arg = Path(argv[-1])
+        if "sheet-b" in out_arg.name:
+            return 1, ""
+        out_arg.write_bytes(PNG_MAGIC + b"fresh-sheet")
+        return 0, ""
+
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    monkeypatch.setattr(final, "make_sheet", final_io.make_sheet)
+    monkeypatch.setattr(final_io, "run_media", fake_media)
+    rc2 = final.sketch("Why does TCP need a three-way handshake?", "engineers", 1.0, out_nosheet)
+    assert rc2 == 1
+    assert not (out_nosheet / "sheet-b.png").exists()
+    assert (out_nosheet / "sheet-a.png").read_bytes() == PNG_MAGIC + b"fresh-sheet"
+    assert (out_nosheet / "sheet-c.png").read_bytes() == PNG_MAGIC + b"fresh-sheet"
+    out2 = capsys.readouterr().out
+    assert "sheet-b: could not be made" in out2
+    assert f"sketch-a: {out_nosheet / 'sketch-a' / 'film' / 'film.mp4'}" in out2
+
+
+def test_spines_unparseable_gets_one_repair_then_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls_ok: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls_ok, spines_texts=["# Spines\n\nNo chosen section.\n", VALID_SPINES]))
+    out_ok = tmp_path / "ok"
+    out_ok.mkdir()
+    spines = final.ensure_spines(out_ok, "Subject: TCP")
+    assert set(spines) == {"a", "b", "c"}
+    assert len(calls_ok) == 2
+    assert all(folder == out_ok / "spines-work" for _, _, folder, _ in calls_ok)
+    assert "did not parse" in calls_ok[1][1]
+    assert (out_ok / "spines.md").is_file()
+    assert not (out_ok / "spines-work" / "spines.md").exists()
+
+    calls_bad: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls_bad, spines_texts=["# Spines\n\nbad 1\n", "## Chosen\na: only one\n"]))
+    out_bad = tmp_path / "bad"
+    out_bad.mkdir()
+    with pytest.raises(SystemExit) as excinfo:
+        final.ensure_spines(out_bad, "Subject: TCP")
+    assert len(calls_bad) == 2
+    assert all(folder == out_bad / "spines-work" for _, _, folder, _ in calls_bad)
+    assert "did not parse after repair" in str(excinfo.value)
+
+    with pytest.raises(ValueError, match="duplicate chosen spine"):
+        final.parse_spines("## Chosen\na: one\na: two\nb: three\nc: four\n")
+    with pytest.raises(ValueError, match="three different lines"):
+        final.parse_spines("## Chosen\na: same\nb: same\nc: other\n")
+
+
+def _seed_detail_dir(out_dir: Path, *, prediction: str | None = "b") -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final.write_premise(
+        out_dir / "premise.md",
+        final.PremiseCard(
+            subject="Why does TCP need a three-way handshake?",
+            audience="backend engineers",
+            takeaway="Each side must hear its own starting number echoed back in three trips.",
+            length="1 minute",
+            keep="nothing",
+            notes="none",
+        ),
+    )
+    (out_dir / "spines.md").write_text(VALID_SPINES, encoding="utf-8")
+    spines = final.parse_spines(VALID_SPINES)
+    sketch_b_film = out_dir / "sketch-b" / "film"
+    _copy_tcp_fixture(sketch_b_film)
+    (sketch_b_film / "film.mp4").write_bytes(b"sketch-b-video")
+    (sketch_b_film / "film.json").write_text(
+        json.dumps({"chapters": [{"chapter": 1, "start": 0.0, "end": 60.0}]}), encoding="utf-8"
+    )
+    (out_dir / "sheet-b.png").write_bytes(PNG_MAGIC + b"sheet-b")
+    (out_dir / "sketches.md").write_text(
+        f"# Sketches\n\n## Sketch b\n- Spine: {spines['b']}\n- Family: claude\n"
+        f"- Film: {sketch_b_film / 'film.mp4'}\n- Length: 60.0 s\n- Repair turns: 0\n- Failures: none\n",
+        encoding="utf-8",
+    )
+    if prediction is not None:
+        (out_dir / "prediction.md").write_text(
+            f"Prediction: {prediction}\nReason one.\nReason two.\nReason three.\n", encoding="utf-8"
+        )
+    return sketch_b_film
+
+
+def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+    # Put stale bytes in sheet-b.png to verify detail rebuilds it from sketch-b/film.
+    (out_dir / "sheet-b.png").write_bytes(PNG_MAGIC + b"stale-pick-sheet")
+
+    def tagged_render(folder: Path) -> tuple[int, str]:
+        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
+        return 0, "rendered"
+
+    def tagged_sheet(film_dir: Path, out: Path) -> bool:
+        if not (film_dir / "film.mp4").is_file():
+            return False
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(PNG_MAGIC + b"from:" + (film_dir / "film.mp4").read_bytes())
+        return True
+
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "make_sheet", tagged_sheet)
+
+    rc = final.detail(
+        out_dir, pick="b", note="Make the +1 sequence jump unmistakably clear",
+        rounds=2, now="2026-12-09T12:00:00Z",
+    )
+    assert rc == 0
+    stdout = capsys.readouterr().out
+    assert "predicted" not in stdout.lower()
+    assert "prediction" not in stdout.lower()
+
+    updated_premise = (out_dir / "premise.md").read_text(encoding="utf-8")
+    assert "Subject: Why does TCP need a three-way handshake?" in updated_premise
+    assert "- Make the +1 sequence jump unmistakably clear" in updated_premise
+
+    pick_text = (out_dir / "pick.md").read_text(encoding="utf-8")
+    assert "Pick: b\n" in pick_text
+    assert "Note: Make the +1 sequence jump unmistakably clear\n" in pick_text
+    assert "Time: 2026-12-09T12:00:00Z\n" in pick_text
+    assert "Predicted: b\n" in pick_text
+    assert "Matched: yes\n" in pick_text
+
+    r1 = out_dir / "final" / "round1"
+    r2 = out_dir / "final" / "round2"
+    for rdir in (r1, r2):
+        assert (rdir / "notes.md").is_file()
+        assert (rdir / "treatment.md").is_file()
+        assert (rdir / "film" / "film.mp4").is_file()
+        assert (rdir / "sheet.png").read_bytes().startswith(PNG_MAGIC)
+        assert (rdir / "previous" / "film" / "film.mp4").is_file()
+        assert (rdir / "previous" / "sheet.png").is_file()
+        assert (rdir / "reference" / "DESIGN.md").is_file()
+    # Round 1 got a freshly rebuilt sheet for sketch-b; round 2 got round 1's video and sheet.
+    assert (r1 / "previous" / "film" / "film.mp4").read_bytes() == b"sketch-b-video"
+    assert (r1 / "previous" / "sheet.png").read_bytes() == PNG_MAGIC + b"from:sketch-b-video"
+    assert (r2 / "previous" / "film" / "film.mp4").read_bytes() == b"video-round1"
+    assert (r2 / "previous" / "sheet.png").read_bytes() == PNG_MAGIC + b"from:video-round1"
+
+    # Director sees ONLY previous/ and premise.md in roundN/ (no reference/ yet).
+    director_calls = [(fam, prompt, folder, entries) for fam, prompt, folder, entries in calls if "notes.md" in prompt and "Plussing" in prompt]
+    assert len(director_calls) == 2
+    assert director_calls[0][0] == "gemini"
+    assert director_calls[0][3] == ("premise.md", "previous")
+    assert "previous/film/film.mp4" in director_calls[0][1]
+
+    writer_calls = [(fam, prompt, folder, entries) for fam, prompt, folder, entries in calls if "Detail round" in prompt]
+    assert len(writer_calls) == 2
+    assert [fam for fam, _, _, _ in writer_calls] == ["claude", "claude"]
+    assert "previous/film" in writer_calls[0][1]
+    assert "reference" in writer_calls[0][3]
+
+    # Teach-back runs in final/teach-back/ holding ONLY film.mp4.
+    tb_calls = [(fam, prompt, folder, entries) for fam, prompt, folder, entries in calls if "retelling.txt" in prompt]
+    assert len(tb_calls) == 1
+    assert tb_calls[0][0] == "gemini"
+    assert tb_calls[0][2] == out_dir / "final" / "teach-back"
+    assert tb_calls[0][3] == ("film.mp4",)
+    assert "film.mp4" in tb_calls[0][1]
+    assert "three-way handshake" not in tb_calls[0][1]
+    assert "backend engineers" not in tb_calls[0][1]
+    assert "sequence jump" not in tb_calls[0][1]
+
+    teachback = (out_dir / "final" / "teach-back.md").read_text(encoding="utf-8")
+    takeaway_pos = teachback.index("Each side must hear its own starting number echoed back in three trips.")
+    retelling_pos = teachback.index("A client and server each choose a starting sequence number.")
+    assert takeaway_pos < retelling_pos
+
+    # Moving final/ away and running detail again appends a second block to pick.md; a failed round sheet says so and still counts.
+    shutil.move(str(out_dir / "final"), str(out_dir / "final-old"))
+    (out_dir / "prediction.md").write_text("Prediction: a\nOther.\n", encoding="utf-8")
+    monkeypatch.setattr(
+        final, "make_sheet",
+        lambda film_dir, out: False if out.name == "sheet.png" else tagged_sheet(film_dir, out),
+    )
+    assert final.detail(out_dir, pick="b", note="Second pass", rounds=1, now="2026-12-09T13:00:00Z") == 0
+    assert "detail: round 1 sheet could not be made" in capsys.readouterr().out
+    pick_text2 = (out_dir / "pick.md").read_text(encoding="utf-8")
+    assert pick_text2.count("Pick: b\n") == 2
+    assert "Matched: yes\n" in pick_text2
+    assert "Predicted: a\nMatched: no\n" in pick_text2
+
+
+def test_symlinks_not_copied_into_next_folder_and_symlink_film_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    sketch_b_film = _seed_detail_dir(out_dir, prediction="b")
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("do not leak\n", encoding="utf-8")
+    secret_dir = tmp_path / "secret_dir"
+    secret_dir.mkdir()
+    (secret_dir / "nested.txt").write_text("do not leak dir\n", encoding="utf-8")
+    (sketch_b_film / "linked.txt").symlink_to(secret_file)
+    (sketch_b_film / "linked_dir").symlink_to(secret_dir)
+
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    assert final.detail(out_dir, pick="b", rounds=1, now="2026-12-09T12:00:00Z") == 0
+    prev_film = out_dir / "final" / "round1" / "previous" / "film"
+    assert (prev_film / "plan.txt").is_file()
+    assert not (prev_film / "linked.txt").exists() and not (prev_film / "linked.txt").is_symlink()
+    assert not (prev_film / "linked_dir").exists() and not (prev_film / "linked_dir").is_symlink()
+
+    # Installing reference/ over an existing symlink unlinks it without writing into its target.
+    ext_ref = tmp_path / "ext_ref"
+    ext_ref.mkdir()
+    work = tmp_path / "work_ref"
+    work.mkdir()
+    (work / "reference").symlink_to(ext_ref)
+    final.copy_reference(work, "TCP", ())
+    assert not (work / "reference").is_symlink() and (work / "reference" / "DESIGN.md").is_file()
+    assert list(ext_ref.iterdir()) == []
+
+    # A symlinked film/ directory counts as no film and is never written into.
+    ext_film = tmp_path / "ext_film"
+    ext_film.mkdir()
+    (ext_film / "film.mp4").write_bytes(b"outside")
+    sym_work = tmp_path / "sym_work"
+    sym_work.mkdir()
+    (sym_work / "film").symlink_to(ext_film)
+    card = final.PremiseCard("TCP", "engineers", "Three trips.", "1 minute", "nothing", "none")
+    _, _, ok, err = final._check_and_render(sym_work / "film", card)
+    assert not ok and "symlink" in err
+    assert not (ext_film / "floor.txt").exists()
+
+
+def test_detail_refuses_existing_final_and_missing_writer_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+    (out_dir / "final").mkdir()
+    (out_dir / "final" / "keep.txt").write_text("do not delete\n", encoding="utf-8")
+    before_premise = (out_dir / "premise.md").read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="already exists"):
+        final.detail(out_dir, pick="b", note="must not be written", rounds=1)
+    assert (out_dir / "final" / "keep.txt").read_text(encoding="utf-8") == "do not delete\n"
+    assert (out_dir / "premise.md").read_text(encoding="utf-8") == before_premise
+    assert not (out_dir / "pick.md").exists()
+
+    # Remove final/; if writer exits 0 without writing treatment.md and film/plan.txt, round fails plainly.
+    shutil.rmtree(out_dir / "final")
+    monkeypatch.setattr(final, "write", _base_writer([], write_detail_files=False))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    with pytest.raises(SystemExit, match="treatment.md or film/plan.txt"):
+        final.detail(out_dir, pick="b", rounds=1, now="2026-12-09T12:00:00Z")
+
+
+def test_detail_non_hearing_director_gets_frame_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+
+    blind_gemini = final.Family("gemini", final.FAMILIES["gemini"].command, stdin=False, can_watch=False)
+    monkeypatch.setitem(final.FAMILIES, "gemini", blind_gemini)
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    assert final.detail(out_dir, pick="b", rounds=1, now="2026-12-09T12:00:00Z") == 0
+    director_prompt = next(p for _, p, _, _ in calls if "Plussing" in p)
+    assert "previous/sheet.png" in director_prompt
+    assert "film.mp4" not in director_prompt
+
+
+def test_command_lines_name_only_the_models_folder_unknown_family_and_example_filter(tmp_path: Path) -> None:
+    folder = tmp_path / "work"
+
+    gem = final.FAMILIES["gemini"].command("hello", folder)
+    assert gem == [
+        "agy", "-p", "hello", "--model", "gemini-4-neon-high", "--print-timeout", "0",
+        "--disable-slash-commands", "--add-dir", str(folder),
+    ]
+    assert gem.count("--add-dir") == 1
+    assert not final.FAMILIES["gemini"].stdin and final.FAMILIES["gemini"].can_watch
+
+    cla = final.FAMILIES["claude"].command("hello", folder)
+    assert cla == [
+        "claude", "-p", "hello", "--model", "opus", "--permission-mode", "acceptEdits",
+        "--allowedTools", "Read,Write,Edit,Glob,Grep",
+        "--disallowedTools", "Bash,WebSearch,WebFetch,Task",
+    ]
+    assert "--add-dir" not in cla
+    assert not final.FAMILIES["claude"].stdin and not final.FAMILIES["claude"].can_watch
+
+    gpt = final.FAMILIES["gpt"].command("hello", folder)
+    assert gpt == [
+        "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
+        "-c", "notify=[]", "-m", "gpt-6-astra", "-C", str(folder), "-",
+    ]
+    assert final.FAMILIES["gpt"].stdin and not final.FAMILIES["gpt"].can_watch
+
+    for argv in (gem, cla, gpt):
+        assert not any(bad in argv for bad in ("--dangerously-skip-permissions", "--yolo", "--full-auto"))
+
+    with pytest.raises(ValueError, match="unknown family"):
+        final._family("nonexistent")
+
+    # _example_paths skips an example whose plan title shares a 4+-letter word with the subject.
+    all_ex = final._example_paths("How photosynthesis converts light")
+    assert len(all_ex) == len(final.EXAMPLE_FOLDERS)
+    dns_ex = final._example_paths("How an address lookup works")
+    assert all(p.name != "figure" for p in dns_ex)
+
+    # Verify real `final.write` with python stand-ins: stdin delivery, log append, non-zero exit, missing program.
+    stdin_fam = final.Family(
+        "echo_stdin",
+        lambda _p, _f: [sys.executable, "-c", "import sys, pathlib; s = sys.stdin.read(); pathlib.Path('got.txt').write_text(s); print('logged-ok')"],
+        stdin=True,
+    )
+    final.write(stdin_fam, "from-stdin", folder)
+    assert (folder / "got.txt").read_text(encoding="utf-8") == "from-stdin"
+    assert "logged-ok" in (folder / "echo_stdin.log").read_text(encoding="utf-8")
+
+    failing_fam = final.Family(
+        "boom", lambda _p, _f: [sys.executable, "-c", "import sys; print('err', file=sys.stderr); sys.exit(3)"], stdin=False
+    )
+    with pytest.raises(final.FamilyFailed, match="exited with status 3"):
+        final.write(failing_fam, "x", folder)
+    assert "err" in (folder / "boom.log").read_text(encoding="utf-8")
+
+    missing_fam = final.Family("missing", lambda _p, _f: ["nonexistent_binary_for_test_final_xyz"], stdin=False)
+    with pytest.raises(final.FamilyFailed, match="program not found"):
+        final.write(missing_fam, "x", folder)
+
+
+def test_bin_film_routes_sketch_and_detail_and_cli_parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = (final.PACKAGE_ROOT / "bin" / "film").read_text(encoding="utf-8")
+    assert 'module="film.make"' in script
+    assert 'sketch|detail) module="film.final" ;;' in script
+    assert 'python -m "$module" "$@"' in script
+    header = "\n".join(script.splitlines()[:7])
+    assert "sketch" in header and "detail" in header
+
+    seen: list[tuple[str, object]] = []
+    monkeypatch.setattr(final, "sketch", lambda r, a, m, o, f: (seen.append(("sketch", (r, a, m, o, tuple(f)))) or 0))
+    monkeypatch.setattr(final, "detail", lambda d, p, n, r: (seen.append(("detail", (d, p, n, r))) or 0))
+
+    assert final.main(["sketch", "--request", "TCP", "--audience", "devs", "--minutes", "2", "--out", str(tmp_path), "--families", "claude,gpt"]) == 0
+    assert final.main(["detail", str(tmp_path), "--pick", "b", "--note", "tighter", "--rounds", "3"]) == 0
+    assert seen == [
+        ("sketch", ("TCP", "devs", 2.0, tmp_path, ("claude", "gpt"))),
+        ("detail", (tmp_path, "b", "tighter", 3)),
+    ]
+
+
+def test_real_lint_and_render_on_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run real child-process `lint` and `render` (plus `make_sheet`) on the TCP fixture with synthetic speech cache."""
+    work_dir = tmp_path / "sketch-a"
+    film_dir = work_dir / "film"
+    _copy_tcp_fixture(film_dir)
+    _seed_local_speech_cache(film_dir)
+    good_ch1 = (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    (film_dir / "ch1.txt").write_text(good_ch1 + "\n> nobody.idle\n", encoding="utf-8")
+
+    repairs_seen: list[str] = []
+
+    def repair_standin(family: final.Family, prompt: str, folder: Path) -> None:
+        del family
+        repairs_seen.append(prompt)
+        (folder / "film" / "ch1.txt").write_text(good_ch1, encoding="utf-8")
+
+    monkeypatch.setattr(final, "write", repair_standin)
+    monkeypatch.setattr(final, "REPAIRS", 1)
+    monkeypatch.setattr(final, "LINT_REPAIRS", 0)
+
+    card = final.PremiseCard(
+        subject="Why does TCP need a three-way handshake?",
+        audience="engineers",
+        takeaway="Three messages confirm both starting sequence numbers.",
+        length="1 minute",
+        keep="nothing",
+        notes="none",
+    )
+    video, repairs, err = final._lint_and_render(work_dir, final.FAMILIES["claude"], card, "three-way handshake")
+    assert err == ""
+    assert video == film_dir / "film.mp4"
+    assert video is not None and video.is_file() and video.stat().st_size > 1000
+    assert repairs == 1
+    assert len(repairs_seen) == 1 and "nobody" in repairs_seen[0]
+    assert (film_dir / "floor.txt").read_text(encoding="utf-8") == "48\n"
+    assert (film_dir / "film.json").is_file()
+    # film_seconds probes film.mp4 with ffprobe, ignoring film.json even if it disagrees.
+    (film_dir / "film.json").write_text(
+        json.dumps({"chapters": [{"chapter": 1, "start": 0.0, "end": 9999.0}]}), encoding="utf-8"
+    )
+    secs = final.film_seconds(film_dir)
+    assert secs is not None and 10.0 < secs < 100.0
+
+    sheet_out = tmp_path / "sheet-a.png"
+    assert final.make_sheet(film_dir, sheet_out) is True
+    assert sheet_out.read_bytes().startswith(PNG_MAGIC)

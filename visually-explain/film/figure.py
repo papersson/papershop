@@ -656,7 +656,8 @@ def _cover(fig: Figure, s: Node, m: dict[Node, Matrix], pts: list[Point]) -> flo
 
 def _band(fig: Figure, s: Node, m: dict[Node, Matrix], pts: list[Point]) -> bool:
     """A shape's line, its markers with it, crosses a text's letters."""
-    w = _float(fig.id, s, "stroke-width", s.inherited("stroke-width", "1")) * scale_of(m[s]) / 2
+    scale = scale_of(m[s])
+    w = _float(fig.id, s, "stroke-width", s.inherited("stroke-width", "1")) * scale / 2
     if s.inherited("stroke", "none") == "none" or float(s.inherited("stroke-opacity", "1")) <= 0:
         w = 0.0
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
@@ -664,10 +665,13 @@ def _band(fig: Figure, s: Node, m: dict[Node, Matrix], pts: list[Point]) -> bool
     ends: list[tuple[Point, float]] = []
     for pts_, closed in fig.rings[s]:
         line = [at(m[s], *p) for p in pts_] + ([at(m[s], *pts_[0])] if closed else [])
-        for k in ("marker-start", "marker-end"):  # an arrowhead covers its markerWidth in strokes around the end
+        for k in ("marker-start", "marker-end"):  # an arrowhead covers its markerWidth in user pixels or strokes
             if ref := re.fullmatch(r"url\(#([\w-]+)\)", s.inherited(k, "")):
                 mk = next((x for x in fig.root.walk() if x.get("id") == ref[1]), None)
-                ends.append((line[0 if k == "marker-start" else -1], float(mk.get("markerWidth", "3") if mk else "3") * 2 * w))
+                mw = float((mk.get("markerWidth", "3") if mk is not None else "3").strip().removesuffix("px"))
+                units = mk.get("markerUnits", "strokeWidth").strip() if mk is not None else "strokeWidth"
+                radius = mw * scale if units == "userSpaceOnUse" else mw * 2 * w
+                ends.append((line[0 if k == "marker-start" else -1], radius))
         for (x0, y0), (x1, y1) in zip(line, line[1:]) if w else ():
             if (max(x0, x1) < box[0] or min(x0, x1) > box[0] + box[2] or max(y0, y1) < box[1]
                     or min(y0, y1) > box[1] + box[3]):
