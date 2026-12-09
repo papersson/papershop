@@ -1,6 +1,6 @@
 {
   "name": "elicit",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Rewrite a prompt into the brief a leading practitioner would write for themselves before starting, from what the model already knows: who it is for and how it should land, whether it is the right thing to make, what to start from, what is uncertain, and above all what would make it exceptional. It names the fields the result depends on and the fields best at each quality of the effect, each with a master and what they insist on, plus three stances (someone who questions the premise, someone who tries to break it, a master of method). Then it gathers the terms of art the work needs, from those fields and beyond them (the parts of the work, the qualities of the effect, named mistakes and failures), keeping only load-bearing ones; for software it then checks them against the user's reference list, read only after its own pass. It shows the fields and the terms, then a primer in the conversation that teaches the user the ideas that shape the work, written for a clever computer science graduate, then writes the brief in full sentences with reasons, with delight and taste given the most room and checks someone other than the doer could make. Lightweight: no research beyond that one reference file, no review agents, and it never carries the prompt out.",
   "author": {
     "name": "Patrik Persson"

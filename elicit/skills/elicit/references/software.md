@@ -73,6 +73,8 @@ Use checks that find what hand-written examples miss, and that can't be passed u
   as money or stock, checked after every step under concurrency; lost updates show up as a wrong sum.
 - **Compile-fail tests** (Rust `compile_fail` doctests; trybuild). Keep each misuse the types forbid as a
   test that must go on failing to compile, so a loosened type is noticed.
+- **Typeclass laws, law testing** (cats-laws, discipline). Test every instance you write against its
+  laws as properties; an unlawful instance breaks every generic function that relies on it.
 - **Sanitizers: ASan, TSan, UBSan** (Google). Instrument test and fuzz builds so memory errors, data
   races and undefined behaviour crash at their cause instead of corrupting data quietly.
 - **Smoke test.** A fast end-to-end check that the system starts and its main path works, run before
@@ -156,6 +158,14 @@ Shape the data so invalid states can't be built, and check input once, where it 
   used, so resources are released once and mutation is never aliased.
 - **Effect systems** (Lucassen and Gifford, 1988; Koka; ZIO; Effect). A function's side effects appear
   in its type, so hidden inputs become compile errors.
+- **Rule of least power** (Berners-Lee, 2006; Functor < Applicative < Monad). Ask for the weakest
+  interface that does the job: Applicative steps can run in parallel and accumulate errors, Monad's
+  can't.
+- **Tagless final vs a concrete effect type** (Carette, Kiselyov and Shan, 2009; ZIO). Abstracting over
+  `F[_]` pays in libraries and rarely in applications; prefer one effect with a typed error channel to
+  stacked monad transformers such as `EitherT`.
+- **Traverse, sequence.** Turn a list of results into a result of a list instead of looping by hand;
+  with an applicative, the whole batch reports every failure.
 - **Soundness and escape hatches.** Casts, `any`, non-null assertions and suppressions void every
   guarantee above. Ban or confine them, since agents use them to make errors go away.
 
