@@ -1,0 +1,9 @@
+# drawn for: night
+part key pivot 100 100
+ part label pivot 100 100
+  rect 30 65 140 70 r6 f=accent2 s=ink
+  label 45 80 110 40
+ end
+end
+pose plain
+pose lit | label s=accent s=1.1

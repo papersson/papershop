@@ -1,0 +1,1 @@
+How does a hash table find a key without looking at every entry?

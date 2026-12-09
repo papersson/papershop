@@ -21,6 +21,9 @@ refusals use:
   shows no words in every sentence of that chapter in which the member is visible (refused in
   `make` and `redo`), or is empty for a whole sentence before a value arrives later in the chapter
   (lint only). Windows and code blocks are never findings.
+- `lost_value`: for chapter N > 1 when chapter N-1 exists, a part of a drawing member that held a
+  value in chapter N-1's last sentence showing that member is empty when chapter N first shows the
+  member while writing a value to at least one other part of it (controlled by `LOST_VALUE_LINT_ONLY`).
 
 These checks live in their own module outside `film/pictures/stage.py` (which is part of
 `folder.FRAMES_CODE` and invalidates render caches).
@@ -71,6 +74,7 @@ type SyncRule = Literal[
     "shown_unnamed",
     "wordless_part",
     "wordless_label",
+    "lost_value",
 ]
 
 SYNC_IDS: frozenset[str] = frozenset({
@@ -79,12 +83,17 @@ SYNC_IDS: frozenset[str] = frozenset({
     "shown_unnamed",
     "wordless_part",
     "wordless_label",
+    "lost_value",
 })
 
 LINT_ONLY_SYNC_IDS: dict[str, str] = {
     "shown_unnamed": "A named member, value-carrying part, or value appears on screen before the narration names it.",
     "wordless_part": "A visible drawing or diagram part shaped to hold words never holds words or a value.",
 }
+
+# Stays lint-only while existing multi-chapter fixtures (tests/fixtures/raft) fire;
+# flip to False to enforce `lost_value` as a refusal in `redo` and `film lint`.
+LOST_VALUE_LINT_ONLY: bool = False
 
 VIS_FLOOR = 0.05  # opacity above which a member, part, or figure text counts as visible
 VALUE_BEAT_LEAD = 1  # sentences by which a displayed value may lead its first mention within the same beat
@@ -4069,6 +4078,208 @@ def wordless_label(seens: Sequence[Seen]) -> list[SyncFinding]:
     return out
 
 
+# Check 6: lost_value ----------------------------------------------------------------------------
+
+def _part_values_in_sentence(
+    s: Seen,
+    a: stage.Actor,
+    d: cast.Drawing,
+    samples: Sequence[float],
+) -> dict[str, str]:
+    """Part values visibly held on drawing actor `a` by the end of `samples` (blank clears)."""
+    held: dict[str, str] = {}
+    for t in samples:
+        if s.covered(t) or stage.presence(a, t) <= VIS_FLOOR:
+            continue
+        for pl in stage._part_value_placements(a, t, d, stage.place(a, t), s.text_min):
+            if pl.u <= 0.0:
+                continue
+            if pl.inside and stage._rendered_opacity(a, t, d, pl.part) <= VIS_FLOOR:
+                continue
+            val = pl.text.replace("\u2009", " ")
+            if val.strip():
+                held[pl.part] = val
+            else:
+                held.pop(pl.part, None)
+        if d.label is not None and stage._rendered_opacity(a, t, d, d.label[0]) > VIS_FLOOR:
+            lbl_name, lbl_val, lbl_u = stage._label_words(a, t, d, text_min=s.text_min)
+            shown_lbl = (lbl_val if lbl_u > 0.0 else "") if a.name is not None else lbl_name
+            for p_t, _, p_part, p_val in a.points:
+                if p_val and p_t <= t + stage.EPS and stage._in_label_value(d, p_part, s.text_min):
+                    val = p_val.replace("\u2009", " ")
+                    if val.strip() and shown_lbl.strip():
+                        held[p_part] = val
+                    else:
+                        held.pop(p_part, None)
+    return held
+
+
+def _written_parts_in_sentence(sen: story.Sentence, actor_id: str) -> list[str]:
+    """Distinct part names of `actor_id` written with a non-empty value in `sen`, in order."""
+    out: list[str] = []
+    for c in sen.changes:
+        match c:
+            case Light(who=who, part=part, value=value):
+                if str(who) == actor_id and value.strip():
+                    part_s = str(part)
+                    if part_s not in out:
+                        out.append(part_s)
+            case (
+                Pose()
+                | Move()
+                | Link()
+                | Exit()
+                | Type()
+                | Mark()
+                | Hold()
+                | Show()
+                | Hide()
+                | Dim()
+                | LightInDiagram()
+                | Draw()
+                | MoveInDiagram()
+                | Tint()
+                | Write()
+            ):
+                pass
+            case _ as never:
+                assert_never(never)
+    return out
+
+
+def lost_value(seens: Sequence[Seen]) -> list[SyncFinding]:
+    """Flag each part P of drawing member M that held a value when chapter N-1 ended (in M's last
+    visible sentence), is empty when chapter N first shows M, and has at least one other part of M
+    written there (or before it, extending across consecutive restoring sentences in the same beat so
+    members with more than two parts can be restored under `MOST_CHANGES = 2`).
+    """
+    if len(seens) < 2:
+        return []
+    refs = _film_sentences(seens)
+    if not refs:
+        return []
+
+    by_chapter: dict[int, list[_SentRef]] = {}
+    for ref in refs:
+        by_chapter.setdefault(ref.chapter_n, []).append(ref)
+
+    out: list[SyncFinding] = []
+    is_lint_only = LOST_VALUE_LINT_ONLY
+    suffix = " (lint only)" if is_lint_only else ""
+
+    for chapter_n in sorted(by_chapter):
+        if chapter_n <= 1 or (chapter_n - 1) not in by_chapter:
+            continue
+        prev_refs = by_chapter[chapter_n - 1]
+        cur_refs = by_chapter[chapter_n]
+        prev_s = prev_refs[0].seen
+        cur_s = cur_refs[0].seen
+        prev_samples = [_sentence_samples(r) for r in prev_refs]
+        cur_samples = [_sentence_samples(r) for r in cur_refs]
+
+        cur_actors: dict[str, stage.Actor] = {}
+        for a in cur_s.tl.tracks:
+            if a.kind == "drawing" and a.id not in cur_actors:
+                cur_actors[a.id] = a
+
+        seen_prev: set[str] = set()
+        for a_prev in prev_s.tl.tracks:
+            if a_prev.kind != "drawing" or a_prev.id in seen_prev:
+                continue
+            seen_prev.add(a_prev.id)
+            d_prev = prev_s.drawings.get(a_prev.member)
+            if d_prev is None or d_prev.screen is not None:
+                continue
+            a_cur = cur_actors.get(a_prev.id)
+            if a_cur is None:
+                continue
+            d_cur = cur_s.drawings.get(a_cur.member)
+            if d_cur is None or d_cur.screen is not None:
+                continue
+
+            last_idx: int | None = None
+            for idx, samples in enumerate(prev_samples):
+                if any(not prev_s.covered(t) and stage.presence(a_prev, t) > VIS_FLOOR for t in samples):
+                    last_idx = idx
+            if last_idx is None:
+                continue
+
+            held_prev = _part_values_in_sentence(prev_s, a_prev, d_prev, prev_samples[last_idx])
+            if not held_prev:
+                continue
+
+            first_idx: int | None = None
+            for idx, samples in enumerate(cur_samples):
+                if any(not cur_s.covered(t) and stage.presence(a_cur, t) > VIS_FLOOR for t in samples):
+                    first_idx = idx
+                    break
+            if first_idx is None:
+                continue
+
+            written_init: list[str] = []
+            for j in range(first_idx + 1):
+                for p in _written_parts_in_sentence(cur_s.ch.sentences[cur_refs[j].local_k], a_cur.id):
+                    if p not in written_init:
+                        written_init.append(p)
+            if not written_init:
+                continue
+
+            # Allow restoring 3+ parts across consecutive sentences in the opening beat (`MOST_CHANGES = 2`).
+            beat0 = cur_refs[first_idx].beat_key
+            win_end = first_idx
+            written_win = list(written_init)
+            for j in range(first_idx + 1, len(cur_refs)):
+                if cur_refs[j].beat_key != beat0:
+                    break
+                wp = _written_parts_in_sentence(cur_s.ch.sentences[cur_refs[j].local_k], a_cur.id)
+                if not wp:
+                    break
+                win_end = j
+                for p in wp:
+                    if p not in written_win:
+                        written_win.append(p)
+
+            shown_cur: set[str] = set(written_win)
+            for j in range(first_idx, win_end + 1):
+                shown_cur.update(_part_values_in_sentence(cur_s, a_cur, d_cur, cur_samples[j]))
+
+            first_ref = cur_refs[first_idx]
+            for part, val in held_prev.items():
+                if part in shown_cur:
+                    continue
+                other_written = [p for p in written_win if p != part]
+                if not other_written:
+                    continue
+                if part in d_cur.parts and not any(
+                    not cur_s.covered(t)
+                    and stage.presence(a_cur, t) > VIS_FLOOR
+                    and stage._rendered_opacity(a_cur, t, d_cur, part) > VIS_FLOOR
+                    for j in range(first_idx, win_end + 1)
+                    for t in cur_samples[j]
+                ):
+                    continue
+                others_str = ", ".join(f"`{a_cur.id}.{p}`" for p in other_written)
+                be = "is" if len(other_written) == 1 else "are"
+                pron = "it" if len(other_written) == 1 else "them"
+                says = (
+                    f"`{a_cur.id}.{part}` held `{val}` when chapter {chapter_n - 1} ended and is empty "
+                    f"when chapter {chapter_n} first shows `{a_cur.id}`, while {others_str} {be} written there: "
+                    f"write `> {a_cur.id}.{part} ({val})` with {pron}, or write none of them.{suffix}"
+                )
+                out.append(SyncFinding(
+                    chapter=chapter_n,
+                    sentence=first_ref.global_idx + 1,
+                    seconds=first_ref.film_t0,
+                    rule="lost_value",
+                    who=f"{a_cur.id}.{part}",
+                    says=says,
+                    fix="",
+                    lint_only=is_lint_only,
+                ))
+
+    return out
+
+
 # Entry points -----------------------------------------------------------------------------------
 
 def _sentence_lines(text: str) -> dict[int, int]:
@@ -4090,9 +4301,11 @@ def chapter_refusals(
     spoken: Sequence[words.Spoken] | None = None,
     *,
     text: str | None = None,
+    prev_seen: Seen | None = None,
 ) -> list[story.Refusal]:
     """Return every word-picture refusal on a single staged chapter (`unshown_value`, `named_offscreen`,
-    empty-container `lit_empty_label`, and whole-chapter `wordless_label`), sorted by line number."""
+    empty-container `lit_empty_label`, whole-chapter `wordless_label`, and `lost_value` when enabled
+    and `prev_seen` is supplied), sorted by line number."""
     from .lint import Seen as _Seen
 
     s = _Seen(plan, chapter, timeline, drawings, 0.0, list(spoken) if spoken is not None else None)
@@ -4123,6 +4336,16 @@ def chapter_refusals(
         reason = f"{f.says}; {f.fix}" if f.fix else f.says
         refusals.append(story.Refusal(line, reason, "wordless_label"))
 
+    if prev_seen is not None and chapter.n == prev_seen.ch.n + 1:
+        prev_offset = len(prev_seen.ch.sentences)
+        for f in lost_value([prev_seen, s]):
+            if f.lint_only:
+                continue
+            local_idx = f.sentence - 1 - prev_offset
+            line = sent_lines.get(local_idx, local_idx + 1)
+            reason = f"{f.says}; {f.fix}" if f.fix else f.says
+            refusals.append(story.Refusal(line, reason, "lost_value"))
+
     refusals.sort(key=lambda r: (r.line, r.id))
     return refusals
 
@@ -4135,9 +4358,10 @@ def check_chapter(
     spoken: Sequence[words.Spoken] | None = None,
     *,
     text: str | None = None,
+    prev_seen: Seen | None = None,
 ) -> None:
     """Refuse a staged chapter that fails any word-picture refusal check."""
-    refusals = chapter_refusals(timeline, chapter, plan, drawings, spoken, text=text)
+    refusals = chapter_refusals(timeline, chapter, plan, drawings, spoken, text=text, prev_seen=prev_seen)
     if refusals:
         raise story.Refusal.combine(refusals)
 
@@ -4161,6 +4385,8 @@ def check_film(
         found.extend(wordless_part(seens))
     if "wordless_label" in want:
         found.extend(wordless_label(seens))
+    if "lost_value" in want:
+        found.extend(lost_value(seens))
     if chapter is not None:
         found = [f for f in found if f.chapter == chapter]
     return sorted(found)

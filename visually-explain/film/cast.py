@@ -13,6 +13,7 @@ import math
 import random
 import re
 from dataclasses import astuple, dataclass, field, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -839,6 +840,245 @@ MONO = 0.6  # Geist Mono's advance, in ems
 FIT = 0.9  # of the label's width the type may take
 LABEL_FONT = "Geist Mono"
 
+type _Mat2 = tuple[float, float, float, float, float, float]
+_I2: _Mat2 = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+@dataclass(frozen=True)
+class _RectGeom:
+    x: float
+    y: float
+    w: float
+    h: float
+    mat: _Mat2 | None = None
+
+
+@dataclass(frozen=True)
+class _EllipseGeom:
+    cx: float
+    cy: float
+    rx: float
+    ry: float
+    mat: _Mat2 | None = None
+
+
+@dataclass(frozen=True)
+class _PolyGeom:
+    rings: tuple[tuple[tuple[float, float], ...], ...]
+    mat: _Mat2 | None = None
+
+
+type _ShapeGeom = _RectGeom | _EllipseGeom | _PolyGeom
+
+
+@dataclass(frozen=True)
+class _PartRef:
+    pid: str
+
+
+@dataclass(frozen=True)
+class _ShapeItem:
+    idx: int
+    orig_fill: str
+    geom: _ShapeGeom | None
+
+
+def _mul_mat(m: _Mat2, n: _Mat2) -> _Mat2:
+    a, b, c, d, e, f = m
+    return (
+        a * n[0] + c * n[1],
+        b * n[0] + d * n[1],
+        a * n[2] + c * n[3],
+        b * n[2] + d * n[3],
+        a * n[4] + c * n[5] + e,
+        b * n[4] + d * n[5] + f,
+    )
+
+
+def _invert_mat(m: _Mat2) -> _Mat2 | None:
+    a, b, c, d, e, f = m
+    det = a * d - b * c
+    if abs(det) < 1e-12:
+        return None
+    inv = 1.0 / det
+    return (
+        d * inv,
+        -b * inv,
+        -c * inv,
+        a * inv,
+        (c * f - d * e) * inv,
+        (b * e - a * f) * inv,
+    )
+
+
+def _shift_mat(s: Shift, pivot: tuple[float, float]) -> _Mat2:
+    if (s.x, s.y, s.turn, s.scale) == (0.0, 0.0, 0.0, 1.0):
+        return _I2
+    px, py = pivot
+    ang = math.radians(s.turn)
+    c, n = math.cos(ang) * s.scale, math.sin(ang) * s.scale
+    return (c, n, -n, c, s.x + px - c * px + n * py, s.y + py - n * px - c * py)
+
+
+def _apply_mat(m: _Mat2, x: float, y: float) -> tuple[float, float]:
+    return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+
+
+def _shape_fill(orig_fill: str, look: Look, fill: str | None) -> str:
+    """The fill token `_hand` paints a shape with under a pose colour `fill`."""
+    f, _ = _recolour(orig_fill, None, fill)
+    if fill is not None and fill != "" and look.fill == "solid" and look.manner and orig_fill == "accent2":
+        return "accent2"
+    return f
+
+
+def _paint_bg(bg: str, fill_tok: str, look: Look, op: float = 1.0) -> str:
+    """Composite a shape painted with `fill_tok` at group opacity `op` over `bg`."""
+    if fill_tok == "none" or op <= 0.0:
+        return bg
+    col = look.colours.get(fill_tok)
+    if col is None:
+        return bg
+    alpha = op * (look.tint if look.fill == "line" and fill_tok != "paper" else 1.0)
+    return col if alpha >= 0.999 else _mix(bg, col, alpha)
+
+
+def _word_colours(bg: str, look: Look) -> tuple[str, str]:
+    """The (name, value) colour tokens that read on `bg` at the film's contrast floor."""
+    c = look.colours
+    if _contrast(c["ink"], bg) >= _contrast(c["paper"], bg):
+        hot = "accent" if _contrast(c["accent"], bg) >= VARIED_SEEN else "ink"
+        return "ink", hot
+    return "paper", "paper"
+
+
+def _contains_pt(geom: _ShapeGeom, x: float, y: float, mat: _Mat2) -> bool:
+    total = _mul_mat(mat, geom.mat) if geom.mat is not None else mat
+    if total == _I2:
+        px, py = x, y
+    else:
+        inv = _invert_mat(total)
+        if inv is None:
+            return False
+        px, py = _apply_mat(inv, x, y)
+    if isinstance(geom, _RectGeom):
+        return geom.x <= px <= geom.x + geom.w and geom.y <= py <= geom.y + geom.h
+    if isinstance(geom, _EllipseGeom):
+        return geom.rx > 0.0 and geom.ry > 0.0 and ((px - geom.cx) / geom.rx) ** 2 + ((py - geom.cy) / geom.ry) ** 2 <= 1.0
+    inside = False
+    for ring in geom.rings:
+        n_pts = len(ring)
+        for i in range(n_pts):
+            x0, y0 = ring[i]
+            x1, y1 = ring[(i + 1) % n_pts]
+            if (y0 > py) != (y1 > py) and px < x0 + (py - y0) * (x1 - x0) / (y1 - y0):
+                inside = not inside
+    return inside
+
+
+@lru_cache(maxsize=1024)
+def _part_items(frag: str) -> tuple[_PartRef | _ShapeItem, ...]:
+    items: list[_PartRef | _ShapeItem] = []
+    shape_idx = 0
+    for tag, attrs in re.findall(r"<(\w+) ([^>]*?)/>", frag):
+        at = dict(re.findall(r'([\w-]+)="([^"]*)"', attrs))
+        if "data-part" in at:
+            items.append(_PartRef(at["data-part"]))
+            continue
+        cur_idx = shape_idx
+        shape_idx += 1
+        orig_fill = at.get("fill", "none")
+        if orig_fill == "none":
+            continue
+        mat: _Mat2 | None = None
+        if "transform" in at:
+            vals = [float(v) for v in NUM.findall(at["transform"])]
+            if len(vals) == 6:
+                mat = (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+        geom: _ShapeGeom | None = None
+        if tag == "rect":
+            geom = _RectGeom(
+                float(at.get("x", "0")),
+                float(at.get("y", "0")),
+                float(at.get("width", "0")),
+                float(at.get("height", "0")),
+                mat,
+            )
+        elif tag == "ellipse":
+            geom = _EllipseGeom(
+                float(at.get("cx", "0")),
+                float(at.get("cy", "0")),
+                float(at.get("rx", "0")),
+                float(at.get("ry", "0")),
+                mat,
+            )
+        elif tag in ("polygon", "polyline"):
+            vals = [float(v) for v in NUM.findall(at.get("points", ""))]
+            pts = tuple((vals[i], vals[i + 1]) for i in range(0, len(vals) - 1, 2))
+            if len(pts) >= 3:
+                geom = _PolyGeom((pts,), mat)
+        elif tag == "path":
+            parsed = _path(at.get("d", ""), 0)
+            if parsed is not None:
+                rings = tuple(
+                    tuple((float(p[0]), float(p[1])) for p in line)
+                    for line, _ in parsed[1]
+                    if len(line) >= 3
+                )
+                if rings:
+                    geom = _PolyGeom(rings, mat)
+        items.append(_ShapeItem(cur_idx, orig_fill, geom))
+    return tuple(items)
+
+
+def _label_bg(
+    drawing: Drawing,
+    shifts: dict[str, Shift],
+    look: Look,
+    hide_shapes: dict[str, frozenset[int]] | None = None,
+) -> str:
+    """The rendered hex fill colour directly beneath `drawing.label`'s centre."""
+    assert drawing.label is not None
+    label_pid, lx, ly, lw, lh = drawing.label
+    ancestors: list[str] = []
+    cur = label_pid
+    while cur:
+        ancestors.append(cur)
+        cur = drawing.nesting[cur]
+    ancestors.append("")
+    ancestors.reverse()
+    anc_set = frozenset(ancestors)
+
+    label_mat = _I2
+    for p in ancestors:
+        if p:
+            label_mat = _mul_mat(label_mat, _shift_mat(shifts.get(p, Shift()), drawing.pivots[p]))
+    rx, ry = _apply_mat(label_mat, lx + lw / 2.0, ly + lh / 2.0)
+
+    bg = look.colours["paper"]
+
+    def walk(pid: str, p_fill: str | None, p_op: float, mat: _Mat2) -> bool:
+        nonlocal bg
+        s = shifts.get(pid, Shift()) if pid else Shift()
+        eff_fill = s.fill or p_fill
+        eff_op = p_op if pid in anc_set else p_op * max(0.0, s.opacity)
+        if eff_op <= 0.05:
+            return False
+        eff_mat = _mul_mat(mat, _shift_mat(s, drawing.pivots[pid])) if pid else mat
+        skip = hide_shapes.get(pid, frozenset()) if hide_shapes is not None else frozenset()
+        for item in _part_items(drawing.parts[pid]):
+            if isinstance(item, _PartRef):
+                if walk(item.pid, eff_fill, eff_op, eff_mat):
+                    return True
+            elif item.idx not in skip and item.geom is not None:
+                f = _shape_fill(item.orig_fill, look, eff_fill)
+                if f != "none" and _contains_pt(item.geom, rx, ry, eff_mat):
+                    bg = _paint_bg(bg, f, look, eff_op)
+        return pid == label_pid
+
+    walk("", None, 1.0, _I2)
+    return bg
+
 
 def _words(label, name: str, value: str, u: float, look: Look, on: str | None = None) -> str:
     """The name, and a value beside or under it, set as large as the label holds. The name eases between
@@ -866,7 +1106,8 @@ def _words(label, name: str, value: str, u: float, look: Look, on: str | None = 
         f'<text x="{_f(x_)}" y="{_f(y_)}" font-family="{LABEL_FONT}" font-weight="500" font-size="{_f(f_)}" '
         f'text-anchor="middle" fill="{look.colours[col]}" stroke="none"' + (f' opacity="{op:.3f}"' if op < 1 else "")
         + f'>{text.replace("&", "&amp;").replace("<", "&lt;")}</text>')
-    ink, hot = ("paper", "paper") if on in ("accent", "ink") and look.fill != "line" else ("ink", "accent")
+    bg = on if on is not None and on.startswith("#") else _paint_bg(look.colours["paper"], on if on is not None and on != "" else "paper", look)
+    ink, hot = _word_colours(bg, look)
     return t(nx, ny, nf, name, ink) + (t(*b, value, hot, u) if b and u > 0 else "")  # on a recoloured mass: knocked out
 
 
@@ -883,10 +1124,8 @@ def _box_words(
         return ""
     bx, by, bw, bh = box
     f_sz = min(0.72 * bh, FIT * bw / (MONO * max(len(text), 1)))
-    rf, _ = _recolour(bfill, None, fill)
-    if fill is not None and fill != "" and look.fill == "solid" and look.manner and bfill == "accent2":
-        rf = "accent2"
-    col = "paper" if rf in ("accent", "ink") and look.fill != "line" else "ink"
+    rf = _shape_fill(bfill, look, fill)
+    col, _ = _word_colours(_paint_bg(look.colours["paper"], rf, look), look)
     op_s = f' opacity="{op:.3f}"' if op < 1.0 else ""
     esc = text.replace("&", "&amp;").replace("<", "&lt;")
     return (
@@ -913,8 +1152,7 @@ def svg(
         skip = hide_shapes.get(pid, frozenset()) if hide_shapes is not None else frozenset()
         body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill, skip))
         if words and drawing.label and drawing.label[0] == pid:
-            mass = re.search(r'fill="(?!none|paper)', drawing.parts[pid])  # a recolour fills it, not just its line
-            body += _words(drawing.label, *words, look, fill if mass else None)
+            body += _words(drawing.label, *words, look, _label_bg(drawing, shifts, look, hide_shapes))
         if part_texts is not None and pid in part_texts:
             bx, by, bw, bh, ptext, pop, bfill = part_texts[pid]
             body += _box_words((bx, by, bw, bh), ptext, pop, look, bfill, fill)

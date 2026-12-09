@@ -1147,6 +1147,47 @@ def _run_bounded[T](
     return fut.result()
 
 
+def _stage_prev_chapter(film: Film, plan: story.Plan, n: int) -> lint.Seen | None:
+    """Stage chapter `n - 1` from cache or disk in memory for `lost_value` validation, or `None`."""
+    if n <= 1:
+        return None
+    cached = film.chapter_staged.get(n - 1)
+    if cached is not None:
+        prev_ch, prev_tl, prev_drawings, prev_spoken = cached
+        return lint.Seen(
+            plan, prev_ch, prev_tl, dict(prev_drawings), 0.0, list(prev_spoken),
+            film.voice, text_min=film.text_min,
+        )
+    prev_path = film.f / f"ch{n - 1}.txt"
+    if not prev_path.is_file():
+        return None
+    try:
+        prev_text = prev_path.read_text()
+        prev_ch = story.parse_chapter(prev_text, plan, n - 1, on_disk=True, text_min=film.text_min)
+        prev_ids = sorted(story.named(prev_ch) & set(plan.cast))
+        prev_drawings_d: dict[str, cast.Drawing] = {}
+        for cid in prev_ids:
+            if cid in plan.screens:
+                prev_drawings_d[cid] = screens.drawing(plan.screens[cid])
+            elif (film.f / f"cast/{cid}.txt").is_file():
+                prev_drawings_d[cid] = _drawing_in_memory(
+                    film.f, (film.f / f"cast/{cid}.txt").read_text(), plan.cast[cid],
+                )
+            else:
+                return None
+        prev_spoken_l = _estimate_spoken(prev_ch)
+        prev_tl = _stage_call(
+            prev_ch, plan, prev_drawings_d, prev_spoken_l, cast.look(plan),
+            text_min=film.text_min, allow_shortfall=True,
+        )
+        return lint.Seen(
+            plan, prev_ch, prev_tl, prev_drawings_d, 0.0, prev_spoken_l,
+            film.voice, text_min=film.text_min,
+        )
+    except Exception:
+        return None
+
+
 def _validate_candidate(
     film: Film,
     loop: asyncio.AbstractEventLoop,
@@ -1160,6 +1201,7 @@ def _validate_candidate(
     budget_s: float | None = None,
     allow_shortfall: bool = False,
     observed: list[story.Refusal] | None = None,
+    prev_seen: lint.Seen | None = None,
 ) -> None:
     """Stage a candidate chapter in memory and enforce 48 px layout and staged visibility checks
     inside the writer's repair loop, under one overall wall-clock deadline, before publishing any
@@ -1279,7 +1321,9 @@ def _validate_candidate(
             stage.check_timeline(tl, ch, cand_plan, stage_drawings, spoken, text=text)
         except story.Refusal as err:
             refusals.extend(err.items)
-        refusals.extend(sync.chapter_refusals(tl, ch, cand_plan, stage_drawings, spoken, text=text))
+        refusals.extend(sync.chapter_refusals(
+            tl, ch, cand_plan, stage_drawings, spoken, text=text, prev_seen=prev_seen,
+        ))
         if refusals:
             refusals.sort(key=lambda r: (r.line, r.id))
             raise story.Refusal.combine(refusals)
@@ -2270,6 +2314,7 @@ def _rewrite_plain_chapter(
     deadline_s = QC_REWRITE_DEADLINE
     write_end = time.monotonic() + deadline_s
     rec = folder.AttemptRecorder(film.f, command, "chapter", chapter=n).for_writer(1)
+    prev_seen = _stage_prev_chapter(film, plan, n)
 
     def _run_one() -> tuple[story.Chapter, str]:
         return _call_chapter(
@@ -2283,11 +2328,12 @@ def _rewrite_plain_chapter(
             pace=pace_val,
             text_min=film.text_min,
             validate=lambda t, c, p: _validate_candidate(
-                film, loop, n, t, c, p, deadline_at=write_end, budget_s=deadline_s,
+                film, loop, n, t, c, p, deadline_at=write_end, budget_s=deadline_s, prev_seen=prev_seen,
             ),
             repair_validate=lambda t, c, p, obs: _validate_candidate(
                 film, loop, n, t, c, p,
                 deadline_at=write_end, budget_s=deadline_s, allow_shortfall=True, observed=obs,
+                prev_seen=prev_seen,
             ),
             drawings=_ready_drawings(film, noted),
             hedge=False,
@@ -2300,6 +2346,23 @@ def _rewrite_plain_chapter(
     else:
         ch_new, text_new = _run_bounded(write_end, n, "qc rewrite", _run_one, budget_s=deadline_s)
     return ch_new, text_new, False
+
+
+async def _seens_for_lost_value(
+    film: Film,
+    done: Sequence[tuple[story.Chapter, folder.ChapterRef]],
+) -> list[lint.Seen]:
+    """Build `lint.Seen` objects for accepted chapters so `sync.lost_value` can inspect boundaries."""
+    assert film.plan is not None
+    seens: list[lint.Seen] = []
+    start = 0.0
+    for ch_n, (ch, _) in enumerate(done, 1):
+        tl, drawings, spoken = await _staged_for_qc(film, ch_n, ch)
+        seens.append(
+            lint.Seen(film.plan, ch, tl, drawings, start, spoken, film.voice, text_min=film.text_min)
+        )
+        start += tl.seconds
+    return seens
 
 
 def _print_qc_wallclock(
@@ -2572,6 +2635,16 @@ async def make(
                     story.check_request(request, [ch for ch, _ in done])
                 except story.Refusal as r:  # the chapter writers were told; a whole film is not written again for this
                     log({"what": "request", "refused": r.reason})
+                try:
+                    # read back from the folder, as `film lint` does: the one path known to see the boundary
+                    lost_seens = await asyncio.to_thread(lint.seen, film.f.root)
+                    for finding in sync.lost_value(lost_seens):
+                        say(
+                            f"lost_value: ch{finding.chapter} s{finding.sentence}: {finding.says} "
+                            f"(run: film redo --film {film.f.root} --chapter {finding.chapter})"
+                        )
+                except Exception as exc:  # never make `make` give up because of `lost_value`
+                    log({"what": "lost_value", "error": _first(exc)})
             for ch_n in range(1, len(done) + 1):
                 sfs = film.chapter_shortfalls.get(ch_n)
                 if sfs is not None and len(sfs) > 0:
@@ -3013,6 +3086,7 @@ async def redo(
                     for x in s.ch.sentences
                     for c in x.changes
                 )
+                prev_fig_seen: lint.Seen | None = lints_.seens[n - 2] if n > 1 and len(lints_.seens) >= n - 1 else None
                 def _validate_fig_candidate(t: str, c: story.Chapter, p: story.Plan) -> None:
                     end = time.monotonic() + VALIDATE_WAIT
                     _VALIDATION_DEADLINE.at = end
@@ -3021,6 +3095,7 @@ async def redo(
                             film, loop, n, t, c, p,
                             every=(*every_base, *(d for s in c.sentences for d in s.changes)),
                             deadline_at=end,
+                            prev_seen=prev_fig_seen,
                         )
                     except BaseException:
                         _VALIDATION_DEADLINE.at = None
@@ -3038,6 +3113,7 @@ async def redo(
                             deadline_at=end,
                             allow_shortfall=True,
                             observed=obs,
+                            prev_seen=prev_fig_seen,
                         )
                     except BaseException:
                         _VALIDATION_DEADLINE.at = None
@@ -3104,6 +3180,7 @@ async def redo(
                                 film, loop, n, text, ch, cand_plan,
                                 (*every_base, *(d for s in ch.sentences for d in s.changes)),
                                 allow_shortfall=True,
+                                prev_seen=prev_fig_seen,
                             )
                     except story.Refusal:
                         raise stop(root, f"the note needed new parts ({what}), and the parser refused the drawer's additions "
@@ -3121,6 +3198,8 @@ async def redo(
                 write = lambda: (done_ch, text)
                 await chapter(film, n, write, fresh=True)
             else:
+                prev_redo_seen = await asyncio.to_thread(_stage_prev_chapter, film, plan, n)
+
                 def _redo_write() -> tuple[story.Chapter, str]:
                     last_redo_fault: list[tuple[story.Refusal, str]] = []
 
@@ -3129,9 +3208,12 @@ async def redo(
                             return _call_chapter(
                                 noted, n, heard, audience, warn, rec,
                                 pace=pace_val, text_min=film.text_min,
-                                validate=lambda t, c, p: _validate_candidate(film, loop, n, t, c, p),
+                                validate=lambda t, c, p: _validate_candidate(
+                                    film, loop, n, t, c, p, prev_seen=prev_redo_seen,
+                                ),
                                 repair_validate=lambda t, c, p, obs: _validate_candidate(
-                                    film, loop, n, t, c, p, allow_shortfall=True, observed=obs
+                                    film, loop, n, t, c, p, allow_shortfall=True, observed=obs,
+                                    prev_seen=prev_redo_seen,
                                 ),
                                 drawings=_ready_drawings(film, noted),
                                 prev_fault=last_redo_fault[-1] if last_redo_fault else None,
@@ -3209,6 +3291,9 @@ async def redo(
 
                     deadline_s = QC_REWRITE_DEADLINE
                     write_end = time.monotonic() + deadline_s
+                    fig_qc_prev_seen: lint.Seen | None = (
+                        fig_lints.seens[n - 2] if n > 1 and len(fig_lints.seens) >= n - 1 else None
+                    )
 
                     def _v_fig(t: str, c: story.Chapter, p: story.Plan) -> None:
                         _VALIDATION_DEADLINE.at = write_end
@@ -3218,6 +3303,7 @@ async def redo(
                                 every=(*fig_every_base, *(d for s in c.sentences for d in s.changes)),
                                 deadline_at=write_end,
                                 budget_s=deadline_s,
+                                prev_seen=fig_qc_prev_seen,
                             )
                         except BaseException:
                             _VALIDATION_DEADLINE.at = None
@@ -3233,6 +3319,7 @@ async def redo(
                                 budget_s=deadline_s,
                                 allow_shortfall=True,
                                 observed=obs,
+                                prev_seen=fig_qc_prev_seen,
                             )
                         except BaseException:
                             _VALIDATION_DEADLINE.at = None
@@ -3278,6 +3365,7 @@ async def redo(
                                 deadline_at=write_end,
                                 budget_s=deadline_s,
                                 allow_shortfall=True,
+                                prev_seen=fig_qc_prev_seen,
                             )
                         film.plan = cand_plan
                         for fid in new_parts:

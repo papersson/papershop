@@ -3329,6 +3329,24 @@ from_checked = false
 where = { today = "wordless_label (film/sync.py:20, film/story.py:198)" }
 candidates = []
 
+[[entry]]
+id = "fault-lost-value"
+term = "lost_value"
+kind = "fault"
+context = "judging"
+status = "decided"
+principle = "sync"
+section = "faults-sync"
+order = 179
+links = ["chapter", "member", "part", "value", "lint-only"]
+is = "In a later chapter, a drawing member's part that held a value when the previous chapter ended is empty when the member first appears while the chapter writes a value to at least one other part of it (controlled by LOST_VALUE_LINT_ONLY)."
+is_not = "The wordless_part and wordless_label faults, which check empty text containers and labels within a chapter rather than values dropped across a chapter boundary."
+retires = []
+from = "plain"
+from_checked = false
+where = { today = "lost_value (film/sync.py, film/story.py)" }
+candidates = []
+
 # =============================================================================
 # FAULTS — THE 6 QC FAULT CATEGORIES
 # =============================================================================

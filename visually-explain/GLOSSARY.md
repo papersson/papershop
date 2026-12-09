@@ -273,6 +273,7 @@ Each fault below reports a hidden or empty target on stage, or a mismatch betwee
 - **shown_unnamed** — A standing-named member, a value-carrying hidden part, or a displayed value appears on screen before the narration first names it (lint only).
 - **wordless_part** — A visible drawing or diagram part shaped to hold words never holds words or a value anywhere in the film (lint only).
 - **wordless_label** — A drawing member whose drawing declares a label is visible for a whole sentence while its label shows no words (currently lint only).
+- **lost_value** — In a later chapter, a drawing member's part that held a value when the previous chapter ended is empty when the member first appears while the chapter writes a value to at least one other part of it (controlled by LOST_VALUE_LINT_ONLY).
 
 ## Faults: QC categories
 

@@ -486,3 +486,103 @@ def test_a_phrase_about_the_look_still_asks_for_its_ground(request_, ground):
     assert ground in cast.asked(request_)
     line = {"paper": "paper | calm", "cut": "cut | bold", "words": "words | fire"}[ground]
     assert cast.look_line("t", line, request_) == line
+
+
+# films-5/hash-table/cast/key.txt: label inside a pose-coloured part (s=accent on f=accent2)
+FILMS5_KEY = """# drawn for: night
+part key pivot 100 100
+ part label pivot 100 100
+  rect 30 65 140 70 r6 f=accent2 s=ink
+  label 45 80 110 40
+ end
+end
+pose plain
+pose lit | label s=accent s=1.1"""
+
+FILMS5_KEY_MEMBER = story.Member(
+    "key", 'a plain labelled box holding the key "kiwi"', ("label",), ("plain", "lit"), "small",
+)
+
+
+def test_a_pose_coloured_label_keeps_word_contrast_on_stage():
+    """T10: films-5 hash-table `key` staged in `plain` and `lit` poses. In `lit`, `_hand` keeps the
+    rect's fill as `accent2` and puts `accent` on its stroke, so the label's text stays `ink` (not
+    knocked out to `paper`) and keeps >= QUIET_INK contrast with the rect's fill; `plain` is unchanged."""
+    from film.direction import InstanceName, MemberId, Pose, PoseName
+    from film.pictures import stage
+    from test_legible import speak
+
+    p = plan("| thin, technical", "How a hash table finds a key without looking at every entry", (FILMS5_KEY_MEMBER,))
+    lk = cast.look(p)
+    d = cast.parse_drawing(FILMS5_KEY, FILMS5_KEY_MEMBER)
+    key = InstanceName(MemberId("key"))
+    sent = lambda text, pose: story.Sentence(text, tuple(text.split()), (), (Pose(key, PoseName(pose), cue=0),), 0)
+    ch = story.Chapter(1, ("lookup",), (
+        sent("First the key box arrives on stage.", "plain"),
+        sent("Then the key box lights up for lookup.", "lit"),
+    ))
+    spoken = [speak(s) for s in ch.sentences]
+    tl = stage.stage(ch, p, {"key": d}, spoken, lk, text_min=stage.FLOOR)
+
+    def read_key_colours(t: float) -> tuple[str, str, str]:
+        doc = stage.frame(tl, {"key": d}, round(t * stage.FPS))
+        rect = re.search(r'<rect x="30" y="65"[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*stroke="(#[0-9A-Fa-f]{6})"', doc)
+        text = re.search(r'<text[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*>kiwi</text>', doc)
+        assert rect is not None and text is not None, doc
+        return rect[1], rect[2], text[1]
+
+    plain_fill, plain_stroke, plain_text = read_key_colours(tl.sentences[0][1] - 0.1)
+    lit_fill, lit_stroke, lit_text = read_key_colours(tl.sentences[1][1] - 0.1)
+
+    assert plain_fill == lk.colours["accent2"]
+    assert plain_stroke == lk.colours["ink"]
+    assert plain_text == lk.colours["ink"]
+    assert cast._contrast(plain_text, plain_fill) >= cast.QUIET_INK
+
+    assert lit_fill == lk.colours["accent2"]
+    assert lit_stroke == lk.colours["accent"]
+    assert lit_text == plain_text == lk.colours["ink"]
+    assert cast._contrast(lit_text, lit_fill) >= cast.QUIET_INK
+
+
+def test_a_label_keeps_readable_contrast_under_every_look_and_pose_colour():
+    """Whatever colour token a pose gives a part (via `s=` or `f=`), and in every look and hand,
+    words set in a label keep readable contrast against the fill directly beneath them."""
+    d = cast.parse_drawing(FILMS5_KEY, FILMS5_KEY_MEMBER)
+    looks = [
+        cast.look(plan("| thin, technical"), "night"),
+        cast.look(plan("paper | calm"), "paper"),
+        cast.look(plan("cut | bold"), "cut"),
+        cast.look(plan("words | fine technical blueprint"), "words"),  # line hand
+        cast.look(plan("words | chunky toy, flat colour"), "words"),  # flat hand
+        cast.look(plan("words | warm, soft, solid"), "words"),  # solid hand
+    ]
+    for lk in looks:
+        for tok in (None, *cast.DRAWN):
+            sh = {"label": cast.Shift(scale=1.1, fill=tok)} if tok is not None else {}
+            for words_arg in (("kiwi", "", 0.0), ("kiwi", "4", 1.0)):
+                out = cast.svg(d, sh, lk, words_arg)
+                rects = re.findall(r'<rect[^>]*fill="(#[0-9A-Fa-f]{6})"([^>]*)/>', out)
+                assert rects
+                bg, tail = rects[-1]
+                op_m = re.search(r'fill-opacity="([\d.]+)"', tail)
+                if op_m is not None:
+                    bg = cast._mix(lk.colours["paper"], bg, float(op_m[1]))
+                texts = re.findall(r'<text[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*>([^<]+)</text>', out)
+                assert texts
+                for tf, word in texts:
+                    assert cast._contrast(tf, bg) >= cast.VARIED_SEEN, (lk.manner, lk.fill, tok, word, tf, bg)
+            if lk.fill == "flat" and tok == "accent":
+                out = cast.svg(d, sh, lk, ("kiwi", "", 0.0))
+                assert f'fill="{lk.colours["paper"]}"' in out.split("<text", 1)[1]
+
+    # Inner paper rect directly under the label inside an accent-filled part stays ink on paper (not paper on paper).
+    card_with_label = cast.parse_drawing(
+        KEY_CARD.replace(" rect 64 80 72 76 r8 f=paper", " rect 64 80 72 76 r8 f=paper\n label 66 82 68 40"),
+        CARD,
+    )
+    lk_night = cast.look(plan(), "night")
+    out = cast.svg(card_with_label, {"card": cast.Shift(fill="accent")}, lk_night, ("kiwi", "", 0.0))
+    text_fill = re.search(r'<text[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*>kiwi</text>', out)[1]
+    assert text_fill == lk_night.colours["ink"]
+    assert cast._contrast(text_fill, lk_night.colours["paper"]) >= cast.QUIET_INK

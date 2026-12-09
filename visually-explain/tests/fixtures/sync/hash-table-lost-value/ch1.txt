@@ -1,0 +1,40 @@
+B Kiwi sits alone while we find it without checking every entry.
+S We want to find this key, kiwi, without looking at every entry.
+> key.lit @key
+S The slow way checks entries one at a time, and that gets painful as they pile up.
+> key.plain
+S A *hash table* is a row of eight *slots*, and each entry sits in one.
+> table.filled @hash
+S Pear sits in slot zero, and fig in slot six.
+> table.slot_0 (pear) @zero
+> table.slot_6 (fig) @six
+S Kiwi sits in slot four.
+> table.slot_4 (kiwi) @four
+
+B The key is turned into a number.
+S The key goes through a *hash function*, which turns it into a number.
+> key -> hash_fn.input @key
+> hash_fn.computing @hash
+S Each letter counts as its place in the alphabet, and the function adds them up.
+> hash_fn.computing (letters)
+S Kiwi's letters add up to 52.
+> hash_fn.answered @52
+> hash_fn.result (52) @52
+S Then *mod* keeps the remainder after dividing by eight.
+> hash_fn.answered @mod
+> hash_fn.result (4) @mod
+S That's four.
+> hash_fn.answered @four
+S Same key, same number, every single time.
+> hash_fn.idle
+
+B The number points to one slot.
+S The result is the *index*, the slot number to open.
+> hash_fn.answered @index
+> key -> home
+S We skip pear and fig and go straight to slot four.
+> table.slot_lit @four
+S Kiwi is right there.
+> table.slot_4 (kiwi) @kiwi
+S One calculation, one look, and the other entries never get touched.
+> key.lit @look

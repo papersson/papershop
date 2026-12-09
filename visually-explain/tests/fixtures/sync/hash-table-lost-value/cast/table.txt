@@ -1,0 +1,31 @@
+# drawn for: night
+part table pivot 160 80
+line 10 138 310 138 s=muted
+part slot_0 pivot 27 80
+rect 10 34 34 92 r4 s=ink
+end
+part slot_1 pivot 65 80
+rect 48 34 34 92 r4 s=ink
+end
+part slot_2 pivot 103 80
+rect 86 34 34 92 r4 s=ink
+end
+part slot_3 pivot 141 80
+rect 124 34 34 92 r4 s=ink
+end
+part slot_4 pivot 179 80
+rect 162 34 34 92 r4 s=ink
+end
+part slot_5 pivot 217 80
+rect 200 34 34 92 r4 s=ink
+end
+part slot_6 pivot 255 80
+rect 238 34 34 92 r4 s=ink
+end
+part slot_7 pivot 293 80
+rect 276 34 34 92 r4 s=ink
+end
+end
+pose empty
+pose filled | slot_0 f=accent2 | slot_4 f=accent2 | slot_6 f=accent2
+pose slot_lit | slot_0 f=accent2 | slot_4 f=accent2 s=accent y=-8 | slot_6 f=accent2

@@ -1,0 +1,47 @@
+B Kiwi's slot holds just kiwi, but other slots hold entries too.
+S Kiwi went to slot four, and we found it in a single look.
+> key.lit
+> hash_fn.answered (4) @four
+S The other entries wait in their own slots, like pear in slot zero and fig in slot six.
+> table.slot_0 (pear) @pear
+> table.slot_6 (fig) @fig
+
+B Plum lands where fig already lives.
+S Now we look up plum.
+> key.exit
+> plum_key.lit
+S Its letters add up to 62, and the index comes out as six.
+> hash_fn.computing (62) @62
+> hash_fn.answered (6) @six
+S That's slot six, where fig already lives.
+> table.slot_lit @six
+
+B Two keys share one slot.
+S Plum and fig want the same slot, and that's a *collision*.
+> table.slot_6 @collision
+S We don't push fig out, and we don't lose plum.
+> hold
+
+B The slot keeps both in a chain.
+S So the slot holds a *chain*, a short row of entries that share it.
+> chain.linked @chain
+S Fig goes first.
+> chain.first (fig)
+S Plum goes second.
+> chain.second (plum)
+S The rest of the table never hears about it.
+> hold
+
+B The lookup checks only that chain.
+S Now the lookup checks fig first.
+> chain.first @fig
+S Fig is not plum, so we move on.
+> chain.second @move
+S Plum matches.
+> chain.checked @matches
+S That's the whole price of a collision: one extra look inside one slot.
+> hold
+S Even with a million entries in the table, plum would still cost just two checks.
+> plum_key.label @plum
+S Plum took two checks in slot six, and pear and kiwi were never touched.
+> table.slot_4 (kiwi) @kiwi

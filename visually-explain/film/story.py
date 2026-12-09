@@ -160,6 +160,7 @@ REFUSAL_IDS: dict[str, str] = {
     "line_out_of_range": "A type or mark direction names code line numbers outside the code block.",
     "lit_empty_label": "A direction lights a label part or an empty text container (bracket, pill, rounded box, or tag) that has no words at that moment.",
     "lit_hidden_part": "A direction lights a drawing part that is hidden at that moment.",
+    "lost_value": "A member's part that held a value when the previous chapter ended is empty when the next chapter first shows the member while writing other parts of it.",
     "malformed_geometry": "A diagram shape's points or path data cannot be parsed or has zero length.",
     "malformed_name": "A declared identifier is not lower_snake or uses a reserved word.",
     "malformed_number": "A numeric coordinate or attribute is not a finite number within bounds.",

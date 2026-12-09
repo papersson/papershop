@@ -1,0 +1,12 @@
+T How a hash table finds a key without looking at every entry
+R A hash table runs the key through a hash function to get an index, then looks only in that one slot, so the lookup never scans the other entries.
+X Letters count a=1 to z=26, and the hash function adds a key's letters and takes the sum mod 8, giving an index from 0 to 7. The table has 8 slots, 0 to 7. Four entries are stored: pear = 16+5+1+18 = 40, and 40 mod 8 = 0, so slot 0. kiwi = 11+9+23+9 = 52, and 52 mod 8 = 4, so slot 4. fig = 6+9+7 = 22, and 22 mod 8 = 6, so slot 6. plum = 16+12+21+13 = 62, and 62 mod 8 = 6, so slot 6 as well (a collision, two keys with the same index). The slow way is a plain list in the order pear, fig, plum, kiwi: finding kiwi takes 4 checks, and a list of a million entries could take a million. The hash way is one calculation (52 mod 8 = 4) and one look at slot 4, where kiwi is found. For plum, 62 mod 8 = 6, and slot 6 holds a chain with fig first and plum second: 2 checks, fig is not plum, then plum matches.
+L | thin, technical
+C key | a plain labelled box holding the key "kiwi" | label | plain, lit | small
+C list | the slow way, a row of four plain boxes holding pear, fig, plum, kiwi | entry_1, entry_2, entry_3, entry_4 | waiting, scanning, done | medium
+C hash_fn | the hash function, a plain labelled box | input, result | idle, computing, answered | medium
+C table | the hash table, a row of eight plain boxes | slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | empty, filled, slot_lit | wide
+C plum_key | a plain labelled box holding the second lookup key "plum" | label | plain, lit | small
+C chain | the entries sharing one slot, a row of two plain boxes | first, second | linked, checked | small
+H 1 A hash table turns the key into an index with a hash function and looks only in that one slot, instead of checking entries one by one. | hash table, hash function, index, mod, slot | opens: the key box "kiwi" alone on a nearly empty screen | closes: key "kiwi", hash_fn answering 4, and the table with slot_4 lit holding kiwi
+H 2 When two keys land in the same slot, that slot holds a short chain, so a lookup still checks only that slot's few entries. | collision, chain | opens: key "kiwi", hash_fn answering 4, and the table with slot_4 lit holding kiwi | closes: plum_key "plum", hash_fn answering 6, the table with slot_6 lit, and the chain of fig then plum with plum checked
