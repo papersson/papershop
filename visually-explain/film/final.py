@@ -77,6 +77,7 @@ class Family:
     command: Callable[[str, Path], list[str]]
     stdin: bool
     can_watch: bool = False
+    postscript: str = ""  # added to every prompt for this family
 
 
 def _gemini_cmd(prompt: str, folder: Path) -> list[str]:
@@ -108,14 +109,23 @@ def _gpt_cmd(prompt: str, folder: Path) -> list[str]:
     del prompt
     return [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
-        "-c", "notify=[]", "-m", "gpt-6-astra", "-C", str(folder), "-",
+        "-c", "notify=[]", "-c", 'approval_policy="never"',
+        "-m", "gpt-6-astra", "-C", str(folder), "-",
     ]
+
+
+# codex reads and writes files through its shell, so "no shell commands" would stop it cold.
+GPT_POSTSCRIPT = (
+    "\n\nFor you only: you have no separate file tools, so use your shell to read and write "
+    "files inside your folder (cat, ls, apply_patch and the like). Run nothing else: no film "
+    "tool, no network, nothing outside your folder."
+)
 
 
 FAMILIES: dict[str, Family] = {
     "gemini": Family("gemini", _gemini_cmd, stdin=False, can_watch=True),
     "claude": Family("claude", _claude_cmd, stdin=False, can_watch=False),
-    "gpt": Family("gpt", _gpt_cmd, stdin=True, can_watch=False),
+    "gpt": Family("gpt", _gpt_cmd, stdin=True, can_watch=False, postscript=GPT_POSTSCRIPT),
 }
 
 
@@ -129,6 +139,7 @@ def _family(name: str) -> Family:
 def write(family: Family, prompt: str, folder: Path) -> None:
     """Run `family` inside `folder`, appending stdout/stderr to `<folder>/<family>.log`."""
     folder.mkdir(parents=True, exist_ok=True)
+    prompt = prompt + family.postscript
     argv = family.command(prompt, folder)
     stdin_text = prompt if family.stdin else None
     try:

@@ -835,9 +835,13 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     gpt = final.FAMILIES["gpt"].command("hello", folder)
     assert gpt == [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
-        "-c", "notify=[]", "-m", "gpt-6-astra", "-C", str(folder), "-",
+        "-c", "notify=[]", "-c", 'approval_policy="never"',
+        "-m", "gpt-6-astra", "-C", str(folder), "-",
     ]
     assert final.FAMILIES["gpt"].stdin and not final.FAMILIES["gpt"].can_watch
+    # codex has no file tools apart from its shell, so its prompts say the shell may read and write.
+    assert "use your shell to read and write" in final.FAMILIES["gpt"].postscript
+    assert final.FAMILIES["gemini"].postscript == "" and final.FAMILIES["claude"].postscript == ""
 
     for argv in (gem, cla, gpt):
         assert not any(bad in argv for bad in ("--dangerously-skip-permissions", "--yolo", "--full-auto"))
