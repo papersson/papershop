@@ -602,11 +602,12 @@ def test_make_keeps_the_audience_and_redo_writes_for_it(monkeypatch, tmp_path, c
 
 def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
     seen = {}
-    monkeypatch.setattr(make, "make", lambda *a: seen.update(args=a) or asyncio.sleep(0))
+    monkeypatch.setattr(make, "make", lambda *a, **k: seen.update(args=a, kw=k) or asyncio.sleep(0))
     monkeypatch.setattr(make.os, "_exit", lambda code: seen.setdefault("code", code))
     monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
     make.main(["make", "--request", "r", "--minutes", "1", "--out", str(tmp_path / "f"), "--audience", "Nurses."])
-    assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses.", None, None), "code": 0}  # last: no --ways, no --voice
+    assert seen == {"args": ("r", 1, tmp_path / "f", None, "Nurses.", None, None), "code": 0,  # last: no --ways, no --voice
+                    "kw": {"looks": 1, "listen": False}}  # the command line looks once by default; the function's own default is 0
 
 
 # A film with a figure and a card ------------------------------------------------------------------
