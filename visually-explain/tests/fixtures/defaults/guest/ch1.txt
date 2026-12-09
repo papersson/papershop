@@ -1,0 +1,44 @@
+B Two documents share no words with the search query.
+S A search query, fix flat tyre, sits alone on the screen.
+> query.typed @query
+S Two documents wait to be found: bike puncture and bread recipe.
+> doc_a.waiting @puncture
+> doc_b.waiting @bread
+S Neither shares a single word with the query, so the keyword score is zero for both.
+> doc_a.waiting (keyword 0) @zero
+> doc_b.waiting (keyword 0) @both
+S *Semantic search* still finds the right one, by matching meaning instead of words.
+> doc_a.text @right
+B A model turns the query's meaning into numbers.
+S An *embedding* model reads the query and turns its meaning into numbers.
+> encoder.working @model
+> query -> encoder.intake @reads
+S That list of numbers is a *vector*: 0.8 and 0.6.
+> query.encoded @vector
+> query.vector_value ([0.8, 0.6]) @0.8
+B Each document goes through the same model.
+S Bike puncture goes through the same model.
+> query -> home
+> doc_a -> encoder.intake @goes
+S It comes out as 0.6 and 0.8, close to the query's pair.
+> doc_a.encoded ([0.6, 0.8]) @0.6
+> doc_a -> home @close
+S Bread recipe goes in next.
+> doc_b -> encoder.intake @goes
+S It comes out as minus 0.6 and 0.8.
+> doc_b.encoded ([-0.6, 0.8]) @minus
+> doc_b -> home @0.8
+B Vectors with the same meaning point the same way.
+S Each number is one *dimension*; real embeddings have hundreds, and we'll draw just two.
+> encoder.exit
+> space.empty @dimension
+S Each vector becomes an arrow from the origin.
+> space.plotted @arrow
+S Fix flat tyre and bike puncture point almost the same way.
+> query.vector_value ([0.8, 0.6]) @tyre
+> doc_a.vector_value ([0.6, 0.8]) @puncture
+S Bread recipe swings off to the side, because it means something else.
+> doc_b.vector_value ([-0.6, 0.8]) @Bread
+> space.doc_b_arrow @side
+S Same meaning, same direction, even with no words in common.
+> space.query_arrow @direction

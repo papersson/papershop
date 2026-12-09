@@ -14,7 +14,10 @@ against the user's picks").
 ## Before you start
 
 The folder keeps `request.txt`, `source.txt` and `audience.txt` if `make` had them; add the user's
-corrections while sketching. Without a source, the plan's `R` and `X` lines and the user's words are
+corrections while sketching. Both `make` and `redo` also run a language model look (`--looks`,
+`--listen`) and leave any remaining faults in `faults.txt` beside `looks.jsonl`, which you can
+re-run on any rendered folder with `film look` (read `faults.txt` first so known factual or
+legibility faults go straight into your notes). Without a source, the plan's `R` and `X` lines and the user's words are
 the source. A subagent running the pass gets this file and all of these, and the three below.
 
 Add the user's taste file, if they keep one: their standing preferences about how a film looks,

@@ -174,6 +174,7 @@ def _run_agy_mode(cfg: dict[str, JsonValue], cli_args: list[str]) -> int:
     prompt = ""
     model = ""
     add_dir = ""
+    output_format = ""
     i = 0
     while i < len(cli_args):
         arg = cli_args[i]
@@ -186,8 +187,15 @@ def _run_agy_mode(cfg: dict[str, JsonValue], cli_args: list[str]) -> int:
         elif arg == "--add-dir" and i + 1 < len(cli_args):
             add_dir = cli_args[i + 1]
             i += 2
+        elif arg == "--output-format" and i + 1 < len(cli_args):
+            output_format = cli_args[i + 1]
+            i += 2
         else:
             i += 1
+
+    sleep_s = cfg.get("agy_sleep")
+    if isinstance(sleep_s, (int, float)) and not isinstance(sleep_s, bool) and sleep_s > 0:
+        time.sleep(float(sleep_s))
 
     staged_files: list[str] = []
     if add_dir and Path(add_dir).is_dir():
@@ -204,6 +212,8 @@ def _run_agy_mode(cfg: dict[str, JsonValue], cli_args: list[str]) -> int:
         "chapter": chapter_key,
         "model": model,
         "add_dir": add_dir,
+        "cwd": os.getcwd(),
+        "output_format": output_format,
         "staged_files": staged_files,
         "argv": cli_args,
         "prompt": prompt,
@@ -213,6 +223,28 @@ def _run_agy_mode(cfg: dict[str, JsonValue], cli_args: list[str]) -> int:
     if code_int != 0:
         sys.stderr.write(answer or f"fake agy error (exit {code_int})\n")
         return code_int
+    raw_override = cfg.get("agy_raw_stdout")
+    if isinstance(raw_override, str):
+        sys.stdout.write(raw_override)
+        sys.stdout.flush()
+        return 0
+    if output_format == "json":
+        banner = cfg.get("agy_banner")
+        if isinstance(banner, str) and banner:
+            sys.stdout.write(banner)
+            if not banner.endswith("\n"):
+                sys.stdout.write("\n")
+        status = cfg.get("agy_envelope_status")
+        status_str = status if isinstance(status, str) else "OK"
+        env: dict[str, JsonValue] = {"status": status_str}
+        if status_str == "ERROR":
+            err = cfg.get("agy_envelope_error")
+            env["error"] = err if isinstance(err, str) else (answer or "fake agy error")
+        else:
+            env["response"] = answer
+        sys.stdout.write(json.dumps(env) + "\n")
+        sys.stdout.flush()
+        return 0
     sys.stdout.write(answer)
     sys.stdout.flush()
     return 0
@@ -229,6 +261,9 @@ class FakeClaudeProcess:
         self.stdin = self
         self.stdout = iter(self._out.get, None)
         self.alive = True
+        self.killed = False
+        self.reaped = False
+        self.stdin_closed = False
 
     def write(self, data: bytes) -> int:
         payload = json.loads(data.decode("utf-8"))
@@ -252,14 +287,19 @@ class FakeClaudeProcess:
     def flush(self) -> None:
         pass
 
+    def close(self) -> None:
+        self.stdin_closed = True
+
     def poll(self) -> int | None:
         return None if self.alive else 0
 
     def kill(self) -> None:
         self.alive = False
+        self.killed = True
         self._out.put(None)
 
-    def wait(self) -> int:
+    def wait(self, timeout: float | None = None) -> int:
+        self.reaped = True
         return 0
 
 

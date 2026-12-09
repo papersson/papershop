@@ -1,0 +1,24 @@
+# drawn for: night
+part ranking pivot 100 100
+ rect 16 14 168 172 r10 f=accent2
+ rect 28 24 144 28 r14
+ circle 44 38 7
+ line 49 43 55 49
+ line 140 30 140 46 s=muted
+ part first_slot pivot 104 91
+  rect 28 62 144 58 r8 s=muted dash
+  circle 40 91 11
+  rect 156 68 10 46 r5 s=muted
+  part first_mark pivot 40 91 hidden
+   poly 40 83 42.1 88.2 47.6 88.5 43.3 92.1 44.7 97.5 40 94.5 35.3 97.5 36.7 92.1 32.4 88.5 37.9 88.2
+   line 161 110 161 72 thick
+  end
+ end
+ part second_slot pivot 104 155
+  rect 28 126 144 58 r8 s=muted dash
+  circle 40 155 11
+  rect 156 132 10 46 r5 s=muted
+ end
+end
+pose empty
+pose filled | first_mark o=1 s=accent | first_slot s=1.04

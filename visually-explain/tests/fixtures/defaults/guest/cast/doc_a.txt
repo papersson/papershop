@@ -1,0 +1,21 @@
+# drawn for: night
+part doc_a pivot 100 100
+ path M40 18 L138 18 L160 40 L160 182 L40 182 Z f=accent2
+ pline 138 18 138 40 160 40 s=muted
+ line 52 104 148 104 s=muted thin
+ part text pivot 100 70
+  label 50 44 100 56
+ end
+ part vector_value pivot 100 142 hidden
+  rect 52 112 96 62 r4 s=muted thin
+  line 64 166 140 166 s=muted
+  line 64 166 64 118 s=muted
+  circle 64 166 3
+  line 64 166 94 126
+  poly 94 126 92 137 84 131
+  line 94 126 94 166 s=muted dash
+ end
+end
+pose waiting
+pose encoded | vector_value o=1
+pose ranked | vector_value o=1 s=1.1 s=accent

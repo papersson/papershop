@@ -1,0 +1,38 @@
+# drawn for: night
+part encoder pivot 100 120
+ part intake pivot 63 44
+  poly 22 22 104 22 82 70 44 70 f=accent2
+  line 30 30 96 30 s=muted
+  line 44 70 44 76
+  line 82 70 82 76
+ end
+ part body pivot 74 120
+  rect 14 74 120 96 r10 f=accent2
+  line 38 96 74 108 s=muted
+  line 38 96 74 132 s=muted
+  line 38 120 74 108 s=muted
+  line 38 120 74 132 s=muted
+  line 38 144 74 108 s=muted
+  line 38 144 74 132 s=muted
+  line 74 108 110 120 s=muted
+  line 74 132 110 120 s=muted
+  circle 38 96 7 f=accent2
+  circle 38 120 7 f=accent2
+  circle 38 144 7 f=accent2
+  circle 74 108 7 f=accent2
+  circle 74 132 7 f=accent2
+  circle 110 120 8 f=accent2
+  line 118 120 134 120 s=muted
+  rect 24 170 20 8 r3
+  rect 104 170 20 8 r3
+ end
+ part output pivot 166 128 hidden
+  line 134 120 146 120
+  line 150 162 150 80 s=muted
+  line 146 162 188 162 s=muted
+  line 150 162 180 100
+  poly 180 100 180 113 169 108
+ end
+end
+pose idle
+pose working | intake y=6 s=0.94 | output o=1

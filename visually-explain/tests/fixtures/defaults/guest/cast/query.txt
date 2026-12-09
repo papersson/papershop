@@ -1,0 +1,18 @@
+# drawn for: night
+part query pivot 100 100
+ rect 14 46 172 66 r33 f=accent2
+ circle 160 76 11
+ line 168 84 177 93
+ part text pivot 82 80
+  label 26 56 122 46
+ end
+ line 70 186 70 120 s=muted
+ line 64 180 150 180 s=muted
+ arc 70 180 60 270 360 s=muted thin
+ part vector_value pivot 70 180 hidden
+  line 70 180 118 144
+  poly 118 144 113 154 107 146 f=paper
+ end
+end
+pose typed
+pose encoded | vector_value o=1 s=accent

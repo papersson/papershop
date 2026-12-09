@@ -1,12 +1,24 @@
-"""Tests for the looker (`film/looker.py`): frame selection, sheets, prompt text, strict parsing,
-repair and fallback, notes selection, keep-or-revert rule, `looks.jsonl`/`faults.txt`, `--listen`
-merging and refusal, and the `film look` subcommand. Never calls a real language model or `agy`."""
+"""Tests for the looker (`film/looker.py`) and its Stage B loop inside `make` and `redo`:
+frame selection & renderer cue landing, 3x2 sheet layout & SVG ID isolation, prompt text,
+strict JSON parsing (code fences, duration bounds, empty valid set), overall deadlines & hangs,
+`agy --output-format json` envelope & staging, interleaved merging & conservative keep rule,
+transaction-locked `looks.jsonl`/`faults.txt`, stale-render refusal in `film look`, and the
+`make`/`redo` `--looks` loop (keeping improved rounds, byte-for-byte restore on worse/failed
+rounds, `--looks 0` byte-equal & no looker, `--looks 2` early stop, concurrent chapters).
+Never calls a real language model or `agy`."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
+import hashlib
 import json
 import os
+import queue
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -14,17 +26,33 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from film import cast, looker, make, story, words, writers
+from film import cast, direction, figure, folder, looker, make, sound, story, words, writers
+from film.pictures import figure as pic_figure
 from film.pictures import frames, stage
 from language import fake_looker
 from test_story import HASH, HASH_PLAN
+from test_writers import Fake
 
 FIXTURES = Path(__file__).parent / "fixtures" / "looks"
+HASH_FIXTURE_DIR = Path(__file__).parent / "fixtures" / "hash"
 FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+ONE_PLAN = HASH_PLAN.split("H 1")[0] + "H 1 One key | | opens: a tag | closes: a slot\n"
+TWO_PLAN = ONE_PLAN + "H 2 Two keys | | opens: a slot | closes: a chain\n"
 
 
 def _fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _chapter_text_16(word: str) -> str:
+    """A 16-sentence (160-word) chapter valid for `ONE_PLAN`/`TWO_PLAN` and all 1..16 fixtures."""
+    used = ["> tag.rest", "> hasher.idle", "> table.empty", "> chain.single"]
+    return "".join(
+        ("B One idea.\n" if i % 4 == 0 else "")
+        + f"S The tag and the {word} rest here for sentence number {i}.\n{used[i % 4]}\n"
+        for i in range(16)
+    )
 
 
 def _hash_chapter_and_timeline() -> tuple[story.Plan, story.Chapter, stage.Timeline, list[words.Spoken]]:
@@ -58,14 +86,201 @@ def _svg(tag: str) -> str:
     )
 
 
-# --- Section 1: frames chosen, sheets, and prompt text -------------------------------------------
+def _fake_ask(text: str) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
+    ws = story.split_words(text)
+    toks = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
+    n_samp = int((0.1 + 0.25 * len(ws)) * words.RATE)
+    freq = 220.0 + (sum(map(ord, text)) % 200)
+    t = np.arange(n_samp, dtype=np.float32) / words.RATE
+    return (0.2 * np.sin(2 * np.pi * freq * t)).astype(np.float32), toks
+
+
+def _render_hash_fixture(
+    monkeypatch: pytest.MonkeyPatch,
+    film_dir: Path,
+    *,
+    chapters: int = 1,
+) -> None:
+    """Copy `tests/fixtures/hash` (optionally extending to 2 chapters) and render it offline."""
+    shutil.copytree(HASH_FIXTURE_DIR, film_dir)
+    shutil.rmtree(film_dir / "kokoro_cache", ignore_errors=True)
+    if chapters == 2:
+        plan_text = (film_dir / "plan.txt").read_text(encoding="utf-8").rstrip("\n")
+        plan_text += "\nH 2 Second chapter walkthrough. | | opens: table | closes: chain\n"
+        (film_dir / "plan.txt").write_text(plan_text + "\n", encoding="utf-8")
+        ch1 = (film_dir / "ch1.txt").read_text(encoding="utf-8")
+        ch2 = (
+            ch1.replace("*hash table*", "hash table")
+            .replace("*buckets*", "buckets")
+            .replace("*hash function*", "hash function")
+            .replace("*key*", "key")
+            .replace("*collision*", "collision")
+            .replace("*chain*", "chain")
+        )
+        (film_dir / "ch2.txt").write_text(ch2, encoding="utf-8")
+    (film_dir / "request.txt").write_text("How does a hash table handle collisions?\n", encoding="utf-8")
+
+    monkeypatch.setattr(words, "_ask", _fake_ask)
+    monkeypatch.setattr(
+        frames,
+        "render",
+        lambda tl, drawings, out: out.write_bytes(hashlib.sha256(repr(tl).encode()).digest()),
+    )
+    monkeypatch.setattr(
+        frames,
+        "encode_audio",
+        lambda s, out, cuts=None: out.write_bytes(hashlib.sha256(s.tobytes()).digest()),
+    )
+    monkeypatch.setattr(
+        frames,
+        "join",
+        lambda pics, audio, out, frame_counts=None: out.write_bytes(
+            b"P:" + b"".join(p.read_bytes() for p in pics) + b"|A:" + b"".join(a.read_bytes() for a in audio)
+        ),
+    )
+    asyncio.run(make.render(film_dir))
+
+
+class _OfflineMakeHarness:
+    """Offline fake environment for `make.make` and `make.redo` with controllable writer and looker."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        chapters: int = 1,
+        chapter_words: dict[int, list[str]] | None = None,
+    ) -> None:
+        self.plan_text = TWO_PLAN if chapters == 2 else ONE_PLAN
+        self.chapters = chapters
+        self.chapter_words: dict[int, list[str]] = (
+            {k: list(v) for k, v in chapter_words.items()}
+            if chapter_words is not None
+            else {n: [f"table{n}v{i}" for i in range(5)] for n in range(1, chapters + 1)}
+        )
+        self.writer_calls: list[tuple[int, str]] = []
+        self.writer_meta: list[tuple[int, str, bool, float | None, int]] = []
+        self.join_targets: list[str] = []
+        self.lock = threading.Lock()
+
+        mp = monkeypatch
+        mp.setattr(writers, "warm", lambda *a, **k: None)
+        mp.setattr(words, "start", lambda: None)
+        mp.setattr(writers, "plan", self._plan)
+        mp.setattr(writers, "chapter", self._chapter)
+        mp.setattr(writers, "ask", self._ask)
+        mp.setattr(folder.Folder, "drawing", lambda self_f, text, m, **kw: f"drawing of {m.id}")
+        mp.setattr(cast, "look", lambda plan: cast.Look({}, 3.0, 0))
+        mp.setattr(words, "speak", self._speak)
+        mp.setattr(stage, "stage", self._stage)
+        mp.setattr(frames, "render", self._render)
+        mp.setattr(frames, "encode_audio", lambda samples, out, cuts=None: out.write_bytes(b"aac"))
+        mp.setattr(frames, "join", self._join)
+        mp.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
+        mp.setattr(stage, "frame", lambda _tl, _d, i: _svg(f"f-{i // 30}"))
+        mp.setattr(sound, "track", lambda tl, spoken: (np.zeros(frames.frame_count(tl) * 800, np.float32),) * 2)
+
+    def _plan(self, request, minutes, source=None, log=print, on_line=None, audience=None, warn="", record=None, text_min=None):
+        if on_line is not None:
+            for ln in self.plan_text.splitlines():
+                on_line(ln)
+        return story.parse_plan(self.plan_text, self.chapters), self.plan_text
+
+    def _chapter(
+        self,
+        plan,
+        n,
+        log=print,
+        on_line=None,
+        request="",
+        audience=None,
+        grow=False,
+        previous=None,
+        keep=None,
+        warn="",
+        pace=1.0,
+        record=None,
+        text_min=None,
+        validate=None,
+        drawings=None,
+        prev_fault=None,
+        repair_validate=None,
+        hedge=True,
+        overall_deadline=None,
+        max_repairs=1,
+    ):
+        point = plan.heads[n - 1].point
+        with self.lock:
+            self.writer_calls.append((n, point))
+            self.writer_meta.append((n, point, hedge, overall_deadline, max_repairs))
+            queue_words = self.chapter_words.setdefault(n, ["table"])
+            word = queue_words.pop(0) if len(queue_words) > 1 else queue_words[0]
+        text = _chapter_text_16(word)
+        if on_line is not None:
+            for ln in text.splitlines():
+                on_line(ln)
+        ch = story.parse_chapter(text, plan, n)
+        if record is not None:
+            record(
+                attempt=1,
+                repair=False,
+                accepted=True,
+                taken=True,
+                refusals=(),
+                text=text,
+                tokens=len(text) // 4,
+                seconds=0.01,
+            )
+        return ch, text
+
+    def _ask(self, prompt, model="sonnet", on_line=None):
+        who = prompt.rsplit("Brief: ", 1)[1].split(":")[0]
+        return f"drawing text of {who}"
+
+    def _speak(self, text, ws, keep, **kw):
+        return words.Spoken(np.zeros(2400, np.float32), (0.0,) * len(ws), (0.1,) * len(ws))
+
+    def _stage(self, ch, plan, drawings, spoken, look, *a, **kw):
+        spans = tuple((1.0 + 2.5 * k, 2.8 + 2.5 * k) for k in range(len(ch.sentences)))
+        # Deterministic key per chapter text so distinct drafts render distinct bytes while equal drafts match byte-for-byte.
+        text_tag = (sum(ord(c) for s in ch.sentences for c in s.text) % 500) / 1000.0
+        # 48.0 s = 1440 frames (multiple of ALIGN=32), accommodates all 1..16 fixture timestamps up to 33.4s.
+        return stage.Timeline(seconds=48.0, sentences=spans, keys=(0.5 + ch.n / 10 + text_tag,), look=look, tracks=())
+
+    def _render(self, tl, drawings, out):
+        digest = hashlib.sha256(repr(tl).encode()).digest()
+        out.write_bytes(digest)
+
+    def _join(self, pics, audio, out, frame_counts=None):
+        with self.lock:
+            self.join_targets.append(out.name)
+        out.write_bytes(b"".join(p.read_bytes() for p in pics))
+
+
+def _folder_snapshot(root: Path, *, ignore_names: frozenset[str] = frozenset()) -> dict[str, bytes]:
+    """Read every file in `root` (top-level + `cast/` + `.cache/ch*.from`), excluding `ignore_names`."""
+    snap: dict[str, bytes] = {}
+    for p in sorted(root.iterdir()):
+        if p.name in ignore_names or p.name == ".cache":
+            continue
+        if p.is_file():
+            snap[p.name] = p.read_bytes()
+        elif p.is_dir():
+            for sub in sorted(p.rglob("*")):
+                if sub.is_file():
+                    snap[str(sub.relative_to(root))] = sub.read_bytes()
+    cache = root / ".cache"
+    if cache.is_dir():
+        for p in sorted(cache.glob("ch*.from")):
+            if p.is_file():
+                snap[str(p.relative_to(root))] = p.read_bytes()
+    return snap
+
+
+# --- Section 1: frames chosen, renderer cue landing, sheets, SVG ID isolation, and prompt text ---
 
 def test_choose_frames_picks_start_mid_end_and_cues_and_drops_identical_svgs():
     plan = story.parse_plan(HASH_PLAN, 1)
-    # Build a 3-sentence synthetic chapter:
-    # s1: cued Pose (changes mid-sentence)
-    # s2: Hold (completely static: start, mid, end have identical SVG -> only start kept)
-    # s3: identical SVG to s2's start, followed by a change at end (not dropped across sentence boundary)
     ch = story.Chapter(
         n=1,
         beats=("b1",),
@@ -118,10 +333,6 @@ def test_choose_frames_picks_start_mid_end_and_cues_and_drops_identical_svgs():
         tracks=(),
     )
 
-    # Frame renderer where:
-    # - s1 (1.0-3.0s): changes at t=1.9s (pose cue 1.4 + POSE 0.5), changes again at t=2.5s
-    # - s2 (4.0-6.0s): completely constant SVG ("static-s2")
-    # - s3 (7.0-9.5s): starts with same SVG ("static-s2"), changes after cue 8.5 + 0.5 = 9.0s
     def fake_frame(_tl: stage.Timeline, _d: dict[str, cast.Drawing], i: int) -> str:
         t = i / stage.FPS
         if t < 1.89:
@@ -139,18 +350,149 @@ def test_choose_frames_picks_start_mid_end_and_cues_and_drops_identical_svgs():
     for s in samples:
         by_s.setdefault(s.sentence, []).append(s)
 
-    # Sentence 1: start (1.0s), cue (1.4 + 0.5 = 1.9s), end (3.0s); mid (2.0s) has same SVG as cue -> dropped.
     assert [(s.tag, round(s.time, 1)) for s in by_s[1]] == [("start", 1.0), ("cue", 1.9), ("end", 3.0)]
     assert [s.label for s in by_s[1]] == ["s1 1.0s start", "s1 1.9s cue", "s1 3.0s end"]
-
-    # Sentence 2: Hold + constant SVG -> mid and end dropped, only start kept.
     assert [(s.tag, round(s.time, 1)) for s in by_s[2]] == [("start", 4.0)]
-
-    # Sentence 3: start is NOT dropped even though its SVG matches s2's last frame; cue at 9.0s kept; end (9.5s) matches cue -> dropped.
     assert [(s.tag, round(s.time, 1)) for s in by_s[3]] == [("start", 7.0), ("cue", 9.0)]
 
 
-def test_labelled_sheet_svg_is_3x2_at_least_640px_wide_with_labels():
+def test_choose_frames_uses_renderer_landing_times_and_checks_sentence_count():
+    # 1. Stage a real chapter with late long `Type` and a `Pose` value delayed for a later term.
+    plan = story.Plan(
+        title="Demo typing and delayed values",
+        rule="Code types at least one frame per character.",
+        example="A long line typed late.",
+        look="paper | calm",
+        cast={
+            "card": story.Member("card", "a card", ("body",), ("idle",), "small"),
+            "box": story.Member("box", "a box", ("body",), ("idle",), "small"),
+        },
+        code={"demo": story.Code("demo", "python", ("x = 'a very long line that takes more than 40 characters'",))},
+        heads=(story.Head(1, "Typing and reveal", ("secret",), "card", "code"),),
+    )
+    card_d = cast.Drawing(
+        "card",
+        (0.0, 0.0, 200.0, 150.0),
+        {"": '<g data-part="body"/>', "body": '<rect x="20" y="30" width="160" height="90" fill="accent2"/>'},
+        {"": (100.0, 75.0), "body": (100.0, 75.0)},
+        {"body": ""},
+        {"idle": {}},
+        label=("body", 30.0, 45.0, 140.0, 60.0),
+    )
+    box_d = cast.Drawing(
+        "box",
+        (0.0, 0.0, 200.0, 150.0),
+        {"": '<g data-part="body"/>', "body": '<rect x="20" y="30" width="160" height="90" fill="accent2"/>'},
+        {"": (100.0, 75.0), "body": (100.0, 75.0)},
+        {"body": ""},
+        {"idle": {}},
+    )
+    ch = story.Chapter(
+        n=1,
+        beats=("b1",),
+        sentences=(
+            story.Sentence(
+                text="First the card arrives.",
+                words=("First", "the", "card", "arrives"),
+                introduces=(),
+                changes=(
+                    direction.Pose(direction.InstanceName(direction.MemberId("card")), direction.PoseName("idle"), value="secret"),
+                ),
+                beat=0,
+            ),
+            story.Sentence(
+                text="Now the secret types out.",
+                words=("Now", "the", "secret", "types", "out"),
+                introduces=("secret",),
+                changes=(
+                    direction.Type(direction.InstanceName(direction.MemberId("demo")), 1, 1, "1", cue=4),
+                ),
+                beat=0,
+            ),
+        ),
+    )
+    sp = [
+        words.Spoken(np.zeros(24000, np.float32), (0.0, 0.25, 0.5, 0.75), (0.25, 0.5, 0.75, 1.0)),
+        words.Spoken(np.zeros(28800, np.float32), (0.0, 0.2, 0.4, 0.9, 1.0), (0.2, 0.4, 0.9, 1.0, 1.2)),
+    ]
+    tl = stage.stage(ch, plan, {"card": card_d, "box": box_d}, sp, cast.look(plan))
+    code_actor = next(a for a in tl.tracks if a.kind == "code")
+    expected_type_frame = max(code_actor.typed[0]) + 1
+    expected_type_done = expected_type_frame / stage.FPS
+    # Typing started at 1.0s of a 1.2s sentence with >50 chars -> lands well after sentence end.
+    assert expected_type_done > tl.sentences[1][1]
+    assert any(abs(c - expected_type_done) < 1e-6 for c in tl.cues[1])
+    # Delayed value ("secret") from sentence 0 reveals at start of sentence 1 + FADE.
+    expected_reveal = tl.sentences[1][0] + stage.FADE
+    assert any(abs(c - expected_reveal) < 1e-6 for c in tl.cues[1])
+
+    samples = looker.choose_frames(ch, tl, {"card": card_d, "box": box_d}, sp, frame_fn=lambda _t, _d, i: _svg(str(i)))
+    s2_cue_frames = {s.frame for s in samples if s.sentence == 2 and s.tag == "cue"}
+    assert expected_type_frame in s2_cue_frames
+
+    # 2. Figure timeline: LightInDiagram(slow=True) lands at t_cue + FOCUS (not 2*FOCUS), while Dim(slow=True) uses 2*FOCUS.
+    fig_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
+        '<rect id="a" x="100" y="100" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>'
+        '<rect id="b" x="600" y="100" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>'
+        "</svg>"
+    )
+    fig_look = cast.look(plan)
+    fig_parsed = figure.parse("diag", "two boxes", fig_svg, fig_look)
+    fig_plan = story.Plan(
+        title="Figure cues",
+        rule="Look uses FOCUS; dim slow uses twice FOCUS.",
+        example="Two boxes.",
+        look="paper | calm",
+        cast={},
+        code={},
+        heads=(story.Head(1, "Two boxes", (), "boxes", "boxes"),),
+        figures={"diag": fig_parsed},
+    )
+    fig_ch = story.Chapter(
+        n=1,
+        beats=("b1",),
+        sentences=(
+            story.Sentence(
+                text="Look at box a slowly.",
+                words=("Look", "at", "box", "a", "slowly"),
+                introduces=(),
+                changes=(direction.LightInDiagram(direction.DiagramId("diag"), (direction.PartName("a"),), cue=1, slow=True),),
+                beat=0,
+            ),
+            story.Sentence(
+                text="Quiet box b slowly.",
+                words=("Quiet", "box", "b", "slowly"),
+                introduces=(),
+                changes=(direction.Dim(direction.DiagramId("diag"), (direction.PartName("b"),), cue=1, slow=True),),
+                beat=0,
+            ),
+        ),
+        figures=("diag",),
+    )
+    fig_sp = [
+        words.Spoken(np.zeros(48000, np.float32), (0.0, 0.4, 0.8, 1.2, 1.6), (0.4, 0.8, 1.2, 1.6, 2.0)),
+        words.Spoken(np.zeros(48000, np.float32), (0.0, 0.5, 1.0, 1.5), (0.5, 1.0, 1.5, 2.0)),
+    ]
+    fig_tl = stage.stage(fig_ch, fig_plan, {}, fig_sp, fig_look)
+    assert abs(fig_tl.cues[0][0] - (fig_tl.sentences[0][0] + 0.4 + stage.FOCUS)) < 1e-6
+    assert abs(fig_tl.cues[1][0] - (fig_tl.sentences[1][0] + 0.5 + stage.FOCUS * pic_figure.SLOW)) < 1e-6
+
+    # 3. Sentence/timeline count mismatch raises ValueError instead of silently dropping sentences.
+    short_tl = stage.Timeline(
+        seconds=10.0,
+        sentences=tl.sentences[:1],
+        keys=(),
+        look=tl.look,
+        tracks=(),
+    )
+    with pytest.raises(ValueError, match="sentence/timeline count mismatch"):
+        looker.choose_frames(ch, short_tl, {"card": card_d, "box": box_d}, sp)
+    with pytest.raises(ValueError, match="sentence/timeline count mismatch"):
+        looker.build_prompt(ch, short_tl, request="test")
+
+
+def test_labelled_sheet_svg_is_3x2_two_rows_within_bounds_and_isolates_ids():
     svgs = [_svg(f"f{i}") for i in range(6)]
     labels = [
         "s1 0.6s start",
@@ -163,8 +505,46 @@ def test_labelled_sheet_svg_is_3x2_at_least_640px_wide_with_labels():
     sheet_svg = frames.labelled_sheet_svg(svgs, labels)
     for label in labels:
         assert f">{label}</text>" in sheet_svg
-    widths = [float(w) for w in re.findall(r'<svg x="[^"]+" y="[^"]+" width="([0-9.]+)"', sheet_svg)]
-    assert len(widths) == 6 and all(w >= 640.0 for w in widths)
+    tiles = [
+        (float(x), float(y), float(w), float(h))
+        for x, y, w, h in re.findall(
+            r'<svg x="([0-9.]+)" y="([0-9.]+)" width="([0-9.]+)" height="([0-9.]+)"',
+            sheet_svg,
+        )
+    ]
+    assert len(tiles) == 6
+    # Row 0 and row 1 placements: 3 columns x 2 rows, each 640x360 inside 1920x1080 without overlap.
+    assert [t[0] for t in tiles[:3]] == [0.0, 640.0, 1280.0]
+    assert [t[0] for t in tiles[3:]] == [0.0, 640.0, 1280.0]
+    assert len({t[1] for t in tiles[:3]}) == 1 and len({t[1] for t in tiles[3:]}) == 1
+    assert tiles[0][1] + tiles[0][3] < tiles[3][1]
+    assert all(w >= 640.0 and h == 360.0 and x + w <= 1920.0 and y + h <= 1080.0 for x, y, w, h in tiles)
+
+    # Finding 5: two tiles defining the same mask/symbol IDs with visibly different contents stay isolated.
+    tile_a = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+        '<defs><mask id="figure-part-reveal"><rect x="0" y="0" width="200" height="1080" fill="#fff"/></mask>'
+        '<circle id="dot" cx="10" cy="10" r="5" fill="#f00"/></defs>'
+        '<path id="road" d="M 0 500 L 1920 500" stroke-dasharray="10 10" mask="url(#figure-part-reveal)"/>'
+        '<use href="#dot" xlink:href="#dot"/></svg>'
+    )
+    tile_b = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">'
+        '<defs><mask id="figure-part-reveal"><rect x="0" y="0" width="1800" height="1080" fill="#fff"/></mask>'
+        '<circle id="dot" cx="20" cy="20" r="9" fill="#0f0"/></defs>'
+        '<path id="road" d="M 0 500 L 1920 500" stroke-dasharray="10 10" mask="url(#figure-part-reveal)"/>'
+        '<use href="#dot" xlink:href="#dot"/></svg>'
+    )
+    isolated = frames.labelled_sheet_svg([tile_a, tile_b], ["s1 1.0s cue", "s1 2.0s end"])
+    assert 'id="figure-part-reveal"' not in isolated
+    assert "url(#figure-part-reveal)" not in isolated
+    assert 'href="#dot"' not in isolated
+    assert 'xlink:href="#dot"' not in isolated
+    assert 'id="look-0-figure-part-reveal"' in isolated and 'mask="url(#look-0-figure-part-reveal)"' in isolated
+    assert 'id="look-1-figure-part-reveal"' in isolated and 'mask="url(#look-1-figure-part-reveal)"' in isolated
+    assert 'href="#look-0-dot"' in isolated and 'xlink:href="#look-0-dot"' in isolated
+    assert 'href="#look-1-dot"' in isolated and 'xlink:href="#look-1-dot"' in isolated
+    assert 'width="200"' in isolated and 'width="1800"' in isolated
 
     with pytest.raises(ValueError, match="at most 6"):
         frames.labelled_sheet_svg([_svg("x")] * 7, [f"s{i}" for i in range(7)])
@@ -190,7 +570,7 @@ def test_render_sheets_splits_into_pages_of_at_most_six(monkeypatch, tmp_path):
     assert [p.name for p, _ in pages] == ["ch1-1.png", "ch1-2.png"]
 
 
-def test_build_prompt_carries_request_audience_words_times_and_directions():
+def test_build_prompt_carries_request_audience_words_times_directions_and_updated_rules():
     _, ch, tl, _ = _hash_chapter_and_timeline()
     prompt = looker.build_prompt(
         ch,
@@ -203,26 +583,57 @@ def test_build_prompt_carries_request_audience_words_times_and_directions():
     assert "Audience: a software developer learning data structures" in prompt
     assert "Chapter: 1" in prompt
     assert "ch1-sheet-1.png: s1 1.0s start, s1 1.8s cue" in prompt
-    # Every sentence's number, words, times, and written directions appear in the prompt.
     for k, (sen, (a, b)) in enumerate(zip(ch.sentences, tl.sentences), 1):
         assert f"Sentence {k} ({a:.1f}s-{b:.1f}s): {sen.text}" in prompt
     assert "> tag.slide @file" in prompt
     assert "> tag -> table.slot2 @two" in prompt
     assert "> hasher.compute (2) @two" in prompt
     assert "> hold" in prompt
-    # Instructions from film/prompts/look.md are included.
-    assert "not_shown" in prompt and "empty_words" in prompt and "Do not judge style or taste" in prompt
+    # Finding 9 prompt texts.
+    assert "Empty space or a small subject alone is not a fault." in prompt
+    assert "Do not report a fault caused only by the contact sheet." in prompt
+    assert "Sparse sheets alone do not prove that something was absent throughout a sentence." in prompt
 
 
-# --- Section 2: strict JSON parsing, repair once, and failure without failing the film -----------
+# --- Section 2: strict JSON parsing, code fences, duration bounds, deadlines, and repair ---------
 
-def test_parse_answer_parses_valid_fixture_and_rejects_invalid_ones():
+def test_parse_answer_parses_valid_and_fenced_and_rejects_invalid_and_impossible_times():
     valid = frozenset(range(1, 17))
-    faults, clean = looker.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid, allow_voice=False)
+    raw_good = _fixture("good_ch1.json")
+    faults, clean = looker.parse_answer(raw_good, chapter=1, valid_sentences=valid, allow_voice=False, duration=40.0)
     assert len(faults) == 5
     assert faults[0].sentence == 7 and faults[0].category == "not_shown" and faults[0].sure is True
     assert faults[4].sentence == 6 and faults[4].category == "empty_frame" and faults[4].sure is False
     assert clean == (1, 2, 4, 5, 8, 9, 12, 13, 14, 15, 16)
+
+    # Finding 10: single complete JSON code fence accepted, surrounding prose rejected.
+    fenced_faults, fenced_clean = looker.parse_answer(
+        f"```json\n{raw_good}\n```", chapter=1, valid_sentences=valid, duration=40.0
+    )
+    assert fenced_faults == faults and fenced_clean == clean
+    bare_fenced, _ = looker.parse_answer(f"```\n{raw_good}\n```", chapter=1, valid_sentences=valid, duration=40.0)
+    assert bare_fenced == faults
+    with pytest.raises(looker.LookParseError, match="invalid JSON"):
+        looker.parse_answer(f"Here it is:\n```json\n{raw_good}\n```", chapter=1, valid_sentences=valid, duration=40.0)
+
+    # Finding 10: times validated against chapter duration with 0.1s tolerance.
+    at_edge = json.dumps({
+        "faults": [{"sentence": 1, "time": 40.05, "category": "not_shown", "sure": True, "what": "x", "note": "y"}],
+        "clean": [],
+    })
+    assert len(looker.parse_answer(at_edge, chapter=1, valid_sentences=valid, duration=40.0)[0]) == 1
+    impossible_time = json.dumps({
+        "faults": [{"sentence": 1, "time": 99999, "category": "not_shown", "sure": True, "what": "x", "note": "y"}],
+        "clean": [],
+    })
+    with pytest.raises(looker.LookParseError, match="exceeds chapter duration"):
+        looker.parse_answer(impossible_time, chapter=1, valid_sentences=valid, duration=40.0)
+
+    # Finding 10: empty valid_sentences rejects any sentence number.
+    with pytest.raises(looker.LookParseError, match="not in chapter"):
+        looker.parse_answer(at_edge, chapter=1, valid_sentences=frozenset())
+    with pytest.raises(looker.LookParseError, match="not in chapter"):
+        looker.parse_answer(json.dumps({"faults": [], "clean": [1]}), chapter=1, valid_sentences=frozenset())
 
     # Voice fault rejected for silent sheets, allowed for listener.
     with pytest.raises(looker.LookParseError, match="voice"):
@@ -230,13 +641,11 @@ def test_parse_answer_parses_valid_fixture_and_rejects_invalid_ones():
     v_faults, _ = looker.parse_answer(_fixture("listen_ch1.json"), chapter=1, valid_sentences=valid, allow_voice=True)
     assert any(f.category == "voice" for f in v_faults)
 
-    # Bad JSON and bad schema rejected strictly.
     with pytest.raises(looker.LookParseError, match="invalid JSON"):
         looker.parse_answer(_fixture("bad_not_json.txt"), chapter=1, valid_sentences=valid)
     with pytest.raises(looker.LookParseError, match="category"):
         looker.parse_answer(_fixture("bad_schema.json"), chapter=1, valid_sentences=valid)
 
-    # Bool masquerading as int, overlap between faults and clean, out-of-range sentence.
     bad_bool = json.dumps({
         "faults": [{"sentence": True, "time": 1.0, "category": "not_shown", "sure": True, "what": "x", "note": "y"}],
         "clean": [],
@@ -261,7 +670,6 @@ def test_look_chapter_sends_images_repairs_once_and_gives_up_without_failing(mon
     monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
     frame_fn = lambda _tl, _d, i: _svg(f"f-{i // 30}")
 
-    # 1. Bad answer first, good answer on repair -> 1 process, 2 turns, succeeds.
     started: list[fake_looker.FakeClaudeProcess] = []
 
     def start_repair(model: str) -> fake_looker.FakeClaudeProcess:
@@ -273,13 +681,8 @@ def test_look_chapter_sends_images_repairs_once_and_gives_up_without_failing(mon
     monkeypatch.setattr(writers, "start", start_repair)
     attempts: list[dict[str, object]] = []
     res = looker.look_chapter(
-        ch,
-        tl,
-        {},
-        request="How does a hash table handle collisions?",
-        spoken=spoken,
-        frame_fn=frame_fn,
-        on_attempt=attempts.append,
+        ch, tl, {}, request="How does a hash table handle collisions?",
+        spoken=spoken, frame_fn=frame_fn, on_attempt=attempts.append,
     )
     assert res.ok and len(res.faults) == 5 and res.sure_count == 4
     assert len(started) == 1 and len(started[0].contents) == 2
@@ -291,7 +694,6 @@ def test_look_chapter_sends_images_repairs_once_and_gives_up_without_failing(mon
     assert [a["accepted"] for a in attempts] == [False, True]
     assert [a["repair"] for a in attempts] == [False, True]
 
-    # 2. Bad answer twice -> returns failed Look, does NOT raise.
     monkeypatch.setattr(
         writers,
         "start",
@@ -302,7 +704,6 @@ def test_look_chapter_sends_images_repairs_once_and_gives_up_without_failing(mon
     )
     assert not failed.ok and failed.error is not None and "twice" in failed.error and failed.faults == ()
 
-    # 3. Unreachable `claude` -> returns failed Look, does NOT raise.
     def missing_claude(model: str):
         raise FileNotFoundError("No such file or directory: 'claude'")
 
@@ -313,9 +714,143 @@ def test_look_chapter_sends_images_repairs_once_and_gives_up_without_failing(mon
     assert not unreachable.ok and unreachable.error is not None and "claude" in unreachable.error
 
 
+def test_claude_look_deadline_handles_endlessly_active_process_and_blocked_stdin(monkeypatch):
+    _, ch, tl, spoken = _hash_chapter_and_timeline()
+    monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
+    monkeypatch.setattr(looker, "LOOK_DEADLINE", 0.15)
+    frame_fn = lambda _tl, _d, i: _svg(f"f-{i // 30}")
+
+    # 1. Process that keeps emitting non-result status lines forever (defeats a silence-only timeout).
+    class _ChattyProcess:
+        def __init__(self) -> None:
+            self._out: queue.Queue[bytes | None] = queue.Queue()
+            self.alive = True
+            self.killed = False
+            self.reaped = False
+            self.stdin_closed = False
+            self.stdout_closed = False
+            self.stdin = self
+            self.stdout = self
+
+        def write(self, data: bytes) -> int:
+            threading.Thread(target=self._chatter, daemon=True).start()
+            return len(data)
+
+        def flush(self) -> None:
+            pass
+
+        def _chatter(self) -> None:
+            while self.alive:
+                self._out.put(b'{"type":"system","status":"working"}\n')
+                time.sleep(0.02)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self) -> bytes:
+            item = self._out.get()
+            if item is None:
+                raise StopIteration
+            return item
+
+        def close(self) -> None:
+            self.stdin_closed = True
+            self.stdout_closed = True
+
+        def kill(self) -> None:
+            self.alive = False
+            self.killed = True
+            self._out.put(None)
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.reaped = True
+            return -9
+
+    chatty = _ChattyProcess()
+    monkeypatch.setattr(writers, "start", lambda model: chatty)
+    res1 = looker.look_chapter(ch, tl, {}, request="test", spoken=spoken, frame_fn=frame_fn)
+    assert not res1.ok and res1.error is not None and "timed out" in res1.error
+    assert chatty.killed and chatty.reaped and chatty.stdin_closed
+
+    # 2. Process whose stdin write blocks forever.
+    unblock = threading.Event()
+
+    class _BlockedStdinProcess(_ChattyProcess):
+        def write(self, data: bytes) -> int:
+            unblock.wait(timeout=5.0)
+            return len(data)
+
+    blocked = _BlockedStdinProcess()
+    monkeypatch.setattr(writers, "start", lambda model: blocked)
+    try:
+        res2 = looker.look_chapter(ch, tl, {}, request="test", spoken=spoken, frame_fn=frame_fn)
+    finally:
+        unblock.set()
+    assert not res2.ok and res2.error is not None and "timed out" in res2.error
+    assert blocked.killed and blocked.reaped and blocked.stdin_closed
+
+
+def test_listen_chapter_timeout_envelope_and_mkdtemp_failure(monkeypatch, tmp_path):
+    _, ch, tl, _ = _hash_chapter_and_timeline()
+    video = tmp_path / "ch1.mp4"
+    video.write_bytes(b"fake-mp4-bytes")
+
+    # 1. Envelope decoder unit tests: banner + valid JSON, error envelope, empty response, missing JSON.
+    valid_inner = _fixture("listen_ch1.json")
+    with_banner = f"[info] starting agy...\n{json.dumps({'status': 'OK', 'response': valid_inner})}\n"
+    assert looker.decode_agy_envelope(with_banner) == valid_inner
+    with pytest.raises(RuntimeError, match="quota exceeded"):
+        looker.decode_agy_envelope(json.dumps({"status": "ERROR", "error": "quota exceeded"}))
+    with pytest.raises(RuntimeError, match="empty response"):
+        looker.decode_agy_envelope(json.dumps({"status": "OK", "response": ""}))
+    with pytest.raises(RuntimeError, match="missing JSON envelope"):
+        looker.decode_agy_envelope("plain diagnostic without json")
+
+    # 2. `mkdtemp` failure returns failed Look instead of raising (Finding 8).
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    err_mkdtemp = looker.listen_chapter(ch, tl, video, request="test", agy_bin="/bin/true")
+    assert not err_mkdtemp.ok and err_mkdtemp.error is not None and "disk full" in err_mkdtemp.error
+    monkeypatch.undo()
+
+    # 3. Listener timeout under LOOK_DEADLINE (Finding 1).
+    monkeypatch.setattr(looker, "LOOK_DEADLINE", 0.2)
+    cfg_path = tmp_path / "slow.cfg.json"
+    cfg_path.write_text(
+        json.dumps({
+            "log_file": str(tmp_path / "slow.log.jsonl"),
+            "state_file": str(tmp_path / "slow.state.json"),
+            "agy": [valid_inner],
+            "agy_sleep": 2.0,
+        }),
+        encoding="utf-8",
+    )
+    bin_dir = fake_looker.install_fake_bins(tmp_path / "bin-slow", cfg_path, with_claude=False, with_agy=True)
+    timed_out = looker.listen_chapter(ch, tl, video, request="test", agy_bin=str(bin_dir / "agy"))
+    assert not timed_out.ok and timed_out.error is not None and "timed out" in timed_out.error
+
+    # 4. CLI error envelope fails immediately without wasting a repair turn (Finding 7).
+    monkeypatch.setattr(looker, "LOOK_DEADLINE", 30.0)
+    err_log = tmp_path / "err.log.jsonl"
+    err_cfg = tmp_path / "err.cfg.json"
+    err_cfg.write_text(
+        json.dumps({
+            "log_file": str(err_log),
+            "state_file": str(tmp_path / "err.state.json"),
+            "agy": [valid_inner],
+            "agy_envelope_status": "ERROR",
+            "agy_envelope_error": "auth expired",
+        }),
+        encoding="utf-8",
+    )
+    err_bin = fake_looker.install_fake_bins(tmp_path / "bin-err", err_cfg, with_claude=False, with_agy=True)
+    failed_env = looker.listen_chapter(ch, tl, video, request="test", agy_bin=str(err_bin / "agy"))
+    assert not failed_env.ok and failed_env.error is not None and "auth expired" in failed_env.error
+    assert len(err_log.read_text(encoding="utf-8").splitlines()) == 1
+
+
 # --- Subprocess wire-protocol test using language/fake_looker.py ---------------------------------
 
-def test_fake_looker_subprocess_protocol_for_claude_and_agy(monkeypatch, tmp_path):
+def test_fake_looker_stages_video_and_prompt_and_speaks_protocol(monkeypatch, tmp_path):
     _, ch, tl, spoken = _hash_chapter_and_timeline()
     monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
     frame_fn = lambda _tl, _d, i: _svg(f"f-{i // 30}")
@@ -329,6 +864,7 @@ def test_fake_looker_subprocess_protocol_for_claude_and_agy(monkeypatch, tmp_pat
             "state_file": str(state_file),
             "claude": [_fixture("bad_not_json.txt"), _fixture("good_ch1.json")],
             "agy": [_fixture("listen_ch1.json")],
+            "agy_banner": "[agy] session ready",
         }),
         encoding="utf-8",
     )
@@ -356,14 +892,19 @@ def test_fake_looker_subprocess_protocol_for_claude_and_agy(monkeypatch, tmp_pat
     assert claude_entries[1]["repair"] is True
     assert "--input-format" in claude_entries[0]["argv"] and "stream-json" in claude_entries[0]["argv"]
 
+    # Verifies video & prompt staging, `--output-format json`, `cwd == add_dir`, and absolute video path.
     assert len(agy_entries) == 1
     assert agy_entries[0]["model"] == looker.LISTEN_MODEL
+    assert agy_entries[0]["output_format"] == "json"
+    assert Path(agy_entries[0]["cwd"]).resolve() == Path(agy_entries[0]["add_dir"]).resolve()
     assert "--disable-slash-commands" in agy_entries[0]["argv"]
     assert "--print-timeout" in agy_entries[0]["argv"]
     assert sorted(agy_entries[0]["staged_files"]) == ["ch1.mp4", "prompt.txt"]
+    expected_abs_video = str((Path(agy_entries[0]["add_dir"]) / "ch1.mp4").resolve())
+    assert f"Video: {expected_abs_video} " in agy_entries[0]["prompt"]
 
 
-# --- Section 3 & 4: notes_for, should_keep, merge_looks, looks.jsonl, faults.txt -----------------
+# --- Section 3 & 4: notes_for, should_keep, merge_looks (interleaved + partial), persistence -----
 
 def test_notes_for_picks_at_most_three_sure_faults_most_harmful_first_never_likely():
     valid = frozenset(range(1, 17))
@@ -373,43 +914,63 @@ def test_notes_for_picks_at_most_three_sure_faults_most_harmful_first_never_like
     chosen = looker.selected_notes(lk)
     assert len(chosen) == looker.LOOK_NOTES == 3
     assert chosen == (faults[0].note, faults[1].note, faults[2].note)
-    # 4th sure fault and 5th likely fault are excluded.
     note = looker.notes_for(lk)
     assert note is not None and "\n" not in note
+    assert note.startswith(looker.LOOK_REWRITE_PREFIX)
     assert faults[0].note in note and faults[1].note in note and faults[2].note in note
     assert faults[3].note not in note and faults[4].note not in note
 
-    # Only likely faults -> None.
+    one_sure = looker.Look(
+        chapter=1, round=1, looker="claude:sonnet", seconds=0.5, faults=(faults[0],), clean=clean,
+    )
+    one_note = looker.notes_for(one_sure)
+    assert one_note == f"{looker.LOOK_REWRITE_PREFIX} {faults[0].note}"
+
     likely_only = looker.Look(
-        chapter=1,
-        round=1,
-        looker="claude:sonnet",
-        seconds=0.5,
-        faults=(faults[4],),
-        clean=clean,
+        chapter=1, round=1, looker="claude:sonnet", seconds=0.5, faults=(faults[4],), clean=clean,
     )
     assert looker.selected_notes(likely_only) == ()
     assert looker.notes_for(likely_only) is None
 
 
-def test_should_keep_rejects_round_that_raises_sure_count():
+def test_should_keep_rejects_worse_failed_or_partial_followup_look():
     valid = frozenset(range(1, 17))
     f_before, c_before = looker.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid)
     f_worse, c_worse = looker.parse_answer(_fixture("worse_ch1.json"), chapter=1, valid_sentences=valid)
     f_clean, c_clean = looker.parse_answer(_fixture("clean_ch1.json"), chapter=1, valid_sentences=valid)
+    f_listen, c_listen = looker.parse_answer(_fixture("listen_ch1.json"), chapter=1, valid_sentences=valid, allow_voice=True)
 
     before = looker.Look(chapter=1, round=1, looker="claude:sonnet", seconds=1.0, faults=f_before, clean=c_before)
     worse = looker.Look(chapter=1, round=2, looker="claude:sonnet", seconds=1.0, faults=f_worse, clean=c_worse)
     same = looker.Look(chapter=1, round=2, looker="claude:sonnet", seconds=1.0, faults=f_before, clean=c_before)
     better = looker.Look(chapter=1, round=2, looker="claude:sonnet", seconds=1.0, faults=f_clean, clean=c_clean)
+    failed = looker.Look(chapter=1, round=2, looker="claude:sonnet", seconds=1.0, faults=(), clean=(), error="timed out")
 
     assert before.sure_count == 4 and worse.sure_count == 5
     assert looker.should_keep(before, worse) is False
     assert looker.should_keep(before, same) is True
     assert looker.should_keep(before, better) is True
+    assert looker.should_keep(before, failed) is False
+    assert looker.should_keep(failed, better) is False
+
+    # Finding 6: partial follow-up (listener failed) reports available faults but never approves against a complete look.
+    full_before = looker.merge_looks(
+        before,
+        looker.Look(chapter=1, round=1, looker="agy:gemini-4-neon-high", seconds=2.0, faults=f_listen, clean=c_listen),
+    )
+    partial_after = looker.merge_looks(
+        better,
+        looker.Look(chapter=1, round=2, looker="agy:gemini-4-neon-high", seconds=0.5, faults=(), clean=(), error="agy timed out"),
+    )
+    assert full_before.ok and full_before.complete
+    assert partial_after.ok and not partial_after.complete
+    assert partial_after.failed_components == (("agy:gemini-4-neon-high", "agy timed out"),)
+    assert looker.should_keep(full_before, partial_after) is False
+    report = looker.format_report(partial_after.faults, [partial_after])
+    assert any("agy:gemini-4-neon-high did not run (agy timed out)" in ln for ln in report)
 
 
-def test_merge_looks_counts_same_sentence_and_category_once_and_promotes_sure():
+def test_merge_looks_dedups_promotes_sure_and_interleaves_by_rank():
     valid = frozenset(range(1, 17))
     p_faults, p_clean = looker.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid)
     l_faults, l_clean = looker.parse_answer(_fixture("listen_ch1.json"), chapter=1, valid_sentences=valid, allow_voice=True)
@@ -418,43 +979,50 @@ def test_merge_looks_counts_same_sentence_and_category_once_and_promotes_sure():
     listener = looker.Look(chapter=1, round=1, looker="agy:gemini-4-neon-high", seconds=3.5, faults=l_faults, clean=l_clean)
 
     merged = looker.merge_looks(primary, listener, seconds=3.5)
-    # Primary had 5 faults; listener had 3: s7/not_shown (dup), s6/empty_frame (dup, promotes likely->sure), s12/voice (new).
     assert len(merged.faults) == 6
     keys = [(f.sentence, f.category) for f in merged.faults]
     assert len(keys) == len(set(keys))
     s6 = next(f for f in merged.faults if f.sentence == 6 and f.category == "empty_frame")
     assert s6.sure is True
-    assert any(f.sentence == 12 and f.category == "voice" for f in merged.faults)
-    # Sentence 3 (faulted in primary, clean in listener) and sentence 12 (faulted in listener) are not in merged clean.
     assert 3 not in merged.clean and 12 not in merged.clean and 1 in merged.clean
+    # Interleaved order: P0(s7), P1(s3), L1(s6 sure), P2(s10), L2(s12 voice), P3(s11)
+    assert [(f.sentence, f.category) for f in merged.faults] == [
+        (7, "not_shown"),
+        (3, "empty_words"),
+        (6, "empty_frame"),
+        (10, "unreadable"),
+        (12, "voice"),
+        (11, "mistimed"),
+    ]
+
+    # Disjoint lists: listener's #1 fault is interleaved at index 1 so 3 visual faults cannot displace it.
+    p3 = looker.Look(chapter=1, round=1, looker="claude:sonnet", seconds=1.0, faults=p_faults[:3], clean=())
+    l1 = looker.Look(chapter=1, round=1, looker="agy:gemini-4-neon-high", seconds=1.0, faults=(l_faults[2],), clean=())
+    interleaved = looker.merge_looks(p3, l1)
+    assert [(f.sentence, f.category) for f in interleaved.faults] == [
+        (7, "not_shown"),
+        (12, "voice"),
+        (3, "empty_words"),
+        (10, "unreadable"),
+    ]
+    top3 = looker.selected_notes(interleaved)
+    assert l_faults[2].note in top3
 
 
-def test_keep_writes_looks_jsonl_and_standing_writes_faults_txt(tmp_path):
+def test_keep_writes_looks_jsonl_and_standing_writes_faults_txt_and_concurrent_lock(tmp_path):
     valid = frozenset(range(1, 17))
     f_r1, c_r1 = looker.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid)
     f_worse, c_worse = looker.parse_answer(_fixture("worse_ch1.json"), chapter=1, valid_sentences=valid)
 
     lk1 = looker.Look(
-        chapter=1,
-        round=1,
-        looker="claude:sonnet",
-        seconds=2.4,
-        faults=f_r1,
-        clean=c_r1,
+        chapter=1, round=1, looker="claude:sonnet", seconds=2.4, faults=f_r1, clean=c_r1,
         notes_sent=looker.selected_notes(
             looker.Look(chapter=1, round=1, looker="claude:sonnet", seconds=2.4, faults=f_r1, clean=c_r1)
         ),
         kept=True,
     )
-    # Round 2 worsened sure count and was reverted (kept=False): round 1's faults must still stand.
     lk2 = looker.Look(
-        chapter=1,
-        round=2,
-        looker="claude:sonnet",
-        seconds=2.1,
-        faults=f_worse,
-        clean=c_worse,
-        kept=False,
+        chapter=1, round=2, looker="claude:sonnet", seconds=2.1, faults=f_worse, clean=c_worse, kept=False,
     )
     looker.keep(tmp_path, lk1)
     looker.keep(tmp_path, lk2)
@@ -473,68 +1041,97 @@ def test_keep_writes_looks_jsonl_and_standing_writes_faults_txt(tmp_path):
     assert "ch1 s7 18.4s not_shown sure:" in fault_lines[0]
     assert "ch1 s6 15.1s empty_frame likely:" in fault_lines[4]
 
+    # Concurrent record_and_standing across 4 threads (Finding 2 & 12): no torn lines, all chapters kept.
+    conc_dir = tmp_path / "concurrent"
+    conc_dir.mkdir()
+    barrier = threading.Barrier(4, timeout=5.0)
+    errors: list[BaseException] = []
+
+    def worker(ch_n: int) -> None:
+        try:
+            flt = looker.Fault(
+                chapter=ch_n, sentence=1, time=1.0, category="not_shown", sure=True,
+                what=f"fault in ch{ch_n}", note=f"fix ch{ch_n}",
+            )
+            lk = looker.Look(chapter=ch_n, round=1, looker="claude:sonnet", seconds=0.5, faults=(flt,), clean=(), kept=True)
+            barrier.wait()
+            looker.record_and_standing(conc_dir, [lk])
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(k,)) for k in range(1, 5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+    assert not errors
+    assert len(looker.read_looks(conc_dir)) == 4
+    final_faults = (conc_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
+    assert len(final_faults) == 4
+    assert [ln.split()[0] for ln in final_faults] == ["ch1", "ch2", "ch3", "ch4"]
+
 
 def test_listen_without_agy_is_refused_before_any_work(monkeypatch, tmp_path):
+    _, ch, tl, sp = _hash_chapter_and_timeline()
     monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
     with pytest.raises(SystemExit, match="agy"):
         looker.require_agy()
 
-    called = False
-
-    def fail_start(model: str):
-        nonlocal called
-        called = True
-        raise AssertionError("claude must not start when --listen is refused")
-
-    monkeypatch.setattr(writers, "start", fail_start)
+    entered: list[str] = []
+    monkeypatch.setattr(writers, "start", lambda model: entered.append("writers.start"))
+    monkeypatch.setattr(looker, "look_chapter", lambda *a, **k: entered.append("look_chapter"))
+    monkeypatch.setattr(looker, "listen_chapter", lambda *a, **k: entered.append("listen_chapter"))
     with pytest.raises(SystemExit, match="agy"):
-        looker.look_film(tmp_path, [], request="test", listen=True)
-    assert not called
+        looker.look_film(tmp_path, [(ch, tl, {}, sp)], request="test", listen=True)
+    assert entered == []
 
 
-# --- `film look` subcommand (parallel chapters, no rewrites, --chapter, missing folder) ----------
+# --- `film look` subcommand (Findings 2 & 3: rendered check, partial-chapter retention, parallel) -
 
-def test_film_look_command_runs_chapters_in_parallel_and_rewrites_nothing(monkeypatch, tmp_path, capsys):
-    plan = story.parse_plan(
-        HASH_PLAN + "H 2 Second chapter point. | | opens: a slot | closes: a chain\n",
-        2,
-    )
-    ch1 = story.parse_chapter(HASH, plan, 1)
-    ch2 = story.parse_chapter(HASH.replace("*hash function*", "hash function")
-                              .replace("*collision*", "collision")
-                              .replace("*chain*", "chain")
-                              .replace("*chaining*", "chaining"), plan, 2)
+def _hash_14_faults_json() -> str:
+    return json.dumps({
+        "faults": [
+            {"sentence": 2, "time": 4.0, "category": "not_shown", "sure": True, "what": "Missing table.", "note": "Show table."},
+            {"sentence": 4, "time": 8.0, "category": "empty_words", "sure": True, "what": "Empty slot.", "note": "Fill slot."},
+            {"sentence": 7, "time": 14.0, "category": "unreadable", "sure": True, "what": "Overlap.", "note": "Separate cards."},
+            {"sentence": 10, "time": 20.0, "category": "mistimed", "sure": True, "what": "Early pose.", "note": "Cue later."},
+            {"sentence": 6, "time": 12.0, "category": "empty_frame", "sure": False, "what": "Small card.", "note": "Keep table."},
+        ],
+        "clean": [1, 3, 5, 8, 9, 11, 12, 13, 14],
+    })
+
+
+def _hash_14_clean_json() -> str:
+    return json.dumps({"faults": [], "clean": list(range(1, 15))})
+
+
+def _hash_14_listen_json() -> str:
+    return json.dumps({
+        "faults": [
+            {"sentence": 2, "time": 4.1, "category": "not_shown", "sure": True, "what": "Missing table.", "note": "Show table."},
+            {"sentence": 6, "time": 12.0, "category": "empty_frame", "sure": True, "what": "Confirmed small.", "note": "Keep table."},
+            {"sentence": 12, "time": 24.0, "category": "voice", "sure": True, "what": "Odd pause.", "note": "Reword s12."},
+        ],
+        "clean": [1, 3, 4, 5, 7, 8, 9, 10, 11, 13, 14],
+    })
+
+
+def test_film_look_runs_parallel_retains_standing_faults_and_refuses_stale_render(monkeypatch, tmp_path, capsys):
     film_dir = tmp_path / "film"
-    film_dir.mkdir()
-    (film_dir / "plan.txt").write_text(story.plan_text(plan), encoding="utf-8")
-    (film_dir / "ch1.txt").write_text(HASH, encoding="utf-8")
-    (film_dir / "ch2.txt").write_text(
-        HASH.replace("*hash function*", "hash function")
-        .replace("*collision*", "collision")
-        .replace("*chain*", "chain")
-        .replace("*chaining*", "chaining"),
-        encoding="utf-8",
-    )
-    (film_dir / "request.txt").write_text("How does a hash table handle collisions?\n", encoding="utf-8")
-    cast_dir = film_dir / "cast"
-    cast_dir.mkdir()
-    for member_id in plan.cast:
-        (cast_dir / f"{member_id}.txt").write_text(f"# stub drawing for {member_id}\n", encoding="utf-8")
+    _render_hash_fixture(monkeypatch, film_dir, chapters=2)
+    _ = capsys.readouterr()
     before_bytes = {name: (film_dir / name).read_bytes() for name in ("plan.txt", "ch1.txt", "ch2.txt")}
 
-    _, _, tl1, sp1 = _hash_chapter_and_timeline()
-    staged_items = [(ch1, tl1, {}, sp1), (ch2, tl1, {}, sp1)]
-    monkeypatch.setattr(make, "staged", lambda root, voices=False: staged_items)
     monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
     monkeypatch.setattr(stage, "frame", lambda _tl, _d, i: _svg(f"f-{i // 30}"))
-
-    # Track concurrency: both chapters must overlap in flight.
-    barrier = threading.Barrier(2, timeout=5.0)
     monkeypatch.setattr(looker, "find_agy", lambda: (_ for _ in ()).throw(AssertionError("agy called without --listen")))
+
+    # Both chapters overlap in flight.
+    barrier = threading.Barrier(2, timeout=5.0)
 
     def start_parallel(model: str) -> fake_looker.FakeClaudeProcess:
         barrier.wait()
-        return fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+        return fake_looker.FakeClaudeProcess([_hash_14_faults_json()])
 
     monkeypatch.setattr(writers, "start", start_parallel)
 
@@ -542,36 +1139,62 @@ def test_film_look_command_runs_chapters_in_parallel_and_rewrites_nothing(monkey
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("look: 10 faults (8 sure, 2 likely)")
     assert "ch1 " in out[0] and "ch2 " in out[0]
-    assert len(out) == 11  # 1 summary line + 5 faults ch1 + 5 faults ch2
+    assert len(out) == 11
     assert len((film_dir / "looks.jsonl").read_text(encoding="utf-8").splitlines()) == 2
     assert len((film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()) == 10
     assert {name: (film_dir / name).read_bytes() for name in before_bytes} == before_bytes
 
-    # `--chapter 2` looks only at chapter 2 and appends one more line to looks.jsonl.
+    # Finding 2 & 3: `--chapter 2` stages ONLY chapter 2 and retains chapter 1's 5 faults in faults.txt!
+    staged_chapters: list[int] = []
+    orig_stage = stage.stage
+
+    def spy_stage(ch, *a, **kw):
+        staged_chapters.append(ch.n)
+        return orig_stage(ch, *a, **kw)
+
+    monkeypatch.setattr(stage, "stage", spy_stage)
     monkeypatch.setattr(
-        writers, "start", lambda model: fake_looker.FakeClaudeProcess([_fixture("clean_ch1.json")])
+        writers, "start", lambda model: fake_looker.FakeClaudeProcess([_hash_14_clean_json()])
     )
     make.look(film_dir, chapter_n=2)
+    assert staged_chapters == [2]
     out2 = capsys.readouterr().out.splitlines()
-    assert out2 == [out2[0]] and out2[0].startswith("look: no faults [ch2 ")
+    assert out2[0].startswith("look: 5 faults (4 sure, 1 likely) [ch2 ")
     assert len((film_dir / "looks.jsonl").read_text(encoding="utf-8").splitlines()) == 3
-    assert (film_dir / "faults.txt").read_text(encoding="utf-8") == ""
+    faults_after_ch2 = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
+    assert len(faults_after_ch2) == 5 and all(ln.startswith("ch1 ") for ln in faults_after_ch2)
+
+    # Finding 2: a failed repeat look of chapter 1 preserves chapter 1's 5 standing faults.
+    monkeypatch.setattr(
+        writers, "start", lambda model: (_ for _ in ()).throw(FileNotFoundError("claude missing"))
+    )
+    make.look(film_dir, chapter_n=1)
+    _ = capsys.readouterr()
+    faults_after_fail = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
+    assert len(faults_after_fail) == 5 and all(ln.startswith("ch1 ") for ln in faults_after_fail)
+
+    # Finding 3: editing ch1.txt without re-rendering refuses BEFORE staging or calling any looker.
+    staged_chapters.clear()
+    monkeypatch.setattr(looker, "look_chapter", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not look")))
+    monkeypatch.setattr(looker, "listen_chapter", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not listen")))
+    ch1_path = film_dir / "ch1.txt"
+    ch1_orig = ch1_path.read_text(encoding="utf-8")
+    ch1_path.write_text(ch1_orig.replace("carries the value 7.", "carries the value 8."), encoding="utf-8")
+    with pytest.raises(SystemExit, match="film: chapter 1 has changed since rendering; run film render first"):
+        make.look(film_dir)
+    assert staged_chapters == []
+
+    # Unrendered ch2 (missing ch2.mp4) is also refused before staging or calling any looker.
+    (film_dir / "ch2.mp4").unlink()
+    with pytest.raises(SystemExit, match="film: chapter 2 has changed since rendering; run film render first"):
+        make.look(film_dir, chapter_n=2)
+    assert staged_chapters == []
 
 
 def test_film_look_with_listen_merges_claude_and_agy_faults(monkeypatch, tmp_path, capsys):
-    plan, ch1, tl1, sp1 = _hash_chapter_and_timeline()
     film_dir = tmp_path / "film"
-    film_dir.mkdir()
-    (film_dir / "plan.txt").write_text(story.plan_text(plan), encoding="utf-8")
-    (film_dir / "ch1.txt").write_text(HASH, encoding="utf-8")
-    (film_dir / "ch1.mp4").write_bytes(b"fake-video-ch1")
-    (film_dir / "request.txt").write_text("How does a hash table handle collisions?\n", encoding="utf-8")
-    cast_dir = film_dir / "cast"
-    cast_dir.mkdir()
-    for member_id in plan.cast:
-        (cast_dir / f"{member_id}.txt").write_text(f"# stub drawing for {member_id}\n", encoding="utf-8")
-
-    monkeypatch.setattr(make, "staged", lambda root, voices=False: [(ch1, tl1, {}, sp1)])
+    _render_hash_fixture(monkeypatch, film_dir, chapters=1)
+    _ = capsys.readouterr()
     monkeypatch.setattr(frames, "_png", lambda svg, out: out.write_bytes(FAKE_PNG))
     monkeypatch.setattr(stage, "frame", lambda _tl, _d, i: _svg(f"f-{i // 30}"))
 
@@ -580,8 +1203,8 @@ def test_film_look_with_listen_merges_claude_and_agy_faults(monkeypatch, tmp_pat
         json.dumps({
             "log_file": str(tmp_path / "listen.log.jsonl"),
             "state_file": str(tmp_path / "listen.state.json"),
-            "claude": [_fixture("good_ch1.json")],
-            "agy": [_fixture("listen_ch1.json")],
+            "claude": [_hash_14_faults_json()],
+            "agy": [_hash_14_listen_json()],
         }),
         encoding="utf-8",
     )
@@ -590,12 +1213,11 @@ def test_film_look_with_listen_merges_claude_and_agy_faults(monkeypatch, tmp_pat
 
     make.look(film_dir, listen=True)
     out = capsys.readouterr().out.splitlines()
-    # Merged: 6 faults, all 6 sure (s6 promoted from likely->sure, s7 counted once, s12 voice added).
     assert out[0].startswith("look: 6 faults (6 sure, 0 likely)")
     assert len(out) == 7
     faults_txt = (film_dir / "faults.txt").read_text(encoding="utf-8")
-    assert "ch1 s6 15.0s empty_frame sure:" in faults_txt
-    assert "ch1 s12 33.4s voice sure:" in faults_txt
+    assert "ch1 s6 12.0s empty_frame sure:" in faults_txt
+    assert "ch1 s12 24.0s voice sure:" in faults_txt
     rec = json.loads((film_dir / "looks.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert rec["looker"] == f"claude:{looker.LOOK_MODEL}+agy:{looker.LISTEN_MODEL}"
     assert len(rec["faults"]) == 6
@@ -615,3 +1237,599 @@ def test_film_look_cli_missing_folder_and_missing_agy(monkeypatch, tmp_path, cap
         make.main(["look", str(tmp_path / "missing"), "--listen"])
     err2 = capfd.readouterr().err
     assert exc2.value.code == 1 and "agy" in err2 and "Traceback" not in err2
+
+
+# --- Stage B: the loop inside `make` and `redo` --------------------------------------------------
+
+def test_make_looks_0_calls_no_looker_and_is_byte_equal(monkeypatch, tmp_path, capsys):
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["table"]})
+    monkeypatch.setattr(looker, "look_chapter", lambda *a, **k: pytest.fail("look_chapter called with --looks 0"))
+    monkeypatch.setattr(looker, "listen_chapter", lambda *a, **k: pytest.fail("listen_chapter called with --looks 0"))
+
+    dir_default = tmp_path / "default"
+    dir_zero = tmp_path / "zero"
+    asyncio.run(make.make("hash collisions", 1, dir_default))
+    out_default = capsys.readouterr().out
+    asyncio.run(make.make("hash collisions", 1, dir_zero, looks=0))
+    out_zero = capsys.readouterr().out
+
+    assert not (dir_zero / "looks.jsonl").exists()
+    assert not (dir_zero / "faults.txt").exists()
+    assert out_zero.replace(str(dir_zero), "DIR") == out_default.replace(str(dir_default), "DIR")
+    ignore = frozenset({"times.jsonl", "attempts.jsonl"})
+    assert _folder_snapshot(dir_zero, ignore_names=ignore) == _folder_snapshot(dir_default, ignore_names=ignore)
+
+
+def test_make_looks_1_sends_top_three_sure_notes_and_keeps_improved_round(monkeypatch, tmp_path, capsys):
+    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial", "improved"]})
+    answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([answers.pop(0)]))
+
+    events: list[str] = []
+    orig_say = make.say
+    orig_look = looker.look_chapter
+
+    def spy_say(line: str) -> None:
+        if line.startswith("first "):
+            events.append("first")
+        elif line.startswith("film "):
+            events.append("film")
+        orig_say(line)
+
+    def spy_look(*a, **k):
+        events.append(f"look-{k.get('round_n', 1)}")
+        return orig_look(*a, **k)
+
+    monkeypatch.setattr(make, "say", spy_say)
+    monkeypatch.setattr(looker, "look_chapter", spy_look)
+
+    film_dir = tmp_path / "film"
+    asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+    captured = capsys.readouterr()
+    out_lines = captured.out.splitlines()
+    err_lines = captured.err.strip().splitlines()
+
+    # `first` came before any look; film joined ONCE at the end.
+    assert events == ["first", "look-1", "look-2", "film"]
+    assert h.join_targets.count("film.mp4") == 1
+
+    # Writer got initial call (full effort) + 1 bounded rewrite with at most 3 sure notes (never the 4th sure or the likely note).
+    assert len(h.writer_calls) == 2
+    assert make.LOOK_REWRITE_DEADLINE == 150.0 and make.LOOK_REWRITE_REPAIRS == 3
+    assert h.writer_meta[0][2:] == (True, None, 1)
+    assert h.writer_meta[1][2:] == (False, make.LOOK_REWRITE_DEADLINE, make.LOOK_REWRITE_REPAIRS)
+    valid = frozenset(range(1, 17))
+    f_good, _ = looker.parse_answer(_fixture("good_ch1.json"), chapter=1, valid_sentences=valid)
+    redo_point = h.writer_calls[1][1]
+    assert looker.LOOK_REWRITE_PREFIX in redo_point
+    assert f_good[0].note in redo_point and f_good[1].note in redo_point and f_good[2].note in redo_point
+    assert f_good[3].note not in redo_point and f_good[4].note not in redo_point
+
+    # Improved chapter was kept.
+    assert "improved" in (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    looks_saved = looker.read_looks(film_dir)
+    assert len(looks_saved) == 2
+    assert looks_saved[0].round == 1 and len(looks_saved[0].notes_sent) == 3 and looks_saved[0].kept is True
+    assert looks_saved[1].round == 2 and looks_saved[1].notes_sent == () and looks_saved[1].kept is True
+    assert (film_dir / "faults.txt").read_text(encoding="utf-8") == ""
+
+    # times.jsonl and closing "waited longest" include look/redo steps; printed lines have `look:` before `film <path>` (last).
+    step_names = {json.loads(ln)["step"] for ln in (film_dir / "times.jsonl").read_text(encoding="utf-8").splitlines()}
+    assert {"ch1 look 1", "ch1 redo 1", "ch1 look 2", "film"} <= step_names
+    assert err_lines[-1].startswith("the film waited longest on ")
+    assert "ch1 look 2" in err_lines[-1] and "ch1 redo 1" in err_lines[-1] and "ch1 look 1" in err_lines[-1]
+    assert out_lines[-1] == f"film {film_dir / 'film.mp4'}"
+    assert out_lines[-2].startswith("look: added ") and "wall-clock time" in out_lines[-2]
+    assert "ch1 4 -> 0 sure" in out_lines[-2]
+    assert out_lines[-3].startswith("look: no faults [")
+
+
+def test_make_looks_1_worse_round_restores_byte_for_byte(monkeypatch, tmp_path, capsys):
+    # Reference baseline with looks=0 (exact same initial writer output).
+    base_dir = tmp_path / "base"
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    asyncio.run(make.make("hash collisions", 1, base_dir, looks=0))
+    _ = capsys.readouterr()
+
+    # Now run looks=1 where round 2 worsens sure count (4 -> 5) and must restore byte for byte.
+    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial", "worse_draft"]})
+    answers = [_fixture("good_ch1.json"), _fixture("worse_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([answers.pop(0)]))
+
+    film_dir = tmp_path / "film"
+    asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+    out = capsys.readouterr().out.splitlines()
+
+    assert len(h.writer_calls) == 2
+    assert any("restored previous version" in ln and "5 sure faults (was 4)" in ln for ln in out)
+    assert out[-1] == f"film {film_dir / 'film.mp4'}"
+    assert out[-2].startswith("look: added ") and "ch1 4 -> 4 sure" in out[-2]
+    # Compare every file in the folder except looks.jsonl, attempts.jsonl, times.jsonl, faults.txt against baseline.
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
+
+    # Standing faults remain round 1's 5 faults (4 sure, 1 likely); round 2 recorded with kept=False.
+    looks_saved = looker.read_looks(film_dir)
+    assert [lk.kept for lk in looks_saved] == [True, False]
+    fault_lines = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
+    assert len(fault_lines) == 5
+
+
+def test_make_looks_1_failed_second_look_restores_and_first_failure_does_not_fail_make(monkeypatch, tmp_path, capsys):
+    # 1. Failed second look restores byte for byte.
+    base_dir = tmp_path / "base"
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    asyncio.run(make.make("hash collisions", 1, base_dir, looks=0))
+    _ = capsys.readouterr()
+
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial", "second_draft"]})
+    call_n = [0]
+
+    def start_fail_second(model: str):
+        call_n[0] += 1
+        if call_n[0] == 1:
+            return fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+        raise FileNotFoundError("claude died")
+
+    monkeypatch.setattr(writers, "start", start_fail_second)
+    film_dir = tmp_path / "film-fail2"
+    asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+    out = capsys.readouterr().out.splitlines()
+    assert any("look failed" in ln and "restored previous version" in ln for ln in out)
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
+    assert [lk.kept for lk in looker.read_looks(film_dir)] == [True, False]
+
+    # 2. Failed first look does not fail `make`, prints one line why, and leaves film intact.
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    monkeypatch.setattr(writers, "start", lambda model: (_ for _ in ()).throw(FileNotFoundError("claude unreachable")))
+    film_dir2 = tmp_path / "film-fail1"
+    asyncio.run(make.make("hash collisions", 1, film_dir2, looks=1))
+    out2 = capsys.readouterr().out.splitlines()
+    assert (film_dir2 / "film.mp4").is_file()
+    assert any("look: chapter 1 did not run" in ln and "claude unreachable" in ln for ln in out2)
+
+
+def test_make_looks_2_runs_at_most_two_rounds_and_stops_when_clean(monkeypatch, tmp_path, capsys):
+    # Case A: clean after round 1 -> stops early (1 rewrite, 2 looks, no 3rd look).
+    h_a = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["v0", "v1", "v2"]})
+    ans_a = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([ans_a.pop(0)]))
+    dir_a = tmp_path / "stop_clean"
+    asyncio.run(make.make("hash collisions", 1, dir_a, looks=2))
+    _ = capsys.readouterr()
+    assert len(h_a.writer_calls) == 2
+    assert [lk.round for lk in looker.read_looks(dir_a)] == [1, 2]
+
+    # Case B: faults remain after round 1 (4 -> 2 -> 2) -> runs 2 rewrites and 3 looks (no extra look).
+    h_b = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["v0", "v1", "v2"]})
+    ans_b = [_fixture("good_ch1.json"), _fixture("two_sure_ch1.json"), _fixture("two_sure_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([ans_b.pop(0)]))
+    dir_b = tmp_path / "two_rounds"
+    asyncio.run(make.make("hash collisions", 1, dir_b, looks=2))
+    _ = capsys.readouterr()
+    assert len(h_b.writer_calls) == 3
+    assert [lk.round for lk in looker.read_looks(dir_b)] == [1, 2, 3]
+    assert "v2" in (dir_b / "ch1.txt").read_text(encoding="utf-8")
+
+
+def test_make_chapters_looks_run_concurrently_and_join_film_once(monkeypatch, tmp_path, capsys):
+    h = _OfflineMakeHarness(monkeypatch, chapters=2, chapter_words={1: ["ch1v0"], 2: ["ch2v0"]})
+    barrier = threading.Barrier(2, timeout=5.0)
+    started_chapters: list[int] = []
+
+    def concurrent_look(ch, tl, drawings, **kw) -> looker.Look:
+        started_chapters.append(ch.n)
+        barrier.wait()
+        return looker.Look(chapter=ch.n, round=kw.get("round_n", 1), looker="claude:sonnet", seconds=0.1, faults=(), clean=tuple(range(1, 17)))
+
+    monkeypatch.setattr(looker, "look_chapter", concurrent_look)
+    film_dir = tmp_path / "concurrent"
+    asyncio.run(make.make("hash collisions", 2, film_dir, looks=1))
+    _ = capsys.readouterr()
+    assert sorted(started_chapters) == [1, 2]
+    assert h.join_targets.count("film.mp4") == 1
+
+
+def test_redo_looks_loop_keeps_improved_and_restores_worse_to_post_note_state(monkeypatch, tmp_path, capsys):
+    # Initial film made with looks=0.
+    film_dir = tmp_path / "film"
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["orig"]})
+    asyncio.run(make.make("hash collisions", 1, film_dir, looks=0))
+    _ = capsys.readouterr()
+
+    # Copy for exact baseline comparison of redo --looks 0 ("as the person's note left it").
+    baseline_dir = tmp_path / "baseline"
+    shutil.copytree(film_dir, baseline_dir)
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["person_note_v1"]})
+    asyncio.run(make.redo(baseline_dir, 1, "apply person note", looks=0))
+    _ = capsys.readouterr()
+    assert not (baseline_dir / "looks.jsonl").exists()
+    assert not (baseline_dir / "faults.txt").exists()
+
+    # 1. Redo with looks=1 where round 2 worsens -> restores byte for byte to `baseline_dir` (the person's note!).
+    worse_dir = tmp_path / "worse"
+    shutil.copytree(film_dir, worse_dir)
+    h_w = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["person_note_v1", "bad_look_rewrite"]})
+    ans_w = [_fixture("good_ch1.json"), _fixture("worse_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([ans_w.pop(0)]))
+    asyncio.run(make.redo(worse_dir, 1, "apply person note", looks=1))
+    out_w = capsys.readouterr().out.splitlines()
+    assert "apply person note" in h_w.writer_calls[0][1]
+    assert len(h_w.writer_calls) == 2
+    assert any("restored previous version" in ln for ln in out_w)
+    assert out_w[-1] == f"film {worse_dir / 'film.mp4'}"
+    assert out_w[-2].startswith("look: added ") and "ch1 4 -> 4 sure" in out_w[-2]
+    assert "person_note_v1" in (worse_dir / "ch1.txt").read_text(encoding="utf-8")
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    assert _folder_snapshot(worse_dir, ignore_names=ignore) == _folder_snapshot(baseline_dir, ignore_names=ignore)
+    assert h_w.join_targets.count("film.mp4") == 1
+
+    # 2. Redo with looks=1 where round 2 improves -> keeps improved chapter.
+    good_dir = tmp_path / "good"
+    shutil.copytree(film_dir, good_dir)
+    h_g = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["person_note_v1", "improved_after_look"]})
+    ans_g = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+    monkeypatch.setattr(writers, "start", lambda model: fake_looker.FakeClaudeProcess([ans_g.pop(0)]))
+    asyncio.run(make.redo(good_dir, 1, "apply person note", looks=1))
+    out_g = capsys.readouterr().out.splitlines()
+    assert "improved_after_look" in (good_dir / "ch1.txt").read_text(encoding="utf-8")
+    assert out_g[-1] == f"film {good_dir / 'film.mp4'}"
+    assert out_g[-2].startswith("look: added ") and "ch1 4 -> 0 sure" in out_g[-2]
+    assert out_g[-3].startswith("look: no faults [")
+    assert (good_dir / "faults.txt").read_text(encoding="utf-8") == ""
+
+
+def test_cli_defaults_looks_to_1_for_make_and_redo(monkeypatch, tmp_path):
+    monkeypatch.setattr(make.os, "_exit", lambda code: (_ for _ in ()).throw(SystemExit(code)))
+    monkeypatch.setattr(make.atexit, "_run_exitfuncs", lambda: None)
+
+    seen_make: list[tuple[int, bool]] = []
+    seen_redo: list[tuple[int, bool]] = []
+
+    async def fake_make(req, mins, out, src=None, aud=None, ways=None, voice=None, looks=0, listen=False):
+        seen_make.append((looks, listen))
+
+    async def fake_redo(root, ch, note, looks=0, listen=False):
+        seen_redo.append((looks, listen))
+
+    monkeypatch.setattr(make, "make", fake_make)
+    monkeypatch.setattr(make, "redo", fake_redo)
+
+    with pytest.raises(SystemExit) as e1:
+        make.main(["make", "--request", "x", "--minutes", "1", "--out", str(tmp_path / "m1")])
+    assert e1.value.code == 0
+    with pytest.raises(SystemExit) as e2:
+        make.main(["make", "--request", "x", "--minutes", "1", "--out", str(tmp_path / "m2"), "--looks", "0", "--listen"])
+    assert e2.value.code == 0
+    with pytest.raises(SystemExit) as e3:
+        make.main(["redo", "--film", str(tmp_path / "r1"), "--chapter", "1"])
+    assert e3.value.code == 0
+    with pytest.raises(SystemExit) as e4:
+        make.main(["redo", "--film", str(tmp_path / "r2"), "--chapter", "1", "--looks", "2", "--listen"])
+    assert e4.value.code == 0
+
+    assert seen_make == [(1, False), (0, True)]
+    assert seen_redo == [(1, False), (2, True)]
+
+
+# --- Stage B round 2: bounded look rewrite round & printed order ---------------------------------
+
+
+def test_make_look_rewrite_is_bounded_to_one_writer_and_skips_second_look_on_refusal(monkeypatch, tmp_path, capsys):
+    # Reference baseline with looks=0
+    base_dir = tmp_path / "base"
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    asyncio.run(make.make("hash collisions", 1, base_dir, looks=0))
+    _ = capsys.readouterr()
+
+    # Now make with looks=1 where the look's rewrite is refused after its repair turns.
+    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    orig_ch = h._chapter
+    rewrite_attempts: list[tuple[bool, float | None, int]] = []
+
+    def failing_rewrite(
+        plan,
+        n,
+        *a,
+        validate=None,
+        drawings=None,
+        prev_fault=None,
+        repair_validate=None,
+        hedge=True,
+        overall_deadline=None,
+        max_repairs=1,
+        **kw,
+    ):
+        if "A note on the last version" in plan.heads[n - 1].point:
+            rewrite_attempts.append((hedge, overall_deadline, max_repairs))
+            raise story.Refusal(1, "beat 1: too crowded at 48 px", "unreadable_text")
+        return orig_ch(
+            plan,
+            n,
+            *a,
+            validate=validate,
+            drawings=drawings,
+            prev_fault=prev_fault,
+            repair_validate=repair_validate,
+            hedge=hedge,
+            overall_deadline=overall_deadline,
+            max_repairs=max_repairs,
+            **kw,
+        )
+
+    monkeypatch.setattr(writers, "chapter", failing_rewrite)
+
+    look_calls = 0
+
+    def one_look(model: str):
+        nonlocal look_calls
+        look_calls += 1
+        return fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+
+    monkeypatch.setattr(writers, "start", one_look)
+
+    film_dir = tmp_path / "film"
+    asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+    out = capsys.readouterr().out.splitlines()
+
+    # Exactly ONE writer ran for the look rewrite (no hedge, 150 s deadline, 3 repairs), NO second look ran!
+    assert rewrite_attempts == [(False, make.LOOK_REWRITE_DEADLINE, make.LOOK_REWRITE_REPAIRS)]
+    assert look_calls == 1
+    assert any("rewrite not kept" in ln and "stayed as it was" in ln for ln in out)
+    assert out[-1] == f"film {film_dir / 'film.mp4'}"
+    assert out[-2].startswith("look: added ") and "ch1 4 -> 4 sure" in out[-2]
+
+    # Chapter stayed byte-for-byte identical to baseline; first look stands in faults.txt.
+    ignore = frozenset({"looks.jsonl", "attempts.jsonl", "times.jsonl", "faults.txt"})
+    assert _folder_snapshot(film_dir, ignore_names=ignore) == _folder_snapshot(base_dir, ignore_names=ignore)
+    saved = looker.read_looks(film_dir)
+    assert len(saved) == 2
+    assert saved[0].round == 1 and saved[0].kept is True and saved[0].sure_count == 4
+    assert saved[1].round == 2 and saved[1].looker == "rewrite" and saved[1].kept is False
+    assert saved[1].error is not None and "too crowded" in saved[1].error
+    fault_lines = (film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()
+    assert len(fault_lines) == 5
+
+
+def test_make_look_rewrite_90s_deadline_and_person_redo_keeps_three_writers(monkeypatch, tmp_path, capsys):
+    # 1. Direct `writers.write(..., hedge=False, overall_deadline=...)`: one process only, killed on deadline.
+    started: list[Fake] = []
+    monkeypatch.setattr(writers, "_pool", {})
+    monkeypatch.setattr(writers, "AHEAD", 0)
+
+    def start_slow(model: str) -> Fake:
+        f = Fake(["delayed answer"], 2.0)
+        started.append(f)
+        return f
+
+    monkeypatch.setattr(writers, "start", start_slow)
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError, match="no answer"):
+        writers.write(
+            "prompt",
+            lambda s: s,
+            0.05,
+            "look-ch1",
+            lambda _e: None,
+            hedge=False,
+            overall_deadline=0.15,
+        )
+    assert time.monotonic() - t0 < 1.0
+    assert len(started) == 1 and not started[0].alive
+
+    # 2. End-to-end `make(..., looks=1)`: slow look rewrite hits `LOOK_REWRITE_DEADLINE`, restores chapter, no 2nd look.
+    h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+    orig_ch = h._chapter
+    unblock = threading.Event()
+    look_calls = 0
+
+    def slow_look_rewrite(plan, n, *a, **kw):
+        if "A note on the last version" in plan.heads[n - 1].point:
+            unblock.wait(timeout=5.0)
+            raise AssertionError("should have timed out")
+        return orig_ch(plan, n, *a, **kw)
+
+    def one_look(model: str):
+        nonlocal look_calls
+        look_calls += 1
+        return fake_looker.FakeClaudeProcess([_fixture("good_ch1.json")])
+
+    monkeypatch.setattr(writers, "chapter", slow_look_rewrite)
+    monkeypatch.setattr(writers, "start", one_look)
+    monkeypatch.setattr(make, "LOOK_REWRITE_DEADLINE", 0.15)
+
+    film_dir = tmp_path / "timeout-film"
+    t1 = time.monotonic()
+    try:
+        asyncio.run(make.make("hash collisions", 1, film_dir, looks=1))
+    finally:
+        unblock.set()
+    assert time.monotonic() - t1 < 2.0
+    out = capsys.readouterr().out.splitlines()
+    assert look_calls == 1
+    assert "initial" in (film_dir / "ch1.txt").read_text(encoding="utf-8")
+    assert any("rewrite not kept" in ln and "timed out" in ln for ln in out)
+    assert out[-1] == f"film {film_dir / 'film.mp4'}"
+    saved = looker.read_looks(film_dir)
+    assert len(saved) == 2 and saved[1].looker == "rewrite" and saved[1].kept is False
+    assert saved[1].error is not None and "timed out" in saved[1].error
+    assert len((film_dir / "faults.txt").read_text(encoding="utf-8").splitlines()) == 5
+
+    # 3. Person's `film redo --note` keeps full effort (WRITERS = 3, hedge=True, overall_deadline=None).
+    redo_dir = tmp_path / "person-redo"
+    _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["orig"]})
+    asyncio.run(make.make("hash collisions", 1, redo_dir, looks=0))
+    _ = capsys.readouterr()
+
+    h_r = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["third_writer_wins"]})
+    orig_r = h_r._chapter
+    person_calls: list[tuple[bool, float | None, int]] = []
+
+    def two_fail_then_pass(
+        plan,
+        n,
+        *a,
+        validate=None,
+        drawings=None,
+        prev_fault=None,
+        repair_validate=None,
+        hedge=True,
+        overall_deadline=None,
+        max_repairs=1,
+        **kw,
+    ):
+        person_calls.append((hedge, overall_deadline, max_repairs))
+        if len(person_calls) < make.WRITERS:
+            raise story.Refusal(1, f"writer {len(person_calls)} refused", "unreadable_text")
+        return orig_r(
+            plan,
+            n,
+            *a,
+            validate=validate,
+            drawings=drawings,
+            prev_fault=prev_fault,
+            repair_validate=repair_validate,
+            hedge=hedge,
+            overall_deadline=overall_deadline,
+            max_repairs=max_repairs,
+            **kw,
+        )
+
+    monkeypatch.setattr(writers, "chapter", two_fail_then_pass)
+    asyncio.run(make.redo(redo_dir, 1, "person note", looks=0))
+    _ = capsys.readouterr()
+    assert len(person_calls) == make.WRITERS == 3
+    assert all(m == (True, None, 1) for m in person_calls)
+    assert "third_writer_wins" in (redo_dir / "ch1.txt").read_text(encoding="utf-8")
+
+
+def test_make_look_rewrite_allows_three_repairs_and_rejects_fourth_refusal(monkeypatch, tmp_path, capsys):
+    """Look rewrite bound: one writer, its first answer and up to three repair turns (150 s total),
+    with the fixed top sentence in the note and size-only acceptance after the first repair turn:
+    a writer refused three times then accepted is kept; refused four times is not kept."""
+    real_chapter = writers.chapter
+    real_warm = writers.warm
+
+    bad1 = _chapter_text_16("bad1").replace("> tag.rest", "> tag.bogus1", 1)
+    bad2 = _chapter_text_16("bad2").replace("> tag.rest", "> tag.bogus2", 1)
+    bad3 = _chapter_text_16("bad3").replace("> tag.rest", "> tag.bogus3", 1)
+    bad4 = _chapter_text_16("bad4").replace("> tag.rest", "> tag.bogus4", 1)
+    good = _chapter_text_16("improved")
+
+    def run_case(out_dir: Path, writer_answers: list[str]) -> tuple[list[str], list[Fake], int]:
+        h = _OfflineMakeHarness(monkeypatch, chapters=1, chapter_words={1: ["initial"]})
+        initial_ch = h._chapter
+        monkeypatch.setattr(writers, "warm", real_warm)
+        monkeypatch.setattr(writers, "_pool", {})
+        monkeypatch.setattr(writers, "AHEAD", 0)
+        monkeypatch.setattr(make, "warm", lambda *a, **k: None)
+        monkeypatch.setattr(make, "_ready_drawings", lambda *a, **k: {})
+
+        @functools.wraps(real_chapter)
+        def dispatch_chapter(plan, n, *a, **kw):
+            if "A note on the last version" in plan.heads[n - 1].point:
+                return real_chapter(plan, n, *a, **kw)
+            return initial_ch(plan, n, *a, **kw)
+
+        monkeypatch.setattr(writers, "chapter", dispatch_chapter)
+
+        look_answers = [_fixture("good_ch1.json"), _fixture("clean_ch1.json")]
+        writer_procs: list[Fake] = []
+        look_calls = 0
+        call_idx = 0
+
+        def scripted_start(model: str):
+            nonlocal look_calls, call_idx
+            call_idx += 1
+            if call_idx == 2:
+                proc = Fake(writer_answers, 0.0)
+                writer_procs.append(proc)
+                return proc
+            look_calls += 1
+            return fake_looker.FakeClaudeProcess([look_answers.pop(0)])
+
+        monkeypatch.setattr(writers, "start", scripted_start)
+        asyncio.run(make.make("tag rest", 1, out_dir, looks=1))
+        return capsys.readouterr().out.splitlines(), writer_procs, look_calls
+
+    # 1. Refused three times (1st answer + 2 repairs), accepted on 3rd repair turn -> KEPT.
+    dir_ok = tmp_path / "three-refusals-then-ok"
+    out_ok, procs_ok, looks_ok = run_case(dir_ok, [bad1, bad2, bad3, good])
+    assert len(procs_ok) == 1
+    assert len(procs_ok[0].prompts) == 4
+    assert looker.LOOK_REWRITE_PREFIX in procs_ok[0].prompts[0]
+    assert "bogus1" in procs_ok[0].prompts[1]
+    assert "bogus2" in procs_ok[0].prompts[2]
+    assert "bogus3" in procs_ok[0].prompts[3]
+    assert looks_ok == 2
+    assert "improved" in (dir_ok / "ch1.txt").read_text(encoding="utf-8")
+    assert (dir_ok / "faults.txt").read_text(encoding="utf-8") == ""
+    assert out_ok[-1] == f"film {dir_ok / 'film.mp4'}"
+    assert out_ok[-2].startswith("look: added ") and "ch1 4 -> 0 sure" in out_ok[-2]
+
+    # 2. Refused four times (1st answer + all 3 repair turns) -> NOT KEPT, chapter stays, no 2nd look.
+    dir_fail = tmp_path / "four-refusals"
+    out_fail, procs_fail, looks_fail = run_case(dir_fail, [bad1, bad2, bad3, bad4])
+    assert len(procs_fail) == 1
+    assert len(procs_fail[0].prompts) == 4
+    assert looks_fail == 1
+    assert "initial" in (dir_fail / "ch1.txt").read_text(encoding="utf-8")
+    assert any("rewrite not kept" in ln and "stayed as it was" in ln for ln in out_fail)
+    assert out_fail[-1] == f"film {dir_fail / 'film.mp4'}"
+    assert out_fail[-2].startswith("look: added ") and "ch1 4 -> 4 sure" in out_fail[-2]
+    saved_fail = looker.read_looks(dir_fail)
+    assert len(saved_fail) == 2 and saved_fail[1].looker == "rewrite" and saved_fail[1].kept is False
+    assert saved_fail[1].error is not None and "bogus4" in saved_fail[1].error
+
+    # 3. Size-only acceptance rule applies after the first repair turn (`repair_check` used on turns 2..4).
+    monkeypatch.setattr(writers, "warm", real_warm)
+    monkeypatch.setattr(writers, "_pool", {})
+    monkeypatch.setattr(writers, "AHEAD", 0)
+    sf_proc = Fake(["a1", "a2", "a3"], 0.0)
+    monkeypatch.setattr(writers, "start", lambda model: sf_proc)
+    strict_seen: list[str] = []
+    repair_seen: list[str] = []
+    recorded: list[tuple[bool, bool, bool, tuple[story.Refusal, ...]]] = []
+
+    def strict_check(text: str) -> str:
+        strict_seen.append(text)
+        raise story.Refusal(1, "beat 1: shortfall 42 px", "unreadable_text")
+
+    def repair_check(text: str, obs: list[story.Refusal]) -> str:
+        repair_seen.append(text)
+        if text == "a2":
+            raise story.Refusal(2, "hidden part", "lit_hidden_part")
+        obs.append(story.Refusal(1, "beat 1: set at 44 px", "unreadable_text"))
+        return text
+
+    def rec_attempt(
+        *,
+        attempt: int,
+        repair: bool,
+        accepted: bool,
+        taken: bool,
+        refusals: tuple[story.Refusal, ...],
+        text: str,
+        tokens: int | None,
+        seconds: float,
+    ) -> None:
+        recorded.append((repair, accepted, taken, refusals))
+
+    val, raw = writers.write(
+        "prompt",
+        strict_check,
+        5.0,
+        "look-ch1",
+        lambda _e: None,
+        record=rec_attempt,
+        repair_check=repair_check,
+        hedge=False,
+        overall_deadline=30.0,
+        max_repairs=3,
+    )
+    assert val == "a3" and raw == "a3"
+    assert strict_seen == ["a1"] and repair_seen == ["a2", "a3"]
+    assert len(sf_proc.prompts) == 3
+    assert recorded[-1][0] is True and recorded[-1][1] is True and recorded[-1][2] is True
+    assert len(recorded[-1][3]) == 1

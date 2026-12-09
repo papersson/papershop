@@ -2363,7 +2363,6 @@ def test_round7_vs4_offline_evidence_shortfalls_stage_and_real_faults_still_refu
     # 2. Attempts refused in vs4 for a 41-46 px shortfall that ALSO contain a hidden-part fault:
     #    stage.stage now succeeds with >= 48 px in-frame disjoint text, while check_timeline still refuses lit_hidden_part
     for name, ch_n in (
-        ("ch1_w1_a1.txt", 1),
         ("ch2_w1_a1.txt", 2),
         ("ch1_w1_a1_repair.txt", 1),
         ("ch2_w1_a2.txt", 2),
@@ -2374,6 +2373,27 @@ def test_round7_vs4_offline_evidence_shortfalls_stage_and_real_faults_still_refu
         with pytest.raises(story.Refusal) as exc_hid:
             stage.check_timeline(tl, ch, plan, drawings, sp, text=raw)
         assert exc_hid.value.id == "lit_hidden_part", (name, exc_hid.value)
+
+    # 2b. ch1_w1_a1.txt beat 2 has query_card -> encoder.intake_slot while doc_b sits directly above encoder
+    #     leaving only 373 px below doc_b (query_card at 48 px is 492 px tall): strict 48 px refuses naming
+    #     doc_b and `.exit`; under allow_shortfall=True the guest rule scales query_card down (>= 34 px,
+    #     recording a shortfall) to clear doc_b, and check_timeline still refuses lit_hidden_part.
+    raw_g, ch_g, sp_g = load("ch1_w1_a1.txt", 1)
+    with pytest.raises(story.Refusal) as exc_g48:
+        stage.stage(ch_g, plan, drawings, sp_g, lk, text_min=stage.FLOOR)
+    assert exc_g48.value.id == "unreadable_text"
+    assert "query_card" in exc_g48.value.reason
+    assert "doc_b" in exc_g48.value.reason
+    assert "> doc_b.exit" in exc_g48.value.reason
+    tl_g = stage.stage(ch_g, plan, drawings, sp_g, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    assert tl_g.shortfalls and any(
+        sf.beat == 2 and sf.member == "query_card" and stage.TEXT_MIN <= sf.size < stage.FLOOR
+        for sf in tl_g.shortfalls
+    ), tl_g.shortfalls
+    _assert_guest_frames_clean(tl_g, drawings, "ch1_w1_a1.txt", min_font=stage.TEXT_MIN)
+    with pytest.raises(story.Refusal) as exc_ghid:
+        stage.check_timeline(tl_g, ch_g, plan, drawings, sp_g, text=raw_g)
+    assert exc_ghid.value.id == "lit_hidden_part", exc_ghid.value
 
     # 3. Attempts refused in vs4 for lit_hidden_part are still refused for lit_hidden_part
     for name, ch_n in (
@@ -2393,17 +2413,31 @@ def test_round7_vs4_offline_evidence_shortfalls_stage_and_real_faults_still_refu
             stage.stage(ch, plan, drawings, sp, lk, text_min=stage.FLOOR)
         assert exc_ov.value.id == "unreadable_text" and "overlap" in exc_ov.value.reason, (name, exc_ov.value)
 
-    # 5. Attempts where encoder needs 808 px wide (resting guests + plane part values) are still refused
+    # 5. Attempts where encoder holds both query_card (output_tray) and doc_a (intake_slot) beside doc_b
+    #    in beat 3 cannot fit both resting guests apart at 48 px (neither stacked 492+754=1246 > 1044 px
+    #    nor side-by-side 591+607=1198 px left of doc_b) -> refused by the guest rule naming query_card and `.exit`
     _, ch_enc, sp_enc = load("ch1_w3_a1.txt", 1)
     with pytest.raises(story.Refusal) as exc_enc:
         stage.stage(ch_enc, plan, drawings, sp_enc, lk, text_min=stage.FLOOR)
     assert exc_enc.value.id == "unreadable_text"
-    assert "encoder" in exc_enc.value.reason and "808 px" in exc_enc.value.reason
+    assert (
+        "encoder" in exc_enc.value.reason
+        and "doc_a" in exc_enc.value.reason
+        and "query_card" in exc_enc.value.reason
+        and "> query_card.exit" in exc_enc.value.reason
+        and "cannot fit clear at 48 px" in exc_enc.value.reason
+    ), exc_enc.value.reason
 
     _, ch_enc2, sp_enc2 = load("ch1_w3_a1_repair.txt", 1)
     with pytest.raises(story.Refusal) as exc_enc2:
         stage.stage(ch_enc2, plan, drawings, sp_enc2, lk, text_min=stage.FLOOR)
     assert exc_enc2.value.id == "unreadable_text"
+    assert (
+        "encoder" in exc_enc2.value.reason
+        and "doc_a" in exc_enc2.value.reason
+        and "query_card" in exc_enc2.value.reason
+        and "> query_card.exit" in exc_enc2.value.reason
+    ), exc_enc2.value.reason
 
 
 # H. Round 8: one repair turn for 48 px layout shortfalls, then accept and record ----------------
@@ -2645,3 +2679,476 @@ def test_round8_below_34_and_mixed_hidden_part_still_refused_on_repair(
     repairs = [r for r in mixed_rows if r["repair"] is True]
     assert len(repairs) == 3
     assert all(r["accepted"] is False and r["refusals"][0]["id"] == "lit_hidden_part" for r in repairs)
+
+
+# I. Stage B round 2: 48 px guest placement rule & host shortfall accept-after-one-repair ---------
+
+
+def _box_hits(a: stage.Box, b: stage.Box, tol: float = 1.0) -> bool:
+    return (
+        a[0] + tol < b[0] + b[2]
+        and b[0] + tol < a[0] + a[2]
+        and a[1] + tol < b[1] + b[3]
+        and b[1] + tol < a[1] + a[3]
+    )
+
+
+def _assert_guest_frames_clean(
+    tl: stage.Timeline,
+    drawings: dict[str, cast.Drawing],
+    label: str,
+    *,
+    min_font: int = stage.TEXT_MIN,
+) -> int:
+    """Assert on every non-moving frame of `tl` that:
+    1. No member's box overlaps another member's box except a guest and its own host.
+    2. Every resting guest's centre lies inside its host part's box, or (when moved by the rule)
+       the guest stays over its host's box inside the frame.
+    3. Every rendered text box is in-frame, >= `min_font`, disjoint from every other text box,
+       and disjoint from every visible member that is not its own (or its own host for a guest).
+    Returns the number of non-moving frames checked."""
+    n_frames = max(1, round(tl.seconds * stage.FPS))
+    checked = 0
+    last_svg_key: tuple[object, ...] | None = None
+    saw_guest = False
+
+    for i in range(n_frames):
+        t = i / stage.FPS
+        if (
+            any(m.t0 - stage.EPS < t < m.t1 - stage.EPS for a in tl.tracks for m in a.moves)
+            or any(ct - stage.EPS < t < ct + stage.CAMERA - stage.EPS for ct, _ in tl.camera)
+        ):
+            continue
+        checked += 1
+        seen = [(a, box, op) for a, box, op in stage.scene(tl, t) if op > 0.05 and a.kind != "link"]
+        by_id = {a.id: (a, box) for a, box, _ in seen}
+        dock_of = {a.id: stage._docked_to(a, t) for a, _, _ in seen}
+
+        # 1. Member-to-member disjointness (except guest and its own host)
+        for idx_a, (aa, ba, _) in enumerate(seen):
+            for ab, bb, _ in seen[idx_a + 1:]:
+                da, db = dock_of[aa.id], dock_of[ab.id]
+                if (da is not None and str(da.host) == ab.id) or (db is not None and str(db.host) == aa.id):
+                    continue
+                assert not _box_hits(ba, bb), f"{label} frame {i} (t={t:.2f}s): {aa.id} {ba} overlaps {ab.id} {bb}"
+
+        # 2. Guest placement over host part (or moved over host box inside frame)
+        for a, ba, _ in seen:
+            dt = dock_of[a.id]
+            if dt is None:
+                continue
+            saw_guest = True
+            host_id = str(dt.host)
+            assert host_id in by_id, f"{label} frame {i}: guest {a.id} host {host_id} not visible"
+            host_a, hb = by_id[host_id]
+            assert ba[0] >= -1.0 and ba[1] >= -1.0 and ba[0] + ba[2] <= stage.WIDTH + 1.0 and ba[1] + ba[3] <= stage.HEIGHT + 1.0, (
+                f"{label} frame {i}: guest {a.id} outside frame: {ba}"
+            )
+            gcx, gcy = ba[0] + ba[2] / 2.0, ba[1] + ba[3] / 2.0
+            part_s = str(dt.part) if dt.part is not None else ""
+            pbox = stage._part_screen_box(drawings[host_a.member], part_s, hb)
+            in_part = (
+                pbox[0] - 1.5 <= gcx <= pbox[0] + pbox[2] + 1.5
+                and pbox[1] - 1.5 <= gcy <= pbox[1] + pbox[3] + 1.5
+            )
+            over_host = stage._overlaps(ba, hb)
+            assert in_part or over_host, (
+                f"{label} frame {i}: guest {a.id} ({ba}) neither centred on {host_id}.{part_s} ({pbox}) "
+                f"nor overlapping {host_id} ({hb})"
+            )
+
+        # 3. Text boxes: run SVG walk whenever scene, camera, pose, or text state changes
+        aim = stage.camera(tl, t)
+        svg_key = (
+            tuple(
+                (
+                    a.id,
+                    round(ba[0], 1),
+                    round(ba[1], 1),
+                    round(ba[2], 1),
+                    round(ba[3], 1),
+                    round(op, 1),
+                    stage._label_words(a, t, drawings[a.member])[:2] if a.member in drawings else ("", ""),
+                    tuple((p, w) for p, w, u in stage._part_words(a, t, drawings[a.member]) if u > 0.05)
+                    if a.member in drawings
+                    else (),
+                )
+                for a, ba, op in seen
+            ),
+            tuple(round(v, 3) for v in (aim if len(aim) == 3 else (*aim[0], *aim[1]))),
+        )
+        if svg_key == last_svg_key:
+            continue
+        last_svg_key = svg_key
+
+        views = aim if len(aim) == 2 else (aim,)
+        whole_stage = len(views) == 1 and abs(views[0][2] - 1.0) <= 1e-4
+        raw_texts = lint._walk(stage.frame(tl, drawings, i))[0]
+        dedup: dict[tuple[str, float, float, float, float], lint.TextEntry] = {}
+        for entry in raw_texts:
+            key = (entry[0], round(entry[1], 1), round(entry[2], 1), round(entry[3], 1), round(entry[4], 1))
+            prev = dedup.get(key)
+            if prev is None or entry[6] > prev[6]:
+                dedup[key] = entry
+        visible_texts: list[lint.TextEntry] = []
+        for entry in dedup.values():
+            _, x, y, w, h, font_px, _ = entry
+            in_view = x + w > 0.0 and x < stage.WIDTH and y + h > 0.0 and y < stage.HEIGHT
+            if not whole_stage and not in_view:
+                continue
+            assert font_px >= min_font - 0.5, f"{label} frame {i}: small text {entry}"
+            assert x >= -2.0 and y >= -2.0 and x + w <= stage.WIDTH + 2.0 and y + h <= stage.HEIGHT + 2.0, (
+                f"{label} frame {i}: text outside frame {entry}"
+            )
+            visible_texts.append(entry)
+
+        # Text-to-text disjointness
+        for idx_t, ta in enumerate(visible_texts):
+            tba: stage.Box = (ta[1], ta[2], ta[3], ta[4])
+            for tb in visible_texts[idx_t + 1:]:
+                tbb: stage.Box = (tb[1], tb[2], tb[3], tb[4])
+                assert not _box_hits(tba, tbb), f"{label} frame {i}: text overlap {ta} vs {tb}"
+
+        # Text-to-non-owner member disjointness (project member boxes into the active view(s))
+        if len(views) == 1:
+            cx, cy, z = views[0]
+            view_members: list[tuple[str, stage.Box]] = [
+                (
+                    a.id,
+                    (
+                        stage.WIDTH / 2.0 + (ba[0] - cx) * z,
+                        stage.HEIGHT / 2.0 + (ba[1] - cy) * z,
+                        ba[2] * z,
+                        ba[3] * z,
+                    ),
+                )
+                for a, ba, _ in seen
+            ]
+            # Build exact candidate owners for each text string
+            text_owners: dict[str, set[str]] = {}
+            for a, _, _ in seen:
+                if a.member not in drawings:
+                    continue
+                d_a = drawings[a.member]
+                if d_a.label is not None:
+                    nm, vl, _ = stage._label_words(a, t, d_a)
+                    for piece in (nm, vl, f"{nm} {vl}".strip()):
+                        if piece:
+                            text_owners.setdefault(piece, set()).add(a.id)
+                for _, pw_s, pu in stage._part_words(a, t, d_a):
+                    if pu > 0.05:
+                        text_owners.setdefault(pw_s, set()).add(a.id)
+                for s_v, e_v, vt in () if d_a.label else a.values:
+                    if s_v - stage.FADE < t < e_v + stage.FADE:
+                        text_owners.setdefault(vt, set()).add(a.id)
+            for entry in visible_texts:
+                txt, tx, ty, tw, th, _, _ = entry
+                tbox: stage.Box = (tx, ty, tw, th)
+                tcx_t, tcy_t = tx + tw / 2.0, ty + th / 2.0
+                cands = text_owners.get(txt, set())
+                owner_id: str | None = None
+                if len(cands) == 1:
+                    owner_id = next(iter(cands))
+                elif cands:
+                    owner_id = min(
+                        cands,
+                        key=lambda oid: min(
+                            (
+                                abs(tcx_t - (mb[0] + mb[2] / 2.0)) + abs(tcy_t - (mb[1] + mb[3] / 2.0))
+                                for mid, mb in view_members
+                                if mid == oid
+                            ),
+                            default=1e9,
+                        ),
+                    )
+                if owner_id is None:
+                    continue
+                owner_host = str(dock_of[owner_id].host) if dock_of.get(owner_id) is not None else None
+                for mid, mbox in view_members:
+                    if mid == owner_id or mid == owner_host:
+                        continue
+                    assert not _box_hits(tbox, mbox), (
+                        f"{label} frame {i}: text {entry!r} of {owner_id} overlaps member {mid} ({mbox})"
+                    )
+
+    assert checked > 0 and saw_guest, f"{label}: checked={checked}, saw_guest={saw_guest}"
+    return checked
+
+
+def test_guest_fixture_vs1_ch1_and_ch2_no_overlap_and_centred_on_host_part() -> None:
+    """Offline test on the copied trial-p3/vs1 fixture (`tests/fixtures/defaults/guest/`):
+    ch1 stages cleanly with no member or text overlaps on every non-moving frame and `query`
+    resting centred on `encoder.intake` (never covering `doc_b`); ch2 either stages with the
+    same invariants or refuses with `unreadable_text` naming the member in the way."""
+    guest_dir = Path(__file__).parent / "fixtures" / "defaults" / "guest"
+    f = folder.Folder(guest_dir)
+    assert stage.read_floor(guest_dir) == stage.FLOOR == 48
+    plan = f.plan(text_min=stage.FLOOR)
+    lk = cast.look(plan)
+    drawings = {
+        mid: f.drawing((guest_dir / "cast" / f"{mid}.txt").read_text(encoding="utf-8"), m, cache=False)
+        for mid, m in plan.cast.items()
+    }
+
+    # Chapter 1 must stage cleanly under allow_shortfall=True and pass every non-moving frame invariant
+    raw1 = (guest_dir / "ch1.txt").read_text(encoding="utf-8")
+    ch1 = story.parse_chapter(raw1, plan, 1, text_min=stage.FLOOR)
+    sp1 = [_speak(s) for s in ch1.sentences]
+    tl1 = stage.stage(ch1, plan, drawings, sp1, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    stage.check_timeline(tl1, ch1, plan, drawings, sp1, text=raw1)
+    _assert_guest_frames_clean(tl1, drawings, "guest/ch1")
+
+    # Specifically check Beat 2 (`query -> encoder.intake`): query rests centred on encoder.intake, clear of doc_b
+    s5_end = tl1.sentences[5][1] - 0.05
+    seen_b2 = {a.id: (a, b, op) for a, b, op in stage.scene(tl1, s5_end) if op > 0.05}
+    assert "query" in seen_b2 and "encoder" in seen_b2
+    qb = seen_b2["query"][1]
+    eb = seen_b2["encoder"][1]
+    intake_box = stage._part_screen_box(drawings["encoder"], "intake", eb)
+    qcx, qcy = qb[0] + qb[2] / 2.0, qb[1] + qb[3] / 2.0
+    assert intake_box[0] - 1.5 <= qcx <= intake_box[0] + intake_box[2] + 1.5
+    assert "doc_b" not in seen_b2 or not _box_hits(qb, seen_b2["doc_b"][1])
+
+    # Chapter 2: either stages cleanly satisfying all frame invariants, or refuses naming the blocking member
+    raw2 = (guest_dir / "ch2.txt").read_text(encoding="utf-8")
+    ch2 = story.parse_chapter(raw2, plan, 2, text_min=stage.FLOOR)
+    sp2 = [_speak(s) for s in ch2.sentences]
+    try:
+        tl2 = stage.stage(ch2, plan, drawings, sp2, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    except story.Refusal as exc2:
+        assert exc2.id == "unreadable_text"
+        assert ".exit" in exc2.reason
+        assert any(name in exc2.reason for name in plan.cast), exc2.reason
+    else:
+        stage.check_timeline(tl2, ch2, plan, drawings, sp2, text=raw2)
+        _assert_guest_frames_clean(tl2, drawings, "guest/ch2")
+
+
+def test_48px_guest_rule_centre_move_scale_refuse_multi_and_legacy_unchanged() -> None:
+    """Unit tests covering every clause of the 48 px guest rule and legacy byte-compatibility:
+    1. Guest with words centres on its host part.
+    2. Guest moves over its host's box away from a neighbouring member at 48 px.
+    3. Guest scales down (34..47 px) with a recorded shortfall when 48 px does not fit.
+    4. Guest that still overlaps at 34 px refuses with `unreadable_text` naming blocker and `.exit`.
+    5. Two guests on one host are placed apart from each other.
+    6. Legacy 34 px folder (no `floor.txt`) keeps legacy `_seats` placement unchanged."""
+    host_drawing = """\
+part box pivot 100 100
+ rect 10 10 180 180 r8 f=accent2
+ part left_slot pivot 40 100
+  rect 20 70 40 60 r4 f=paper
+ end
+ part right_slot pivot 160 100
+  rect 140 70 40 60 r4 f=paper
+ end
+end
+pose idle
+"""
+
+    def make_plan_and_drawings(specs: dict[str, tuple[str, str]]) -> tuple[story.Plan, dict[str, cast.Drawing]]:
+        members: dict[str, story.Member] = {}
+        drawings_m: dict[str, cast.Drawing] = {}
+        for mid, (desc, sz) in specs.items():
+            if mid == "host":
+                m = story.Member("host", desc, ("left_slot", "right_slot"), ("idle",), sz)
+                drawings_m[mid] = cast.parse_drawing(host_drawing, m)
+            else:
+                m = story.Member(mid, desc, ("text",), ("plain", "encoded"), sz)
+                drawings_m[mid] = cast.parse_drawing(CARD_DRAWING, m)
+            members[mid] = m
+        pl = story.Plan("t", "r", "x 1", "paper", members, {}, (story.Head(1, "p", (), "o", "c"),))
+        return pl, drawings_m
+
+    # 1. Single guest with words centres on host part
+    pl1, dr1 = make_plan_and_drawings({"host": ("a host box", "medium"), "g": ('card "item"', "small")})
+    ch1 = story.Chapter(1, ("One guest enters host.",), (
+        _sent("Host and guest appear.", 0, Pose(_inst("host"), PoseName("idle"), cue=0), Pose(_inst("g"), PoseName("plain"), cue=2)),
+        _sent("Guest goes into left slot.", 0, Move(_inst("g"), Target(_inst("host"), PartName("left_slot")), cue=0)),
+    ))
+    sp1 = [_speak(s) for s in ch1.sentences]
+    tl1 = stage.stage(ch1, pl1, dr1, sp1, LOOK, text_min=stage.FLOOR)
+    assert tl1.shortfalls == ()
+    t_end1 = tl1.seconds - 0.1
+    seen1 = {a.id: b for a, b, op in stage.scene(tl1, t_end1) if op > 0.05}
+    pbox1 = stage._part_screen_box(dr1["host"], "left_slot", seen1["host"])
+    gb1 = seen1["g"]
+    assert abs((gb1[0] + gb1[2] / 2.0) - (pbox1[0] + pbox1[2] / 2.0)) < 1.5
+    assert abs((gb1[1] + gb1[3] / 2.0) - (pbox1[1] + pbox1[3] / 2.0)) < 1.5
+
+    # 2. Neighbour to the left of host: guest slides right over host box away from neighbour at full 48 px
+    pl2, dr2 = make_plan_and_drawings({
+        "left_n": ('left card "left neighbour"', "medium"),
+        "host": ("a host box", "medium"),
+        "g": ('guest card "fix flat tyre"', "medium"),
+    })
+    ch2 = story.Chapter(1, ("Guest avoids left neighbour.",), (
+        _sent(
+            "Left neighbour, host, and guest appear.",
+            0,
+            Pose(_inst("left_n"), PoseName("plain"), cue=0),
+            Pose(_inst("host"), PoseName("idle"), cue=2),
+            Pose(_inst("g"), PoseName("plain"), cue=4),
+        ),
+        _sent("Guest goes into left slot.", 0, Move(_inst("g"), Target(_inst("host"), PartName("left_slot")), cue=0)),
+    ))
+    sp2 = [_speak(s) for s in ch2.sentences]
+    tl2 = stage.stage(ch2, pl2, dr2, sp2, LOOK, text_min=stage.FLOOR)
+    assert tl2.shortfalls == ()
+    _assert_guest_frames_clean(tl2, dr2, "guest_move_48", min_font=stage.FLOOR)
+    t_end2 = tl2.seconds - 0.1
+    seen2 = {a.id: b for a, b, op in stage.scene(tl2, t_end2) if op > 0.05}
+    assert stage._overlaps(seen2["g"], seen2["host"])
+    assert not _box_hits(seen2["g"], seen2["left_n"])
+    mx, my = stage.TIGHT_MARGIN
+    assert (
+        seen2["g"][0] >= mx - 0.5
+        and seen2["g"][1] >= my - 0.5
+        and seen2["g"][0] + seen2["g"][2] <= stage.WIDTH - mx + 0.5
+        and seen2["g"][1] + seen2["g"][3] <= stage.HEIGHT - my + 0.5
+    )
+
+    # 2b. A guest pushed toward a frame edge cannot take an out-of-margin spot as a candidate
+    edge_host: stage.Box = (mx, 300.0, 200.0, 200.0)
+    right_block: list[tuple[str, stage.Box]] = [("blocker", (240.0, 100.0, 500.0, 800.0))]
+    assert stage._find_guest_spot(120.0, 400.0, edge_host, 300.0, 200.0, (), right_block) is None
+    spot_small = stage._find_guest_spot(120.0, 400.0, edge_host, 180.0, 140.0, (), right_block)
+    assert spot_small is not None
+    assert spot_small[0] - 90.0 >= mx - 1e-6 and spot_small[0] + 90.0 <= 240.0 - stage.GUEST_PAD + 1e-6
+
+    # 3. Tight beat: 48 px strict refuses, allow_shortfall scales down (>= 34 px) and records shortfall
+    pl3, dr3 = make_plan_and_drawings({
+        "left_n": ('left card "left card phrase"', "medium"),
+        "host": ("a host box", "small"),
+        "right_n": ('right card "right card phrase"', "medium"),
+        "g": ('guest card "fix flat tyre"', "medium"),
+    })
+    ch3 = story.Chapter(1, ("Tight beat with guest.",), (
+        _sent(
+            "Left, host, right, and guest appear.",
+            0,
+            Pose(_inst("left_n"), PoseName("plain"), cue=0),
+            Pose(_inst("host"), PoseName("idle"), cue=1),
+            Pose(_inst("right_n"), PoseName("plain"), cue=2),
+            Pose(_inst("g"), PoseName("plain"), cue=4),
+        ),
+        _sent("Guest goes into host.", 0, Move(_inst("g"), Target(_inst("host"), PartName("left_slot")), cue=0)),
+    ))
+    sp3 = [_speak(s) for s in ch3.sentences]
+    with pytest.raises(story.Refusal) as exc3:
+        stage.stage(ch3, pl3, dr3, sp3, LOOK, text_min=stage.FLOOR, allow_shortfall=False)
+    assert exc3.value.id == "unreadable_text"
+    tl3 = stage.stage(ch3, pl3, dr3, sp3, LOOK, text_min=stage.FLOOR, allow_shortfall=True)
+    assert tl3.shortfalls and all(sf.size >= stage.TEXT_MIN for sf in tl3.shortfalls)
+    _assert_guest_frames_clean(tl3, dr3, "guest_scale_34", min_font=stage.TEXT_MIN)
+
+    # 4. Three wide guests on one host beside a blocker: cannot fit even at 34 px -> refuse naming blocker & .exit
+    pl4, dr4 = make_plan_and_drawings({
+        "host": ("a host box", "medium"),
+        "blocker": ('blocker card "blocker card text"', "medium"),
+        "g1": ('first "first heavy card 1"', "medium"),
+        "g2": ('second "second heavy card2"', "medium"),
+        "g3": ('third "third heavy card 3"', "medium"),
+    })
+    ch4 = story.Chapter(1, ("First guest enters.", "Second guest enters.", "Third guest crowds host."), (
+        _sent("Host and first guest appear.", 0, Pose(_inst("host"), PoseName("idle"), cue=0), Pose(_inst("g1"), PoseName("plain"), cue=2)),
+        _sent("First guest goes into host.", 0, Move(_inst("g1"), Target(_inst("host"), PartName("left_slot")), cue=0)),
+        _sent("Second guest enters host.", 1, Pose(_inst("g2"), PoseName("plain"), cue=0), Move(_inst("g2"), Target(_inst("host"), PartName("right_slot")), cue=2)),
+        _sent(
+            "Blocker stays beside host while third guest tries to enter.",
+            2,
+            Pose(_inst("blocker"), PoseName("plain"), cue=0),
+            Pose(_inst("g3"), PoseName("plain"), cue=5),
+            Move(_inst("g3"), Target(_inst("host"), PartName("left_slot")), cue=7),
+        ),
+    ))
+    sp4 = [_speak(s) for s in ch4.sentences]
+    with pytest.raises(story.Refusal) as exc4:
+        stage.stage(ch4, pl4, dr4, sp4, LOOK, text_min=stage.FLOOR, allow_shortfall=True)
+    assert exc4.value.id == "unreadable_text"
+    assert "even at 34 px" in exc4.value.reason
+    assert ".exit" in exc4.value.reason
+    assert any(name in exc4.value.reason for name in ("blocker", "g1", "g2")), exc4.value.reason
+    assert "overlaps `host`" not in exc4.value.reason
+
+    # 4b. A guest resting directly over its own host (even on the host's own label part) is never refused for that
+    pl_own = story.Plan(
+        "t", "r", "x 1", "paper",
+        {
+            "host": story.Member("host", 'host "flat screen deals"', ("text",), ("plain", "encoded"), "medium"),
+            "guest": story.Member("guest", "a small token", ("text",), ("plain", "encoded"), "small"),
+        },
+        {},
+        (story.Head(1, "p", (), "o", "c"),),
+    )
+    dr_own = {mid: cast.parse_drawing(CARD_DRAWING, m) for mid, m in pl_own.cast.items()}
+    ch_own = story.Chapter(1, ("Guest rests on host label.",), (
+        _sent("Guest rests on host.", 0, Move(_inst("guest"), Target(_inst("host"), PartName("text")), cue=0)),
+    ))
+    tl_own = stage.stage(ch_own, pl_own, dr_own, [_speak(ch_own.sentences[0])], LOOK, text_min=stage.FLOOR)
+    seen_own = {a.id: b for a, b, op in stage.scene(tl_own, tl_own.seconds - 0.1) if op > 0.05}
+    assert stage._overlaps(seen_own["guest"], seen_own["host"])
+    pbox_own = stage._part_screen_box(dr_own["host"], "text", seen_own["host"])
+    assert abs((seen_own["guest"][0] + seen_own["guest"][2] / 2.0) - (pbox_own[0] + pbox_own[2] / 2.0)) < 1.5
+    assert abs((seen_own["guest"][1] + seen_own["guest"][3] / 2.0) - (pbox_own[1] + pbox_own[3] / 2.0)) < 1.5
+
+    # 5. Two guests on one host (same part and different parts) are placed apart
+    pl5, dr5 = make_plan_and_drawings({
+        "host": ("a host box", "medium"),
+        "g1": ('first "alpha"', "small"),
+        "g2": ('second "beta"', "small"),
+    })
+    ch5 = story.Chapter(1, ("Two guests share host.",), (
+        _sent(
+            "Host, alpha, and beta appear.",
+            0,
+            Pose(_inst("host"), PoseName("idle"), cue=0),
+            Pose(_inst("g1"), PoseName("plain"), cue=1),
+            Pose(_inst("g2"), PoseName("plain"), cue=3),
+        ),
+        _sent(
+            "Both go into left slot.",
+            0,
+            Move(_inst("g1"), Target(_inst("host"), PartName("left_slot")), cue=0),
+            Move(_inst("g2"), Target(_inst("host"), PartName("left_slot")), cue=2),
+        ),
+    ))
+    sp5 = [_speak(s) for s in ch5.sentences]
+    tl5 = stage.stage(ch5, pl5, dr5, sp5, LOOK, text_min=stage.FLOOR)
+    _assert_guest_frames_clean(tl5, dr5, "two_guests_same_part", min_font=stage.FLOOR)
+    t_end5 = tl5.seconds - 0.1
+    seen5 = {a.id: b for a, b, op in stage.scene(tl5, t_end5) if op > 0.05}
+    assert not _box_hits(seen5["g1"], seen5["g2"])
+    assert stage._overlaps(seen5["g1"], seen5["host"]) and stage._overlaps(seen5["g2"], seen5["host"])
+
+    # 6. Legacy 34 px staging is completely unaffected by the 48 px guest rule
+    tl_legacy_a = stage.stage(ch1, pl1, dr1, sp1, LOOK, text_min=stage.TEXT_MIN)
+    tl_legacy_b = stage.stage(ch1, pl1, dr1, sp1, LOOK, text_min=stage.TEXT_MIN)
+    assert tl_legacy_a == tl_legacy_b
+    assert tl_legacy_a.shortfalls == ()
+    assert tl_legacy_a.text_min == stage.TEXT_MIN
+
+
+def test_host_shortfall_accepts_after_one_repair_when_at_least_34px() -> None:
+    """A host that cannot fit its parts' words and resting members apart at 48 px refuses on
+    strict first attempt (`allow_shortfall=False`) and accepts under `allow_shortfall=True`
+    when resulting words are >= 34 px, matching the hash fixture used by `test_kept_speech.py`."""
+    hash_dir = Path(__file__).parent / "fixtures" / "hash"
+    f = folder.Folder(hash_dir)
+    plan = f.plan(text_min=stage.FLOOR)
+    lk = cast.look(plan)
+    drawings = {
+        mid: f.drawing((hash_dir / "cast" / f"{mid}.txt").read_text(encoding="utf-8"), m, cache=False)
+        for mid, m in plan.cast.items()
+    }
+    raw = (hash_dir / "ch1.txt").read_text(encoding="utf-8")
+    ch = story.parse_chapter(raw, plan, 1, text_min=stage.FLOOR)
+    sp = [_speak(s) for s in ch.sentences]
+
+    with pytest.raises(story.Refusal) as exc_strict:
+        stage.stage(ch, plan, drawings, sp, lk, text_min=stage.FLOOR, allow_shortfall=False)
+    assert exc_strict.value.id == "unreadable_text"
+    assert "table" in exc_strict.value.reason
+
+    tl_ok = stage.stage(ch, plan, drawings, sp, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    stage.check_timeline(tl_ok, ch, plan, drawings, sp, text=raw)
+    assert all(sf.size >= stage.TEXT_MIN for sf in tl_ok.shortfalls)

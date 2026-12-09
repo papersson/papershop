@@ -1,0 +1,37 @@
+# drawn for: night
+part space pivot 160 140
+ rect 14 14 292 132 r6 f=accent2
+ arc 160 140 110 180 360 s=muted thin dash
+ part x_axis pivot 160 140
+  line 20 140 298 140
+  poly 304 140 294 135 294 145 f=ink
+  line 50 136 50 144 s=muted thin
+  line 270 136 270 144 s=muted thin
+ end
+ part y_axis pivot 160 140
+  line 160 146 160 22
+  poly 160 16 155 26 165 26 f=ink
+  line 156 30 164 30 s=muted thin
+ end
+ part angle_arc pivot 184 82 hidden
+  arc 160 140 70 306.87 323.13 thick
+ end
+ part doc_b_arrow pivot 94 52 hidden
+  line 160 140 98 57
+  poly 94 52 104 57 96 63 f=ink
+ end
+ part doc_a_arrow pivot 226 52 hidden
+  line 160 140 222 57
+  poly 226 52 224 63 216 57 f=ink
+ end
+ part query_arrow pivot 248 74 hidden
+  line 160 140 243 78
+  poly 248 74 243 84 237 76 f=ink
+ end
+ part origin pivot 160 140
+  circle 160 140 5 f=paper
+ end
+end
+pose empty
+pose plotted | query_arrow o=1 | doc_a_arrow o=1 | doc_b_arrow o=1
+pose angle_shown | query_arrow o=1 | doc_a_arrow o=1 | doc_b_arrow o=1 | angle_arc o=1 s=accent

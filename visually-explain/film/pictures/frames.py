@@ -16,6 +16,7 @@ import json
 import math
 import multiprocessing as mp
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -403,6 +404,49 @@ LOOK_SHEET: int = LOOK_ACROSS * LOOK_DOWN
 LOOK_LABEL_BAR: float = 48.0
 
 
+_TAG_RE = re.compile(r"<(?![!/])[^>]+>")
+_STYLE_RE = re.compile(r"(<style\b[^>]*>)(.*?)(</style>)", re.IGNORECASE | re.DOTALL)
+_ID_ATTR_RE = re.compile(r"(?<=\s)(id\s*=\s*)([\"'])([^\"']+)\2")
+_URL_REF_RE = re.compile(r"(url\(\s*[\"']?#)([^\"')\s]+)([\"']?\s*\))", re.IGNORECASE)
+_HREF_REF_RE = re.compile(r"(?<=\s)((?:[A-Za-z_][\w.-]*:)?href\s*=\s*)([\"'])#([^\"']+)\2")
+
+
+def _isolate_svg_ids(inner: str, prefix: str) -> str:
+    """Prefix every SVG `id` in `inner` with `prefix` and rewrite references (`url(#id)`, `href`, `*:href`)."""
+    defined: set[str] = set()
+    for tag in _TAG_RE.finditer(inner):
+        for m in _ID_ATTR_RE.finditer(tag.group(0)):
+            defined.add(m.group(3))
+    if not defined:
+        return inner
+
+    def _rewrite_url(m: re.Match[str]) -> str:
+        ident = m.group(2)
+        return f"{m.group(1)}{prefix}{ident}{m.group(3)}" if ident in defined else m.group(0)
+
+    def _rewrite_tag(tag_m: re.Match[str]) -> str:
+        s = tag_m.group(0)
+        s = _ID_ATTR_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}{prefix}{m.group(3)}{m.group(2)}"
+            if m.group(3) in defined
+            else m.group(0),
+            s,
+        )
+        s = _URL_REF_RE.sub(_rewrite_url, s)
+        s = _HREF_REF_RE.sub(
+            lambda m: f"{m.group(1)}{m.group(2)}#{prefix}{m.group(3)}{m.group(2)}"
+            if m.group(3) in defined
+            else m.group(0),
+            s,
+        )
+        return s
+
+    out = _TAG_RE.sub(_rewrite_tag, inner)
+    if "<style" in out.lower():
+        out = _STYLE_RE.sub(lambda m: f"{m.group(1)}{_URL_REF_RE.sub(_rewrite_url, m.group(2))}{m.group(3)}", out)
+    return out
+
+
 def labelled_sheet_svg(svgs: Sequence[str], labels: Sequence[str]) -> str:
     """Up to LOOK_SHEET frames laid out 3 by 2 on a 1920x1080 SVG, each 640x360 px with its label above it."""
     if len(svgs) != len(labels):
@@ -418,7 +462,7 @@ def labelled_sheet_svg(svgs: Sequence[str], labels: Sequence[str]) -> str:
         x = (k % LOOK_ACROSS) * w
         y_bar = (k // LOOK_ACROSS) * row_h + pad_y
         y_tile = y_bar + LOOK_LABEL_BAR
-        inner = svg[svg.index(">") + 1:]
+        inner = _isolate_svg_ids(svg[svg.index(">") + 1:], f"look-{k}-")
         tiles.append(
             f'<rect x="{x:.1f}" y="{y_bar:.1f}" width="{w:.1f}" height="{LOOK_LABEL_BAR:.1f}" fill="#111"/>'
             f'<text x="{x + 14.0:.1f}" y="{y_bar + 33.0:.1f}" font-family="Geist Mono" font-size="26" '

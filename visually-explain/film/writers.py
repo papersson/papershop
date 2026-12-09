@@ -318,14 +318,20 @@ def write[T](
     record: AttemptRecordFn | None = None,
     prev_fault: tuple[story.Refusal, str] | None = None,
     repair_check: Callable[[str, list[story.Refusal]], T] | None = None,
+    hedge: bool = True,
+    overall_deadline: float | None = None,
+    max_repairs: int = 1,
 ) -> tuple[T, str]:
     """check(text) -> result, or a story.Refusal. Returns (result, text). A second attempt starts if
-    the first has not finished its current turn by `deadline`, and the first to finish well is taken.
-    Each turn (first attempt and repair turn) gets its own `TRIES * deadline` model-time limit instead
-    of sharing one cap across turns. Time spent inside `pause_deadline()` (validation waiting on
-    drawings, speech, or staging) is not counted against any turn's deadline."""
+    the first has not finished its current turn by `deadline` (unless `hedge=False`), and the first to
+    finish well is taken. Each turn (first attempt and up to `max_repairs` repair turns) gets its own
+    `TRIES * deadline` model-time limit instead of sharing one cap across turns; when `overall_deadline`
+    is given, one wall-clock deadline bounds the whole call across first answer, validation, and repair
+    turns. Time spent inside `pause_deadline()` (validation waiting on drawings, speech, or staging) is
+    not counted against per-turn model deadlines."""
     done: collections.deque[tuple[int, T | Exception, str | None, dict[str, object]]] = collections.deque()
     started = _monotonic()
+    hard_end: float | None = (started + overall_deadline) if overall_deadline is not None else None
     writers_live: list[Writer] = []
     live: list[str] = []
     over = threading.Event()
@@ -340,7 +346,7 @@ def write[T](
     turn_start: dict[int, float] = {1: 0.0}
     turn_timed_out: set[int] = set()
     attempt_writer: dict[int, Writer] = {}
-    hedged = False
+    hedged = not hedge
     hedge_base = 0.0
 
     def _model_time(now: float) -> float:
@@ -418,7 +424,10 @@ def write[T](
                     )
                 raise
             except story.Refusal as r:
-                first_text = text
+                prev_r: story.Refusal | None = prev_fault[0] if prev_fault is not None else None
+                prev_text: str | None = prev_fault[1] if prev_fault is not None else None
+                last_r: story.Refusal = r
+                last_text: str = text
                 with cond:
                     turn_start.pop(n, None)
                     cond.notify_all()
@@ -430,54 +439,69 @@ def write[T](
                     )
                 entry["refused"] = str(r)
                 log(entry)
-                if over.is_set() or n in turn_timed_out:
-                    return
-                rep_prefix = ""
-                if prev_fault is not None and (rep := _repeat_note(prev_fault[0], prev_fault[1], r, first_text)):
-                    rep_prefix = f"This is the same fault as before: {rep}. "
-                with cond:
-                    if over.is_set() or n in turn_timed_out:
+                for repair_idx in range(1, max_repairs + 1):
+                    if over.is_set() or n in turn_timed_out or (hard_end is not None and _monotonic() >= hard_end):
                         return
-                    now_m = _model_time(_monotonic())
-                    turn_start[n] = now_m
-                    if n == 1 and not hedged:
-                        hedge_base = now_m
-                    cond.notify_all()
-                text, timing = w.say(
-                    f"{rep_prefix}The parser refused your answer at {r}. Write the whole answer again with only "
-                    "that fixed and everything else kept as it was, in the same format, nothing "
-                    "before or after it."
-                )
-                repaired = True
-                entry = {"what": what, "attempt": n, "repair": True, "started": round(t - started, 2), **timing}
-                observed = []
-                try:
-                    out = _run_repair_check(text, observed)
-                except Declined:
+                    rep_prefix = ""
+                    if (
+                        prev_r is not None
+                        and prev_text is not None
+                        and (rep := _repeat_note(prev_r, prev_text, last_r, last_text))
+                    ):
+                        rep_prefix = f"This is the same fault as before: {rep}. "
                     with cond:
-                        turn_start.pop(n, None)
+                        if over.is_set() or n in turn_timed_out or (hard_end is not None and _monotonic() >= hard_end):
+                            return
+                        now_m = _model_time(_monotonic())
+                        turn_start[n] = now_m
+                        if n == 1 and not hedged:
+                            hedge_base = now_m
                         cond.notify_all()
-                    if record is not None:
-                        _track_record(
-                            record,
-                            attempt=n, repair=True, accepted=False, taken=False,
-                            refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
-                        )
-                    raise
-                except story.Refusal as again:
-                    with cond:
-                        turn_start.pop(n, None)
-                        cond.notify_all()
-                    if record is not None:
-                        _track_record(
-                            record,
-                            attempt=n, repair=True, accepted=False, taken=False,
-                            refusals=again.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
-                        )
-                    again.text = text  # what was written, for whoever reports the failure
-                    if rep := _repeat_note(r, first_text, again, text):
-                        again.repeated = rep
-                    raise
+                    text, timing = w.say(
+                        f"{rep_prefix}The parser refused your answer at {last_r}. Write the whole answer again with only "
+                        "that fixed and everything else kept as it was, in the same format, nothing "
+                        "before or after it."
+                    )
+                    repaired = True
+                    entry = {"what": what, "attempt": n, "repair": True, "started": round(t - started, 2), **timing}
+                    observed = []
+                    try:
+                        out = _run_repair_check(text, observed)
+                        break
+                    except Declined:
+                        with cond:
+                            turn_start.pop(n, None)
+                            cond.notify_all()
+                        if record is not None:
+                            _track_record(
+                                record,
+                                attempt=n, repair=True, accepted=False, taken=False,
+                                refusals=(), text=text, tokens=timing["tokens"], seconds=timing["done"],
+                            )
+                        raise
+                    except story.Refusal as again:
+                        with cond:
+                            turn_start.pop(n, None)
+                            cond.notify_all()
+                        if record is not None:
+                            _track_record(
+                                record,
+                                attempt=n, repair=True, accepted=False, taken=False,
+                                refusals=again.items, text=text, tokens=timing["tokens"], seconds=timing["done"],
+                            )
+                        if repair_idx < max_repairs:
+                            entry["refused"] = str(again)
+                            log(entry)
+                            prev_r, prev_text = last_r, last_text
+                            last_r, last_text = again, text
+                            continue
+                        again.text = text  # what was written, for whoever reports the failure
+                        if rep := _repeat_note(last_r, last_text, again, text):
+                            again.repeated = rep
+                        raise
+                else:
+                    last_r.text = last_text
+                    raise last_r
             rec_done: threading.Event | None = None
             with cond:
                 turn_start.pop(n, None)
@@ -518,6 +542,7 @@ def write[T](
             with cond:
                 turn_start.pop(n, None)
                 attempt_writer.pop(n, None)
+                cond.notify_all()
             if w:
                 w.close()
 
@@ -530,6 +555,7 @@ def write[T](
     threading.Thread(target=attempt, args=(1,), daemon=True).start()
     running = 1
     last_refusal: story.Refusal | None = None
+    hard_timed_out = False
     while True:
         item: tuple[int, T | Exception, str | None, dict[str, object]] | None = None
         with cond:
@@ -539,8 +565,18 @@ def write[T](
                     break
                 if running == 0:
                     break
+                if hard_end is not None:
+                    hard_left = hard_end - _monotonic()
+                    if hard_left <= 0.0:
+                        hard_timed_out = True
+                        break
+                else:
+                    hard_left = None
                 if validating > 0:
-                    _cond_wait(cond)
+                    if hard_left is not None:
+                        _cond_wait(cond, timeout=max(0.0, hard_left))
+                    else:
+                        _cond_wait(cond)
                     continue
                 now_m = _model_time(_monotonic())
                 if not hedged and 1 in turn_start and now_m - hedge_base >= deadline:
@@ -560,6 +596,8 @@ def write[T](
                         break
                     continue
                 waits_for: list[float] = []
+                if hard_left is not None:
+                    waits_for.append(hard_left)
                 if not hedged and 1 in turn_start:
                     waits_for.append(deadline - (now_m - hedge_base))
                 for ts in turn_start.values():
@@ -571,6 +609,9 @@ def write[T](
         if item is None:
             stop()
             drain_records()
+            if hard_timed_out:
+                assert overall_deadline is not None
+                raise TimeoutError(f"{what}: no answer in {overall_deadline:.0f} s") from None
             if last_refusal is not None:
                 raise last_refusal
             raise TimeoutError(f"{what}: no answer the parser takes in {turn_limit:.0f} s") from None
@@ -723,6 +764,9 @@ def chapter(
     drawings: dict[str, cast.Drawing] | None = None,
     prev_fault: tuple[story.Refusal, str] | None = None,
     repair_validate: Callable[[str, story.Chapter, story.Plan, list[story.Refusal]], None] | None = None,
+    hedge: bool = True,
+    overall_deadline: float | None = None,
+    max_repairs: int = 1,
 ) -> tuple[story.Chapter, str]:
     """Chapter n of the plan, and its text. on_line sees each line as it is written, as in plan(). The
     request is what the viewer asked, in their words; the narration names it (story.check_request). With
@@ -807,6 +851,13 @@ def chapter(
         else _check_kept
     )
     repair_check = _repair_check_growing if (grow and plan.figures) else _repair_check_kept
+    if not hedge or overall_deadline is not None or max_repairs != 1:
+        return write(
+            prompt, check, _expect(900), f"ch{n}", log, on_line,
+            record=record, prev_fault=prev_fault,
+            repair_check=repair_check if repair_validate is not None else None,
+            hedge=hedge, overall_deadline=overall_deadline, max_repairs=max_repairs,
+        )
     if repair_validate is not None:
         return write(
             prompt, check, _expect(900), f"ch{n}", log, on_line,

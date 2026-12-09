@@ -363,6 +363,17 @@ class AttemptRecorder:
         )
 
 
+@dataclass(frozen=True)
+class ChapterSnapshot:
+    """Exact byte snapshot of one chapter's published source, cast, video, and cache pointer."""
+    chapter: int
+    chapter_txt: bytes | None
+    chapter_mp4: bytes | None
+    chapter_from: bytes | None
+    plan_txt: bytes | None
+    cast_files: tuple[tuple[str, bytes], ...]
+
+
 class Folder:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -391,6 +402,66 @@ class Folder:
                 yield
             finally:
                 fcntl.flock(lf, fcntl.LOCK_UN)
+
+    def snapshot_chapter(self, n: int) -> ChapterSnapshot:
+        """Capture exact bytes of chapter `n`'s text, video, `.from` ref, `plan.txt`, and `cast/` files."""
+        def _read_opt(p: Path) -> bytes | None:
+            return p.read_bytes() if p.is_file() else None
+
+        with self.publish_lock():
+            ch_txt = _read_opt(self.root / f"ch{n}.txt")
+            ch_mp4 = _read_opt(self.root / f"ch{n}.mp4")
+            ch_from = _read_opt(self.cache / f"ch{n}.from")
+            plan_txt = _read_opt(self.root / "plan.txt")
+            cast_dir = self.root / "cast"
+            cast_files: tuple[tuple[str, bytes], ...] = (
+                tuple(
+                    (p.name, p.read_bytes())
+                    for p in sorted(cast_dir.iterdir())
+                    if p.is_file()
+                )
+                if cast_dir.is_dir()
+                else ()
+            )
+        return ChapterSnapshot(
+            chapter=n,
+            chapter_txt=ch_txt,
+            chapter_mp4=ch_mp4,
+            chapter_from=ch_from,
+            plan_txt=plan_txt,
+            cast_files=cast_files,
+        )
+
+    def restore_chapter(
+        self,
+        snap: ChapterSnapshot,
+        *,
+        restore_plan: bool = False,
+        restore_cast: bool = True,
+        keep_cast: frozenset[str] = frozenset(),
+    ) -> None:
+        """Restore chapter `snap.chapter`'s files byte for byte from `snap` under `publish_lock`."""
+        def _restore_opt(p: Path, data: bytes | None) -> None:
+            if data is None:
+                p.unlink(missing_ok=True)
+            else:
+                put(p, data)
+
+        with self.publish_lock():
+            _restore_opt(self.root / f"ch{snap.chapter}.txt", snap.chapter_txt)
+            _restore_opt(self.root / f"ch{snap.chapter}.mp4", snap.chapter_mp4)
+            _restore_opt(self.cache / f"ch{snap.chapter}.from", snap.chapter_from)
+            if restore_plan:
+                _restore_opt(self.root / "plan.txt", snap.plan_txt)
+            if restore_cast:
+                cast_dir = self.root / "cast"
+                expected = dict(snap.cast_files)
+                for name, data in expected.items():
+                    put(cast_dir / name, data)
+                if cast_dir.is_dir():
+                    for p in list(cast_dir.iterdir()):
+                        if p.is_file() and p.name not in expected and p.name not in keep_cast:
+                            p.unlink(missing_ok=True)
 
     def time(self, step: str, start: float, end: float, after: list[str], **extra) -> None:
         """One line of times.jsonl: seconds since the film began, dependencies, and optional work metadata."""

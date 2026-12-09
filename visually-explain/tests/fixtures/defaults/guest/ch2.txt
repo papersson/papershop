@@ -1,0 +1,46 @@
+B The engine compares arrows, and scores each document by angle.
+S The engine stops comparing words and compares arrows instead.
+> query.encoded (0.8, 0.6) @engine
+> space.query_arrow @arrows
+S Every arrow here has length one, so only its direction matters.
+> space.doc_a_arrow @length
+> space.doc_b_arrow @direction
+S *Cosine similarity* scores how closely two arrows point the same way: one when they match, zero at right angles.
+> space.angle_shown @Cosine
+> space.angle_arc @same
+S Each document gets that score against the query.
+> doc_a.encoded (0.6, 0.8) @Each
+> doc_b.encoded (-0.6, 0.8) @document
+B Bike puncture's score comes from multiplying and adding its numbers with the query's.
+S We multiply matching coordinates, then add.
+> query.encoded @multiply
+> query.vector_value @matching
+S 0.8 times 0.6, plus 0.6 times 0.8.
+> doc_a.encoded @times
+> doc_a.vector_value @plus
+S With both lengths at one, that sum is the cosine itself.
+> space.doc_a_arrow @cosine
+S Bike puncture scores 0.96.
+> doc_a.text (0.96) @0.96
+B Bread recipe's numbers cancel out, and a narrow angle means a high score.
+S Bread recipe's arrow leans the other way along the first coordinate.
+> doc_b.encoded @Bread
+> doc_b.vector_value @leans
+S One half of the sum goes negative, the other positive.
+> space.doc_b_arrow @negative
+S They cancel, so it scores 0.00.
+> doc_b.text (0.00) @0.00
+S A narrow angle means a high score.
+> space.angle_shown @narrow
+> space.angle_arc @angle
+B The results list sorts the documents by score.
+S The search engine sorts the results list by that score, highest first.
+> ranking.filled @sorts
+S Bike puncture tops the list at 0.96.
+> doc_a -> ranking.first_slot @tops
+> doc_a.ranked (0.96) @0.96
+S It's the query's *nearest neighbour*, the document whose arrow sits closest to its own.
+> ranking.first_slot @neighbour
+S Bread recipe falls to second, at 0.00.
+> doc_b -> ranking.second_slot @second
+> doc_b.ranked (0.00) @0.00

@@ -123,6 +123,29 @@ def _event_done(e: Event) -> float:
             assert_never(never)
 
 
+def diagram_landing(c: InDiagram, t_cue: float) -> float:
+    """Landing time in seconds for a diagram direction cued at `t_cue` (matches `_events` + `_event_done`)."""
+    match c:
+        case Show(slow=slow):
+            return t_cue + stage.ENTER * (SLOW if slow else 1.0)
+        case Hide(slow=slow):
+            return t_cue + stage.EXIT * (SLOW if slow else 1.0)
+        case Dim(slow=slow):
+            return t_cue + stage.FOCUS * (SLOW if slow else 1.0)
+        case LightInDiagram():
+            return t_cue + stage.FOCUS
+        case Draw(slow=slow):
+            return t_cue + stage.LINK * (SLOW if slow else 1.0)
+        case MoveInDiagram():
+            return t_cue
+        case Tint(slow=slow):
+            return t_cue + stage.POSE * (SLOW if slow else 1.0)
+        case Write(slow=slow):
+            return t_cue + WRITE * (SLOW if slow else 1.0)
+        case _ as never:
+            assert_never(never)
+
+
 def _event_label(e: Event) -> str:
     match e.direction:
         case Show(diagram=fig, parts=parts):
@@ -179,6 +202,7 @@ class Timeline(stage.Timeline):
             rests=base.rests,
             text_min=base.text_min,
             shortfalls=base.shortfalls,
+            cues=self.cues,
             overlays=overlays,
             events=events,
             figures=self.figures,
@@ -804,11 +828,14 @@ def _timeline(
     figs = tuple((f, plan.figures[f]) for f in used)
     trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)
     rests: list[stage.Rest] = []  # each sentence's, as the stills read them (stage.still), with its figure's changes in them
+    cues_list: list[tuple[float, ...]] = []
     for k, j in enumerate(where):
         landed, begun, started, last = base.rests[j] if base.rests else (spans[k][1], spans[k][1], spans[k][1], (0.0, ""))
+        sent_cues = list(base.cues[j]) if base.cues and j < len(base.cues) else []
         for e in events:
             if e.sentence == k:
                 done = _event_done(e)
+                sent_cues.append(done)
                 landed, begun, started = max(landed, done), min(begun, e.t0), max(started, e.t0)
                 if done > last[0]:  # what the sentence wrote that lands last, for lint's `late`
                     last = (done, _event_label(e))
@@ -816,6 +843,7 @@ def _timeline(
             if base.sentences[j][0] - stage.BREATH - 1e-6 <= o.t0 <= base.sentences[j][0]:
                 begun = min(begun, o.t0)
         rests.append((landed, begun, started, last))
+        cues_list.append(tuple(sent_cues))
     mapped_shortfalls: list[stage.Shortfall] = []
     for sf in base.shortfalls:
         idx_b = sf.beat - 1
@@ -836,6 +864,7 @@ def _timeline(
         rests=tuple(rests),
         text_min=base.text_min,
         shortfalls=tuple(mapped_shortfalls),
+        cues=tuple(cues_list),
         overlays=_overlays(plain, kinds, base.sentences),
         events=events,
         figures=figs,

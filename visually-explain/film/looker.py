@@ -11,18 +11,20 @@ All functions here are typed and pure except for process calls and atomic file w
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import fcntl
 import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +55,8 @@ from .pictures import frames, stage
 
 LOOK_MODEL: str = writers.MODEL  # same default language model as the writers ("sonnet")
 LOOK_NOTES: int = 3  # at most this many sure faults' notes sent to a chapter's writer in one round
+LOOK_DEADLINE: float = 300.0  # s: overall wall-clock deadline per look (including its repair turn)
+TIME_TOLERANCE: float = 0.1  # s: rounding tolerance when checking fault times against chapter duration
 LISTEN_MODEL: str = "gemini-4-neon-high"
 PROMPTS: Path = Path(__file__).parent / "prompts"
 
@@ -135,10 +139,19 @@ class Look:
     notes_sent: tuple[str, ...] = ()
     kept: bool | None = None
     error: str | None = None
+    components: tuple[tuple[str, str | None], ...] = ()
 
     @property
     def ok(self) -> bool:
         return self.error is None
+
+    @property
+    def complete(self) -> bool:
+        return self.error is None and all(err is None for _, err in self.components)
+
+    @property
+    def failed_components(self) -> tuple[tuple[str, str], ...]:
+        return tuple((name, err) for name, err in self.components if err is not None)
 
     @property
     def sure_count(self) -> int:
@@ -163,58 +176,32 @@ def _word_cue_time(
     return t_start + (t_end - t_start) * (min(max(cue, 0), n_words - 1) / n_words)
 
 
-def _cue_landing_time(
+def _fallback_cue_landing(
     d: Direction,
     t_start: float,
     t_end: float,
     sen: story.Sentence,
-    drawings: dict[str, cast.Drawing],
     sp: words.Spoken | None,
 ) -> float | None:
-    """When the visual change started by `d` has finished moving (landed), or None for Hold."""
+    """Fallback landing time for a synthetic Timeline that did not populate `timeline.cues`.
+
+    Delegates to `stage.direction_landing` and `pictures/figure.diagram_landing` so timing stays
+    aligned with the renderer.
+    """
+    t_cue = _word_cue_time(d.cue, t_start, t_end, sen, sp)
     match d:
-        case Pose(cue=cue):
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.POSE
-        case Light(who=who, value=value, cue=cue):
-            t_cue = _word_cue_time(cue, t_start, t_end, sen, sp)
-            member_id = str(who.member)
-            is_screen = member_id in drawings and drawings[member_id].screen is not None
-            dur = max(stage.FADE, stage.TYPE_FIELD) if (is_screen and value) else stage.FADE
-            return t_cue + dur
-        case Move(cue=cue):
-            # A move sets off ahead of its cue and arrives directly on the cue word.
-            return _word_cue_time(cue, t_start, t_end, sen, sp)
-        case Link(cue=cue):
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.LINK
-        case Exit(cue=cue):
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.EXIT
-        case Type(cue=cue):
-            t_cue = _word_cue_time(cue, t_start, t_end, sen, sp)
-            return max(t_cue + stage.POSE, t_end - stage.TYPE_SLACK)
-        case Mark(cue=cue):
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.FADE
-        case Hold():
-            return None
-        case Show(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.ENTER * mult
-        case Hide(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.EXIT * mult
-        case Dim(cue=cue, slow=slow) | LightInDiagram(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.FOCUS * mult
-        case Draw(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.LINK * mult
-        case MoveInDiagram(cue=cue):
-            return _word_cue_time(cue, t_start, t_end, sen, sp)
-        case Tint(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + stage.POSE * mult
-        case Write(cue=cue, slow=slow):
-            mult = pic_figure.SLOW if slow else 1.0
-            return _word_cue_time(cue, t_start, t_end, sen, sp) + pic_figure.WRITE * mult
+        case Pose(value=value) | Light(value=value):
+            return stage.direction_landing(
+                d, t_cue, t_cue, val_wait=t_cue if value else None, sent_end=t_end,
+            )
+        case Move() | Link() | Exit() | Mark() | Hold():
+            return stage.direction_landing(d, t_cue, t_cue)
+        case Type():
+            return stage.direction_landing(
+                d, t_cue, t_cue, typed_done=max(t_cue + stage.POSE, t_end - stage.TYPE_SLACK),
+            )
+        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+            return pic_figure.diagram_landing(d, t_cue)
         case _ as never:
             assert_never(never)
 
@@ -229,9 +216,15 @@ def choose_frames(
 ) -> list[SampleFrame]:
     """Select start, middle, end, and post-cue landing frames for each sentence in `chapter`.
 
-    Within each sentence, frames are ordered chronologically and any frame whose SVG is identical
-    to the immediately preceding kept frame in the same sentence is dropped.
+    Cue landing times come directly from `timeline.cues` (the renderer's own computed `done` and
+    figure event times) when present, falling back to the renderer's pure helpers for synthetic
+    timelines. Within each sentence, frames are ordered chronologically and any frame whose SVG
+    is identical to the immediately preceding kept frame in the same sentence is dropped.
     """
+    if len(chapter.sentences) != len(timeline.sentences):
+        raise ValueError("look: sentence/timeline count mismatch")
+    if timeline.cues and len(timeline.cues) != len(chapter.sentences):
+        raise ValueError("look: sentence/timeline count mismatch")
     render_frame: FrameFn = stage.frame if frame_fn is None else frame_fn
     total = frames.frame_count(timeline)
     if total < 1 or not chapter.sentences:
@@ -253,11 +246,16 @@ def choose_frames(
             (clamp(round(t_mid * stage.FPS)), 2, "mid"),
             (clamp(round(t_end * stage.FPS)), 3, "end"),
         ]
-        for change in sen.changes:
-            landed = _cue_landing_time(change, t_start, t_end, sen, drawings, sp)
-            if landed is not None:
+        if timeline.cues:
+            for landed in timeline.cues[k]:
                 f_idx = clamp(math.ceil(landed * stage.FPS - stage.EPS))
                 candidates.append((f_idx, 1, "cue"))
+        else:
+            for change in sen.changes:
+                landed = _fallback_cue_landing(change, t_start, t_end, sen, sp)
+                if landed is not None:
+                    f_idx = clamp(math.ceil(landed * stage.FPS - stage.EPS))
+                    candidates.append((f_idx, 1, "cue"))
         candidates.sort(key=lambda item: (item[0], item[1]))
 
         prev_svg: str | None = None
@@ -314,6 +312,8 @@ def build_prompt(
     video_name: str | None = None,
 ) -> str:
     """Build the looker's text prompt: instructions, film metadata, and per-sentence script + directions."""
+    if len(chapter.sentences) != len(timeline.sentences):
+        raise ValueError("look: sentence/timeline count mismatch")
     instructions = (PROMPTS / "look.md").read_text(encoding="utf-8").strip()
     lines: list[str] = [
         instructions,
@@ -348,6 +348,9 @@ def build_prompt(
 
 # Section 2: strict JSON parsing and Claude stream-json session -----------------------------------
 
+_FENCE_RE = re.compile(r"```(?:json|JSON)?[ \t]*(?:\r?\n)?(.*?)(?:\r?\n)?[ \t]*```", re.DOTALL)
+
+
 def _clean_line(text: str) -> str:
     return " ".join(text.split())
 
@@ -358,14 +361,21 @@ def parse_answer(
     chapter: int,
     valid_sentences: frozenset[int],
     allow_voice: bool = False,
+    duration: float | None = None,
 ) -> tuple[tuple[Fault, ...], tuple[int, ...]]:
     """Strictly parse a looker's JSON reply into `(faults, clean)`.
 
+    Accepts one JSON object, optionally enclosed in one complete JSON code fence; rejects any
+    other surrounding prose. Validates times against `duration` with `TIME_TOLERANCE` (0.1 s).
     Raises `LookParseError` with a specific reason on any syntax, schema, type, or value violation.
     """
     text = raw.strip()
     if not text:
         raise LookParseError("empty answer")
+    if text.startswith("```"):
+        m = _FENCE_RE.fullmatch(text)
+        if m is not None and "```" not in m.group(1):
+            text = m.group(1).strip()
     try:
         loaded: object = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -400,7 +410,7 @@ def parse_answer(
         raw_sent: object = entry.get("sentence")
         if not isinstance(raw_sent, int) or isinstance(raw_sent, bool):
             raise LookParseError(f"faults[{idx}].sentence must be an integer")
-        if valid_sentences and raw_sent not in valid_sentences:
+        if raw_sent not in valid_sentences:
             raise LookParseError(
                 f"faults[{idx}].sentence {raw_sent} is not in chapter sentences {sorted(valid_sentences)}"
             )
@@ -411,6 +421,10 @@ def parse_answer(
         t_val = float(raw_time)
         if t_val < 0.0:
             raise LookParseError(f"faults[{idx}].time must be non-negative, got {t_val}")
+        if duration is not None and t_val > duration + TIME_TOLERANCE:
+            raise LookParseError(
+                f"faults[{idx}].time {t_val} exceeds chapter duration {duration:.1f}s"
+            )
 
         raw_cat: object = entry.get("category")
         if not isinstance(raw_cat, str) or raw_cat not in _CATEGORY_MAP:
@@ -453,7 +467,7 @@ def parse_answer(
     for idx, item in enumerate(raw_clean):
         if not isinstance(item, int) or isinstance(item, bool):
             raise LookParseError(f"clean[{idx}] must be an integer")
-        if valid_sentences and item not in valid_sentences:
+        if item not in valid_sentences:
             raise LookParseError(
                 f"clean[{idx}] {item} is not in chapter sentences {sorted(valid_sentences)}"
             )
@@ -491,17 +505,22 @@ def _image_content_blocks(
 class _LookSession:
     """One `claude` stream-json process started via `writers.start`, able to send image content blocks.
 
-    Stage B can fold multimodal `content` support into `writers.Writer.say` so both share one class.
+    Bounded by one overall wall-clock `deadline` across sending requests, reading replies, and the
+    repair turn; on timeout kills and reaps the process and closes both pipes.
     """
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, *, deadline: float | None = None) -> None:
+        self._deadline = (time.monotonic() + LOOK_DEADLINE) if deadline is None else deadline
         self.proc = writers.start(model)
         stdin = self.proc.stdin
         stdout = self.proc.stdout
         if stdin is None or stdout is None:
+            self._stdin = stdin
+            self._stdout = stdout
             self.close()
             raise RuntimeError("claude process has no stdin/stdout pipes")
         self._stdin = stdin
+        self._stdout = stdout
         self._lines: queue.Queue[bytes] = queue.Queue()
 
         def _pump() -> None:
@@ -511,12 +530,64 @@ class _LookSession:
                         self._lines.put(raw_line)
                     elif isinstance(raw_line, str):
                         self._lines.put(raw_line.encode("utf-8"))
-            except OSError:
+            except (OSError, ValueError):
                 pass
             finally:
                 self._lines.put(b"")
 
         threading.Thread(target=_pump, daemon=True).start()
+
+    def _remaining(self) -> float:
+        left = self._deadline - time.monotonic()
+        if left <= 0.0:
+            self.close()
+            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+        return left
+
+    def _write_bounded(self, payload: bytes) -> None:
+        assert self._stdin is not None
+        stdin = self._stdin
+        err: list[BaseException] = []
+        done = threading.Event()
+
+        def _writer() -> None:
+            try:
+                stdin.write(payload)
+                stdin.flush()
+            except BaseException as exc:
+                err.append(exc)
+            finally:
+                done.set()
+
+        threading.Thread(target=_writer, daemon=True).start()
+        left = self._remaining()
+        if not done.wait(timeout=left):
+            self.close()
+            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+        if err:
+            raise err[0]
+
+    def _wait_bounded(self, timeout: float) -> int | None:
+        try:
+            return self.proc.wait(timeout=max(0.0, timeout))
+        except subprocess.TimeoutExpired:
+            return None
+        except TypeError:
+            res: list[int] = []
+            done = threading.Event()
+
+            def _waiter() -> None:
+                try:
+                    res.append(self.proc.wait())
+                except OSError:
+                    pass
+                finally:
+                    done.set()
+
+            threading.Thread(target=_waiter, daemon=True).start()
+            if not done.wait(timeout=max(0.0, timeout)):
+                return None
+            return res[0] if res else -1
 
     def say(self, content: str | list[dict[str, object]]) -> tuple[str, writers.Timing]:
         t0 = time.monotonic()
@@ -525,8 +596,7 @@ class _LookSession:
         parts: list[str] = []
         buf = ""
         payload = (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n").encode("utf-8")
-        self._stdin.write(payload)
-        self._stdin.flush()
+        self._write_bounded(payload)
 
         while True:
             raw = self._next()
@@ -572,12 +642,21 @@ class _LookSession:
                     "tokens": tokens,
                 }
                 return text, timing
-        raise RuntimeError(f"claude exited before answering (code {self.proc.wait()})")
+        code = self._wait_bounded(max(0.0, self._deadline - time.monotonic()))
+        if code is None:
+            self.close()
+            raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s")
+        raise RuntimeError(f"claude exited before answering (code {code})")
 
     def _next(self) -> bytes:
+        left = self._remaining()
+        wait_for = min(writers.SILENT, left)
         try:
-            return self._lines.get(timeout=writers.SILENT)
+            return self._lines.get(timeout=wait_for)
         except queue.Empty:
+            self.close()
+            if time.monotonic() >= self._deadline:
+                raise RuntimeError(f"claude timed out after {LOOK_DEADLINE:.0f} s") from None
             raise RuntimeError(f"claude wrote nothing for {writers.SILENT:.0f} s") from None
 
     def close(self) -> None:
@@ -585,9 +664,23 @@ class _LookSession:
             self.proc.kill()
         except OSError:
             pass
+        for pipe in (self._stdin, self._stdout):
+            if pipe is None:
+                continue
+            close_fn = getattr(pipe, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except OSError:
+                    pass
         try:
-            self.proc.wait()
-        except OSError:
+            self.proc.wait(timeout=5.0)
+        except TypeError:
+            try:
+                self.proc.wait()
+            except OSError:
+                pass
+        except (OSError, subprocess.TimeoutExpired):
             pass
 
 
@@ -649,6 +742,7 @@ def look_chapter(
         return Look(chapter=chapter.n, round=round_n, looker=looker_name, seconds=0.0, faults=(), clean=())
 
     valid_sentences = frozenset(range(1, len(chapter.sentences) + 1))
+    deadline = t0 + LOOK_DEADLINE
     owned_tmp: Path | None = None
     session: _LookSession | None = None
     try:
@@ -663,10 +757,16 @@ def look_chapter(
         prompt = build_prompt(chapter, timeline, request=request, audience=audience, sheet_labels=sheet_meta)
         content = _image_content_blocks(sheets, prompt)
 
-        session = _LookSession(model)
+        session = _LookSession(model, deadline=deadline)
         raw, timing = session.say(content)
         try:
-            faults, clean = parse_answer(raw, chapter=chapter.n, valid_sentences=valid_sentences, allow_voice=False)
+            faults, clean = parse_answer(
+                raw,
+                chapter=chapter.n,
+                valid_sentences=valid_sentences,
+                allow_voice=False,
+                duration=timeline.seconds,
+            )
             if on_attempt is not None:
                 on_attempt(
                     _attempt_record(
@@ -710,7 +810,11 @@ def look_chapter(
             raw2, timing2 = session.say(repair_prompt)
             try:
                 faults2, clean2 = parse_answer(
-                    raw2, chapter=chapter.n, valid_sentences=valid_sentences, allow_voice=False
+                    raw2,
+                    chapter=chapter.n,
+                    valid_sentences=valid_sentences,
+                    allow_voice=False,
+                    duration=timeline.seconds,
                 )
             except LookParseError as second_err:
                 if on_attempt is not None:
@@ -797,7 +901,39 @@ def _stage_video_into(video_path: Path, work_dir: Path) -> Path:
     return dest
 
 
-def _run_agy(agy_bin: str, prompt: str, model: str, add_dir: Path) -> tuple[str, float]:
+def decode_agy_envelope(raw: str) -> str:
+    """Decode the `--output-format json` CLI envelope from `agy` (matching `verifier/judges.py`).
+
+    Rejects an error envelope or empty/missing response so CLI diagnostics are never treated as
+    model-answer text.
+    """
+    idx = raw.find("{")
+    if idx < 0:
+        raise RuntimeError("agy: missing JSON envelope in stdout")
+    try:
+        env: object = json.loads(raw[idx:])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"agy: invalid JSON envelope ({exc.msg})") from None
+    if not isinstance(env, dict):
+        raise RuntimeError("agy: JSON envelope must be an object")
+    if env.get("status") == "ERROR":
+        raise RuntimeError(f"agy: {env.get('error') or 'error status'}")
+    response: object = env.get("response")
+    if not isinstance(response, str) or not response.strip():
+        raise RuntimeError(f"agy: {env.get('error') or 'empty response'}")
+    return response
+
+
+def _run_agy(
+    agy_bin: str,
+    prompt: str,
+    model: str,
+    add_dir: Path,
+    *,
+    timeout: float = LOOK_DEADLINE,
+) -> tuple[str, float]:
+    if timeout <= 0.0:
+        raise RuntimeError(f"agy timed out after {LOOK_DEADLINE:.0f} s")
     t0 = time.monotonic()
     cmd = [
         agy_bin,
@@ -807,16 +943,28 @@ def _run_agy(agy_bin: str, prompt: str, model: str, add_dir: Path) -> tuple[str,
         model,
         "--print-timeout",
         "0",
+        "--output-format",
+        "json",
         "--disable-slash-commands",
         "--add-dir",
         str(add_dir),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=add_dir,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"agy timed out after {LOOK_DEADLINE:.0f} s") from None
     elapsed = time.monotonic() - t0
     if res.returncode != 0:
         detail = _clean_line(res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}")
         raise RuntimeError(f"agy failed: {detail[:200]}")
-    return res.stdout, elapsed
+    return decode_agy_envelope(res.stdout), elapsed
 
 
 def listen_chapter(
@@ -859,21 +1007,31 @@ def listen_chapter(
         )
 
     valid_sentences = frozenset(range(1, len(chapter.sentences) + 1))
-    work_dir = Path(tempfile.mkdtemp(prefix=f"listen-ch{chapter.n}-"))
+    deadline = t0 + LOOK_DEADLINE
+    work_dir: Path | None = None
     try:
-        _stage_video_into(video_path, work_dir)
+        work_dir = Path(tempfile.mkdtemp(prefix=f"listen-ch{chapter.n}-"))
+        staged_video = _stage_video_into(video_path, work_dir)
         prompt = build_prompt(
             chapter,
             timeline,
             request=request,
             audience=audience,
-            video_name=video_path.name,
+            video_name=str(staged_video.resolve()),
         )
         (work_dir / "prompt.txt").write_text(prompt, encoding="utf-8")
 
-        raw, sec1 = _run_agy(resolved_agy, prompt, model, work_dir)
+        raw, sec1 = _run_agy(
+            resolved_agy, prompt, model, work_dir, timeout=deadline - time.monotonic(),
+        )
         try:
-            faults, clean = parse_answer(raw, chapter=chapter.n, valid_sentences=valid_sentences, allow_voice=True)
+            faults, clean = parse_answer(
+                raw,
+                chapter=chapter.n,
+                valid_sentences=valid_sentences,
+                allow_voice=True,
+                duration=timeline.seconds,
+            )
             if on_attempt is not None:
                 on_attempt({
                     "chapter": chapter.n,
@@ -912,10 +1070,16 @@ def listen_chapter(
                 "'faults' and 'clean'.\n"
             )
             (work_dir / "prompt.txt").write_text(repair_prompt, encoding="utf-8")
-            raw2, sec2 = _run_agy(resolved_agy, repair_prompt, model, work_dir)
+            raw2, sec2 = _run_agy(
+                resolved_agy, repair_prompt, model, work_dir, timeout=deadline - time.monotonic(),
+            )
             try:
                 faults2, clean2 = parse_answer(
-                    raw2, chapter=chapter.n, valid_sentences=valid_sentences, allow_voice=True
+                    raw2,
+                    chapter=chapter.n,
+                    valid_sentences=valid_sentences,
+                    allow_voice=True,
+                    duration=timeline.seconds,
                 )
             except LookParseError as second_err:
                 if on_attempt is not None:
@@ -968,17 +1132,27 @@ def listen_chapter(
             error=_first_line(exc),
         )
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if work_dir is not None:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) -> Look:
     """Merge a primary (sheet) look and a listener (video) look for the same chapter.
 
-    Same `(sentence, category)` counts once; `sure` is True if either looker is sure.
-    Preserves primary's most-harmful-first order, then appends listener-only faults in order.
+    Preserves each component's success or failure in `components`. A partially successful look
+    reports available faults, while `complete` is False so `should_keep` never approves a rewrite
+    against a fully successful look.
+
+    When both succeed, faults are interleaved by rank in their own lists (first of each, then
+    second of each, primary first), deduplicating on `(sentence, category)` and promoting `sure`
+    when either looker is sure.
     """
     combined_looker = f"{primary.looker}+{listener.looker}"
     elapsed = round(primary.seconds + listener.seconds, 3) if seconds is None else round(seconds, 3)
+    comps: tuple[tuple[str, str | None], ...] = (
+        (primary.looker, primary.error),
+        (listener.looker, listener.error),
+    )
 
     if not primary.ok and not listener.ok:
         return Look(
@@ -989,25 +1163,30 @@ def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) 
             faults=(),
             clean=(),
             error=f"{primary.looker}: {primary.error}; {listener.looker}: {listener.error}",
+            components=comps,
         )
     if not primary.ok:
-        return dataclasses.replace(listener, looker=combined_looker, seconds=elapsed)
+        return dataclasses.replace(listener, looker=combined_looker, seconds=elapsed, components=comps)
     if not listener.ok:
-        return dataclasses.replace(primary, looker=combined_looker, seconds=elapsed)
+        return dataclasses.replace(primary, looker=combined_looker, seconds=elapsed, components=comps)
 
     merged: list[Fault] = []
     index_by_key: dict[tuple[int, Category], int] = {}
-
-    for fault in (*primary.faults, *listener.faults):
-        key = (fault.sentence, fault.category)
-        existing_idx = index_by_key.get(key)
-        if existing_idx is None:
-            index_by_key[key] = len(merged)
-            merged.append(fault)
-        else:
-            existing = merged[existing_idx]
-            if not existing.sure and fault.sure:
-                merged[existing_idx] = fault
+    max_len = max(len(primary.faults), len(listener.faults))
+    for rank in range(max_len):
+        for source in (primary.faults, listener.faults):
+            if rank >= len(source):
+                continue
+            fault = source[rank]
+            key = (fault.sentence, fault.category)
+            existing_idx = index_by_key.get(key)
+            if existing_idx is None:
+                index_by_key[key] = len(merged)
+                merged.append(fault)
+            else:
+                existing = merged[existing_idx]
+                if not existing.sure and fault.sure:
+                    merged[existing_idx] = fault
 
     faulted_sentences = {f.sentence for f in merged}
     merged_clean = tuple(sorted((set(primary.clean) | set(listener.clean)) - faulted_sentences))
@@ -1018,10 +1197,17 @@ def merge_looks(primary: Look, listener: Look, *, seconds: float | None = None) 
         seconds=elapsed,
         faults=tuple(merged),
         clean=merged_clean,
+        components=comps,
     )
 
 
 # Section 3: notes selection, keep-or-revert rule, `looks.jsonl`, and `faults.txt` ------------------
+
+LOOK_REWRITE_PREFIX = (
+    "Keep every direction that already works; change only what these notes name, "
+    "and do not add members to a beat."
+)
+
 
 def selected_notes(look: Look, *, limit: int = LOOK_NOTES) -> tuple[str, ...]:
     """At most `limit` sure faults' notes, most harmful first; likely faults are never chosen."""
@@ -1031,24 +1217,45 @@ def selected_notes(look: Look, *, limit: int = LOOK_NOTES) -> tuple[str, ...]:
 
 
 def notes_for(look: Look, *, limit: int = LOOK_NOTES) -> str | None:
-    """One single-line note text combining up to `limit` sure faults' notes, or None if none."""
+    """One single-line note text combining the fixed rewrite guard and up to `limit` sure faults' notes, or None if none."""
     notes = selected_notes(look, limit=limit)
     if not notes:
         return None
-    if len(notes) == 1:
-        return notes[0]
-    return " ".join(f"{idx}. {note}" for idx, note in enumerate(notes, 1))
+    body = notes[0] if len(notes) == 1 else " ".join(f"{idx}. {note}" for idx, note in enumerate(notes, 1))
+    return f"{LOOK_REWRITE_PREFIX} {body}"
 
 
 def should_keep(before: Look, after: Look) -> bool:
-    """True when a rewrite round should be kept: same or fewer sure faults than before."""
+    """True when a rewrite round should be kept: both looks succeeded, an incomplete look never
+    approves against a complete one, and sure faults did not increase."""
     if not before.ok or not after.ok:
-        return True
+        return False
+    if before.complete and not after.complete:
+        return False
+    if not before.complete and not after.complete:
+        before_ok = {name for name, err in before.components if err is None}
+        after_ok = {name for name, err in after.components if err is None}
+        if before_ok and not before_ok.issubset(after_ok):
+            return False
     return after.sure_count <= before.sure_count
 
 
 def _root_of(film_folder: Path | folder.Folder) -> Path:
     return film_folder.root if isinstance(film_folder, folder.Folder) else film_folder
+
+
+@contextlib.contextmanager
+def _looks_transaction(root: Path) -> Generator[None]:
+    """Serialize `looks.jsonl` append, history read, and `faults.txt` replacement across threads and processes."""
+    lock_dir = root / ".cache"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with _LOOKS_LOCK:
+        with open(lock_dir / ".looks.lock", "a+b") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 def _fault_to_dict(f: Fault) -> dict[str, object]:
@@ -1064,7 +1271,7 @@ def _fault_to_dict(f: Fault) -> dict[str, object]:
 
 
 def _look_to_dict(look: Look) -> dict[str, object]:
-    return {
+    rec: dict[str, object] = {
         "chapter": look.chapter,
         "round": look.round,
         "looker": look.looker,
@@ -1075,23 +1282,38 @@ def _look_to_dict(look: Look) -> dict[str, object]:
         "kept": look.kept,
         "error": look.error,
     }
+    if look.components:
+        rec["components"] = [
+            {"looker": name, "ok": err is None, "error": err}
+            for name, err in look.components
+        ]
+    return rec
+
+
+def _append_looks_unlocked(root: Path, looks: Sequence[Look]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / "looks.jsonl"
+    if not looks:
+        return path
+    payload = "".join(json.dumps(_look_to_dict(lk)) + "\n" for lk in looks)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(payload)
+        fh.flush()
+    return path
+
+
+def _write_standing_unlocked(root: Path, looks: Sequence[Look]) -> list[Fault]:
+    faults = standing_faults(looks)
+    text = "".join(f"{format_fault(f)}\n" for f in faults)
+    folder.put(root / "faults.txt", text)
+    return faults
 
 
 def keep(film_folder: Path | folder.Folder, look: Look) -> Path:
     """Append one JSON line for `look` to `<film folder>/looks.jsonl` (locked across threads/processes)."""
     root = _root_of(film_folder)
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / "looks.jsonl"
-    line = json.dumps(_look_to_dict(look)) + "\n"
-    with _LOOKS_LOCK:
-        with open(path, "a", encoding="utf-8") as fh:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-            try:
-                fh.write(line)
-                fh.flush()
-            finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    return path
+    with _looks_transaction(root):
+        return _append_looks_unlocked(root, (look,))
 
 
 def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
@@ -1115,6 +1337,7 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
         raw_notes: object = rec.get("notes_sent")
         raw_kept: object = rec.get("kept")
         raw_err: object = rec.get("error")
+        raw_comps: object = rec.get("components")
         if (
             not isinstance(ch_n, int)
             or isinstance(ch_n, bool)
@@ -1164,6 +1387,15 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
                         note=f_note,
                     )
                 )
+        comps: list[tuple[str, str | None]] = []
+        if isinstance(raw_comps, list):
+            for c_item in raw_comps:
+                if not isinstance(c_item, dict):
+                    continue
+                c_name: object = c_item.get("looker")
+                c_err: object = c_item.get("error")
+                if isinstance(c_name, str) and (c_err is None or isinstance(c_err, str)):
+                    comps.append((c_name, c_err))
         clean_tuple = tuple(x for x in raw_clean if isinstance(x, int) and not isinstance(x, bool))
         notes_tuple = tuple(x for x in raw_notes if isinstance(x, str)) if isinstance(raw_notes, list) else ()
         kept_val = raw_kept if isinstance(raw_kept, bool) else None
@@ -1179,6 +1411,7 @@ def read_looks(film_folder: Path | folder.Folder) -> list[Look]:
                 notes_sent=notes_tuple,
                 kept=kept_val,
                 error=err_val,
+                components=tuple(comps),
             )
         )
     return out
@@ -1205,23 +1438,67 @@ def format_fault(fault: Fault) -> str:
 def standing(film_folder: Path | folder.Folder, looks: Sequence[Look]) -> list[Fault]:
     """Compute standing faults from `looks`, write `<film folder>/faults.txt`, and return them."""
     root = _root_of(film_folder)
-    faults = standing_faults(looks)
-    text = "".join(f"{format_fault(f)}\n" for f in faults)
-    folder.put(root / "faults.txt", text)
-    return faults
+    with _looks_transaction(root):
+        return _write_standing_unlocked(root, looks)
+
+
+def record_and_standing(film_folder: Path | folder.Folder, new_looks: Sequence[Look]) -> list[Fault]:
+    """Atomically append `new_looks` to `looks.jsonl`, read full history, update `faults.txt`, and return standing faults."""
+    root = _root_of(film_folder)
+    with _looks_transaction(root):
+        if new_looks:
+            _append_looks_unlocked(root, new_looks)
+        return _write_standing_unlocked(root, read_looks(root))
+
+
+def refresh_standing(film_folder: Path | folder.Folder) -> list[Fault]:
+    """Read full `looks.jsonl` history under lock, update `faults.txt`, and return standing faults."""
+    root = _root_of(film_folder)
+    with _looks_transaction(root):
+        return _write_standing_unlocked(root, read_looks(root))
+
+
+def format_sure_changes(looks: Sequence[Look]) -> str:
+    """Format per-chapter before/after sure-fault counts for the closing `look:` line."""
+    by_ch: dict[int, list[Look]] = {}
+    for lk in looks:
+        if lk.looker == "rewrite":
+            continue
+        by_ch.setdefault(lk.chapter, []).append(lk)
+    parts: list[str] = []
+    for ch_n in sorted(by_ch):
+        ch_lks = by_ch[ch_n]
+        first_ok = next((lk for lk in ch_lks if lk.ok), None)
+        if first_ok is None:
+            continue
+        last_kept = first_ok
+        for lk in ch_lks:
+            if lk.ok and lk.kept is not False:
+                last_kept = lk
+        parts.append(f"ch{ch_n} {first_ok.sure_count} -> {last_kept.sure_count} sure")
+    return ", ".join(parts)
 
 
 def format_report(faults: Sequence[Fault], looks: Sequence[Look]) -> list[str]:
     """Format the summary lines printed by `film look` (and at the end of `make`/`redo`)."""
+    actual_looks = [lk for lk in looks if lk.looker != "rewrite"]
     lines: list[str] = []
-    for lk in looks:
+    for lk in actual_looks:
         if not lk.ok:
             lines.append(f"look: chapter {lk.chapter} did not run ({lk.error})")
+        elif lk.failed_components:
+            for comp_name, comp_err in lk.failed_components:
+                lines.append(f"look: chapter {lk.chapter} {comp_name} did not run ({comp_err})")
 
-    timings = ", ".join(
-        f"ch{lk.chapter} {lk.seconds:.1f}s" if lk.ok else f"ch{lk.chapter} failed {lk.seconds:.1f}s"
-        for lk in looks
-    )
+    multi_round = any(lk.round > 1 for lk in actual_looks) or len({lk.chapter for lk in actual_looks}) < len(actual_looks)
+    timing_parts: list[str] = []
+    for lk in actual_looks:
+        tag = f"ch{lk.chapter} r{lk.round}" if multi_round else f"ch{lk.chapter}"
+        if lk.ok:
+            timing_parts.append(f"{tag} {lk.seconds:.1f}s")
+        else:
+            timing_parts.append(f"{tag} failed {lk.seconds:.1f}s")
+    timings = ", ".join(timing_parts)
     timing_suffix = f" [{timings}]" if timings else ""
     if not faults:
         lines.append(f"look: no faults{timing_suffix}")
@@ -1254,7 +1531,7 @@ def look_film(
     agy_bin = require_agy() if listen else None
     root = _root_of(film_folder)
     if not chapters:
-        faults = standing(root, ())
+        faults = refresh_standing(root)
         for line in format_report(faults, ()):
             say(line)
         return [], faults
@@ -1305,9 +1582,7 @@ def look_film(
         looks = list(ex.map(_inspect_one, chapters))
 
     looks.sort(key=lambda lk: lk.chapter)
-    for lk in looks:
-        keep(root, lk)
-    faults = standing(root, looks)
+    faults = record_and_standing(root, looks)
     for line in format_report(faults, looks):
         say(line)
     return looks, faults

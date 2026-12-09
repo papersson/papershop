@@ -223,6 +223,7 @@ class Timeline:
     rests: tuple[Rest, ...] = dataclasses.field(default=(), repr=False)
     text_min: int = dataclasses.field(default=TEXT_MIN, repr=False)
     shortfalls: tuple[Shortfall, ...] = dataclasses.field(default=(), repr=False, compare=False)
+    cues: tuple[tuple[float, ...], ...] = dataclasses.field(default=(), repr=False, compare=False)
 
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
@@ -841,6 +842,7 @@ def _layout(
     text_min: int = TEXT_MIN,
     code_min: int | None = None,
     use_tight: bool | None = None,
+    extra_vroom: dict[str, float] | None = None,
 ) -> dict[str, Box] | None:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
@@ -894,7 +896,16 @@ def _layout(
     raw_need = need
     need = {a: min(v, W, H * nat[a][0] / nat[a][1]) if a in nat else v for a, v in raw_need.items()}  # never more than the frame holds
     clamped = tight_mode and any(a in nat and raw_need.get(a, 0.0) > need[a] + 0.01 for a in group)
-    under = VALUE_ROOM if any(a in valued and not drawings[member_of(a)].label for a in row) else 0.0  # a labelled member's value is on it
+    extra_v = extra_vroom or {}
+    under = (
+        VALUE_ROOM
+        if any(
+            (a in valued and not drawings[member_of(a)].label)
+            or (text_min > TEXT_MIN and extra_v.get(a, 0.0) > 0.0)
+            for a in row
+        )
+        else 0.0
+    )  # a labelled member's value is on it
     best: tuple[tuple[bool, bool, float], dict[str, Box], float, float, float] | None = None
     for mode in ("under", "beside", "column") if row and wide else ("under", "column"):  # wide windows stack
         g = dict(nat)
@@ -919,7 +930,13 @@ def _layout(
         th = HEIGHT - 2.0 * ty0
         if tw > 0.0 and th > 0.0:
             vroom_px = 14.0 + 1.5 * _value_font(text_min)
-            vroom = {a: vroom_px if a in valued and drawings[member_of(a)].label is None else 0.0 for a in row + wide}
+            vroom = {
+                a: max(
+                    vroom_px if a in valued and drawings[member_of(a)].label is None else 0.0,
+                    extra_v.get(a, 0.0) if text_min > TEXT_MIN else 0.0,
+                )
+                for a in row + wide
+            }
             tight_cells = _layout_tight(row, wide, nat, raw_need, vroom, tx0, ty0, tw, th, W, H)
     wait_gap = 0.0
     if tight_cells is not None:
@@ -958,6 +975,455 @@ def _layout(
 
 def _overlaps(p: Box, q: Box) -> bool:
     return p[0] < q[0] + q[2] and q[0] < p[0] + p[2] and p[1] < q[1] + q[3] and q[1] < p[1] + p[3]
+
+
+GUEST_PAD = 4.0  # px kept between a resting guest (and its words) and neighbouring members/texts in 48 px films
+type _GuestError = tuple[str, str, str | None, int, bool]  # (guest_id, dest_s, blocker, size_px, tried_to_min)
+
+
+@dataclass(frozen=True)
+class _GuestSpec:
+    id: str
+    part: str
+    part_box: Box
+    tcx: float
+    tcy: float
+    gw: float
+    gh: float
+    rel_extras: tuple[Box, ...]
+
+
+def _box_overlaps_pad(p: Box, q: Box, pad: float = 0.0) -> bool:
+    return (
+        p[0] < q[0] + q[2] + pad
+        and q[0] < p[0] + p[2] + pad
+        and p[1] < q[1] + q[3] + pad
+        and q[1] < p[1] + p[3] + pad
+    )
+
+
+def _overlap_area(p: Box, q: Box) -> float:
+    ox = min(p[0] + p[2], q[0] + q[2]) - max(p[0], q[0])
+    oy = min(p[1] + p[3], q[1] + q[3]) - max(p[1], q[1])
+    return max(0.0, ox) * max(0.0, oy)
+
+
+def _part_screen_box(d: cast.Drawing, part: str, host_box: Box) -> Box:
+    """Screen-space bounding box of `part` on a host rendered at `host_box`."""
+    if not part or part not in d.parts:
+        return host_box
+    k = host_box[2] / d.box[2]
+    px, py, pw, ph = _extent(d, part)
+    return (host_box[0] + (px - d.box[0]) * k, host_box[1] + (py - d.box[1]) * k, pw * k, ph * k)
+
+
+def _member_pill_boxes(
+    d: cast.Drawing,
+    box: Box,
+    part_words: dict[str, str],
+    values: Sequence[str],
+    value_font: int,
+    number_font: int,
+) -> list[Box]:
+    """Screen-space boxes of pills and numbered-part digits drawn outside or over `d` at `box`."""
+    if d.screen is not None or box[2] <= 0.0:
+        return []
+    k = box[2] / d.box[2]
+    out: list[Box] = []
+    taken: list[Box] = []
+    for part, ptext in part_words.items():
+        if not ptext or part not in d.parts:
+            continue
+        sx0, sy0, sw0, sh0 = _said(d, part, ptext, k, value_font=value_font)
+        b0: Box = (box[0] + (sx0 - d.box[0]) * k, box[1] + (sy0 - d.box[1]) * k, sw0 * k, sh0 * k)
+        flip = any(_overlaps(b0, q) for q in taken)
+        if flip:
+            sx1, sy1, sw1, sh1 = _said(d, part, ptext, k, True, value_font=value_font)
+            b1: Box = (box[0] + (sx1 - d.box[0]) * k, box[1] + (sy1 - d.box[1]) * k, sw1 * k, sh1 * k)
+        else:
+            b1 = b0
+        taken.append(b1)
+        out.append(b1)
+    if d.label is None:
+        for vtext in values:
+            if not vtext:
+                continue
+            pw = (len(vtext) * MONO + 1.0) * value_font
+            ph = 1.5 * value_font
+            out.append((box[0] + box[2] / 2.0 - pw / 2.0, box[1] + box[3] + 14.0, pw, ph))
+    numbered = [p for p in d.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
+    if len(numbered) > 1:
+        for p in numbered:
+            nx_p, _, nw_p, _ = _extent(d, p)
+            num_m = re.search(r"\d+$", p)
+            if num_m is None:
+                continue
+            tx = box[0] + (nx_p - d.box[0] + nw_p / 2.0) * k
+            ty = box[1] + (d.box[3] - cast.PAD) * k + number_font
+            tw = len(num_m[0]) * MONO * number_font
+            out.append((tx - tw / 2.0, ty - 0.72 * number_font, tw, 0.8 * number_font))
+    return out
+
+
+def _host_own_text_boxes(
+    d: cast.Drawing,
+    box: Box,
+    has_label_words: bool,
+    part_words: dict[str, str],
+    values: Sequence[str],
+    value_font: int,
+    number_font: int,
+    *,
+    skip_label_parts: frozenset[str] = frozenset(),
+) -> list[Box]:
+    """Screen-space boxes of a host's own texts (label, part pills, value pills, numbered-part digits)."""
+    out = _member_pill_boxes(d, box, part_words, values, value_font, number_font)
+    if (
+        d.screen is None
+        and d.label is not None
+        and has_label_words
+        and d.label[0] not in skip_label_parts
+        and box[2] > 0.0
+    ):
+        k = box[2] / d.box[2]
+        _, lx, ly, lw, lh = d.label
+        out.append((box[0] + (lx - d.box[0]) * k, box[1] + (ly - d.box[1]) * k, lw * k, lh * k))
+    return out
+
+
+def _guest_bounds(
+    host_box: Box,
+    gw: float,
+    gh: float,
+    rel_extras: Sequence[Box],
+    margin: tuple[float, float] = TIGHT_MARGIN,
+) -> tuple[float, float, float, float] | None:
+    """Allowed `(cx_min, cx_max, cy_min, cy_max)` keeping guest + extras inside the frame's
+    margins (`TIGHT_MARGIN`) and over `host_box`."""
+    mx, my = margin
+    f_cx_lo = mx + gw / 2.0
+    f_cx_hi = WIDTH - mx - gw / 2.0
+    f_cy_lo = my + gh / 2.0
+    f_cy_hi = HEIGHT - my - gh / 2.0
+    for rx, ry, rw, rh in rel_extras:
+        f_cx_lo = max(f_cx_lo, mx + gw / 2.0 - rx)
+        f_cx_hi = min(f_cx_hi, WIDTH - mx + gw / 2.0 - (rx + rw))
+        f_cy_lo = max(f_cy_lo, my + gh / 2.0 - ry)
+        f_cy_hi = min(f_cy_hi, HEIGHT - my + gh / 2.0 - (ry + rh))
+    if f_cx_lo > f_cx_hi + 1e-6 or f_cy_lo > f_cy_hi + 1e-6:
+        return None
+    hx, hy, hw, hh = host_box
+    cx_lo = max(f_cx_lo, min(hx, f_cx_hi))
+    cx_hi = min(f_cx_hi, max(hx + hw, f_cx_lo))
+    cy_lo = max(f_cy_lo, min(hy, f_cy_hi))
+    cy_hi = min(f_cy_hi, max(hy + hh, f_cy_lo))
+    if cx_lo > cx_hi + 1e-6 or cy_lo > cy_hi + 1e-6:
+        return None
+    return cx_lo, cx_hi, cy_lo, cy_hi
+
+
+def _in_frame_margin(box: Box, margin: tuple[float, float] = TIGHT_MARGIN) -> bool:
+    mx, my = margin
+    return (
+        box[0] >= mx - 1e-6
+        and box[1] >= my - 1e-6
+        and box[0] + box[2] <= WIDTH - mx + 1e-6
+        and box[1] + box[3] <= HEIGHT - my + 1e-6
+    )
+
+
+def _dedup_coords(vals: Sequence[float], lo: float, hi: float) -> list[float]:
+    seen: set[int] = set()
+    out: list[float] = []
+    for v in vals:
+        if v < lo - 1e-6 or v > hi + 1e-6:
+            continue
+        c = min(max(v, lo), hi)
+        key = round(c * 10.0)
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
+
+
+def _guest_boxes_at(cx: float, cy: float, gw: float, gh: float, rel_extras: Sequence[Box]) -> list[Box]:
+    gx, gy = cx - gw / 2.0, cy - gh / 2.0
+    return [(gx, gy, gw, gh), *((gx + rx, gy + ry, rw, rh) for rx, ry, rw, rh in rel_extras)]
+
+
+def _find_guest_spot(
+    tcx: float,
+    tcy: float,
+    host_box: Box,
+    gw: float,
+    gh: float,
+    rel_extras: Sequence[Box],
+    obstacles: Sequence[tuple[str, Box]],
+    pad: float = GUEST_PAD,
+) -> tuple[float, float] | None:
+    """Closest centre `(cx, cy)` to `(tcx, tcy)` inside frame margins and over `host_box` clear of `obstacles`."""
+    bounds = _guest_bounds(host_box, gw, gh, rel_extras)
+    if bounds is None:
+        return None
+    cx_lo, cx_hi, cy_lo, cy_hi = bounds
+    all_rel: tuple[Box, ...] = ((0.0, 0.0, gw, gh), *rel_extras)
+
+    def ok(cx: float, cy: float) -> bool:
+        gbox: Box = (cx - gw / 2.0, cy - gh / 2.0, gw, gh)
+        if not _overlaps(gbox, host_box):
+            return False
+        boxes = _guest_boxes_at(cx, cy, gw, gh, rel_extras)
+        if not all(_in_frame_margin(b) for b in boxes):
+            return False
+        return not any(_box_overlaps_pad(b, ob, pad) for b in boxes for _, ob in obstacles)
+
+    c0x = min(max(tcx, cx_lo), cx_hi)
+    c0y = min(max(tcy, cy_lo), cy_hi)
+    if ok(c0x, c0y):
+        return (c0x, c0y)
+
+    xs_raw: list[float] = [c0x, cx_lo, cx_hi, host_box[0] + host_box[2] / 2.0]
+    ys_raw: list[float] = [c0y, cy_lo, cy_hi, host_box[1] + host_box[3] / 2.0]
+    for _, (ox, oy, ow, oh) in obstacles:
+        for rx, ry, rw, rh in all_rel:
+            xs_raw.append(ox - pad - (rx + rw) + gw / 2.0)
+            xs_raw.append(ox + ow + pad - rx + gw / 2.0)
+            ys_raw.append(oy - pad - (ry + rh) + gh / 2.0)
+            ys_raw.append(oy + oh + pad - ry + gh / 2.0)
+    xs = _dedup_coords(xs_raw, cx_lo, cx_hi)
+    ys = _dedup_coords(ys_raw, cy_lo, cy_hi)
+    cands = sorted(((cx, cy) for cx in xs for cy in ys), key=lambda p: math.hypot(p[0] - tcx, p[1] - tcy))
+    for cx, cy in cands:
+        if ok(cx, cy):
+            return (cx, cy)
+    return None
+
+
+def _first_guest_blocker(
+    tcx: float,
+    tcy: float,
+    host_box: Box,
+    gw: float,
+    gh: float,
+    rel_extras: Sequence[Box],
+    obstacles: Sequence[tuple[str, Box]],
+    host_id: str,
+) -> str | None:
+    """Identify the obstacle most blocking a guest at its ideal clamped position over `host_box`."""
+    bounds = _guest_bounds(host_box, gw, gh, rel_extras)
+    if bounds is not None:
+        cx_lo, cx_hi, cy_lo, cy_hi = bounds
+        cx = min(max(tcx, cx_lo), cx_hi)
+        cy = min(max(tcy, cy_lo), cy_hi)
+    else:
+        mx, my = TIGHT_MARGIN
+        cx = min(max(tcx, mx + gw / 2.0), WIDTH - mx - gw / 2.0)
+        cy = min(max(tcy, my + gh / 2.0), HEIGHT - my - gh / 2.0)
+    boxes = _guest_boxes_at(cx, cy, gw, gh, rel_extras)
+    best_name: str | None = None
+    best_score: tuple[int, float] = (-1, -1.0)
+    for obs_name, ob in obstacles:
+        area = sum(_overlap_area(b, ob) for b in boxes)
+        if area <= 0.0:
+            if any(_box_overlaps_pad(b, ob, GUEST_PAD) for b in boxes):
+                area = 0.01
+            else:
+                continue
+        non_host = 1 if obs_name != host_id else 0
+        score = (non_host, area)
+        if score > best_score:
+            best_score = score
+            best_name = obs_name
+    return best_name
+
+
+def _solve_host_guests_at_size(
+    specs: Sequence[_GuestSpec],
+    host_box: Box,
+    obstacles: Sequence[tuple[str, Box]],
+    pad: float,
+) -> list[PosePoint] | None:
+    """Place one or more guests on one host at fixed sizes, over `host_box`, in frame, apart from
+    `obstacles` and from each other. Returns PosePoints in `specs` order, or None."""
+    m = len(specs)
+    if m == 0:
+        return []
+    if m == 1:
+        sp = specs[0]
+        spot = _find_guest_spot(sp.tcx, sp.tcy, host_box, sp.gw, sp.gh, sp.rel_extras, obstacles, pad)
+        return [(spot[0], spot[1], sp.gw)] if spot is not None else None
+
+    def try_sequential(order_idxs: Sequence[int], targets: dict[int, tuple[float, float]]) -> list[PosePoint] | None:
+        placed: dict[int, PosePoint] = {}
+        cur_obs = list(obstacles)
+        for idx in order_idxs:
+            sp = specs[idx]
+            tx, ty = targets[idx]
+            spot = _find_guest_spot(tx, ty, host_box, sp.gw, sp.gh, sp.rel_extras, cur_obs, pad)
+            if spot is None:
+                return None
+            placed[idx] = (spot[0], spot[1], sp.gw)
+            for b in _guest_boxes_at(spot[0], spot[1], sp.gw, sp.gh, sp.rel_extras):
+                cur_obs.append((sp.id, b))
+        return [placed[i] for i in range(m)]
+
+    # 1. Group guests sharing a part symmetrically along that part's longer side, then place sequentially
+    by_part: dict[str, list[int]] = {}
+    for i, sp in enumerate(specs):
+        by_part.setdefault(sp.part, []).append(i)
+    if any(len(g_idxs) >= 2 for g_idxs in by_part.values()):
+        sym_targets: dict[int, tuple[float, float]] = {i: (sp.tcx, sp.tcy) for i, sp in enumerate(specs)}
+        for g_idxs in by_part.values():
+            if len(g_idxs) < 2:
+                continue
+            pb = specs[g_idxs[0]].part_box
+            col = pb[3] >= pb[2]
+            if col:
+                spans = [specs[i].gh for i in g_idxs]
+                total = sum(spans) + pad * (len(g_idxs) - 1)
+                at = specs[g_idxs[0]].tcy - total / 2.0
+                for i, h_i in zip(g_idxs, spans):
+                    sym_targets[i] = (specs[i].tcx, at + h_i / 2.0)
+                    at += h_i + pad
+            else:
+                spans = [specs[i].gw for i in g_idxs]
+                total = sum(spans) + pad * (len(g_idxs) - 1)
+                at = specs[g_idxs[0]].tcx - total / 2.0
+                for i, w_i in zip(g_idxs, spans):
+                    sym_targets[i] = (at + w_i / 2.0, specs[i].tcy)
+                    at += w_i + pad
+        if (res := try_sequential(range(m), sym_targets)) is not None:
+            return res
+
+    # 2. Direct sequential placement around each guest's own part centre
+    raw_targets = {i: (sp.tcx, sp.tcy) for i, sp in enumerate(specs)}
+    if (res := try_sequential(range(m), raw_targets)) is not None:
+        return res
+
+    # 3. Stacked vertically over host (sorted top to bottom by target part centre)
+    mx, my = TIGHT_MARGIN
+    hx, hy, hw, hh = host_box
+    v_order = sorted(range(m), key=lambda i: (specs[i].tcy, i))
+    v_top_ov = [max((max(0.0, -ry) for _, ry, _, _ in specs[i].rel_extras), default=0.0) for i in v_order]
+    v_bot_ov = [max((max(0.0, ry + rh - specs[i].gh) for _, ry, _, rh in specs[i].rel_extras), default=0.0) for i in v_order]
+    v_slots = [v_top_ov[j] + specs[i].gh + v_bot_ov[j] for j, i in enumerate(v_order)]
+    v_total = sum(v_slots) + pad * (m - 1)
+    if v_total <= HEIGHT - 2.0 * my + 1e-6:
+        offsets_y: list[float] = []
+        acc = 0.0
+        for j, i in enumerate(v_order):
+            offsets_y.append(acc + v_top_ov[j] + specs[i].gh / 2.0)
+            acc += v_slots[j] + pad
+        cx_lo, cx_hi = mx, float(WIDTH) - mx
+        for i in v_order:
+            b_i = _guest_bounds(host_box, specs[i].gw, specs[i].gh, specs[i].rel_extras)
+            if b_i is None:
+                cx_lo, cx_hi = 1.0, 0.0
+                break
+            cx_lo = max(cx_lo, b_i[0])
+            cx_hi = min(cx_hi, b_i[1])
+        if cx_lo <= cx_hi + 1e-6:
+            avg_tx = sum(specs[i].tcx for i in v_order) / m
+            avg_ty = sum(specs[i].tcy for i in v_order) / m
+            top0 = avg_ty - v_total / 2.0
+            top_lo, top_hi = my, max(my, HEIGHT - my - v_total)
+            xs_v_raw: list[float] = [avg_tx, cx_lo, cx_hi, hx + hw / 2.0]
+            ts_v_raw: list[float] = [top0, top_lo, top_hi, hy + hh / 2.0 - v_total / 2.0]
+            for _, (ox, oy, ow, oh) in obstacles:
+                for j, i in enumerate(v_order):
+                    sp = specs[i]
+                    off_y = offsets_y[j]
+                    for rx, ry, rw, rh in ((0.0, 0.0, sp.gw, sp.gh), *sp.rel_extras):
+                        xs_v_raw.append(ox - pad - (rx + rw) + sp.gw / 2.0)
+                        xs_v_raw.append(ox + ow + pad - rx + sp.gw / 2.0)
+                        ts_v_raw.append(oy - pad - (ry + rh) + sp.gh / 2.0 - off_y)
+                        ts_v_raw.append(oy + oh + pad - ry + sp.gh / 2.0 - off_y)
+            xs_v = _dedup_coords(xs_v_raw, cx_lo, cx_hi)
+            ts_v = _dedup_coords(ts_v_raw, top_lo, top_hi)
+            for cx, top in sorted(((x, y) for x in xs_v for y in ts_v), key=lambda p: math.hypot(p[0] - avg_tx, p[1] - top0)):
+                ok_v = True
+                pos_v: dict[int, PosePoint] = {}
+                for j, i in enumerate(v_order):
+                    sp = specs[i]
+                    cy = top + offsets_y[j]
+                    gbox: Box = (cx - sp.gw / 2.0, cy - sp.gh / 2.0, sp.gw, sp.gh)
+                    if not _overlaps(gbox, host_box):
+                        ok_v = False
+                        break
+                    gboxes = _guest_boxes_at(cx, cy, sp.gw, sp.gh, sp.rel_extras)
+                    if not all(_in_frame_margin(b) for b in gboxes):
+                        ok_v = False
+                        break
+                    if any(_box_overlaps_pad(b, ob, pad) for b in gboxes for _, ob in obstacles):
+                        ok_v = False
+                        break
+                    pos_v[i] = (cx, cy, sp.gw)
+                if ok_v:
+                    return [pos_v[i] for i in range(m)]
+
+    # 4. Row horizontally over host (sorted left to right by target part centre)
+    h_order = sorted(range(m), key=lambda i: (specs[i].tcx, i))
+    h_left_ov = [max((max(0.0, -rx) for rx, _, _, _ in specs[i].rel_extras), default=0.0) for i in h_order]
+    h_right_ov = [max((max(0.0, rx + rw - specs[i].gw) for rx, _, rw, _ in specs[i].rel_extras), default=0.0) for i in h_order]
+    h_slots = [h_left_ov[j] + specs[i].gw + h_right_ov[j] for j, i in enumerate(h_order)]
+    h_total = sum(h_slots) + pad * (m - 1)
+    if h_total <= WIDTH - 2.0 * mx + 1e-6:
+        offsets_x: list[float] = []
+        acc_x = 0.0
+        for j, i in enumerate(h_order):
+            offsets_x.append(acc_x + h_left_ov[j] + specs[i].gw / 2.0)
+            acc_x += h_slots[j] + pad
+        cy_lo, cy_hi = my, float(HEIGHT) - my
+        for i in h_order:
+            b_i = _guest_bounds(host_box, specs[i].gw, specs[i].gh, specs[i].rel_extras)
+            if b_i is None:
+                cy_lo, cy_hi = 1.0, 0.0
+                break
+            cy_lo = max(cy_lo, b_i[2])
+            cy_hi = min(cy_hi, b_i[3])
+        if cy_lo <= cy_hi + 1e-6:
+            avg_tx = sum(specs[i].tcx for i in h_order) / m
+            avg_ty = sum(specs[i].tcy for i in h_order) / m
+            left0 = avg_tx - h_total / 2.0
+            left_lo, left_hi = mx, max(mx, WIDTH - mx - h_total)
+            ls_h_raw: list[float] = [left0, left_lo, left_hi, hx + hw / 2.0 - h_total / 2.0]
+            ys_h_raw: list[float] = [avg_ty, cy_lo, cy_hi, hy + hh / 2.0]
+            for _, (ox, oy, ow, oh) in obstacles:
+                for j, i in enumerate(h_order):
+                    sp = specs[i]
+                    off_x = offsets_x[j]
+                    for rx, ry, rw, rh in ((0.0, 0.0, sp.gw, sp.gh), *sp.rel_extras):
+                        ls_h_raw.append(ox - pad - (rx + rw) + sp.gw / 2.0 - off_x)
+                        ls_h_raw.append(ox + ow + pad - rx + sp.gw / 2.0 - off_x)
+                        ys_h_raw.append(oy - pad - (ry + rh) + sp.gh / 2.0)
+                        ys_h_raw.append(oy + oh + pad - ry + sp.gh / 2.0)
+            ls_h = _dedup_coords(ls_h_raw, left_lo, left_hi)
+            ys_h = _dedup_coords(ys_h_raw, cy_lo, cy_hi)
+            for left, cy in sorted(((x, y) for x in ls_h for y in ys_h), key=lambda p: math.hypot(p[0] - left0, p[1] - avg_ty)):
+                ok_h = True
+                pos_h: dict[int, PosePoint] = {}
+                for j, i in enumerate(h_order):
+                    sp = specs[i]
+                    cx = left + offsets_x[j]
+                    gbox = (cx - sp.gw / 2.0, cy - sp.gh / 2.0, sp.gw, sp.gh)
+                    if not _overlaps(gbox, host_box):
+                        ok_h = False
+                        break
+                    gboxes = _guest_boxes_at(cx, cy, sp.gw, sp.gh, sp.rel_extras)
+                    if not all(_in_frame_margin(b) for b in gboxes):
+                        ok_h = False
+                        break
+                    if any(_box_overlaps_pad(b, ob, pad) for b in gboxes for _, ob in obstacles):
+                        ok_h = False
+                        break
+                    pos_h[i] = (cx, cy, sp.gw)
+                if ok_h:
+                    return [pos_h[i] for i in range(m)]
+
+    # 5. Reverse arrival order fallback
+    if (res := try_sequential(list(reversed(range(m))), raw_targets)) is not None:
+        return res
+    return None
 
 
 # Motion: building the tracks ----------------------------------------------------------------------
@@ -1446,6 +1912,7 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
         aim = camera(tl, t)
         views: tuple[View, ...] = aim if len(aim) == 2 else (aim,)
         sent_line = next((idx + 1 for idx, (_, e_s) in enumerate(tl.sentences) if t <= e_s + GAP), max(1, len(tl.sentences)))
+        moving_now = any(m.t0 - EPS < t < m.t1 - EPS for tr_a in tl.tracks for m in tr_a.moves)
         for j, (cx, cy, z) in enumerate(views):
             tall = HEIGHT / len(views)
             sight: Box = (cx - WIDTH / (2 * z), cy - tall / (2 * z), WIDTH / z, tall / z)
@@ -1453,6 +1920,7 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
             here = [e for e in seen if len(views) == 1 or _overlaps(e[1], sight)]
             taken: list[Box] = []
             items: list[_StageText] = []
+            vis_members: list[tuple[Actor, Box, direction.Target | None]] = []
 
             def add_text(
                 kind: _StageTextKind,
@@ -1496,6 +1964,8 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
             for a, box, op in here:
                 if op <= 0.05:
                     continue
+                if a.kind != "link":
+                    vis_members.append((a, box, _docked_to(a, t)))
                 if a.kind == "code":
                     fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
                     lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
@@ -1597,6 +2067,139 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                                 f"put fewer members on screen at once, use shorter words, or remove one of the values."
                             )
                         raise story.Refusal(sent_line, msg, "unreadable_text")
+
+            if not moving_now and vis_members:
+                dock_parent: dict[str, str] = {
+                    ma.id: str(dt.host) for ma, _, dt in vis_members if dt is not None
+                }
+
+                def _is_ancestor(child_id: str, maybe_anc: str) -> bool:
+                    cur_id = dock_parent.get(child_id)
+                    hops = 0
+                    while cur_id is not None and hops < 16:
+                        if cur_id == maybe_anc:
+                            return True
+                        cur_id = dock_parent.get(cur_id)
+                        hops += 1
+                    return False
+
+                def _is_touch_guest(a_id: str) -> bool:
+                    p_id = dock_parent.get(a_id)
+                    return p_id is not None and p_id in dock_parent
+
+                for idx_m, (ma, ba_m, dta) in enumerate(vis_members):
+                    for mb, bb_m, dtb in vis_members[idx_m + 1:]:
+                        if dta is None and dtb is None:
+                            continue
+                        if _is_touch_guest(ma.id) or _is_touch_guest(mb.id):
+                            continue
+                        if _is_ancestor(ma.id, mb.id) or _is_ancestor(mb.id, ma.id):
+                            continue
+                        if (
+                            ba_m[0] + 1.0 < bb_m[0] + bb_m[2]
+                            and bb_m[0] + 1.0 < ba_m[0] + ba_m[2]
+                            and ba_m[1] + 1.0 < bb_m[1] + bb_m[3]
+                            and bb_m[1] + 1.0 < ba_m[1] + ba_m[3]
+                        ):
+                            guest_a, guest_dt, blocker = (ma, dta, mb) if dta is not None else (mb, dtb, ma)
+                            assert guest_dt is not None
+                            raise story.Refusal(
+                                sent_line,
+                                f"`{guest_a.id}` resting on `{guest_dt}` overlaps `{blocker.id}`: "
+                                f"make `{blocker.id}` leave with `> {blocker.id}.exit` first.",
+                                "unreadable_text",
+                            )
+
+                vis_view: list[tuple[Actor, Box, direction.Target | None]] = [
+                    (
+                        ma,
+                        (
+                            WIDTH / 2 + (mb_s[0] - cx) * z,
+                            j * tall + tall / 2 + (mb_s[1] - cy) * z,
+                            mb_s[2] * z,
+                            mb_s[3] * z,
+                        ),
+                        dt,
+                    )
+                    for ma, mb_s, dt in vis_members
+                ]
+                for _, owner_t, tb_v, _ in items:
+                    owner_id = owner_t.split(".", 1)[0]
+                    owner_is_guest = owner_id in dock_parent and not _is_touch_guest(owner_id)
+                    for ma, mb_v, dt_m in vis_view:
+                        if ma.id == owner_id:
+                            continue
+                        if _is_touch_guest(ma.id):
+                            continue
+                        if not owner_is_guest and dt_m is None:
+                            continue
+                        if _is_ancestor(owner_id, ma.id) or _is_ancestor(ma.id, owner_id):
+                            continue
+                        if (
+                            tb_v[0] + 1.0 < mb_v[0] + mb_v[2]
+                            and mb_v[0] + 1.0 < tb_v[0] + tb_v[2]
+                            and tb_v[1] + 1.0 < mb_v[1] + mb_v[3]
+                            and mb_v[1] + 1.0 < tb_v[1] + tb_v[3]
+                        ):
+                            if owner_is_guest:
+                                g_id, b_id = owner_id, ma.id
+                            else:
+                                g_id, b_id = ma.id, owner_id
+                            raise story.Refusal(
+                                sent_line,
+                                f"`{g_id}` resting on `{dock_parent.get(g_id, '')}` overlaps text of `{b_id}`: "
+                                f"make `{b_id}` leave with `> {b_id}.exit` first.",
+                                "unreadable_text",
+                            )
+
+
+def direction_landing(
+    c: direction.Direction,
+    t0: float,
+    t1: float,
+    *,
+    typed_done: float | None = None,
+    val_wait: float | None = None,
+    sent_end: float | None = None,
+) -> float | None:
+    """Landing time in seconds for a stage direction, shared by staging and looker cue framing.
+
+    Returns None for `Hold` and diagram directions (which `pictures/figure.py` times).
+    """
+    done: float
+    match c:
+        case direction.Pose():
+            done = t1 + POSE
+        case direction.Light():
+            done = t1 + FADE
+        case direction.Move():
+            done = t1
+        case direction.Link():
+            done = t1 + LINK
+        case direction.Exit():
+            done = t0 + EXIT
+        case direction.Type():
+            done = typed_done if typed_done is not None else t1 + POSE
+        case direction.Mark():
+            done = t1 + FADE
+        case direction.Hold():
+            return None
+        case (
+            direction.Show()
+            | direction.Hide()
+            | direction.Dim()
+            | direction.LightInDiagram()
+            | direction.Draw()
+            | direction.MoveInDiagram()
+            | direction.Tint()
+            | direction.Write()
+        ):
+            return None
+        case _ as never:
+            assert_never(never)
+    if val_wait is not None and (sent_end is None or val_wait <= sent_end):
+        done = max(done, val_wait + max(FADE, TYPE_FIELD))
+    return done
 
 
 def _stage_base(
@@ -1748,6 +2351,7 @@ def _stage_base(
 
     # Never under an icon, its label's words at text_min, and its parts' words apart wherever it goes
     value_font = _value_font(text_min)
+    number_font = _number_font(text_min)
     word_need: dict[str, float] = {
         a: (
             0.0
@@ -1878,6 +2482,7 @@ def _stage_base(
     # its light), and when all its own changes have landed.
     begun, landed, started = [math.inf] * len(spans), [a for a, _ in spans], [a for a, _ in spans]
     last_change: list[tuple[float, str]] = [(0.0, "")] * len(spans)  # (when, what): the sentence's own change that lands last
+    cues_by_sent: list[list[float]] = [[] for _ in spans]
     for k, c in changes:
         begun[k] = min(begun[k], onset[id(c)][0])
         started[k] = max(started[k], onset[id(c)][0])
@@ -1955,6 +2560,440 @@ def _stage_base(
     def _is_away(a: str, start_t: float, until_t: float) -> bool:
         return any(at0 <= start_t + EPS and until_t <= at1 + EPS for at0, at1 in away[a])
 
+    def _is_away_at(a: str, t_at: float) -> bool:
+        return any(at0 <= t_at + EPS and t_at < at1 - EPS for at0, at1 in away[a])
+
+    def _pos_to_box(a: str, p: PosePoint) -> Box:
+        if a in plan.code:
+            hb = homes[a]
+            h = hb[3] * (p[2] / hb[2]) if hb[2] > 0.0 else hb[3]
+            return (p[0] - p[2] / 2.0, p[1] - h / 2.0, p[2], h)
+        d_a = drawings[instances[a].member]
+        h = p[2] * d_a.box[3] / d_a.box[2]
+        return (p[0] - p[2] / 2.0, p[1] - h / 2.0, p[2], h)
+
+    def _beat_values(a: str, b_idx: int, until_t: float = math.inf) -> list[str]:
+        vals: list[str] = []
+        for k_s, chg in changes:
+            if chapter.sentences[k_s].beat != b_idx:
+                continue
+            if onset[id(chg)][0] >= until_t - EPS:
+                continue
+            match chg:
+                case direction.Pose(who=who, value=val_s):
+                    if str(who) == a and val_s:
+                        vals.append(_thin(val_s))
+                case (
+                    direction.Light()
+                    | direction.Move()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
+        return vals
+
+    def _guest_snap_until(guest_ids: set[str], b_idx: int, t_at: float, default_until: float) -> float:
+        """End of the resting interval starting at `t_at`: the next Move of any guest in `guest_ids`
+        within beat `b_idx` that finishes after `t_at`, or `default_until`."""
+        end_t = default_until
+        for k_s, chg in changes:
+            if chapter.sentences[k_s].beat != b_idx:
+                continue
+            match chg:
+                case direction.Move(who=who):
+                    if str(who) not in guest_ids:
+                        continue
+                    mv_t0, mv_t1 = onset[id(chg)]
+                    if mv_t1 > t_at + EPS:
+                        end_t = min(end_t, max(t_at + EPS, mv_t0))
+                case (
+                    direction.Pose()
+                    | direction.Light()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
+        return end_t
+
+    def _extra_vroom_for(until_t: float) -> dict[str, float]:
+        out_v: dict[str, float] = {}
+        for a in drawn:
+            d_a = drawings[instances[a].member]
+            if d_a.screen is not None:
+                continue
+            k_est = max(MEMBER_MIN, need.get(a, 0.0)) / d_a.box[2]
+            ov = 0.0
+            for part_p, ptext in said(a, until_t).items():
+                if not ptext or part_p not in d_a.parts:
+                    continue
+                _, sy, _, sh = _said(d_a, part_p, ptext, k_est, value_font=value_font)
+                bot_ov = (sy + sh - (d_a.box[1] + d_a.box[3])) * k_est
+                if bot_ov > 0.0:
+                    ov = max(ov, bot_ov + 6.0)
+            numbered_a = [p for p in d_a.nesting if (m_p := PIECE.match(p)) and m_p[2].isdigit()]
+            if len(numbered_a) > 1:
+                num_ov = number_font * 1.1 - cast.PAD * k_est
+                if num_ov > 0.0:
+                    ov = max(ov, num_ov + 4.0)
+            if ov > 0.0:
+                out_v[a] = ov
+        return out_v
+
+    def _active_guests_on(host_id: str, t_at: float) -> list[tuple[str, direction.Target]]:
+        found: list[tuple[float, int, str, direction.Target]] = []
+        for idx_a, o in enumerate(actors):
+            q = pos.get(o)
+            if q is None or q[3] is None:
+                continue
+            if str(q[3].host) != host_id or (o, q[3]) in touch:
+                continue
+            if leave[o] <= t_at + EPS or _is_away_at(o, t_at):
+                continue
+            found.append((came.get((o, q[3]), float(idx_a)), idx_a, o, q[3]))
+        found.sort(key=lambda item: (item[0], item[1]))
+        return [(o, dk) for _, _, o, dk in found]
+
+    def _place_host_guests_48(
+        host_id: str,
+        host_box: Box,
+        guests_list: Sequence[tuple[str, direction.Target]],
+        boxes_map: dict[str, Box],
+        b_idx: int,
+        t_at: float,
+        until_t: float,
+        *,
+        allow_sf: bool,
+    ) -> tuple[
+        dict[str, PosePoint] | None,
+        list[tuple[str, int]],
+        _GuestError | None,
+    ]:
+        """Place resting guests on `host_id` under the 48 px guest rule: centred on host part,
+        then moved over host box away from non-host overlaps, then scaled down (never under 34 px),
+        else return `(None, [], (guest_id, dest_str, blocker_name, size_px, tried_to_min))`.
+        A guest may always overlap its own host and is never refused for that."""
+        if not guests_list:
+            return {}, [], None
+        host_d = drawings[instances[host_id].member]
+        guest_ids = {g for g, _ in guests_list}
+        snap_until = _guest_snap_until(guest_ids, b_idx, t_at, until_t)
+
+        hard_obstacles: list[tuple[str, Box]] = []
+        for o, ob in boxes_map.items():
+            if o == host_id or o in guest_ids:
+                continue
+            q_o = pos.get(o)
+            if q_o is not None and q_o[3] is not None and (o, q_o[3]) in touch and str(q_o[3].host) in (guest_ids | {host_id}):
+                continue
+            if leave[o] <= t_at + EPS or _is_away_at(o, t_at):
+                continue
+            hard_obstacles.append((o, ob))
+            if o in drawn:
+                od = drawings[instances[o].member]
+                if od.screen is None:
+                    for tb in _member_pill_boxes(
+                        od, ob, said(o, snap_until), _beat_values(o, b_idx, snap_until), value_font, number_font,
+                    ):
+                        hard_obstacles.append((o, tb))
+
+        targeted_parts = frozenset(str(g_dk.part) for _, g_dk in guests_list if g_dk.part is not None)
+        host_text_obstacles: list[tuple[str, Box]] = []
+        if host_d.screen is None:
+            for tb in _host_own_text_boxes(
+                host_d,
+                host_box,
+                word_need.get(host_id, 0.0) > 0.0,
+                said(host_id, snap_until),
+                _beat_values(host_id, b_idx, snap_until),
+                value_font,
+                number_font,
+                skip_label_parts=targeted_parts,
+            ):
+                host_text_obstacles.append((host_id, tb))
+
+        def make_specs(eff: int) -> list[_GuestSpec]:
+            out_specs: list[_GuestSpec] = []
+            scale = eff / text_min
+            for g_id, g_dock in guests_list:
+                gd = drawings[instances[g_id].member]
+                ar = gd.box[3] / gd.box[2]
+                part_s = str(g_dock.part) if g_dock.part is not None else ""
+                pbox = _part_screen_box(host_d, part_s, host_box)
+                tcx, tcy = pbox[0] + pbox[2] / 2.0, pbox[1] + pbox[3] / 2.0
+                wn_g = word_need.get(g_id, 0.0)
+                g_part_words = said(g_id, snap_until)
+                g_vals = _beat_values(g_id, b_idx, snap_until)
+                mx, my = TIGHT_MARGIN
+                if wn_g > 0.0 or g_part_words:
+                    w_full = max(DOCK_MIN, need.get(g_id, DOCK_MIN))
+                else:
+                    w_full = max(DOCK_MIN, DOCK_FILL * min(pbox[2], pbox[3] / ar))
+                    w_full = min(w_full, float(WIDTH) - 2.0 * mx, (float(HEIGHT) - 2.0 * my) / ar)
+                if eff >= text_min:
+                    gw = w_full
+                elif wn_g > 0.0:
+                    gw = min(w_full, max(DOCK_MIN, wn_g * scale + 0.5))
+                else:
+                    gw = min(w_full, max(DOCK_MIN, w_full * scale))
+                gh = gw * ar
+                rel_ex = tuple(_member_pill_boxes(gd, (0.0, 0.0, gw, gh), g_part_words, g_vals, value_font, number_font))
+                out_specs.append(_GuestSpec(g_id, part_s, pbox, tcx, tcy, gw, gh, rel_ex))
+            return out_specs
+
+        def try_solve(
+            eff_seq: Sequence[int],
+            obs: Sequence[tuple[str, Box]],
+        ) -> tuple[dict[str, PosePoint], list[tuple[str, int]]] | None:
+            for eff in eff_seq:
+                specs = make_specs(eff)
+                for pad_try in (GUEST_PAD, 1.5):
+                    solved_g = _solve_host_guests_at_size(specs, host_box, obs, pad_try)
+                    if solved_g is not None:
+                        placed_map: dict[str, PosePoint] = {}
+                        sfs: list[tuple[str, int]] = []
+                        for sp, pp in zip(specs, solved_g):
+                            placed_map[sp.id] = pp
+                            wn_g = word_need.get(sp.id, 0.0)
+                            if wn_g > 0.0:
+                                actual_px = text_min * pp[2] / wn_g
+                                if actual_px < text_min - 0.5:
+                                    sfs.append((sp.id, max(TEXT_MIN, round(actual_px))))
+                        return placed_map, sfs
+            return None
+
+        eff_list = list(range(text_min, TEXT_MIN - 1, -1)) if allow_sf else [text_min]
+        if host_text_obstacles:
+            if (solved_with_host := try_solve(eff_list, [*hard_obstacles, *host_text_obstacles])) is not None:
+                return solved_with_host[0], solved_with_host[1], None
+        if (solved_hard := try_solve(eff_list, hard_obstacles)) is not None:
+            return solved_hard[0], solved_hard[1], None
+
+        # Failed against non-host obstacles (or frame edge). Identify culprit guest and blocker,
+        # and check whether scaling down to TEXT_MIN (34 px) would clear them or still fail.
+        fit_eff: int | None = None
+        if not allow_sf:
+            for e_try in range(text_min - 1, TEXT_MIN - 1, -1):
+                if try_solve([e_try], hard_obstacles) is not None:
+                    fit_eff = e_try
+                    break
+        diag_eff = text_min if fit_eff is not None else TEXT_MIN
+        diag_specs = make_specs(diag_eff)
+        culprit_g = diag_specs[-1]
+        cur_obs = list(hard_obstacles)
+        blocker_name: str | None = None
+        for sp in diag_specs:
+            spot = _find_guest_spot(sp.tcx, sp.tcy, host_box, sp.gw, sp.gh, sp.rel_extras, cur_obs, 1.5)
+            if spot is None:
+                culprit_g = sp
+                blocker_name = _first_guest_blocker(
+                    sp.tcx, sp.tcy, host_box, sp.gw, sp.gh, sp.rel_extras, cur_obs, host_id,
+                )
+                break
+            for b_ex in _guest_boxes_at(spot[0], spot[1], sp.gw, sp.gh, sp.rel_extras):
+                cur_obs.append((sp.id, b_ex))
+        dest_s = f"{host_id}.{culprit_g.part}" if culprit_g.part else host_id
+        if fit_eff is not None:
+            return None, [], (culprit_g.id, dest_s, blocker_name, fit_eff, False)
+        return None, [], (culprit_g.id, dest_s, blocker_name, TEXT_MIN, True)
+
+    def _guest_refusal(line_no: int, b_idx: int, err: _GuestError) -> story.Refusal:
+        g_id, dest_s, blocker, size_px, tried_to_min = err
+        beat_label = f'beat {b_idx + 1} ("{chapter.beats[b_idx]}")' if b_idx < len(chapter.beats) and chapter.beats[b_idx] else f"beat {b_idx + 1}"
+        if blocker is not None and blocker != "":
+            detail = (
+                f"cannot fit clear even at {size_px} px"
+                if tried_to_min
+                else f"cannot fit clear at {text_min} px; would need {size_px} px"
+            )
+            msg = (
+                f"{beat_label}: `{g_id}` resting on `{dest_s}` overlaps `{blocker}` "
+                f"({detail}): make `{blocker}` leave with `> {blocker}.exit` first "
+                f"(or move `{g_id}` to another beat)."
+            )
+        else:
+            detail = f"even at {size_px} px" if tried_to_min else f"at {text_min} px (would need {size_px} px)"
+            msg = (
+                f"{beat_label}: `{g_id}` resting on `{dest_s}` cannot fit inside the frame {detail}: "
+                f"put fewer members on screen at once (make another member leave with `.exit` first) or use shorter words."
+            )
+        return story.Refusal(line_no, msg, "unreadable_text")
+
+    def _beat_host_guest_needs(b_idx: int, start_t: float, until_t: float) -> dict[str, float]:
+        """Max guest word_need per host for guests resting on or moving to that host during [start_t, until_t]."""
+        out_hn: dict[str, float] = {}
+        for o, q in pos.items():
+            if q[3] is not None and (o, q[3]) not in touch:
+                h_id = str(q[3].host)
+                out_hn[h_id] = max(out_hn.get(h_id, 0.0), word_need.get(o, 0.0))
+        for k_s, chg in changes:
+            if chapter.sentences[k_s].beat != b_idx:
+                continue
+            _, mv_t1 = onset[id(chg)]
+            if mv_t1 < start_t - EPS or mv_t1 > until_t + EPS:
+                continue
+            match chg:
+                case direction.Move(who=who, to=to):
+                    match to:
+                        case direction.Target() as to_dk:
+                            dk = chain.get(id(chg), to_dk)
+                            who_s = str(who)
+                            if (who_s, dk) not in touch:
+                                h_id = str(dk.host)
+                                out_hn[h_id] = max(out_hn.get(h_id, 0.0), word_need.get(who_s, 0.0))
+                        case direction.Home():
+                            pass
+                        case _ as never:
+                            assert_never(never)
+                case (
+                    direction.Pose()
+                    | direction.Light()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
+        return out_hn
+
+    def _guests_fit_in_layout(
+        cand_places: dict[str, Box],
+        b_idx: int,
+        start_t: float,
+        until_t: float,
+        *,
+        allow_sf: bool,
+    ) -> _GuestError | None:
+        """Simulate resting guest sets across [start_t, until_t] for `cand_places`; return first failure or None."""
+        sim_dock: dict[str, direction.Target | None] = {
+            o: q[3] for o, q in pos.items() if q[3] is not None and (o, q[3]) not in touch
+        }
+
+        def check_snapshot(t_check: float) -> _GuestError | None:
+            by_host: dict[str, list[tuple[str, direction.Target]]] = {}
+            docked_now: set[str] = set()
+            for o in actors:
+                dk = sim_dock.get(o)
+                if dk is None:
+                    continue
+                if leave[o] <= t_check + EPS or _is_away_at(o, t_check):
+                    continue
+                h_id = str(dk.host)
+                if h_id in cand_places:
+                    by_host.setdefault(h_id, []).append((o, dk))
+                    docked_now.add(o)
+            if not by_host:
+                return None
+            boxes_snap = {
+                o: ob for o, ob in cand_places.items()
+                if o not in docked_now and leave[o] > t_check + EPS and not _is_away_at(o, t_check)
+            }
+            for h_id, g_list in by_host.items():
+                placed_g, _, err_g = _place_host_guests_48(
+                    h_id, cand_places[h_id], g_list, boxes_snap, b_idx, t_check, beat_out[b_idx], allow_sf=allow_sf,
+                )
+                if placed_g is None and err_g is not None:
+                    return err_g
+            return None
+
+        # Gather moves in this beat within [start_t, until_t]
+        beat_moves: list[tuple[float, direction.Move]] = []
+        for k_s, chg in changes:
+            if chapter.sentences[k_s].beat != b_idx:
+                continue
+            _, mv_t1 = onset[id(chg)]
+            if mv_t1 < start_t - EPS or mv_t1 > until_t + EPS:
+                continue
+            match chg:
+                case direction.Move() as mv:
+                    beat_moves.append((mv_t1, mv))
+                case (
+                    direction.Pose()
+                    | direction.Light()
+                    | direction.Link()
+                    | direction.Exit()
+                    | direction.Type()
+                    | direction.Mark()
+                    | direction.Hold()
+                    | direction.Show()
+                    | direction.Hide()
+                    | direction.Dim()
+                    | direction.LightInDiagram()
+                    | direction.Draw()
+                    | direction.MoveInDiagram()
+                    | direction.Tint()
+                    | direction.Write()
+                ):
+                    pass
+                case _ as never:
+                    assert_never(never)
+
+        # Apply any -> home moves that land right at start_t before checking initial snapshot
+        idx_mv = 0
+        while idx_mv < len(beat_moves) and beat_moves[idx_mv][0] <= start_t + EPS:
+            mv = beat_moves[idx_mv][1]
+            match mv.to:
+                case direction.Home():
+                    sim_dock.pop(str(mv.who), None)
+                case direction.Target() as to_dk:
+                    dk = chain.get(id(mv), to_dk)
+                    if (str(mv.who), dk) not in touch:
+                        sim_dock[str(mv.who)] = dk
+                case _ as never:
+                    assert_never(never)
+            idx_mv += 1
+        if (err0 := check_snapshot(start_t)) is not None:
+            return err0
+        for mv_t1, mv in beat_moves[idx_mv:]:
+            match mv.to:
+                case direction.Home():
+                    sim_dock.pop(str(mv.who), None)
+                case direction.Target() as to_dk:
+                    dk = chain.get(id(mv), to_dk)
+                    if (str(mv.who), dk) not in touch:
+                        sim_dock[str(mv.who)] = dk
+                case _ as never:
+                    assert_never(never)
+            if (err_m := check_snapshot(mv_t1)) is not None:
+                return err_m
+        return None
+
     shortfalls_by_key: dict[tuple[int, str], Shortfall] = {}
 
     def _record_shortfall(beat_num: int, member_id: str, size_px: int, reason: str) -> None:
@@ -2017,14 +3056,20 @@ def _stage_base(
         w = {a: d_target for a, d_target in waits.items() if a in here and first_beat[a] == b}
         places: dict[str, Box] = {}
         hneeds = host_needs(beat_out[b]) if text_min > TEXT_MIN else {}
+        extra_v = _extra_vroom_for(beat_out[b]) if text_min > TEXT_MIN else None
         beat_named_b = beat_named_map.get(b, set())
+        check_until = beat_out[b]
         for _ in range(2):
             crowded: list[bool] = []
-            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances, text_min=text_min)) is None:
+            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances, text_min=text_min, extra_vroom=extra_v)) is None:
                 w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
             places = solved
             if text_min > TEXT_MIN:
-                is_crowded = bool(crowded) or _fit_problem(here, places, hneeds) is not None
+                is_crowded = (
+                    bool(crowded)
+                    or _fit_problem(here, places, hneeds) is not None
+                    or _guests_fit_in_layout(places, b, start, check_until, allow_sf=False) is not None
+                )
                 out_actors = [
                     a for a in here
                     if is_crowded and a not in beat_named_b and a not in w
@@ -2054,8 +3099,48 @@ def _stage_base(
             # Never shrink text under text_min when strict; with allow_shortfall, lay out as near
             # to text_min as fits (down to TEXT_MIN = 34), never overlapping/clipping/out of frame.
             prob = _fit_problem(here, places, hneeds)
-            if prob is not None and allow_shortfall:
-                def _try_eff(eff: int, *, include_hosts: bool) -> dict[str, Box] | None:
+            guest_prob = (
+                _guests_fit_in_layout(places, b, start, check_until, allow_sf=allow_shortfall)
+                if prob is None
+                else None
+            )
+            if prob is None and guest_prob is not None:
+                host_guest_needs_48 = _beat_host_guest_needs(b, start, check_until)
+                if host_guest_needs_48:
+                    boost_need: dict[str, float] = dict(needs(beat_out[b], focus))
+                    for h_a, gn_a in host_guest_needs_48.items():
+                        if gn_a > 0.0:
+                            boost_need[h_a] = max(boost_need.get(h_a, 0.0), gn_a)
+                    w_boost = dict(w)
+                    c_boost: list[bool] = []
+                    solved_boost: dict[str, Box] | None = None
+                    while (
+                        solved_boost := _layout(
+                            here, plan, drawings, boost_need, w_boost, home_time, valued, c_boost,
+                            instances, text_min=text_min, code_min=text_min, use_tight=True, extra_vroom=extra_v,
+                        )
+                    ) is None:
+                        if not w_boost:
+                            break
+                        w_boost.pop(next(iter(w_boost)))
+                        c_boost.clear()
+                    if (
+                        solved_boost is not None
+                        and _fit_problem(here, solved_boost, hneeds) is None
+                        and _guests_fit_in_layout(solved_boost, b, start, check_until, allow_sf=allow_shortfall) is None
+                    ):
+                        places = solved_boost
+                        guest_prob = None
+            if (prob is not None or guest_prob is not None) and allow_shortfall:
+                host_guest_needs = _beat_host_guest_needs(b, start, check_until)
+                last_guest_err: list[_GuestError] = []
+
+                def _try_eff(
+                    eff: int,
+                    *,
+                    include_hosts: bool,
+                    boost_guests: bool = False,
+                ) -> dict[str, Box] | None:
                     scale = eff / text_min
                     cand_need: dict[str, float] = {}
                     for a in drawn:
@@ -2074,13 +3159,17 @@ def _stage_base(
                                 hn_a = hneeds.get(a, 0.0)
                                 if hn_a > 0.0:
                                     base_w = max(base_w, hn_a)
+                            if boost_guests:
+                                gn_a = host_guest_needs.get(a, 0.0)
+                                if gn_a > 0.0:
+                                    base_w = max(base_w, gn_a * scale)
                             cand_need[a] = base_w
                     w_try = dict(w)
                     c_flag: list[bool] = []
                     while (
                         solved_eff := _layout(
                             here, plan, drawings, cand_need, w_try, home_time, valued, c_flag,
-                            instances, text_min=text_min, code_min=eff, use_tight=True,
+                            instances, text_min=text_min, code_min=eff, use_tight=True, extra_vroom=extra_v,
                         )
                     ) is None:
                         if not w_try:
@@ -2098,6 +3187,9 @@ def _stage_base(
                             wn_a = word_need.get(a, 0.0)
                             if wn_a > 0.0 and text_min * solved_eff[a][2] / wn_a < TEXT_MIN - 0.25:
                                 return None
+                    if (g_err := _guests_fit_in_layout(solved_eff, b, start, check_until, allow_sf=True)) is not None:
+                        last_guest_err.append(g_err)
+                        return None
                     return solved_eff
 
                 fallback_places: dict[str, Box] | None = None
@@ -2105,14 +3197,25 @@ def _stage_base(
                     if (cand_p := _try_eff(eff_try, include_hosts=True)) is not None:
                         fallback_places = cand_p
                         break
-                if fallback_places is None and any(hneeds.get(a, 0.0) > 0.0 for a in here):
+                if fallback_places is None and (
+                    any(hneeds.get(a, 0.0) > 0.0 for a in here) or guest_prob is not None
+                ):
                     for eff_try in range(text_min, TEXT_MIN - 1, -1):
-                        if (cand_p := _try_eff(eff_try, include_hosts=False)) is not None:
+                        if host_guest_needs and (
+                            cand_p := _try_eff(eff_try, include_hosts=False, boost_guests=True)
+                        ) is not None:
+                            fallback_places = cand_p
+                            break
+                        if (cand_p := _try_eff(eff_try, include_hosts=False, boost_guests=False)) is not None:
                             fallback_places = cand_p
                             break
                 if fallback_places is not None:
                     places = fallback_places
                     prob = None
+                    guest_prob = None
+                elif last_guest_err:
+                    prob = None
+                    guest_prob = last_guest_err[-1]
             if prob is not None:
                 kind, culprit = prob
                 beat_label = f'beat {b + 1} ("{chapter.beats[b]}")' if b < len(chapter.beats) and chapter.beats[b] else f"beat {b + 1}"
@@ -2200,6 +3303,8 @@ def _stage_base(
                     f"or use shorter words.",
                     "unreadable_text",
                 )
+            if guest_prob is not None:
+                raise _guest_refusal(b + 1, b, guest_prob)
         if settle and all(abs(p[2] / homes[a][2] - 1) < SETTLE and abs(p[0] + p[2] / 2 - homes[a][0] - homes[a][2] / 2)
                           < SETTLE * WIDTH / 4 for a, p in places.items() if a in homes):
             return  # neither larger nor nearer the middle: moving would be motion for nothing
@@ -2230,19 +3335,129 @@ def _stage_base(
                                 sz,
                                 f"{beat_label}: `{a}` words set at {sz} px (under {text_min} px)",
                             )
-        for a, p in places.items():
-            new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
-            if a in pos and pos[a][3] is not None:  # resting in another, home later in this beat: a cell is kept to come back to
+        if text_min <= TEXT_MIN:
+            for a, p in places.items():
+                new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
+                if a in pos and pos[a][3] is not None:  # resting in another, home later in this beat: a cell is kept to come back to
+                    homes[a] = p
+                    continue
+                if a in pos and homes[a] != p:
+                    prev_pos = (pos[a][0], pos[a][1], pos[a][2])
+                    tr[a].moves.append(Move(t0, t1, prev_pos, new))
+                    carry(a, prev_pos, new, t0, t1)
+                if a not in pos or homes[a] != p:
+                    pos[a] = (new[0], new[1], new[2], None)
                 homes[a] = p
-                continue
-            if a in pos and homes[a] != p:
-                prev_pos = (pos[a][0], pos[a][1], pos[a][2])
-                tr[a].moves.append(Move(t0, t1, prev_pos, new))
-                carry(a, prev_pos, new, t0, t1)
-            if a not in pos or homes[a] != p:
-                pos[a] = (new[0], new[1], new[2], None)
-            homes[a] = p
-            first_home.setdefault(a, p)
+                first_home.setdefault(a, p)
+        else:
+            def _carry_touches(host_a: str, old_p: PosePoint, new_p: PosePoint) -> None:
+                for o_t, q_t in list(pos.items()):
+                    q_dk = q_t[3]
+                    if q_dk is not None and str(q_dk.host) == host_a and (o_t, q_dk) in touch:
+                        nq_t = rest(o_t, q_dk, new_p)
+                        tr[o_t].moves.append(Move(t0, t1, (q_t[0], q_t[1], q_t[2]), nq_t, str(q_dk), q_dk))
+                        pos[o_t] = (nq_t[0], nq_t[1], nq_t[2], q_dk)
+                        _carry_touches(o_t, (q_t[0], q_t[1], q_t[2]), nq_t)
+
+            moved_hosts: list[tuple[str, PosePoint, PosePoint]] = []
+            for a, p in places.items():
+                new = (p[0] + p[2] / 2, p[1] + p[3] / 2, p[2])
+                if a in pos and pos[a][3] is not None:
+                    homes[a] = p
+                    continue
+                if a in pos and homes[a] != p:
+                    prev_pos = (pos[a][0], pos[a][1], pos[a][2])
+                    tr[a].moves.append(Move(t0, t1, prev_pos, new))
+                    moved_hosts.append((a, prev_pos, new))
+                if a not in pos or homes[a] != p:
+                    pos[a] = (new[0], new[1], new[2], None)
+                homes[a] = p
+                first_home.setdefault(a, p)
+
+            for h_a, old_p, new_p in moved_hosts:
+                _carry_touches(h_a, old_p, new_p)
+
+            # Re-place any resting non-touch guests on hosts in `places` against the full updated stage.
+            def _is_home_move_of(chg_m: direction.Direction, who_s: str) -> bool:
+                match chg_m:
+                    case direction.Move(who=w_m, to=to_m):
+                        if str(w_m) != who_s:
+                            return False
+                        match to_m:
+                            case direction.Home():
+                                return True
+                            case direction.Target():
+                                return False
+                            case _ as never:
+                                assert_never(never)
+                    case (
+                        direction.Pose()
+                        | direction.Light()
+                        | direction.Link()
+                        | direction.Exit()
+                        | direction.Type()
+                        | direction.Mark()
+                        | direction.Hold()
+                        | direction.Show()
+                        | direction.Hide()
+                        | direction.Dim()
+                        | direction.LightInDiagram()
+                        | direction.Draw()
+                        | direction.MoveInDiagram()
+                        | direction.Tint()
+                        | direction.Write()
+                    ):
+                        return False
+                    case _ as never:
+                        assert_never(never)
+
+            beat_label_r = f'beat {b + 1} ("{chapter.beats[b]}")' if b < len(chapter.beats) and chapter.beats[b] else f"beat {b + 1}"
+            for h_id in places:
+                g_list = _active_guests_on(h_id, start)
+                if not g_list:
+                    continue
+                # Skip guests that immediately return home at `start` (their -> home move is about to run)
+                g_stay = [
+                    (g_o, g_dk) for g_o, g_dk in g_list
+                    if not any(
+                        chapter.sentences[k_s].beat == b
+                        and onset[id(chg)][1] <= start + EPS
+                        and _is_home_move_of(chg, g_o)
+                        for k_s, chg in changes
+                    )
+                ]
+                if not g_stay:
+                    continue
+                cur_boxes: dict[str, Box] = {
+                    o_b: _pos_to_box(o_b, (q_b[0], q_b[1], q_b[2]))
+                    for o_b, q_b in pos.items()
+                    if leave[o_b] > start + EPS and not _is_away_at(o_b, start)
+                }
+                cur_boxes[h_id] = places[h_id]
+                placed_g, g_sfs, err_g = _place_host_guests_48(
+                    h_id, places[h_id], g_stay, cur_boxes, b, start, beat_out[b], allow_sf=allow_shortfall,
+                )
+                if placed_g is None:
+                    assert err_g is not None
+                    raise _guest_refusal(b + 1, b, err_g)
+                for g_sf_id, g_sf_sz in g_sfs:
+                    _record_shortfall(
+                        b + 1,
+                        g_sf_id,
+                        g_sf_sz,
+                        f"{beat_label_r}: `{g_sf_id}` resting words set at {g_sf_sz} px (under {text_min} px)",
+                    )
+                for g_o, g_dk in g_stay:
+                    new_gp = placed_g[g_o]
+                    prev_gp = (pos[g_o][0], pos[g_o][1], pos[g_o][2])
+                    if (
+                        abs(prev_gp[0] - new_gp[0]) > 0.5
+                        or abs(prev_gp[1] - new_gp[1]) > 0.5
+                        or abs(prev_gp[2] - new_gp[2]) > 0.5
+                    ):
+                        tr[g_o].moves.append(Move(t0, t1, prev_gp, new_gp, str(g_dk), g_dk))
+                    pos[g_o] = (new_gp[0], new_gp[1], new_gp[2], g_dk)
+                    _carry_touches(g_o, prev_gp, new_gp)
 
     # A beat is framed for who is on stage so far, and framed again when a sentence brings someone new:
     # what is there first is large while it is alone, and makes room as the others arrive.
@@ -2282,6 +3497,8 @@ def _stage_base(
             t0, t1 = onset[id(c)]
             now.update(_named(c))
             val = ""
+            val_typeset = False
+            typed_done: float | None = None
             match c:
                 case direction.Pose(who=who, pose=pose, value=value):
                     who_id = str(who)
@@ -2304,6 +3521,7 @@ def _stage_base(
                     who_id = str(who)
                     me = tr[who_id]
                     typeset = drawings[who.member].screen is not None
+                    val_typeset = typeset
                     if typeset and value:  # typed into the field, and it stays there
                         me.fills.append((wait(value, t0), str(part), value))
                     early = bool(value) and not typeset and wait(value, t0) > t0
@@ -2320,9 +3538,43 @@ def _stage_base(
                     cur_pos = (pos[who_id][0], pos[who_id][1], pos[who_id][2])
                     match to:
                         case direction.Home():
+                            prev_host_dk = pos[who_id][3]
                             b = (hx + hw / 2, hy + hh / 2, hw)
                             me.moves.append(Move(t0, t1, cur_pos, b))
                             pos[who_id] = (b[0], b[1], b[2], None)
+                            if text_min > TEXT_MIN and prev_host_dk is not None and (who_id, prev_host_dk) not in touch:
+                                prev_h = str(prev_host_dk.host)
+                                rem_g = _active_guests_on(prev_h, t1)
+                                if rem_g and prev_h in pos:
+                                    hb_prev = _pos_to_box(prev_h, (pos[prev_h][0], pos[prev_h][1], pos[prev_h][2]))
+                                    cur_boxes_h: dict[str, Box] = {
+                                        o_b: _pos_to_box(o_b, (q_b[0], q_b[1], q_b[2]))
+                                        for o_b, q_b in pos.items()
+                                        if leave[o_b] > t1 + EPS and not _is_away_at(o_b, t1)
+                                    }
+                                    placed_rem, rem_sfs, _ = _place_host_guests_48(
+                                        prev_h, hb_prev, rem_g, cur_boxes_h, s.beat, t1, beat_out[s.beat],
+                                        allow_sf=allow_shortfall,
+                                    )
+                                    if placed_rem is not None:
+                                        beat_label_h = f'beat {s.beat + 1} ("{chapter.beats[s.beat]}")' if s.beat < len(chapter.beats) and chapter.beats[s.beat] else f"beat {s.beat + 1}"
+                                        for g_sf_id, g_sf_sz in rem_sfs:
+                                            _record_shortfall(
+                                                s.beat + 1,
+                                                g_sf_id,
+                                                g_sf_sz,
+                                                f"{beat_label_h}: `{g_sf_id}` resting words set at {g_sf_sz} px (under {text_min} px)",
+                                            )
+                                        for g_o, g_dk in rem_g:
+                                            new_gp = placed_rem[g_o]
+                                            prev_gp = (pos[g_o][0], pos[g_o][1], pos[g_o][2])
+                                            if (
+                                                abs(prev_gp[0] - new_gp[0]) > 0.5
+                                                or abs(prev_gp[1] - new_gp[1]) > 0.5
+                                                or abs(prev_gp[2] - new_gp[2]) > 0.5
+                                            ):
+                                                tr[g_o].moves.append(Move(t0, t1, prev_gp, new_gp, str(g_dk), g_dk))
+                                            pos[g_o] = (new_gp[0], new_gp[1], new_gp[2], g_dk)
                             label = f"{who_id}.home"
                         case direction.Target() as to_dock:
                             dock = chain.get(id(c), to_dock)
@@ -2332,9 +3584,56 @@ def _stage_base(
                                 if host in pos
                                 else (homes[host][0] + homes[host][2] / 2, homes[host][1] + homes[host][3] / 2, homes[host][2])
                             )
-                            b = rest(who_id, dock, hp)
-                            me.moves.append(Move(t0, t1, cur_pos, b, str(dock), dock))
-                            pos[who_id] = (b[0], b[1], b[2], dock)
+                            if text_min > TEXT_MIN and (who_id, dock) not in touch:
+                                host_box_m = _pos_to_box(host, hp)
+                                prev_guests = [
+                                    (g_o, g_dk) for g_o, g_dk in _active_guests_on(host, t1) if g_o != who_id
+                                ]
+                                guests_now = [*prev_guests, (who_id, dock)]
+                                cur_boxes_m: dict[str, Box] = {
+                                    o_b: _pos_to_box(o_b, (q_b[0], q_b[1], q_b[2]))
+                                    for o_b, q_b in pos.items()
+                                    if o_b != who_id and leave[o_b] > t1 + EPS and not _is_away_at(o_b, t1)
+                                }
+                                cur_boxes_m[host] = host_box_m
+                                placed_m, m_sfs, err_m = _place_host_guests_48(
+                                    host, host_box_m, guests_now, cur_boxes_m, s.beat, t1, beat_out[s.beat],
+                                    allow_sf=allow_shortfall,
+                                )
+                                if placed_m is None:
+                                    assert err_m is not None
+                                    raise _guest_refusal(k + 1, s.beat, err_m)
+                                beat_label_m = f'beat {s.beat + 1} ("{chapter.beats[s.beat]}")' if s.beat < len(chapter.beats) and chapter.beats[s.beat] else f"beat {s.beat + 1}"
+                                for g_sf_id, g_sf_sz in m_sfs:
+                                    _record_shortfall(
+                                        s.beat + 1,
+                                        g_sf_id,
+                                        g_sf_sz,
+                                        f"{beat_label_m}: `{g_sf_id}` resting words set at {g_sf_sz} px (under {text_min} px)",
+                                    )
+                                b = placed_m[who_id]
+                                me.moves.append(Move(t0, t1, cur_pos, b, str(dock), dock))
+                                pos[who_id] = (b[0], b[1], b[2], dock)
+                                for g_o, g_dk in prev_guests:
+                                    new_gp = placed_m[g_o]
+                                    prev_gp = (pos[g_o][0], pos[g_o][1], pos[g_o][2])
+                                    if (
+                                        abs(prev_gp[0] - new_gp[0]) > 0.5
+                                        or abs(prev_gp[1] - new_gp[1]) > 0.5
+                                        or abs(prev_gp[2] - new_gp[2]) > 0.5
+                                    ):
+                                        tr[g_o].moves.append(Move(t0, t1, prev_gp, new_gp, str(g_dk), g_dk))
+                                    pos[g_o] = (new_gp[0], new_gp[1], new_gp[2], g_dk)
+                                    for o_t, q_t in list(pos.items()):
+                                        q_tdk = q_t[3]
+                                        if q_tdk is not None and str(q_tdk.host) == g_o and (o_t, q_tdk) in touch:
+                                            nq_t = rest(o_t, q_tdk, new_gp)
+                                            tr[o_t].moves.append(Move(t0, t1, (q_t[0], q_t[1], q_t[2]), nq_t, str(q_tdk), q_tdk))
+                                            pos[o_t] = (nq_t[0], nq_t[1], nq_t[2], q_tdk)
+                            else:
+                                b = rest(who_id, dock, hp)
+                                me.moves.append(Move(t0, t1, cur_pos, b, str(dock), dock))
+                                pos[who_id] = (b[0], b[1], b[2], dock)
                             label = f"{who_id}.{to_dock}"
                         case _ as never:
                             assert_never(never)
@@ -2361,6 +3660,7 @@ def _stage_base(
                     me.typed = typed_now
                     # the last of its characters shows on this frame, however far past its sentence
                     done = (max(typed_now[r][-1] for r in range(first_line - 1, last_line) if typed_now[r]) + 1) / FPS
+                    typed_done = done
                     label = f"{who_id}.type {written}"
                 case direction.Mark(who=who, line=line_num, written=written):
                     who_id = str(who)
@@ -2389,13 +3689,25 @@ def _stage_base(
                     label = ""
                 case _ as never:
                     assert_never(never)
-            if val and wait(val, t0) <= spans[k][1]:
-                done = max(done, wait(val, t0) + max(FADE, TYPE_FIELD))
+            val_w = wait(val, t0) if val else None
+            if val_w is not None and val_w <= spans[k][1]:
+                done = max(done, val_w + max(FADE, TYPE_FIELD))
+            cue_done = direction_landing(
+                c, t0, t1, typed_done=typed_done, val_wait=val_w, sent_end=spans[k][1],
+            )
+            if cue_done is not None:
+                cues_by_sent[k].append(cue_done)
+            if val_w is not None and spans[k][1] < val_w < beat_end:
+                reveal_dur = TYPE_FIELD if val_typeset else FADE
+                for j in range(k + 1, len(spans)):
+                    if spans[j][0] - EPS <= val_w <= spans[j][1] + EPS:
+                        cues_by_sent[j].append(val_w + reveal_dur)
+                        break
             landed[k] = max(landed[k], done)
             if done > last_change[k][0]:  # what the sentence wrote that lands last, for lint's `late`
                 last_change[k] = (done, label)
-            if val and wait(val, t0) <= spans[k][1]:  # one waiting for a later sentence's term is that one's
-                started[k] = max(started[k], wait(val, t0))
+            if val_w is not None and val_w <= spans[k][1]:  # one waiting for a later sentence's term is that one's
+                started[k] = max(started[k], val_w)
         last = k + 1 == len(chapter.sentences) or chapter.sentences[k + 1].beat != s.beat
         if last and k in docks:  # the beat's last arrival left a place: what is left grows into it for the rest
             t0 = move_end[k] + LAND
@@ -2476,6 +3788,7 @@ def _stage_base(
         tuple(zip(landed, begun, started, last_change)),
         text_min=text_min,
         shortfalls=tuple(sorted(shortfalls_by_key.values())),
+        cues=tuple(tuple(cs) for cs in cues_by_sent),
     )
     if text_min > TEXT_MIN:
         _check_48px_layout(tl, drawings)

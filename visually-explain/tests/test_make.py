@@ -10,7 +10,7 @@ import time
 import numpy as np
 import pytest
 
-from film import cast, folder, make, sound, story, words, writers
+from film import cast, folder, looker, make, sound, story, words, writers
 from film.pictures import frames, stage
 from test_story import HASH_PLAN
 
@@ -47,6 +47,8 @@ class Film:
         mp.setattr(frames, "encode_audio", lambda samples, out: out.write_bytes(b"aac"))
         mp.setattr(frames, "join", self.join)
         mp.setattr(sound, "track", lambda tl, spoken: (np.zeros(frames.frame_count(tl) * 800, np.float32),) * 2)
+        mp.setattr(looker, "look_chapter", lambda *a, **k: pytest.fail("look_chapter must not start in test_make"))
+        mp.setattr(looker, "listen_chapter", lambda *a, **k: pytest.fail("listen_chapter must not start in test_make"))
 
     def note(self, what):
         with self.lock:
@@ -444,7 +446,7 @@ def test_make_reaches_renders_film_when_later_chapter_grows_a_shared_window(monk
     # Clean render on a text-only copy produces the exact same files and cache keys
     clean = tmp_path / "clean"
     clean.mkdir()
-    for name in ("plan.txt", "ch1.txt", "ch2.txt", "request.txt"):
+    for name in ("plan.txt", "ch1.txt", "ch2.txt", "request.txt", "floor.txt"):  # floor.txt is part of a film's text since the 48 px floor
         (clean / name).write_text((made / name).read_text())
     run(make.render(clean), capsys)
     for name in ("ch1.mp4", "ch2.mp4", "film.mp4", "film.json", ".cache/ch1.from", ".cache/ch2.from"):
