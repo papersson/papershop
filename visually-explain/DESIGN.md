@@ -147,8 +147,10 @@ to 214 words and were refused), and a chapter introduces at most six terms, the 
   the member's standing name (`story.standing_name`): quote only the member's own on-screen words, never
   a term being described. Its drawing must include a `label` box (`cast.parse_drawing` refuses a missing
   `label` with `missing_part`), and the label shows the standing name from first appearance for as long
-  as the member stays, with any written value beside it rather than replacing it. If a C line quotes
-  more than one phrase, the first non-empty quoted phrase is the standing name. In a 48 px film, a
+  as the member stays, with any written value beside it rather than replacing it. When `on_disk=False`,
+  `story.parse_plan` refuses (`quoted_contents`, combined across all offending C lines) a C line that
+  quotes more than one non-empty phrase; on disk (`on_disk=True`), the first non-empty quoted phrase is
+  the standing name. In a 48 px film, a
   member with standing words is never laid out smaller than its words need: the stage decides the
   effective size class, raising `small` to `medium` (over 9 characters) or `wide` (over 17 characters)
   automatically; only when no class fits (over 33 characters) is the plan refused (`unreadable_text`).

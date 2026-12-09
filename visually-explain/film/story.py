@@ -67,13 +67,19 @@ def words_part(part: str) -> bool:
     return part in WORDS_PARTS or any(part.endswith(f"_{w}") for w in WORDS_PARTS)
 
 
+def _quoted_phrases(stands_for: str) -> tuple[str, ...]:
+    """Every non-empty quoted phrase in a cast member's description."""
+    return tuple(
+        phrase
+        for m in _QUOTED.finditer(stands_for)
+        if (phrase := str(m.group(0))[1:-1].strip())
+    )
+
+
 def standing_name(member: Member) -> str:
     """The first quoted phrase in a cast member's description, or '' when it quotes nothing."""
-    for m in _QUOTED.finditer(member.stands_for):
-        phrase = str(m.group(0))[1:-1].strip()
-        if phrase:
-            return phrase
-    return ""
+    phrases = _quoted_phrases(member.stands_for)
+    return phrases[0] if phrases else ""
 
 
 def redundant_value(value: str, displayed_name: str) -> bool:
@@ -176,6 +182,7 @@ REFUSAL_IDS: dict[str, str] = {
     "outside_canvas": "A drawing shape, label, or diagram text extends outside its canvas or frame.",
     "overfull": "A beat, window, drawing, diagram, or light direction exceeds its item or density limit.",
     "part_pose_clash": "A cast member declares the same name as both a part and a pose.",
+    "quoted_contents": "A cast line quotes more than one phrase in its description.",
     "sentence_too_long": "A sentence exceeds the maximum word count.",
     "title_card_too_long": "A title card exceeds the word or pixel width limit.",
     "too_few_members": "The plan declares fewer cast members than the minimum.",
@@ -391,9 +398,9 @@ def parse_plan(
 ) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused.
-    `on_disk=True` skips `unquoted_words` so existing plans already on disk keep loading."""
+    `on_disk=True` skips `unquoted_words` and `quoted_contents` so existing plans already on disk keep loading."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
-    unquoted: list[Refusal] = []
+    c_refusals: list[Refusal] = []
     lines = text.splitlines()
 
     def word_id(k: int, mid: str) -> None:
@@ -449,9 +456,21 @@ def parse_plan(
             if f[4] not in SIZES:
                 raise Refusal(k, f"size {f[4]!r} is not one of {', '.join(SIZES)}", "unknown_size")
             member_cand = Member(cid, f[1], parts, poses, f[4])
-            if text_min is not None:
+            phrases = _quoted_phrases(f[1])
+            if not on_disk and len(phrases) > 1:
+                c_refusals.append(
+                    Refusal(
+                        k,
+                        f"`{cid}` quotes {len(phrases)} phrases: quote only the words the member itself always "
+                        f"shows (its name or text); what its parts hold is written by the chapters as values, "
+                        f"e.g. `> {cid}.{parts[0]} ({phrases[0]})`, and belongs in the X line.",
+                        "quoted_contents",
+                    )
+                )
+            elif text_min is not None:
                 from .pictures import stage as stage_
-                if text_min > stage_.TEXT_MIN and (standing := standing_name(member_cand)):
+                if text_min > stage_.TEXT_MIN and phrases:
+                    standing = phrases[0]
                     raised = stage_.size_for_words(f[4], standing, text_min)
                     if raised is None:
                         max_chars = stage_.max_standing_chars(text_min)
@@ -462,9 +481,9 @@ def parse_plan(
                             "unreadable_text",
                         )
                     member_cand = Member(cid, f[1], parts, poses, raised)
-            if not on_disk and not standing_name(member_cand):
+            if not on_disk and not phrases:
                 if (wpart := next((p for p in parts if words_part(p)), None)) is not None:
-                    unquoted.append(
+                    c_refusals.append(
                         Refusal(
                             k,
                             f'`{cid}` has a part `{wpart}` and quotes no words: write them in its description, '
@@ -559,8 +578,8 @@ def parse_plan(
                                           f"{a!r} too; keep one, or name one another way", "nested_term")
     if len(heads) != chapters:
         raise Refusal(len(lines), f"{len(heads)} H lines; this film has {chapters} chapter(s), one H line each", "wrong_chapter_count")
-    if unquoted:
-        raise Refusal.combine(unquoted)
+    if c_refusals:
+        raise Refusal.combine(c_refusals)
     return Plan(one["T"], one["R"], one["X"], one["L"], cast, code, tuple(heads), screens, figures, tuple(one.get("E", ())))
 
 

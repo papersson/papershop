@@ -2411,6 +2411,110 @@ H 2 Search ranks documents by cosine similarity. | cosine similarity, nearest ne
         story.parse_plan(raw, chapters, svgs)
 
 
+def test_t7_quoted_contents_plan_validation_and_all_fixture_plans_pass() -> None:
+    """Brief T7 items 1 & 5:
+    1. A C line with more than one quoted phrase is refused with `quoted_contents` (in `REFUSAL_IDS`),
+       naming the member, quote count, and an example value direction.
+    2. Both films-3/hash-table C lines (`list` with 4 quotes, `table` with 3 quotes) are refused
+       together and individually; `on_disk=True` still loads historical plans.
+    3. With one quoted phrase or none, both C lines pass.
+    4. Every fixture plan (`tests/fixtures/*/plan.txt`, `incremental/fixtures/*/plan.txt`) still passes."""
+    assert "quoted_contents" in story.REFUSAL_IDS
+    assert story.REFUSAL_IDS["quoted_contents"].endswith(".")
+
+    bad_list = (
+        'C list | the slow way, a row of four plain boxes "cat", "pig", "emu", "dog" in that order '
+        "| first_box, second_box, third_box, fourth_box | scanning, found | medium"
+    )
+    bad_table = (
+        'C table | the hash table, a row of eight plain boxes numbered 0 to 7, holding "cat, pig" in slot 0, '
+        '"dog" in slot 2 and "emu" in slot 7, the rest empty '
+        "| slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | filled, slot_lit, chained | wide"
+    )
+    films3_plan = (
+        "T How a hash table finds a key without looking at every entry\n"
+        "R A hash function turns the key into a slot number, so a lookup opens that one slot.\n"
+        "X Hash function mod 8: cat=0, dog=2, emu=7, pig=0. Slot 0 holds cat and pig, slot 2 dog, slot 7 emu.\n"
+        "L | technical, thin-lined\n"
+        'C key | the key being looked up, a plain labelled box holding the key "dog" | key_text | asked, hashed, found | small\n'
+        f"{bad_list}\n"
+        'C hash_fn | the hash function, a plain labelled box "hash function" | input, sum, slot_number | idle, computing | medium\n'
+        f"{bad_table}\n"
+        "H 1 A hash function turns the key into a slot number. | hash table, hash function, slot | opens: key | closes: table\n"
+        "H 2 Two keys can land in the same slot as a chain. | collision, chain | opens: table | closes: table\n"
+    )
+
+    # Both offending C lines refused together with exact message shape
+    with pytest.raises(story.Refusal) as exc_both:
+        story.parse_plan(films3_plan, 2)
+    ref = exc_both.value
+    assert ref.id == "quoted_contents"
+    assert len(ref.items) == 2
+    assert [item.id for item in ref.items] == ["quoted_contents", "quoted_contents"]
+    assert [item.line for item in ref.items] == [6, 8]
+    assert ref.items[0].reason == (
+        "`list` quotes 4 phrases: quote only the words the member itself always shows (its name or text); "
+        "what its parts hold is written by the chapters as values, e.g. `> list.first_box (cat)`, "
+        "and belongs in the X line."
+    )
+    assert ref.items[1].reason == (
+        "`table` quotes 3 phrases: quote only the words the member itself always shows (its name or text); "
+        "what its parts hold is written by the chapters as values, e.g. `> table.slot_0 (cat, pig)`, "
+        "and belongs in the X line."
+    )
+
+    # Historical folders on disk still load with on_disk=True
+    on_disk_plan = story.parse_plan(films3_plan, 2, on_disk=True)
+    assert story.standing_name(on_disk_plan.cast["table"]) == "cat, pig"
+
+    # Individually refused when only one of the two C lines has >1 quote
+    plain_list = "C list | the slow way, a row of four plain boxes | first_box, second_box, third_box, fourth_box | scanning, found | medium"
+    plain_table = (
+        "C table | the hash table, a row of eight plain boxes numbered 0 to 7 "
+        "| slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | filled, slot_lit, chained | wide"
+    )
+    with pytest.raises(story.Refusal) as exc_table:
+        story.parse_plan(films3_plan.replace(bad_list, plain_list), 2)
+    assert exc_table.value.id == "quoted_contents"
+    assert len(exc_table.value.items) == 1
+    assert exc_table.value.items[0].reason == ref.items[1].reason
+
+    with pytest.raises(story.Refusal) as exc_list:
+        story.parse_plan(films3_plan.replace(bad_table, plain_table), 2)
+    assert exc_list.value.id == "quoted_contents"
+    assert len(exc_list.value.items) == 1
+    assert exc_list.value.items[0].reason == ref.items[0].reason
+
+    # With no quotes on list and table, passes
+    unquoted_containers = films3_plan.replace(bad_list, plain_list).replace(bad_table, plain_table)
+    parsed_none = story.parse_plan(unquoted_containers, 2)
+    assert story.standing_name(parsed_none.cast["list"]) == ""
+    assert story.standing_name(parsed_none.cast["table"]) == ""
+
+    # With one quote on each (its own title), passes
+    titled_list = 'C list | the slow way "list", a row of four plain boxes | first_box, second_box, third_box, fourth_box | scanning, found | medium'
+    titled_table = (
+        'C table | the hash table "hash table", a row of eight plain boxes numbered 0 to 7 '
+        "| slot_0, slot_1, slot_2, slot_3, slot_4, slot_5, slot_6, slot_7 | filled, slot_lit, chained | wide"
+    )
+    one_quote_plan = films3_plan.replace(bad_list, titled_list).replace(bad_table, titled_table)
+    parsed_one = story.parse_plan(one_quote_plan, 2)
+    assert story.standing_name(parsed_one.cast["list"]) == "list"
+    assert story.standing_name(parsed_one.cast["table"]) == "hash table"
+
+    # Every fixture plan still passes
+    ve_root = Path(__file__).resolve().parent.parent
+    plan_files = sorted(
+        [*ve_root.glob("tests/fixtures/*/plan.txt"), *ve_root.glob("incremental/fixtures/*/plan.txt")]
+    )
+    assert len(plan_files) >= 5, plan_files
+    for pf in plan_files:
+        raw = pf.read_text(encoding="utf-8")
+        chapters = sum(ln.startswith("H ") for ln in raw.splitlines())
+        svgs = {p.stem: p.read_bytes().decode() for p in sorted((pf.parent / "cast").glob("*.svg"))}
+        story.parse_plan(raw, chapters, svgs)
+
+
 def test_folder_without_floor_txt_renders_identically_to_legacy_pins(tmp_path) -> None:
     """A folder without `floor.txt` renders byte-for-byte identically to pinned legacy frames,
     and places part values in legacy outside pills rather than inside boxes."""
