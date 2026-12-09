@@ -147,9 +147,13 @@ fields and terms headings), the 0.3.0 briefs were about a third longer, and the 
 not the work made from them. On the backend prompt the 0.2.0 panel already carried the key terms;
 on the explainer, the email and the settings page, 0.3.0 named ideas the panel only implied
 (contiguity and redundancy from multimedia learning, the righting reflex, effective against
-configured state). Long briefs are wanted, even for small work. The software reference and the primer (0.4.0) have not yet been tried on real prompts: one sample
-primer was written by hand and read cold by a fresh agent. A first trial would run the skill on a few
-of the user's past software prompts with and without the reference, and count the reference terms that
-changed the brief. A fair test runs tasks sampled from many occupations three ways
+configured state). Long briefs are wanted, even for small work. The software reference and the primer (0.4.0) were tried once, by a fresh agent on one of the user's
+past prompts (what preview environments in a monorepo must guarantee). It wrote 17 terms of its own
+before reading the reference, then added six from it. Two of those became ideas the primer explains
+(desired-state reconciliation, trust boundary), and three shaped the brief's structure. Its own pass
+found terms the reference lacked, four of which were added (0.4.1). The primer ran to about 1,300
+words, twice the sample the user liked, so 0.4.1 caps it at 600 to 800. One prompt shows the mechanism
+works, not that it helps on average; the next trial would run several past prompts with and without the
+reference. A fair test runs tasks sampled from many occupations three ways
 (bare, with the skill, with an expert's context written in) against criteria sealed from whoever
 tunes the skill.

@@ -81,8 +81,9 @@ clever computer science graduate with little industry experience who has seen no
 it is hard. Then explain the three to five ideas that shape it most, a paragraph each: open on what goes
 wrong in this task without the idea, then name the term, say what it asks here, and where it fits, link
 it to what the reader already knows from their degree (idempotency is f(f(x)) = f(x)). Give the other
-load-bearing terms one line each, and end with the words worth keeping in a glossary. Define each term
-before you use it and write plain, full sentences. Before writing it out, reread it as that reader: each
+load-bearing terms one line each, and end with the words worth keeping in a glossary. Keep it to 600 to
+800 words: a paragraph per idea, not an essay. Define each term before you use it and write plain, full
+sentences. Before writing it out, reread it as that reader: each
 claim true and consistent with the others, nothing resting on context it doesn't give.
 
 ## Write

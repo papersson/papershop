@@ -433,6 +433,10 @@ Authority is explicit and minimal, and input is fully parsed before anything act
   let input become code; use typed builders and parameters.
 - **TOCTOU, time of check to time of use.** The world changes between checking and acting; make the
   check and the act one atomic step.
+- **Blast radius.** How much one failure or one compromised part can damage; limit it with scoped
+  credentials, sandbox accounts and isolation.
+- **Pwn request** (GitHub Security Lab). A CI workflow that runs a fork's code with the repository's
+  secrets, as `pull_request_target` can; untrusted pull requests build without secrets.
 - **Sandboxing.** Run untrusted code with only the capabilities it needs, behind a boundary that limits
   the damage it can do.
 - **Same-origin policy, XSS, CORS.** Browsers isolate sites by origin; XSS runs an attacker's script
@@ -447,6 +451,12 @@ nobody has asked yet.
 
 - **Hermetic, reproducible builds** (Bazel; Nix; reproducible-builds.org). The same declared inputs give
   the same bytes, with nothing read from the machine.
+- **Build once, deploy many; immutable artifacts** (Humble and Farley, Continuous Delivery, 2010). Build
+  the artifact once and promote those exact bytes through every environment, so what was tested is
+  what ships.
+- **Dev/prod parity, configuration drift** (Wiggins, The Twelve-Factor App, 2011). Environments differ
+  only in a short, declared list and are generated from one definition; hand edits make them drift
+  apart.
 - **Desired-state reconciliation, control loop** (Kubernetes). Declare the target, and let a loop move
   actual state toward it, idempotently and repeatedly.
 - **Cattle, not pets; immutable infrastructure** (Bill Baker; Randy Bias). Replace machines from a
