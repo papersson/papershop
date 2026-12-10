@@ -20,7 +20,8 @@ latest cut, and runs the same director loop.
 
 `detail` steps:
 1. Refuse if `DIR/final/` already exists (never overwrite prior rounds).
-2. Append any note to `DIR/premise.md` and append the pick + prediction match to `DIR/pick.md`.
+2. Append any note verbatim with the UTC date to `DIR/his-notes.md`, and append the pick +
+   prediction match to `DIR/pick.md`.
 3. Rebuild the pick's sheet and loop from `DIR/final/round1/`: copy `previous/`, `premise.md`,
    `reference/` (`TASTE.md`, `GLOSSARY.md`, `DESIGN.md`, examples) and any `his-notes.md` before
    running the director; parse `notes.md` strictly; stop on `Notes: 0` (the watched cut passes) or
@@ -52,7 +53,7 @@ import re
 import shutil
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -725,10 +726,7 @@ def detail(
         raise SystemExit(f"detail: missing premise.md or {start_film / 'film.mp4'}")
     card = read_premise(premise_path)
     if note is not None and note.strip():
-        clean = note.strip()
-        notes = f"- {clean}" if card.notes.lower() == "none" else f"{card.notes}\n- {clean}"
-        card = replace(card, notes=notes)
-        write_premise(premise_path, card)
+        append_his_note(out_dir, note, _utc_date(now))
     record_pick(out_dir, pick, note, _utc_stamp(now))
     say(f"detail: recorded pick {pick}")
     writer, spine = _resolve_pick_writer(out_dir, pick)

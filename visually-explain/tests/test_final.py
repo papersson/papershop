@@ -670,7 +670,9 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
 
     updated_premise = (out_dir / "premise.md").read_text(encoding="utf-8")
     assert "Subject: Why does TCP need a three-way handshake?" in updated_premise
-    assert "- Make the +1 sequence jump unmistakably clear" in updated_premise
+    assert "Make the +1 sequence jump unmistakably clear" not in updated_premise
+    his_notes = (out_dir / "his-notes.md").read_text(encoding="utf-8")
+    assert "Make the +1 sequence jump unmistakably clear" in his_notes
 
     pick_text = (out_dir / "pick.md").read_text(encoding="utf-8")
     assert "Pick: b\n" in pick_text
@@ -1245,6 +1247,46 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         "| 5 | director | 0 | 60.0 s | 2026-12-10T15:00:00Z |",
     ):
         assert expected in rounds_all
+
+
+def test_detail_note_goes_to_his_notes_at_top_priority_not_premise_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+    raw_note = "keep  the  query  alone  at start"
+    calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    monkeypatch.setattr(
+        final, "write",
+        _base_writer(
+            calls,
+            director_notes=["Notes: 1\n\n1. [His note] 00:00 — extra context shown.\n", "Notes: 0\n"],
+        ),
+    )
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 60.0)
+
+    assert final.detail(out_dir, pick="b", note=raw_note, rounds=4, now="2026-12-10T14:00:00Z") == 0
+
+    his_text = (out_dir / "his-notes.md").read_text(encoding="utf-8")
+    assert "## 2026-12-10" in his_text
+    assert raw_note in his_text
+
+    premise_text = (out_dir / "premise.md").read_text(encoding="utf-8")
+    assert raw_note not in premise_text
+    assert "Notes: none" in premise_text
+
+    director_calls = [c for c in calls if "notes.md" in c[1] and "Notes: 0" in c[1]]
+    writer_calls = [c for c in calls if "Detail round" in c[1]]
+    assert len(director_calls) == 2
+    assert len(writer_calls) == 1
+    for _, prompt, folder, _ in director_calls:
+        assert (folder / "reference" / "his-notes.md").is_file()
+        assert prompt.index(raw_note) < prompt.index("reference/TASTE.md")
+        assert prompt.index(raw_note) < prompt.index("## Premise card")
+    assert raw_note in writer_calls[0][1]
+    assert "Patrik's notes (highest priority" in writer_calls[0][1]
 
 
 def test_symlinks_not_copied_into_next_folder_and_symlink_film_rejected(
