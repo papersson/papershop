@@ -442,3 +442,139 @@ def record_pick(out_dir: Path, pick: str, note: str | None, stamp: str) -> None:
     prefix = "\n" if pick_path.is_file() and pick_path.stat().st_size > 0 else ""
     with pick_path.open("a", encoding="utf-8") as handle:
         handle.write(prefix + block)
+
+
+def parse_notes(text: str) -> int:
+    """Strictly parse director `notes.md`; return note count (`0` means pass) or raise."""
+    if not text.strip():
+        raise ValueError("notes file is empty")
+    lines = text.splitlines()
+    head = re.fullmatch(r"Notes:\s*(\d+)\s*", lines[0])
+    if head is None:
+        raise ValueError(f"first line must be 'Notes: N' (got {lines[0]!r})")
+    declared = int(head.group(1))
+    rest = lines[1:]
+    non_empty = [ln for ln in rest if ln.strip()]
+    if declared == 0:
+        if non_empty:
+            raise ValueError("Notes: 0 must not be followed by additional text")
+        return 0
+    if not non_empty:
+        raise ValueError(f"declared Notes: {declared} but found no notes")
+    first = non_empty[0]
+    if re.match(r"^##\s+\d+\.\s+\S", first):
+        nums = [
+            int(hm.group(1))
+            for ln in rest
+            if (hm := re.match(r"^##\s+(\d+)\.\s+\S", ln)) is not None
+        ]
+        if nums != list(range(1, declared + 1)):
+            raise ValueError(f"declared Notes: {declared} but found numbered headings {nums}")
+        return declared
+    if re.match(r"^\d+\.\s+\S", first):
+        nums = [
+            int(nm.group(1))
+            for ln in rest
+            if (nm := re.match(r"^(\d+)\.\s+\S", ln)) is not None
+        ]
+        if nums != list(range(1, declared + 1)):
+            raise ValueError(f"declared Notes: {declared} but found numbered notes {nums}")
+        return declared
+    if re.match(r"^-\s+\S", first):
+        count = sum(1 for ln in rest if re.match(r"^-\s+\S", ln) is not None)
+        if count != declared:
+            raise ValueError(f"declared Notes: {declared} but found {count} bullet note(s)")
+        return declared
+    raise ValueError(
+        f"first non-empty line after 'Notes: {declared}' must start a numbered or bulleted note"
+    )
+
+
+def read_his_notes(out_dir: Path) -> str:
+    """Read `DIR/his-notes.md` (oldest first) if present as a regular file, else empty string."""
+    path = out_dir / "his-notes.md"
+    if not is_real_file(path):
+        return ""
+    return path.read_text(encoding="utf-8").strip()
+
+
+def append_his_note(out_dir: Path, text: str, date_str: str) -> Path:
+    """Append `text` verbatim with `date_str` to `DIR/his-notes.md`."""
+    path = out_dir / "his-notes.md"
+    suffix = "" if text.endswith("\n") else "\n"
+    entry = f"## {date_str}\n\n{text}{suffix}"
+    if is_real_file(path) and path.stat().st_size > 0:
+        existing = path.read_text(encoding="utf-8")
+        sep = "\n" if existing.endswith("\n") else "\n\n"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(sep + entry)
+    else:
+        remove_path(path)
+        path.write_text(f"# His notes\n\n{entry}", encoding="utf-8")
+    return path
+
+
+def read_last_pick(out_dir: Path) -> str | None:
+    """Return the last picked slot recorded in `DIR/pick.md`, or None if absent/invalid."""
+    pick_path = out_dir / "pick.md"
+    if not is_real_file(pick_path):
+        return None
+    last: str | None = None
+    for line in pick_path.read_text(encoding="utf-8").splitlines():
+        m = re.match(r"^\s*Pick:\s*([abc])\s*$", line, re.IGNORECASE)
+        if m is not None:
+            last = str(m.group(1)).lower()
+    return last
+
+
+def latest_final_state(final_dir: Path) -> tuple[int, Path | None, Path | None]:
+    """Return `(max_round, latest_film_dir, latest_sheet)` from `DIR/final/roundN/` folders."""
+    if not is_real_dir(final_dir):
+        return 0, None, None
+    rounds: list[tuple[int, Path]] = []
+    for item in final_dir.iterdir():
+        if not is_real_dir(item):
+            continue
+        m = re.fullmatch(r"round(\d+)", item.name)
+        if m is not None:
+            rounds.append((int(m.group(1)), item))
+    if not rounds:
+        return 0, None, None
+    rounds.sort(key=lambda pair: pair[0])
+    max_round = rounds[-1][0]
+    latest_film: Path | None = None
+    latest_sheet: Path | None = None
+    for _, rdir in reversed(rounds):
+        film_dir = rdir / "film"
+        if is_real_dir(film_dir) and is_real_file(film_dir / "film.mp4"):
+            latest_film = film_dir
+            sheet = rdir / "sheet.png"
+            latest_sheet = sheet if is_real_file(sheet) else None
+            break
+    return max_round, latest_film, latest_sheet
+
+
+def append_round_record(
+    final_dir: Path,
+    round_num: int,
+    whose: str,
+    note_count: int,
+    seconds: float | None,
+    stamp: str,
+) -> Path:
+    """Append one summary line for `round_num` to `DIR/final/rounds.md`."""
+    path = final_dir / "rounds.md"
+    len_s = f"{seconds:.1f} s" if seconds is not None else "unknown"
+    row = f"| {round_num} | {whose} | {note_count} | {len_s} | {stamp} |\n"
+    if is_real_file(path) and path.stat().st_size > 0:
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(row)
+    else:
+        remove_path(path)
+        header = (
+            "# Rounds\n\n"
+            "| Round | Whose notes | Notes | Cut length | Time (UTC) |\n"
+            "|---|---|---|---|---|\n"
+        )
+        path.write_text(header + row, encoding="utf-8")
+    return path

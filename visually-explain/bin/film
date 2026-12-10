@@ -2,7 +2,7 @@
 # The film maker's command: `film make --request TEXT --minutes N --out DIR [--source FILE] [--audience TEXT]` and
 # `film redo --film DIR --chapter N [--note TEXT]` (verifier/INTERFACE.md); `render`, `sheet`, `still` and `lint` for
 # polishing (DESIGN.md, "Polishing: the levers"); `judge` (DESIGN.md, "Judging against the user's picks");
-# `sketch` and `detail` for the final stage (film/final.py). ffmpeg and film-raster are
+# `sketch`, `detail` and `note` for the final stage (film/final.py). ffmpeg and film-raster are
 # the flake's, linked into .cache/tools by script/bootstrap; without those links they come from the
 # flake's shell, which costs seconds. claude comes from the caller's PATH, kept behind them.
 set -euo pipefail
@@ -18,5 +18,5 @@ if ! command -v film-raster >/dev/null || ! command -v ffmpeg >/dev/null || ! co
 fi
 export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
 module="film.make"
-case "${1:-}" in sketch|detail) module="film.final" ;; esac
+case "${1:-}" in sketch|detail|note) module="film.final" ;; esac
 exec uv run --quiet --frozen --project "$here" python -m "$module" "$@"

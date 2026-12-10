@@ -718,6 +718,7 @@ def _capture_prompts_as_sent(
         "final._prompt(detail)",
         final._prompt(
             "detail",
+            his_notes="(none yet)",
             premise=sample_premise,
             spine=sample_spine,
             watch="Watch the whole cut with sound: previous/film/film.mp4",
