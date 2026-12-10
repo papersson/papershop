@@ -1077,6 +1077,79 @@ def test_note_works_after_detail_passed_sketch_on_round_one(
     assert (out_dir / "final" / "round3" / "notes.md").read_text(encoding="utf-8").strip() == "Notes: 0"
 
 
+def test_note_stops_at_cap_counting_his_note_writer_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+
+    def tagged_render(folder: Path) -> tuple[int, str]:
+        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
+        return 0, "rendered"
+
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 60.0)
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
+    assert final.detail(out_dir, pick="b", now="2026-12-10T14:00:00Z") == 0
+    capsys.readouterr()
+
+    always_one = "Notes: 1\n\n1. [His note] 00:02 — opening still shows extra context.\n"
+
+    # --rounds 1: Patrik's writer counts as the 1st and only writer round; director watches it and stops.
+    calls1: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    watched1: list[tuple[str, bytes]] = []
+    base1 = _base_writer(calls1, director_notes=[always_one])
+
+    def standin1(family: final.Family, prompt: str, folder: Path) -> None:
+        if "notes.md" in prompt and "Notes: 0" in prompt:
+            watched1.append(
+                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
+            )
+        base1(family, prompt, folder)
+
+    monkeypatch.setattr(final, "write", standin1)
+    assert final.note(out_dir, "start on query alone", rounds=1, now="2026-12-10T14:10:00Z") == 0
+    out1 = capsys.readouterr().out
+    assert "reached cap of 1 writer round(s) with 1 note(s) left" in out1
+    r2_video = out_dir / "final" / "round2" / "film" / "film.mp4"
+    assert out1.strip().splitlines()[-1] == f"final: {r2_video}"
+    assert (out_dir / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r2_video)
+    writers1 = [c for c in calls1 if "rewrite from Patrik's note" in c[1] or "Detail round" in c[1]]
+    directors1 = [c for c in calls1 if "notes.md" in c[1] and "Notes: 0" in c[1]]
+    assert len(writers1) == 1
+    assert len(directors1) == 1
+    assert watched1 == [("round3", b"video-round2")]
+    assert not (out_dir / "final" / "round3" / "film").exists()
+    assert (out_dir / "final" / "round3" / "notes.md").read_text(encoding="utf-8") == always_one
+
+    # --rounds 2: Patrik's writer (round4) + 1 director-driven writer (round5), then round6 stops.
+    calls2: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    watched2: list[tuple[str, bytes]] = []
+    base2 = _base_writer(calls2, director_notes=[always_one])
+
+    def standin2(family: final.Family, prompt: str, folder: Path) -> None:
+        if "notes.md" in prompt and "Notes: 0" in prompt:
+            watched2.append(
+                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
+            )
+        base2(family, prompt, folder)
+
+    monkeypatch.setattr(final, "write", standin2)
+    assert final.note(out_dir, "keep the closing calm", rounds=2, now="2026-12-10T14:20:00Z") == 0
+    out2 = capsys.readouterr().out
+    assert "reached cap of 2 writer round(s) with 1 note(s) left" in out2
+    r5_video = out_dir / "final" / "round5" / "film" / "film.mp4"
+    assert out2.strip().splitlines()[-1] == f"final: {r5_video}"
+    assert (out_dir / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r5_video)
+    writers2 = [c for c in calls2 if "rewrite from Patrik's note" in c[1] or "Detail round" in c[1]]
+    directors2 = [c for c in calls2 if "notes.md" in c[1] and "Notes: 0" in c[1]]
+    assert len(writers2) == 2
+    assert len(directors2) == 2
+    assert watched2 == [("round5", b"video-round4"), ("round6", b"video-round5")]
+    assert not (out_dir / "final" / "round6" / "film").exists()
+
+
 def test_symlinks_not_copied_into_next_folder_and_symlink_film_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

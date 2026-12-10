@@ -37,7 +37,8 @@ latest cut, and runs the same director loop.
    cut named in `final.txt`, lint, render, build `sheet.png`, and record the round in
    `DIR/final/rounds.md`.
 4. Run the director loop above on that cut (passing all `his-notes.md`, oldest first, to both
-   director and writer in every later round), update `DIR/final/final.txt` and `teach-back.md`.
+   director and writer in every later round; `--rounds`, default 4, caps all writer rounds in the
+   command, counting step 3 as the first), update `DIR/final/final.txt` and `teach-back.md`.
 
 DIR layout: `premise.md`, `premise-work/`, `spines.md`, `spines-work/`, `sketches.md`,
 `prediction.md`, `pick.md`, `his-notes.md`, `sketch-{a,b,c}/`, `sheet-{a,b,c}.png`, `judging/`,
@@ -589,13 +590,12 @@ def _run_writer(
 def _run_director_loop(
     out_dir: Path, start_round: int, start_film: Path, start_sheet: Path | None,
     card: PremiseCard, spine: str, writer: Family, examples: Sequence[Path],
-    cap: int, label: str, now: str | None = None,
+    cap: int, label: str, *, writer_rounds: int = 0, now: str | None = None,
 ) -> tuple[Path, Path | None]:
     """Loop director -> writer until the director writes `Notes: 0` or `cap` writer rounds run."""
     round_num = start_round
     cur_film = start_film
     cur_sheet = start_sheet
-    writer_rounds = 0
     director = _family("gemini")
     final_dir = out_dir / "final"
     premise_path = out_dir / "premise.md"
@@ -764,7 +764,7 @@ def note(
     )
     final_film, _ = _run_director_loop(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",
-        now=now,
+        writer_rounds=1, now=now,
     )
     write_final_cut(final_dir, final_film / "film.mp4")
     teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway)
@@ -784,15 +784,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     sk.add_argument("--minutes", type=float, required=True)
     sk.add_argument("--out", type=Path, required=True)
     sk.add_argument("--families", default=",".join(DEFAULT_FAMILIES))
+    rounds_help = "cap on all writer rounds in one command (default: %(default)s)"
     dt = sub.add_parser("detail", help="loop director and writer rounds on the picked sketch")
     dt.add_argument("dir", type=Path)
     dt.add_argument("--pick", required=True, choices=SLOTS)
     dt.add_argument("--note")
-    dt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    dt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
     nt = sub.add_parser("note", help="apply Patrik's note and run the director loop")
     nt.add_argument("dir", type=Path)
     nt.add_argument("text")
-    nt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS)
+    nt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
     args = parser.parse_args(argv)
     if args.command == "sketch":
         fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
