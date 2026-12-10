@@ -119,7 +119,7 @@ principle = "Words and picture stay in sync"
 rule = "Sound follows what is seen: key sounds on typed code, no whoosh on an abstraction."
 home = "stage"
 covers = "all"
-where = "`stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`."
+where = "`stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key_sequence` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`."
 
 [[rule]]
 id = "2.5"

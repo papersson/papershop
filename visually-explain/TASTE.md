@@ -37,7 +37,7 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
 - **2.3** *(stage, covers all)* — No narration printed on screen, no burned-in subtitles.
   - *Where:* `stage._frame_base` and `pictures/figure.py` never render narration or subtitles; `story.MOST_VALUE = 14` caps drawn values. Test: no test (`test_story.py::test_refuses_a_value_over_14_characters` covers the 14-character value cap).
 - **2.4** *(stage, covers all)* — Sound follows what is seen: key sounds on typed code, no whoosh on an abstraction.
-  - *Where:* `stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`.
+  - *Where:* `stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key_sequence` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`.
 - **2.5** *(stage, covers all)* — When a voice is speaking, there is no separate line of words beside the picture: it pulls the eye away from the picture.
   - *Where:* `stage._frame_base` and `pictures/figure.py` provide no side-caption channel during narrated beats (title cards are silent). Test: no test.
 
