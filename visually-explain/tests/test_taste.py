@@ -27,7 +27,7 @@ TASTE_SCRIPT: Path = ROOT / "script" / "taste"
 # Every numbered rule of the eight principles in taste-v7.md (excluding Open lines).
 TASTE_V7_RULE_IDS: tuple[str, ...] = (
     # 1. Lead the eye
-    "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8",
+    "1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "1.7", "1.8", "1.9",
     # 2. Words and picture stay in sync
     "2.1", "2.2", "2.3", "2.4", "2.5",
     # 3. A person is talking to you

@@ -71,6 +71,18 @@ home = "stage"
 covers = "all"
 where = "`stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.ease`, `stage.light`, `stage._drawn`; single in-place transition with no looping or sliding pointer. Test: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere` (no test directly pins the 0.35 s cap)."
 
+# Source (10 Dec 2026): Patrik's note — "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts"
+[[rule]]
+id = "1.9"
+principle = "Lead the eye"
+rule = "Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: \"i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts\")"
+home = "plan"
+also = ["chapter"]
+status = "for now"
+[rule.say]
+plan = "Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed."
+chapter = "Bring each member or diagram part into view only when the narration reaches it, never earlier even dimmed: open on only what the first sentence is about, while what was already said may stay dimmed."
+
 # 2. Words and picture stay in sync
 
 [[rule]]

@@ -22,6 +22,9 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Where:* Stage pushes unlit words to a sixth (`stage._held`, `stage.STRONG_TEXT = 0.17`, `stage._code`) and veils dark windows (`stage.veils`, `stage.STRONG_FILL = 0.33`) while drawings stay at `cast.Look.quiet` only when `strong` is in `cast.Look.ways`; without `strong`, words and drawings dim equally to `cast.Look.quiet`. Tests: `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`, `test_ways.py::test_a_pointed_field_on_a_dark_ground_is_at_full_strength_and_the_rest_of_its_window_held_back`.
 - **1.8** *(stage, covers all)* — Motion that leads the eye happens once, quickly, where the thing is.
   - *Where:* `stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.ease`, `stage.light`, `stage._drawn`; single in-place transition with no looping or sliding pointer. Test: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere` (no test directly pins the 0.35 s cap).
+- **1.9** *(plan, also chapter — for now)* — Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts")
+  - *Say (`plan`):* Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed.
+  - *Say (`chapter`):* Bring each member or diagram part into view only when the narration reaches it, never earlier even dimmed: open on only what the first sentence is about, while what was already said may stay dimmed.
 
 ## 2. Words and picture stay in sync
 
