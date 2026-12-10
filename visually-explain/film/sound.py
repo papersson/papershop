@@ -1,6 +1,11 @@
 """The sound: the narration laid on the chapter's time, and a key heard on the frame it is seen."""
 from __future__ import annotations
 
+import io
+import wave
+from functools import lru_cache
+from pathlib import Path
+
 import numpy as np
 
 from . import words
@@ -15,13 +20,10 @@ CEILING = 10 ** (-1.5 / 20)  # true peak: room for the codec, since AAC lifts cl
 # keys come after it with room left for them.
 VOICE_PEAK = 10 ** (-2.5 / 20)
 HOLD = int(0.01 * RATE)  # the dip reaches 10 ms each side of a peak: smooth enough not to be heard as a click
-# A key's loudest sample in the finished mix: where a key stays audible under speech without being
-# louder than a real key beside a speaker. The old plugin kept effects at -24 dBFS, but a key there is
-# lost under sibilants: typing through twelve whole sentences, a matched filter found 93% of the keys at
-# -24 and 97-98% at -20 (~/drafts/studio-rewrite/build/words/keylab.py). Still 14 dB under the voice's
-# loudness, and masked by it.
-KEY_PEAK = 10 ** (-20 / 20)
-KEY_SEEDS = (11, 23, 37, 53)  # four keys of one keyboard, so a run of typing is not one sample on a loop
+# Provisional -14 dBFS until Patrik picks among -18, -14 and -10 by ear.
+# Seeded variation takes another 0 to 2 dB off each recorded stroke.
+KEY_PEAK = 10 ** (-14 / 20)
+KEY_FILES = tuple(sorted((Path(__file__).parent / "sounds" / "keys").glob("key-*.wav")))
 
 
 def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, np.ndarray]:
@@ -31,9 +33,10 @@ def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, n
     voice, fx = np.zeros(n), np.zeros(n)
     for (start, _), s in zip(timeline.sentences, spoken):
         lay(voice, s.samples, start)
-    for k, t in enumerate(timeline.keys):
-        rng = np.random.default_rng(k)  # which key and how hard it is struck follow from its index alone
-        lay(fx, KEYS[rng.integers(len(KEYS))] * 10 ** (rng.uniform(-2, 0) / 20), t)
+    keys = [load_key(path) for path in KEY_FILES]
+    sequence = key_sequence(len(timeline.keys))
+    for t, (index, gain) in zip(timeline.keys, sequence):
+        lay(fx, keys[index] * gain, t)
     voice = limit(voice * 10 ** ((LOUDNESS - lufs(voice)) / 20)) if voice.any() else voice
     mix = voice + fx
     over = true_peak(mix) / CEILING
@@ -64,25 +67,38 @@ def limit(x: np.ndarray) -> np.ndarray:
     return x * smooth[HOLD:HOLD + len(x)]
 
 
-def key(seed: int) -> np.ndarray:
-    """One soft mechanical key, 80 ms: a click of wide-band noise around 4-5 kHz held for 8 ms and
-    then dying away, over a faint thump of the keycap bottoming out. One rise and one fall, so the
-    stem holds exactly one onset per key; nothing tonal long enough to ring. The hold gives the click
-    enough energy to be found under a voice without a louder peak."""
-    rng = np.random.default_rng(seed)
-    t = np.arange(int(0.08 * RATE)) / RATE
-    noise = np.fft.rfft(rng.standard_normal(len(t)))
-    f = np.fft.rfftfreq(len(t), 1 / RATE)
-    centre = rng.uniform(4000, 5500)  # each key a little brighter or duller than its neighbours
-    noise *= np.exp(-0.5 * np.log(np.maximum(f, 1) / centre) ** 2)  # a wide band, no whistle
-    click = np.fft.irfft(noise, len(t)) * np.exp(-np.maximum(t - 0.008, 0) / rng.uniform(0.008, 0.012))
-    thump = np.sin(2 * np.pi * rng.uniform(150, 210) * t) * np.exp(-t / 0.012) * 0.2
-    s = (click / np.abs(click).max() + thump) * np.minimum(t / 0.0004, 1)  # a 0.4 ms attack, never a step
-    s *= np.clip((t[-1] - t) / 0.01, 0, 1)  # and a fade at the end, so nothing is cut off
-    return s / np.abs(s).max() * KEY_PEAK
+def load_key(path: Path) -> np.ndarray:
+    """A bundled mono PCM16 stroke, normalized to the mix's key peak; no decoder or network."""
+    return _decode_key(path.read_bytes()) * KEY_PEAK
 
 
-KEYS = [key(s) for s in KEY_SEEDS]
+@lru_cache(maxsize=32)
+def _decode_key(data: bytes) -> np.ndarray:
+    """Cache by content so replacing a WAV in a warm process replaces its samples too."""
+    with wave.open(io.BytesIO(data), "rb") as w:
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (1, 2, RATE):
+            raise ValueError(f"expected mono PCM16 at {RATE} Hz")
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float64)
+    if not len(x) or not np.any(x):
+        raise ValueError("empty or silent key")
+    return x / np.abs(x).max()
+
+
+KEYS = [load_key(path) for path in KEY_FILES]
+
+
+def key_sequence(count: int) -> list[tuple[int, float]]:
+    """Seeded stroke and level per character, excluding the previous stroke from each draw."""
+    previous = -1
+    result = []
+    for k in range(count):
+        rng = np.random.default_rng(k)
+        index = int(rng.integers(len(KEYS) - (previous >= 0)))
+        if previous >= 0 and index >= previous:
+            index += 1
+        result.append((index, float(10 ** (rng.uniform(-2, 0) / 20))))
+        previous = index
+    return result
 
 
 def lufs(x: np.ndarray) -> float:

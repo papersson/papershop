@@ -1,0 +1,117 @@
+{
+  "title": "Mechanical Keyboard Typing Cherry Blue Switches",
+  "source_url": "https://cdn.freesound.org/previews/638/638035_2278166-hq.mp3",
+  "source_sha256": "92386b0b0d956578ac70ed9740739cc9ef0ec97d760337d9dc7660852573635e",
+  "source_bytes": 922848,
+  "creator": "simeonradivoev",
+  "homepage": "https://freesound.org/people/simeonradivoev/sounds/638035/",
+  "license": "CC0-1.0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "sample_rate": 24000,
+  "channels": 1,
+  "sample_width": 2,
+  "fade_in_samples": 12,
+  "fade_out_samples": 240,
+  "strokes": [
+    {
+      "file": "key-01.wav",
+      "sha256": "3ac8d70357e3afb9ebe0836d8b172bd248a1e270f6b526fbf22bb902ad5d8e1e",
+      "bytes": 10604,
+      "start_sample": 15493,
+      "end_sample": 20773,
+      "start_seconds": 0.6455416666666667,
+      "end_seconds": 0.8655416666666667,
+      "second_impact_ms": 115
+    },
+    {
+      "file": "key-02.wav",
+      "sha256": "8eb22f66360c1d2198275c684c5acb6508edda50cede92cabb2f4edd00f7397b",
+      "bytes": 12524,
+      "start_sample": 24127,
+      "end_sample": 30367,
+      "start_seconds": 1.0052916666666667,
+      "end_seconds": 1.2652916666666667,
+      "second_impact_ms": 125
+    },
+    {
+      "file": "key-03.wav",
+      "sha256": "78c3c1f434ea3d224918fa80898be947463470608c6def9b740b4949f0b1609f",
+      "bytes": 10604,
+      "start_sample": 34480,
+      "end_sample": 39760,
+      "start_seconds": 1.4366666666666668,
+      "end_seconds": 1.6566666666666667,
+      "second_impact_ms": 135
+    },
+    {
+      "file": "key-04.wav",
+      "sha256": "06681b6866578b1d58cc6ddb2eca57360b1f33168fe0d4e4673c7049193a769d",
+      "bytes": 8684,
+      "start_sample": 54262,
+      "end_sample": 58582,
+      "start_seconds": 2.2609166666666667,
+      "end_seconds": 2.440916666666667,
+      "second_impact_ms": 110
+    },
+    {
+      "file": "key-05.wav",
+      "sha256": "916398fec8b5681747cc986cef55c251c8d28a8c62f35bd1ee27a7b9d31e4840",
+      "bytes": 12284,
+      "start_sample": 62242,
+      "end_sample": 68362,
+      "start_seconds": 2.5934166666666667,
+      "end_seconds": 2.8484166666666666,
+      "second_impact_ms": 120
+    },
+    {
+      "file": "key-06.wav",
+      "sha256": "2ecc9c721a154b47727a1f4132a188ed27b96e99746c95b23512a92224895057",
+      "bytes": 9404,
+      "start_sample": 88511,
+      "end_sample": 93191,
+      "start_seconds": 3.6879583333333334,
+      "end_seconds": 3.8829583333333333,
+      "second_impact_ms": 110
+    },
+    {
+      "file": "key-07.wav",
+      "sha256": "09e4b4611444fb758ca5b96b1301f9c84980186224e3341f3e8f48ca6e7feda4",
+      "bytes": 12524,
+      "start_sample": 74355,
+      "end_sample": 80595,
+      "start_seconds": 3.098125,
+      "end_seconds": 3.358125,
+      "second_impact_ms": 85
+    },
+    {
+      "file": "key-08.wav",
+      "sha256": "aabadc2eb2639480c959f247efd90228a7a89433cce1a7a612fb82d97452b24e",
+      "bytes": 8684,
+      "start_sample": 136102,
+      "end_sample": 140422,
+      "start_seconds": 5.670916666666667,
+      "end_seconds": 5.8509166666666665,
+      "second_impact_ms": 95
+    },
+    {
+      "file": "key-09.wav",
+      "sha256": "a3fd1d591eb6fa270448488f9a68afc5c9c4cbac28755c97bc7e3e8096b91710",
+      "bytes": 11084,
+      "start_sample": 152050,
+      "end_sample": 157570,
+      "start_seconds": 6.335416666666666,
+      "end_seconds": 6.565416666666667,
+      "second_impact_ms": 90
+    },
+    {
+      "file": "key-10.wav",
+      "sha256": "265fd4c193828c6181f19f1ee9f2e2e8a937ceaac19c9b781b6bc90e5c6eb3b4",
+      "bytes": 9644,
+      "start_sample": 178573,
+      "end_sample": 183373,
+      "start_seconds": 7.440541666666666,
+      "end_seconds": 7.640541666666667,
+      "second_impact_ms": 120
+    }
+  ]
+}

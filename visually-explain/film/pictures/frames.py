@@ -46,7 +46,7 @@ SR = 24000  # the voice's sample rate; chapter audio is encoded at it
 AAC = 1024  # samples in an AAC packet, and the encoder's priming at the start of every file
 SAMPLES_PER_FRAME = SR // FPS
 ALIGN = AAC // math.gcd(AAC, SAMPLES_PER_FRAME)  # 32 frames: the shortest chapter whose audio fills whole packets
-KEY_SAMPLES = int(0.08 * SR)  # length of one key click in sound.py (80 ms)
+KEY_SAMPLES = int(0.26 * SR)  # longest bundled whole stroke, including its tail
 
 FFMPEG = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
 RAW = ["-f", "rawvideo", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS)]

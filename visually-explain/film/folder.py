@@ -52,12 +52,15 @@ FRAMES_CODE = (
     "story.py",
 )
 SEGMENT_CODE = ("pictures/frames.py", "pictures/raster.c")
-SOUND_CODE = ("pictures/frames.py", "sound.py")
+SOUND_CODE = (
+    "pictures/frames.py", "sound.py", "sounds/keys/provenance.json",
+    *(p.relative_to(_CODE).as_posix() for p in sorted((_CODE / "sounds/keys").glob("key-*.wav"))),
+)
 JOIN_CODE = ("pictures/frames.py",)
 FILM_CODE = ("folder.py", "pictures/frames.py")
 
 
-@functools.cache
+@functools.lru_cache(maxsize=0)  # keep cache_clear API; always fingerprint current bytes
 def code_for(*relpaths: str) -> str:
     """SHA-256[:16] of the named source files under film/: each result hashes only what it runs."""
     h = hashlib.sha256()
