@@ -883,9 +883,39 @@ def test_detail_malformed_notes_fails_with_clear_message(
 
 def test_parse_notes_valid_forms() -> None:
     assert final_io.parse_notes("Notes: 0\n") == 0
+    assert final_io.parse_notes("Notes: 0   \r\n\r\n") == 0
     assert final_io.parse_notes("Notes: 2\n\n1. [TASTE 1.9] One.\n2. [Premise] Two.\n") == 2
-    assert final_io.parse_notes("Notes: 2\n\n## 1. Opening\n- detail\n\n## 2. Turn\n- detail\n") == 2
-    assert final_io.parse_notes("Notes: 2\n\n- [TASTE 1.1] One.\n- [GLOSSARY frozen] Two.\n") == 2
+    assert (
+        final_io.parse_notes(
+            "Notes: 2\r\n\r\n"
+            "1. [TASTE 1.9] One.\r\n"
+            "   Indented continuation line.\r\n"
+            "\r\n"
+            "2. [Premise] Two.\r\n"
+            "\tTab-indented continuation.\r\n\r\n"
+        )
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad_notes", "expected_line"),
+    [
+        ("Notes: 1\n1. Missing blank line after header.\n", "line 2"),
+        ("Notes: 1\n\n1. First.\n2) Another numbering style.\n", "line 4"),
+        ("Notes: 1\n\n1. First.\n\n## Summary\nLooks close.\n", "line 5"),
+        ("Notes: 1\n\n1. First.\nUnindented left-margin line.\n", "line 4"),
+        ("Notes: 1\n\n1. First.\n2. Extra item.\n", "line 4"),
+        ("Notes: 2\n\n1. First.\n3. Skipped two.\n", "line 4"),
+        ("Notes: 2\n\n## 1. Opening\n- detail\n\n## 2. Turn\n", "line 3"),
+        ("Notes: 2\n\n- [TASTE 1.1] One.\n- [GLOSSARY frozen] Two.\n", "line 3"),
+        ("Notes: 1\n\n   Indented before item 1.\n1. First.\n", "line 3"),
+        ("Notes: 1\n\n01. Leading zero.\n", "line 3"),
+    ],
+)
+def test_parse_notes_rejects_malformed_lines(bad_notes: str, expected_line: str) -> None:
+    with pytest.raises(ValueError, match=expected_line):
+        final_io.parse_notes(bad_notes)
 
 
 def test_note_refuses_before_detail(tmp_path: Path) -> None:

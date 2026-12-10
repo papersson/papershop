@@ -461,33 +461,41 @@ def parse_notes(text: str) -> int:
         return 0
     if not non_empty:
         raise ValueError(f"declared Notes: {declared} but found no notes")
-    first = non_empty[0]
-    if re.match(r"^##\s+\d+\.\s+\S", first):
-        nums = [
-            int(hm.group(1))
-            for ln in rest
-            if (hm := re.match(r"^##\s+(\d+)\.\s+\S", ln)) is not None
-        ]
-        if nums != list(range(1, declared + 1)):
-            raise ValueError(f"declared Notes: {declared} but found numbered headings {nums}")
-        return declared
-    if re.match(r"^\d+\.\s+\S", first):
-        nums = [
-            int(nm.group(1))
-            for ln in rest
-            if (nm := re.match(r"^(\d+)\.\s+\S", ln)) is not None
-        ]
-        if nums != list(range(1, declared + 1)):
-            raise ValueError(f"declared Notes: {declared} but found numbered notes {nums}")
-        return declared
-    if re.match(r"^-\s+\S", first):
-        count = sum(1 for ln in rest if re.match(r"^-\s+\S", ln) is not None)
-        if count != declared:
-            raise ValueError(f"declared Notes: {declared} but found {count} bullet note(s)")
-        return declared
-    raise ValueError(
-        f"first non-empty line after 'Notes: {declared}' must start a numbered or bulleted note"
-    )
+    if lines[1].strip():
+        raise ValueError(f"line 2 must be blank after 'Notes: {declared}' (got {lines[1]!r})")
+    expected = 1
+    in_item = False
+    for lineno, line in enumerate(lines[2:], start=3):
+        if not line.strip():
+            continue
+        if line[0] in (" ", "\t"):
+            if not in_item:
+                raise ValueError(
+                    f"line {lineno}: unexpected indented line before item 1 ({line!r})"
+                )
+            continue
+        match = re.match(r"^(\d+)\.\s+\S", line)
+        if match is None:
+            if expected > declared:
+                raise ValueError(
+                    f"line {lineno}: unexpected line after item {declared} ({line!r})"
+                )
+            raise ValueError(
+                f"line {lineno}: expected '{expected}. ...' or indented continuation (got {line!r})"
+            )
+        if expected > declared:
+            raise ValueError(
+                f"line {lineno}: unexpected item {match.group(1)}. beyond Notes: {declared} "
+                f"({line!r})"
+            )
+        if match.group(1) != str(expected):
+            raise ValueError(f"line {lineno}: expected item '{expected}.' (got {line!r})")
+        expected += 1
+        in_item = True
+    found = expected - 1
+    if found != declared:
+        raise ValueError(f"declared Notes: {declared} but found {found} numbered note(s)")
+    return declared
 
 
 def read_his_notes(out_dir: Path) -> str:
