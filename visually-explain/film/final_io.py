@@ -527,31 +527,46 @@ def read_last_pick(out_dir: Path) -> str | None:
     return last
 
 
-def latest_final_state(final_dir: Path) -> tuple[int, Path | None, Path | None]:
-    """Return `(max_round, latest_film_dir, latest_sheet)` from `DIR/final/roundN/` folders."""
+def max_round_num(final_dir: Path) -> int:
+    """Return the highest `roundN` folder number inside `final_dir`, or 0 if none."""
     if not is_real_dir(final_dir):
-        return 0, None, None
-    rounds: list[tuple[int, Path]] = []
+        return 0
+    highest = 0
     for item in final_dir.iterdir():
         if not is_real_dir(item):
             continue
         m = re.fullmatch(r"round(\d+)", item.name)
         if m is not None:
-            rounds.append((int(m.group(1)), item))
-    if not rounds:
-        return 0, None, None
-    rounds.sort(key=lambda pair: pair[0])
-    max_round = rounds[-1][0]
-    latest_film: Path | None = None
-    latest_sheet: Path | None = None
-    for _, rdir in reversed(rounds):
-        film_dir = rdir / "film"
-        if is_real_dir(film_dir) and is_real_file(film_dir / "film.mp4"):
-            latest_film = film_dir
-            sheet = rdir / "sheet.png"
-            latest_sheet = sheet if is_real_file(sheet) else None
-            break
-    return max_round, latest_film, latest_sheet
+            highest = max(highest, int(m.group(1)))
+    return highest
+
+
+def write_final_cut(final_dir: Path, video: Path) -> Path:
+    """Record the resolved final `film.mp4` path in `DIR/final/final.txt`."""
+    path = final_dir / "final.txt"
+    remove_path(path)
+    path.write_text(f"{video.resolve()}\n", encoding="utf-8")
+    return path
+
+
+def read_final_cut(final_dir: Path) -> tuple[Path | None, Path | None]:
+    """Return `(film_dir, sheet_or_none)` named by `final_dir/final.txt`, or `(None, None)`."""
+    if not is_real_dir(final_dir):
+        return None, None
+    path = final_dir / "final.txt"
+    if not is_real_file(path):
+        return None, None
+    raw = path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return None, None
+    video = Path(raw)
+    if not video.is_absolute():
+        video = final_dir / video
+    if video.name != "film.mp4" or not is_real_file(video) or not is_real_dir(video.parent):
+        return None, None
+    film_dir = video.parent
+    sheet = film_dir.parent / "sheet.png"
+    return film_dir, (sheet if is_real_file(sheet) else None)
 
 
 def append_round_record(

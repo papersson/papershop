@@ -27,19 +27,21 @@ latest cut, and runs the same director loop.
    at the writer-round cap (default 4, leaving unanswered notes in that round's folder); otherwise
    run the pick's writer, lint, render, build `sheet.png`, and record each round in
    `DIR/final/rounds.md`.
-4. Run no-context teach-back in `DIR/final/teach-back/` (`film.mp4` only) -> `teach-back.md`.
+4. Write the final cut path to `DIR/final/final.txt` and run no-context teach-back in
+   `DIR/final/teach-back/` (`film.mp4` only) -> `teach-back.md`.
 
 `note` steps:
-1. Refuse if `DIR/final/` has no cut yet (must run after `film detail`).
+1. Refuse unless `DIR/final/final.txt` names an existing `film.mp4` (must run after `film detail`).
 2. Append Patrik's note verbatim with the UTC date to `DIR/his-notes.md`.
 3. Run the pick's writer in the next `DIR/final/roundN/` (with `his-notes.md` copied in) from the
-   latest cut, lint, render, build `sheet.png`, and record the round in `DIR/final/rounds.md`.
+   cut named in `final.txt`, lint, render, build `sheet.png`, and record the round in
+   `DIR/final/rounds.md`.
 4. Run the director loop above on that cut (passing all `his-notes.md`, oldest first, to both
-   director and writer in every later round), then update `teach-back.md`.
+   director and writer in every later round), update `DIR/final/final.txt` and `teach-back.md`.
 
 DIR layout: `premise.md`, `premise-work/`, `spines.md`, `spines-work/`, `sketches.md`,
 `prediction.md`, `pick.md`, `his-notes.md`, `sketch-{a,b,c}/`, `sheet-{a,b,c}.png`, `judging/`,
-`.failed/`, `.keep/`, `final/rounds.md`, `final/roundN/`, `final/teach-back/`,
+`.failed/`, `.keep/`, `final/final.txt`, `final/rounds.md`, `final/roundN/`, `final/teach-back/`,
 `final/teach-back.md`.
 """
 from __future__ import annotations
@@ -56,10 +58,10 @@ from pathlib import Path
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
     append_his_note, append_round_record, clear_or_archive, copy_reference, copy_regular_file,
-    copy_tree, film_seconds, is_real_dir, is_real_file, latest_final_state, make_sheet,
-    parse_notes, parse_spines, prepare_film_dir, read_his_notes, read_last_pick, read_premise,
-    record_pick, remove_path, restore_rollback, run_proc, save_rollback, say, sketch_section,
-    tool, words, write_premise, write_summary,
+    copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, max_round_num,
+    parse_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
+    read_premise, record_pick, remove_path, restore_rollback, run_proc, save_rollback, say,
+    sketch_section, tool, words, write_final_cut, write_premise, write_summary,
 )
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -714,6 +716,7 @@ def detail(
         out_dir, 1, start_film, start_sheet, card, spine, writer, examples, rounds, "detail",
         now=now,
     )
+    write_final_cut(final_dir, final_film / "film.mp4")
     teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway)
     say(f"detail: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0
@@ -727,16 +730,11 @@ def note(
         raise SystemExit("note: note text must be non-empty and --rounds must be at least 1")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
-    max_round, latest_film, latest_sheet = latest_final_state(final_dir)
-    pick = read_last_pick(out_dir)
-    if latest_film is None and max_round >= 1 and pick is not None:
-        sketch_film = out_dir / f"sketch-{pick}" / "film"
-        if is_real_dir(sketch_film) and is_real_file(sketch_film / "film.mp4"):
-            latest_film = sketch_film
-            sketch_sheet = out_dir / f"sheet-{pick}.png"
-            latest_sheet = sketch_sheet if is_real_file(sketch_sheet) else None
+    latest_film, latest_sheet = read_final_cut(final_dir)
     if latest_film is None:
         raise SystemExit(f"note: {final_dir} has no cut yet; run film detail first")
+    max_round = max_round_num(final_dir)
+    pick = read_last_pick(out_dir)
     premise_path = out_dir / "premise.md"
     if not is_real_file(premise_path):
         raise SystemExit(f"note: missing {premise_path}")
@@ -768,6 +766,7 @@ def note(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",
         now=now,
     )
+    write_final_cut(final_dir, final_film / "film.mp4")
     teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway)
     say(f"note: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0

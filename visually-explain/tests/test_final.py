@@ -141,6 +141,8 @@ def _base_writer(
                 )
             return
         if "notes.md" in prompt and "Notes: 0" in prompt:
+            assert (folder / "reference" / "TASTE.md").is_file()
+            assert (folder / "reference" / "GLOSSARY.md").is_file()
             note_body = notes_queue.pop(0) if len(notes_queue) > 1 else notes_queue[0]
             (folder / "notes.md").write_text(note_body, encoding="utf-8")
             return
@@ -791,6 +793,7 @@ def test_detail_stops_on_first_no_notes_and_passes_watched_sketch(
     assert (out_dir / "final" / "round1" / "reference" / "GLOSSARY.md").is_file()
     assert (out_dir / "final" / "round1" / "previous" / "film" / "film.mp4").read_bytes() == b"sketch-b-video"
     assert not (out_dir / "final" / "round1" / "film").exists()
+    assert (out_dir / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(sketch_film / "film.mp4")
     rounds_md = (out_dir / "final" / "rounds.md").read_text(encoding="utf-8")
     assert "| 1 | director | 0 | 58.0 s | 2026-12-10T14:00:00Z |" in rounds_md
 
@@ -801,13 +804,27 @@ def test_detail_stops_at_cap_leaves_unanswered_notes_and_keeps_last_watched_cut(
     out_dir = (tmp_path / "run").resolve()
     _seed_detail_dir(out_dir, prediction="b")
     calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
+    watched_bytes: list[tuple[str, bytes]] = []
     always_two = (
         "Notes: 2\n\n"
         "1. [TASTE 1.9] 00:00 — opening shows later parts.\n"
         "2. [GLOSSARY frozen] 00:35 — picture stays still.\n"
     )
-    monkeypatch.setattr(final, "write", _base_writer(calls, director_notes=[always_two]))
-    monkeypatch.setattr(final, "tool", _fake_tool())
+    base_standin = _base_writer(calls, director_notes=[always_two])
+
+    def recording_standin(family: final.Family, prompt: str, folder: Path) -> None:
+        if "notes.md" in prompt and "Notes: 0" in prompt:
+            watched_bytes.append(
+                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
+            )
+        base_standin(family, prompt, folder)
+
+    def tagged_render(folder: Path) -> tuple[int, str]:
+        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
+        return 0, "rendered"
+
+    monkeypatch.setattr(final, "write", recording_standin)
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
     monkeypatch.setattr(final, "film_seconds", lambda _d: 61.0)
 
@@ -815,7 +832,9 @@ def test_detail_stops_at_cap_leaves_unanswered_notes_and_keeps_last_watched_cut(
     assert rc == 0
     out = capsys.readouterr().out
     assert "reached cap of 2 writer round(s) with 2 note(s) left" in out
-    assert out.strip().splitlines()[-1] == f"final: {out_dir / 'final' / 'round2' / 'film' / 'film.mp4'}"
+    final_video = out_dir / "final" / "round2" / "film" / "film.mp4"
+    assert out.strip().splitlines()[-1] == f"final: {final_video}"
+    assert (out_dir / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(final_video)
 
     director_calls = [c for c in calls if "notes.md" in c[1] and "Notes: 0" in c[1]]
     writer_calls = [c for c in calls if "Detail round" in c[1]]
@@ -823,8 +842,14 @@ def test_detail_stops_at_cap_leaves_unanswered_notes_and_keeps_last_watched_cut(
     assert len(writer_calls) == 2
     assert len(director_calls) == 3
     assert director_calls[2][2] == out_dir / "final" / "round3"
+    assert watched_bytes == [
+        ("round1", b"sketch-b-video"),
+        ("round2", b"video-round1"),
+        ("round3", b"video-round2"),
+    ]
     assert (out_dir / "final" / "round3" / "notes.md").read_text(encoding="utf-8") == always_two
     assert not (out_dir / "final" / "round3" / "film").exists()
+    assert (out_dir / "final" / "teach-back" / "film.mp4").read_bytes() == b"video-round2"
     rounds_md = (out_dir / "final" / "rounds.md").read_text(encoding="utf-8")
     assert "| 1 | director | 2 | 61.0 s | 2026-12-10T14:10:00Z |" in rounds_md
     assert "| 2 | director | 2 | 61.0 s | 2026-12-10T14:10:00Z |" in rounds_md
@@ -880,6 +905,56 @@ def test_note_refuses_before_detail(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match="non-empty"):
         final.note(out_dir, "   ")
+
+
+def test_note_refuses_after_unfinished_detail_and_requires_final_txt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Unfinished round1 (director wrote malformed notes): round1/ and pick.md exist, no final.txt.
+    out_dir = (tmp_path / "unfinished-r1").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["not valid notes\n"]))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    with pytest.raises(SystemExit, match="malformed"):
+        final.detail(out_dir, pick="b", rounds=2, now="2026-12-10T14:00:00Z")
+    assert (out_dir / "final" / "round1").is_dir()
+    assert (out_dir / "pick.md").is_file()
+    assert not (out_dir / "final" / "final.txt").exists()
+
+    with pytest.raises(SystemExit, match="has no cut yet"):
+        final.note(out_dir, "start on the query alone")
+    assert not (out_dir / "his-notes.md").exists()
+    assert not (out_dir / "final" / "round2").exists()
+
+    # Director crashes on round 2 after round 1 rendered: still no final.txt, so note refuses.
+    out_r2 = (tmp_path / "unfinished-r2").resolve()
+    _seed_detail_dir(out_r2, prediction="b")
+    base_standin = _base_writer(
+        [], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]
+    )
+
+    def crash_on_r2_director(family: final.Family, prompt: str, folder: Path) -> None:
+        if folder.name == "round2" and "notes.md" in prompt and "Notes: 0" in prompt:
+            raise final.FamilyFailed(family.name, "director crashed")
+        base_standin(family, prompt, folder)
+
+    monkeypatch.setattr(final, "write", crash_on_r2_director)
+    with pytest.raises(final.FamilyFailed, match="director crashed"):
+        final.detail(out_r2, pick="b", rounds=2, now="2026-12-10T14:00:00Z")
+    assert (out_r2 / "final" / "round1" / "film" / "film.mp4").is_file()
+    assert not (out_r2 / "final" / "final.txt").exists()
+    with pytest.raises(SystemExit, match="has no cut yet"):
+        final.note(out_r2, "fix opening")
+    assert not (out_r2 / "his-notes.md").exists()
+
+    # A final.txt naming a missing film is also refused.
+    (out_r2 / "final" / "final.txt").write_text(
+        str(out_r2 / "final" / "round99" / "film" / "film.mp4") + "\n", encoding="utf-8"
+    )
+    with pytest.raises(SystemExit, match="has no cut yet"):
+        final.note(out_r2, "fix opening")
+    assert not (out_r2 / "his-notes.md").exists()
 
 
 def test_note_appends_verbatim_continues_rounds_and_passes_all_his_notes(
