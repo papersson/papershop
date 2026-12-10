@@ -460,7 +460,7 @@ def parse_notes(text: str) -> int:
             raise ValueError("Notes: 0 must not be followed by additional text")
         return 0
     if not non_empty:
-        raise ValueError(f"declared Notes: {declared} but found no notes")
+        raise ValueError(f"end of file: declared Notes: {declared} but found no notes")
     if lines[1].strip():
         raise ValueError(f"line 2 must be blank after 'Notes: {declared}' (got {lines[1]!r})")
     expected = 1
@@ -494,7 +494,9 @@ def parse_notes(text: str) -> int:
         in_item = True
     found = expected - 1
     if found != declared:
-        raise ValueError(f"declared Notes: {declared} but found {found} numbered note(s)")
+        raise ValueError(
+            f"end of file: declared Notes: {declared} but found {found} numbered note(s)"
+        )
     return declared
 
 

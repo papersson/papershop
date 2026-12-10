@@ -913,6 +913,8 @@ def test_parse_notes_valid_forms() -> None:
         ("Notes: 2\n\n- [TASTE 1.1] One.\n- [GLOSSARY frozen] Two.\n", "line 3"),
         ("Notes: 1\n\n   Indented before item 1.\n1. First.\n", "line 3"),
         ("Notes: 1\n\n01. Leading zero.\n", "line 3"),
+        ("Notes: 2\n\n1. First.\n", "end of file"),
+        ("Notes: 1\n\n", "end of file"),
     ],
 )
 def test_parse_notes_rejects_malformed_lines(bad_notes: str, expected_line: str) -> None:
@@ -1208,7 +1210,9 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         final.detail(out_detail, pick="b", rounds=2, now="2026-12-10T14:00:00Z")
     assert not (out_detail / "final" / "final.txt").exists()
     detail_rounds = (out_detail / "final" / "rounds.md").read_text(encoding="utf-8")
-    assert "| 1 | director | 1 | render failed | 2026-12-10T14:00:00Z |" in detail_rounds
+    assert detail_rounds.splitlines().count(
+        "| 1 | director | 1 | render failed | 2026-12-10T14:00:00Z |"
+    ) == 1
 
     # Completed detail followed by a failed film note render, then a succeeding film note.
     out_note = (tmp_path / "note-fail").resolve()
@@ -1230,7 +1234,9 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         final.note(out_note, "first note that fails render", now="2026-12-10T14:30:00Z")
     assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r1_video)
     rounds_after_fail = (out_note / "final" / "rounds.md").read_text(encoding="utf-8")
-    assert "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |" in rounds_after_fail
+    assert rounds_after_fail.splitlines().count(
+        "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |"
+    ) == 1
 
     # Next film note starts from round1 (final.txt), uses round4, and leaves no gap in rounds.md.
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
@@ -1246,7 +1252,28 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         "| 4 | patrik | 1 | 60.0 s | 2026-12-10T15:00:00Z |",
         "| 5 | director | 0 | 60.0 s | 2026-12-10T15:00:00Z |",
     ):
-        assert expected in rounds_all
+        assert rounds_all.splitlines().count(expected) == 1
+
+
+def test_detail_retry_after_sheet_interruption_does_not_append_note_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out_dir = (tmp_path / "run").resolve()
+    _seed_detail_dir(out_dir, prediction="b")
+    raw_note = "Keep the handshake explanation brief."
+
+    def interrupted_sheet(_film: Path, _sheet: Path) -> bool:
+        assert (out_dir / "his-notes.md").read_text(encoding="utf-8").count(raw_note) == 1
+        raise KeyboardInterrupt("simulated sheet interruption")
+
+    monkeypatch.setattr(final, "make_sheet", interrupted_sheet)
+    with pytest.raises(KeyboardInterrupt, match="simulated sheet interruption"):
+        final.detail(out_dir, pick="b", note=raw_note, now="2026-12-10T14:00:00Z")
+
+    assert (out_dir / "final").is_dir()
+    with pytest.raises(SystemExit, match="already exists"):
+        final.detail(out_dir, pick="b", note=raw_note, now="2026-12-10T14:00:00Z")
+    assert (out_dir / "his-notes.md").read_text(encoding="utf-8").count(raw_note) == 1
 
 
 def test_detail_note_goes_to_his_notes_at_top_priority_not_premise_card(

@@ -725,6 +725,7 @@ def detail(
     ):
         raise SystemExit(f"detail: missing premise.md or {start_film / 'film.mp4'}")
     card = read_premise(premise_path)
+    final_dir.mkdir()
     if note is not None and note.strip():
         append_his_note(out_dir, note, _utc_date(now))
     record_pick(out_dir, pick, note, _utc_stamp(now))
