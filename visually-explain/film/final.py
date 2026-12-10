@@ -558,8 +558,10 @@ def _his_note_writer_extra(round_num: int, newest_note: str, all_his_notes: str)
 def _run_writer(
     out_dir: Path, rdir: Path, round_num: int, card: PremiseCard, spine: str, writer: Family,
     docs_md: str, ex_md: str, other_spines: str, extra: str, label: str,
+    *, whose: str, note_count: int, now: str | None,
 ) -> tuple[Path, Path | None]:
-    """Run the writer, lint/render, and frame sheet for one `final/roundN/` cut."""
+    """Run the writer, lint/render, sheet, and `rounds.md` entry for one `final/roundN/` cut."""
+    final_dir = out_dir / "final"
     premise_text = (out_dir / "premise.md").read_text(encoding="utf-8").strip()
     len_match = re.search(r"\d+(?:\.\d+)?", card.length)
     mins = str(len_match.group(0)) if len_match is not None else "2"
@@ -568,22 +570,47 @@ def _run_writer(
         folder=str(rdir), film_folder=str(rdir / "film"), docs=docs_md, examples=ex_md,
         extra=extra,
     )
-    write(writer, w_msg, rdir)
+    try:
+        write(writer, w_msg, rdir)
+    except FamilyFailed:
+        append_round_record(
+            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
+            outcome="writer failed",
+        )
+        raise
     has_tr = is_real_file(rdir / "treatment.md")
     has_plan = is_real_dir(rdir / "film") and is_real_file(rdir / "film" / "plan.txt")
     if not has_tr or not has_plan:
+        append_round_record(
+            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
+            outcome="writer failed",
+        )
         raise SystemExit(
             f"{label}: round {round_num} writer missed treatment.md or film/plan.txt"
         )
     keep_dir = out_dir / ".keep" / f"final-round{round_num}"
-    video, repairs, err = _lint_and_render(rdir, writer, card, spine, keep_dir=keep_dir)
+    try:
+        video, repairs, err = _lint_and_render(rdir, writer, card, spine, keep_dir=keep_dir)
+    except FamilyFailed:
+        append_round_record(
+            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
+            outcome="render failed",
+        )
+        raise
     if video is None or not is_real_dir(rdir / "film") or not is_real_file(video):
+        append_round_record(
+            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
+            outcome="render failed",
+        )
         raise SystemExit(f"{label}: round {round_num} did not render a film ({err})")
     sheet_path = rdir / "sheet.png"
     sheet_made = make_sheet(rdir / "film", sheet_path)
     if not sheet_made:
         say(f"{label}: round {round_num} sheet could not be made")
     say(f"{label}: round {round_num} rendered ({repairs} repair turn(s))")
+    append_round_record(
+        final_dir, round_num, whose, note_count, film_seconds(rdir / "film"), _utc_stamp(now)
+    )
     return rdir / "film", (sheet_path if sheet_made else None)
 
 
@@ -645,9 +672,7 @@ def _run_director_loop(
         cur_film, cur_sheet = _run_writer(
             out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
             "- (keep your spine; deepen it from the director notes)", extra, label,
-        )
-        append_round_record(
-            final_dir, round_num, "director", note_count, film_seconds(cur_film), _utc_stamp(now)
+            whose="director", note_count=note_count, now=now,
         )
         writer_rounds += 1
         round_num += 1
@@ -758,9 +783,7 @@ def note(
     new_film, new_sheet = _run_writer(
         out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
         "- (keep your spine; apply Patrik's note)", extra, "note",
-    )
-    append_round_record(
-        final_dir, round_num, "patrik", 1, film_seconds(new_film), _utc_stamp(now)
+        whose="patrik", note_count=1, now=now,
     )
     final_film, _ = _run_director_loop(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",

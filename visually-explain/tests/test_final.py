@@ -1180,6 +1180,73 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     assert not (out_dir / "final" / "round6" / "film").exists()
 
 
+def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def tagged_render(folder: Path) -> tuple[int, str]:
+        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
+        return 0, "rendered"
+
+    def broken_render(_folder: Path) -> tuple[int, str]:
+        return 1, "simulated render crash"
+
+    monkeypatch.setattr(final, "REPAIRS", 1)
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _d: 60.0)
+
+    # Director-driven writer round fails to render: rounds.md still records round 1 before stopping.
+    out_detail = (tmp_path / "detail-fail").resolve()
+    _seed_detail_dir(out_detail, prediction="b")
+    monkeypatch.setattr(
+        final, "write",
+        _base_writer([], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n"]),
+    )
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=broken_render))
+    with pytest.raises(SystemExit, match="did not render a film"):
+        final.detail(out_detail, pick="b", rounds=2, now="2026-12-10T14:00:00Z")
+    assert not (out_detail / "final" / "final.txt").exists()
+    detail_rounds = (out_detail / "final" / "rounds.md").read_text(encoding="utf-8")
+    assert "| 1 | director | 1 | render failed | 2026-12-10T14:00:00Z |" in detail_rounds
+
+    # Completed detail followed by a failed film note render, then a succeeding film note.
+    out_note = (tmp_path / "note-fail").resolve()
+    _seed_detail_dir(out_note, prediction="b")
+    monkeypatch.setattr(
+        final, "write",
+        _base_writer([], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]),
+    )
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    assert final.detail(out_note, pick="b", rounds=4, now="2026-12-10T14:00:00Z") == 0
+    capsys.readouterr()
+    r1_video = out_note / "final" / "round1" / "film" / "film.mp4"
+    assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r1_video)
+
+    # Terminal render failure on round 3 records "render failed" and preserves final.txt.
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=broken_render))
+    with pytest.raises(SystemExit, match="did not render a film"):
+        final.note(out_note, "first note that fails render", now="2026-12-10T14:30:00Z")
+    assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r1_video)
+    rounds_after_fail = (out_note / "final" / "rounds.md").read_text(encoding="utf-8")
+    assert "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |" in rounds_after_fail
+
+    # Next film note starts from round1 (final.txt), uses round4, and leaves no gap in rounds.md.
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    assert final.note(out_note, "second note succeeds", now="2026-12-10T15:00:00Z") == 0
+    r4_video = out_note / "final" / "round4" / "film" / "film.mp4"
+    assert (out_note / "final" / "round4" / "previous" / "film" / "film.mp4").read_bytes() == b"video-round1"
+    assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r4_video)
+    rounds_all = (out_note / "final" / "rounds.md").read_text(encoding="utf-8")
+    for expected in (
+        "| 1 | director | 1 | 60.0 s | 2026-12-10T14:00:00Z |",
+        "| 2 | director | 0 | 60.0 s | 2026-12-10T14:00:00Z |",
+        "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |",
+        "| 4 | patrik | 1 | 60.0 s | 2026-12-10T15:00:00Z |",
+        "| 5 | director | 0 | 60.0 s | 2026-12-10T15:00:00Z |",
+    ):
+        assert expected in rounds_all
+
+
 def test_symlinks_not_copied_into_next_folder_and_symlink_film_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

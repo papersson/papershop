@@ -584,10 +584,15 @@ def append_round_record(
     note_count: int,
     seconds: float | None,
     stamp: str,
+    *,
+    outcome: str | None = None,
 ) -> Path:
     """Append one summary line for `round_num` to `DIR/final/rounds.md`."""
     path = final_dir / "rounds.md"
-    len_s = f"{seconds:.1f} s" if seconds is not None else "unknown"
+    if outcome is not None:
+        len_s = outcome
+    else:
+        len_s = f"{seconds:.1f} s" if seconds is not None else "unknown"
     row = f"| {round_num} | {whose} | {note_count} | {len_s} | {stamp} |\n"
     if is_real_file(path) and path.stat().st_size > 0:
         with path.open("a", encoding="utf-8") as handle:
