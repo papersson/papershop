@@ -6,6 +6,48 @@ request, as fast as the parts allow. The
 reasons behind each decision, with the measurements, are in the design page; this file is what a
 builder needs to keep the parts fitting.
 
+## The review page
+
+`film review DIR [--cut N]` builds `DIR/review/` from the render and glossary. The single
+`review.html` fragment is wrapped by the artifact platform; `review_frames.html` supplies inline
+term examples. Timeline boxes use `share.py`'s sentence-end geometry, not continuous hit tracking.
+The Quiet rail is empty during playback; pausing shows a tapped part's composer or notes with the
+verdict last. Phones stack the film above the rail. Chips save immediately; free text needs no term.
+
+Publish the page and JSON first, upload each MP4 asset, then replace `cuts.json` with
+`{"cuts":{"1":"ASSET_ID"}}`. Assets resolve through `/_blob/ASSET_ID`. Capabilities are
+`{"db":{"rules":[{"path":"notes","read":"owner","write":"owner"}]},"user":{}}`.
+The artifact owner writes notes; absent db access retains unsent drafts, with visible retry.
+There is one snapshot subscription and serialized writes per document. Saved notes belong in db;
+localStorage holds only unsent drafts. Never publish director notes, lint findings or PRIVATE films.
+
+`film notes import DIR PATH` accepts either a JSON list export or ArtifactData `list`'s
+`out_dir` folder (one fields-only document at `PATH/notes/ID.json`; `PATH/notes` also works).
+Use the folder for `out_dir` downloads; use a JSON file for a combined response export. Fetch all
+pages first: JSON responses with `has_more` or `next_cursor` are refused. Successive complete
+batches preserve omitted notes. Import updates `final/his-notes.json` without launching a writer.
+`his-notes.md` is append-only: each changed content version gets an id/hash marker and a replacement
+notice, newest last. Whole-line markers recover interrupted imports; note text escapes HTML comment
+openers. Only the latest version is compared, so changing A to B to A appends all three.
+Status snapshots accept reachable forward states, including open to done or declined; terminal
+states never go backwards. Status/reply updates alone do not append feedback.
+Closed rounds are records only.
+
+Anchors store the previous and next sentence as prefix and suffix. Unique sentences use ids,
+then exact quotes (including splits). Words repeated in either cut require exactly one destination
+quote with the same nonempty prefix or suffix; occurrence numbers do not establish identity.
+Missing, merged or ambiguous sentences are orphaned. Glossary `retires` resolves renamed terms.
+Build and import preflight film paths, including symlinks, for containment and PRIVATE ancestors;
+explicit import exports are checked within their own input directory. The generated page title
+includes the film title, shortened to 40 characters. Range drafts retain both endpoints, and
+server snapshots reconcile deletions while preserving pending saves.
+
+`tests/review_browser.py BUNDLE` serves a loopback HTTP preview with the platform shell, a db
+stand-in and ranged asset delivery. It checks persistence, retry, seeking, and both playing and
+paused layouts. `test_review_browser.py` runs the same check on synthetic data in `script/test`;
+its session fixture skips with an installation hint when Chromium is absent. Real artifact
+ownership, persistence and physical-phone playback still require a published round.
+
 ## The path
 
 ```

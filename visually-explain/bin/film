@@ -18,5 +18,8 @@ if ! command -v film-raster >/dev/null || ! command -v ffmpeg >/dev/null || ! co
 fi
 export PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}"
 module="film.make"
-case "${1:-}" in sketch|detail|note) module="film.final" ;; esac
+case "${1:-}" in
+  sketch|detail|note) module="film.final" ;;
+  review|notes) module="film.review" ;;
+esac
 exec uv run --quiet --frozen --project "$here" python -m "$module" "$@"
