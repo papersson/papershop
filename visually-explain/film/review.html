@@ -1,0 +1,487 @@
+<title>Film review</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root {color-scheme:dark;font:16px system-ui,sans-serif;background:#141615;color:#e5e6df}
+* {box-sizing:border-box} body {margin:0} button,input,textarea,select {font:inherit}
+button,select {min-height:44px;background:transparent;color:inherit;border:1px solid #44483e;
+ border-radius:6px;padding:8px 12px;cursor:pointer} button:hover {background:#292c26}
+button:disabled {opacity:.4;cursor:default} :focus-visible {outline:2px solid #bbc9a4}
+header {display:flex;align-items:center;gap:12px;padding:12px 20px}
+h1 {font-size:16px;font-weight:500;flex:1;margin:0} h2 {font-size:17px;font-weight:500}
+main {display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:28px;padding:0 20px}
+#frame {position:relative;aspect-ratio:16/9;background:#080a09} video {width:100%;height:100%}
+#hits {position:absolute;inset:0}
+#filmStatus {position:absolute;inset:40% 12px auto;text-align:center;pointer-events:none} .part {position:absolute;border:0;border-radius:0;
+ padding:0;background:transparent;min-height:0} .part:hover,.part.selected {
+ background:transparent;outline:1px solid #c9d4b8;outline-offset:-1px}
+#transport {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#sentence {color:#b4b8ae;line-height:1.55;min-height:3em} #sentence .spoken {color:#f1f3ea}
+#landmarks {height:16px;position:relative;margin-top:12px}
+.band {position:absolute;height:10px;background:#a5b28a22;border-left:1px solid #a5b28a33}
+.chapter {position:absolute;height:16px;border-left:2px solid #b6c09f}
+#seek {display:block;width:100%;height:44px;margin:0;accent-color:#abb99b}
+aside {min-width:0} body.playing #rail {visibility:hidden} body.playing #hits {display:none}
+.row {display:flex;gap:8px;flex-wrap:wrap;align-items:center} .muted,small {color:#a1a69a}
+input:not([type=range]),textarea,select {width:100%;background:#1d201c;color:inherit;
+ border:1px solid #43483d;border-radius:5px;padding:10px;min-height:44px}
+textarea {resize:vertical;min-height:96px} #chips {display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+#definition:empty,#connection:empty {display:none}
+summary {cursor:pointer;min-height:44px;padding:12px 0}
+#definition {color:#c6cdb9;font-size:14px;line-height:1.5;min-height:1.5em;margin:8px 0}
+.note {border-bottom:1px solid #34382f;padding:12px 0;overflow-wrap:anywhere}
+.note p {margin:6px 0;white-space:pre-wrap} #connection {padding:0 20px;font-size:13px}
+#composer>* {margin-bottom:10px} [hidden] {display:none!important}
+#saveState {font-size:14px} #round {border-top:1px solid #34382f;margin-top:18px;padding-top:12px}
+@media(max-width:760px) {header {padding:8px 12px} main {display:block;padding:0 12px}
+ #rail {padding:8px 0 24px} #frame {margin:0 -12px} #sentence {font-size:15px}
+ #transport {font-size:14px;gap:4px} #ab:disabled {display:none}
+ #sentence {margin:10px 0} body.playing #rail {display:none}
+ #connection {padding:0 12px} h1 {max-width:60%;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap} .part {min-width:0} }
+</style>
+<header><h1 id="title">Film review</h1><button id="done">Done for now</button></header>
+<p id="connection" role="status">Loading notes…</p>
+<main>
+<section aria-label="Film">
+ <div id="frame"><video id="video" playsinline preload="metadata"></video>
+ <div id="hits" aria-label="Parts in this sentence"></div>
+ <p id="filmStatus" hidden></p></div>
+ <div id="landmarks" aria-hidden="true"></div>
+ <input id="seek" type="range" min="0" max="1" step="0.033333" value="0" aria-label="Seek">
+ <div id="transport"><button id="play" aria-label="Play or pause">Play</button>
+ <button id="back" aria-label="Previous frame">,</button>
+ <button id="forward" aria-label="Next frame">.</button>
+ <span id="time" class="muted"></span><button id="ab">Previous cut</button>
+ <button id="moment">Note</button><button id="whole">Whole film</button></div>
+ <p id="sentence"></p>
+</section>
+<aside id="rail">
+ <section id="composer" hidden>
+ <div class="row"><h2 id="target"></h2><button id="close">Close</button></div>
+ <div class="row"><button id="fix" aria-pressed="true">Fix</button>
+ <button id="keep" aria-pressed="false">Keep</button></div>
+ <div id="chips"></div>
+ <input id="search" placeholder="Find a term" aria-label="Find a term" autocomplete="off"><p id="definition"></p><div id="demo"></div>
+ <textarea id="words" placeholder="Your words" aria-label="Your words"></textarea>
+ <details><summary>Scope</summary>
+ <select id="scope" aria-label="Note scope"><option value="sentence">Sentence</option>
+ <option value="run">Run of sentences</option><option value="part">Part</option>
+ <option value="frame">Whole frame</option><option value="chapter">Chapter</option>
+ <option value="film">Whole film</option></select>
+ <select id="endSentence" aria-label="Last sentence in run" hidden></select>
+ </details>
+ <div class="row"><button id="save">Save note</button><button id="retry" hidden>Retry save</button>
+ <span id="saveState" role="status"></span></div>
+ </section>
+ <section id="notes"><h2 id="roundTitle">Round</h2><div id="list"></div>
+ <div id="round"><h2>Whole-film verdict</h2><div class="row">
+ <button data-verdict="I would send it">I would send it</button>
+ <button data-verdict="I would not send it">I would not send it</button></div></div></section>
+ <section id="summary" hidden><h2>Round closed</h2><p id="counts"></p>
+ <p id="candidates"></p><button id="reopen">Start another round</button></section>
+</aside>
+</main>
+<!-- GLOSSARY_FRAMES -->
+<script>
+'use strict';
+(() => {
+const $ = id => document.getElementById(id);
+const video = $('video'), records = new Map(), pending = new Map(), busy = new Set();
+let timeline, glossary, assets, cut, db = null, writable = true, unsubscribe;
+let draft = null, active = null, round = 1, closed = false, hold;
+let draftKey = '', reverseTimer, switching = false, demoHandle;
+const demoRoot = $('demo').attachShadow({mode:'open'});
+const demoStyle = $('glossary-styles');
+if (demoStyle) demoRoot.append(demoStyle.content.cloneNode(true));
+const demoHost = document.createElement('div'); demoRoot.append(demoHost);
+function hideDemo() {window.FilmGlossary?.unmount(demoHandle); demoHandle=null;}
+const norm = value => String(value || '').toLowerCase().replace(/\s+/g,' ').trim();
+const plain = value => String(value || '').replaceAll('_',' ');
+const uid = () => crypto.randomUUID();
+const button = (label, action) => {
+ const b = document.createElement('button'); b.textContent = label; b.onclick = action; return b;
+};
+function remember() {
+ try {localStorage.setItem(draftKey, JSON.stringify({draft:draft?.saved ? null : draft, pending:[...pending.values()]}));}
+ catch (_) { $('saveState').textContent = 'Draft kept in this tab only'; }
+}
+function resolveTerm(id) {
+ return glossary.entries.find(e => e.id === id || e.term === id || e.retires.includes(id));
+}
+function saveNote(note) {
+ if (!writable) return;
+ records.set(note.id,note); pending.set(note.id,note); remember(); renderNotes();
+ send(note.id);
+}
+function ownFields(note) {
+ const keys = note.type === 'round' ? ['round','closed','created_at']
+  : ['text','term_ids','scope','intent','anchor','round','created_at'];
+ return Object.fromEntries(keys.filter(key=>key in note).map(key=>[key,note[key]]));
+}
+async function send(id) {
+ if (busy.has(id)) return;
+ const note = pending.get(id); if (!note) return;
+ if (!db) {renderNotes(); $('saveState').textContent = 'Unsent · notes unavailable'; return;}
+ busy.add(id); $('saveState').textContent = 'Saving…';
+ try {
+  const doc = db.doc('notes/' + id), snapshot = await doc.get();
+  const fields = ownFields(note);
+  if (snapshot.exists) await doc.update(fields);
+  else await doc.set({schema:1,id,type:note.type,...fields});
+  if (pending.get(id) === note) pending.delete(id);
+  $('saveState').textContent = 'Saved';
+ } catch (error) {
+  $('saveState').textContent = 'Not saved · retry below';
+  if (error.code === 'invalid_argument') {
+   writable = false; $('connection').textContent = 'Notes are read-only in this view.';
+  }
+ } finally {
+  busy.delete(id); remember(); renderNotes();
+ }
+ // A user edit made during the previous write is serialized, never overlapped.
+ if (pending.has(id) && pending.get(id) !== note) send(id);
+}
+function currentSentence() {
+ return cut.sentences.find(s => s.start <= video.currentTime && s.end >= video.currentTime)
+  || [...cut.sentences].reverse().find(s => s.start <= video.currentTime) || cut.sentences[0];
+}
+function selection(scope) {
+ const sourceCut = timeline.cuts.find(c=>c.id===(draft?.cut ?? cut.id));
+ if (!sourceCut) return [];
+ const first = draft?.first || currentSentence().id;
+ const s = sourceCut.sentences.find(s => s.id === first);
+ if (!s && scope !== 'film') return [];
+ if (scope === 'film') return [];
+ if (scope === 'chapter') return sourceCut.sentences.filter(x => x.chapter === s.chapter);
+ if (scope === 'run') {
+  const end = draft.last || s.id;
+  return sourceCut.sentences.slice(sourceCut.sentences.indexOf(s),
+   Math.max(sourceCut.sentences.indexOf(s),sourceCut.sentences.findIndex(x => x.id === end)) + 1);
+ }
+ return [s];
+}
+function openNote(scope = 'sentence', part = null) {
+ if (closed || !writable) return;
+ if (draft && !draft.saved && (draft.text || draft.term_ids.length)) {
+  $('saveState').textContent = 'Save this draft before starting another note'; return;
+ }
+ draft = {id:uid(), cut:cut.id, first:currentSentence().id, scope, part, intent:'fix', text:'', term_ids:[]};
+ mountComposer(); remember();
+}
+function mountComposer() {
+ hideDemo();
+ $('composer').hidden = !draft; $('notes').hidden = !!draft;
+ if (!draft) return;
+ $('target').textContent = draft.part?.name || plain(draft.scope);
+ $('scope').value = draft.scope; $('words').value = draft.text;
+ $('search').value = ''; $('saveState').textContent = draft.saved ? 'Saved' : '';
+ $('endSentence').replaceChildren();
+ const sourceCut = timeline.cuts.find(c=>c.id===(draft.cut ?? cut.id)) || cut;
+ const start = sourceCut.sentences.findIndex(s => s.id === draft.first);
+ for (const s of sourceCut.sentences.slice(Math.max(start,0))) {
+  const option = document.createElement('option'); option.value = s.id;
+  option.textContent = s.number + ' · ' + s.text; $('endSentence').append(option);
+ }
+ $('endSentence').value = draft.last || draft.first;
+ $('endSentence').hidden = draft.scope !== 'run'; renderChips();
+}
+function commit(term) {
+ if (!draft || !writable) return;
+ draft.text = $('words').value;
+ if (term && !draft.term_ids.includes(term)) draft.term_ids.push(term);
+ if (!draft.text.trim() && !draft.term_ids.length) return;
+ const sourceCut = timeline.cuts.find(c=>c.id===(draft.cut ?? cut.id));
+ if (!sourceCut) {$('saveState').textContent='This draft’s cut is unavailable.';return;}
+ const selected = selection(draft.scope);
+ if(!selected.length && draft.scope!=='film') {
+  $('saveState').textContent='The original sentence is unavailable; draft kept.';return;
+ }
+ const prior = records.get(draft.id) || {};
+ const note = {...prior, schema:1, id:draft.id, type:'note', round, status:prior.status || 'open',
+  intent:draft.intent, scope:draft.scope, text:draft.text, term_ids:[...draft.term_ids],
+  created_at:draft.created_at || new Date().toISOString(),
+  anchor:{cut:sourceCut.id, sentence_id:selected[0]?.id || null,
+   sentence_ids:selected.map(s => s.id), quote:selected.map(s => s.text).join(' '),
+   prefix:sourceCut.sentences[sourceCut.sentences.indexOf(selected[0])-1]?.text || '',
+   suffix:sourceCut.sentences[sourceCut.sentences.indexOf(selected.at(-1))+1]?.text || '',
+   start:selected[0]?.start ?? 0, end:selected.at(-1)?.end ?? sourceCut.duration,
+   part_id:draft.scope === 'part' ? draft.part?.id || null : null}};
+ draft.created_at = note.created_at; draft.saved = true; saveNote(note); renderChips();
+}
+function rankTerms(query) {
+ const preferred = draft.intent === 'keep'
+  ? ['signaling','focus plus context','temporal contiguity','staging','object constancy','segmenting']
+  : draft.scope === 'part'
+   ? ['unread','small','crowded','unreadable_text','wordless_part','lit_hidden_part']
+   : draft.scope === 'film'
+    ? ['wrong_length','too_fast','unpaused','dead_air','rushed','crowded']
+    : ['crowded','late','unshown_value','named_offscreen','early_term','rushed'];
+ const q = norm(query), tokens = q.split(' ').filter(Boolean);
+ return glossary.entries.map(e => {
+  const corpus = norm([plain(e.term),...e.retires,e.is].join(' '));
+  let score = q ? tokens.filter(t => corpus.includes(t)).length / tokens.length : 0;
+  if (q && norm(plain(e.term)).includes(q)) score += 2;
+  if (q === 'too busy' && e.term === 'crowded') score += 3;
+  if (!q) score = e.kind === (draft.intent === 'fix' ? 'fault' : 'quality') ? 1 : -1;
+  const pos = preferred.indexOf(e.term);
+  if (!q && pos >= 0) score += 10 - pos;
+  return {e,score};
+ }).filter(x => x.score > 0).sort((a,b) => b.score-a.score).slice(0,6).map(x => x.e);
+}
+function renderChips() {
+ if (!draft) return;
+ $('fix').setAttribute('aria-pressed',String(draft.intent === 'fix'));
+ $('keep').setAttribute('aria-pressed',String(draft.intent === 'keep'));
+ $('chips').replaceChildren();
+ for (const e of rankTerms($('search').value || $('words').value)) {
+  let held = false;
+  const b = button(plain(e.term), () => {if (!held) commit(e.id); held = false;});
+  b.dataset.termId = e.id;
+  b.setAttribute('aria-pressed',String(draft.term_ids.includes(e.id)));
+  const define = () => {
+   $('definition').textContent = e.is; hideDemo();
+   demoHandle = window.FilmGlossary?.mount(demoHost,e.id);
+   for (const retired of e.retires) {
+    if (!demoHandle) demoHandle=window.FilmGlossary?.mount(demoHost,retired);
+   }
+  };
+  b.onmouseenter = define; b.onfocus = define;
+  b.onpointerdown = () => {held = false; hold = setTimeout(() => {held=true;define();},500);};
+  b.onpointerup = b.onpointercancel = b.onpointerleave = () => clearTimeout(hold);
+  $('chips').append(b);
+ }
+}
+function placement(n) {
+ if (n.scope === 'film') return {start:0};
+ const a = n.anchor || {}, ids = a.sentence_ids || [a.sentence_id];
+ let found = cut.sentences.filter(s => ids.includes(s.id));
+ const source=timeline.cuts.find(c=>c.id===a.cut);
+ const count=(rows,text)=>rows.filter(s=>norm(s.text)===norm(text)).length;
+ const originals=(source?.sentences || []).filter(s=>ids.includes(s.id));
+ const repeated=[...originals,...found].some(s=>
+  Math.max(count(source?.sentences || [],s.text),count(cut.sentences,s.text))>1);
+ const positions=found.map(s=>cut.sentences.indexOf(s));
+ const ordered=found.length===ids.length && found.every((s,i)=>s.id===ids[i]);
+ const contiguous=positions.every((p,i)=>p===positions[0]+i);
+ if (repeated || !ordered || !contiguous) {
+  let matches = [];
+  for (let i=0;i<cut.sentences.length;i++) for (let j=i+1;j<=cut.sentences.length;j++) {
+   const run = cut.sentences.slice(i,j);
+   if (norm(run.map(s=>s.text).join(' ')) === norm(a.quote) && norm(a.quote)) matches.push([i,j]);
+  }
+  if(repeated || matches.length>1) matches=matches.filter(([i,j])=>
+   (a.prefix && i>0 && norm(cut.sentences[i-1].text)===norm(a.prefix)) ||
+   (a.suffix && j<cut.sentences.length && norm(cut.sentences[j].text)===norm(a.suffix)));
+  found = matches.length === 1 ? cut.sentences.slice(...matches[0]) : [];
+ }
+ if (!found.length || (a.part_id && !found.some(s=>s.parts.some(p=>p.id===a.part_id)))) return null;
+ return {start:found[0].start};
+}
+function renderNotes() {
+ $('retry').hidden=!draft || !pending.has(draft.id);
+ $('retry').disabled=!!draft && busy.has(draft.id);
+ $('list').replaceChildren();
+ const notes = [...records.values()].filter(n => n.type !== 'round').sort(
+  (a,b)=>Number(a.intent==='verdict')-Number(b.intent==='verdict'));
+ for (const n of notes) {
+  const el = document.createElement('article'); el.className = 'note';
+  const text = document.createElement('p');
+  text.textContent = [plain(n.intent),n.text,...(n.term_ids || []).map(
+   id => plain(resolveTerm(id)?.term || id))].filter(Boolean).join(' · '); el.append(text);
+  const landing = placement(n);
+  const status = document.createElement('small');
+  status.textContent = pending.has(n.id) ? (busy.has(n.id) ? 'Saving…' : 'Unsent')
+   : (n.status || 'open') + (landing ? '' : ' · orphaned'); el.append(status);
+  if (pending.has(n.id)) el.append(button('Retry save',()=>send(n.id)));
+  if (landing) el.append(button('Go to note',()=>{video.currentTime=landing.start;update();}));
+  if (n.reply || n.reason) {
+   const reply = document.createElement('p'); reply.textContent = n.reply || n.reason; el.append(reply);
+  }
+  $('list').append(el);
+ }
+ for (const n of pending.values()) if (n.type === 'round') {
+  const row = document.createElement('p');
+  row.textContent = busy.has(n.id) ? 'Saving round…' : 'Round closed here · not saved';
+  row.append(button('Retry save',()=>send(n.id))); $('list').append(row);
+ }
+ $('roundTitle').textContent = 'Round ' + round;
+ $('summary').hidden = !closed;
+ if (closed) {
+  const own = notes.filter(n=>n.round===round), counts = {};
+  own.forEach(n=>{const kind=n.intent==='verdict' ? 'verdict' : n.scope;
+   counts[kind]=(counts[kind]||0)+1;});
+  $('counts').textContent = own.length + ' notes · ' + Object.entries(counts).map(
+   ([key,value])=>plain(key)+': '+value).join(', ');
+  if(round>=2){const totals={};notes.forEach(n=>{const kind=n.intent==='verdict'?'verdict':n.scope;
+   totals[kind]=(totals[kind]||0)+1;});
+   $('counts').textContent+=' · All rounds: '+Object.entries(totals).map(
+    ([key,value])=>plain(key)+': '+value).join(', ');
+  }
+  const known = new Set(glossary.entries.flatMap(e=>[e.term,...e.retires]).flatMap(
+   t=>norm(t).match(/[\p{L}][\p{L}'-]+/gu)||[]));
+  const stop = new Set('the this that is it a an and or to of in on for with i my not too'.split(' '));
+  const candidates = [...new Set(own.flatMap(n=>norm(n.text).match(/[\p{L}][\p{L}'-]+/gu)||[]))]
+   .filter(w=>!known.has(w)&&!stop.has(w));
+  $('candidates').textContent = 'Candidates: ' + (candidates.join(', ') || 'none');
+ }
+}
+function update() {
+ if (!cut) return;
+ const s = currentSentence(); $('seek').value = video.currentTime;
+ $('time').textContent = Math.floor(video.currentTime/60)+':'+String(
+  Math.floor(video.currentTime%60)).padStart(2,'0');
+ $('sentence').replaceChildren();
+ if (s.words.length) for (const w of s.words) {
+  const span = document.createElement('span'); span.textContent = w.text+' ';
+  span.className = video.currentTime>=w.start && video.currentTime<=w.end ? 'spoken' : '';
+  $('sentence').append(span);
+ } else $('sentence').textContent = s.text;
+ if (active !== s.id) {active=s.id;renderHits(s);}
+}
+function renderHits(s) {
+ $('hits').replaceChildren();
+ // Small boxes last, so a surrounding group does not swallow its children's taps.
+ for (const part of [...s.parts].sort((a,b)=>b.box[2]*b.box[3]-a.box[2]*a.box[3])) {
+  const b=button('',()=>{}); b.className='part'; b.title=part.name;
+  b.setAttribute('aria-label',part.name); b.dataset.partId=part.id;
+  const [x,y,w,h]=part.box;
+  Object.assign(b.style,{left:x/19.2+'%',top:y/10.8+'%',width:w/19.2+'%',height:h/10.8+'%'});
+  b.onclick=e=>{e.stopPropagation();openNote('part',part);
+   $('hits').querySelectorAll('button').forEach(x=>x.classList.toggle('selected',x===b));};
+  $('hits').append(b);
+ }
+}
+async function chooseCut(id, time=0) {
+ switching=true; cut=timeline.cuts.find(c=>c.id===id); active=null;
+ $('title').textContent=cut.title; $('seek').max=cut.duration;
+ $('landmarks').replaceChildren();
+ for (const s of cut.sentences) {
+  const band=document.createElement('span'); band.className='band';
+  band.style.left=s.start/cut.duration*100+'%';
+  band.style.width=(s.end-s.start)/cut.duration*100+'%'; $('landmarks').append(band);
+ }
+ for (const c of cut.chapters) {
+  const mark=document.createElement('span'); mark.className='chapter';
+  mark.style.left=c.start/cut.duration*100+'%'; $('landmarks').append(mark);
+ }
+ const asset=assets.cuts[String(id)];
+ const src=asset ? '/_blob/'+asset : (location.protocol==='file:' ? 'cut-'+id+'.mp4' : '');
+ $('filmStatus').hidden=!!src;
+ $('filmStatus').textContent='Film upload pending';
+ if(src) video.src=src; else video.removeAttribute('src');
+ video.onerror=()=>{$('filmStatus').hidden=false;
+  $('filmStatus').textContent='Film unavailable in this view';switching=false;};
+ video.onloadedmetadata=()=>{$('filmStatus').hidden=true;video.currentTime=Math.min(time,video.duration);switching=false;update();};
+ $('ab').disabled=!timeline.cuts.some(c=>c.id<timeline.current);
+ $('ab').textContent=id===timeline.current ? 'Previous cut' : 'Current cut';
+ update(); renderNotes();
+}
+function playPause() {clearInterval(reverseTimer); if(video.paused) video.play().catch(()=>{});
+ else video.pause();}
+function step(amount) {video.pause();clearInterval(reverseTimer);
+ video.currentTime=Math.max(0,Math.min(cut.duration,video.currentTime+amount));update();}
+$('play').onclick=playPause; $('back').onclick=()=>step(-1/cut.fps);
+$('forward').onclick=()=>step(1/cut.fps); $('seek').oninput=()=>{
+ video.currentTime=Number($('seek').value);update();};
+video.ontimeupdate=update; video.onplay=()=>{hideDemo();document.body.classList.add('playing');
+ $('play').textContent='Pause';};
+video.onpause=()=>{document.body.classList.remove('playing');$('play').textContent='Play';update();};
+$('hits').onclick=()=>openNote('frame'); $('moment').onclick=()=>openNote();
+$('whole').onclick=()=>openNote('film');
+$('close').onclick=()=>{
+ if(draft && ($('words').value.trim() || draft.term_ids.length)) commit();
+ draft=null;mountComposer();remember();
+ $('hits').querySelectorAll('.selected').forEach(b=>b.classList.remove('selected'));
+};
+$('fix').onclick=()=>{draft.intent='fix';renderChips();remember();};
+$('keep').onclick=()=>{draft.intent='keep';renderChips();remember();};
+$('endSentence').onchange=()=>{draft.last=$('endSentence').value;draft.saved=false;remember();};
+$('scope').onchange=()=>{draft.scope=$('scope').value;draft.saved=false;
+ $('endSentence').hidden=draft.scope!=='run';remember();};
+$('search').oninput=renderChips; $('words').oninput=()=>{
+ draft.text=$('words').value;draft.saved=false;remember();renderChips();};
+$('save').onclick=()=>commit();
+$('retry').onclick=()=>{if(draft)send(draft.id);};
+$('ab').onclick=()=>{
+ const previous=timeline.cuts.filter(c=>c.id<timeline.current).at(-1);
+ if (!previous || switching) return;
+ chooseCut(cut.id===timeline.current ? previous.id : timeline.current,video.currentTime);
+};
+for (const b of document.querySelectorAll('[data-verdict]')) b.onclick=()=>{
+ openNote('film');if (!draft || draft.scope!=='film') return;
+ draft.intent='verdict';$('words').value=b.dataset.verdict;commit();draft=null;mountComposer();
+};
+$('done').onclick=()=>{
+ if (closed || !writable) return;
+ if (draft && ($('words').value.trim() || draft.term_ids.length)) commit();
+ video.pause(); closed=true;draft=null;mountComposer();
+ saveNote({schema:1,id:'round-'+round,type:'round',round,closed:true,status:'open',
+  created_at:new Date().toISOString()});renderNotes();
+};
+$('reopen').onclick=()=>{round++;closed=false;renderNotes();};
+document.onkeydown=e=>{
+ if(e.isComposing||e.metaKey||e.ctrlKey||e.altKey) return;
+ const field=/INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+ if(e.key==='Enter'&&draft&&(!field||e.target===$('words')||e.target===$('search'))&&!e.shiftKey){
+  e.preventDefault();commit();return;}
+ if(field) return;
+ const key=e.key.toLowerCase();
+ if([' ','j','k','l',',','.','m','n','/'].includes(key)) e.preventDefault();
+ if(key===' ') playPause();
+ if(key==='k') {video.pause();clearInterval(reverseTimer);}
+ if(key==='j') {video.pause();clearInterval(reverseTimer);
+  reverseTimer=setInterval(()=>{video.currentTime=Math.max(0,video.currentTime-.1);},100);}
+ if(key==='l') {clearInterval(reverseTimer);video.playbackRate=1;video.play().catch(()=>{});}
+ if(key===',') step(-1/cut.fps); if(key==='.') step(1/cut.fps);
+ if(key==='n'||key==='m') openNote();
+ if(key==='m') history.replaceState(null,'','#c'+cut.id+'-s'+currentSentence().number);
+ if(key==='/'){if(!draft) openNote();$('search').focus();}
+};
+async function connect() {
+ const timer=setTimeout(()=>{$('connection').textContent='Notes may be out of date.';},10000);
+ try {
+  const user=await window.claude?.use('user');
+  if(user && !(await user.isOwner())) {writable=false;
+   $('connection').textContent='Notes are read-only in this view.';}
+  db=await window.claude?.use('db');
+  if(!db) {clearTimeout(timer);$('connection').textContent='Notes unavailable · unsent drafts stay here.';
+   return;}
+  unsubscribe=db.collection('notes').onSnapshot(snapshot=>{
+   if(!snapshot.metadata.fromCache){clearTimeout(timer);
+    const present=new Set(snapshot.docs.map(doc=>doc.id));
+    for(const id of records.keys()) if(!present.has(id) && !pending.has(id)) records.delete(id);
+    $('connection').textContent=writable ? '' : 'Notes are read-only in this view.';}
+   for(const doc of snapshot.docs) {
+    const local=pending.get(doc.id);
+    records.set(doc.id,{...doc.data(),...(local ? ownFields(local) : {}),id:doc.id});
+   }
+   round=Math.max(round,...[...records.values()].map(n=>Number(n.round)||1));
+   const closure=[...records.values()].find(n=>n.type==='round' && n.round===round);
+   closed=!!closure?.closed;
+   renderNotes();
+  },()=>{clearTimeout(timer);$('connection').textContent='Notes unavailable · drafts kept.';});
+ } catch(_){clearTimeout(timer);$('connection').textContent='Notes unavailable · drafts kept.';}
+}
+async function jumpHash() {
+ const match=/^#c(\d+)-s(\d+)$/.exec(location.hash);if(!match)return;
+ const target=timeline.cuts.find(c=>c.id===Number(match[1]));
+ const s=target?.sentences.find(s=>s.number===Number(match[2]));
+ if(s) await chooseCut(target.id,s.start);
+}
+async function init() {
+ try {
+  [timeline,glossary,assets]=await Promise.all(['timeline.json','glossary.json','cuts.json'].map(
+   async file=>{const r=await fetch(file);if(!r.ok)throw Error(file);return r.json();}));
+  draftKey='film-review-draft:'+location.pathname;
+  await chooseCut(timeline.current);await jumpHash();
+  try {const saved=JSON.parse(localStorage.getItem(draftKey)||'null');
+   if(saved){draft=saved.draft;for(const n of saved.pending||[]){pending.set(n.id,n);records.set(n.id,n);}
+    mountComposer();renderNotes();}} catch(_){}
+  connect();
+ } catch(_){$('connection').textContent='Film data could not be loaded.';}
+}
+window.addEventListener('hashchange',jumpHash);
+window.addEventListener('pagehide',()=>{unsubscribe?.();clearInterval(reverseTimer);});
+init();
+})();
+</script>
