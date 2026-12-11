@@ -171,6 +171,7 @@ class MoveInDiagram:
     to: PlaceName | Home
     cue: Cue = None
     slow: bool = False
+    peers: tuple[tuple[PartName, PlaceName | Home], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -235,7 +236,7 @@ def written(d: Direction) -> str:
             return f"{diagram}.look {', '.join(parts)}{' slowly' if slow else ''}"
         case Draw(diagram=diagram, parts=parts, slow=slow):
             return f"{diagram}.draw {', '.join(parts)}{' slowly' if slow else ''}"
-        case MoveInDiagram(diagram=diagram, part=part, to=to, slow=slow):
+        case MoveInDiagram(diagram=diagram, part=part, to=to, slow=slow, peers=peers):
             match to:
                 case Home():
                     dest = "home"
@@ -243,7 +244,17 @@ def written(d: Direction) -> str:
                     dest = to
                 case _ as never:
                     assert_never(never)
-            return f"{diagram}.move {part} -> {dest}{' slowly' if slow else ''}"
+            rest = ""
+            for p, w in peers:
+                match w:
+                    case Home():
+                        target = "home"
+                    case str():
+                        target = w
+                    case _ as never:
+                        assert_never(never)
+                rest += f", {p} -> {target}"
+            return f"{diagram}.move {part} -> {dest}{rest}{' slowly' if slow else ''}"
         case Tint(diagram=diagram, part=part, colour=colour, slow=slow):
             return f"{diagram}.tint {part} {colour}{' slowly' if slow else ''}"
         case Write(diagram=diagram, part=part, text=text, slow=slow):

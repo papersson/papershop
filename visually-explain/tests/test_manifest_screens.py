@@ -12,6 +12,7 @@ import math
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -192,12 +193,81 @@ LABEL_OFF = stage.STRAIGHT, 0.15  # px between a label's ink and its place, at t
                                # line's error, and this share of the label's height for a letter's side bearing
 
 
-def _grey(tl, drawings, t, tmp: Path) -> np.ndarray:
+def _grey(tl, drawings, t, tmp: Path, frame=None) -> np.ndarray:
     out = tmp / f"still-{t:.2f}.png"
-    frames.still(tl, drawings, t, out)
+    frames.still(tl, drawings, t, out, **({'frame': frame} if frame is not None else {}))
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                          capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(stage.HEIGHT, stage.WIDTH).astype(int)
+
+
+def _label_clip(svg, labels, view):
+    """Isolate the sample's label ink, retaining the actual viewport/clip ancestry."""
+    root = ET.fromstring(svg)
+    def keep(node):
+        tag = node.tag.rsplit('}', 1)[-1]
+        if tag == 'svg' and node is not root and float(node.get('y', '0')) != view[1]:
+            node.set('opacity', '0')
+        if tag == 'text':
+            if ''.join(node.itertext()) not in labels:
+                node.set('opacity', '0')
+            else:
+                node.set('fill', '#000000')
+            return
+        for child in list(node):
+            if child.tag.rsplit('}', 1)[-1] in ('rect', 'path', 'ellipse', 'circle', 'line', 'polygon', 'polyline') and tag not in ('defs', 'clipPath', 'mask'):
+                node.remove(child)
+            else:
+                keep(child)
+    keep(root)
+    root.insert(0, ET.Element('rect', {'width': '1920', 'height': '1080', 'fill': '#ffffff'}))
+    return ET.tostring(root, encoding='unicode')
+
+
+def _assert_no_ink_outside(img, view):
+    x, y, w, h = map(round, view)
+    outside = np.ones(img.shape, dtype=bool)
+    outside[y:y+h, x:x+w] = False
+    assert not np.any(img[outside] < 250), 'label ink escaped its declared view'
+
+
+def _assert_cropped_label_ink(img, view, labels):
+    assert labels, 'sample has no labels to check'
+    _assert_no_ink_outside(img, view)
+    x, y, w, h = map(round, view)
+    assert np.any(img[y:y+h, x:x+w] < 250), 'sample has no label ink inside its view'
+
+
+def test_cropped_geometry_rejects_empty_labels_empty_ink_and_escaped_ink():
+    image = np.full((100, 100), 255)
+    view = (0, 0, 50, 50)
+    with pytest.raises(AssertionError, match='no label ink'):
+        _assert_cropped_label_ink(image, view, ['value42'])
+    image[20:30, 20:30] = 0
+    with pytest.raises(AssertionError, match='no labels'):
+        _assert_cropped_label_ink(image, view, [])
+    _assert_cropped_label_ink(image, view, ['value42'])
+    image[70, 70] = 0
+    with pytest.raises(AssertionError, match='escaped'):
+        _assert_cropped_label_ink(image, view, ['value42'])
+
+
+def test_a_cropped_label_sample_detects_ink_escaping_its_view(tmp_path):
+    from film import cast
+    look = cast.look(plan())
+    tl = stage.Timeline(1, (), (), look, ())
+    label = '<text x="100" y="600" font-size="48" fill="black">Patron</text>'
+    clipped = '<svg width="1920" height="1080"><svg width="1920" height="540">' + label + '</svg></svg>'
+    escaped = '<svg width="1920" height="1080">' + label + '</svg>'
+    view = (0, 0, 1920, 540)
+    for source, bad in ((clipped, False), (escaped, True)):
+        isolated = _label_clip(source, ['Patron'], view)
+        img = _grey(tl, {}, 0, tmp_path, frame=lambda *_: isolated)
+        if bad:
+            with pytest.raises(AssertionError, match='escaped'):
+                _assert_no_ink_outside(img, view)
+        else:
+            _assert_no_ink_outside(img, view)
 
 
 def _label_places(s, d):
@@ -231,7 +301,7 @@ def _iou(p, q):
 
 def _samples(declared, tl):
     """Moments to look at: the middle of two entries of each kind, and, inside entries of three frames or more (never
-    at their ends), the window's first one (rising and fading in) and moving ones spread over the film (sampling an
+    at their ends), the window's first one (rising and fading in) and first encoded frames of moving pieces spread over the film (sampling an
     entering segment once entered rather than at its faint midpoint)."""
     k, out = kinds(declared), []
     entered = {a.id: a.enter + stage.ENTER for a in tl.tracks}
@@ -242,7 +312,10 @@ def _samples(declared, tl):
         at = min(s["start"] for s in declared if s["window"] == w) + round(0.3 * FPS) / FPS  # from its first faint
         out += [("coming in", s, at) for s in declared if s["window"] == w and s["start"] <= at < s["end"]][:1]  # frame)
     for s in long[::max(1, len(long) // 6)]:
-        t = s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS
+        # The first encoded frame of each selected moving piece tests the
+        # cropped ink as it leaves the view, before the piece can be all blank.
+        # Empty samples still fail the ink assertion; none are silently skipped.
+        t = math.ceil(s["start"] * FPS) / FPS
         if t < entered[s["window"]]:
             t = min((round(s["end"] * FPS) - 1) / FPS, math.ceil(entered[s["window"]] * FPS) / FPS)
         out.append(("moving", s, t))
@@ -270,6 +343,7 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
     declared = json.loads((loan / "film.json").read_text())["screens"]
     (ch, tl, drawings), = make.staged(loan)
     passed_changed = []
+    checked_kinds = set()
     for kind, s, t in _samples(declared, tl):
         if next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"]) < 0.3:
             continue  # too faint for this ink count; the reader's own test above covers the faint frames
@@ -281,19 +355,36 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
                      g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
             assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
         found, n = _in_place(img, s, t, d)
-        assert n and found >= 0.9 * n, (kind, round(t, 2), s, found, n)
+        assert s['labels'], 'sample has no labels to check'
+        if not n:
+            view = s.get('view', (0, 0, 1920, 1080))
+            isolated = _label_clip(stage.frame(tl, drawings, round(t * FPS)), s['labels'], view)
+            ink = _grey(tl, drawings, t, tmp_path, frame=lambda *_: isolated)
+            _assert_cropped_label_ink(ink, view, s['labels'])
+        checked_kinds.add(kind)
+        assert found >= 0.9 * n, (kind, round(t, 2), s, found, n)
         for how, change in (("moved 12 px", lambda b: [b[0] + 12, b[1] + 12, b[2], b[3]]),
                             ("grown 5 %", lambda b: [b[0], b[1], b[2] * 1.05, b[3] * 1.05])):
             f, m = _in_place(img, s, t, d, change)
             if m >= 3 and f >= 0.9 * m:
                 passed_changed.append((kind, round(t, 2), how, f, m))
     assert passed_changed == []  # a box moved or grown a little puts too many labels where they are not
+    assert checked_kinds == {"whole", "still", "split", "moving", "coming in"}
 
 
 def test_a_film_without_a_window_writes_no_screens(tmp_path, voice, quick, capsys):
     film = copy(tmp_path, "closure")  # a code block and drawings, whatever they look like, are never declared
     run(make.render(film), capsys)
     assert list(json.loads((film / "film.json").read_text())) == ["chapters", "sentences", "sounds", "helpers"]
+
+
+def test_rendered_geometry_rejects_a_corrupted_empty_label_entry(loan, tmp_path, monkeypatch):
+    samples = _samples
+    def corrupted(declared, tl):
+        return [(kind, {**entry, 'labels': []}, t) for kind, entry, t in samples(declared, tl)]
+    monkeypatch.setattr(sys.modules[__name__], '_samples', corrupted)
+    with pytest.raises(AssertionError, match='no labels'):
+        test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path)
 
 
 def test_the_windows_declared_together_stay_inside_what_the_test_accepts():

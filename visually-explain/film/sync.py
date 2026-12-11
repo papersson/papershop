@@ -4706,8 +4706,8 @@ def _direction_change_key(c: Direction, s: Seen, ref: _SentRef) -> tuple[object,
             return ("look", str(d), parts)
         case Draw(diagram=d, parts=parts):
             return ("draw", str(d), parts)
-        case MoveInDiagram(diagram=d, part=part, to=to):
-            return ("move_d", str(d), str(part), str(to))
+        case MoveInDiagram(diagram=d, part=part, to=to, peers=peers):
+            return ("move_d", str(d), str(part), str(to), peers)
         case Tint(diagram=d, part=part, colour=colour):
             return ("tint", str(d), str(part), str(colour))
         case Write(diagram=d, part=part, text=text):
@@ -5605,15 +5605,16 @@ def _targeted_parts(changes: Sequence[Direction]) -> set[tuple[str, str]]:
             case Show(diagram=d, parts=parts) | Hide(diagram=d, parts=parts) | Dim(diagram=d, parts=parts) | LightInDiagram(diagram=d, parts=parts) | Draw(diagram=d, parts=parts):
                 for p in parts:
                     out.add((str(d), str(p)))
-            case MoveInDiagram(diagram=d, part=part, to=to):
-                out.add((str(d), str(part)))
-                match to:
-                    case Home():
-                        pass
-                    case str():
-                        out.add((str(d), str(to)))
-                    case _ as never:
-                        assert_never(never)
+            case MoveInDiagram(diagram=d, part=part, to=to, peers=peers):
+                for p, dest in ((part, to), *peers):
+                    out.add((str(d), str(p)))
+                    match dest:
+                        case Home():
+                            pass
+                        case str():
+                            out.add((str(d), str(dest)))
+                        case _ as never:
+                            assert_never(never)
             case Tint(diagram=d, part=part) | Write(diagram=d, part=part):
                 out.add((str(d), str(part)))
             case Pose() | Link() | Exit() | Type() | Mark() | Hold():

@@ -302,6 +302,20 @@ def _window(t: float, t0: float, t1: float) -> float:
     return ease((t - t0) / FADE) * ease((t1 - t) / FADE)
 
 
+def travel_time(distance: float) -> float:
+    """Seconds for a distance in 1080p pixels; equal distance ratios add equal time.
+
+    The two observed boundaries are 120 px / .45 s and 1000 px / 1.8 s.
+    Clamp outside them rather than extrapolating a taste we have not tested.
+    """
+    return 0.45 + 1.35 * math.log(max(120.0, min(1000.0, distance)) / 120.0) / math.log(1000 / 120)
+
+
+def travel_start(cue: float, available: float, distance: float, slow: bool = False) -> float:
+    """An arrival deadline wins over preferred duration; never borrow unrevealed time."""
+    return min(cue, max(available, cue - travel_time(distance) * (2 if slow else 1)))
+
+
 # Time ---------------------------------------------------------------------------------------------
 
 def _snap(t: float) -> float:
@@ -5926,6 +5940,20 @@ def _stage_base(
         me = tr[a]
         inst = instances[a]
         member = str(inst.member)
+        paced: list[Move] = []
+        for move in me.moves:
+            # Geometry is known only after layout. Keep every landing and every reveal;
+            # shorten a long journey when narration leaves less room than it wants.
+            sent_start = max((s for s, _ in spans if s <= move.t1 + EPS), default=0.0)
+            available = max(enter[a] + ENTER, sent_start - LEAD,
+                            paced[-1].t1 if paced else 0.0)
+            if not any(s - EPS <= move.t1 <= e + EPS for s, e in spans):
+                # Automatic layout changes in a rest already have a safe window
+                # after the preceding card/beat. Do not expand it into that beat.
+                available = max(available, move.t0)
+            distance = math.hypot(move.b[0] - move.a[0], move.b[1] - move.a[1])
+            paced.append(dataclasses.replace(move, t0=travel_start(move.t1, available, distance)))
+        me.moves[:] = paced
         if member in plan.code:
             lines = plan.code[member].lines
             typed_rows = me.typed if me.typed is not None else tuple(() for _ in lines)
@@ -6736,10 +6764,11 @@ def place(a: Actor, t: float) -> tuple[float, float, float, float]:
     """The actor's box on screen at time t: home, travelling on an arc, or resting where it went."""
     x, y, w, h = a.home
     cx, cy, cw = x + w / 2, y + h / 2, w
+    offstage = x < 0 or y < 0 or x + w > WIDTH or y + h > HEIGHT
     for i, m in enumerate(a.moves):
         if t < m.t0 - EPS:
             break
-        u = ease((t - m.t0) / (m.t1 - m.t0))
+        u = 1.0 if t >= m.t1 - EPS else ease((t - m.t0) / (m.t1 - m.t0))
         (ax, ay, aw), (bx, by, bw) = m.a, m.b
         if i and a.moves[i - 1].t1 > m.t0:  # set off before the last journey ended: from where it is, not a jump
             px, py, pw, ph = place(dataclasses.replace(a, moves=a.moves[:i]), m.t0)
@@ -6749,7 +6778,8 @@ def place(a: Actor, t: float) -> tuple[float, float, float, float]:
         cy = (1 - u) ** 2 * ay + 2 * u * (1 - u) * my + u * u * by
         cw = aw + (bw - aw) * u
     ch = cw * h / w  # an arc bows up, never out of the picture
-    cx, cy = min(max(cx, cw / 2), WIDTH - cw / 2), min(max(cy, ch / 2), HEIGHT - ch / 2)
+    if not offstage:  # an authored entrance keeps its full eased path through the frame edge
+        cx, cy = min(max(cx, cw / 2), WIDTH - cw / 2), min(max(cy, ch / 2), HEIGHT - ch / 2)
     return cx - cw / 2, cy - ch / 2, cw, ch
 
 
@@ -7014,7 +7044,10 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     never = lambda t: t if on(t) else math.inf
     f = max(math.ceil(stop * FPS - 1e-6), i + 1) if stop < math.inf else math.inf
     tracks = tuple(dataclasses.replace(
-        a, leave=a.leave if on(a.leave - EXIT) else math.inf, moves=tuple(m for m in a.moves if on(m.t0)),
+        # A longer journey toward a later cue may start inside this sentence's
+        # rest. Its arrival belongs to that later sentence, not this still.
+        a, leave=a.leave if on(a.leave - EXIT) else math.inf,
+        moves=tuple(m for m in a.moves if on(m.t0) and m.t1 <= b + EPS),
         poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
         values=tuple((s, never(e), v) for s, e, v in a.values if on(s)),
         points=tuple((s, math.inf if e > b else e, p, v) for s, e, p, v in a.points if on(s)),
@@ -7026,10 +7059,32 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     return dataclasses.replace(tl, tracks=tracks, camera=tuple(c for c in tl.camera if on(c[0])))
 
 
-def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
+def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *, matching: bool = True) -> str:
     """Frame i as an SVG document of WIDTH x HEIGHT: the stage through the camera, or through its two
     views, one above the other, each drawing only what it shows."""
     t, look = i / FPS, timeline.look
+    if matching:
+        from . import continuity
+        active = [(a.id, s) for a in timeline.tracks for s in
+                  [*(s for s, _, _ in a.values if any(p < s for p, _, _ in a.values)),
+                   *(s for s, _, part, v in a.points if v and any(p < s and q == part and old for p, _, q, old in a.points)),
+                   *(s for s, part, _ in a.fills if any(p < s and q == part for p, q, _ in a.fills))]
+                  if s <= t < s + FADE]
+        if active:
+            canvas = _frame_base(timeline, drawings, i, matching=False)
+            for who, start in sorted(set(active)):
+                before = tuple(dataclasses.replace(a,
+                    values=tuple(v for v in a.values if v[0] != start),
+                    points=tuple((s, e, p, v if s != start else "") for s, e, p, v in a.points),
+                    fills=tuple(v for v in a.fills if v[0] != start)) if a.id == who else a for a in timeline.tracks)
+                after = tuple(dataclasses.replace(a,
+                    values=tuple((s - FADE if s == start else s, e, v) for s, e, v in a.values),
+                    points=tuple((s - FADE if s == start else s, e, p, v) for s, e, p, v in a.points),
+                    fills=tuple((s - TYPE_FIELD if s == start else s, p, v) for s, p, v in a.fills)) if a.id == who else a for a in timeline.tracks)
+                old = _frame_base(dataclasses.replace(timeline, tracks=before), drawings, i, matching=False)
+                new = _frame_base(dataclasses.replace(timeline, tracks=after), drawings, i, matching=False)
+                canvas = continuity.rewrite(old, new, (t - start) / FADE, canvas)
+            return canvas
     seen, aim = scene(timeline, t), camera(timeline, t)
     views: tuple[View, ...] = aim if len(aim) == 2 else (aim,)
     out: list[str] = []
@@ -7344,7 +7399,9 @@ def _screen(a: Actor, t: float, box: Box, op: float, d: cast.Drawing, look: cast
     values: dict[str, tuple[str, float]] = {}
     for s, part, text in a.fills:
         if t >= s - EPS:
-            values[part] = (text, min(1.0, max(0.0, (t - s) / TYPE_FIELD)))
+            # Only initial entry types. Replacements use the matching-glyph frame
+            # transition, then remain whole rather than resuming partial typing.
+            values[part] = (text, 1.0 if part in values else min(1.0, max(0.0, (t - s) / TYPE_FIELD)))
     # every part a sentence points at is lit at once: "these two" shows both
     points: dict[str, float] = {}
     for s, e, p, _ in a.points:

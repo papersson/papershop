@@ -47,6 +47,7 @@ from ..direction import (
     Write,
 )
 from . import stage
+from . import continuity
 from .stage import FPS, HEIGHT, WIDTH
 
 WRITE = 0.9  # s a text takes to be written again: what goes fades, the rest close up, what comes fades in
@@ -57,6 +58,7 @@ CARD_SILENCE = CARD_HOLD - stage.REST + stage.EXIT  # the card's silent sentence
                                                     # it goes to the paper, it holds CARD_HOLD
 GONE = 1 - 0.4  # of a write: what goes has faded by 0.4, the rest slide from 0.3, what comes from 0.6
 SEEN = 0.3  # opacity from which two texts are both read, for findings
+STAGGER = 0.42  # seconds between peers, in top-to-bottom, left-to-right reading order
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,9 @@ def event_parts(d: InDiagram) -> tuple[PartName, ...]:
     match d:
         case Show(parts=parts) | Hide(parts=parts) | Dim(parts=parts) | LightInDiagram(parts=parts) | Draw(parts=parts):
             return parts
-        case MoveInDiagram(part=part) | Tint(part=part) | Write(part=part):
+        case MoveInDiagram(part=part, peers=peers):
+            return (part, *(p for p, _ in peers))
+        case Tint(part=part) | Write(part=part):
             return (part,)
         case _ as never:
             assert_never(never)
@@ -279,6 +283,8 @@ def _events(
     chapter: story.Chapter,
     spans: tuple[tuple[float, float], ...],
     spoken: list[words.Spoken],
+    figures: dict[str, notation.Figure] | None = None,
+    look: cast.Look | None = None,
 ) -> tuple[Event, ...]:
     out: list[Event] = []
     for k, s in enumerate(chapter.sentences):
@@ -315,7 +321,74 @@ def _events(
                     continue
                 case _ as never:
                     assert_never(never)
-            out.append(Event(t0, t1, c, k))
+            match c:
+                case MoveInDiagram(part=part, to=to, peers=peers):
+                    out.extend(Event(t0, t1, dataclasses.replace(c, part=p, to=dest, peers=()), k)
+                               for p, dest in ((part, to), *peers))
+                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write():
+                    out.append(Event(t0, t1, c, k))
+                case _ as never:
+                    assert_never(never)
+    if figures is not None:
+        revised: list[Event] = []
+        move_ends: dict[tuple[str, str], float] = {}
+        for e in out:
+            fig = figures[e.direction.diagram]
+            match e.direction:
+                case Show(parts=parts) if len(parts) > 1:
+                    prior = tracks(fig, tuple(revised), 1.0)
+                    current = notation.matrices(fig, _moves(fig, prior.tracks, e.t0))
+                    boxes = {p: notation.box_of(fig, list(fig.parts[p].walk()), current) for p in parts}
+                    ordered = sorted(parts, key=lambda p: (boxes[p][1], boxes[p][0]))
+                    e = dataclasses.replace(e, t1=max(e.t0, min(e.t1, spans[e.sentence][1])))
+                    spacing = min(STAGGER, max(0.0, spans[e.sentence][1] - e.t1) / (len(parts) - 1))
+                    revised.extend(dataclasses.replace(e, t0=e.t0 + j * spacing, t1=e.t1 + j * spacing,
+                                                       direction=dataclasses.replace(e.direction, parts=(p,)))
+                                   for j, p in enumerate(ordered))
+                case MoveInDiagram(part=p, to=to, slow=slow):
+                    prior = tracks(fig, tuple(revised), 1.0)
+                    previous_end = move_ends.get((fig.id, p), 0.0)
+                    matrices = notation.matrices(fig, _moves(fig, prior.tracks, max(e.t0, previous_end)))
+                    x, y, w, h = notation.box_of(fig, list(fig.parts[p].walk()), matrices)
+                    match to:
+                        case Home():
+                            dest = _home(fig, p)
+                        case str():
+                            dest = notation.fit((x, y, w, h), notation.box_of(fig, [fig.places[to]], matrices))
+                        case _ as never:
+                            assert_never(never)
+                    distance = math.hypot(dest[0] - x - w / 2, dest[1] - y - h / 2)
+                    # Previously revealed parts may travel during the preceding gap. Hidden parts
+                    # stay hidden: moving never grants presence.
+                    t0 = stage.travel_start(e.t1, max(spans[e.sentence][0] - stage.LEAD, previous_end), distance, slow)
+                    revised.append(dataclasses.replace(e, t0=t0))
+                    move_ends[(fig.id, p)] = e.t1
+                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write():
+                    revised.append(e)
+                case _ as never:
+                    assert_never(never)
+        out = revised
+        paced: list[Event] = []
+        for e in sorted(out, key=lambda e: e.t0):
+            match e.direction:
+                case Show(parts=parts):
+                    fig = figures[e.direction.diagram]
+                    prior = tracks(fig, tuple(paced), 1.0)
+                    palette = look or cast.Look(dict.fromkeys(("ink", "paper", "accent", "accent2", "muted"), "#ffffff"), 4, 0)
+                    before = draw(fig, prior, palette, e.t0, carry=False)
+                    following = tracks(fig, (*paced, e), 1.0)
+                    after = draw(fig, following, palette, e.t1, carry=False)
+                    matched = continuity.pairs(before, after, frozenset(f"{fig.id}-{p}" for p in parts))
+                    lengths = [math.hypot(b.x - a.x, b.y - a.y) for a, b in matched]
+                    if lengths:
+                        end = min(spans[e.sentence][1], e.t0 + stage.travel_time(max(lengths)))
+                        e = dataclasses.replace(e, t1=max(e.t1, end))
+                case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                    pass
+                case _ as never:
+                    assert_never(never)
+            paced.append(e)
+        out = paced
     return tuple(sorted(out, key=lambda e: e.t0))
 
 
@@ -388,7 +461,24 @@ def _moves(fig: notation.Figure, T: dict[tuple[str, str], tuple[TrackEntry, ...]
         def pos(p: str, s: str) -> stage.PosePoint:
             return _home(fig, p) if s == "home" else notation.fit(
                 notation.box_of(fig, list(fig.parts[p].walk()), fig.matrix), notation.box_of(fig, [fig.places[s]], m))
-        moves = {p: notation.moved(fig, p, _arc(pos(p, f), pos(p, g), u), {q: v for q, v in moves.items() if q != p})
+        def destination(p: str, f: str, g: str, u: float) -> stage.PosePoint | notation.Box:
+            if not notation.container(fig, p):
+                return _arc(pos(p, f), pos(p, g), u)
+            home = notation.box_of(fig, list(fig.parts[p].walk()), fig.matrix)
+            a = home if f == "home" else notation.box_of(fig, [fig.places[f]], m)
+            b = home if g == "home" else notation.box_of(fig, [fig.places[g]], m)
+            def fitted(box: notation.Box) -> notation.Box:
+                if box[2] >= home[2] and box[3] >= home[3]:
+                    return box
+                cx, cy, scale = notation.fit(home, box)
+                w, h = home[2] * scale, home[3] * scale
+                return cx - w / 2, cy - h / 2, w, h
+            a, b = fitted(a), fitted(b)
+            cx, cy, _ = _arc((a[0] + a[2] / 2, a[1] + a[3] / 2, 1),
+                            (b[0] + b[2] / 2, b[1] + b[3] / 2, 1), u)
+            w, h = _lerp(a[2], b[2], u), _lerp(a[3], b[3], u)
+            return cx - w / 2, cy - h / 2, w, h
+        moves = {p: notation.moved(fig, p, destination(p, f, g, u), {q: v for q, v in moves.items() if q != p})
                  for p, (f, g, u) in sorted(where.items(), key=lambda kv: notation.depth(fig, kv[0]))}
     return moves
 
@@ -546,14 +636,14 @@ def _num(v: float) -> str:
 
 
 def _matrix(m: Matrix) -> str:
-    return "matrix(" + " ".join(f"{v:.5f}".rstrip("0").rstrip(".") for v in m) + ")"
+    return "matrix(" + " ".join(f"{0.0 if abs(v) < 0.000005 else v:.5f}".rstrip("0").rstrip(".") for v in m) + ")"
 
 
 def _attrs(at: dict[str, str]) -> str:
     return "".join(f' {k}="{escape(v, {chr(34): "&quot;"})}"' for k, v in at.items())
 
 
-def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
+def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: bool = True) -> str:
     """The figure at t as SVG elements for a 1920x1080 frame, its ground included."""
     mo = moment(fig, tr, t)
     m = notation.matrices(fig, mo.moves)
@@ -600,6 +690,11 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
             tf = (_matrix(local) + " " + tf).strip()
         if tf:
             at["transform"] = tf
+        if n.tag == "text" and mo.moves:
+            # `matrices` compensates container growth on text. Express that absolute map
+            # in the current parent's coordinates, so drawing and measurements agree.
+            parent = m[n.parent] if n.parent is not None else notation.I
+            at["transform"] = _matrix(notation.mul(notation.inverse(parent), m[n]))
         mask = ""
         if pid in mo.drawn and mo.drawn[pid] < 0.999:
             d = fig.drawn[pid] * 1.02 + 2
@@ -624,8 +719,39 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float) -> str:
 
     rank = {p: i for i, p in enumerate(mo.order)}
     body = "".join(node(c, False) for c in sorted(fig.root.children, key=lambda c: rank.get(c.get("id"), -1)))
-    return (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
-            f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
+    result = (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
+              f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
+    if carry:
+        intervals = {(t0, t1) for (prop, _), es in tr.tracks.items() if prop == "shown"
+                     for t0, t1, frm, to in es if frm == 0 and to == 1 and t0 <= t}
+        for t0, t1 in sorted(intervals):
+            if t1 <= t0:
+                continue  # no room: shown tracks land directly at the cue
+            # A later reveal within this interval is not a destination yet. Freeze the
+            # set of changes at this onset so shared text cannot anticipate that cue.
+            before, after, destinations = _carry_frames(fig, tr, look, t0, t1)
+            result = continuity.carry(before, after, result, (t - t0) / (t1 - t0), look.colours["ink"],
+                                      destinations=destinations, paper=look.colours["paper"], duration=t1 - t0)
+    return result
+
+
+_CARRY_FRAMES: dict[tuple[int, int, int, float, float], tuple[notation.Figure, Tracks, cast.Look, str, str, frozenset[str]]] = {}
+
+
+def _carry_frames(fig: notation.Figure, tr: Tracks, look: cast.Look, t0: float, t1: float) -> tuple[str, str, frozenset[str]]:
+    key = id(fig), id(tr), id(look), t0, t1
+    if key not in _CARRY_FRAMES:
+        started = dataclasses.replace(tr, tracks={key: tuple(e for e in es if e[0] <= t0)
+                                                 for key, es in tr.tracks.items()})
+        started = dataclasses.replace(started, tracks={key: es for key, es in started.tracks.items() if es})
+        before = draw(fig, tr, look, t0 - stage.EPS * 2, carry=False)
+        after = draw(fig, started, look, t1, carry=False)
+        destinations = frozenset(f"{fig.id}-{p}" for (prop, p), es in tr.tracks.items() if prop == "shown"
+                                 and any(e[0] == t0 and e[1] == t1 and e[2] == 0 and e[3] == 1 for e in es))
+        if len(_CARRY_FRAMES) >= 256:
+            _CARRY_FRAMES.clear()
+        _CARRY_FRAMES[key] = fig, tr, look, before, after, destinations
+    return _CARRY_FRAMES[key][3:]
 
 
 _HOLDS: dict[int, tuple[notation.Figure, dict[notation.Node, tuple[frozenset[str], frozenset[notation.Node]]]]] = {}
@@ -677,6 +803,10 @@ def _written(n: notation.Node, at: dict[str, str], text: tuple[str, str, float])
                 letters += [(to[j], b[j], stage.ease((u - GONE) / (1 - GONE))) for j in range(j1, j2)]
     keep = {k: v for k, v in at.items() if k not in ("x", "y", "text-anchor", "id")} | {
         "font-family": family, "font-size": _num(size), "font-weight": str(weight), "text-anchor": "start"}
+    if u >= 1 or frm == to or u <= 0:
+        keep["data-value"] = to if u >= 1 or frm == to else frm
+    if "id" in at:
+        keep["id"] = at["id"]
     out = "".join(f'<text x="{_num(cx)}" y="{_num(y)}"' + (f' opacity="{o:.3f}"' if o < 0.999 else "") +
                   f'>{escape(ch)}</text>' for ch, cx, o in letters if ch != " " and o > 0.002)
     return f"<g{_attrs(keep)}>{out}</g>"
@@ -797,7 +927,63 @@ def seam(
         for o, a in live:  # over the paper: the stage under it, and at most one picture coming or going
             inner = _card(o.what, look) if o.kind == "card" else draw(figs[o.what], trs[o.what], look, t)
             body.append(inner if a >= 0.999 else f'<g opacity="{a:.3f}">{inner}</g>')
-        return doc[:-len("</svg>")] + "".join(body) + "</svg>"
+        result = doc[:-len("</svg>")] + "".join(body) + "</svg>"
+        for j, incoming in enumerate(timeline.overlays):
+            if incoming.kind != "figure":
+                continue
+            previous = timeline.overlays[j - 1] if j else None
+            start = incoming.hold if math.isfinite(incoming.hold) else previous.t1 if previous is not None else math.inf
+            if not math.isfinite(start) or not start <= t < incoming.t1:
+                continue
+            if math.isfinite(incoming.hold):
+                before = frame_fn(timeline, drawings, round(incoming.hold * FPS))
+            elif previous is not None and previous.kind == "figure":
+                before = draw(figs[previous.what], trs[previous.what], look, start, carry=False)
+            else:
+                continue
+            # Keep the already visible source parked through the gap. A reveal
+            # during the incoming fade lends a destination only on its own cue;
+            # no motion toward that destination begins earlier.
+            tr = trs[incoming.what]
+            cutoff = incoming.t0 + incoming.fade_in
+            started = dataclasses.replace(tr, tracks={key: tuple(e for e in es if e[0] <= cutoff)
+                                                     for key, es in tr.tracks.items()})
+            started = dataclasses.replace(started, tracks={key: es for key, es in started.tracks.items() if es})
+            after = draw(figs[incoming.what], started, look, cutoff + 2, carry=False)
+            matched = continuity.pairs(before, after)
+            for a, b in matched:
+                cue = max([incoming.t0] + [e[0] for (prop, p), es in started.tracks.items()
+                          if prop == "shown" and f"{incoming.what}-{p}" in b.parts
+                          for e in es if e[2] == 0 and e[3] == 1])
+                end = max(cue, min(incoming.t1, cue + stage.travel_time(math.hypot(b.x - a.x, b.y - a.y))))
+                result = continuity.carry(before, after, result, 1. if end <= cue else max(0., (t - cue) / (end - cue)),
+                                          look.colours["ink"], copy=False,
+                                          destinations=frozenset((b.key,)), paper=look.colours["paper"], duration=end - cue)
+        for j, outgoing in enumerate(timeline.overlays):
+            if outgoing.kind != "figure" or not math.isfinite(outgoing.t1):
+                continue
+            end = next((s for s, _ in timeline.sentences if s >= outgoing.t1 + outgoing.fade_out - stage.EPS), math.inf)
+            following = timeline.overlays[j + 1] if j + 1 < len(timeline.overlays) else None
+            # A following figure is handled above; a card deliberately breaks identity.
+            if following is not None and following.t0 <= end:
+                continue
+            start = outgoing.t1
+            if not math.isfinite(end) or not start <= t < (following.t0 if following is not None else timeline.seconds):
+                continue
+            before = draw(figs[outgoing.what], trs[outgoing.what], look, start, carry=False)
+            after = frame_fn(timeline, drawings, math.ceil((end + stage.FADE) * FPS))
+            matched = continuity.pairs(before, after)
+            for a, b in matched:
+                reveals = [(s, v) for actor in timeline.tracks for s, v in
+                           [*((s, v) for s, _, v in actor.values), *((s, v) for s, _, _, v in actor.points),
+                            *((s, v) for s, _, v in actor.fills)]]
+                cue = max([end] + [s for s, v in reveals if end <= s <= end + stage.FADE and v and v in b.words])
+                duration = max(0., min(following.t0 if following is not None else timeline.seconds,
+                                      cue + stage.travel_time(math.hypot(b.x - a.x, b.y - a.y))) - cue)
+                result = continuity.carry(before, after, result, 1. if duration <= 0 else max(0., (t - cue) / duration),
+                                          look.colours["ink"], copy=False, destinations=frozenset((b.key,)),
+                                          paper=look.colours["paper"], duration=duration)
+        return result
 
     @functools.wraps(standing_fn)
     def standing(timeline: stage.Timeline, drawings: dict[str, cast.Drawing]) -> list[stage.Standing]:
@@ -842,7 +1028,7 @@ def _timeline(
     look: cast.Look,
 ) -> Timeline:
     spans = tuple(base.sentences[j] for j in where)  # the chapter's own sentences; a card's silence is not one
-    events = _events(chapter, spans, spoken)
+    events = _events(chapter, spans, spoken, plan.figures, look)
     used = sorted({f for f in (chapter.figures or ()) if f})
     figs = tuple((f, plan.figures[f]) for f in used)
     trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)
@@ -918,7 +1104,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
     plain, kinds, where = _plain(chapter)
     raw, _, seconds = stage._times(plain, _said(plain, where, spoken))
     spans = tuple(raw[j] for j in where)
-    events = _events(chapter, spans, spoken)
+    events = _events(chapter, spans, spoken, plan.figures, look)
     sentence_at = lambda t: max([k for k, (s, _) in enumerate(spans) if s <= t + 1e-9] or [0])
     out: list[tuple[int, float, str]] = []
     seen: set[tuple[int, str]] = set()

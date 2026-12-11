@@ -45,6 +45,7 @@ FRAMES_CODE = (
     "direction.py",
     "figure.py",
     "pictures/figure.py",
+    "pictures/continuity.py",
     "pictures/frames.py",
     "pictures/raster.c",
     "pictures/stage.py",

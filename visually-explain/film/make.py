@@ -925,7 +925,7 @@ def _direction_key(d: Direction) -> list[object]:
             return ["light_in_diagram", diagram, list(parts), cue, slow]
         case Draw(diagram=diagram, parts=parts, cue=cue, slow=slow):
             return ["draw", diagram, list(parts), cue, slow]
-        case MoveInDiagram(diagram=diagram, part=part, to=to, cue=cue, slow=slow):
+        case MoveInDiagram(diagram=diagram, part=part, to=to, cue=cue, slow=slow, peers=peers):
             match to:
                 case Home():
                     fig_dest: list[object] = ["home"]
@@ -933,7 +933,10 @@ def _direction_key(d: Direction) -> list[object]:
                     fig_dest = ["place", to]
                 case _ as never:
                     assert_never(never)
-            return ["move_in_diagram", diagram, part, fig_dest, cue, slow]
+            key: list[object] = ["move_in_diagram", diagram, part, fig_dest, cue, slow]
+            if peers:
+                key.append([_direction_key(dataclasses.replace(d, part=p, to=dest, peers=())) for p, dest in peers])
+            return key
         case Tint(diagram=diagram, part=part, colour=colour, cue=cue, slow=slow):
             return ["tint", diagram, part, colour, cue, slow]
         case Write(diagram=diagram, part=part, text=text, cue=cue, slow=slow):
@@ -3742,7 +3745,7 @@ def shown(c: Direction) -> str:
             return f"{diagram}.look {','.join(parts)}"
         case Draw(diagram=diagram, parts=parts):
             return f"{diagram}.draw {','.join(parts)}"
-        case MoveInDiagram(diagram=diagram, part=part, to=to):
+        case MoveInDiagram(diagram=diagram, part=part, to=to, peers=peers):
             match to:
                 case Home():
                     fig_dest = "home"
@@ -3750,7 +3753,8 @@ def shown(c: Direction) -> str:
                     fig_dest = to
                 case _ as never:
                     assert_never(never)
-            return f"{diagram}.move {part} -> {fig_dest}"
+            rest = "".join(f", {p} -> {'home' if dest == Home() else dest}" for p, dest in peers)
+            return f"{diagram}.move {part} -> {fig_dest}{rest}"
         case Tint(diagram=diagram, part=part, colour=colour):
             return f"{diagram}.tint {part} ({colour})"
         case Write(diagram=diagram, part=part, text=text):

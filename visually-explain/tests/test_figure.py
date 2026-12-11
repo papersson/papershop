@@ -477,11 +477,12 @@ def test_the_length_of_a_curve_is_measured_flattened():
 
 # On the clock ---------------------------------------------------------------------------------------
 
-# Every fixture film's chapter 1 (test_legible.film: its own drawings, a steady voice) at BASE (b775a16): the
-# timeline's repr and every frame's SVG, and hash's chapter file. A film without a figure is the stage's alone.
-AT_BASE = {"hash": "81352907413593a8", "mrna": "d8fbd59abefbe7a0", "tcp": "d9b4a8b7cfc21c5b", "fridge": "e56f9f6c2ac33a81",
-           "chain": "ab24cc9179795699", "closure": "2d4bcbd34d4c917b", "tcp2": "4466d53997507ce9", "raft": "eed0eb533c2f5ad0"}
-HASH_MP4_AT_BASE = "1d7094ae9e86e3b6"
+# Every fixture's chapter 1 (its drawings and a steady voice): timeline repr,
+# every SVG and hash's encoded chapter. Re-pinned for distance pacing and matching
+# stage text; figures still leave films without figures on the stage alone.
+AT_BASE = {"hash": "851385b43a667ca9", "mrna": "e0edf855a9a4749f", "tcp": "894ffea852e8583a", "fridge": "2a5c454a737b9fe0",
+           "chain": "34301075c7764124", "closure": "28cd7eee0547f41b", "tcp2": "2a34b37fc7130f70", "raft": "c9e806ca28e4d89c"}
+HASH_MP4_AT_BASE = "0844a16539e9f714"
 
 
 @pytest.mark.parametrize("name", sorted(AT_BASE))
@@ -489,8 +490,7 @@ def test_a_film_without_a_figure_stages_and_draws_as_it_did_before(name):
     import test_legible
     plan, ch, drawings, tl = test_legible.film(name)
     assert type(tl) is stage.Timeline and not ch.figures and not ch.cards
-    # The look has since gained two roles (warn, and field, the ring on a window); with the five colours it had,
-    # its timeline is what it was, and every frame still is.
+    # Keep the original five-colour comparison, now pinned with motion defaults.
     old = {k: v for k, v in tl.look.colours.items() if k in ("paper", "ink", "muted", "accent", "accent2")}
     h = hashlib.sha256(repr(dataclasses.replace(tl, look=dataclasses.replace(tl.look, colours=old))).encode())
     for i in range(frames.frame_count(tl)):
@@ -689,12 +689,50 @@ def test_findings_name_what_is_wrong_only_for_a_moment():
     assert {5, 6} <= crossing <= {4, 5, 6}  # the copies leaving the leader (the first sets off in the gap before 5)
     assert all(isinstance(k, int) and isinstance(t, float) and isinstance(w, str) for k, t, w in found + rfound)
     hplan = plan_of(HASH_PLAN)
-    hfound = runtime.findings(story.parse_chapter(HASH, hplan, 1), hplan)  # the key's road clears the words, and its
-    assert hfound == []  # crossing slot 0's edge as it lands is not reported: a part on its way crosses edges
+    hfound = runtime.findings(story.parse_chapter(HASH, hplan, 1), hplan)
+    # This continuous-time finding is bounded below by the dense geometry test;
+    # it falls between video frames, while the key passes toward its slot.
+    assert len(hfound) == 1 and hfound[0][0] == 9
+    assert "lies over func_label" in hfound[0][2]
     calm = story.parse_chapter(swap(TCP, "> handshake.show synack_label @answers", "> handshake.show synack_label @own"), plan, 1)
     assert not any("leaves" in w for _, _, w in runtime.findings(calm, plan, [speak(s) for s in calm.sentences]))
     assert runtime.findings(story.parse_chapter((FIXTURES / "hash" / "ch1.txt").read_text(), story.parse_plan(
         (FIXTURES / "hash" / "plan.txt").read_text(), 1), 1), story.parse_plan((FIXTURES / "hash" / "plan.txt").read_text(), 1)) == []
+
+
+def test_hash_key_func_label_crossing_is_bounded_between_video_frames():
+    plan = plan_of(HASH_PLAN)
+    chapter = story.parse_chapter(HASH, plan, 1)
+    spoken = [runtime._guess(s) for s in chapter.sentences]
+    plain, kinds, where = runtime._plain(chapter)
+    raw, _, seconds = stage._times(plain, runtime._said(plain, where, spoken))
+    look = cast.look(plan)
+    events = runtime._events(chapter, tuple(raw[j] for j in where), spoken, plan.figures, look)
+    fig = plan.figures['hashing']
+    tracks = runtime.tracks(fig, events, look.quiet)
+    # All actual video frames, plus 300 Hz throughout every move. The only
+    # permitted pair is key's rect / func_label, at subframes 16153..16156
+    # (video-frame interval 1615..1616), at most 4/300 s. It is transient
+    # because the key passes through on its way to the slot; neither rests here.
+    samples = set(range(0, round(seconds * 300), 10))
+    for event in events:
+        if isinstance(event.direction, MoveInDiagram):
+            samples.update(range(math.floor(event.t0 * 300), math.ceil(event.t1 * 300) + 1))
+    hits = []
+    for i in sorted(samples):
+        mo = runtime.moment(fig, tracks, i / 300)
+        matrices = figure.matrices(fig, mo.moves)
+        text = {n: (mo.text[n.get('id')][1 if mo.text[n.get('id')][2] >= .5 else 0]
+                    if n.get('id') in mo.text else figure.content(n)) for n in fig.texts}
+        shown = {**mo.shown, **{p: 0. for p, d in mo.drawn.items() if d <= 0}}
+        visible = {n: float(figure.visible(fig, n, shown) >= runtime.SEEN) for n in fig.painted}
+        for problem in figure.type_problems(fig, matrices, text, visible, None, None, mo.order):
+            if 'lies over func_label' in problem:
+                assert 'the <rect> on line 13' in problem
+                hits.append(i)
+    assert hits == [16153, 16154, 16155, 16156]
+    assert len(hits) / 300 <= 4 / 300
+    assert not any(i % 10 == 0 for i in hits)  # no encoded 30 Hz frame overlaps
 
 
 def _frame_at(video: Path, t: float) -> np.ndarray:
@@ -1010,7 +1048,7 @@ def test_a_written_text_keeps_what_it_inherits():
     tl = stage.stage(ch, plan, drawings_for(plan), spoken, cast.look(plan))
     ev = _find_write(tl.events, "w")
     svg = stage.frame(tl, drawings_for(plan), round((ev.t1 + 0.5) * stage.FPS))
-    group = re.search(r'<g [^>]*font-size="60" font-weight="600" text-anchor="start">((?:<text [^>]*>.</text>)+)</g>', svg)
+    group = re.search(r'<g [^>]*font-size="60" font-weight="600" text-anchor="start"[^>]*>((?:<text [^>]*>.</text>)+)</g>', svg)
     xs = [float(x) for x in re.findall(r'x="([\d.]+)"', group[1])]
     from film import screens
     width = screens.advance("slot two", 60, "Geist", 600)

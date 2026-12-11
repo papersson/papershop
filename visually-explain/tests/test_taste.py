@@ -44,6 +44,8 @@ TASTE_V7_RULE_IDS: tuple[str, ...] = (
     "8.1", "8.2", "8.3", "8.4", "8.5", "8.6",
 )
 
+MOTION_RULE_IDS = ("5.8", "5.9", "5.10", "5.11", "5.12", "5.13", "5.14", "5.15", "5.16", "5.17")
+
 SIMPLE_FIGURE_SVG: str = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
     '<rect id="box" x="100" y="100" width="300" height="200" fill="accent2" stroke="ink" stroke-width="5"/>'
@@ -142,13 +144,13 @@ def _capture_sentences_prompt(monkeypatch: pytest.MonkeyPatch) -> str:
     return seen[0]
 
 
-def test_every_rule_id_from_taste_v7_is_in_taste_toml_once() -> None:
-    """Every numbered rule of the eight principles in taste-v7.md appears in taste.toml exactly once."""
+def test_every_rule_id_from_taste_v7_and_motion_picks_is_in_taste_toml_once() -> None:
+    """The original eight principles and confirmed motion picks/open path appear once."""
     rules = taste.load(TASTE_TOML)
     ids = [r.id for r in rules]
     assert len(ids) == len(set(ids)), "duplicate rule ids in taste.toml"
-    assert set(ids) == set(TASTE_V7_RULE_IDS)
-    assert len(ids) == len(TASTE_V7_RULE_IDS)
+    assert set(ids) == set(TASTE_V7_RULE_IDS + MOTION_RULE_IDS)
+    assert len(ids) == len(TASTE_V7_RULE_IDS + MOTION_RULE_IDS)
 
 
 def test_each_prompt_sent_contains_its_rules_and_no_other(
@@ -504,11 +506,12 @@ _WHERE_MODULE_MAP: dict[str, str] = {
     "qc": "film.qc",
     "judge": "film.judge",
     "taste": "film.taste",
+    "direction": "film.direction",
 }
 _BACKTICK_RE: re.Pattern[str] = re.compile(r"`([^`]+)`")
 _TEST_REF_RE: re.Pattern[str] = re.compile(r"^(test_[a-z0-9_]+\.py)::([A-Za-z_][A-Za-z0-9_]*)$")
 _MOD_ATTR_RE: re.Pattern[str] = re.compile(r"^([a-z_][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_.]*)$")
-_PIC_FIG_GROUP_RE: re.Pattern[str] = re.compile(r"`pictures/figure\.py`\s*\(([^)]+)\)")
+_PIC_GROUP_RE: re.Pattern[str] = re.compile(r"`pictures/(figure|continuity)\.py`\s*\(([^)]+)\)")
 
 
 def _resolve_attr(obj: object, dotted: str) -> tuple[bool, object]:
@@ -547,9 +550,9 @@ def _check_where_references(where: str, rid: str) -> list[str]:
                 errors.append(f"rule {rid}: missing test {test_file}::{test_name}")
             continue
 
-        if token == "pictures/figure.py":
-            if not (ROOT / "film" / "pictures" / "figure.py").is_file():
-                errors.append(f"rule {rid}: missing film/pictures/figure.py")
+        if token in ("pictures/figure.py", "pictures/continuity.py"):
+            if not (ROOT / "film" / token).is_file():
+                errors.append(f"rule {rid}: missing film/{token}")
             continue
 
         if token.endswith(".md"):
@@ -580,16 +583,17 @@ def _check_where_references(where: str, rid: str) -> list[str]:
                         f"rule {rid}: constant `{head}` is {val!r}, not {expected!r}"
                     )
 
-    # Also verify symbols listed inside `pictures/figure.py` (`sym`, ...)
-    pic_fig = importlib.import_module("film.pictures.figure")
-    for m_group in _PIC_FIG_GROUP_RE.finditer(where):
-        for sym_tok in _BACKTICK_RE.findall(m_group.group(1)):
+    # Also verify grouped symbols after picture module paths.
+    for m_group in _PIC_GROUP_RE.finditer(where):
+        module_name = "film.pictures." + m_group.group(1)
+        pic_fig = importlib.import_module(module_name)
+        for sym_tok in _BACKTICK_RE.findall(m_group.group(2)):
             lhs, sep, rhs = sym_tok.partition("=")
             sym = lhs.strip()
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", sym):
                 continue
             if not hasattr(pic_fig, sym):
-                errors.append(f"rule {rid}: missing symbol `{sym}` in film.pictures.figure")
+                errors.append(f"rule {rid}: missing symbol `{sym}` in {module_name}")
             elif sep:
                 try:
                     expected = ast.literal_eval(rhs.strip())
@@ -597,7 +601,7 @@ def _check_where_references(where: str, rid: str) -> list[str]:
                     expected = None
                 if expected is not None and getattr(pic_fig, sym) != expected:
                     errors.append(
-                        f"rule {rid}: constant pictures/figure.py `{sym}` is {getattr(pic_fig, sym)!r}, not {expected!r}"
+                        f"rule {rid}: constant {module_name} `{sym}` is {getattr(pic_fig, sym)!r}, not {expected!r}"
                     )
 
     return errors
@@ -620,3 +624,4 @@ def test_every_where_reference_in_taste_toml_exists() -> None:
     assert _check_where_references("`figure.card_text`", "x")
     assert _check_where_references("`stage.GAP = 0.6`", "x")
     assert _check_where_references("`test_voice.py::test_does_not_exist`", "x")
+    assert _check_where_references("`pictures/continuity.py` (`missing_symbol`)", "x")
