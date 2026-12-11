@@ -20,9 +20,9 @@ CEILING = 10 ** (-1.5 / 20)  # true peak: room for the codec, since AAC lifts cl
 # keys come after it with room left for them.
 VOICE_PEAK = 10 ** (-2.5 / 20)
 HOLD = int(0.01 * RATE)  # the dip reaches 10 ms each side of a peak: smooth enough not to be heard as a click
-# Provisional -14 dBFS until Patrik picks among -18, -14 and -10 by ear.
+# -10 dBFS: Patrik's pick by ear on 11 Dec 2026, from -18, -14 and -10 ("typing loud, close to the voice").
 # Seeded variation takes another 0 to 2 dB off each recorded stroke.
-KEY_PEAK = 10 ** (-14 / 20)
+KEY_PEAK = 10 ** (-10 / 20)
 KEY_FILES = tuple(sorted((Path(__file__).parent / "sounds" / "keys").glob("key-*.wav")))
 
 
