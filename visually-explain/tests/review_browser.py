@@ -158,8 +158,9 @@ window.claude = {use:async name=>name==='user' ? {isOwner:async()=>true} : mode=
 
 
 def find_chromium():
-    for name in ('chromium', 'chromium-browser', 'google-chrome',
-                 '/etc/profiles/per-user/patrikpersson/bin/chromium'):
+    # Google Chrome first, as walk-me-through's walklib does: the open-source Chromium on GitHub's
+    # Ubuntu runners has no H.264, so the page's video never loads there.
+    for name in ('google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'):
         found = shutil.which(name)
         if found:
             return found
@@ -286,6 +287,9 @@ def check(folder: Path, chromium: str) -> None:
             navigation = client.call('Page.navigate', {'url':url})
             assert not navigation.get('errorText'), navigation
             wait_for(client, "document.querySelector('#hits button') !== null")
+            if not client.eval("document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.640028\"')"):
+                raise AssertionError(chromium + ' cannot play H.264, so the film never loads: '
+                                     'install Google Chrome, or a Chromium built with proprietary codecs')
             wait_for(client, "document.getElementById('video').readyState >= 2")
             timeline = json.loads((folder / 'timeline.json').read_text())
             cut = next(c for c in timeline['cuts'] if c['id'] == timeline['current'])
