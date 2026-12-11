@@ -57,7 +57,7 @@ for suite in "${suites[@]}"; do
     dare) run dare sh -c 'python3 -I dare/skills/dare/scripts/test_numberline.py && python3 -I dare/skills/dare/scripts/test_audit.py' ;;
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
     # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).
-    visually-explain) run visually-explain env PATH="$ve_path" uv run --quiet --frozen --project visually-explain pytest -q -rs visually-explain/tests ;;
+    visually-explain) run visually-explain env PATH="$ve_path" uv run --quiet --frozen --project visually-explain pytest -q -rfEs visually-explain/tests ;;
     gate) run gate sh -c 'uv run --quiet --frozen --project visually-explain pytest -q visually-explain/gate/test_gate.py && uv run --quiet --frozen --project visually-explain python visually-explain/gate/check.py' ;;
     # The mod's tests import Claude Code's own `claude-code/testing` harness, which no package provides.
     *) echo "unknown suite: $suite" >&2; failed+=("$suite") ;;
