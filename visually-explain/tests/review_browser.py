@@ -12,6 +12,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -250,21 +251,29 @@ def check(folder: Path, chromium: str) -> None:
     with bundle_server(folder) as url, tempfile.TemporaryDirectory(
             prefix='film-review-chrome-') as profile:
         log = open(Path(profile) / 'chrome.log', 'w+')
-        proc = subprocess.Popen([
+        args = [
             chromium, '--headless=new', '--disable-gpu', '--autoplay-policy=no-user-gesture-required',
             '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
             '--user-data-dir=' + profile, 'about:blank',
-        ], stdout=log, stderr=log, start_new_session=True)
+        ]
+        if sys.platform.startswith('linux'):
+            # GitHub's Ubuntu runners refuse Chromium's user-namespace sandbox, and Chromium then
+            # stalls before opening its debugging port; walk-me-through's walklib does the same.
+            args.insert(1, '--no-sandbox')
+        proc = subprocess.Popen(args, stdout=log, stderr=log, start_new_session=True)
         client = None
         try:
             port_file = Path(profile) / 'DevToolsActivePort'
-            for _ in range(100):
-                if port_file.exists():
+            for _ in range(300):
+                if port_file.exists() and port_file.read_text().strip():
                     break
                 if proc.poll() is not None:
                     log.seek(0)
                     raise RuntimeError(log.read())
                 time.sleep(.1)
+            else:
+                log.seek(0)
+                raise RuntimeError('Chromium opened no debugging port in 30 s:\n' + log.read()[-4000:])
             port = int(port_file.read_text().splitlines()[0])
             with urllib.request.urlopen(f'http://127.0.0.1:{port}/json') as response:
                 pages = json.load(response)
