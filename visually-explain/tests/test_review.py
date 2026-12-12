@@ -243,7 +243,7 @@ def test_paths_refuse_external_symlinks(tmp_path, name, private):
 def test_final_selection_cannot_leave_root(tmp_path):
     root = tmp_path/'film'; (root/'final').mkdir(parents=True)
     external = tmp_path/'external'; external.mkdir()
-    (external/'film.mp4').touch()
+    (external/'film.mp4').write_bytes(b'not empty')  # an empty film is not a cut (final_io.readable_video)
     (root/'final/final.txt').write_text(str(external/'film.mp4'))
     with pytest.raises(ValueError,match='outside the film folder'):
         review.build(root)
