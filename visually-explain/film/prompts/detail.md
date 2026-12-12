@@ -57,4 +57,4 @@ Strict bar for writing a note:
   2. [GLOSSARY misspoken] 00:25 — ...
   ```
 
-Do not run any shell commands and write only `{output}`.
+Write only `{output}`. Do not run shell commands except as explicitly allowed below.

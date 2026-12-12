@@ -77,6 +77,7 @@ TIMEOUT = 40 * 60
 REPAIRS = 3
 LINT_REPAIRS = 1
 DEFAULT_ROUNDS = 4
+DEFAULT_DIRECTOR = "gpt"
 DEFAULT_FAMILIES: tuple[str, str, str] = ("gemini", "claude", "gpt")
 
 
@@ -93,14 +94,16 @@ class FamilyFailed(RuntimeError):
 class Family:
     """One language-model CLI family started in a task folder and told to write only there."""
     name: str
-    command: Callable[[str, Path], list[str]]
+    command: Callable[[str, Path, Path | None], list[str]]
     stdin: bool
     can_watch: bool = False
-    postscript: str = ""  # added to every prompt for this family
+    postscript: str = ""
+    watch_postscript: str = ""
 
 
-def _gemini_cmd(prompt: str, folder: Path) -> list[str]:
+def _gemini_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
     """Build `agy` CLI args started in `folder` (`agy` has no flag that confines it)."""
+    del video  # agy reads the path from the prompt.
     # Started in folder and told to write only there; agy has no flag that confines reads or
     # writes. None of the family commands is a hard read boundary.
     return [
@@ -109,11 +112,11 @@ def _gemini_cmd(prompt: str, folder: Path) -> list[str]:
     ]
 
 
-def _claude_cmd(prompt: str, folder: Path) -> list[str]:
+def _claude_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
     """Build `claude` CLI args: file tools pre-approved, shell and web tools refused."""
     # Started in folder and told to write only there; Read/Write/Edit/Glob/Grep are pre-approved
     # and Bash/WebSearch/WebFetch/Task refused. Not a hard read boundary.
-    del folder
+    del folder, video
     return [
         "claude", "-p", prompt, "--model", "opus", "--permission-mode", "acceptEdits",
         "--allowedTools", "Read,Write,Edit,Glob,Grep",
@@ -121,30 +124,48 @@ def _claude_cmd(prompt: str, folder: Path) -> list[str]:
     ]
 
 
-def _gpt_cmd(prompt: str, folder: Path) -> list[str]:
+def _gpt_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
     """Build `codex` CLI args: prompt on stdin, sandbox allows writes only in `folder`."""
     # Started in folder and told to write only there; workspace-write allows writes only in
     # folder. Not a hard read boundary.
     del prompt
+    attachment = []
+    if video is not None:
+        try:
+            relative = video.resolve().relative_to(folder.resolve())
+        except ValueError:
+            raise SystemExit("gpt: video must be inside the task folder") from None
+        if "," in str(relative):
+            raise SystemExit("gpt: relative video path contains a comma")
+        # Codex consumes multiple -i values until the next flag, including a lone "-".
+        attachment = ["-i", str(relative)]
     return [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
         "-c", "notify=[]", "-c", 'approval_policy="never"',
-        "-m", "gpt-6-astra", "-C", str(folder), "-",
+        "-m", "gpt-6.3-astra", *attachment, "-C", str(folder), "-",
     ]
 
 
 # codex reads and writes files through its shell, so "no shell commands" would stop it cold.
-GPT_POSTSCRIPT = (
+GPT_FILE_ACCESS = (
     "\n\nFor you only: you have no separate file tools, so use your shell to read and write "
-    "files inside your folder (cat, ls, apply_patch and the like). Run nothing else: no film "
-    "tool, no network, nothing outside your folder."
+    "files inside your folder (cat, ls, apply_patch and the like). "
+)
+GPT_POSTSCRIPT = GPT_FILE_ACCESS + (
+    "Run nothing else: no film tool, no network, nothing outside your folder."
 )
 
 
 FAMILIES: dict[str, Family] = {
     "gemini": Family("gemini", _gemini_cmd, stdin=False, can_watch=True),
     "claude": Family("claude", _claude_cmd, stdin=False, can_watch=False),
-    "gpt": Family("gpt", _gpt_cmd, stdin=True, can_watch=False, postscript=GPT_POSTSCRIPT),
+    "gpt": Family(
+        "gpt", _gpt_cmd, stdin=True, can_watch=True, postscript=GPT_POSTSCRIPT,
+        watch_postscript=GPT_FILE_ACCESS + (
+            "Use your video viewing tool as instructed. You may also run ffprobe and ffmpeg "
+            "read-only on the attached film to measure it. Run nothing else."
+        ),
+    ),
 }
 
 
@@ -155,11 +176,11 @@ def _family(name: str) -> Family:
     return FAMILIES[name]
 
 
-def write(family: Family, prompt: str, folder: Path) -> None:
+def write(family: Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
     """Run `family` inside `folder`, appending stdout/stderr to `<folder>/<family>.log`."""
     folder.mkdir(parents=True, exist_ok=True)
-    prompt = prompt + family.postscript
-    argv = family.command(prompt, folder)
+    prompt += family.watch_postscript if video else family.postscript
+    argv = family.command(prompt, folder, video)
     stdin_text = prompt if family.stdin else None
     try:
         code, _, _, timed_out = run_proc(
@@ -618,13 +639,12 @@ def _run_writer(
 def _run_director_loop(
     out_dir: Path, start_round: int, start_film: Path, start_sheet: Path | None,
     card: PremiseCard, spine: str, writer: Family, examples: Sequence[Path],
-    cap: int, label: str, *, writer_rounds: int = 0, now: str | None = None,
+    cap: int, label: str, *, director: Family, writer_rounds: int = 0, now: str | None = None,
 ) -> tuple[Path, Path | None]:
     """Loop director -> writer until the director writes `Notes: 0` or `cap` writer rounds run."""
     round_num = start_round
     cur_film = start_film
     cur_sheet = start_sheet
-    director = _family("gemini")
     final_dir = out_dir / "final"
     premise_path = out_dir / "premise.md"
     while True:
@@ -636,16 +656,22 @@ def _run_director_loop(
         his_notes = read_his_notes(out_dir)
         if his_notes:
             copy_regular_file(out_dir / "his-notes.md", rdir / "reference" / "his-notes.md")
-        if director.can_watch:
-            watch = "Watch the whole cut with sound: previous/film/film.mp4"
+        video = rdir / "previous/film/film.mp4" if director.can_watch else None
+        if video:
+            watch = (
+                "The cut is attached at previous/film/film.mp4. Use your video viewing tool "
+                "to watch the whole cut with sound. Sample densely wherever anything moves."
+            )
         else:
+            if not is_real_file(rdir / "previous/sheet.png"):
+                raise SystemExit(f"{label}: round {round_num} missing previous/sheet.png for {director.name}")
             watch = "Inspect the cut's frame sheet: previous/sheet.png"
         notes_path = rdir / "notes.md"
         d_msg = _prompt(
             "detail", his_notes=his_notes or "(none yet)", premise=premise_text, spine=spine,
             watch=watch, output="notes.md",
         )
-        write(director, d_msg, rdir)
+        write(director, d_msg, rdir, video=video)
         if not is_real_file(notes_path):
             raise SystemExit(f"{label}: director did not write {notes_path}")
         notes_text = notes_path.read_text(encoding="utf-8")
@@ -679,16 +705,20 @@ def _run_director_loop(
         round_num += 1
 
 
-def _run_teachback(final_dir: Path, final_video: Path, takeaway: str) -> Path:
+def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: Family) -> Path:
     """Run no-context teach-back in `final_dir/teach-back/` holding only `film.mp4`."""
     tb_dir = final_dir / "teach-back"
+    teach_path = final_dir / "teach-back.md"
     remove_path(tb_dir)
+    remove_path(teach_path)
+    if not director.can_watch:
+        raise SystemExit(f"teach-back: {director.name} cannot watch the film")
     tb_dir.mkdir(parents=True, exist_ok=True)
     copy_regular_file(final_video, tb_dir / "film.mp4")
     retelling_path = tb_dir / "retelling.txt"
     try:
         msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
-        write(_family("gemini"), msg, tb_dir)
+        write(director, msg, tb_dir, video=tb_dir / "film.mp4")
         raw = (
             retelling_path.read_text(encoding="utf-8").strip()
             if is_real_file(retelling_path)
@@ -697,7 +727,6 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str) -> Path:
         retelling = raw if raw else "(teach-back produced no output)"
     except FamilyFailed as exc:
         retelling = f"(teach-back did not run: {exc})"
-    teach_path = final_dir / "teach-back.md"
     teach_path.write_text(
         f"# Teach-back\n\n## Premise takeaway\n{takeaway}\n\n## Retelling\n{retelling}\n",
         encoding="utf-8",
@@ -705,11 +734,19 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str) -> Path:
     return teach_path
 
 
+def _director(name: str) -> Family:
+    try:
+        return _family(name)
+    except ValueError as exc:
+        raise SystemExit(f"film: {exc}") from None
+
+
 def detail(
     out_dir: Path, pick: str, note: str | None = None, rounds: int = DEFAULT_ROUNDS,
-    now: str | None = None,
+    now: str | None = None, *, director: str = DEFAULT_DIRECTOR,
 ) -> int:
     """Record a pick and note, loop director/writer rounds until no notes, and write teach-back."""
+    reviewer = _director(director)
     if pick not in SLOTS or rounds < 1:
         raise SystemExit(f"detail: invalid --pick {pick!r} or --rounds {rounds}")
     out_dir = out_dir.resolve()
@@ -738,18 +775,20 @@ def detail(
         say(f"detail: sheet-{pick} could not be made")
     final_film, _ = _run_director_loop(
         out_dir, 1, start_film, start_sheet, card, spine, writer, examples, rounds, "detail",
-        now=now,
+        director=reviewer, now=now,
     )
     write_final_cut(final_dir, final_film / "film.mp4")
-    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway)
+    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
     say(f"detail: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0
 
 
 def note(
-    out_dir: Path, text: str, rounds: int = DEFAULT_ROUNDS, now: str | None = None
+    out_dir: Path, text: str, rounds: int = DEFAULT_ROUNDS, now: str | None = None,
+    *, director: str = DEFAULT_DIRECTOR,
 ) -> int:
     """Append Patrik's note, rewrite from the latest cut, and run the director loop."""
+    reviewer = _director(director)
     if rounds < 1 or not text.strip():
         raise SystemExit("note: note text must be non-empty and --rounds must be at least 1")
     out_dir = out_dir.resolve()
@@ -786,10 +825,10 @@ def note(
     )
     final_film, _ = _run_director_loop(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",
-        writer_rounds=1, now=now,
+        director=reviewer, writer_rounds=1, now=now,
     )
     write_final_cut(final_dir, final_film / "film.mp4")
-    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway)
+    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
     say(f"note: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0
 
@@ -816,13 +855,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     nt.add_argument("dir", type=Path)
     nt.add_argument("text")
     nt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
+    for command in (dt, nt):
+        command.add_argument("--director", default=DEFAULT_DIRECTOR, metavar="NAME",
+                             help="director and teach-back family (default: %(default)s)")
     args = parser.parse_args(argv)
     if args.command == "sketch":
         fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
         return sketch(args.request, args.audience, float(args.minutes), args.out, fams)
     if args.command == "note":
-        return note(args.dir, args.text, int(args.rounds))
-    return detail(args.dir, args.pick, args.note, int(args.rounds))
+        return note(args.dir, args.text, int(args.rounds), director=args.director)
+    return detail(args.dir, args.pick, args.note, int(args.rounds), director=args.director)
 
 
 if __name__ == "__main__":

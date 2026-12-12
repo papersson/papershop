@@ -80,6 +80,11 @@ def _fake_tool(
     return run
 
 
+def _tagged_render(folder: Path) -> tuple[int, str]:
+    (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode())
+    return 0, "rendered"
+
+
 def _fake_sheet(film_dir: Path, out: Path) -> bool:
     if not (film_dir / "film.mp4").is_file():
         return False
@@ -102,6 +107,7 @@ def _base_writer(
     broken_slots: set[str] | None = None,
     fail_on: set[tuple[str, str]] | None = None,
     spines_texts: list[str] | None = None,
+    watched: list[tuple[str, bytes]] | None = None,
     director_notes: Sequence[str] | None = None,
     write_prediction: bool = True,
     write_treatment: bool = True,
@@ -116,10 +122,12 @@ def _base_writer(
     ]
     notes_queue = list(director_notes) if director_notes is not None else default_notes
 
-    def standin(family: final.Family, prompt: str, folder: Path) -> None:
+    def standin(family: final.Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         entries = tuple(sorted(p.name for p in folder.iterdir()))
         calls.append((family.name, prompt, folder, entries))
+        if watched is not None and video is not None:
+            watched.append((folder.name, video.read_bytes()))
         if "takeaway.txt" in prompt:
             (folder / "takeaway.txt").write_text(
                 "Each side must hear its own starting sequence number acknowledged. "
@@ -636,10 +644,6 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
     # Put stale bytes in sheet-b.png to verify detail rebuilds it from sketch-b/film.
     (out_dir / "sheet-b.png").write_bytes(PNG_MAGIC + b"stale-pick-sheet")
 
-    def tagged_render(folder: Path) -> tuple[int, str]:
-        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
-        return 0, "rendered"
-
     def tagged_sheet(film_dir: Path, out: Path) -> bool:
         if not (film_dir / "film.mp4").is_file():
             return False
@@ -654,7 +658,7 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
         "Notes: 0\n",
     ]
     monkeypatch.setattr(final, "write", _base_writer(calls, director_notes=director_seq))
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "make_sheet", tagged_sheet)
     monkeypatch.setattr(final, "film_seconds", lambda d: 62.5 if d.parent.name.startswith("round") else 60.0)
 
@@ -711,7 +715,7 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
         if "notes.md" in prompt and "Notes: 0" in prompt
     ]
     assert len(director_calls) == 3
-    assert director_calls[0][0] == "gemini"
+    assert director_calls[0][0] == "gpt"
     assert director_calls[0][3] == ("premise.md", "previous", "reference")
     assert "previous/film/film.mp4" in director_calls[0][1]
     assert "reference/TASTE.md" in director_calls[0][1]
@@ -737,7 +741,7 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
     # Teach-back runs in final/teach-back/ holding ONLY film.mp4 (from the director-passed cut).
     tb_calls = [(fam, prompt, folder, entries) for fam, prompt, folder, entries in calls if "retelling.txt" in prompt]
     assert len(tb_calls) == 1
-    assert tb_calls[0][0] == "gemini"
+    assert tb_calls[0][0] == "gpt"
     assert tb_calls[0][2] == out_dir / "final" / "teach-back"
     assert tb_calls[0][3] == ("film.mp4",)
     assert (out_dir / "final" / "teach-back" / "film.mp4").read_bytes() == b"video-round2"
@@ -812,21 +816,9 @@ def test_detail_stops_at_cap_leaves_unanswered_notes_and_keeps_last_watched_cut(
         "1. [TASTE 1.9] 00:00 — opening shows later parts.\n"
         "2. [GLOSSARY frozen] 00:35 — picture stays still.\n"
     )
-    base_standin = _base_writer(calls, director_notes=[always_two])
-
-    def recording_standin(family: final.Family, prompt: str, folder: Path) -> None:
-        if "notes.md" in prompt and "Notes: 0" in prompt:
-            watched_bytes.append(
-                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
-            )
-        base_standin(family, prompt, folder)
-
-    def tagged_render(folder: Path) -> tuple[int, str]:
-        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
-        return 0, "rendered"
-
-    monkeypatch.setattr(final, "write", recording_standin)
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    base_standin = _base_writer(calls, watched=watched_bytes, director_notes=[always_two])
+    monkeypatch.setattr(final, "write", base_standin)
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
     monkeypatch.setattr(final, "film_seconds", lambda _d: 61.0)
 
@@ -848,6 +840,7 @@ def test_detail_stops_at_cap_leaves_unanswered_notes_and_keeps_last_watched_cut(
         ("round1", b"sketch-b-video"),
         ("round2", b"video-round1"),
         ("round3", b"video-round2"),
+        ("teach-back", b"video-round2"),
     ]
     assert (out_dir / "final" / "round3" / "notes.md").read_text(encoding="utf-8") == always_two
     assert not (out_dir / "final" / "round3" / "film").exists()
@@ -968,7 +961,7 @@ def test_note_refuses_after_unfinished_detail_and_requires_final_txt(
         [], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]
     )
 
-    def crash_on_r2_director(family: final.Family, prompt: str, folder: Path) -> None:
+    def crash_on_r2_director(family: final.Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
         if folder.name == "round2" and "notes.md" in prompt and "Notes: 0" in prompt:
             raise final.FamilyFailed(family.name, "director crashed")
         base_standin(family, prompt, folder)
@@ -997,12 +990,8 @@ def test_note_appends_verbatim_continues_rounds_and_passes_all_his_notes(
     out_dir = (tmp_path / "run").resolve()
     _seed_detail_dir(out_dir, prediction="b")
 
-    def tagged_render(folder: Path) -> tuple[int, str]:
-        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
-        return 0, "rendered"
-
     calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
     monkeypatch.setattr(final, "film_seconds", lambda _d: 64.0)
 
@@ -1117,11 +1106,7 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     out_dir = (tmp_path / "run").resolve()
     _seed_detail_dir(out_dir, prediction="b")
 
-    def tagged_render(folder: Path) -> tuple[int, str]:
-        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
-        return 0, "rendered"
-
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
     monkeypatch.setattr(final, "film_seconds", lambda _d: 60.0)
     monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
@@ -1133,16 +1118,8 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     # --rounds 1: Patrik's writer counts as the 1st and only writer round; director watches it and stops.
     calls1: list[tuple[str, str, Path, tuple[str, ...]]] = []
     watched1: list[tuple[str, bytes]] = []
-    base1 = _base_writer(calls1, director_notes=[always_one])
-
-    def standin1(family: final.Family, prompt: str, folder: Path) -> None:
-        if "notes.md" in prompt and "Notes: 0" in prompt:
-            watched1.append(
-                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
-            )
-        base1(family, prompt, folder)
-
-    monkeypatch.setattr(final, "write", standin1)
+    base1 = _base_writer(calls1, watched=watched1, director_notes=[always_one])
+    monkeypatch.setattr(final, "write", base1)
     assert final.note(out_dir, "start on query alone", rounds=1, now="2026-12-10T14:10:00Z") == 0
     out1 = capsys.readouterr().out
     assert "reached cap of 1 writer round(s) with 1 note(s) left" in out1
@@ -1153,23 +1130,15 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     directors1 = [c for c in calls1 if "notes.md" in c[1] and "Notes: 0" in c[1]]
     assert len(writers1) == 1
     assert len(directors1) == 1
-    assert watched1 == [("round3", b"video-round2")]
+    assert watched1 == [("round3", b"video-round2"), ("teach-back", b"video-round2")]
     assert not (out_dir / "final" / "round3" / "film").exists()
     assert (out_dir / "final" / "round3" / "notes.md").read_text(encoding="utf-8") == always_one
 
     # --rounds 2: Patrik's writer (round4) + 1 director-driven writer (round5), then round6 stops.
     calls2: list[tuple[str, str, Path, tuple[str, ...]]] = []
     watched2: list[tuple[str, bytes]] = []
-    base2 = _base_writer(calls2, director_notes=[always_one])
-
-    def standin2(family: final.Family, prompt: str, folder: Path) -> None:
-        if "notes.md" in prompt and "Notes: 0" in prompt:
-            watched2.append(
-                (folder.name, (folder / "previous" / "film" / "film.mp4").read_bytes())
-            )
-        base2(family, prompt, folder)
-
-    monkeypatch.setattr(final, "write", standin2)
+    base2 = _base_writer(calls2, watched=watched2, director_notes=[always_one])
+    monkeypatch.setattr(final, "write", base2)
     assert final.note(out_dir, "keep the closing calm", rounds=2, now="2026-12-10T14:20:00Z") == 0
     out2 = capsys.readouterr().out
     assert "reached cap of 2 writer round(s) with 1 note(s) left" in out2
@@ -1180,16 +1149,16 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     directors2 = [c for c in calls2 if "notes.md" in c[1] and "Notes: 0" in c[1]]
     assert len(writers2) == 2
     assert len(directors2) == 2
-    assert watched2 == [("round5", b"video-round4"), ("round6", b"video-round5")]
+    assert watched2 == [
+        ("round5", b"video-round4"), ("round6", b"video-round5"), ("teach-back", b"video-round5"),
+    ]
     assert not (out_dir / "final" / "round6" / "film").exists()
 
 
 def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def tagged_render(folder: Path) -> tuple[int, str]:
-        (folder / "film.mp4").write_bytes(f"video-{folder.parent.name}".encode("utf-8"))
-        return 0, "rendered"
+    watched: list[tuple[str, bytes]] = []
 
     def broken_render(_folder: Path) -> tuple[int, str]:
         return 1, "simulated render crash"
@@ -1203,7 +1172,7 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
     _seed_detail_dir(out_detail, prediction="b")
     monkeypatch.setattr(
         final, "write",
-        _base_writer([], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n"]),
+        _base_writer([], watched=watched, director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n"]),
     )
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=broken_render))
     with pytest.raises(SystemExit, match="did not render a film"):
@@ -1214,21 +1183,24 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         "| 1 | director | 1 | render failed | 2026-12-10T14:00:00Z |"
     ) == 1
 
+    assert watched == [("round1", b"sketch-b-video")]
+    watched.clear()
+
     # Completed detail followed by a failed film note render, then a succeeding film note.
     out_note = (tmp_path / "note-fail").resolve()
     _seed_detail_dir(out_note, prediction="b")
     monkeypatch.setattr(
         final, "write",
-        _base_writer([], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]),
+        _base_writer([], watched=watched, director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]),
     )
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     assert final.detail(out_note, pick="b", rounds=4, now="2026-12-10T14:00:00Z") == 0
     capsys.readouterr()
     r1_video = out_note / "final" / "round1" / "film" / "film.mp4"
     assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r1_video)
 
     # Terminal render failure on round 3 records "render failed" and preserves final.txt.
-    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched, director_notes=["Notes: 0\n"]))
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=broken_render))
     with pytest.raises(SystemExit, match="did not render a film"):
         final.note(out_note, "first note that fails render", now="2026-12-10T14:30:00Z")
@@ -1239,8 +1211,12 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
     ) == 1
 
     # Next film note starts from round1 (final.txt), uses round4, and leaves no gap in rounds.md.
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=tagged_render))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     assert final.note(out_note, "second note succeeds", now="2026-12-10T15:00:00Z") == 0
+    assert watched == [
+        ("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"video-round1"),
+        ("round5", b"video-round4"), ("teach-back", b"video-round4"),
+    ]
     r4_video = out_note / "final" / "round4" / "film" / "film.mp4"
     assert (out_note / "final" / "round4" / "previous" / "film" / "film.mp4").read_bytes() == b"video-round1"
     assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r4_video)
@@ -1386,18 +1362,139 @@ def test_detail_refuses_existing_final_and_missing_writer_outputs(
         final.detail(out_dir, pick="b", rounds=1, now="2026-12-09T12:00:00Z")
 
 
+@pytest.mark.parametrize("missing_round", [1, 2])
+def test_claude_missing_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_round: int) -> None:
+    _seed_detail_dir(tmp_path, prediction="b")
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "tool", _fake_tool())
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    monkeypatch.setattr(final, "make_sheet", lambda film, path: (
+        missing_round == 2 and film.parent.name == "sketch-b" and _fake_sheet(film, path)
+    ))
+    with pytest.raises(SystemExit) as exc:
+        final.detail(tmp_path, pick="b", director="claude")
+    assert str(exc.value) == f"detail: round {missing_round} missing previous/sheet.png for claude"
+    assert not any(d.name == f"round{missing_round}" for _, _, d, _ in calls)
+    assert not (tmp_path / "final/final.txt").exists()
+
+
+def test_note_removes_stale_teachback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_detail_dir(tmp_path, prediction="b")
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    assert final.detail(tmp_path, pick="b") == 0
+    root = tmp_path / "final"
+    assert (root / "teach-back.md").is_file()
+    assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+    with pytest.raises(SystemExit) as exc:
+        final.note(tmp_path, "Slow down.", director="claude")
+    assert str(exc.value) == "teach-back: claude cannot watch the film"
+    assert Path((root / "final.txt").read_text().strip()).read_bytes() == b"video-round2"
+    assert not (root / "teach-back.md").exists()
+    assert not (root / "teach-back").exists()
+
+
+def test_codex_stdin_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        assert argv[argv.index("-i") + 2] == "-C"
+        assert argv[-1] == "-" and stdin_text.startswith("Watch this.")
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=tmp_path / "film.mp4")
+
+
+@pytest.mark.parametrize("name, reason", [
+    ("../outside.mp4", "video must be inside the task folder"),
+    ("cut, revised/film.mp4", "relative video path contains a comma"),
+])
+def test_codex_invalid_attachment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, reason: str) -> None:
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("unexpected Codex invocation"))
+    folder = tmp_path / "round1"
+    with pytest.raises(SystemExit) as exc:
+        final.write(final.FAMILIES["gpt"], "Watch this.", folder, video=folder / name)
+    assert str(exc.value) == f"gpt: {reason}"
+
+
+@pytest.mark.parametrize("options, executable", [
+    ([], "codex"), (["--director", "gemini"], "agy"), (["--director", "gpt"], "codex"),
+], ids=["default", "gemini", "gpt"])
+@pytest.mark.parametrize("at_cap", [False, True])
+def test_director_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                           options: list[str], executable: str, at_cap: bool) -> None:
+    tmp_path = tmp_path / "cut, revised"
+    _seed_detail_dir(tmp_path, prediction="b")
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    notes = "Notes: 1\n\n1. [TASTE 4.1] Slow down.\n" if at_cap else "Notes: 0\n"
+    standin = _base_writer([], director_notes=[notes])
+    reviews = []
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        prompt = stdin_text if stdin_text is not None else argv[argv.index("-p") + 1]
+        if "Notes: 0" in prompt or "retelling.txt" in prompt:
+            video = "film.mp4" if "retelling.txt" in prompt else "previous/film/film.mp4"
+            assert argv[0] == executable
+            assert (cwd / video).is_file()
+            assert video in prompt and "attached" in prompt
+            assert "video viewing tool" in prompt and "whole cut with sound" in prompt
+            assert "sample densely wherever anything moves" in prompt.lower()
+            if executable == "codex":
+                assert argv[argv.index("-m") + 1] == "gpt-6.3-astra"
+                attached = argv[argv.index("-i") + 1]
+                assert attached == video
+                assert argv[-3:] == ["-C", str(cwd), "-"]
+                reviews.append((cwd.name, (cwd / attached).read_bytes()))
+                assert stdin_text == prompt and prompt not in argv
+                assert "ffprobe" in prompt and "ffmpeg" in prompt and "read-only" in prompt
+            else:
+                reviews.append((cwd.name, (cwd / video).read_bytes()))
+                assert stdin_text is None and "-i" not in argv
+        standin(final.FAMILIES[log_path.stem], prompt, cwd)
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    options = [*options, "--rounds", "1"]
+    assert final.main(["detail", str(tmp_path), "--pick", "b", *options]) == 0
+    assert final.main(["note", str(tmp_path), "Slow down.", *options]) == 0
+    if at_cap:
+        assert reviews == [
+            ("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"video-round1"),
+            ("round4", b"video-round3"), ("teach-back", b"video-round3"),
+        ]
+    else:
+        assert reviews == [
+            ("round1", b"sketch-b-video"), ("teach-back", b"sketch-b-video"),
+            ("round3", b"video-round2"), ("teach-back", b"video-round2"),
+        ]
+
+
+@pytest.mark.parametrize("command, args", [("detail", ["--pick", "b"]), ("note", ["Slow down."])])
+def test_unknown_director(tmp_path: Path, command: str, args: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        final.main([command, str(tmp_path), *args, "--director", "unknown"])
+    assert str(exc.value) == f"film: unknown family 'unknown' (valid: {', '.join(final.FAMILIES)})"
+
+
 def test_detail_non_hearing_director_gets_frame_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out_dir = (tmp_path / "run").resolve()
     _seed_detail_dir(out_dir, prediction="b")
 
-    blind_gemini = final.Family("gemini", final.FAMILIES["gemini"].command, stdin=False, can_watch=False)
-    monkeypatch.setitem(final.FAMILIES, "gemini", blind_gemini)
     calls: list[tuple[str, str, Path, tuple[str, ...]]] = []
     monkeypatch.setattr(final, "write", _base_writer(calls))
     monkeypatch.setattr(final, "tool", _fake_tool())
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
 
-    assert final.detail(out_dir, pick="b", rounds=1, now="2026-12-09T12:00:00Z") == 0
+    with pytest.raises(SystemExit) as exc:
+        final.main(["detail", str(out_dir), "--pick", "b", "--director", "claude"])
+    assert str(exc.value) == "teach-back: claude cannot watch the film"
+    assert (out_dir / "final/final.txt").is_file()
+    assert all("retelling.txt" not in p for _, p, _, _ in calls)
+    assert calls[0][0] == "claude"
     director_prompt = next(p for _, p, _, _ in calls if "Notes: 0" in p)
     assert "previous/sheet.png" in director_prompt
     assert "film.mp4" not in director_prompt
@@ -1406,7 +1503,7 @@ def test_detail_non_hearing_director_gets_frame_sheet(tmp_path: Path, monkeypatc
 def test_command_lines_name_only_the_models_folder_unknown_family_and_example_filter(tmp_path: Path) -> None:
     folder = tmp_path / "work"
 
-    gem = final.FAMILIES["gemini"].command("hello", folder)
+    gem = final.FAMILIES["gemini"].command("hello", folder, None)
     assert gem == [
         "agy", "-p", "hello", "--model", "gemini-4-neon-high", "--print-timeout", "0",
         "--disable-slash-commands", "--add-dir", str(folder),
@@ -1414,7 +1511,7 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     assert gem.count("--add-dir") == 1
     assert not final.FAMILIES["gemini"].stdin and final.FAMILIES["gemini"].can_watch
 
-    cla = final.FAMILIES["claude"].command("hello", folder)
+    cla = final.FAMILIES["claude"].command("hello", folder, None)
     assert cla == [
         "claude", "-p", "hello", "--model", "opus", "--permission-mode", "acceptEdits",
         "--allowedTools", "Read,Write,Edit,Glob,Grep",
@@ -1423,13 +1520,13 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     assert "--add-dir" not in cla
     assert not final.FAMILIES["claude"].stdin and not final.FAMILIES["claude"].can_watch
 
-    gpt = final.FAMILIES["gpt"].command("hello", folder)
+    gpt = final.FAMILIES["gpt"].command("hello", folder, None)
     assert gpt == [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
         "-c", "notify=[]", "-c", 'approval_policy="never"',
-        "-m", "gpt-6-astra", "-C", str(folder), "-",
+        "-m", "gpt-6.3-astra", "-C", str(folder), "-",
     ]
-    assert final.FAMILIES["gpt"].stdin and not final.FAMILIES["gpt"].can_watch
+    assert final.FAMILIES["gpt"].stdin and final.FAMILIES["gpt"].can_watch
     # codex has no file tools apart from its shell, so its prompts say the shell may read and write.
     assert "use your shell to read and write" in final.FAMILIES["gpt"].postscript
     assert final.FAMILIES["gemini"].postscript == "" and final.FAMILIES["claude"].postscript == ""
@@ -1449,7 +1546,7 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     # Verify real `final.write` with python stand-ins: stdin delivery, log append, non-zero exit, missing program.
     stdin_fam = final.Family(
         "echo_stdin",
-        lambda _p, _f: [sys.executable, "-c", "import sys, pathlib; s = sys.stdin.read(); pathlib.Path('got.txt').write_text(s); print('logged-ok')"],
+        lambda _p, _f, _v: [sys.executable, "-c", "import sys, pathlib; s = sys.stdin.read(); pathlib.Path('got.txt').write_text(s); print('logged-ok')"],
         stdin=True,
     )
     final.write(stdin_fam, "from-stdin", folder)
@@ -1457,13 +1554,13 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     assert "logged-ok" in (folder / "echo_stdin.log").read_text(encoding="utf-8")
 
     failing_fam = final.Family(
-        "boom", lambda _p, _f: [sys.executable, "-c", "import sys; print('err', file=sys.stderr); sys.exit(3)"], stdin=False
+        "boom", lambda _p, _f, _v: [sys.executable, "-c", "import sys; print('err', file=sys.stderr); sys.exit(3)"], stdin=False
     )
     with pytest.raises(final.FamilyFailed, match="exited with status 3"):
         final.write(failing_fam, "x", folder)
     assert "err" in (folder / "boom.log").read_text(encoding="utf-8")
 
-    missing_fam = final.Family("missing", lambda _p, _f: ["nonexistent_binary_for_test_final_xyz"], stdin=False)
+    missing_fam = final.Family("missing", lambda _p, _f, _v: ["nonexistent_binary_for_test_final_xyz"], stdin=False)
     with pytest.raises(final.FamilyFailed, match="program not found"):
         final.write(missing_fam, "x", folder)
 
@@ -1478,16 +1575,16 @@ def test_bin_film_routes_sketch_and_detail_and_cli_parse(tmp_path: Path, monkeyp
 
     seen: list[tuple[str, object]] = []
     monkeypatch.setattr(final, "sketch", lambda r, a, m, o, f: (seen.append(("sketch", (r, a, m, o, tuple(f)))) or 0))
-    monkeypatch.setattr(final, "detail", lambda d, p, n, r: (seen.append(("detail", (d, p, n, r))) or 0))
-    monkeypatch.setattr(final, "note", lambda d, t, r: (seen.append(("note", (d, t, r))) or 0))
+    monkeypatch.setattr(final, "detail", lambda d, p, n, r, director: (seen.append(("detail", (d, p, n, r, director))) or 0))
+    monkeypatch.setattr(final, "note", lambda d, t, r, director: (seen.append(("note", (d, t, r, director))) or 0))
 
     assert final.main(["sketch", "--request", "TCP", "--audience", "devs", "--minutes", "2", "--out", str(tmp_path), "--families", "claude,gpt"]) == 0
     assert final.main(["detail", str(tmp_path), "--pick", "b", "--note", "tighter"]) == 0
     assert final.main(["note", str(tmp_path), "start on query alone", "--rounds", "3"]) == 0
     assert seen == [
         ("sketch", ("TCP", "devs", 2.0, tmp_path, ("claude", "gpt"))),
-        ("detail", (tmp_path, "b", "tighter", 4)),
-        ("note", (tmp_path, "start on query alone", 3)),
+        ("detail", (tmp_path, "b", "tighter", 4, "gpt")),
+        ("note", (tmp_path, "start on query alone", 3, "gpt")),
     ]
 
 

@@ -1,5 +1,5 @@
-Watch this short explainer film from start to finish with its sound:
-{video}
+The cut is attached at {video}. Use your video viewing tool to watch the whole cut with sound.
+Sample densely wherever anything moves.
 
 You have no other context about what the film is supposed to teach. In three plain, concrete
 sentences, retell the main idea the film taught you.
@@ -7,4 +7,4 @@ sentences, retell the main idea the film taught you.
 Write only those three sentences to:
 {output}
 
-Do not run any shell commands and write only `{output}`.
+Write only `{output}`. Do not run shell commands except as explicitly allowed below.
