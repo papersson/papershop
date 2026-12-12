@@ -58,7 +58,7 @@
       "name": "visually-explain",
       "source": "./visually-explain",
       "version": "0.1.0",
-      "description": "A narrated explainer film from one sentence, in about a minute: drawn cast members, one place to look, narration that sounds like a person, keys heard on the frame they are seen. Remake one chapter with a note."
+      "description": "Turn one sentence into a narrated explainer film. Compare the opening and turning point of three sketches, then pick one to finish. A director watches each cut and a writer revises it. A fresh viewer retells the result so you can see what came across. Give notes in chat or on the review page, or ask for a quick one-shot draft."
     }
   ]
 }

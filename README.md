@@ -7,6 +7,7 @@ A small Claude Code plugin marketplace.
 | [`worklog`](./worklog) | Query your Claude Code transcripts as a personal work history — time reports, per-task activity logs and runbooks, friction analysis, resume-context packs, find-and-reopen, and mining recurring corrections into CLAUDE.md rules. The heavy, many-session analyses run as dynamic workflows. |
 | [`prose`](./prose) | Improve writing style without changing content. Two modes: `rewrite` returns clean prose silently; `review` returns a located, attributed critique that teaches. Strips AI/LLM and bad-prose signatures, moves toward careful human writing. Grounded in a curated craft corpus. |
 | [`studio`](./studio) | Make narrated explainers with a shared story, a parallel chapter shoot and a local desk for sentence notes. Uses the user’s taste, Kokoro narration, recorded sound, one timeline and incremental live scenes. The user locks the story and says when to ship. |
+| [`visually-explain`](./visually-explain) | Make a narrated explainer film from one sentence. Compare short clips from three sketches, pick one to finish and give notes in chat or on the review page. |
 | [`present-your-work`](./present-your-work) | Present finished work to the person who asked for it, the way a colleague would tell them: what is now true, why it was done this way and its key idea, the one thing that could change their mind beside the answer, and what they now have to decide. Quick mode writes a few paragraphs in the chat in under a minute, with a one-second script for private labels, budgets, superlatives, log-like telling and machine-written prose. Visual mode tells the same story as a click-through page on its own small engine, one change per click with one place to look. It explains the work rather than proving it. |
 | [`elicit`](./elicit) | Rewrite a prompt into the brief a leading practitioner would write for themselves before starting, from what the model already knows. It names the fields the result depends on and their masters, plus someone who questions the premise and someone who tries to break it, then gathers the terms of art the work needs from those fields and beyond them, keeping only the load-bearing ones. It shows both, then writes the brief in full sentences with reasons: what to start from, what is uncertain, and above all the moments and taste that would make it exceptional, ending with checks someone else could make. No research, no review agents; it never carries the prompt out. |
 | [`polish-ui`](./polish-ui) | Autonomously hill climb a UI you already like within a scope-sized budget of minutes, hours or days. Preserve its character, evaluate focused candidates with measured checks and independent visual review, and continue until the budget or an evidenced plateau. Returns before/after evidence and a reviewable diff. |
@@ -28,6 +29,7 @@ Then install any of them:
 claude plugin install worklog@papershop
 claude plugin install prose@papershop
 claude plugin install studio@papershop
+claude plugin install visually-explain@papershop
 claude plugin install present-your-work@papershop
 claude plugin install elicit@papershop
 claude plugin install polish-ui@papershop

@@ -1,15 +1,15 @@
 # papershop
 
 A Claude Code plugin marketplace: `.claude-plugin/marketplace.json` lists the plugins, each in its own
-folder with `.claude-plugin/plugin.json`, `skills/`, and sometimes `hooks/`. Studio is the only plugin
-with a real build (a Python kit under uv, Node engines, a Nix flake for system tools).
+folder with `.claude-plugin/plugin.json`, `skills/`, and sometimes `hooks/`. Studio and visually-explain
+use uv for Python and Nix for system tools. Studio also builds Node engines.
 
 ## Entry points
 
 - `script/bootstrap`: makes a fresh clone ready; idempotent. `--kokoro` adds local narration (GBs,
   weights from huggingface.co), `--studio` adds studio's browser, live engine and sounds.
-- `script/test [suite...]`: the pins check and every plugin's tests (worklog, present-your-work,
-  walk-me-through, correctness, dare, studio). Studio's take one to two minutes (11 in a container
+- `script/test [suite...]`: pins, manifests, engines, worklog, present-your-work, walk-me-through,
+  correctness, dare, studio, visually-explain and gate. Studio's tests take one to two minutes (11 in a container
   without Nix) and need Node 22, ffmpeg and sox; with Nix installed the script takes them from the
   flake's studio shell itself. Walk-me-through's browser checks skip, naming the fix, without a Chrome or Chromium.
 - `script/doctor`: one line saying what is ready and what is not, with the fix.
