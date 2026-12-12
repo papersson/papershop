@@ -1694,11 +1694,11 @@ def test_bin_film_routes_sketch_and_detail_and_cli_parse(tmp_path: Path, monkeyp
 
     assert final.main(["sketch", "--request", "TCP", "--audience", "devs", "--minutes", "2", "--out", str(tmp_path), "--families", "claude,gpt"]) == 0
     assert final.main(["detail", str(tmp_path), "--pick", "b", "--note", "tighter"]) == 0
-    assert final.main(["note", str(tmp_path), "start on query alone", "--rounds", "3"]) == 0
+    assert final.main(["note", str(tmp_path), "start on query alone", "--rounds", "2"]) == 0
     assert seen == [
         ("sketch", ("TCP", "devs", 2.0, tmp_path, ("claude", "gpt"))),
-        ("detail", (tmp_path, "b", "tighter", 4, "gpt", "gpt")),
-        ("note", (tmp_path, "start on query alone", 3, "gpt", "gpt")),
+        ("detail", (tmp_path, "b", "tighter", 3, "gpt", "gpt")),
+        ("note", (tmp_path, "start on query alone", 2, "gpt", "gpt")),
     ]
 
 
@@ -2060,7 +2060,7 @@ def test_resume_teachback_only(completed_detail: Path, monkeypatch: pytest.Monke
     assert "A client and server" in report.read_text()
 
 
-@pytest.mark.parametrize("options, cap", [([], 4), (["--rounds", "1"], 1)])
+@pytest.mark.parametrize("options, cap", [([], 3), (["--rounds", "1"], 1)])
 def test_resume_note_cap(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
                          options: list[str], cap: int) -> None:
     def stop_after_writer(family, prompt, folder, *, video=None):

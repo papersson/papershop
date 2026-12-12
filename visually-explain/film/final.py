@@ -27,7 +27,7 @@ supplies the spine. Terminal family and file errors end the command with one lin
 3. Rebuild the pick's sheet and loop from `DIR/final/round1/`: copy `previous/`, `premise.md`,
    `reference/` (`TASTE.md`, `GLOSSARY.md`, `DESIGN.md`, examples) and any `his-notes.md` before
    running the director; parse `notes.md` strictly; stop on `Notes: 0` (the watched cut passes) or
-   at the writer-round cap (default 4, leaving unanswered notes in that round's folder); otherwise
+   at the writer-round cap (default 3, leaving unanswered notes in that round's folder); otherwise
    run the selected writer, lint, render, build `sheet.png`, and record each round in
    `DIR/final/rounds.md`. After the sheet attempt and history append, atomically mark a rendered
    writer round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
@@ -45,7 +45,7 @@ supplies the spine. Terminal family and file errors end the command with one lin
    cut named in `final.txt`, lint, render, build `sheet.png`, and record the round in
    `DIR/final/rounds.md`.
 4. Run the director loop above on that cut (passing all `his-notes.md`, oldest first, to both
-   director and writer in every later round; `--rounds`, default 4, caps all writer rounds in the
+   director and writer in every later round; `--rounds`, default 3, caps all writer rounds in the
    command, counting step 3 as the first), update `DIR/final/final.txt` and `teach-back.md`.
 
 `resume` steps:
@@ -109,7 +109,7 @@ EXAMPLE_FOLDERS = (
 TIMEOUT = 40 * 60
 REPAIRS = 3
 LINT_REPAIRS = 1
-DEFAULT_ROUNDS = 4
+DEFAULT_ROUNDS = 3  # 12 Dec: Patrik slightly preferred the round-3 cut to round 7 (taste pair p124)
 DEFAULT_DIRECTOR = "gpt"
 DEFAULT_WRITER = "gpt"
 DEFAULT_FAMILIES: tuple[str, str, str] = ("gemini", "claude", "gpt")
