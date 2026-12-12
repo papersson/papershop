@@ -7,7 +7,9 @@ chooses three distinct teaching spines, runs three model families in parallel, m
 per sketch, records a blind judge prediction, and writes a summary. `detail` records the user's
 pick and note, loops director and writer rounds until the director has no notes (or hits the cap),
 and ends with a no-context teach-back report. `note` records a note from Patrik, rewrites from the
-latest cut, and runs the same director loop.
+latest cut, and runs the same director loop. `resume` continues a stopped detail or note.
+All three take independent `--writer` and `--director` options (both default to gpt). The pick
+supplies the spine. Terminal family and file errors end the command with one line on stderr.
 
 `sketch` steps:
 1. Keep or write `DIR/premise.md` (via `premise-work/`) and `DIR/spines.md` (via `spines-work/`).
@@ -19,54 +21,82 @@ latest cut, and runs the same director loop.
    `DIR/sketches.md`, and report rendered films plus any missing outputs.
 
 `detail` steps:
-1. Refuse if `DIR/final/` already exists (never overwrite prior rounds).
-2. Append any note verbatim with the UTC date to `DIR/his-notes.md`, and append the pick +
-   prediction match to `DIR/pick.md`.
+1. Refuse a nonempty `DIR/final/` and suggest `film resume DIR`. An empty folder is reusable.
+2. Append any note verbatim with the UTC date to `DIR/his-notes.md` before recording the pick,
+   writer and prediction match in `DIR/pick.md`. Indent note continuations in the pick record.
 3. Rebuild the pick's sheet and loop from `DIR/final/round1/`: copy `previous/`, `premise.md`,
    `reference/` (`TASTE.md`, `GLOSSARY.md`, `DESIGN.md`, examples) and any `his-notes.md` before
    running the director; parse `notes.md` strictly; stop on `Notes: 0` (the watched cut passes) or
    at the writer-round cap (default 4, leaving unanswered notes in that round's folder); otherwise
-   run the pick's writer, lint, render, build `sheet.png`, and record each round in
-   `DIR/final/rounds.md`.
+   run the selected writer, lint, render, build `sheet.png`, and record each round in
+   `DIR/final/rounds.md`. After the sheet attempt and history append, atomically mark a rendered
+   writer round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
 4. Write the final cut path to `DIR/final/final.txt` and run no-context teach-back in
-   `DIR/final/teach-back/` (`film.mp4` only) -> `teach-back.md`.
+   `DIR/final/teach-back/` (`film.mp4` only). A nonempty regular `retelling.txt` produces
+   `teach-back.md` naming the published film.
 
 `note` steps:
-1. Refuse unless `DIR/final/final.txt` names an existing `film.mp4` (must run after `film detail`).
-2. Append Patrik's note verbatim with the UTC date to `DIR/his-notes.md`.
-3. Run the pick's writer in the next `DIR/final/roundN/` (with `his-notes.md` copied in) from the
+1. Require a published, nonempty film. Refuse before writing if a note is pending or a newer
+   marked round awaits publication. Run `film resume DIR` first in either case.
+2. Save the text, a fresh random id, UTC date and prior history length in `final/pending-note.md`
+   before appending the dated text verbatim to `DIR/his-notes.md`. Remove the pending file only
+   after syncing the render marker containing that id and the marker's directory.
+3. Run the selected writer in the next `DIR/final/roundN/` (with `his-notes.md` copied in) from the
    cut named in `final.txt`, lint, render, build `sheet.png`, and record the round in
    `DIR/final/rounds.md`.
 4. Run the director loop above on that cut (passing all `his-notes.md`, oldest first, to both
    director and writer in every later round; `--rounds`, default 4, caps all writer rounds in the
    command, counting step 3 as the first), update `DIR/final/final.txt` and `teach-back.md`.
 
+`resume` steps:
+1. Require `final/`, `premise.md`, the last pick in `pick.md`, and a positive round cap.
+2. Consider round1 through round999999 without leading zeros. Choose the highest round with
+   a valid duration, UTC timestamp and optional note id in a regular `rendered.txt`
+   and a readable, nonempty regular `film/film.mp4`. Keep a newer publication named by
+   `final.txt`. Stop on inspection errors or a missing or empty marked note cut.
+   Refuse an unpublished run with round videos but no markers, or a last failed Patrik
+   row without a pending note. Otherwise the fallback is the picked sketch.
+3. With no pending note, if this cut is published, retry only a missing or mismatched
+   teach-back or one without a nonempty retelling. Otherwise there is nothing to resume.
+4. If the selected marker carries the pending id, clear it and continue with the director.
+   Otherwise restore a missing last history entry before applying the pending note. Archive
+   higher rounds under `.failed/` before reusing them. Only new rewrites count toward the
+   `--rounds` cap. Publish and run teach-back as in `detail`.
+
+Before changes, detail, note and resume check run files and directories for links and wrong
+types. Pick, history and round appends replace whole files atomically. Each replacement syncs
+the file and its parent directory. Sheet failures are nonfatal. Model failures during repairs
+belong to the writer. Failed turns identify the command, round (0 for a sketch), role, family, reason and log.
+
 DIR layout: `premise.md`, `premise-work/`, `spines.md`, `spines-work/`, `sketches.md`,
 `prediction.md`, `pick.md`, `his-notes.md`, `sketch-{a,b,c}/`, `sheet-{a,b,c}.png`, `judging/`,
 `.failed/`, `.keep/`, `final/final.txt`, `final/rounds.md`, `final/roundN/`, `final/teach-back/`,
-`final/teach-back.md`.
+`final/teach-back.md`, `final/pending-note.md`, `final/roundN/rendered.txt`.
 """
 from __future__ import annotations
 
 import argparse
 import re
+import secrets
 import shutil
 import stat
+import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
-    append_his_note, append_round_record, atomic_write_text, clear_or_archive, copy_reference, copy_regular_file,
-    copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, max_round_num,
+    append_his_note, append_round_record, atomic_write_text, check_path, check_run, check_sketch,
+    clear_or_archive, copy_reference, copy_regular_file,
+    copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
     parse_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
-    read_premise, record_pick, remove_path, restore_rollback, run_proc, save_rollback, say,
-    sketch_section, tool, words, write_final_cut, write_premise, write_summary,
+    read_premise, read_utf8, readable_video, record_pick, remove_path, render_marker, restore_rollback,
+    run_proc, save_rollback, say, sketch_section, tool, words, write_final_cut, write_premise, write_summary,
 )
 
 PROMPTS = Path(__file__).resolve().parent / "prompts"
@@ -81,6 +111,7 @@ REPAIRS = 3
 LINT_REPAIRS = 1
 DEFAULT_ROUNDS = 4
 DEFAULT_DIRECTOR = "gpt"
+DEFAULT_WRITER = "gpt"
 DEFAULT_FAMILIES: tuple[str, str, str] = ("gemini", "claude", "gpt")
 
 
@@ -90,6 +121,7 @@ class FamilyFailed(RuntimeError):
     def __init__(self, name: str, why: str) -> None:
         self.name = name
         self.why = why
+        self.message = f"film: {name} failed: {why}"
         super().__init__(f"{name}: {why}")
 
 
@@ -185,15 +217,19 @@ def write(family: Family, prompt: str, folder: Path, *, video: Path | None = Non
     folder.mkdir(parents=True, exist_ok=True)
     prompt += family.watch_postscript if video else family.postscript
     argv = family.command(prompt, folder, video)
-    if video is not None and not is_real_file(video):
+    if video is not None and (not is_real_file(video) or not video.stat().st_size):
         raise SystemExit(f"{family.name}: missing or invalid film {video}")
     stdin_text = prompt if family.stdin else None
+    log = folder / f"{family.name}.log"
     try:
+        offset = 0
+        with suppress(FileNotFoundError):
+            offset = log.stat().st_size
         code, _, _, timed_out = run_proc(
             argv, TIMEOUT, cwd=folder, stdin_text=stdin_text,
-            log_path=folder / f"{family.name}.log",
+            log_path=log,
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         if isinstance(exc, FileNotFoundError):
             why = f"program not found: {argv[0]}"
         else:
@@ -202,12 +238,20 @@ def write(family: Family, prompt: str, folder: Path, *, video: Path | None = Non
     if timed_out:
         raise FamilyFailed(family.name, f"timed out after {TIMEOUT} s")
     if code != 0:
-        raise FamilyFailed(family.name, f"exited with status {code}")
+        why = f"exited with status {code}"
+        if is_real_file(log):
+            with suppress(OSError):
+                with log.open("rb") as stream:
+                    stream.seek(offset)
+                    tail = stream.read().decode("utf-8", errors="replace").rstrip()
+                if tail:
+                    why += f": {tail.splitlines()[-1].strip()[:200]}"
+        raise FamilyFailed(family.name, why)
 
 
 def _prompt(name: str, **fields: str) -> str:
     """Load `prompts/<name>.md` and fill `{placeholder}` fields."""
-    text = (PROMPTS / f"{name}.md").read_text(encoding="utf-8")
+    text = read_utf8(PROMPTS / f"{name}.md")
     return re.sub(r"\{[a-z_]+\}", lambda m: fields.get(m.group(0)[1:-1], m.group(0)), text)
 
 
@@ -305,15 +349,17 @@ def _check_and_render(film_dir: Path, card: PremiseCard) -> tuple[int, str, bool
         return 2, "", False, "film folder is missing or is a symlink"
     prepare_film_dir(film_dir, card)
     render_code, render_text = tool("render", film_dir)
-    if render_code == 0 and is_real_dir(film_dir) and is_real_file(film_dir / "film.mp4"):
+    if render_code == 0 and readable_video(film_dir):
         return lint_code, lint_text, True, ""
-    err = render_text or lint_text or f"film render exited with status {render_code}"
+    if render_code == 0:
+        return lint_code, lint_text, False, f"missing or empty {film_dir / 'film.mp4'}"
+    err = render_text.strip() or f"film render exited with status {render_code}"
     return lint_code, lint_text, False, err
 
 
 def _lint_and_render(
     work_dir: Path, family: Family, card: PremiseCard, spine: str,
-    *, keep_dir: Path | None = None,
+    *, keep_dir: Path | None = None, require_repair: bool = False,
 ) -> tuple[Path | None, int, str]:
     """Lint and render `work_dir/film`, backing up film and treatment outside `work_dir`."""
     film_dir = work_dir / "film"
@@ -348,6 +394,9 @@ def _lint_and_render(
                     lint_code = new_code
                     lint_text = new_text
         except FamilyFailed:
+            if require_repair:
+                restore_rollback(work_dir, backup)
+                raise
             new_ok = False
         if not new_ok:
             restore_rollback(work_dir, backup)
@@ -366,7 +415,7 @@ def _run_sketch(
     """Keep an existing rendered sketch or write one in `sketch-<slot>/` with fallback."""
     sdir = out_dir / f"sketch-{slot}"
     vid = sdir / "film" / "film.mp4"
-    if is_real_dir(sdir) and is_real_dir(sdir / "film") and is_real_file(vid):
+    if is_real_dir(sdir) and readable_video(vid.parent):
         rec_fam, rec_spine = sketch_section(out_dir, slot, FAMILIES)
         fam = rec_fam if rec_fam is not None else "unknown"
         if rec_spine and rec_spine != spines[slot]:
@@ -456,7 +505,7 @@ def sketch(
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     card = ensure_premise(out_dir, request, audience, minutes)
-    premise_text = (out_dir / "premise.md").read_text(encoding="utf-8").strip()
+    premise_text = read_utf8(out_dir / "premise.md").strip()
     spines = ensure_spines(out_dir, premise_text)
     examples = _example_paths(card.subject)
     say("sketch: writing sketches a, b, c in parallel")
@@ -472,7 +521,7 @@ def sketch(
     for r in results:
         sheet_path = out_dir / f"sheet-{r.slot}.png"
         if r.film is not None:
-            sheet_ok[r.slot] = make_sheet(r.film.parent, sheet_path)
+            sheet_ok[r.slot] = _try_sheet(r.film.parent, sheet_path)
         else:
             remove_path(sheet_path)
             sheet_ok[r.slot] = False
@@ -518,16 +567,15 @@ def _utc_date(now: str | None) -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _resolve_pick_writer(out_dir: Path, pick: str) -> tuple[Family, str]:
-    """Return `(writer_family, spine)` for `pick` from `sketches.md` / `spines.md`."""
-    found_family, spine = sketch_section(out_dir, pick, FAMILIES)
-    writer_name = found_family if found_family is not None else DEFAULT_FAMILIES[SLOTS.index(pick)]
+def _pick_spine(out_dir: Path, pick: str) -> str:
+    """Keep the picked sketch's spine independently of the current writer."""
+    _, spine = sketch_section(out_dir, pick, FAMILIES)
     if not spine and is_real_file(out_dir / "spines.md"):
         try:
-            spine = parse_spines((out_dir / "spines.md").read_text(encoding="utf-8"))[pick]
+            spine = parse_spines(read_utf8(out_dir / "spines.md"))[pick]
         except ValueError:
             pass
-    return _family(writer_name), spine
+    return spine
 
 
 def _stage_round_dir(
@@ -535,9 +583,10 @@ def _stage_round_dir(
     premise_path: Path, card: PremiseCard, examples: Sequence[Path],
 ) -> tuple[str, str]:
     """Prepare `roundN/` with `previous/`, `premise.md`, and `reference/` before any model runs."""
-    rdir.mkdir(parents=True, exist_ok=True)
+    rdir.mkdir(exist_ok=True)
+    if not is_real_dir(rdir) or any(rdir.iterdir()):
+        raise SystemExit(f"film: occupied round {rdir}")
     prev_dir = rdir / "previous"
-    remove_path(prev_dir)
     copy_tree(prev_film, prev_dir / "film", include_video=True)
     if prev_sheet is not None:
         copy_regular_file(prev_sheet, prev_dir / "sheet.png")
@@ -583,14 +632,65 @@ def _his_note_writer_extra(round_num: int, newest_note: str, all_his_notes: str)
     )
 
 
+@contextmanager
+def _turn(
+    label: str, number: int, role: str, family: Family, folder: Path,
+    *, whose: str = "director", count: int = 0, now: str | None = None, outcome: str | None = None,
+) -> Generator[None, None, None]:
+    """Record a failed round and identify the specific turn even for a shared family."""
+    try:
+        yield
+    except (FamilyFailed, OSError, ValueError, SystemExit) as exc:
+        if role == "render" and isinstance(exc, FamilyFailed):
+            role = "writer"
+        log = folder / f"{family.name}.log"
+        if role == "render":
+            log = folder / "render.log"
+        reason = one_line(str(exc))
+        if isinstance(exc, FamilyFailed):
+            reason = (exc.why.splitlines() or ["unknown error"])[0]
+        message = f"film: {label} round {number} {role} ({family.name}) failed: {reason}; log {log}"
+        if role != "teach-back":
+            try:
+                append_round_record(
+                    folder.parent, number, whose, count, None, _utc_stamp(now),
+                    outcome=outcome or f"{role} failed",
+                )
+            except (OSError, ValueError, SystemExit) as row_error:
+                message += f"; cannot write failure row to {folder.parent / 'rounds.md'}: {row_error}"
+        if isinstance(exc, FamilyFailed):
+            exc.message = message
+            raise
+        raise SystemExit(message) from None
+
+
+def _try_sheet(film: Path, path: Path) -> bool:
+    try:
+        return make_sheet(film, path)
+    except Exception as exc:
+        say(f"sheet: {path}: {exc}")
+        return False
+
+
+def _record_success(
+    label: str, final_dir: Path, number: int, whose: str, count: int, seconds: float | None, stamp: str,
+) -> None:
+    try:
+        append_round_record(final_dir, number, whose, count, seconds, stamp)
+    except OSError as exc:
+        raise OSError(
+            f"{label} round {number} succeeded but cannot write {one_line(str(final_dir / 'rounds.md'))}: {exc}"
+        ) from None
+
+
 def _run_writer(
     out_dir: Path, rdir: Path, round_num: int, card: PremiseCard, spine: str, writer: Family,
     docs_md: str, ex_md: str, other_spines: str, extra: str, label: str,
-    *, whose: str, note_count: int, now: str | None,
+    *, whose: str, note_count: int, now: str | None, note_id: str | None = None,
 ) -> tuple[Path, Path | None]:
     """Run the writer, lint/render, sheet, and `rounds.md` entry for one `final/roundN/` cut."""
     final_dir = out_dir / "final"
-    premise_text = (out_dir / "premise.md").read_text(encoding="utf-8").strip()
+    premise_text = read_utf8(out_dir / "premise.md").strip()
     len_match = re.search(r"\d+(?:\.\d+)?", card.length)
     mins = str(len_match.group(0)) if len_match is not None else "2"
     w_msg = _prompt(
@@ -598,47 +698,40 @@ def _run_writer(
         folder=str(rdir), film_folder=str(rdir / "film"), docs=docs_md, examples=ex_md,
         extra=extra,
     )
-    try:
+    with _turn(label, round_num, "writer", writer, rdir, whose=whose, count=note_count, now=now):
         write(writer, w_msg, rdir)
-    except FamilyFailed:
-        append_round_record(
-            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
-            outcome="writer failed",
-        )
-        raise
-    has_tr = is_real_file(rdir / "treatment.md")
-    has_plan = is_real_dir(rdir / "film") and is_real_file(rdir / "film" / "plan.txt")
-    if not has_tr or not has_plan:
-        append_round_record(
-            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
-            outcome="writer failed",
-        )
-        raise SystemExit(
-            f"{label}: round {round_num} writer missed treatment.md or film/plan.txt"
-        )
+        has_tr = is_real_file(rdir / "treatment.md")
+        has_plan = is_real_dir(rdir / "film") and is_real_file(rdir / "film" / "plan.txt")
+        if not has_tr or not has_plan:
+            raise SystemExit("missing treatment.md or film/plan.txt")
     keep_dir = out_dir / ".keep" / f"final-round{round_num}"
-    try:
-        video, repairs, err = _lint_and_render(rdir, writer, card, spine, keep_dir=keep_dir)
-    except FamilyFailed:
-        append_round_record(
-            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
-            outcome="render failed",
+    with _turn(label, round_num, "render", writer, rdir, whose=whose, count=note_count, now=now):
+        video, repairs, err = _lint_and_render(
+            rdir, writer, card, spine, keep_dir=keep_dir, require_repair=True,
         )
-        raise
-    if video is None or not is_real_dir(rdir / "film") or not is_real_file(video):
-        append_round_record(
-            final_dir, round_num, whose, note_count, None, _utc_stamp(now),
-            outcome="render failed",
-        )
-        raise SystemExit(f"{label}: round {round_num} did not render a film ({err})")
+        if video is None or not readable_video(rdir / "film"):
+            error = err.rstrip() or "missing output"
+            reason = f"did not render a film ({error.splitlines()[-1].strip()})"
+            try:
+                atomic_write_text(rdir / "render.log", error + "\n")
+            except OSError as exc:
+                raise SystemExit(f"{reason}; cannot write {rdir / 'render.log'}: {exc}") from None
+            raise SystemExit(reason)
     sheet_path = rdir / "sheet.png"
-    sheet_made = make_sheet(rdir / "film", sheet_path)
+    sheet_made = _try_sheet(rdir / "film", sheet_path)
     if not sheet_made:
         say(f"{label}: round {round_num} sheet could not be made")
+    seconds = film_seconds(rdir / "film")
+    stamp = _utc_stamp(now)
+    _record_success(label, final_dir, round_num, whose, note_count, seconds, stamp)
+    duration = f"{seconds:.1f} s" if seconds is not None else "unknown"
+    identity = f" note:{note_id}" if note_id is not None else ""
+    marker = rdir / "rendered.txt"
+    try:
+        atomic_write_text(marker, f"{duration} {stamp}{identity}\n")
+    except OSError as exc:
+        raise OSError(f"{label} round {round_num} cannot write {one_line(str(marker))}: {exc}") from None
     say(f"{label}: round {round_num} rendered ({repairs} repair turn(s))")
-    append_round_record(
-        final_dir, round_num, whose, note_count, film_seconds(rdir / "film"), _utc_stamp(now)
-    )
     return rdir / "film", (sheet_path if sheet_made else None)
 
 
@@ -653,14 +746,14 @@ def _run_director_loop(
         write(director, d_msg, rdir, video=video)
         notes_path = rdir / "notes.md"
         if not is_real_file(notes_path):
-            raise SystemExit(f"{label}: director did not write {notes_path}")
+            raise SystemExit(f"director did not write {notes_path}")
         try:
             notes_text = notes_path.read_text(encoding="utf-8")
             return notes_text, parse_notes(notes_text)
         except ValueError as err:
-            raise SystemExit(f"{label}: round {round_num} malformed {notes_path}: {err}") from None
+            raise SystemExit(f"malformed {notes_path}: {err}") from None
         except OSError:
-            raise SystemExit(f"{label}: cannot read {notes_path}") from None
+            raise SystemExit(f"cannot read {notes_path}") from None
 
     round_num = start_round
     cur_film = start_film
@@ -669,7 +762,7 @@ def _run_director_loop(
     premise_path = out_dir / "premise.md"
     while True:
         rdir = final_dir / f"round{round_num}"
-        premise_text = premise_path.read_text(encoding="utf-8").strip()
+        premise_text = read_utf8(premise_path).strip()
         docs_md, ex_md = _stage_round_dir(
             rdir, cur_film, cur_sheet, premise_path, card, examples
         )
@@ -684,35 +777,24 @@ def _run_director_loop(
             )
         else:
             if not is_real_file(rdir / "previous/sheet.png"):
-                append_round_record(
-                    final_dir, round_num, "director", 0, None, _utc_stamp(now),
-                    outcome=f"no sheet for {director.name}",
-                )
-                raise SystemExit(f"{label}: round {round_num} missing previous/sheet.png for {director.name}")
+                with _turn(label, round_num, "director", director, rdir, now=now,
+                           outcome=f"no sheet for {director.name}"):
+                    raise SystemExit(f"missing previous/sheet.png for {director.name}")
             watch = "Inspect the cut's frame sheet: previous/sheet.png"
         notes_path = rdir / "notes.md"
         d_msg = _prompt(
             "detail", his_notes=his_notes or "(none yet)", premise=premise_text, spine=spine,
             watch=watch, output="notes.md",
         )
-        try:
+        with _turn(label, round_num, "director", director, rdir, now=now):
             notes_text, note_count = review(rdir, d_msg, video)
-        except (FamilyFailed, SystemExit):
-            append_round_record(
-                final_dir, round_num, "director", 0, None, _utc_stamp(now), outcome="director failed",
-            )
-            raise
         say(f"{label}: round {round_num} director wrote {note_count} note(s)")
-        if note_count == 0:
-            append_round_record(
-                final_dir, round_num, "director", 0, film_seconds(cur_film), _utc_stamp(now)
+        if note_count == 0 or writer_rounds >= cap:
+            _record_success(
+                label, final_dir, round_num, "director", note_count, film_seconds(cur_film), _utc_stamp(now),
             )
-            return cur_film, cur_sheet
-        if writer_rounds >= cap:
-            append_round_record(
-                final_dir, round_num, "director", note_count, film_seconds(cur_film),
-                _utc_stamp(now),
-            )
+            if note_count == 0:
+                return cur_film, cur_sheet
             say(
                 f"{label}: reached cap of {cap} writer round(s) with {note_count} note(s) left "
                 f"(see {notes_path})"
@@ -730,8 +812,8 @@ def _run_director_loop(
 
 def _publish_cut(final_dir: Path, final_video: Path) -> None:
     """Publish atomically and retain the old pointer until its report is retired."""
-    if not is_real_file(final_video):
-        raise SystemExit(f"cannot publish missing film {final_video}")
+    if not readable_video(final_video.parent):
+        raise SystemExit(f"cannot publish missing or empty film {final_video}")
     tb_dir = final_dir / "teach-back"
     teach_path = final_dir / "teach-back.md"
     try:
@@ -748,28 +830,31 @@ def _publish_cut(final_dir: Path, final_video: Path) -> None:
     try:
         with tempfile.TemporaryDirectory(dir=final_dir) as backup:
             old = Path(backup) / "final.txt"
-            if is_real_file(pointer):
+            had_pointer = check_path(pointer)
+            if had_pointer:
                 old.hardlink_to(pointer)
-            write_final_cut(final_dir, final_video)
             staged = Path(backup) / "teach-back"
-            target = tb_dir
+            moved = False
             try:
+                write_final_cut(final_dir, final_video)
+                target = tb_dir
                 with suppress(FileNotFoundError):
                     tb_dir.rename(staged)
+                    moved = True
                 target = teach_path
                 teach_path.unlink(missing_ok=True)
             except OSError:
-                if old.exists():
-                    old.replace(pointer)
+                if had_pointer:
+                    old.rename(pointer)
                 else:
-                    pointer.unlink()
-                if staged.exists() or staged.is_symlink():
+                    pointer.unlink(missing_ok=True)
+                if moved:
                     staged.rename(tb_dir)
                 raise
             target = tb_dir
-    except OSError:
+    except OSError as exc:
         if target == pointer:
-            raise SystemExit(f"cannot publish {pointer}") from None
+            raise SystemExit(f"cannot publish {pointer}: {exc}") from None
         raise SystemExit(f"teach-back: cannot remove {target}") from None
 
 
@@ -786,127 +871,295 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: 
     if not copied:
         raise SystemExit(f"teach-back: cannot copy {final_video} to {tb_dir / 'film.mp4'}")
     retelling_path = tb_dir / "retelling.txt"
+    msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
+    write(director, msg, tb_dir, video=tb_dir / "film.mp4")
     try:
-        msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
-        write(director, msg, tb_dir, video=tb_dir / "film.mp4")
         raw = (
             retelling_path.read_text(encoding="utf-8").strip()
             if is_real_file(retelling_path)
             else ""
         )
-        retelling = raw if raw else "(teach-back produced no output)"
-    except FamilyFailed as exc:
-        retelling = f"(teach-back did not run: {exc})"
+        if not raw:
+            raise SystemExit(f"teach-back: missing or empty {retelling_path}")
     except (OSError, UnicodeError):
         raise SystemExit(f"teach-back: cannot read {retelling_path}") from None
     try:
-        atomic_write_text(teach_path, f"# Teach-back\n\n## Premise takeaway\n{takeaway}\n\n## Retelling\n{retelling}\n")
-    except OSError:
-        raise SystemExit(f"teach-back: cannot write {teach_path}") from None
+        atomic_write_text(
+            teach_path, f"# Teach-back\nFilm: {final_video}\n\n## Premise takeaway\n{takeaway}\n\n## Retelling\n{raw}\n",
+        )
+    except OSError as exc:
+        raise SystemExit(f"teach-back: cannot write {teach_path}: {exc}") from None
     return teach_path
 
 
-def _director(name: str) -> Family:
+def _selected_family(name: str) -> Family:
     try:
         return _family(name)
     except ValueError as exc:
         raise SystemExit(f"film: {exc}") from None
 
 
+def _finish(
+    final_dir: Path, film: Path, card: PremiseCard, reviewer: Family, label: str, *, publish: bool = True,
+) -> int:
+    video = film / "film.mp4"
+    if publish:
+        _publish_cut(final_dir, video)
+    else:
+        # A previous teach-back may have left logs or a stale retelling in the task folder.
+        clear_or_archive(final_dir.parent, final_dir / "teach-back", "teach-back")
+        clear_or_archive(final_dir.parent, final_dir / "teach-back.md", "teach-back.md")
+    number = int(film.parent.name[5:]) if film.parent.parent == final_dir else 0
+    with _turn(label, number, "teach-back", reviewer, final_dir / "teach-back"):
+        teach_path = _run_teachback(final_dir, video, card.takeaway, reviewer)
+    say(f"{label}: teach-back written ({teach_path})")
+    say(f"final: {video}")
+    return 0
+
+
 def detail(
     out_dir: Path, pick: str, note: str | None = None, rounds: int = DEFAULT_ROUNDS,
-    now: str | None = None, *, director: str = DEFAULT_DIRECTOR,
+    now: str | None = None, *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
 ) -> int:
     """Record a pick and note, loop director/writer rounds until no notes, and write teach-back."""
-    reviewer = _director(director)
+    reviewer = _selected_family(director)
+    author = _selected_family(writer)
     if pick not in SLOTS or rounds < 1:
         raise SystemExit(f"detail: invalid --pick {pick!r} or --rounds {rounds}")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
-    if final_dir.exists() or final_dir.is_symlink():
-        raise SystemExit(f"detail: {final_dir} already exists; move it away first")
+    _check_round_limit(0, rounds)
+    check_run(out_dir)
+    check_sketch(out_dir, pick)
+    if final_dir.exists() and any(final_dir.iterdir()):
+        raise SystemExit(f"detail: {final_dir} already exists; run film resume {out_dir}")
     premise_path = out_dir / "premise.md"
     start_film = out_dir / f"sketch-{pick}" / "film"
-    if (
-        not is_real_file(premise_path)
-        or not is_real_dir(start_film)
-        or not is_real_file(start_film / "film.mp4")
-    ):
+    if not is_real_file(premise_path) or not readable_video(start_film):
         raise SystemExit(f"detail: missing premise.md or {start_film / 'film.mp4'}")
     card = read_premise(premise_path)
-    final_dir.mkdir()
+    final_dir.mkdir(exist_ok=True)
     if note is not None and note.strip():
         append_his_note(out_dir, note, _utc_date(now))
-    record_pick(out_dir, pick, note, _utc_stamp(now))
-    say(f"detail: recorded pick {pick}")
-    writer, spine = _resolve_pick_writer(out_dir, pick)
+    record_pick(out_dir, pick, note, _utc_stamp(now), writer)
+    # Once the pick is recorded, an interruption must lead to resume, even during sheet creation.
+    (final_dir / "round1").mkdir()
+    say(f"detail: recorded pick {pick}, writer {writer}, director {director}")
+    spine = _pick_spine(out_dir, pick)
     examples = _example_paths(card.subject)
     pick_sheet = out_dir / f"sheet-{pick}.png"
-    start_sheet: Path | None = pick_sheet if make_sheet(start_film, pick_sheet) else None
+    start_sheet: Path | None = pick_sheet if _try_sheet(start_film, pick_sheet) else None
     if start_sheet is None:
         say(f"detail: sheet-{pick} could not be made")
     final_film, _ = _run_director_loop(
-        out_dir, 1, start_film, start_sheet, card, spine, writer, examples, rounds, "detail",
+        out_dir, 1, start_film, start_sheet, card, spine, author, examples, rounds, "detail",
         director=reviewer, now=now,
     )
-    _publish_cut(final_dir, final_film / "film.mp4")
-    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
-    say(f"detail: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
-    return 0
+    return _finish(final_dir, final_film, card, reviewer, "detail")
+
+
+def _recorded_inputs(out_dir: Path, label: str) -> tuple[str, Path]:
+    premise_path = out_dir / "premise.md"
+    if not is_real_file(premise_path):
+        raise SystemExit(f"{label}: missing {premise_path}")
+    pick = read_last_pick(out_dir)
+    if pick is None:
+        raise SystemExit(f"{label}: missing pick in {out_dir / 'pick.md'}")
+    check_sketch(out_dir, pick)
+    return pick, premise_path
+
+
+def _check_round_limit(number: int, cap: int) -> None:
+    if number + cap + 1 > 999999:
+        raise SystemExit("film: requested rounds would exceed round999999")
+
+
+def _check_publication(out_dir: Path, pick: str, film: Path, folders: Sequence[tuple[int, Path]]) -> None:
+    if film != out_dir / f"sketch-{pick}/film" and not any(film == folder / "film" for _, folder in folders):
+        raise SystemExit(f"film: unexpected cut in {out_dir / 'final/final.txt'}: {film}")
+
+
+@dataclass(frozen=True)
+class PendingNote:
+    token: str
+    date: str
+    history_length: int
+    text: str
+
+    def save(self, path: Path) -> None:
+        atomic_write_text(path, f"Note: {self.token} {self.date} {self.history_length}\n{self.text}")
+
+    @classmethod
+    def load(cls, path: Path) -> PendingNote:
+        header, _, text = read_utf8(path).partition("\n")
+        match = re.fullmatch(r"Note: ([0-9a-f]{32}) (\d{4}-\d{2}-\d{2}) ([0-9]{1,20})", header)
+        if not match or not text.strip():
+            raise SystemExit(f"resume: invalid {path}")
+        return cls(match[1], match[2], int(match[3]), text)
+
+    def restore_history(self, out_dir: Path) -> None:
+        # The previous entry can have exactly the same date and wording.
+        path = out_dir / "his-notes.md"
+        history = read_utf8(path) if check_path(path) else ""
+        if len(history) == self.history_length:
+            append_his_note(out_dir, self.text, self.date)
+            return
+        text = self.text.removesuffix("\n")
+        if not history[self.history_length:].endswith(f"## {self.date}\n\n{text}\n"):
+            raise SystemExit(f"resume: pending note conflicts with {path}")
+
+
+def _check_legacy_note(final_dir: Path) -> None:
+    path = final_dir / "rounds.md"
+    if check_path(path):
+        last = read_utf8(path).rstrip().rpartition("\n")[2]
+        row = [field.strip() for field in last.split("|")]
+        if len(row) == 7 and row[2] == "patrik" and row[4].endswith(" failed"):
+            raise SystemExit(
+                f"resume: the note in round {row[1]} failed before notes were kept for resume; run film note again"
+            )
 
 
 def note(
     out_dir: Path, text: str, rounds: int = DEFAULT_ROUNDS, now: str | None = None,
-    *, director: str = DEFAULT_DIRECTOR,
+    *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
 ) -> int:
     """Append Patrik's note, rewrite from the latest cut, and run the director loop."""
-    reviewer = _director(director)
+    reviewer = _selected_family(director)
+    author = _selected_family(writer)
     if rounds < 1 or not text.strip():
         raise SystemExit("note: note text must be non-empty and --rounds must be at least 1")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
+    folders = check_run(out_dir)
+    pending = final_dir / "pending-note.md"
+    unfinished = f"note: {out_dir} has unfinished work; run film resume {out_dir} first"
+    if check_path(pending):
+        raise SystemExit(unfinished)
     latest_film, latest_sheet = read_final_cut(final_dir)
-    if latest_film is None:
+    for _, folder in folders:
+        if folder / "film" == latest_film:
+            break
+        if render_marker(folder / "rendered.txt") is not None:
+            raise SystemExit(unfinished)
+    if not check_path(final_dir / "final.txt"):
         raise SystemExit(f"note: {final_dir} has no cut yet; run film detail first")
-    max_round = max_round_num(final_dir)
-    pick = read_last_pick(out_dir)
-    premise_path = out_dir / "premise.md"
-    if not is_real_file(premise_path):
-        raise SystemExit(f"note: missing {premise_path}")
-    if pick is None:
-        raise SystemExit(f"note: missing pick in {out_dir / 'pick.md'}")
+    pick, premise_path = _recorded_inputs(out_dir, "note")
+    if latest_film is None:
+        raise SystemExit(f"note: {final_dir / 'final.txt'} has no cut yet; run film detail first")
+    max_round = folders[0][0] if folders else 0
+    _check_round_limit(max_round, rounds)
+    _check_publication(out_dir, pick, latest_film, folders)
     card = read_premise(premise_path)
-    writer, spine = _resolve_pick_writer(out_dir, pick)
+    spine = _pick_spine(out_dir, pick)
     examples = _example_paths(card.subject)
-    his_path = append_his_note(out_dir, text, _utc_date(now))
+    history = out_dir / "his-notes.md"
+    length = len(read_utf8(history)) if check_path(history) else 0
+    request = PendingNote(secrets.token_hex(16), _utc_date(now), length, text)
+    request.save(pending)
+    his_path = append_his_note(out_dir, text, request.date)
+    say(f"note: appended Patrik's note to {his_path}, writer {writer}, director {director}")
+    return _apply_note(
+        out_dir, request, max_round + 1, latest_film, latest_sheet, card, spine, author,
+        examples, rounds, "note", reviewer, now,
+    )
+
+
+def _apply_note(
+    out_dir: Path, request: PendingNote, round_num: int, latest_film: Path, latest_sheet: Path | None,
+    card: PremiseCard, spine: str, author: Family, examples: Sequence[Path], rounds: int,
+    label: str, reviewer: Family, now: str | None,
+) -> int:
+    """Apply the already recorded note, including on a retry after a writer failure."""
+    final_dir = out_dir / "final"
+    premise_path = out_dir / "premise.md"
+    his_path = out_dir / "his-notes.md"
     all_his_notes = read_his_notes(out_dir)
-    say(f"note: appended Patrik's note to {his_path}")
-    round_num = max_round + 1
     rdir = final_dir / f"round{round_num}"
     docs_md, ex_md = _stage_round_dir(
         rdir, latest_film, latest_sheet, premise_path, card, examples
     )
     if latest_sheet is None:
-        make_sheet(latest_film, rdir / "previous" / "sheet.png")
+        _try_sheet(latest_film, rdir / "previous" / "sheet.png")
     copy_regular_file(his_path, rdir / "his-notes.md")
-    extra = _his_note_writer_extra(round_num, text, all_his_notes)
+    extra = _his_note_writer_extra(round_num, request.text, all_his_notes)
     new_film, new_sheet = _run_writer(
-        out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
-        "- (keep your spine; apply Patrik's note)", extra, "note",
-        whose="patrik", note_count=1, now=now,
+        out_dir, rdir, round_num, card, spine, author, docs_md, ex_md,
+        "- (keep your spine; apply Patrik's note)", extra, label,
+        whose="patrik", note_count=1, now=now, note_id=request.token,
     )
+    (final_dir / "pending-note.md").unlink()
     final_film, _ = _run_director_loop(
-        out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",
+        out_dir, round_num + 1, new_film, new_sheet, card, spine, author, examples, rounds, label,
         director=reviewer, writer_rounds=1, now=now,
     )
-    _publish_cut(final_dir, final_film / "film.mp4")
-    teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
-    say(f"note: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
-    return 0
+    return _finish(final_dir, final_film, card, reviewer, label)
+
+
+def resume(
+    out_dir: Path, rounds: int = DEFAULT_ROUNDS, now: str | None = None,
+    *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
+) -> int:
+    """Review the most recent complete cut, or finish its pending teach-back."""
+    reviewer = _selected_family(director)
+    author = _selected_family(writer)
+    if rounds < 1:
+        raise SystemExit("resume: --rounds must be at least 1")
+    out_dir = out_dir.resolve()
+    final_dir = out_dir / "final"
+    folders = check_run(out_dir)
+    if not is_real_dir(final_dir):
+        raise SystemExit(f"resume: missing {final_dir}")
+    pick, premise_path = _recorded_inputs(out_dir, "resume")
+    published, _ = read_final_cut(final_dir)
+    if published is None and check_path(final_dir / "final.txt"):
+        raise SystemExit(f"resume: invalid {final_dir / 'final.txt'}")
+    if published is not None:
+        _check_publication(out_dir, pick, published, folders)
+    pending = final_dir / "pending-note.md"
+    request = PendingNote.load(pending) if check_path(pending) else None
+    if request is None:
+        _check_legacy_note(final_dir)
+    number, film, sheet, note_id = newest_cut(out_dir, pick, folders, published)
+    if request is None and published == film:
+        report = final_dir / "teach-back.md"
+        body = read_utf8(report) if is_real_file(report) else ""
+        header = f"# Teach-back\nFilm: {film / 'film.mp4'}\n"
+        retelling = body.partition("\n## Retelling\n")[2].split("\n## ", 1)[0]
+        if body.startswith(header) and retelling.strip():
+            say(f"resume: nothing to resume ({film / 'film.mp4'})")
+            return 0
+        return _finish(final_dir, film, read_premise(premise_path), reviewer, "resume", publish=False)
+
+    _check_round_limit(number, rounds)
+    card = read_premise(premise_path)
+    spine = _pick_spine(out_dir, pick)
+    examples = _example_paths(card.subject)
+    if request is not None:
+        if note_id == request.token:
+            pending.unlink()
+            request = None
+        else:
+            request.restore_history(out_dir)
+    for n, folder in folders:
+        if n > number:
+            clear_or_archive(out_dir, folder, folder.name)
+    say(f"resume: round {number + 1} from {film}, writer {writer}, director {director}")
+    start_sheet = sheet if is_real_file(sheet) else None
+    if request is not None:
+        return _apply_note(
+            out_dir, request, number + 1, film, start_sheet, card, spine, author,
+            examples, rounds, "resume", reviewer, now,
+        )
+    final_film, _ = _run_director_loop(
+        out_dir, number + 1, film, start_sheet,
+        card, spine, author, examples, rounds, "resume", director=reviewer, now=now,
+    )
+    return _finish(final_dir, final_film, card, reviewer, "resume")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse CLI arguments for `film sketch`, `film detail`, and `film note` and dispatch."""
+    """Dispatch the final-stage commands and report terminal failures in one line."""
     parser = argparse.ArgumentParser(
         prog="film", description="Final stage: sketches, detail loop, and notes."
     )
@@ -922,21 +1175,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     dt.add_argument("dir", type=Path)
     dt.add_argument("--pick", required=True, choices=SLOTS)
     dt.add_argument("--note")
-    dt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
     nt = sub.add_parser("note", help="apply Patrik's note and run the director loop")
     nt.add_argument("dir", type=Path)
     nt.add_argument("text")
-    nt.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
-    for command in (dt, nt):
+    rs = sub.add_parser("resume", help="continue a stopped detail or note")
+    rs.add_argument("dir", type=Path)
+    for command in (dt, nt, rs):
+        command.add_argument("--rounds", type=int, default=DEFAULT_ROUNDS, help=rounds_help)
+        command.add_argument("--writer", default=DEFAULT_WRITER, metavar="NAME",
+                             help="writer family (default: %(default)s)")
         command.add_argument("--director", default=DEFAULT_DIRECTOR, metavar="NAME",
                              help="director and teach-back family (default: %(default)s)")
     args = parser.parse_args(argv)
-    if args.command == "sketch":
-        fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
-        return sketch(args.request, args.audience, float(args.minutes), args.out, fams)
-    if args.command == "note":
-        return note(args.dir, args.text, int(args.rounds), director=args.director)
-    return detail(args.dir, args.pick, args.note, int(args.rounds), director=args.director)
+    try:
+        if args.command == "sketch":
+            fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
+            return sketch(args.request, args.audience, float(args.minutes), args.out, fams)
+        if args.command == "note":
+            return note(args.dir, args.text, args.rounds, director=args.director, writer=args.writer)
+        if args.command == "resume":
+            return resume(args.dir, args.rounds, director=args.director, writer=args.writer)
+        return detail(args.dir, args.pick, args.note, args.rounds, director=args.director, writer=args.writer)
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            raise SystemExit(one_line(exc.code)) from None
+        raise
+    except FamilyFailed as exc:
+        message = exc.message
+    except (OSError, ValueError, RuntimeError) as exc:
+        message = f"film: {args.command} failed: {exc}".splitlines()[0]
+    print(one_line(message), file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

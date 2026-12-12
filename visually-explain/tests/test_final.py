@@ -1,4 +1,4 @@
-"""Tests for `film sketch` and `film detail` (`film/final.py`), using stand-in model families only."""
+"""Tests for sketch, detail, note and resume (`film/final.py`), using stand-in model families only."""
 from __future__ import annotations
 
 import json
@@ -729,7 +729,7 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
         if "Detail round" in prompt
     ]
     assert len(writer_calls) == 2
-    assert [fam for fam, _, _, _ in writer_calls] == ["claude", "claude"]
+    assert [fam for fam, _, _, _ in writer_calls] == ["gpt", "gpt"]
     assert "previous/film" in writer_calls[0][1]
     assert "reference" in writer_calls[0][3]
 
@@ -972,7 +972,7 @@ def test_note_refuses_after_unfinished_detail_and_requires_final_txt(
         final.detail(out_r2, pick="b", rounds=2, now="2026-12-10T14:00:00Z")
     assert (out_r2 / "final" / "round1" / "film" / "film.mp4").is_file()
     assert not (out_r2 / "final" / "final.txt").exists()
-    with pytest.raises(SystemExit, match="has no cut yet"):
+    with pytest.raises(SystemExit, match="unfinished work"):
         final.note(out_r2, "fix opening")
     assert not (out_r2 / "his-notes.md").exists()
 
@@ -980,7 +980,7 @@ def test_note_refuses_after_unfinished_detail_and_requires_final_txt(
     (out_r2 / "final" / "final.txt").write_text(
         str(out_r2 / "final" / "round99" / "film" / "film.mp4") + "\n", encoding="utf-8"
     )
-    with pytest.raises(SystemExit, match="has no cut yet"):
+    with pytest.raises(SystemExit, match="unfinished work"):
         final.note(out_r2, "fix opening")
     assert not (out_r2 / "his-notes.md").exists()
 
@@ -1156,7 +1156,7 @@ def test_note_stops_at_cap_counting_his_note_writer_round(
     assert not (out_dir / "final" / "round6" / "film").exists()
 
 
-def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
+def test_failed_writer_round_recorded_in_rounds_md_and_resumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     watched: list[tuple[str, bytes]] = []
@@ -1187,7 +1187,7 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
     assert watched == [("round1", b"sketch-b-video")]
     watched.clear()
 
-    # Completed detail followed by a failed film note render, then a succeeding film note.
+    # Completed detail followed by a failed film note render, then a successful resume.
     out_note = (tmp_path / "note-fail").resolve()
     _seed_detail_dir(out_note, prediction="b")
     monkeypatch.setattr(
@@ -1211,23 +1211,25 @@ def test_failed_writer_round_recorded_in_rounds_md_and_followed_by_note(
         "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |"
     ) == 1
 
-    # Next film note starts from round1 (final.txt), uses round4, and leaves no gap in rounds.md.
+    # Resume reuses the first round after the published cut.
+    with pytest.raises(SystemExit, match="unfinished work"):
+        final.note(out_note, "second note must wait")
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
-    assert final.note(out_note, "second note succeeds", now="2026-12-10T15:00:00Z") == 0
+    assert final.resume(out_note, now="2026-12-10T15:00:00Z") == 0
     assert watched == [
         ("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"video-round1"),
-        ("round5", b"video-round4"), ("teach-back", b"video-round4"),
+        ("round3", b"video-round2"), ("teach-back", b"video-round2"),
     ]
-    r4_video = out_note / "final" / "round4" / "film" / "film.mp4"
-    assert (out_note / "final" / "round4" / "previous" / "film" / "film.mp4").read_bytes() == b"video-round1"
-    assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r4_video)
+    r2_video = out_note / "final" / "round2" / "film" / "film.mp4"
+    assert (out_note / "final" / "round2" / "previous" / "film" / "film.mp4").read_bytes() == b"video-round1"
+    assert (out_note / "final" / "final.txt").read_text(encoding="utf-8").strip() == str(r2_video)
     rounds_all = (out_note / "final" / "rounds.md").read_text(encoding="utf-8")
     for expected in (
         "| 1 | director | 1 | 60.0 s | 2026-12-10T14:00:00Z |",
         "| 2 | director | 0 | 60.0 s | 2026-12-10T14:00:00Z |",
         "| 3 | patrik | 1 | render failed | 2026-12-10T14:30:00Z |",
-        "| 4 | patrik | 1 | 60.0 s | 2026-12-10T15:00:00Z |",
-        "| 5 | director | 0 | 60.0 s | 2026-12-10T15:00:00Z |",
+        "| 2 | patrik | 1 | 60.0 s | 2026-12-10T15:00:00Z |",
+        "| 3 | director | 0 | 60.0 s | 2026-12-10T15:00:00Z |",
     ):
         assert rounds_all.splitlines().count(expected) == 1
 
@@ -1348,7 +1350,7 @@ def test_detail_refuses_existing_final_and_missing_writer_outputs(
     (out_dir / "final" / "keep.txt").write_text("do not delete\n", encoding="utf-8")
     before_premise = (out_dir / "premise.md").read_text(encoding="utf-8")
 
-    with pytest.raises(SystemExit, match="already exists"):
+    with pytest.raises(SystemExit, match=f"already exists.*film resume {out_dir}"):
         final.detail(out_dir, pick="b", note="must not be written", rounds=1)
     assert (out_dir / "final" / "keep.txt").read_text(encoding="utf-8") == "do not delete\n"
     assert (out_dir / "premise.md").read_text(encoding="utf-8") == before_premise
@@ -1375,7 +1377,10 @@ def test_claude_missing_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, m
     ))
     with pytest.raises(SystemExit) as exc:
         final.detail(tmp_path, pick="b", director="claude")
-    assert str(exc.value) == f"detail: round {missing_round} missing previous/sheet.png for claude"
+    assert str(exc.value) == (
+        f"film: detail round {missing_round} director (claude) failed: missing previous/sheet.png for claude; "
+        f"log {tmp_path}/final/round{missing_round}/claude.log"
+    )
     assert not any(d.name == f"round{missing_round}" for _, _, d, _ in calls)
     assert not (tmp_path / "final/final.txt").exists()
 
@@ -1401,7 +1406,8 @@ def test_teachback_report_directory(completed_detail: Path) -> None:
     old = (root / "final.txt").read_text()
     with pytest.raises(SystemExit) as exc:
         final.note(completed_detail, "Slow down.", director="claude")
-    assert str(exc.value) == f"teach-back: cannot remove {report}"
+    assert str(exc.value) == f"film: expected a real file at {report}"
+    assert not (root / "round2").exists()
     assert personal.read_text() == "keep"
     assert (root / "final.txt").read_text() == old
 
@@ -1425,7 +1431,7 @@ def test_teachback_cleanup_failure(completed_detail: Path, monkeypatch: pytest.M
 
 def test_claude_note_missing_sheet_recorded(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(final, "make_sheet", lambda *_: False)
-    with pytest.raises(SystemExit, match="round 3 missing previous/sheet.png"):
+    with pytest.raises(SystemExit, match=r"round 3 director \(claude\) failed: missing previous/sheet.png"):
         final.note(completed_detail, "Slow down.", director="claude")
     rows = (completed_detail / "final/rounds.md").read_text()
     assert rows.count("| 3 | director | 0 | no sheet for claude |") == 1
@@ -1447,7 +1453,10 @@ def test_note_removes_stale_teachback(completed_detail: Path) -> None:
     assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
     with pytest.raises(SystemExit) as exc:
         final.note(completed_detail, "Slow down.", director="claude")
-    assert str(exc.value) == "teach-back: claude cannot watch the film"
+    assert str(exc.value) == (
+        "film: note round 2 teach-back (claude) failed: teach-back: claude cannot watch the film; "
+        f"log {root}/teach-back/claude.log"
+    )
     assert Path((root / "final.txt").read_text().strip()).read_bytes() == b"video-round2"
     assert not (root / "teach-back.md").exists()
     assert not (root / "teach-back").exists()
@@ -1460,7 +1469,7 @@ def test_codex_leading_dash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(final, "run_proc", fake_run)
     video = tmp_path / "-draft.mp4"
-    video.touch()
+    video.write_bytes(b"cut")
     final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=video)
 
 
@@ -1480,7 +1489,7 @@ def test_codex_stdin_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         return 0, "", "", False
 
     monkeypatch.setattr(final, "run_proc", fake_run)
-    (tmp_path / "film.mp4").touch()
+    (tmp_path / "film.mp4").write_bytes(b"cut")
     final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=tmp_path / "film.mp4")
 
 
@@ -1538,10 +1547,12 @@ def test_director_commands_after_failed_render(tmp_path: Path, monkeypatch: pyte
     with pytest.raises(SystemExit, match="did not render"):
         final.note(tmp_path, "Slow down.")
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
-    assert final.note(tmp_path, "Retry.") == 0
+    with pytest.raises(SystemExit, match="unfinished work"):
+        final.note(tmp_path, "Retry.")
+    assert final.resume(tmp_path) == 0
     assert reviews == [
         ("round1", b"sketch-b-video"), ("teach-back", b"sketch-b-video"),
-        ("round4", b"video-round3"), ("teach-back", b"video-round3"),
+        ("round2", b"video-round1"), ("teach-back", b"video-round1"),
     ]
 
 
@@ -1591,7 +1602,10 @@ def test_detail_non_hearing_director_gets_frame_sheet(tmp_path: Path, monkeypatc
 
     with pytest.raises(SystemExit) as exc:
         final.main(["detail", str(out_dir), "--pick", "b", "--director", "claude"])
-    assert str(exc.value) == "teach-back: claude cannot watch the film"
+    assert str(exc.value) == (
+        "film: detail round 1 teach-back (claude) failed: teach-back: claude cannot watch the film; "
+        f"log {out_dir / 'final'}/teach-back/claude.log"
+    )
     assert (out_dir / "final/final.txt").is_file()
     assert all("retelling.txt" not in p for _, p, _, _ in calls)
     assert calls[0][0] == "claude"
@@ -1668,23 +1682,23 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
 def test_bin_film_routes_sketch_and_detail_and_cli_parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = (final.PACKAGE_ROOT / "bin" / "film").read_text(encoding="utf-8")
     assert 'module="film.make"' in script
-    assert 'sketch|detail|note) module="film.final" ;;' in script
+    assert 'sketch|detail|note|resume) module="film.final" ;;' in script
     assert 'python -m "$module" "$@"' in script
     header = "\n".join(script.splitlines()[:7])
-    assert "sketch" in header and "detail" in header and "note" in header
+    assert "sketch" in header and "detail" in header and "note" in header and "resume" in header
 
     seen: list[tuple[str, object]] = []
     monkeypatch.setattr(final, "sketch", lambda r, a, m, o, f: (seen.append(("sketch", (r, a, m, o, tuple(f)))) or 0))
-    monkeypatch.setattr(final, "detail", lambda d, p, n, r, director: (seen.append(("detail", (d, p, n, r, director))) or 0))
-    monkeypatch.setattr(final, "note", lambda d, t, r, director: (seen.append(("note", (d, t, r, director))) or 0))
+    monkeypatch.setattr(final, "detail", lambda d, p, n, r, director, writer: (seen.append(("detail", (d, p, n, r, director, writer))) or 0))
+    monkeypatch.setattr(final, "note", lambda d, t, r, director, writer: (seen.append(("note", (d, t, r, director, writer))) or 0))
 
     assert final.main(["sketch", "--request", "TCP", "--audience", "devs", "--minutes", "2", "--out", str(tmp_path), "--families", "claude,gpt"]) == 0
     assert final.main(["detail", str(tmp_path), "--pick", "b", "--note", "tighter"]) == 0
     assert final.main(["note", str(tmp_path), "start on query alone", "--rounds", "3"]) == 0
     assert seen == [
         ("sketch", ("TCP", "devs", 2.0, tmp_path, ("claude", "gpt"))),
-        ("detail", (tmp_path, "b", "tighter", 4, "gpt")),
-        ("note", (tmp_path, "start on query alone", 3, "gpt")),
+        ("detail", (tmp_path, "b", "tighter", 4, "gpt", "gpt")),
+        ("note", (tmp_path, "start on query alone", 3, "gpt", "gpt")),
     ]
 
 
@@ -1820,7 +1834,7 @@ def test_codex_relative_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     folder = Path("cut")
     folder.mkdir()
     video = folder / "film.mp4"
-    video.touch()
+    video.write_bytes(b"cut")
 
     def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
         assert cwd == folder.resolve() == Path(argv[argv.index("-C") + 1])
@@ -1883,6 +1897,1021 @@ def test_teachback_report_write_failure(completed_detail: Path, monkeypatch: pyt
     monkeypatch.setattr(final_io.os, "replace", blocked)
     with pytest.raises(SystemExit) as exc:
         final.note(completed_detail, "Slow down.")
-    assert str(exc.value) == f"teach-back: cannot write {report}"
+    assert str(exc.value) == (
+        f"film: note round 2 teach-back (gpt) failed: teach-back: cannot write {report}: disk full; log {root}/teach-back/gpt.log"
+    )
     assert (root / "final.txt").read_text().strip() == str(root / "round2/film/film.mp4")
     assert not report.exists()
+
+
+@pytest.fixture
+def picked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _seed_detail_dir(tmp_path)
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("unexpected model call"))
+    return tmp_path
+
+
+@pytest.mark.parametrize("options, writer, executable", [
+    ([], "gpt", "codex"), (["--writer", "claude"], "claude", "claude"),
+])
+def test_writer_commands(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                         options: list[str], writer: str, executable: str) -> None:
+    commands = []
+    rewrite = "Notes: 1\n\n1. Slow down.\n"
+    standin = _base_writer([], director_notes=[rewrite, "Notes: 0", rewrite, rewrite, "Notes: 0"])
+    (picked / "sketches.md").write_text("## Sketch b\n- Spine: custom spine\n- Family: gemini\n")
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        prompt = stdin_text if stdin_text is not None else argv[argv.index("-p") + 1]
+        if "Notes: 0" not in prompt and "retelling.txt" not in prompt:
+            assert "custom spine" in prompt
+            commands.append((cwd.name, argv[0]))
+        standin(final.FAMILIES[log_path.stem], prompt, cwd)
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    for command, args in [("detail", ["--pick", "b"]), ("note", ["Slow down."])]:
+        assert final.main([command, str(picked), *args, *options, "--director", "gemini"]) == 0
+        start = capsys.readouterr().out.splitlines()[0]
+        assert start.startswith(command + ":") and f"writer {writer}, director gemini" in start
+    assert commands == [(f"round{n}", executable) for n in (1, 3, 4, 5)]
+    assert f"Writer: {writer}" in (picked / "pick.md").read_text().splitlines()
+
+
+def _snapshot(folder: Path) -> dict[Path, bytes | None]:
+    return {p: p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
+
+
+@pytest.mark.parametrize("command, args", [("detail", ["--pick", "b"]), ("note", ["Fix it"]), ("resume", [])])
+def test_unknown_writer(picked: Path, command: str, args: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    if command != "detail":
+        monkeypatch.setattr(final, "write", _base_writer([]))
+        final.detail(picked, "b")
+    before = _snapshot(picked)
+    with pytest.raises(SystemExit) as exc:
+        final.main([command, str(picked), *args, "--writer", "bad"])
+    assert str(exc.value) == f"film: unknown family 'bad' (valid: {', '.join(final.FAMILIES)})"
+    assert _snapshot(picked) == before
+
+
+@pytest.mark.parametrize("stage", ["writer", "director", "repair", "lint-repair", "teach-back"])
+def test_family_failure_line(picked: Path, monkeypatch: pytest.MonkeyPatch,
+                             capsys: pytest.CaptureFixture[str], stage: str) -> None:
+    standin = _base_writer([], director_notes=["Notes: 1\n\n1. Slow down.\n"])
+
+    def fail(family, prompt, folder, *, video=None):
+        role = ("teach-back" if folder.name == "teach-back" else "director" if video
+                else "repair" if "refusals or findings (verbatim)" in prompt else "writer")
+        if role == stage or (role == "repair" and stage == "lint-repair"):
+            raise final.FamilyFailed(family.name, "usage limit\nmore details")
+        standin(family, prompt, folder)
+
+    if stage == "lint-repair":
+        monkeypatch.setattr(final, "tool", _fake_tool(lint_fn=lambda _: (1, "warning")))
+    if stage == "repair":
+        monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "failed")))
+    monkeypatch.setattr(final, "write", fail)
+    assert final.main(["detail", str(picked), "--pick", "b", "--writer", "claude", "--rounds", "1"]) == 1
+    role = "writer" if stage.endswith("repair") else stage
+    family = "claude" if role == "writer" else "gpt"
+    folder = "teach-back" if stage == "teach-back" else "round1"
+    assert capsys.readouterr().err == (
+        f"film: detail round 1 {role} ({family}) failed: usage limit; log {picked}/final/{folder}/{family}.log\n"
+    )
+    if stage == "teach-back":
+        assert (picked / "final/final.txt").exists()
+        assert not (picked / "final/teach-back.md").exists()
+    else:
+        row = (picked / "final/rounds.md").read_text().splitlines()[-1]
+        assert row.split("|")[4].strip() == f"{role} failed"
+
+
+@pytest.mark.parametrize("command, args", [("detail", ["--pick", "b"]), ("note", ["Fix it"]), ("resume", [])])
+def test_file_failure_line(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                           command: str, args: list[str]) -> None:
+    if command != "detail":
+        monkeypatch.setattr(final, "write", _base_writer([]))
+        final.detail(picked, "b")
+        (picked / "final/teach-back.md").unlink()
+
+    def blocked(path):
+        raise OSError("cannot read premise.md\nmore details")
+
+    monkeypatch.setattr(final, "read_premise", blocked)
+    assert final.main([command, str(picked), *args]) == 1
+    assert capsys.readouterr().err == f"film: {command} failed: cannot read premise.md\n"
+
+
+def test_resume_writer_failure(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(final, "write", _base_writer([], fail_on={("round2", "gpt")},
+                        director_notes=["Notes: 1\n\n1. Slow down.\n"]))
+    assert final.main(["detail", str(picked), "--pick", "b", "--note", "Show the count."]) == 1
+    root = picked / "final"
+    history = (root / "rounds.md").read_text()
+    assert "| 2 | director | 1 | writer failed |" in history
+    calls, watched = [], []
+    monkeypatch.setattr(final, "write", _base_writer(calls, watched=watched))
+    assert final.main(["resume", str(picked), "--director", "gemini", "--writer", "claude"]) == 0
+    assert watched == [("round2", b"video-round1"), ("round3", b"video-round2"), ("teach-back", b"video-round2")]
+    assert [c[0] for c in calls] == ["gemini", "claude", "gemini", "gemini"]
+    assert all("Show the count." in prompt for _, prompt, _, _ in calls[:-1])
+    assert (picked / ".failed/round2-1/junk.txt").is_file()
+    assert not (root / "round2/junk.txt").exists()
+    assert (root / "rounds.md").read_text().startswith(history + "| 2 | director | 1 | 60.0 s |")
+    assert (root / "final.txt").read_text().strip() == str(root / "round2/film/film.mp4")
+    assert (root / "teach-back.md").is_file()
+
+
+def test_resume_director_failure(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (picked / "pick.md").write_text("Pick: a\n")
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: (1, "", "", False))
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    watched = []
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched, director_notes=["Notes: 0"]))
+    assert final.main(["resume", str(picked)]) == 0
+    assert watched == [("round1", b"sketch-b-video"), ("teach-back", b"sketch-b-video")]
+    assert (picked / ".failed/round1-1/previous/film/film.mp4").is_file()
+
+
+def test_resume_published(completed_detail: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = completed_detail / "final"
+    before = _snapshot(completed_detail)
+    capsys.readouterr()
+    assert final.main(["resume", str(completed_detail)]) == 0
+    video = (root / "final.txt").read_text().strip()
+    assert capsys.readouterr().out == f"resume: nothing to resume ({video})\n"
+    assert _snapshot(completed_detail) == before
+
+
+def test_resume_teachback_only(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    report = root / "teach-back.md"
+    report.unlink()
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    monkeypatch.setattr(final, "_publish_cut", lambda *args: pytest.fail("republished"))
+    assert final.main(["resume", str(completed_detail)]) == 0
+    assert [(family, folder.name, entries) for family, _, folder, entries in calls] == [
+        ("gpt", "teach-back", ("film.mp4",))
+    ]
+    assert "A client and server" in report.read_text()
+
+
+@pytest.mark.parametrize("options, cap", [([], 4), (["--rounds", "1"], 1)])
+def test_resume_note_cap(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
+                         options: list[str], cap: int) -> None:
+    def stop_after_writer(family, prompt, folder, *, video=None):
+        if video:
+            raise final.FamilyFailed(family.name, "offline")
+        _write_sketch_files(folder)
+
+    monkeypatch.setattr(final, "write", stop_after_writer)
+    assert final.main(["note", str(completed_detail), "Keep this note."]) == 1
+    calls, watched = [], []
+    monkeypatch.setattr(final, "write", _base_writer(calls, watched=watched,
+                        director_notes=["Notes: 1\n\n1. Slow down.\n"]))
+    assert final.main(["resume", str(completed_detail), *options]) == 0
+    assert watched[0] == ("round3", b"video-round2")
+    assert watched[-1] == ("teach-back", f"video-round{2 + cap}".encode())
+    assert len(calls) == 2 * cap + 2
+    assert all(name == "gpt" and "Keep this note." in prompt for name, prompt, _, _ in calls[:-1])
+    assert (completed_detail / "final/final.txt").read_text().strip().endswith(f"/round{2 + cap}/film/film.mp4")
+
+
+def test_resume_round_selection(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = picked / "final"
+    (picked / "pick.md").write_text("Pick: b\n")
+    for n in (2, 10, 11, 12, 13, 14):
+        folder = root / f"round{n}/film"
+        folder.mkdir(parents=True)
+        if n == 12:
+            (folder / "film.mp4").symlink_to(root / "round2/film/film.mp4")
+        else:
+            (folder / "film.mp4").write_bytes(str(n).encode())
+        if n in (2, 10, 12):
+            (folder.parent / "rendered.txt").write_text("unknown 2026-12-10T12:00:00Z\n")
+        if n == 14:
+            (folder.parent / "rendered.txt").symlink_to(root / "round10/rendered.txt")
+        if n != 14:
+            final_io.append_round_record(root, n, "director", 1, 60, "stamp")
+    final_io.append_round_record(root, 11, "director", 1, None, "stamp", outcome="render failed")
+    # Round 13 has an old pass row and a partial MP4, but no marker.
+    watched = []
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched, director_notes=["Notes: 0"]))
+    assert final.main(["resume", str(picked)]) == 0
+    assert watched == [("round11", b"10"), ("teach-back", b"10")]
+    assert sorted(p.name for p in (picked / ".failed").iterdir()) == [f"round{n}-1" for n in range(11, 15)]
+    assert (root / "round2/film/film.mp4").read_bytes() == b"2"
+
+
+@pytest.mark.parametrize("missing", ["final", "premise.md", "pick.md", "sketch-b/film/film.mp4", "--rounds"])
+def test_resume_refusal(picked: Path, missing: str) -> None:
+    (picked / "pick.md").write_text("Pick: b\n")
+    (picked / "final/round1").mkdir(parents=True)
+    args = ["resume", str(picked)]
+    if missing == "--rounds":
+        args.extend(["--rounds", "0"])
+    else:
+        final_io.remove_path(picked / missing)
+    before = _snapshot(picked)
+    with pytest.raises(SystemExit) as exc:
+        final.main(args)
+    assert len(str(exc.value).splitlines()) == 1 and missing in str(exc.value)
+    assert _snapshot(picked) == before
+
+
+def test_render_failure_line(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "Traceback (most recent call last):\nOSError: disk full\n  \n")))
+    with pytest.raises(SystemExit) as exc:
+        final.main(["detail", str(picked), "--pick", "b"])
+    log = picked / "final/round1/render.log"
+    assert str(exc.value) == f"film: detail round 1 render (gpt) failed: did not render a film (OSError: disk full); log {log}"
+    assert log.read_text().startswith("Traceback")
+
+
+def test_render_marker_after_row(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = picked / "final"
+    marker = root / "round1/rendered.txt"
+    stamp = "2026-12-10T12:00:00Z"
+    replace = final_io.os.replace
+    installed = []
+
+    def check_order(src, dst):
+        if dst == marker:
+            assert Path(src).parent == marker.parent
+            assert Path(src).read_text() == f"unknown {stamp}\n"
+            assert (root / "rounds.md").read_text().endswith(f"| unknown | {stamp} |\n")
+            installed.append(dst)
+        return replace(src, dst)
+
+    monkeypatch.setattr(final_io.os, "replace", check_order)
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    monkeypatch.setattr(final, "film_seconds", lambda _: None)
+    assert final.detail(picked, "b", now=stamp) == 0
+    assert installed == [marker]
+    assert not (root / "round2/rendered.txt").exists()
+    (root / "rounds.md").unlink()
+    (root / "final.txt").unlink()
+    watched = []
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched, director_notes=["Notes: 0"]))
+    assert final.resume(picked) == 0
+    assert watched[0] == ("round2", b"video-round1")
+
+
+def test_writer_sheet_oserror(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def sheet(film, path):
+        if film.parent.name == "round1":
+            raise OSError("disk full")
+        return _fake_sheet(film, path)
+
+    monkeypatch.setattr(final, "make_sheet", sheet)
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    assert final.detail(picked, "b") == 0
+    assert (picked / "final/round1/rendered.txt").read_text().startswith("60.0 s ")
+    assert "| 1 | director | 1 | 60.0 s |" in (picked / "final/rounds.md").read_text()
+
+
+def test_preserve_legacy_publication(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rewrite = "Notes: 1\n\n1. Slower."
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=[rewrite, rewrite, "Notes: 0"]))
+    assert final.detail(picked, "b") == 0
+    root = picked / "final"
+    (root / "round2/rendered.txt").unlink(missing_ok=True)
+    (root / "rounds.md").write_text("torn row")
+    (root / "teach-back.md").unlink()
+    watched = []
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched))
+    assert final.resume(picked) == 0
+    assert watched == [("teach-back", b"video-round2")]
+    assert (root / "round2/film/film.mp4").is_file()
+    assert not (picked / ".failed/round2-1").exists()
+
+
+@pytest.mark.parametrize("failure", ["writer", "render"])
+def test_pending_note(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    run = completed_detail
+    root = run / "final"
+    pending = root / "pending-note.md"
+    text = "Pause here.\nCount to three."
+    if failure == "writer":
+        monkeypatch.setattr(final, "write", _base_writer([], fail_on={("round2", "gpt")}))
+        assert final.main(["note", str(run), text]) == 1
+    else:
+        monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "failed")))
+        with pytest.raises(SystemExit, match="did not render"):
+            final.note(run, text)
+    assert final.PendingNote.load(pending).text == text
+    assert not (root / "round2/rendered.txt").exists()
+    history = (run / "his-notes.md").read_text()
+    assert history.count(text) == 1
+    calls = []
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    assert final.main(["resume", str(run), "--writer", "claude", "--rounds", "1"]) == 0
+    assert [(family, folder.name) for family, _, folder, _ in calls] == [
+        ("claude", "round1"), ("gpt", "round2"), ("gpt", "teach-back"),
+    ]
+    assert "> Pause here.\n> Count to three." in calls[0][1]
+    assert (root / "round1/previous/film/film.mp4").read_bytes() == b"sketch-b-video"
+    assert (root / "round1/rendered.txt").is_file() and not pending.exists()
+    assert (run / "his-notes.md").read_text() == history
+    assert (run / ".failed/round2-1").is_dir()
+    assert (root / "final.txt").read_text().strip() == str(root / "round1/film/film.mp4")
+
+
+def test_stale_teachback(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    report = root / "teach-back.md"
+    old = report.read_text()
+    assert final.note(completed_detail, "Pause.") == 0
+    report.write_text(old)
+    watched = []
+    monkeypatch.setattr(final, "write", _base_writer([], watched=watched))
+    assert final.resume(completed_detail) == 0
+    assert watched == [("teach-back", b"video-round2")]
+    assert report.read_text().splitlines()[1] == f"Film: {(root / 'final.txt').read_text().strip()}"
+
+
+@pytest.mark.parametrize("output", ["missing", "blank", "directory", "link"])
+def test_bad_retelling(picked: Path, monkeypatch: pytest.MonkeyPatch, output: str) -> None:
+    standin = _base_writer([], director_notes=["Notes: 0"])
+
+    def bad(family, prompt, folder, *, video=None):
+        if folder.name != "teach-back":
+            return standin(family, prompt, folder, video=video)
+        target = folder / "retelling.txt"
+        if output == "blank":
+            target.write_text(" \n\t")
+        elif output == "directory":
+            target.mkdir()
+        elif output == "link":
+            target.symlink_to(picked / "premise.md")
+
+    monkeypatch.setattr(final, "write", bad)
+    with pytest.raises(SystemExit, match=r"round 0 teach-back .*retelling.txt; log"):
+        final.detail(picked, "b")
+    assert not (picked / "final/teach-back.md").exists()
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    assert final.resume(picked) == 0
+    assert [folder.name for _, _, folder, _ in calls] == ["teach-back"]
+
+
+def test_nonzero_family_log(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def limit(argv, timeout, *, cwd, stdin_text, log_path):
+        log_path.write_text("starting\nusage limit " + "x" * 300 + "\n \n")
+        return 3, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", limit)
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    assert capsys.readouterr().err == (
+        f"film: detail round 1 director (gpt) failed: exited with status 3: usage limit {'x' * 188}; "
+        f"log {picked}/final/round1/gpt.log\n"
+    )
+
+
+def test_launch_value_error(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def launch(argv, timeout, *, cwd, stdin_text, log_path):
+        if argv[0] == "claude":
+            raise ValueError("embedded null character")
+        (cwd / "notes.md").write_text("Notes: 1\n\n1. Edit.")
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", launch)
+    assert final.main(["detail", str(picked), "--pick", "b", "--writer", "claude"]) == 1
+    assert "writer (claude) failed: embedded null character; log" in capsys.readouterr().err
+    assert "| 1 | director | 1 | writer failed |" in (picked / "final/rounds.md").read_text()
+
+
+def test_decode_path(completed_detail: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = completed_detail / "his-notes.md"
+    path.write_bytes(b"bad\xff")
+    before = _snapshot(completed_detail)
+    assert final.main(["resume", str(completed_detail)]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert str(path) in line and "decode" in line
+    assert _snapshot(completed_detail) == before
+
+
+@pytest.mark.parametrize("name", [
+    "final", "final/rounds.md", "his-notes.md", "pick.md", "final/final.txt", "final/teach-back.md",
+    "final/teach-back", "final/pending-note.md", ".failed", "final/round2", "sketch-b", "sketch-b/film",
+])
+def test_linked_run_path(completed_detail: Path, name: str) -> None:
+    run = completed_detail
+    path = run / name
+    target = run / "other"
+    if path.exists():
+        path.rename(target)
+    else:
+        target.mkdir()
+    path.symlink_to(target)
+    before = _snapshot(run)
+    for args in (["detail", str(run), "--pick", "b"], ["resume", str(run)], ["note", str(run), "Slower."]):
+        with pytest.raises(SystemExit) as exc:
+            final.main(args)
+        assert str(exc.value).startswith("film: expected a real ")
+        assert str(exc.value).endswith(f" at {path}") and len(str(exc.value).splitlines()) == 1
+        assert path.is_symlink() and _snapshot(run) == before
+
+
+@pytest.mark.parametrize("name", ["his-notes.md", "final/rounds.md"])
+def test_append_preserves_directory(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    path.mkdir(parents=True)
+    (path / "keep").write_text("keep")
+    with pytest.raises(SystemExit, match=name):
+        if name == "his-notes.md":
+            final_io.append_his_note(tmp_path, "Slower.", "date")
+        else:
+            final_io.append_round_record(path.parent, 1, "director", 1, 60, "stamp")
+    assert (path / "keep").read_text() == "keep"
+
+
+def test_append_torn_line(completed_detail: Path) -> None:
+    notes = completed_detail / "his-notes.md"
+    log = completed_detail / "final/rounds.md"
+    notes.write_text("first")
+    log.write_text("partial")
+    assert final.note(completed_detail, "Another note.", now="2026-12-10T12:00:00Z") == 0
+    assert notes.read_text().startswith("first\n\n## 2026-12-10\n")
+    assert log.read_text().startswith("partial\n| 2 | patrik |")
+
+
+def test_long_round_ignored(tmp_path: Path) -> None:
+    (tmp_path / "round1000000").mkdir()
+    (tmp_path / "round23").mkdir()
+    assert final_io.round_paths(tmp_path) == [(23, tmp_path / "round23")]
+
+
+@pytest.mark.parametrize("error", [RuntimeError, ValueError])
+def test_main_path_errors(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error) -> None:
+    def fail(path):
+        raise error(f"invalid {path}\nextra")
+
+    monkeypatch.setattr(Path, "resolve", fail)
+    assert final.main(["resume", str(picked)]) == 1
+    assert capsys.readouterr().err == f"film: resume failed: invalid {picked}\n"
+
+
+def test_pick_continuation(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = picked / "pick.md"
+    path.write_text("Pick: a\nNote: old\n")
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0"]))
+    assert final.detail(picked, "b", "Old decision:\nPick: c\nKeep this.") == 0
+    assert "Note: Old decision:\n  Pick: c\n  Keep this.\n" in path.read_text()
+    assert final_io.read_last_pick(picked) == "b"
+
+
+def test_empty_final_retry(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (picked / "final").mkdir()
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0"]))
+    assert final.detail(picked, "b") == 0
+    assert (picked / "final/final.txt").is_file()
+
+
+@pytest.mark.parametrize("bad", ["nul", "missing", "foreign"])
+def test_invalid_publication(completed_detail: Path, bad: str) -> None:
+    root = completed_detail / "final"
+    video = completed_detail / "other/film/film.mp4"
+    if bad == "foreign":
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b"other")
+    pointer = root / "final.txt"
+    pointer.write_text("bad\x00/film.mp4" if bad == "nul" else str(video))
+    before = _snapshot(completed_detail)
+    with pytest.raises(SystemExit, match="final.txt"):
+        final.resume(completed_detail)
+    assert _snapshot(completed_detail) == before
+
+
+def test_retry_archives_marker_without_video(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (picked / "pick.md").write_text("Pick: b\n")
+    root = picked / "final"
+    marker = root / "round1/rendered.txt"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("unknown old\n")
+    monkeypatch.setattr(final, "write", _base_writer([], fail_on={("round1", "gpt")}))
+    assert final.main(["resume", str(picked)]) == 1
+    assert (picked / ".failed/round1-1/rendered.txt").read_text() == "unknown old\n"
+    assert not marker.exists()
+
+
+def test_round_limit_before_writing(completed_detail: Path) -> None:
+    (completed_detail / "final/round999999").mkdir()
+    before = _snapshot(completed_detail)
+    with pytest.raises(SystemExit, match="round999999"):
+        final.note(completed_detail, "Slower.")
+    assert _snapshot(completed_detail) == before
+
+
+def _disk_full(*args, **kwargs):
+    raise OSError("disk full")
+
+
+def test_pending_before_history(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_his_note", _disk_full)
+        assert final.main(["note", str(run), "Count twice."]) == 1
+    assert final.PendingNote.load(run / "final/pending-note.md").text == "Count twice."
+    with pytest.raises(SystemExit, match="resume"):
+        final.note(run, "Another note.")
+
+
+def test_resume_missing_history(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    text = "Count twice.\nThen stop."
+    final_io.append_his_note(run, text, "2026-12-01")
+    final_io.append_his_note(run, "Earlier: " + text, "2026-12-02")
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_his_note", _disk_full)
+        assert final.main(["note", str(run), text]) == 1
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0"]))
+    assert final.resume(run) == 0
+    history = (run / "his-notes.md").read_text()
+    assert history.count(text) == 3 and history.endswith("\n\n" + text + "\n")
+    assert (run / "final/round1/his-notes.md").read_text() == history
+
+
+def test_detail_history_before_pick(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_his_note", _disk_full)
+        assert final.main(["detail", str(picked), "--pick", "b", "--note", "Count."]) == 1
+    assert not (picked / "pick.md").exists()
+    assert not list((picked / "final").iterdir())
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls, director_notes=["Notes: 0"]))
+    assert final.detail(picked, "b", "Count.") == 0
+    assert "Count." in calls[0][1]
+
+
+def test_resume_marked_note(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    pending = run / "final/pending-note.md"
+    unlink = Path.unlink
+
+    def stop(path, *args, **kwargs):
+        if path == pending:
+            raise PermissionError("cannot unlink")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", stop)
+        assert final.main(["note", str(run), "Add two seconds."]) == 1
+    calls, watched = [], []
+    monkeypatch.setattr(final, "write", _base_writer(calls, watched=watched))
+    assert final.resume(run, rounds=1) == 0
+    assert not pending.exists()
+    assert watched == [("round3", b"video-round2"), ("round4", b"video-round3"), ("teach-back", b"video-round3")]
+    assert len(calls) == 4 and "Notes: 0" in calls[0][1]
+
+
+def test_resume_pending_writer_commands(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    monkeypatch.setattr(final, "write", _base_writer([], fail_on={("round2", "gpt")}))
+    assert final.main(["note", str(run), "Keep this."]) == 1
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    assert final.main(["resume", str(run), "--writer", "claude", "--rounds", "2"]) == 0
+    assert [(name, folder.name) for name, _, folder, _ in calls] == [
+        ("claude", "round1"), ("gpt", "round2"), ("claude", "round2"),
+        ("gpt", "round3"), ("gpt", "teach-back"),
+    ]
+
+
+@pytest.mark.parametrize("marker", [
+    "", "broken 2026-12-10T12:00:00Z", "unknown 2026-02-30T12:00:00Z",
+    "1.0 s 2026-12-10T12:00:00", "1.0 s 2026-12-10T12:00:00Z sha256:abcd",
+])
+def test_resume_bad_marker(completed_detail: Path, marker: str) -> None:
+    root = completed_detail / "final"
+    folder = root / "round1"
+    (folder / "film").mkdir()
+    (folder / "film/film.mp4").write_bytes(b"partial")
+    (folder / "rendered.txt").write_text(marker)
+    before = _snapshot(root)
+    assert final.resume(completed_detail) == 0
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("name", ["round1", "round1/rendered.txt", "round1/film", "round1/film/film.mp4",
+                                  "final.txt", "../sketch-b/film/film.mp4"])
+def test_resume_inspection_error(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
+                                 capsys: pytest.CaptureFixture[str], name: str) -> None:
+    root = completed_detail / "final"
+    folder = root / "round1"
+    (folder / "film").mkdir()
+    (folder / "film/film.mp4").write_bytes(b"cut")
+    (folder / "rendered.txt").write_text("unknown 2026-12-10T12:00:00Z\n")
+    target = (root / name).resolve()
+    before = _snapshot(completed_detail)
+    lstat = Path.lstat
+
+    def deny(path):
+        if path == target:
+            raise PermissionError("inspection denied")
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", deny)
+        assert final.main(["resume", str(completed_detail)]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert str(target) in line and "inspection denied" in line
+    assert _snapshot(completed_detail) == before
+
+
+@pytest.mark.parametrize("tail", ["", "\n## Retelling\n \n", "\n## Retelling\n\n## Other\ntext"])
+def test_resume_short_report(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, tail: str) -> None:
+    report = completed_detail / "final/teach-back.md"
+    report.write_text(report.read_text().partition("\n## Premise takeaway")[0] + tail)
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    assert final.resume(completed_detail) == 0
+    assert [folder.name for _, _, folder, _ in calls] == ["teach-back"]
+    assert report.read_text().partition("\n## Retelling\n")[2].strip()
+
+
+def test_round_names(completed_detail: Path) -> None:
+    root = completed_detail / "final"
+    for name in ("round0", "round01", "round0001", "round10"):
+        (root / name).mkdir()
+    assert final_io.round_paths(root) == [(10, root / "round10"), (1, root / "round1")]
+
+
+def test_probe_decode(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def bad_output(*args, **kwargs):
+        b"\xff".decode("utf-8")
+
+    monkeypatch.setattr(final_io, "run_proc", bad_output)
+    monkeypatch.setattr(final, "film_seconds", final_io.film_seconds)
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    assert final.detail(picked, "b") == 0
+    assert (picked / "final/round1/rendered.txt").read_text().startswith("unknown ")
+
+
+def test_failure_row_error(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(final, "append_round_record", _disk_full)
+    monkeypatch.setattr(final, "write", _base_writer([], fail_on={("round1", "gpt")}))
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert "round 1 writer (gpt) failed: simulated outage" in line and "round1/gpt.log" in line
+    assert "cannot write failure row" in line and "rounds.md" in line and "disk full" in line
+
+
+def test_silent_writer(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        if "-i" in argv:
+            log_path.write_text("director succeeded\n")
+            (cwd / "notes.md").write_text("Notes: 1\n\n1. Slower.")
+            return 0, "", "", False
+        return 17, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert "writer (gpt) failed: exited with status 17; log" in line and "director succeeded" not in line
+
+
+def test_marker_write_error(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(final, "write", _base_writer([]))
+    monkeypatch.setattr(final, "atomic_write_text", _disk_full)
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert "round 1" in line and str(picked / "final/round1/rendered.txt") in line and "disk full" in line
+
+
+def test_newline_refusal(tmp_path: Path) -> None:
+    run = tmp_path / "first\nsecond"
+    run.mkdir()
+    (run / "final").symlink_to(tmp_path / "other")
+    with pytest.raises(SystemExit) as exc:
+        final.main(["resume", str(run)])
+    line, = str(exc.value).splitlines()
+    assert r"first\nsecond/final" in line
+
+
+def test_newline_progress(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    run = picked / "first\nsecond"
+    _seed_detail_dir(run)
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0"]))
+    assert final.main(["detail", str(run), "--pick", "b"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1].startswith("final: ") and r"first\nsecond/" in lines[-1]
+    assert not any(line.startswith("second/") for line in lines)
+
+
+def test_pending_write_error(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = _snapshot(completed_detail)
+    monkeypatch.setattr(final, "atomic_write_text", _disk_full)
+    assert final.main(["note", str(completed_detail), "Slower."]) == 1
+    assert _snapshot(completed_detail) == before
+
+
+def test_resume_unreadable_publication(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
+                                       capsys: pytest.CaptureFixture[str]) -> None:
+    video = completed_detail / "sketch-b/film/film.mp4"
+    before = _snapshot(completed_detail)
+    original = Path.open
+
+    def deny(path, *args, **kwargs):
+        if path == video:
+            raise PermissionError("access denied")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", deny)
+        assert final.main(["resume", str(completed_detail)]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert str(video) in line and "access denied" in line
+    assert _snapshot(completed_detail) == before
+
+
+def test_resume_before_markers(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = picked / "final"
+    (picked / "pick.md").write_text("Pick: b\n")
+    (root / "round1/film").mkdir(parents=True)
+    (root / "round1/film/film.mp4").write_bytes(b"finished")
+    (root / "round2").mkdir()
+    before = _snapshot(picked)
+    monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0"]))
+    with pytest.raises(SystemExit) as exc:
+        final.resume(picked)
+    assert str(exc.value) == (
+        "resume: this run predates render markers; add roundN/rendered.txt to finished rounds or move final/ away"
+    )
+    assert _snapshot(picked) == before
+
+
+@pytest.mark.parametrize("outcome", ["writer failed", "render failed"])
+def test_resume_before_pending_notes(completed_detail: Path, outcome: str) -> None:
+    run = completed_detail
+    final_io.append_round_record(run / "final", 2, "patrik", 1, None, "stamp", outcome=outcome)
+    before = _snapshot(run)
+    with pytest.raises(SystemExit) as exc:
+        final.resume(run)
+    assert str(exc.value) == "resume: the note in round 2 failed before notes were kept for resume; run film note again"
+    assert _snapshot(run) == before
+
+
+@pytest.mark.parametrize("stage", ["pending", "marked"])
+def test_note_waits(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    run = completed_detail
+    with monkeypatch.context() as patch:
+        if stage == "pending":
+            patch.setattr(final, "write", _base_writer([], fail_on={("round2", "gpt")}))
+        else:
+            patch.setattr(final, "_run_director_loop", _disk_full)
+        assert final.main(["note", str(run), "Hold."]) == 1
+    before = _snapshot(run)
+    with pytest.raises(SystemExit) as exc:
+        final.note(run, "Hold." if stage == "pending" else "Cut.")
+    assert str(exc.value) == f"note: {run} has unfinished work; run film resume {run} first"
+    assert _snapshot(run) == before
+
+
+@pytest.mark.parametrize("second", ["Hold.", "Cut."])
+def test_resume_distinct_note(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, second: str) -> None:
+    run = completed_detail
+    root = run / "final"
+    stamp = "2026-12-10T12:00:00Z"
+    assert final.note(run, "Hold.", now=stamp) == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "write", _base_writer([], fail_on={("round4", "gpt")}))
+        with pytest.raises(final.FamilyFailed):
+            final.note(run, second, now=stamp)
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls, director_notes=["Notes: 0"]))
+    assert final.resume(run) == 0
+    assert f"> {second}" in calls[0][1] and calls[0][2] == root / "round3"
+    assert (root / "round3/previous/film/film.mp4").read_bytes() == b"video-round2"
+    assert (root / "round2/rendered.txt").read_text().split()[-1] != (root / "round3/rendered.txt").read_text().split()[-1]
+
+
+def test_resume_repeat_before_append(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    assert final.note(run, "Again.") == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_his_note", _disk_full)
+        assert final.main(["note", str(run), "Again."]) == 1
+    assert final.resume(run) == 0
+    assert (run / "his-notes.md").read_text().count("Again.") == 2
+
+
+@pytest.mark.parametrize("name", ["his-notes.md", "pick.md", "rounds.md"])
+def test_atomic_append(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    path = tmp_path / name
+    path.write_bytes(b"previous")
+    monkeypatch.setattr(final_io.os, "replace", _disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        if name == "his-notes.md":
+            final_io.append_his_note(tmp_path, "Gör det.", "date")
+        elif name == "pick.md":
+            final_io.record_pick(tmp_path, "a", "Gör det.", "stamp", "gpt")
+        else:
+            final_io.append_round_record(tmp_path, 1, "director", 1, 60, "stamp")
+    assert list(tmp_path.iterdir()) == [path] and path.read_bytes() == b"previous"
+
+
+def test_note_marker_sync(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    marker = root / "round2/rendered.txt"
+    events = []
+    os = final_io.os
+    replace, unlink = os.replace, Path.unlink
+
+    def sync(fd):
+        info = os.fstat(fd)
+        events.append(("sync", info.st_ino, info.st_size))
+
+    def publish(src, dst):
+        if dst == marker:
+            info = Path(src).stat()
+            assert info.st_size and events[-1] == ("sync", info.st_ino, info.st_size)
+            events.append(("rename",))
+        replace(src, dst)
+
+    def remove(path, *args, **kwargs):
+        if path == root / "pending-note.md":
+            assert events[-2] == ("rename",)
+            assert events[-1][:2] == ("sync", marker.parent.stat().st_ino)
+            events.append(("unlink",))
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", publish)
+    monkeypatch.setattr(Path, "unlink", remove)
+    assert final.note(completed_detail, "Hold.") == 0
+    assert ("unlink",) in events
+
+
+@pytest.mark.parametrize("command, name", [
+    ("note", "pending-note.md"), ("resume", "pending-note.md"), ("note", "final.txt"), ("resume", "final.txt"),
+])
+def test_second_inspection(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
+                           capsys: pytest.CaptureFixture[str], command: str, name: str) -> None:
+    run = completed_detail
+    target = run / "final" / name
+    before = _snapshot(run)
+    original = Path.lstat
+    seen = 0
+
+    def inspect(path):
+        nonlocal seen
+        if path == target:
+            seen += 1
+            if seen == 2:
+                raise OSError("lookup failed")
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", inspect)
+        assert final.main([command, str(run)] + (["Hold."] if command == "note" else [])) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert str(target) in line and "lookup failed" in line
+    assert _snapshot(run) == before
+
+
+def test_publication_pointer_inspection(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    original = Path.lstat
+    before = _snapshot(root)
+
+    def inspect(path):
+        if path == root / "final.txt":
+            raise OSError("lookup failed")
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", inspect)
+        with pytest.raises(SystemExit, match="final.txt.*lookup failed"):
+            final._publish_cut(root, completed_detail / "sketch-b/film/film.mp4")
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("damage", ["empty", "missing"])
+def test_resume_damaged_note_cut(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    run = completed_detail
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "_run_director_loop", _disk_full)
+        assert final.main(["note", str(run), "Hold."]) == 1
+    video = run / "final/round2/film/film.mp4"
+    if damage == "missing":
+        video.unlink()
+    else:
+        video.write_bytes(b"")
+    before = _snapshot(run)
+    with pytest.raises(SystemExit, match="round2/film/film.mp4"):
+        final.resume(run)
+    assert _snapshot(run) == before
+
+
+def test_resume_empty_publication(completed_detail: Path) -> None:
+    (completed_detail / "sketch-b/film/film.mp4").write_bytes(b"")
+    with pytest.raises(SystemExit, match="invalid .*final.txt"):
+        final.resume(completed_detail)
+
+
+def test_empty_render(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def empty(folder):
+        (folder / "film.mp4").touch()
+        return 0, ""
+
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=empty))
+    with pytest.raises(SystemExit, match="empty .*film.mp4"):
+        final.note(completed_detail, "Hold.")
+    assert not (completed_detail / "final/round2/rendered.txt").exists()
+
+
+def test_sheet_decode(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args):
+        b"\xff".decode()
+
+    monkeypatch.setattr(final, "make_sheet", broken)
+    assert final.note(completed_detail, "Hold.") == 0
+    folder = completed_detail / "final/round2"
+    assert (folder / "rendered.txt").is_file() and not (folder / "sheet.png").exists()
+
+
+@pytest.mark.parametrize("status", [-9, 17])
+def test_silent_render(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    tool = _fake_tool(lint_fn=lambda _: (1, "lint warning"), render_fn=lambda _: (status, ""))
+    monkeypatch.setattr(final, "tool", tool)
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Hold.")
+    assert str(status) in str(exc.value) and "lint warning" not in str(exc.value)
+    log = completed_detail / "final/round2/render.log"
+    assert log.read_text().strip() == f"film render exited with status {status}"
+
+
+def test_render_log_error(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    save = final.atomic_write_text
+
+    def blocked(path, text):
+        if path.name == "render.log":
+            raise OSError("disk full")
+        save(path, text)
+
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "encoder crashed")))
+    monkeypatch.setattr(final, "atomic_write_text", blocked)
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Hold.")
+    line, = str(exc.value).splitlines()
+    assert all(part in line for part in ("round 2", "encoder crashed", "render.log", "disk full"))
+
+
+def test_success_row_error(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
+                           capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(final, "append_round_record", _disk_full)
+    assert final.main(["note", str(completed_detail), "Hold."]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert all(part in line for part in ("round 2", "succeeded", "rounds.md", "disk full"))
+
+
+def test_pending_history_conflict(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = completed_detail
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_his_note", _disk_full)
+        assert final.main(["note", str(run), "Remove the title only at the end."]) == 1
+    (run / "his-notes.md").write_text("# His notes\n\n## 2026-12-10\n\nRemove the title")
+    before = _snapshot(run)
+    with pytest.raises(SystemExit, match="conflicts with .*his-notes.md"):
+        final.resume(run)
+    assert _snapshot(run) == before
+
+
+def test_pending_without_id(completed_detail: Path) -> None:
+    (completed_detail / "final/pending-note.md").write_text("Hold.")
+    before = _snapshot(completed_detail)
+    with pytest.raises(SystemExit, match="invalid .*pending-note.md"):
+        final.resume(completed_detail)
+    assert _snapshot(completed_detail) == before
+
+
+def test_resume_empty_marked_round(completed_detail: Path) -> None:
+    folder = completed_detail / "final/round2"
+    (folder / "film").mkdir(parents=True)
+    (folder / "film/film.mp4").touch()
+    (folder / "rendered.txt").write_text("unknown 2026-12-10T12:00:00Z\n")
+    with pytest.raises(SystemExit, match="round2/film/film.mp4"):
+        final.resume(completed_detail)
+
+
+def test_empty_attachment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = tmp_path / "film.mp4"
+    video.touch()
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("empty attachment sent"))
+    with pytest.raises(SystemExit, match="invalid film"):
+        final.write(final.FAMILIES["gpt"], "Watch.", tmp_path, video=video)
+
+
+def test_atomic_append_keeps_line_endings(tmp_path: Path) -> None:
+    notes = tmp_path / "his-notes.md"
+    original = b"# His notes\r\n\r\n## 2026-12-01\r\n\r\nHold.\r\n"
+    notes.write_bytes(original)
+    final_io.append_his_note(tmp_path, "Cut.", "2026-12-10")
+    assert notes.read_bytes() == original + b"\n## 2026-12-10\n\nCut.\n"

@@ -1,6 +1,7 @@
 """Low-level subprocess, file-staging, and markdown card helpers for `film/final.py`."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import tempfile
 import threading
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -53,10 +55,15 @@ class SketchResult:
     failures: tuple[str, ...]
 
 
+def one_line(text: str) -> str:
+    """Keep control characters in paths from splitting a terminal message."""
+    return re.sub(r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", lambda m: ascii(m[0])[1:-1], text)
+
+
 def say(line: str) -> None:
     """Print one progress line thread-safely and flush immediately."""
     with _SAY_LOCK:
-        print(line, flush=True)
+        print(one_line(line), flush=True)
 
 
 def words(text: str) -> set[str]:
@@ -150,6 +157,60 @@ def is_real_file(path: Path) -> bool:
         return False
 
 
+def read_utf8(path: Path, *, newline: str | None = None) -> str:
+    """Keep the filename on read and decoding failures."""
+    try:
+        with path.open(encoding="utf-8", newline=newline) as stream:
+            return stream.read()
+    except (OSError, UnicodeError) as exc:
+        raise OSError(f"cannot read {one_line(str(path))}: {exc}") from None
+
+
+def _mode(path: Path) -> int:
+    """Only absence is safe to ignore during recovery."""
+    try:
+        return path.lstat().st_mode
+    except FileNotFoundError:
+        return 0
+    except OSError as exc:
+        raise OSError(f"cannot inspect {one_line(str(path))}: {exc}") from None
+
+
+def check_path(path: Path, *, directory: bool = False) -> bool:
+    mode = _mode(path)
+    if not mode:
+        return False
+    if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+        kind = "directory" if directory else "file"
+        raise SystemExit(f"film: expected a real {kind} at {path}")
+    return True
+
+
+def check_run(out_dir: Path) -> list[tuple[int, Path]]:
+    """Validate shared run paths before writing, archiving or staging any files."""
+    final = out_dir / "final"
+    exists = check_path(final, directory=True)
+    for folder in (out_dir / ".failed", out_dir / ".keep", final / "teach-back"):
+        check_path(folder, directory=True)
+    for name in ("premise.md", "pick.md", "his-notes.md"):
+        path = out_dir / name
+        if check_path(path):
+            read_utf8(path)
+    for name in ("rounds.md", "final.txt", "teach-back.md", "pending-note.md"):
+        check_path(final / name)
+    folders = round_paths(final) if exists else []
+    for _, folder in folders:
+        check_path(folder, directory=True)
+    return folders
+
+
+def check_sketch(out_dir: Path, pick: str) -> None:
+    sketch = out_dir / f"sketch-{pick}"
+    check_path(sketch, directory=True)
+    check_path(sketch / "film", directory=True)
+    check_path(out_dir / f"sheet-{pick}.png")
+
+
 def remove_path(path: Path) -> None:
     """Remove `path` safely: unlink a symlink or file, or delete a real directory."""
     if path.is_symlink():
@@ -162,16 +223,21 @@ def remove_path(path: Path) -> None:
 
 def film_seconds(film_dir: Path) -> float | None:
     """Return film length in seconds by probing `film.mp4` with `ffprobe`."""
-    video = film_dir / "film.mp4"
-    if not is_real_dir(film_dir) or not is_real_file(video):
+    try:
+        video = film_dir / "film.mp4"
+        if not is_real_dir(film_dir) or not is_real_file(video):
+            return None
+        argv = [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(video),
+        ]
+        code, out = run_media(argv, MEDIA_TIMEOUT, "ffprobe")
+        if code == 0 and re.fullmatch(r"\d+(?:\.\d+)?", out) is not None:
+            seconds = float(out)
+            return seconds if math.isfinite(seconds) else None
+    except Exception:
+        # A failed duration probe must never prevent marking a completed render.
         return None
-    argv = [
-        "ffprobe", "-v", "error", "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1", str(video),
-    ]
-    code, out = run_media(argv, MEDIA_TIMEOUT, "ffprobe")
-    if code == 0 and re.fullmatch(r"\d+(?:\.\d+)?", out) is not None:
-        return float(out)
     return None
 
 
@@ -325,7 +391,7 @@ def read_premise(path: Path) -> PremiseCard:
     keys = ("Subject", "Audience", "Takeaway", "Length", "Keep", "Notes")
     vals: dict[str, list[str]] = {k: [] for k in keys}
     cur: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in read_utf8(path).splitlines():
         hit = next((k for k in keys if raw.startswith(f"{k}:")), None)
         if hit is not None:
             cur = hit
@@ -407,7 +473,7 @@ def sketch_section(
         return None, ""
     sec = re.search(
         rf"(?ims)^##\s+Sketch\s+{slot}\b(.*?)(?=^##\s|\Z)",
-        summary_path.read_text(encoding="utf-8"),
+        read_utf8(summary_path),
     )
     if sec is None:
         return None, ""
@@ -423,26 +489,24 @@ def sketch_section(
     return fam, spine
 
 
-def record_pick(out_dir: Path, pick: str, note: str | None, stamp: str) -> None:
-    """Append one pick block with `Predicted` and `Matched` to `DIR/pick.md`."""
+def record_pick(out_dir: Path, pick: str, note: str | None, stamp: str, writer: str) -> None:
+    """Append one pick block with the writer and prediction match to `DIR/pick.md`."""
     predicted = "none"
     pred_path = out_dir / "prediction.md"
     if is_real_file(pred_path):
-        lines = pred_path.read_text(encoding="utf-8").splitlines()
+        lines = read_utf8(pred_path).splitlines()
         if lines:
             m = re.match(r"^\s*Prediction:\s*([abc])\b", lines[0], re.IGNORECASE)
             if m is not None:
                 predicted = str(m.group(1)).lower()
     matched = "yes" if predicted == pick else "no"
     note_text = note.strip() if note is not None and note.strip() else "none"
+    note_text = "\n  ".join(note_text.splitlines())
     block = (
         f"Pick: {pick}\nNote: {note_text}\nTime: {stamp}\n"
-        f"Predicted: {predicted}\nMatched: {matched}\n"
+        f"Writer: {writer}\nPredicted: {predicted}\nMatched: {matched}\n"
     )
-    pick_path = out_dir / "pick.md"
-    prefix = "\n" if pick_path.is_file() and pick_path.stat().st_size > 0 else ""
-    with pick_path.open("a", encoding="utf-8") as handle:
-        handle.write(prefix + block)
+    _append_entry(out_dir / "pick.md", "", block, blank_line=True)
 
 
 def parse_notes(text: str) -> int:
@@ -506,7 +570,17 @@ def read_his_notes(out_dir: Path) -> str:
     path = out_dir / "his-notes.md"
     if not is_real_file(path):
         return ""
-    return path.read_text(encoding="utf-8").strip()
+    return read_utf8(path).strip()
+
+
+def _append_entry(path: Path, header: str, entry: str, *, blank_line: bool = False) -> None:
+    previous = read_utf8(path, newline="") if check_path(path) else ""
+    prefix = header
+    if previous:
+        prefix = "" if previous.endswith("\n") else "\n"
+        if blank_line:
+            prefix += "\n"
+    atomic_write_text(path, previous + prefix + entry)
 
 
 def append_his_note(out_dir: Path, text: str, date_str: str) -> Path:
@@ -514,14 +588,7 @@ def append_his_note(out_dir: Path, text: str, date_str: str) -> Path:
     path = out_dir / "his-notes.md"
     suffix = "" if text.endswith("\n") else "\n"
     entry = f"## {date_str}\n\n{text}{suffix}"
-    if is_real_file(path) and path.stat().st_size > 0:
-        existing = path.read_text(encoding="utf-8")
-        sep = "\n" if existing.endswith("\n") else "\n\n"
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(sep + entry)
-    else:
-        remove_path(path)
-        path.write_text(f"# His notes\n\n{entry}", encoding="utf-8")
+    _append_entry(path, "# His notes\n\n", entry, blank_line=True)
     return path
 
 
@@ -531,35 +598,92 @@ def read_last_pick(out_dir: Path) -> str | None:
     if not is_real_file(pick_path):
         return None
     last: str | None = None
-    for line in pick_path.read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^\s*Pick:\s*([abc])\s*$", line, re.IGNORECASE)
+    for line in read_utf8(pick_path).splitlines():
+        m = re.match(r"^Pick:\s*([abc])\s*$", line, re.IGNORECASE)
         if m is not None:
             last = str(m.group(1)).lower()
     return last
 
 
-def max_round_num(final_dir: Path) -> int:
-    """Return the highest `roundN` folder number inside `final_dir`, or 0 if none."""
-    if not is_real_dir(final_dir):
-        return 0
-    highest = 0
+def round_paths(final_dir: Path) -> list[tuple[int, Path]]:
+    """List numbered entries, newest first, including stale links that block a retry."""
+    rounds: list[tuple[int, Path]] = []
     for item in final_dir.iterdir():
-        if not is_real_dir(item):
-            continue
-        m = re.fullmatch(r"round(\d+)", item.name)
-        if m is not None:
-            highest = max(highest, int(m.group(1)))
-    return highest
+        match = re.fullmatch(r"round([1-9][0-9]{0,5})", item.name)
+        if match:
+            rounds.append((int(match.group(1)), item))
+    return sorted(rounds, reverse=True)
+
+
+def render_marker(path: Path) -> str | None:
+    """Return a note id, an empty string for a plain render, or None for no valid marker."""
+    if not stat.S_ISREG(_mode(path)):
+        return None
+    match = re.fullmatch(
+        r"(?:[0-9]+(?:\.[0-9]+)? s|unknown) "
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"
+        r"(?: note:([a-f0-9]{32}))?\n?", read_utf8(path),
+    )
+    if not match:
+        return None
+    try:
+        datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return str(match[2] or "")
+
+
+def readable_video(film: Path) -> bool:
+    video = film / "film.mp4"
+    if not stat.S_ISDIR(_mode(film)) or not stat.S_ISREG(_mode(video)):
+        return False
+    try:
+        with video.open("rb") as stream:
+            return bool(stream.read(1))
+    except OSError as exc:
+        raise OSError(f"cannot open {one_line(str(video))}: {exc}") from None
+
+
+def newest_cut(
+    out_dir: Path, pick: str, rounds: Sequence[tuple[int, Path]], published: Path | None,
+) -> tuple[int, Path, Path, str | None]:
+    """Choose the newest completed writer round, including pre-marker publications."""
+    unmarked_video = False
+    for number, folder in rounds:
+        film = folder / "film"
+        note_id = render_marker(folder / "rendered.txt")
+        if note_id is not None or film == published:
+            if readable_video(film):
+                return number, film, folder / "sheet.png", note_id
+            if published is not None or note_id not in (None, ""):
+                raise SystemExit(f"resume: missing or empty cut at {film / 'film.mp4'}")
+        elif published is None and stat.S_ISDIR(_mode(film)) and stat.S_ISREG(_mode(film / "film.mp4")):
+            unmarked_video = True
+    if unmarked_video and not any(_mode(folder / "rendered.txt") for _, folder in rounds):
+        raise SystemExit(
+            "resume: this run predates render markers; add roundN/rendered.txt to finished rounds or move final/ away"
+        )
+    film = out_dir / f"sketch-{pick}/film"
+    if not readable_video(film):
+        raise SystemExit(f"resume: no rendered round or sketch at {film / 'film.mp4'}")
+    return 0, film, out_dir / f"sheet-{pick}.png", None
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Replace a published file only after closing its complete sibling."""
+    """Sync the complete sibling, replace the file, then sync the directory entry."""
     tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
     try:
         with tmp:
             tmp.write(text)
+            tmp.flush()
+            os.fsync(tmp.fileno())
         os.replace(tmp.name, path)
-    except OSError:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except BaseException:
         Path(tmp.name).unlink(missing_ok=True)
         raise
 
@@ -573,18 +697,16 @@ def write_final_cut(final_dir: Path, video: Path) -> Path:
 
 def read_final_cut(final_dir: Path) -> tuple[Path | None, Path | None]:
     """Return `(film_dir, sheet_or_none)` named by `final_dir/final.txt`, or `(None, None)`."""
-    if not is_real_dir(final_dir):
-        return None, None
     path = final_dir / "final.txt"
-    if not is_real_file(path):
+    if not stat.S_ISDIR(_mode(final_dir)) or not stat.S_ISREG(_mode(path)):
         return None, None
-    raw = path.read_text(encoding="utf-8").strip()
-    if not raw:
+    raw = read_utf8(path).strip()
+    if not raw or "\x00" in raw:
         return None, None
     video = Path(raw)
     if not video.is_absolute():
         video = final_dir / video
-    if video.name != "film.mp4" or not is_real_file(video) or not is_real_dir(video.parent):
+    if video.name != "film.mp4" or not readable_video(video.parent):
         return None, None
     film_dir = video.parent
     sheet = film_dir.parent / "sheet.png"
@@ -608,15 +730,10 @@ def append_round_record(
     else:
         len_s = f"{seconds:.1f} s" if seconds is not None else "unknown"
     row = f"| {round_num} | {whose} | {note_count} | {len_s} | {stamp} |\n"
-    if is_real_file(path) and path.stat().st_size > 0:
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(row)
-    else:
-        remove_path(path)
-        header = (
-            "# Rounds\n\n"
-            "| Round | Whose notes | Notes | Cut length | Time (UTC) |\n"
-            "|---|---|---|---|---|\n"
-        )
-        path.write_text(header + row, encoding="utf-8")
+    header = (
+        "# Rounds\n\n"
+        "| Round | Whose notes | Notes | Cut length | Time (UTC) |\n"
+        "|---|---|---|---|---|\n"
+    )
+    _append_entry(path, header, row)
     return path
