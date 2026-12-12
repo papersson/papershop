@@ -680,7 +680,7 @@ def _run_director_loop(
         if video:
             watch = (
                 "The cut is attached at previous/film/film.mp4. Use your video viewing tool "
-                "to watch the whole cut with sound. Sample densely wherever anything moves."
+                "to watch the whole cut with sound. Sample densely wherever anything is in motion."
             )
         else:
             if not is_real_file(rdir / "previous/sheet.png"):

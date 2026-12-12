@@ -1508,7 +1508,7 @@ def _record_reviews(monkeypatch: pytest.MonkeyPatch, executable: str, notes: str
             assert (cwd / video).is_file()
             assert video in prompt and "attached" in prompt
             assert "video viewing tool" in prompt and "whole cut with sound" in prompt
-            assert "sample densely wherever anything moves" in prompt.lower()
+            assert "sample densely wherever anything is in motion" in prompt.lower()
             if executable == "codex":
                 assert argv == [
                     "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
