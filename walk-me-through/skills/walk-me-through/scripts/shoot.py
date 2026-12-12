@@ -39,7 +39,9 @@ For each click, answer in order:
    its own click?
 5. The absence. When the point is that something did not happen (no reply, an empty slot, a list
    that ends), is the absence drawn, or does it only fail to appear?
-6. The clutter. Is anything on the stage that this click does not need, and that is not quiet?
+6. The clutter. Is anything on the stage that this click does not need, and that has not stepped
+   back? Is anything pointed at with a box, a ring or a glow instead of brightness or a thin
+   underline? Is the caption beside the place, or does the eye have to leave the place to read it?
 7. The wrong conclusion. What would someone new to the subject conclude from the order, grouping
    or spacing that is not true of it? Name the conclusion and the picture that suggests it.
 
@@ -100,7 +102,7 @@ def main():
         chapter = rep["chapters"][f["chapter"] - 1] if f["chapter"] else "cover"
         label = "cover" if f["n"] == 0 else f"{f['n']}/{rep['clicks']}"
         lines += [f"## {label}: {chapter}", "", f"![{label}]({w}x{h}/{f['n']:02d}.png)", "",
-                  f"> {f['caption']}" if f["caption"] else "_(no caption)_", ""]
+                  f"> {f['caption']}" if f["caption"] else "_(a card: the chapter's title alone)_" if f.get("card") else "_(no caption)_", ""]
     (out / "captions.md").write_text("\n".join(lines))
     (out / "attention.md").write_text(ATTENTION.format(title=rep["title"], size=f"{w}x{h}", out=out.resolve()))
     for f in failures:

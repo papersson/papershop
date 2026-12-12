@@ -27,9 +27,9 @@ THREE = {
     "chapters": ["A request arrives", "The cache answers", "The same thing as code"],
     "clicks": [
         {"chapter": 1, "change": "The request chip appears at the left", "caption": "One real request, kept for the whole page."},
-        {"chapter": 1, "change": "The key is computed from the path"},
+        {"chapter": 1, "change": "The key is computed from the path", "caption": "The key is the request's path."},
         {"chapter": 2, "change": "The key glides into the cache card", "caption": "The cache is keyed by path."},
-        {"chapter": 2, "change": "The matching row lights"},
+        {"chapter": 2, "change": "The matching row lights", "caption": "This row holds the stored answer."},
         {"chapter": 3, "change": "The code appears with margin numbers", "caption": "The margin numbers are the clicks above."},
     ],
 }
@@ -66,6 +66,23 @@ class Lint(unittest.TestCase):
     def test_chapter_out_of_range_and_missing_change(self):
         self.assertTrue(any("chapter 4" in p for p in self.problems(chapter=4)))
         self.assertIn("click 1 does not say what changes (give it a 'change')", self.problems(change=""))
+
+    def test_every_click_has_a_caption(self):
+        self.assertTrue(any(p.startswith("click 1 has no caption") for p in self.problems(caption="")))
+
+    def test_a_card_opens_its_chapter_and_takes_no_caption(self):
+        spec = json.loads(json.dumps(THREE))
+        spec["clicks"].insert(0, {"chapter": 1, "card": True})
+        self.assertEqual(pagelib.lint(spec)[0], [])
+        self.assertIn("1. A card: the chapter's title, alone on the stage.", pagelib.markdown(spec))
+        spec["clicks"][0]["caption"] = "A request arrives."
+        self.assertTrue(any("takes no caption" in p for p in pagelib.lint(spec)[0]))
+        spec = json.loads(json.dumps(THREE))
+        spec["clicks"].insert(1, {"chapter": 1, "card": True})
+        self.assertIn("click 2 is a card, but it does not open chapter 1", pagelib.lint(spec)[0])
+
+    def test_speaker_notes_are_gone(self):
+        self.assertTrue(any("speaker notes are gone" in p for p in pagelib.lint(dict(THREE, notes=["Say this."]))[0]))
 
     def test_the_cover_is_the_answer(self):
         spec = {k: v for k, v in THREE.items() if k != "cover"}
@@ -158,6 +175,23 @@ class Checker(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout), (0, ""))
             self.assertIn("5 placeholders left", run.stderr)
 
+    def test_cards_moves_aside_and_entrances_pass(self):
+        """A card opens the chapter, a thing enters from a side, and an earlier thing steps back as the
+        next arrives: still one change per click, with one thing lit."""
+        with tempfile.TemporaryDirectory() as tmp:
+            a = {"piece": "text", "text": "alpha alpha", "from": [-300, 0],
+                 "states": {"a": {"x": 300, "y": 400}, "back": {"x": 80, "y": 120, "s": 0.8}}}
+            out = broken_page(tmp, {"a": a, "b": text("beta beta", 600, 400)}, [
+                {"chapter": 1, "card": True},
+                {"chapter": 1, "object": "a", "state": "a", "caption": "Alpha comes in from the left."},
+                {"chapter": 1, "object": "b", "state": "a", "caption": "Beta takes its place.", "aside": {"a": "back"}}])
+            self.assertEqual(self.check(out), (0, ""))
+            frames = pagelib.check_report(CHROME, out, (1440, 900))["frames"]
+            self.assertEqual([f["card"] for f in frames], [True, False, False])
+            self.assertTrue(frames[1]["travelled"], "it starts away and travels in")
+            self.assertEqual((frames[2]["changed"], frames[2]["aside"], frames[2]["lit"]), (["b"], ["a"], ["b"]))
+            self.assertEqual(frames[2]["captionPlace"], "beside")
+
     def test_catches_broken_pages(self):
         cases = {
             "click 2 changes nothing": (
@@ -168,27 +202,29 @@ class Checker(unittest.TestCase):
                 [{"chapter": 1, "object": "a", "state": "a"}, {"chapter": 1, "object": "b", "state": "a"}]),
             "text runs outside the stage": (
                 {"a": text("alpha", 1550, 200)}, [{"chapter": 1, "object": "a", "state": "a"}]),
-            "more than one line (1400px)": (
-                {"a": text("alpha", 100, 200)},
-                [{"chapter": 1, "object": "a", "state": "a",
-                  "caption": "Pneumonoultramicroscopic supercalifragilistic antidisestablishmentarianism floccinaucinihilipilification."}]),
-            "highlight '.nope' matches nothing": (
+            "click 1 has no caption": (
+                {"a": text("alpha", 100, 200)}, [{"chapter": 1, "object": "a", "state": "a"}]),
+            "the stage says \"the key is hashed\" and so does the caption": (
+                {"a": text("the key is hashed", 100, 200)},
+                [{"chapter": 1, "object": "a", "state": "a", "caption": "First the key is hashed."}]),
+            "part '.nope' matches nothing": (
+                {"a": text("alpha", 100, 200)}, [{"chapter": 1, "object": "a", "state": "a", "part": ".nope"}]),
+            "page error: click 1: the highlight ring is gone": (
                 {"a": text("alpha", 100, 200)}, [{"chapter": 1, "object": "a", "state": "a", "highlight": ".nope"}]),
+            "page error: click 2 is a card, but it does not open chapter 1": (
+                {"a": text("alpha", 100, 200)}, [{"chapter": 1, "object": "a", "state": "a"}, {"chapter": 1, "card": True}]),
+            "page error: click 1 moves 'b' aside, but it is not on the stage yet": (
+                {"a": text("alpha", 100, 200), "b": text("beta", 100, 400)},
+                [{"chapter": 1, "object": "a", "state": "a", "aside": {"b": "b"}}, {"chapter": 1, "object": "b", "state": "a"}]),
             "is a clear that hides nothing": (
                 {"a": text("alpha", 100, 200)},
                 [{"chapter": 1, "object": "a", "state": "a"}, {"chapter": 1, "clear": True, "keep": ["a"]}]),
-            "object text sits in the caption band": (
-                {"a": text("alpha", 100, 780)}, [{"chapter": 1, "object": "a", "state": "a"}]),
             "page error: click 1 names unknown object 'nope'": (
                 {"a": text("alpha", 100, 200)}, [{"chapter": 1, "object": "nope", "state": "a"}]),
             "page error: tree: no row at 'x.y'": (
                 {"t": {"piece": "tree", "data": {"x": 1}, "states": {"a": {"x": 100, "y": 200, "cls": ["lit:x.y"]}}}},
                 [{"chapter": 1, "object": "t", "state": "a"}]),
-            # Attention: brightness, size, distance, labels, clutter.
-            "click 4 has 3 things at the second tone (a, b, d)": (
-                {k: text(k * 6, 100 + i * 220, 300) for i, k in enumerate("abcd")},
-                [{"chapter": 1, "object": "a", "state": "a"}, {"chapter": 1, "object": "d", "state": "a"},
-                 {"chapter": 1, "object": "b", "state": "a"}, {"chapter": 1, "object": "c", "state": "a", "with": ["a", "d"]}]),
+            # Attention: size, distance, labels, clutter.
             "from the last one: the eye has to jump": (
                 {"a": text("alpha alpha", 100, 160), "b": text("beta beta", 1300, 680)},
                 [{"chapter": 1, "object": "a", "state": "a"}, {"chapter": 1, "object": "b", "state": "a"}]),
@@ -213,14 +249,16 @@ class Checker(unittest.TestCase):
                 self.assertEqual(code, 1, stdout)
                 self.assertIn(expected, stdout)
 
-    def test_brightness_steps_down_with_age(self):
-        """The subject at full ink, the one before at the second tone, older ones quiet."""
+    def test_one_thing_is_lit(self):
+        """The subject at full ink, and everything else stepped back, the click before included."""
         with tempfile.TemporaryDirectory() as tmp:
             out = broken_page(tmp, {k: text(k * 6, 100 + i * 300, 300) for i, k in enumerate("abc")},
                               [{"chapter": 1, "object": k, "state": "a"} for k in "abc"])
             rep = pagelib.check_report(CHROME, out, (1440, 900))
             last = rep["frames"][-1]
-            self.assertEqual((last["lit"], last["second"]), (["c"], ["b"]))
+            self.assertEqual(last["lit"], ["c"])
+            dom = pagelib.run_chrome(CHROME, (1440, 900), pagelib.page_url(out, "", "3"), ["--dump-dom"]).stdout
+            self.assertEqual(dom.count("opacity: 0.35"), 2, "the two older things are at 35%")
 
     def test_drift_from_the_approved_list(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,6 +275,7 @@ class Checker(unittest.TestCase):
         page = pagelib.page_url(SKILL / "assets/example", "", "7")
         dom = pagelib.run_chrome(CHROME, (1440, 900), page, ["--dump-dom"]).stdout
         self.assertIn('class="w-count">7/16<', dom)
+        self.assertRegex(dom, r'class="w-caption near[^>]*style="left: \d+px; top: \d+px;"', "the caption sits beside its subject")
         mid = pagelib.page_url(SKILL / "assets/example", "mid=7&at=450")
         dom = pagelib.run_chrome(CHROME, (1440, 900), mid, ["--dump-dom"]).stdout
         self.assertIn('class="w-count">7/16<', dom)

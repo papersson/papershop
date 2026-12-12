@@ -26,7 +26,7 @@ const tree = (src, x, ch) => Object.assign({ piece: 'tree', ch: [ch], w: 460 }, 
   item1: { x, y: 170, cls: ['at:order.item[1]'] },
   qty: { x, y: 170, cls: ['at:order.item[1].qty'] },
   lit: { x, y: 170, cls: ['at:order.item[1].qty', 'lit:order.item[1].qty'] },
-  boxed: { x, y: 170, cls: ['at:order.item[1].qty', 'lit:order.item[1].qty', 'box:order.paid'] },
+  under: { x, y: 170, cls: ['at:order.item[1].qty', 'lit:order.item[1].qty', 'under:order.paid'] },
 } });
 
 Walk.page({
@@ -35,7 +35,7 @@ Walk.page({
   objects: {
     card,
     id: { piece: 'chip', label: 'id', value: 'A-1042', tone: 'a', ch: [1],
-      states: { made: { x: 420, y: 300 }, filed: { x: idIn.x, y: idIn.y - 22, s: 0.8, cls: ['no-label'] } } },
+      from: [-160, 0], states: { made: { x: 420, y: 300 }, filed: { x: idIn.x, y: idIn.y - 22, s: 0.8, cls: ['no-label'] } } },
     paid: { piece: 'text', text: 'paid', verdict: 'yes', ch: [1], states: { shown: { x: paidIn.x, y: paidIn.y + 6 } } },
     json: tree({ data: ORDER }, 560, 2),
     source: { piece: 'code', ch: [3], lines: PROTO.split('\n'), states: { shown: { x: 100, y: 200 } } },
@@ -50,16 +50,16 @@ Walk.page({
   },
   clicks: [
     { chapter: 1, caption: 'An example order, followed through every piece on this page.', object: 'card', state: 'shown' },
-    { chapter: 1, caption: 'A `chip` is one value that can travel.', object: 'id', state: 'made' },
-    { chapter: 1, object: 'id', state: 'filed' },
+    { chapter: 1, caption: 'A `chip` is one value, and `from` sets where it enters.', object: 'id', state: 'made' },
+    { chapter: 1, caption: 'It travels to the card field that names it.', object: 'id', state: 'filed' },
     { chapter: 1, caption: 'A `text` with a verdict shows yes or no.', object: 'paid', state: 'shown' },
 
     { chapter: 2, caption: 'A `tree` draws nested data, one row per field.', object: 'json', state: 'shown' },
     { chapter: 2, caption: 'A marker walks the rows by path.', object: 'json', state: 'item0' },
-    { chapter: 2, object: 'json', state: 'item1' },
-    { chapter: 2, object: 'json', state: 'qty' },
+    { chapter: 2, caption: 'It moves to the next item of a list.', object: 'json', state: 'item1' },
+    { chapter: 2, caption: 'It stops on one field inside that item.', object: 'json', state: 'qty' },
     { chapter: 2, caption: 'Lighting a row marks the value that matters.', object: 'json', state: 'lit' },
-    { chapter: 2, caption: 'A dashed box sets one row apart.', object: 'json', state: 'boxed' },
+    { chapter: 2, caption: 'An underline sets one row apart.', object: 'json', state: 'under' },
 
     { chapter: 3, caption: 'The same order written in protobuf text format.', object: 'source', state: 'shown' },
     { chapter: 3, caption: 'The `tree` piece reads that format too.', object: 'proto', state: 'shown' },

@@ -24,13 +24,13 @@
 .w-buckets.filled .hb-entry { opacity: 1; transform: none; }
 .w-buckets.filled .hb-link { opacity: 1; }
 .w-buckets.filled .hb-row.has-entries .hb-empty { opacity: 0; }
-.hb-row.is-faded { opacity: .18; }
+.hb-row.is-faded { opacity: var(--far); }
 .hb-mark { position: absolute; top: 0; height: 46px; line-height: 46px; font-family: var(--sans); font-size: 32px;
   font-weight: 700; opacity: 0; transition: opacity .4s var(--ease); }
 .hb-mark.is-no { color: var(--no); }
 .hb-mark.is-yes { color: var(--yes); }
 .hb-mark.on { opacity: 1; }
-.hb-mark.on.is-past { opacity: .35; }
+.hb-mark.on.is-past { opacity: var(--back); }
 .hb-end { position: absolute; top: 0; height: 46px; display: flex; align-items: center; gap: 10px; color: var(--ink);
   opacity: 0; transition: opacity .4s var(--ease); }
 .hb-end::before { content: ""; width: 38px; border-top: 1.5px solid var(--dim); }
@@ -117,7 +117,8 @@ Walk.piece('buckets', (el, o, page) => {
   };
 });
 
-const chip = (label, value, tone, states, ch, start) => ({ piece: 'chip', label, value, tone, states, ch, start });
+// A key comes in from the left, from whoever asks for it.
+const chip = (label, value, tone, states, ch, start, from) => ({ piece: 'chip', label, value, tone, states, ch, start, from });
 // One table per chapter, all in one place, so each lookup starts from a clean table.
 const table = (ch, start, extra) => ({ piece: 'buckets', fruit: FRUIT, ch: [ch], start, states: Object.assign({
   filled: { x: T.x, y: T.y, cls: ['filled'] }, focus: { x: T.x, y: T.y, cls: ['filled', 'focus:5'] } }, extra) });
@@ -133,25 +134,18 @@ Walk.page({
     'Only one bucket was searched',
     'The same steps in Python',
   ],
-  notes: [
-    'The table is an example: seven fruits with stock counts. The bucket each fruit sits in is real, computed with FNV-1a by values.py.',
-    'Follow one key all the way. Bytes, then one 32-bit number, then a remainder, then a short walk. Every number on screen is computed, not typed in.',
-    'A miss costs the same walk as a hit in the same bucket. The lookup can only say no after the whole bucket.',
-    'This is the point to land. The cost is the length of one bucket, which stays short while the table keeps enough buckets.',
-    'Each margin number is the click that showed that line. Readers can jump back with the link page.html#N.',
-  ],
   objects: {
     table1: table(1, undefined, { empty: { x: T.x, y: T.y } }),
 
     table2: table(2, 'filled', { no: at('no:5.0'), yes: at('no:5.0', 'yes:5.1') }),
-    figKey: chip('key', 'fig', 'a', { shown: { x: 100, y: 170 } }, [2]),
+    figKey: chip('key', 'fig', 'a', { shown: { x: 100, y: 170 } }, [2], undefined, [-140, 0]),
     figBytes: chip('UTF-8 bytes, hex', FIG.bytes, null, { shown: { x: 100, y: 280 } }, [2]),
     figHash: chip('FNV-1a, 32 bits', FIG.hash, null, { shown: { x: 100, y: 390 } }, [2]),
     figBucket: chip('hash % 8', String(FIG.bucket), 'c', { shown: { x: 100, y: 500 }, atBucket: chipAt(FIG.bucket) }, [2]),
     figValue: chip('count', '4', 'b', { inside: { x: entryX(1) + 96, y: rowY(5) - 30, o: 0 }, out: { x: 100, y: 500 } }, [2], 'inside'),
 
     table3: table(3, 'filled', { no1: at('no:5.0'), no2: at('no:5.0', 'no:5.1'), end: at('no:5.0', 'no:5.1', 'end:5') }),
-    pearKey: chip('key', 'pear', 'a', { shown: { x: 100, y: 170 } }, [3]),
+    pearKey: chip('key', 'pear', 'a', { shown: { x: 100, y: 170 } }, [3], undefined, [-140, 0]),
     pearHash: chip('FNV-1a, 32 bits', PEAR.hash, null, { shown: { x: 100, y: 280 } }, [3]),
     pearBucket: chip('hash % 8', String(PEAR.bucket), 'c', { made: { x: 100, y: 390, o: 0 }, atBucket: chipAt(PEAR.bucket) }, [3], 'made'),
 
@@ -161,41 +155,46 @@ Walk.page({
     code: { piece: 'code', ch: [5], lines: [
       ['', 'def lookup(buckets, key):'],
       ['', '    h = 2166136261'],
-      ['4', '    for b in key.encode():'],
-      ['5', '        h = (h ^ b) * 16777619 % 2**32'],
-      ['6', '    bucket = buckets[h % 8]'],
-      ['9', '    for k, v in bucket:'],
-      ['10', '        if k == key:'],
-      ['11', '            return v'],
-      ['18', '    return None'],
+      ['6', '    for b in key.encode():'],
+      ['7', '        h = (h ^ b) * 16777619 % 2**32'],
+      ['8', '    bucket = buckets[h % 8]'],
+      ['11', '    for k, v in bucket:'],
+      ['12', '        if k == key:'],
+      ['13', '            return v'],
+      ['21', '    return None'],
     ], states: { shown: { x: 330, y: 200, cls: ['marks'] }, hash: { x: 330, y: 200, cls: ['lit:2-5'] },
                  walk: { x: 330, y: 200, cls: ['lit:6-8'] }, miss: { x: 330, y: 200, cls: ['lit:9'] } } },
   },
   clicks: [
+    { chapter: 1, card: true },
     { chapter: 1, caption: 'A hash table with eight buckets, numbered 0 to 7, all empty.', object: 'table1', state: 'empty' },
     { chapter: 1, caption: 'Each fruit is stored in bucket number hash(fruit) % 8.', object: 'table1', state: 'filled', settle: 1900 },
 
+    { chapter: 2, card: true },
     { chapter: 2, caption: 'Look up `fig` to get its stock count.', object: 'figKey', state: 'shown' },
     { chapter: 2, caption: 'The hash function reads bytes, and `fig` in UTF-8 is three bytes.', object: 'figBytes', state: 'shown' },
     { chapter: 2, caption: 'FNV-1a hashes the three bytes into one 32-bit number.', object: 'figHash', state: 'shown' },
     { chapter: 2, caption: 'The bucket number is the hash modulo 8, the number of buckets.', object: 'figBucket', state: 'shown' },
-    { chapter: 2, object: 'figBucket', state: 'atBucket' },
-    { chapter: 2, caption: '`fig` can only be in bucket 5, so the others are skipped.', object: 'table2', state: 'focus' },
-    { chapter: 2, caption: 'The first key in bucket 5 is `mango`, not `fig`.', object: 'table2', state: 'no', with: ['figKey'] },
-    { chapter: 2, object: 'table2', state: 'yes', with: ['figKey'] },
-    { chapter: 2, caption: '`fig` matches, so the lookup returns the count stored with it.', object: 'figValue', state: 'out' },
+    { chapter: 2, caption: 'So the lookup goes to bucket 5.', object: 'figBucket', state: 'atBucket' },
+    { chapter: 2, caption: '`fig` can only be in bucket 5, so the others are skipped.', object: 'table2', state: 'focus', part: '[data-bucket="5"]' },
+    { chapter: 2, caption: 'The first key in bucket 5 is `mango`, not `fig`.', object: 'table2', state: 'no', part: '[data-entry="5.0"]' },
+    { chapter: 2, caption: 'The second key is `fig`, a match.', object: 'table2', state: 'yes', part: '[data-entry="5.1"]' },
+    { chapter: 2, caption: 'The lookup returns the count stored with `fig`.', object: 'figValue', state: 'out' },
 
+    { chapter: 3, card: true },
     { chapter: 3, caption: 'Now look up `pear`, a key that was never stored.', object: 'pearKey', state: 'shown' },
     { chapter: 3, caption: 'FNV-1a hashes `pear` the same way, to a different number.', object: 'pearHash', state: 'shown' },
     { chapter: 3, caption: 'That number modulo 8 is also 5, the same bucket as `fig`.', object: 'pearBucket', state: 'atBucket' },
-    { chapter: 3, object: 'table3', state: 'focus' },
-    { chapter: 3, caption: '`mango` is not `pear`.', object: 'table3', state: 'no1', with: ['pearKey'] },
-    { chapter: 3, caption: '`fig` is not `pear`.', object: 'table3', state: 'no2', with: ['pearKey'] },
-    { chapter: 3, caption: 'Bucket 5 has no more keys, so `pear` is not stored.', object: 'table3', state: 'end' },
+    { chapter: 3, caption: 'Again only bucket 5 is searched.', object: 'table3', state: 'focus', part: '[data-bucket="5"]' },
+    { chapter: 3, caption: '`mango` is not `pear`.', object: 'table3', state: 'no1', part: '[data-entry="5.0"]' },
+    { chapter: 3, caption: '`fig` is not `pear`.', object: 'table3', state: 'no2', part: '[data-entry="5.1"]' },
+    { chapter: 3, caption: 'Bucket 5 has no more keys, so `pear` is not stored.', object: 'table3', state: 'end', part: '[data-bucket="5"]' },
 
-    { chapter: 4, caption: 'Both lookups searched bucket 5 and no other bucket.', object: 'table4', state: 'focus' },
+    { chapter: 4, card: true },
+    { chapter: 4, caption: 'Both lookups searched bucket 5 and no other bucket.', object: 'table4', state: 'focus', part: '[data-bucket="5"]' },
     { chapter: 4, caption: "A lookup's cost is the number of keys in one bucket.", object: 'tally', state: 'shown' },
 
+    { chapter: 5, card: true },
     { chapter: 5, caption: 'Each margin number is the click that showed that step.', object: 'code', state: 'shown' },
     { chapter: 5, caption: 'These lines compute the FNV-1a hash and pick the bucket.', object: 'code', state: 'hash' },
     { chapter: 5, caption: 'This loop compares `key` with each key in the bucket.', object: 'code', state: 'walk' },

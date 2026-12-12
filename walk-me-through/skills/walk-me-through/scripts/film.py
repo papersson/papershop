@@ -202,7 +202,7 @@ def _key(i=0):
 def voices():
     """One sound per kind of change, each with one meaning (after Kit Langton's effect.institute):
     tick, a thing arrives; tap, a thing already there changes; glide, a thing travels; yes and no, a
-    verdict lands; ring, a part is singled out; wipe, the stage clears; turn, a new chapter; key, a
+    verdict lands; underline, a part is singled out; wipe, the stage clears; turn, a new chapter; key, a
     letter of the line. Synthesized and seeded, so every render is the same; levels sit well under
     a voice would, since the film has none to sit under."""
     knock = _knock
@@ -213,7 +213,7 @@ def voices():
         "yes": _level(_seq((0, _note(659.25, 0.35)), (0.09, _note(987.77, 0.45, decay=0.12))), -23),
         "no": _level(_seq((0, _note(233.08, 0.35, decay=0.1, partials=((1, 1), (3, .3), (5, .1)))),
                            (0.11, _note(185.0, 0.5, decay=0.14, partials=((1, 1), (3, .3), (5, .1))))), -23),
-        "ring": _level(_note(1567.98, 0.9, attack=0.006, decay=0.25, partials=((1, 1), (2.76, .3))), -28),
+        "underline": _level(_note(1567.98, 0.9, attack=0.006, decay=0.25, partials=((1, 1), (2.76, .3))), -28),
         "wipe": _level(_noise(0.35, 5, lambda x: 3500 * (1 - x) + 300, lambda x: math.sin(math.pi * min(1, x * 1.3)) ** 2), -30),
         "turn": _level(_seq((0, _note(523.25, 0.4, decay=0.1)), (0.08, _note(659.25, 0.4, decay=0.1)),
                             (0.16, _note(783.99, 0.6, decay=0.16))), -27),
@@ -221,7 +221,7 @@ def voices():
     }
 
 
-LEVELS = {"none": set(), "events": {"tick", "tap", "glide", "yes", "no", "ring", "wipe", "turn"}}
+LEVELS = {"none": set(), "events": {"tick", "tap", "glide", "yes", "no", "underline", "wipe", "turn"}}
 LEVELS["all"] = LEVELS["events"] | {"key"}
 
 

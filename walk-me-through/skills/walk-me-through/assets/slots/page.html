@@ -20,10 +20,6 @@ Walk.page({
   title: 'How a cache skips repeat work',
   cover: 'A cache answers a repeated call without doing the work again.',
   chapters: ['A slow function', 'The same function with a cache'],
-  notes: [
-    'time.sleep(2) stands in for a slow lookup, and the prices are an example. The timings are measured by values.py.',
-    'functools.cache keeps each answer under the call\'s arguments. A new argument still does the work once.',
-  ],
   objects: {
     code: { piece: 'code', lines: [
       { id: 'deco', text: '@cache', hidden: true },
@@ -53,7 +49,7 @@ Walk.page({
     { chapter: 1, caption: 'It waits the same 2.0 seconds, doing the work twice.', object: 'code', state: 'slow2', on: 'waits' },
 
     { chapter: 2, caption: 'Now add `@cache` above the function.', object: 'code', state: 'cached', on: 'cache' },
-    { chapter: 2, caption: 'The cache starts empty.', object: 'store', state: 'empty', with: ['cacheTitle'] },
+    { chapter: 2, caption: 'The cache starts empty.', object: 'store', state: 'empty' },
     { chapter: 2, caption: 'The first call with `tea` still waits 2.0 seconds.', object: 'code', state: 'miss', on: 'waits' },
     { chapter: 2, caption: 'Its answer is stored under the argument `tea`.', object: 'store', state: 'tea', on: 'stored' },
     { chapter: 2, caption: 'The next call with `tea` returns the stored answer in 0.0 seconds.', object: 'code', state: 'hit', on: 'returns' },

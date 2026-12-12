@@ -13,11 +13,13 @@ one line per problem, exiting 1 on any:
 
 - a click that changes no object, or more than one (a `clear` may hide many and change nothing else)
 - a click whose named object is not the one that changed
-- a caption over 12 words, with two sentences, a question, a dash or a semicolon, or too wide for
-  one line
-- text that overlaps other text, runs off the stage, or sits in the caption band
-- a highlight selector that matches nothing, or points at something hidden
-- more than one thing at full ink, or more than two at the second tone (`with` can cause this)
+- a click with no caption (a card and a clear are the exceptions)
+- a caption over 12 words, with two sentences, a question, a dash or a semicolon
+- three or more words on the stage that the caption repeats
+- text that overlaps other text, the caption included, or runs off the stage
+- a `part` selector that matches nothing, or points at something hidden
+- a card that changes an object
+- more than one thing at full ink
 - a subject under 0.2% of the stage, too small to find at a glance
 - a subject more than 480 px from the last one, in the same chapter, that did not travel there
 - text under 20 px on the stage, or a label (a chip's name, a card's title or field) over four words
@@ -26,9 +28,10 @@ one line per problem, exiting 1 on any:
 - a page error: an unknown object or state, a bad tree path, a script error
 - drift from the approved `clicks.json`: a different number of clicks, chapter titles, a caption,
   an object or a state
-- prose anywhere on the stage (titles, captions, labels, notes) with a dash or a semicolon
+- prose anywhere on the stage (titles, captions, labels) with a dash or a semicolon
 
-A note about placeholders left does not fail the check, but a page with placeholders is not done.
+Two notes do not fail the check. Placeholders left: a page with placeholders is not done. A caption
+that found no room beside its subject and fell to the bottom of the stage: make room for it.
 
 The checker sees text boxes and tones, not meaning. It cannot see a crowded picture, a bright thing
 that is not the point, or a caption that does not match its picture. That is checks 2 and 3.
@@ -41,20 +44,29 @@ python3 -I scripts/shoot.py OUT_DIR --out shots --mid 3,8 --strip
 
 This writes every click finished at the three sizes, the chosen clicks frozen mid-motion,
 `strip.png` (every click as a small multiple, with its caption) and `captions.md`. Open every image
-yourself (the strip first, for the whole argument at a glance) and look for what a script cannot
-see:
+yourself, the cover and the cards too (the strip first, for the whole argument at a glance), and
+look for what a script cannot see:
 
+- a screen that someone opening it cold would not understand: a thing with no name, a caption that
+  assumes the click before
+- a caption far from its subject, or a stage that has only piled up, with the newest thing wherever
+  room was left
+- a thing drawn as a box with a word in it that has a shape of its own, or drawn outside the thing
+  it belongs to
+- a frame that is top-heavy or lopsided, with the subject small in a corner
 - more than one thing moving in a mid shot
 - a click where you cannot say in a word where the eye should be
 - a quiet thing that still competes, or a bright thing that is not the point
-- a ring, if any, framing empty space, missing the change, or covering a neighbour
+- an underline, if any, missing the change, and any ring, box, plate or glow used to point
+- a thing entering from a side that says something false about where it comes from
 - a crowded or boxy picture: containers where nothing is contained, words in boxes instead of data
 - a label that explains (it belongs in the caption)
 - a caption that does not match its picture, or repeats it
 - a number that differs from the script that computed it
 
 Then be the hostile tester for a minute in a real browser: resize the window, press Back after a
-glide, open `page.html#7` fresh, turn on reduced motion, press C and N.
+glide, open `page.html#7` fresh, turn on reduced motion. Watch a few clicks move: the shots show
+where things settle, not how they got there.
 
 ## 3. An attention reviewer finds one place to look on every click
 
@@ -86,5 +98,5 @@ run all four checks again.
 
 ## Then open it
 
-Open the page for the reader (`page.html`, from disk, no server) and tell them the keys in one
-line: arrows or a click to move, C hides captions, N shows notes, `#N` links to a click.
+Open the page for the reader (`page.html`, from disk, no server) and tell them in one line that
+arrows or a click move and `#N` links to a click.

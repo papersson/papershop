@@ -5,10 +5,11 @@
 
 Loads OUT_DIR/page.html?check in headless Chrome at 2000x1150, 1440x900 and 1280x720, reads the
 report the engine writes, and prints one line per problem: a click that changes no object or more
-than one, a caption over budget or with two sentences, text that overlaps other text or leaves the
-stage, a ring that points at nothing, a stage that does not fit the window, and a page that has
-drifted from its approved click list (OUT_DIR/clicks.json). Exits 1 on any problem. Prints nothing
-for a page that is done; a note (placeholders left) does not fail the check.
+than one, a click with no caption, a caption over budget or with two sentences, words on the stage
+that repeat the caption, text that overlaps other text or leaves the stage, a part that points at
+nothing, a stage that does not fit the window, and a page that has drifted from its approved click
+list (OUT_DIR/clicks.json). Exits 1 on any problem. Prints nothing for a page that is done; a note
+(placeholders left, a caption that found no room beside its subject) does not fail the check.
 """
 import argparse
 import sys
@@ -19,7 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pagelib  # noqa: E402
 
 
-CAPTION_WIDTH = 1400  # the caption line: the stage's width less 100px each side
 TEXT_FLOOR = 20       # stage px: about 18 px in a 1440-wide window, the smallest a reader reads at a glance
 LABEL_WORDS = 4       # a label names a thing; a fifth word starts explaining it
 FAR_JUMP = 480        # stage px between one subject and the next, 30% of the stage's width
@@ -42,8 +42,6 @@ def attention_problems(frames):
             continue
         if len(f["lit"]) > 1:
             out.append(f"{where} has {len(f['lit'])} things at full ink ({', '.join(f['lit'])}): one subject per click")
-        if len(f["second"]) > 2:
-            out.append(f"{where} has {len(f['second'])} things at the second tone ({', '.join(f['second'])}): at most two")
         box = f.get("subjectBox")
         if box:
             share = box["w"] * box["h"] / (1600 * 900)
@@ -81,6 +79,10 @@ def size_problems(rep, size):
         if n == 0:
             continue
         where = f"click {n}"
+        if f.get("card"):
+            if f["changed"]:
+                out.append(f"{where} is a card but also changes {', '.join(f['changed'])}")
+            continue
         if f["clear"]:
             if not f["hidden"]:
                 out.append(f"{where} is a clear that hides nothing")
@@ -92,17 +94,21 @@ def size_problems(rep, size):
             out.append(f"{where} changes {len(f['changed'])} objects ({', '.join(f['changed'])}): one change per click")
         elif f["changed"] != [f["object"]]:
             out.append(f"{where} names '{f['object']}' but '{f['changed'][0]}' is what changed")
+        if not f["caption"] and not f["clear"]:
+            out.append(f"{where} has no caption: every click says in one line what its change means")
         out += [f"{where} {p}" for p in pagelib.caption_problems(f["caption"], f.get("predict", False))]
-        if f.get("captionWidth", 0) > CAPTION_WIDTH:
-            out.append(f"{where} caption is {f['captionWidth']}px wide, more than one line ({CAPTION_WIDTH}px); shorten it")
-        ring = f.get("ring")
-        if ring and not ring["found"]:
-            out.append(f"{where} highlight '{ring['selector']}' matches nothing")
-        elif ring and not ring["visible"]:
-            out.append(f"{where} highlight points at something hidden")
+        said = pagelib.plain(f["caption"])
+        for text in dict.fromkeys(f.get("says", [])):
+            if said and pagelib.plain(text) in said:
+                out.append(f"{where} the stage says \"{text[:50]}\" and so does the caption: say it once, "
+                           "a name on the thing or the meaning in the caption")
+        part = f.get("part")
+        if part and not part["found"]:
+            out.append(f"{where} part '{part['selector']}' matches nothing")
+        elif part and not part["visible"]:
+            out.append(f"{where} part points at something hidden")
         out += [f"{where} text overlaps: {o}" for o in f["overlaps"]]
         out += [f"{where} text runs outside the stage: {o}" for o in f["outside"]]
-        out += [f"{where} object text sits in the caption band: {o}" for o in f["band"]]
     return out + attention_problems(rep["frames"])
 
 
@@ -124,6 +130,8 @@ def page_problems(rep, out_dir):
         if spec.get("chapters") != rep.get("chapters"):
             out.append("the chapter titles differ from the approved list (clicks.json)")
         for c, f in zip(clicks, frames):
+            if bool(c.get("card")) != bool(f.get("card")):
+                out.append(f"click {f['n']} is {'a' if f.get('card') else 'not a'} card, and the approved list says otherwise")
             if (c.get("caption") or "") != (f["caption"] or ""):
                 out.append(f"click {f['n']} caption differs from the approved list: '{f['caption']}' vs '{c.get('caption', '')}'")
             if c.get("chapter") != f["chapter"]:
@@ -160,6 +168,12 @@ def main():
         print(line)
     if good and good.get("placeholders"):
         print(f"note: {good['placeholders']} placeholders left to replace", file=sys.stderr)
+    for size, rep in zip(sizes, reports):
+        low = [str(f["n"]) for f in rep.get("frames", []) if f.get("captionPlace") == "bottom"]
+        if low:
+            print(f"note: at {size[0]}x{size[1]} the caption of click {', '.join(low)} found no room beside its subject "
+                  "and sits at the bottom of the stage", file=sys.stderr)
+            break
     sys.exit(1 if lines else 0)
 
 

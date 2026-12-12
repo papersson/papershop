@@ -8,14 +8,11 @@
     "Only one bucket was searched",
     "The same steps in Python"
   ],
-  "notes": [
-    "The table is an example: seven fruits with stock counts. The bucket each fruit sits in is real, computed with FNV-1a by values.py.",
-    "Follow one key all the way. Bytes, then one 32-bit number, then a remainder, then a short walk. Every number on screen is computed, not typed in.",
-    "A miss costs the same walk as a hit in the same bucket. The lookup can only say no after the whole bucket.",
-    "This is the point to land. The cost is the length of one bucket, which stays short while the table keeps enough buckets.",
-    "Each margin number is the click that showed that line. Readers can jump back with the link page.html#N."
-  ],
   "clicks": [
+    {
+      "chapter": 1,
+      "card": true
+    },
     {
       "chapter": 1,
       "change": "Eight empty buckets appear, numbered 0 to 7",
@@ -29,6 +26,10 @@
       "caption": "Each fruit is stored in bucket number hash(fruit) % 8.",
       "object": "table1",
       "state": "filled"
+    },
+    {
+      "chapter": 2,
+      "card": true
     },
     {
       "chapter": 2,
@@ -62,7 +63,8 @@
       "chapter": 2,
       "change": "The remainder glides across to bucket 5",
       "object": "figBucket",
-      "state": "atBucket"
+      "state": "atBucket",
+      "caption": "So the lookup goes to bucket 5."
     },
     {
       "chapter": 2,
@@ -82,14 +84,19 @@
       "chapter": 2,
       "change": "A tick appears beside fig, the second entry",
       "object": "table2",
-      "state": "yes"
+      "state": "yes",
+      "caption": "The second key is `fig`, a match."
     },
     {
       "chapter": 2,
       "change": "Fig's count, 4, glides out of the table into the empty slot at the left",
-      "caption": "`fig` matches, so the lookup returns the count stored with it.",
+      "caption": "The lookup returns the count stored with `fig`.",
       "object": "figValue",
       "state": "out"
+    },
+    {
+      "chapter": 3,
+      "card": true
     },
     {
       "chapter": 3,
@@ -116,7 +123,8 @@
       "chapter": 3,
       "change": "Every bucket but 5 fades",
       "object": "table3",
-      "state": "focus"
+      "state": "focus",
+      "caption": "Again only bucket 5 is searched."
     },
     {
       "chapter": 3,
@@ -141,6 +149,10 @@
     },
     {
       "chapter": 4,
+      "card": true
+    },
+    {
+      "chapter": 4,
       "change": "Every bucket but 5 fades",
       "caption": "Both lookups searched bucket 5 and no other bucket.",
       "object": "table4",
@@ -152,6 +164,10 @@
       "caption": "A lookup's cost is the number of keys in one bucket.",
       "object": "tally",
       "state": "shown"
+    },
+    {
+      "chapter": 5,
+      "card": true
     },
     {
       "chapter": 5,

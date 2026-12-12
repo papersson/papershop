@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Check what claude.ai's marketplace sync checks, so a push doesn't sync with warnings.
+
+claude.ai shows a plugin's marketplace.json description, or plugin.json's where the entry has none,
+and warns when the one it shows is over 500 characters (on 12 Dec 2026 it warned for elicit, with no
+entry description and 1,265 in plugin.json, and walk-me-through, 521 in its entry, but not for
+correctness, whose 572 in plugin.json sits behind a 316-character entry). The two version fields must also agree
+(CLAUDE.md, "Releasing a plugin").
+"""
+import json
+import sys
+from pathlib import Path
+
+LIMIT = 500
+root = Path(__file__).resolve().parent.parent
+market = json.loads((root / ".claude-plugin/marketplace.json").read_text())
+problems = []
+for entry in market["plugins"]:
+    name = entry["name"]
+    manifest = json.loads((root / entry["source"] / ".claude-plugin/plugin.json").read_text())
+    where = "marketplace.json" if "description" in entry else "plugin.json"
+    desc = entry.get("description", manifest.get("description", ""))
+    if len(desc) > LIMIT:
+        problems.append(f"{name}: the {where} description claude.ai shows is {len(desc)} characters, over {LIMIT}")
+    if entry.get("version") != manifest.get("version"):
+        problems.append(f"{name}: marketplace.json says {entry.get('version')}, plugin.json {manifest.get('version')}")
+for p in problems:
+    print(p)
+if problems:
+    sys.exit(1)
+print(f"{len(market['plugins'])} plugins agree, every shown description within {LIMIT} characters")

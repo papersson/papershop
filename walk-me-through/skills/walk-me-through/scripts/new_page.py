@@ -4,9 +4,9 @@
     python3 -I scripts/new_page.py clicks.json --markdown     # print and lint the list
     python3 -I scripts/new_page.py clicks.json OUT_DIR        # build OUT_DIR/page.html
 
---markdown prints the list as the reader will follow it, then one line per problem: a caption over
-12 words or with two sentences, a dash or semicolon, a chapter number out of range, a click that
-does not say what changes. It exits 1 when there are problems.
+--markdown prints the list as the reader will follow it, then one line per problem: a click with no
+caption, a caption over 12 words or with two sentences, a dash or semicolon, a chapter number out
+of range, a click that does not say what changes. It exits 1 when there are problems.
 
 Building refuses a list with problems. It writes page.html, its own copy of walk.js and walk.css,
 and the approved clicks.json that check.py holds the page to. Every click starts as a dim
@@ -49,6 +49,10 @@ def starter(spec):
     for n, c in enumerate(spec["clicks"], 1):
         ch = c["chapter"]
         click = {"chapter": ch}
+        if c.get("card"):
+            click["card"] = True
+            clicks.append(click)
+            continue
         if c.get("caption"):
             click["caption"] = c["caption"]
         if c.get("clear"):
@@ -67,8 +71,6 @@ def starter(spec):
     page = {"title": spec["title"], "chapters": spec["chapters"], "objects": objects, "clicks": clicks}
     if spec.get("cover"):
         page["cover"] = spec["cover"]
-    if spec.get("notes"):
-        page["notes"] = spec["notes"]
     return page
 
 

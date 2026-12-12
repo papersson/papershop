@@ -268,6 +268,8 @@ through the list in order. The wildcard always runs last.
 
 1. **Data integrity.** Invariants on stored state, write ordering, constraints that must hold
    across records or across stores, ways data can be lost or corrupted under concurrent access.
+   Conservation laws in particular: a total no operation may change (money, stock, quota), which
+   lost updates break without any single record looking wrong.
 2. **Concurrency.** Shared mutable state, read-then-write sequences that something can interleave,
    lock ordering, atomicity that is assumed but not enforced.
 3. **Failure recovery.** Operations cut short by a crash, restart correctness, retries, recovery
@@ -282,6 +284,7 @@ through the list in order. The wildcard always runs last.
    migrations and upgrades under traffic.
 9. **Idempotency and replay.** Duplicate delivery, at-least-once processing, an operation applied
    twice, a message about an older state arriving late.
+   Whether a rejected request's key is kept, so that a retry gets the first answer.
 10. **Version compatibility.** What happens when the deployed version of a component differs from
     the source you are reading, or two versions run side by side.
 11. **Wildcard.** Told only what the other ten cover, look for what they will all miss: a property

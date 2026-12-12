@@ -20,6 +20,7 @@ user's agreement.
 | which operation is legal in which state | yes, with typestate | define the operation only on the state where it is legal |
 | a predicate on one value (non-empty, positive, well-formed) | partly: checked once at run time, then carried by the type | an abstract type with a smart constructor |
 | a relation between run-time values (this version is newer than that one) | only with refinement or dependent types | confine the check to one constructor, and keep the property |
+| a predicate on state another process can change (the sender can cover the amount, the account exists, the key is free) | no: a type proves it only for the value this process read | make the check and the write one atomic step in the store, and keep the property |
 | agreement between two stores or two services | no | keep the property; consider deriving one from the other |
 | what happens over time (never changes, eventually happens) | no, beyond what typestate gives | keep the property |
 | interleavings of concurrent operations | no | keep the property; fix with atomicity, not types |
@@ -41,6 +42,7 @@ construction").
 | **Linear or affine types** (ownership, move semantics) | using a value twice; using it after it was handed on | available in few languages |
 | **Effect types or capability passing**: dependencies appear in the function's signature | a handler acquiring a dependency nobody noticed; a test missing a seam | says what may be touched, not that it is used correctly |
 | **Derived data**: compute one store from another instead of writing both | two copies disagreeing; a half-finished double write | a design choice, not a type; trades inconsistency for staleness |
+| **Atomic check-and-write in the store**: a conditional update (`UPDATE … WHERE balance >= $1`), row locks held from read to commit and taken in a fixed order, a unique key on an idempotency key | time of check to time of use across processes; lost updates; a retry applied twice | a `CHECK` constraint is not one: like a type, it sees one row, and lost updates can break a total without any row failing it |
 
 ## Steps
 
@@ -64,3 +66,5 @@ construction").
 Types check the shape of data and the signatures of functions. They do not check that two stores
 agree, that a message arrived in order, or that a dependency behaves. Most of the defects this
 skill hunts live there, so a design fix reduces the catalog; it does not replace the workload.
+A rule about shared state, such as enough funds, ends in the store whatever the language: the
+richest type can carry evidence that the check ran under the store's locks, never the check itself.
