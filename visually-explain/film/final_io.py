@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -551,11 +552,22 @@ def max_round_num(final_dir: Path) -> int:
     return highest
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace a published file only after closing its complete sibling."""
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False)
+    try:
+        with tmp:
+            tmp.write(text)
+        os.replace(tmp.name, path)
+    except OSError:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
+
+
 def write_final_cut(final_dir: Path, video: Path) -> Path:
     """Record the resolved final `film.mp4` path in `DIR/final/final.txt`."""
     path = final_dir / "final.txt"
-    remove_path(path)
-    path.write_text(f"{video.resolve()}\n", encoding="utf-8")
+    atomic_write_text(path, f"{video.resolve()}\n")
     return path
 
 

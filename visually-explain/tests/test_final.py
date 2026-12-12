@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from collections.abc import Callable, Sequence
@@ -1408,14 +1409,14 @@ def test_teachback_report_directory(completed_detail: Path) -> None:
 def test_teachback_cleanup_failure(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = completed_detail / "final"
     old = (root / "final.txt").read_text()
-    remove = final.remove_path
+    rename = Path.rename
 
-    def protected(path: Path) -> None:
+    def protected(path: Path, target: Path) -> Path:
         if path == root / "teach-back":
             raise PermissionError(path)
-        remove(path)
+        return rename(path, target)
 
-    monkeypatch.setattr(final, "remove_path", protected)
+    monkeypatch.setattr(Path, "rename", protected)
     with pytest.raises(SystemExit) as exc:
         final.note(completed_detail, "Slow down.")
     assert str(exc.value) == f"teach-back: cannot remove {root / 'teach-back'}"
@@ -1479,6 +1480,7 @@ def test_codex_stdin_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
         return 0, "", "", False
 
     monkeypatch.setattr(final, "run_proc", fake_run)
+    (tmp_path / "film.mp4").touch()
     final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=tmp_path / "film.mp4")
 
 
@@ -1508,9 +1510,11 @@ def _record_reviews(monkeypatch: pytest.MonkeyPatch, executable: str, notes: str
             assert "video viewing tool" in prompt and "whole cut with sound" in prompt
             assert "sample densely wherever anything moves" in prompt.lower()
             if executable == "codex":
-                assert argv[argv.index("-m") + 1] == "gpt-6.3-astra"
-                assert argv.count("-i") == 1
-                assert argv[argv.index("-i"):] == ["-i", video, "-C", str(cwd), "-"]
+                assert argv == [
+                    "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
+                    "-c", "notify=[]", "-c", 'approval_policy="never"',
+                    "-m", "gpt-6.3-astra", "-i", video, "-C", str(cwd), "-",
+                ]
                 reviews.append((cwd.name, (cwd / video).read_bytes()))
                 assert stdin_text == prompt and prompt not in argv
                 assert prompt.endswith(final.FAMILIES["gpt"].watch_postscript)
@@ -1730,3 +1734,155 @@ def test_real_lint_and_render_on_fixture(tmp_path: Path, monkeypatch: pytest.Mon
     sheet_out = tmp_path / "sheet-a.png"
     assert final.make_sheet(film_dir, sheet_out) is True
     assert sheet_out.read_bytes().startswith(PNG_MAGIC)
+
+
+@pytest.mark.parametrize("failure", ["exit", "timeout", "missing", "malformed"])
+def test_director_failed_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    _seed_detail_dir(tmp_path)
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        if failure == "malformed":
+            (cwd / "notes.md").write_text("Notes: many")
+        return int(failure == "exit"), "", "", failure == "timeout"
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    with pytest.raises((SystemExit, final.FamilyFailed)):
+        final.detail(tmp_path, "b")
+    rows = (tmp_path / "final/rounds.md").read_text()
+    assert rows.count("| 1 | director | 0 | director failed |") == 1
+    assert not (tmp_path / "final/final.txt").exists()
+
+
+@pytest.mark.parametrize("failure", ["replace", "report"])
+def test_teachback_publication_failure(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    root = completed_detail / "final"
+    pointer = root / "final.txt"
+    report = root / "teach-back.md"
+    old = {p: p.read_bytes() for p in (pointer, report, root / "teach-back/film.mp4")}
+    replace = final_io.os.replace
+    unlink = Path.unlink
+
+    def blocked_replace(src, dst):
+        if dst == pointer:
+            assert Path(src).parent == root
+            assert Path(src).read_bytes() != old[pointer]
+            assert report.read_bytes() == old[report]
+            raise PermissionError(pointer)
+        return replace(src, dst)
+
+    def blocked_unlink(path, *args, **kwargs):
+        if path == report:
+            assert pointer.read_bytes() != old[pointer]
+            raise PermissionError(report)
+        return unlink(path, *args, **kwargs)
+
+    if failure == "replace":
+        monkeypatch.setattr(final_io.os, "replace", blocked_replace)
+    else:
+        monkeypatch.setattr(Path, "unlink", blocked_unlink)
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Slow down.")
+    assert str(pointer if failure == "replace" else report) in str(exc.value)
+    assert len(str(exc.value).splitlines()) == 1
+    assert all(p.read_bytes() == data for p, data in old.items())
+
+
+def test_director_missing_video(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_detail_dir(tmp_path)
+
+    def disappear(film, out):
+        (film / "film.mp4").unlink()
+        return False
+
+    monkeypatch.setattr(final, "make_sheet", disappear)
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("missing video sent"))
+    with pytest.raises(SystemExit, match="previous/film/film.mp4"):
+        final.detail(tmp_path, "b")
+    assert not (tmp_path / "final/final.txt").exists()
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_teachback_copy_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raises: bool) -> None:
+    def failed_copy(src, dst):
+        if raises:
+            raise OSError("copy failed")
+        return False
+
+    monkeypatch.setattr(final, "copy_regular_file", failed_copy)
+    monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("missing video sent"))
+    with pytest.raises(SystemExit, match="cannot copy .*film.mp4"):
+        final._run_teachback(tmp_path, tmp_path / "film.mp4", "idea", final.FAMILIES["gpt"])
+
+
+def test_codex_relative_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = Path("cut")
+    folder.mkdir()
+    video = folder / "film.mp4"
+    video.touch()
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        assert cwd == folder.resolve() == Path(argv[argv.index("-C") + 1])
+        assert cwd / argv[argv.index("-i") + 1] == video.resolve()
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    final.write(final.FAMILIES["gpt"], "Watch", folder, video=video)
+
+
+def test_director_commands_repaired_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_detail_dir(tmp_path)
+    attempts = []
+
+    def render(folder):
+        attempts.append(folder)
+        return (1, "failed") if len(attempts) == 1 else _tagged_render(folder)
+
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=render))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    reviews = _record_reviews(monkeypatch, "codex", "Notes: 1\n\n1. [TASTE 4.1] Slow down.\n")
+    assert final.detail(tmp_path, "b", rounds=1) == 0
+    assert attempts == [tmp_path / "final/round1/film"] * 2
+    assert reviews == [
+        ("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"video-round1"),
+    ]
+
+
+def test_director_commands_without_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_detail_dir(tmp_path)
+    monkeypatch.setattr(final, "make_sheet", lambda *_: False)
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    reviews = _record_reviews(monkeypatch, "codex", "Notes: 0\n")
+    assert final.detail(tmp_path, "b") == 0
+    assert not (tmp_path / "final/round1/previous/sheet.png").exists()
+    assert reviews == [("round1", b"sketch-b-video"), ("teach-back", b"sketch-b-video")]
+
+
+def test_detail_prompt_contract() -> None:
+    prompt = final._prompt("detail", his_notes="", premise="", spine="", watch="", output="notes.md")
+    assert "write ONLY what **must** be fixed" in prompt
+    assert "Line 1 MUST be `Notes: N`, where `N` is the exact integer count of notes" in prompt
+    assert "When nothing must be fixed, write ONLY the single line:\n  `Notes: 0`\n  and nothing else." in prompt
+    assert "leave one blank line after `Notes: N`, then\n  write exactly `N` numbered notes" in prompt
+    assert not re.search(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:notes?|suggestions?)\b",
+                         prompt, re.I)
+
+
+def test_teachback_report_write_failure(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    report = root / "teach-back.md"
+    replace = final_io.os.replace
+
+    def blocked(src, dst):
+        if dst == report:
+            raise OSError("disk full")
+        return replace(src, dst)
+
+    monkeypatch.setattr(final_io.os, "replace", blocked)
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Slow down.")
+    assert str(exc.value) == f"teach-back: cannot write {report}"
+    assert (root / "final.txt").read_text().strip() == str(root / "round2/film/film.mp4")
+    assert not report.exists()

@@ -52,15 +52,17 @@ import argparse
 import re
 import shutil
 import stat
+import tempfile
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
-    append_his_note, append_round_record, clear_or_archive, copy_reference, copy_regular_file,
+    append_his_note, append_round_record, atomic_write_text, clear_or_archive, copy_reference, copy_regular_file,
     copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, max_round_num,
     parse_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
     read_premise, record_pick, remove_path, restore_rollback, run_proc, save_rollback, say,
@@ -179,9 +181,12 @@ def _family(name: str) -> Family:
 
 def write(family: Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
     """Run `family` inside `folder`, appending stdout/stderr to `<folder>/<family>.log`."""
+    folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     prompt += family.watch_postscript if video else family.postscript
     argv = family.command(prompt, folder, video)
+    if video is not None and not is_real_file(video):
+        raise SystemExit(f"{family.name}: missing or invalid film {video}")
     stdin_text = prompt if family.stdin else None
     try:
         code, _, _, timed_out = run_proc(
@@ -643,6 +648,20 @@ def _run_director_loop(
     cap: int, label: str, *, director: Family, writer_rounds: int = 0, now: str | None = None,
 ) -> tuple[Path, Path | None]:
     """Loop director -> writer until the director writes `Notes: 0` or `cap` writer rounds run."""
+
+    def review(rdir: Path, d_msg: str, video: Path | None) -> tuple[str, int]:
+        write(director, d_msg, rdir, video=video)
+        notes_path = rdir / "notes.md"
+        if not is_real_file(notes_path):
+            raise SystemExit(f"{label}: director did not write {notes_path}")
+        try:
+            notes_text = notes_path.read_text(encoding="utf-8")
+            return notes_text, parse_notes(notes_text)
+        except ValueError as err:
+            raise SystemExit(f"{label}: round {round_num} malformed {notes_path}: {err}") from None
+        except OSError:
+            raise SystemExit(f"{label}: cannot read {notes_path}") from None
+
     round_num = start_round
     cur_film = start_film
     cur_sheet = start_sheet
@@ -676,14 +695,13 @@ def _run_director_loop(
             "detail", his_notes=his_notes or "(none yet)", premise=premise_text, spine=spine,
             watch=watch, output="notes.md",
         )
-        write(director, d_msg, rdir, video=video)
-        if not is_real_file(notes_path):
-            raise SystemExit(f"{label}: director did not write {notes_path}")
-        notes_text = notes_path.read_text(encoding="utf-8")
         try:
-            note_count = parse_notes(notes_text)
-        except ValueError as err:
-            raise SystemExit(f"{label}: round {round_num} malformed {notes_path}: {err}") from None
+            notes_text, note_count = review(rdir, d_msg, video)
+        except (FamilyFailed, SystemExit):
+            append_round_record(
+                final_dir, round_num, "director", 0, None, _utc_stamp(now), outcome="director failed",
+            )
+            raise
         say(f"{label}: round {round_num} director wrote {note_count} note(s)")
         if note_count == 0:
             append_round_record(
@@ -711,7 +729,9 @@ def _run_director_loop(
 
 
 def _publish_cut(final_dir: Path, final_video: Path) -> None:
-    """Clear the previous teach-back before publishing the cut."""
+    """Publish atomically and retain the old pointer until its report is retired."""
+    if not is_real_file(final_video):
+        raise SystemExit(f"cannot publish missing film {final_video}")
     tb_dir = final_dir / "teach-back"
     teach_path = final_dir / "teach-back.md"
     try:
@@ -723,16 +743,34 @@ def _publish_cut(final_dir: Path, final_video: Path) -> None:
     else:
         if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
             raise SystemExit(f"teach-back: cannot remove {teach_path}")
+    pointer = final_dir / "final.txt"
+    target = pointer
     try:
-        remove_path(tb_dir)
+        with tempfile.TemporaryDirectory(dir=final_dir) as backup:
+            old = Path(backup) / "final.txt"
+            if is_real_file(pointer):
+                old.hardlink_to(pointer)
+            write_final_cut(final_dir, final_video)
+            staged = Path(backup) / "teach-back"
+            target = tb_dir
+            try:
+                with suppress(FileNotFoundError):
+                    tb_dir.rename(staged)
+                target = teach_path
+                teach_path.unlink(missing_ok=True)
+            except OSError:
+                if old.exists():
+                    old.replace(pointer)
+                else:
+                    pointer.unlink()
+                if staged.exists() or staged.is_symlink():
+                    staged.rename(tb_dir)
+                raise
+            target = tb_dir
     except OSError:
-        raise SystemExit(f"teach-back: cannot remove {tb_dir}") from None
-    try:
-        teach_path.unlink(missing_ok=True)
-    except OSError:
-        raise SystemExit(f"teach-back: cannot remove {teach_path}") from None
-
-    write_final_cut(final_dir, final_video)
+        if target == pointer:
+            raise SystemExit(f"cannot publish {pointer}") from None
+        raise SystemExit(f"teach-back: cannot remove {target}") from None
 
 
 def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: Family) -> Path:
@@ -741,8 +779,12 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: 
     teach_path = final_dir / "teach-back.md"
     if not director.can_watch:
         raise SystemExit(f"teach-back: {director.name} cannot watch the film")
-    tb_dir.mkdir(parents=True, exist_ok=True)
-    copy_regular_file(final_video, tb_dir / "film.mp4")
+    try:
+        copied = copy_regular_file(final_video, tb_dir / "film.mp4")
+    except OSError:
+        copied = False
+    if not copied:
+        raise SystemExit(f"teach-back: cannot copy {final_video} to {tb_dir / 'film.mp4'}")
     retelling_path = tb_dir / "retelling.txt"
     try:
         msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
@@ -755,10 +797,12 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: 
         retelling = raw if raw else "(teach-back produced no output)"
     except FamilyFailed as exc:
         retelling = f"(teach-back did not run: {exc})"
-    teach_path.write_text(
-        f"# Teach-back\n\n## Premise takeaway\n{takeaway}\n\n## Retelling\n{retelling}\n",
-        encoding="utf-8",
-    )
+    except (OSError, UnicodeError):
+        raise SystemExit(f"teach-back: cannot read {retelling_path}") from None
+    try:
+        atomic_write_text(teach_path, f"# Teach-back\n\n## Premise takeaway\n{takeaway}\n\n## Retelling\n{retelling}\n")
+    except OSError:
+        raise SystemExit(f"teach-back: cannot write {teach_path}") from None
     return teach_path
 
 
