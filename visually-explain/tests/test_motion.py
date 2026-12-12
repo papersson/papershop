@@ -46,6 +46,145 @@ def xml(text):
     return ET.fromstring(text if text.startswith("<svg") else f"<svg>{text}</svg>")
 
 
+@pytest.mark.parametrize('shape', [
+    '<rect x="50px" y="50px" width="650px" height="300px" rx="25px" ry="25px"/>',
+    '<circle cx="350px" cy="200px" r="330px"/>',
+    '<ellipse cx="350px" cy="200px" rx="330px" ry="160px"/>',
+    '<polygon points="50px,50px 700px,50px 700px,350px 50px,350px"/>',
+])
+def test_carry_lengths_use_the_figure_parser(shape):
+    source = shape.replace('/>', ' fill="#91d9ac"/>') + '<text x="100px" y="200px" font-size="48px">value42</text>'
+    target = '<text x="1100px" y="600px" font-size="48px">value42</text>'
+    pair, = continuity.pairs(source, target)
+    assert (pair[0].x, pair[0].y, pair[0].size) == (100, 200, 48)
+    assert continuity._background(pair[0], '#fff') == '#91d9ac'
+    assert not continuity.pairs(source.replace('100px', 'garbage'), target)
+    assert not continuity.pairs(source.replace('48px', 'NaN'), target)
+
+
+def test_carry_offsets_use_the_figure_length_parser():
+    source = '<text x="90px" y="180px" dx="10px" dy="20px" font-size="48px">value42</text>'
+    value, = continuity.texts(source)
+    assert (value.x, value.y) == (100, 200)
+    assert not continuity.texts(source.replace('10px', 'bad'))
+
+
+def test_parser_accepted_pixel_coordinates_render_a_carry():
+    source = '<svg viewBox="0 0 1920 1080"><text id="v" x="100px" y="200px" font-size="48px">value42</text><text id="next" x="1100px" y="600px" font-size="48px" data-hidden="">value42</text></svg>'
+    f = figure.parse('sample', 'a value', source, LOOK)
+    tr = runtime.tracks(f, (runtime.Event(1, 2, read('show next', f), 0),), LOOK.quiet)
+    assert 'data-carry' in runtime.draw(f, tr, LOOK, 1.5)
+
+
+@pytest.mark.parametrize('unit', ['', ' clipPathUnits="userSpaceOnUse"'])
+def test_transformed_clips_control_cover_and_backdrop(unit):
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    target = label.replace('100', '1100')
+    cover = '<rect width="700" height="400" fill="#91d9ac" clip-path="url(#c)"/>'
+    clipped_in = f'<defs><clipPath id="c"{unit}><rect x="1000px" width="700px" height="400px" transform="translate(-1000 0)"/></clipPath></defs>'
+    assert not continuity.pairs(clipped_in + label + cover, target)
+    clipped_out = f'<defs><clipPath id="c"{unit}><rect width="700" height="400" transform="translate(1000 0)"/></clipPath></defs>'
+    pair, = continuity.pairs(clipped_out + cover + label, target)
+    assert continuity._background(pair[0], '#ffffff') == '#ffffff'
+
+
+@pytest.mark.parametrize('clip', [
+    '<rect width="700" height="400" transform="rotate(20)"/>',
+    '<rect width="700" height="400" rx="50"/>',
+    '<circle r="400"/>',
+])
+def test_unresolved_clips_decline_carry(clip):
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    for units in ('userSpaceOnUse', 'objectBoundingBox'):
+        source = f'<defs><clipPath id="c" clipPathUnits="{units}">{clip}</clipPath></defs><g clip-path="url(#c)">{label}</g>'
+        assert not continuity.pairs(source, label.replace('100', '1100'))
+
+
+@pytest.mark.parametrize('shape', [
+    '<path d="M50 180H700"/>', '<line x1="50px" y1="180px" x2="700px" y2="180px"/>',
+    '<rect x="50" y="180" width="650" height="400"/>',
+    '<polyline points="50,180 700,180 700,400"/>', '<polygon points="50,180 700,180 700,400"/>',
+    '<circle cx="350" cy="480" r="300"/>', '<ellipse cx="350" cy="480" rx="350" ry="300"/>',
+])
+@pytest.mark.parametrize('after', [False, True])
+def test_strokes_touching_a_label_decline_carry(shape, after):
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    stroke = '<g fill="none" stroke="#ffffff" stroke-width="100px">' + shape + '</g>'
+    source = label + stroke if after else stroke + label
+    assert not continuity.pairs(source, label.replace('100', '1100'))
+
+
+@pytest.mark.parametrize('after', [False, True])
+@pytest.mark.parametrize('transform', ['', 'translate(50 100) scale(1.5 .8)'])
+def test_box_border_around_letters_still_carries(after, transform):
+    label = '<text x="100px" y="200px" font-size="48px">value42</text>'
+    border = '<rect x="50px" y="100px" width="650px" height="200px" rx="15px" fill="none" stroke="#111111" stroke-width="2px"/>'
+    source = '<g transform="' + transform + '">' + (label + border if after else border + label) + '</g>'
+    assert continuity.pairs(source, label.replace('100px', '1100px'))
+
+
+def test_scaled_stroke_and_miter_bounds_decline_carry():
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    for shape in ('<line x1="10" y1="26" x2="100" y2="26" transform="scale(5)"/>',
+                  '<path d="M50 100L300 130L50 140" stroke-miterlimit="10"/>'):
+        source = label + shape.replace('/>', ' fill="none" stroke="#fff" stroke-width="20px"/>')
+        assert not continuity.pairs(source, label.replace('100', '1100'))
+
+
+@pytest.mark.parametrize('after', [False, True])
+def test_diagonal_stroke_beside_a_label_still_carries(after):
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    line = '<line x1="50" y1="205" x2="700" y2="500" stroke="#fff" stroke-width="5"/>'
+    source = label + line if after else line + label
+    assert continuity.pairs(source, label.replace('100', '1100'))
+
+
+@pytest.mark.parametrize('path', ['M50 180Q350 180 700 180', 'M50 180C250 180 500 180 700 180'])
+def test_curved_stroke_bounds_cover_ink_without_covering_distant_labels(path):
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    target = label.replace('100', '1100')
+    curve = f'<path d="{path}" fill="none" stroke="#fff" stroke-width="100"/>'
+    assert not continuity.pairs(label + curve, target)
+    assert continuity.pairs(label + '<g transform="translate(0 400)">' + curve + '</g>', target)
+
+
+def test_marker_viewports_cover_their_ink_without_covering_distant_labels():
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    target = label.replace('100', '1100')
+    marker = '<defs><marker id="tip" viewBox="0 0 10 10" refX="0px" refY="5px" markerWidth="10px" markerHeight="10px" orient="auto"><rect width="10" height="10"/></marker></defs>'
+    line = '<path d="M50 180L70 180" fill="none" stroke="#fff" stroke-width="10px" marker-end="url(#tip)"/>'
+    assert not continuity.pairs(marker + label + line, target)
+    assert continuity.pairs(marker + label + '<g transform="translate(0 400)">' + line + '</g>', target)
+
+
+@pytest.mark.parametrize('ink,paper', [('#000000', '#ffffff'), ('#ffffff', '#000000')])
+def test_translucent_groups_do_not_composite_each_child(ink, paper):
+    rect = f'<rect width="700" height="400" fill="{ink}"/>'
+    label = '<text x="100" y="200" font-size="48">value42</text>'
+    source = '<g opacity="0.5">' + rect * 2 + '</g>' + label
+    matched = continuity.pairs(source, label.replace('100', '1100'))
+    assert not matched or continuity._background(matched[0][0], paper) == '#808080'
+    one, = continuity.pairs('<g opacity="0.5">' + rect + '</g>' + label, label.replace('100', '1100'))
+    assert continuity._background(one[0], paper) == '#808080'
+
+
+@pytest.mark.parametrize('cue,end', [(3.9, 3.92), (3.925, 3.945)])
+def test_subframe_seams_render_only_the_ordinary_reveal(monkeypatch, cue, end):
+    def single(name, x):
+        return figure.parse(name, 'a value', f'<svg viewBox="0 0 1920 1080"><text id="v" x="{x}" y="500" font-size="48">value42</text></svg>', LOOK)
+    a, b = single('a', 100), single('b', 1100)
+    tl = runtime.Timeline(8, (), (), LOOK, (),
+        overlays=(runtime.Overlay('figure', 'a', 0, .45, 3, .45), runtime.Overlay('figure', 'b', cue, .45, end, .45)),
+        figures=(('a', a), ('b', b)), tracks_of=(('a', runtime.tracks(a, (), LOOK.quiet)), ('b', runtime.tracks(b, (), LOOK.quiet))))
+    indices = range(math.floor(cue * stage.FPS) - 2, math.ceil(end * stage.FPS) + 4)
+    actual = [stage.frame(tl, {}, i) for i in indices]
+    monkeypatch.setattr(continuity, 'carry', lambda before, after, canvas, *args, **kwargs: canvas)
+    ordinary = [stage.frame(tl, {}, i) for i in indices]
+    assert actual == ordinary  # before the cue too: no parked or travelling copy
+    assert all('data-carry' not in frame for frame in actual)
+    assert any(n.get('id') == 'b-v' for frame in actual for n in xml(frame).iter())
+
+
 @pytest.mark.parametrize('weight,expected', [('normal', '400'), ('bold', '700'), ('500', '500'), (None, '400')])
 def test_carry_weights_use_the_figure_font_normalisation(weight, expected):
     attr = '' if weight is None else f' font-weight="{weight}"'
@@ -77,7 +216,7 @@ def test_zero_and_tiny_carry_and_fade_durations_are_finite(duration):
     target = surface_value(1100, 600, '#f4f4f4', '#182020')
     for u in (0., .1, .5, .9, 1.):
         result = continuity.carry(source, target, target, u, '#f4f4f4', duration=duration)
-        if duration == 0:
+        if duration < 1 / stage.FPS:
             assert result == target
         a, b = continuity.pairs(source, target)[0]
         assert all(math.isfinite(v) for v in continuity._look(a, b, u, duration, '#f4f4f4', '#182020')[2:])

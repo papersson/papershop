@@ -13,10 +13,15 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from xml.sax.saxutils import escape
 
-from .. import figure, screens
+from .. import figure, screens, story
 from . import stage
 
 ET.register_namespace("", "http://www.w3.org/2000/svg")
+
+
+def _length(n: ET.Element | figure.Node, key: str, default: str = "0") -> float:
+    node = n if isinstance(n, figure.Node) else figure.Node(n.tag, dict(n.attrib), 0)
+    return figure._float("frame", node, key, n.get(key, default))
 
 
 @dataclass(frozen=True)
@@ -45,10 +50,20 @@ class Surface:
     colour: str
     alpha: float
     clips: tuple[tuple[float, float, float, float], ...]
+    groups: tuple[int, ...] = ()
+    stroke_pad: float = 0.0
+    segment: tuple[figure.Point, figure.Point] | None = None
 
     def overlaps(self, bounds: tuple[float, float, float, float]) -> bool:
-        return (min(bounds[2], self.bounds[2]) > max(bounds[0], self.bounds[0]) and
-                min(bounds[3], self.bounds[3]) > max(bounds[1], self.bounds[1]))
+        if self.stroke_pad and self.node.tag in ("rect", "circle", "ellipse"):
+            p = self.stroke_pad + 1e-6
+            expanded = bounds[0] - p, bounds[1] - p, bounds[2] + p, bounds[3] + p
+            if replace(self, clips=()).contains(expanded):
+                return False  # safely inside a border, with no stroke touching the letters
+        if (min(bounds[2], self.bounds[2]) < max(bounds[0], self.bounds[0]) or
+                min(bounds[3], self.bounds[3]) < max(bounds[1], self.bounds[1])):
+            return False
+        return self.segment is None or _segment_touches(self.segment, bounds, self.stroke_pad)
 
     def contains(self, bounds: tuple[float, float, float, float]) -> bool:
         """Prove a flat surface under the entire label, not just its centre."""
@@ -58,14 +73,14 @@ class Surface:
         corners = [figure.at(figure.inverse(self.matrix), x, y) for x, y in
                    ((bounds[0], bounds[1]), (bounds[2], bounds[1]), (bounds[2], bounds[3]), (bounds[0], bounds[3]))]
         if n.tag in ("circle", "ellipse"):
-            cx, cy = float(n.get("cx", "0")), float(n.get("cy", "0"))
-            rx = float(n.get("r" if n.tag == "circle" else "rx", "0"))
-            ry = rx if n.tag == "circle" else float(n.get("ry", "0"))
+            cx, cy = _length(n, "cx"), _length(n, "cy")
+            rx = _length(n, "r" if n.tag == "circle" else "rx")
+            ry = rx if n.tag == "circle" else _length(n, "ry")
             return rx > 0 and ry > 0 and all(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1 for x, y in corners)
         if n.tag == "rect":
-            x, y, w, h = (float(n.get(k, "0")) for k in ("x", "y", "width", "height"))
-            rx = min(w / 2, float(n.get("rx", n.get("ry", "0"))))
-            ry = min(h / 2, float(n.get("ry", n.get("rx", "0"))))
+            x, y, w, h = (_length(n, k) for k in ("x", "y", "width", "height"))
+            rx = min(w / 2, _length(n, "rx", n.get("ry", "0")))
+            ry = min(h / 2, _length(n, "ry", n.get("rx", "0")))
             return all(x <= px <= x + w and y <= py <= y + h and
                        (rx <= 0 or ry <= 0 or
                         ((px - min(max(px, x + rx), x + w - rx)) / rx) ** 2 +
@@ -93,6 +108,136 @@ class Surface:
                         count -= 1
             return count
         return all((winding(x, y) % 2 != 0 if n.get("fill-rule") == "evenodd" else winding(x, y) != 0) for x, y in corners)
+
+
+def _segment_touches(segment: tuple[figure.Point, figure.Point], bounds: tuple[float, float, float, float], pad: float) -> bool:
+    """Clip a stroke centreline against the label widened by the stroke bound."""
+    a, b = segment
+    lo, hi = 0., 1.
+    for axis in (0, 1):
+        start, end = bounds[axis] - pad, bounds[axis + 2] + pad
+        delta = b[axis] - a[axis]
+        if delta == 0:
+            if not start <= a[axis] <= end:
+                return False
+        else:
+            u, v = sorted(((start - a[axis]) / delta, (end - a[axis]) / delta))
+            lo, hi = max(lo, u), min(hi, v)
+    return lo <= hi
+
+
+def _curve(n: figure.Node) -> list[figure.Point] | None:
+    """One explicit quadratic/cubic segment: its control hull is an exact enclosure."""
+    tokens = re.findall(r"[A-Za-z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?", n.get("d", ""))
+    if len(tokens) not in (8, 10) or tokens[0] != "M" or tokens[3] != ("Q" if len(tokens) == 8 else "C"):
+        return None
+    # Validate the entire path with the figure reader before using its controls.
+    figure._points("frame", n)
+    values = [figure._float("frame", n, "d", v) for v in tokens[:3][1:] + tokens[4:]]
+    return list(zip(values[::2], values[1::2]))
+
+
+def _curve_hulls(points: list[figure.Point], depth: int = 4) -> list[list[figure.Point]]:
+    if depth == 0:
+        return [points]
+    levels = [points]
+    while len(levels[-1]) > 1:
+        levels.append([((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(levels[-1], levels[-1][1:])])
+    return (_curve_hulls([row[0] for row in levels], depth - 1) +
+            _curve_hulls([row[-1] for row in reversed(levels)], depth - 1))
+
+
+def _strokes(n: figure.Node, matrix: figure.Matrix, order: int, bounds: tuple[float, float, float, float],
+             opacity: float, clips: tuple[tuple[float, float, float, float], ...], groups: tuple[int, ...],
+             definitions: dict[str | None, ET.Element]) -> list[Surface]:
+    """Overestimate the stroke, retaining the empty interior of ordinary box borders."""
+    width = _length(n, "stroke-width", "1") / 2
+    alpha = opacity * _length(n, "stroke-opacity", "1")
+    if width <= 0 or alpha <= 0:
+        return []
+    # Each transformed disk is contained by this square; a miter can reach
+    # miterlimit times the half-width. Dashes and caps only reduce this bound.
+    scale = max(math.hypot(matrix[0], matrix[2]), math.hypot(matrix[1], matrix[3]))
+    join = max(1., _length(n, "stroke-miterlimit", "4")) if n.get("stroke-linejoin", "miter") == "miter" else 1.
+    pad = width * scale * (max(math.sqrt(2), join) if n.tag not in ("circle", "ellipse", "line") else math.sqrt(2))
+    if n.tag == "rect":
+        # A rectangle's right-angle miters fit inside its locally widened box.
+        pad = width * max(abs(matrix[0]) + abs(matrix[2]), abs(matrix[1]) + abs(matrix[3]))
+    curved = n.tag == "path" and re.search(r"[CcSsQqTtAa]", n.get("d", "")) is not None
+    controls = _curve(n) if curved else None
+    unknown = curved and controls is None
+    segments: list[tuple[figure.Point, figure.Point] | None] = []
+    if unknown:
+        boxes = [(-math.inf, -math.inf, math.inf, math.inf)]
+    elif controls is not None:
+        pad = width * scale * math.sqrt(2)
+        boxes = []
+        for hull in _curve_hulls(controls):
+            pts = [figure.at(matrix, *p) for p in hull]
+            boxes.append((min(p[0] for p in pts) - pad, min(p[1] for p in pts) - pad,
+                          max(p[0] for p in pts) + pad, max(p[1] for p in pts) + pad))
+    elif n.tag in ("rect", "circle", "ellipse"):
+        boxes = [(bounds[0] - pad, bounds[1] - pad, bounds[2] + pad, bounds[3] + pad)]
+    else:
+        boxes = []
+        for points, closed in figure._rings("frame", n):
+            pts = [figure.at(matrix, *p) for p in points]
+            for a, b in zip(pts, pts[1:] + (pts[:1] if closed else [])):
+                boxes.append((min(a[0], b[0]) - pad, min(a[1], b[1]) - pad,
+                              max(a[0], b[0]) + pad, max(a[1], b[1]) + pad))
+                segments.append((a, b))
+    if not segments:
+        segments = [None] * len(boxes)
+    boxes.extend(_marker_boxes(n, matrix, definitions))
+    segments.extend([None] * (len(boxes) - len(segments)))
+    result = []
+    for box, segment in zip(boxes, segments):
+        for c in clips:
+            box = max(box[0], c[0]), max(box[1], c[1]), min(box[2], c[2]), min(box[3], c[3])
+        result.append(Surface(order, box, n, matrix, "unknown", alpha, clips, groups, 0. if unknown else pad, segment))
+    return result
+
+
+def _marker_boxes(n: figure.Node, matrix: figure.Matrix, definitions: dict[str | None, ET.Element]) -> list[tuple[float, float, float, float]]:
+    """The marker viewport bounds its ink; rotate that viewport with each straight endpoint."""
+    boxes = []
+    for key in ("marker-start", "marker-mid", "marker-end"):
+        ref = n.get(key, "none")
+        if ref == "none":
+            continue
+        marker = definitions.get(ref[5:-1])
+        curved = n.tag == "path" and re.search(r"[CcSsQqTtAa]", n.get("d", "")) is not None
+        controls = _curve(n) if curved else None
+        if marker is None or key == "marker-mid" or curved and controls is None:
+            raise ValueError("unresolved marker")
+        w, h = _length(marker, "markerWidth", "3"), _length(marker, "markerHeight", "3")
+        rx, ry = _length(marker, "refX"), _length(marker, "refY")
+        if marker.get("viewBox") is not None:
+            vb = [figure._float("frame", n, "viewBox", v) for v in marker.get("viewBox", "").replace(',', ' ').split()]
+            if len(vb) != 4:
+                raise ValueError("unresolved marker viewport")
+            scale = min(w / vb[2], h / vb[3])
+            rx, ry = (rx - vb[0]) * scale + (w - vb[2] * scale) / 2, (ry - vb[1]) * scale + (h - vb[3] * scale) / 2
+        unit = marker.get("markerUnits", "strokeWidth")
+        if unit not in ("strokeWidth", "userSpaceOnUse"):
+            raise ValueError("unresolved marker units")
+        size = _length(n, "stroke-width", "1") if unit == "strokeWidth" else 1.
+        for pts, closed in ([(controls, False)] if controls is not None else figure._rings("frame", n)):
+            if closed:
+                pts += pts[:1]
+            if len(pts) < 2:
+                raise ValueError("unresolved marker direction")
+            a, b = (pts[0], pts[1]) if key == "marker-start" else (pts[-2], pts[-1])
+            if a == b:
+                raise ValueError("unresolved marker tangent")
+            x, y = a if key == "marker-start" else b
+            orient = marker.get("orient", "0")
+            angle = math.atan2(b[1] - a[1], b[0] - a[0]) if orient == "auto" else math.radians(_length(marker, "orient"))
+            c, s = math.cos(angle) * size, math.sin(angle) * size
+            m = figure.mul(matrix, (c, s, -s, c, x, y))
+            corners = [figure.at(m, px - rx, py - ry) for px, py in ((0, 0), (w, 0), (w, h), (0, h))]
+            boxes.append((min(p[0] for p in corners), min(p[1] for p in corners), max(p[0] for p in corners), max(p[1] for p in corners)))
+    return boxes
 
 
 def _flat(colour: str) -> bool:
@@ -188,6 +333,13 @@ def _root(svg: str) -> ET.Element:
 
 
 def _texts(root: ET.Element, min_opacity: float = 0.3, *, visible: bool = True) -> list[tuple[ET.Element, Text]]:
+    try:
+        return _read_texts(root, min_opacity, visible=visible)
+    except (story.Refusal, ValueError, ZeroDivisionError, OverflowError):
+        return []  # unresolved lengths or geometry cannot establish a visible value
+
+
+def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[tuple[ET.Element, Text]]:
     out: list[tuple[ET.Element, Text]] = []
     definitions = {n.get("id"): n for n in root.iter() if n.get("id") is not None}
     order = {n: i for i, n in enumerate(root.iter())}
@@ -198,15 +350,20 @@ def _texts(root: ET.Element, min_opacity: float = 0.3, *, visible: bool = True) 
         return min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)
 
     def walk(n: ET.Element, matrix: figure.Matrix, style: dict[str, str], opacity: float, key: str = "",
-             parts: frozenset[str] = frozenset(), clips: tuple[tuple[float, float, float, float], ...] = ()) -> None:
+             parts: frozenset[str] = frozenset(), clips: tuple[tuple[float, float, float, float], ...] = (),
+             groups: tuple[int, ...] = ()) -> None:
         key = n.get("id", key)
         if (nid := n.get("id")) is not None:
             parts = parts | {nid}
         style = style | {k: v for k, v in n.attrib.items() if k in
-                         ("font-family", "font-size", "font-weight", "fill", "fill-opacity", "text-anchor", "filter", "mask", "fill-rule")}
-        opacity *= float(n.get("opacity", "1"))
+                         ("font-family", "font-size", "font-weight", "fill", "fill-opacity", "text-anchor", "filter", "mask", "fill-rule",
+                          "stroke", "stroke-width", "stroke-opacity", "stroke-linejoin", "stroke-miterlimit", "marker-start", "marker-mid", "marker-end")}
+        own_opacity = _length(n, "opacity", "1")
+        opacity *= own_opacity
         matrix = figure.mul(matrix, figure._transform("frame", figure.Node("g", dict(n.attrib), 0)))
         tag = n.tag.rsplit("}", 1)[-1]
+        if tag in ("g", "svg") and own_opacity < 1:
+            groups += (order[n],)
         if tag in ("defs", "mask", "clipPath"):
             return
         if visible and (n.get("display") == "none" or n.get("visibility") == "hidden"):
@@ -216,9 +373,12 @@ def _texts(root: ET.Element, min_opacity: float = 0.3, *, visible: bool = True) 
                                     figure.Node(tag, dict(n.attrib), 0), matrix, "unknown", opacity, ()))
             return
         if tag == "svg":
-            x, y = float(n.get("x", "0")), float(n.get("y", "0"))
-            vb = [float(v) for v in n.get("viewBox", "0 0 1920 1080").replace(",", " ").split()]
-            w, h = float(n.get("width", str(vb[2]))), float(n.get("height", str(vb[3])))
+            x, y = _length(n, "x"), _length(n, "y")
+            vb = [figure._float("frame", figure.Node("svg", {}, 0), "viewBox", v)
+                  for v in n.get("viewBox", "0 0 1920 1080").replace(",", " ").split()]
+            if len(vb) != 4:
+                return
+            w, h = _length(n, "width", str(vb[2])), _length(n, "height", str(vb[3]))
             clips += (box(matrix, x, y, w, h),)
             sx, sy = w / vb[2], h / vb[3]
             if n.get("preserveAspectRatio", "xMidYMid meet") != "none":
@@ -227,48 +387,60 @@ def _texts(root: ET.Element, min_opacity: float = 0.3, *, visible: bool = True) 
                                          y - vb[1] * sy + (h - vb[3] * sy) / 2))
         if visible and n.get("clip-path", "none") != "none":
             clip = definitions.get(n.get("clip-path", "")[5:-1])
-            if clip is None or len(clip) != 1 or clip[0].tag.rsplit("}", 1)[-1] != "rect":
-                surfaces.append(Surface(order[n], (-math.inf, -math.inf, math.inf, math.inf),
-                                        figure.Node(tag, dict(n.attrib), 0), matrix, "unknown", opacity, ()))
-                return  # unknown clipping cannot establish a wholly visible source
+            if (clip is None or len(clip) != 1 or clip[0].tag.rsplit("}", 1)[-1] != "rect" or
+                    clip.get("clipPathUnits", "userSpaceOnUse") != "userSpaceOnUse"):
+                raise ValueError("unresolved clip")
             r = clip[0]
-            clips += (box(matrix, *(float(r.get(k, "0")) for k in ("x", "y", "width", "height"))),)
-        if (tag in figure.SHAPES and tag != "line" and style.get("fill", "black") != "none") or tag in ("image", "use", "foreignObject"):
+            cm = figure.mul(matrix, figure._transform("frame", figure.Node("g", dict(clip.attrib), 0)))
+            cm = figure.mul(cm, figure._transform("frame", figure.Node("rect", dict(r.attrib), 0)))
+            if abs(cm[1]) + abs(cm[2]) > 1e-6 or _length(r, "rx") or _length(r, "ry") or r.get("clip-path", "none") != "none":
+                raise ValueError("clip is not an axis-aligned rectangle")
+            clips += (box(cm, *(_length(r, k) for k in ("x", "y", "width", "height"))),)
+        if tag in figure.SHAPES or tag in ("image", "use", "foreignObject"):
             node = figure.Node(tag, style | dict(n.attrib), 0)
             unknown = (tag not in figure.SHAPES or style.get("filter", "none") != "none" or style.get("mask", "none") != "none" or
                        (tag == "path" and re.search(r"[CcSsQqTtAa]", n.get("d", "")) is not None))
             if unknown:
                 bounds = (-math.inf, -math.inf, math.inf, math.inf)
             elif tag in ("circle", "ellipse"):
-                cx, cy = figure.at(matrix, float(n.get("cx", "0")), float(n.get("cy", "0")))
-                rx = float(n.get("r" if tag == "circle" else "rx", "0"))
-                ry = rx if tag == "circle" else float(n.get("ry", "0"))
+                cx, cy = figure.at(matrix, _length(n, "cx"), _length(n, "cy"))
+                rx = _length(n, "r" if tag == "circle" else "rx")
+                ry = rx if tag == "circle" else _length(n, "ry")
                 dx, dy = math.hypot(matrix[0] * rx, matrix[2] * ry), math.hypot(matrix[1] * rx, matrix[3] * ry)
                 bounds = cx - dx, cy - dy, cx + dx, cy + dy
             else:
                 points = [figure.at(matrix, *p) for p in figure._points("frame", node)]
                 bounds = min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)
-            for clip in clips:
-                bounds = max(bounds[0], clip[0]), max(bounds[1], clip[1]), min(bounds[2], clip[2]), min(bounds[3], clip[3])
-            alpha = opacity * float(style.get("fill-opacity", "1"))
-            surfaces.append(Surface(order[n], bounds, node, matrix, "unknown" if unknown else style.get("fill", "black"), alpha, clips))
+            def clipped(bounds: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+                for c in clips:
+                    bounds = max(bounds[0], c[0]), max(bounds[1], c[1]), min(bounds[2], c[2]), min(bounds[3], c[3])
+                return bounds
+            if tag != "line" and style.get("fill", "black") != "none":
+                alpha = opacity * _length(node, "fill-opacity", "1")
+                surfaces.append(Surface(order[n], clipped(bounds), node, matrix, "unknown" if unknown else style.get("fill", "black"), alpha, clips, groups))
+            if style.get("stroke", "none") != "none":
+                surfaces.extend(_strokes(node, matrix, order[n], bounds, opacity, clips, groups, definitions))
         if tag == "text" or "data-value" in n.attrib:
-            if opacity * float(style.get("fill-opacity", "1")) < min_opacity:
+            text_node = figure.Node("text", {"font-size": "48"} | style, 0)
+            if opacity * _length(text_node, "fill-opacity", "1") < min_opacity:
                 return
             words = n.get("data-value", "".join(n.itertext()))
             if not words or abs(matrix[1]) + abs(matrix[2]) > 1e-6:
                 return  # rotated labels are not travelling values
-            family, size, normal_weight, _ = figure.font_of(figure.Node("text", {"font-size": "48"} | style, 0))
+            family, _, normal_weight, _ = figure.font_of(text_node)
+            size = _length(text_node, "font-size")
             weight = str(normal_weight)
             width = screens.advance(words, size, family, int(weight))
             anchor = n[0] if "data-value" in n.attrib and len(n) else n
-            x = float(anchor.get("x", "0")) - figure.ANCHOR.get(style.get("text-anchor", "start"), 0) * width
-            x, y = figure.at(matrix, x, float(anchor.get("y", "0")))
+            x = _length(anchor, "x") + _length(anchor, "dx") - figure.ANCHOR.get(style.get("text-anchor", "start"), 0) * width
+            x, y = figure.at(matrix, x, _length(anchor, "y") + _length(anchor, "dy"))
             size *= abs(matrix[0])
             bounds = (x, y - size, x + width * abs(matrix[0]), y + size * .25)
             if visible and any(bounds[0] < c[0] or bounds[1] < c[1] or bounds[2] > c[2] or bounds[3] > c[3] for c in clips):
                 return
             behind = [s for s in surfaces if s.alpha > 0 and s.overlaps(bounds)]
+            if visible and any(sum(g in s.groups for s in behind) > 1 for s in behind for g in s.groups):
+                return  # group opacity applies once to its composited children, never to each surface
             if visible and (any(not _flat(s.colour) or not s.contains(bounds) for s in behind) or
                             not _flat(style.get("fill", "#ffffff")) or style.get("filter", "none") != "none"):
                 return
@@ -288,15 +460,15 @@ def _texts(root: ET.Element, min_opacity: float = 0.3, *, visible: bool = True) 
                         offset += len(child.tail)
             spans(n, style.get("fill", "#ffffff"))
             out.append((n, Text(words, x, y, size, family, weight, style.get("fill", "#ffffff"), key, parts, matrix,
-                                background, tuple(runs), opacity * float(style.get("fill-opacity", "1")))))
+                                background, tuple(runs), opacity * _length(text_node, "fill-opacity", "1"))))
             return
         for i, child in enumerate(n):
-            walk(child, matrix, style, opacity, f"{key}/{i}", parts, clips)
+            walk(child, matrix, style, opacity, f"{key}/{i}", parts, clips, groups)
 
     walk(root, figure.I, {}, 1.0)
     if visible:
         out = [(n, v) for n, v in out if not any(s.order > order[n] and s.alpha > 0 and
-               s.overlaps((v.x, v.y - .72 * v.size, v.x + screens.advance(v.words, v.size, v.family, int(v.weight)), v.y))
+               s.overlaps((v.x, v.y - figure.ASCENT * v.size, v.x + screens.advance(v.words, v.size, v.family, int(v.weight)), v.y + figure.DESCENT * v.size))
                for s in surfaces)]
     return out
 
@@ -332,7 +504,7 @@ def pairs(before: str, after: str, destinations: frozenset[str] | None = None) -
 def carry(before: str, after: str, canvas: str, u: float, ink: str, *, copy: bool = True,
           destinations: frozenset[str] | None = None, paper: str = "#ffffff", duration: float = 1.8) -> str:
     """Draw each new unambiguous value once, travelling above the current picture."""
-    if duration <= 0:
+    if duration < 1 / stage.FPS:
         return canvas  # no flight: the ordinary reveal has already landed
     matched = pairs(before, after, destinations)
     if not matched:
