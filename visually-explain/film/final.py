@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import stat
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -132,13 +133,13 @@ def _gpt_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
     attachment = []
     if video is not None:
         try:
-            relative = video.resolve().relative_to(folder.resolve())
+            relative = str(video.resolve().relative_to(folder.resolve()))
         except ValueError:
             raise SystemExit("gpt: video must be inside the task folder") from None
-        if "," in str(relative):
+        if "," in relative:
             raise SystemExit("gpt: relative video path contains a comma")
         # Codex consumes multiple -i values until the next flag, including a lone "-".
-        attachment = ["-i", str(relative)]
+        attachment = ["-i", f"./{relative}" if relative.startswith("-") else relative]
     return [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
         "-c", "notify=[]", "-c", 'approval_policy="never"',
@@ -664,6 +665,10 @@ def _run_director_loop(
             )
         else:
             if not is_real_file(rdir / "previous/sheet.png"):
+                append_round_record(
+                    final_dir, round_num, "director", 0, None, _utc_stamp(now),
+                    outcome=f"no sheet for {director.name}",
+                )
                 raise SystemExit(f"{label}: round {round_num} missing previous/sheet.png for {director.name}")
             watch = "Inspect the cut's frame sheet: previous/sheet.png"
         notes_path = rdir / "notes.md"
@@ -705,12 +710,35 @@ def _run_director_loop(
         round_num += 1
 
 
+def _publish_cut(final_dir: Path, final_video: Path) -> None:
+    """Clear the previous teach-back before publishing the cut."""
+    tb_dir = final_dir / "teach-back"
+    teach_path = final_dir / "teach-back.md"
+    try:
+        mode = teach_path.lstat().st_mode
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise SystemExit(f"teach-back: cannot inspect {teach_path}") from None
+    else:
+        if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+            raise SystemExit(f"teach-back: cannot remove {teach_path}")
+    try:
+        remove_path(tb_dir)
+    except OSError:
+        raise SystemExit(f"teach-back: cannot remove {tb_dir}") from None
+    try:
+        teach_path.unlink(missing_ok=True)
+    except OSError:
+        raise SystemExit(f"teach-back: cannot remove {teach_path}") from None
+
+    write_final_cut(final_dir, final_video)
+
+
 def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: Family) -> Path:
     """Run no-context teach-back in `final_dir/teach-back/` holding only `film.mp4`."""
     tb_dir = final_dir / "teach-back"
     teach_path = final_dir / "teach-back.md"
-    remove_path(tb_dir)
-    remove_path(teach_path)
     if not director.can_watch:
         raise SystemExit(f"teach-back: {director.name} cannot watch the film")
     tb_dir.mkdir(parents=True, exist_ok=True)
@@ -777,7 +805,7 @@ def detail(
         out_dir, 1, start_film, start_sheet, card, spine, writer, examples, rounds, "detail",
         director=reviewer, now=now,
     )
-    write_final_cut(final_dir, final_film / "film.mp4")
+    _publish_cut(final_dir, final_film / "film.mp4")
     teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
     say(f"detail: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0
@@ -827,7 +855,7 @@ def note(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, writer, examples, rounds, "note",
         director=reviewer, writer_rounds=1, now=now,
     )
-    write_final_cut(final_dir, final_film / "film.mp4")
+    _publish_cut(final_dir, final_film / "film.mp4")
     teach_path = _run_teachback(final_dir, final_film / "film.mp4", card.takeaway, reviewer)
     say(f"note: teach-back written ({teach_path})\nfinal: {final_film / 'film.mp4'}")
     return 0

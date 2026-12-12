@@ -1379,22 +1379,97 @@ def test_claude_missing_sheet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, m
     assert not (tmp_path / "final/final.txt").exists()
 
 
-def test_note_removes_stale_teachback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def completed_detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _seed_detail_dir(tmp_path, prediction="b")
     monkeypatch.setattr(final, "write", _base_writer([], director_notes=["Notes: 0\n"]))
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
     monkeypatch.setattr(final, "make_sheet", _fake_sheet)
     assert final.detail(tmp_path, pick="b") == 0
-    root = tmp_path / "final"
+    return tmp_path
+
+
+def test_teachback_report_directory(completed_detail: Path) -> None:
+    root = completed_detail / "final"
+    report = root / "teach-back.md"
+    report.unlink()
+    report.mkdir()
+    personal = report / "personal.txt"
+    personal.write_text("keep")
+    old = (root / "final.txt").read_text()
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Slow down.", director="claude")
+    assert str(exc.value) == f"teach-back: cannot remove {report}"
+    assert personal.read_text() == "keep"
+    assert (root / "final.txt").read_text() == old
+
+
+def test_teachback_cleanup_failure(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = completed_detail / "final"
+    old = (root / "final.txt").read_text()
+    remove = final.remove_path
+
+    def protected(path: Path) -> None:
+        if path == root / "teach-back":
+            raise PermissionError(path)
+        remove(path)
+
+    monkeypatch.setattr(final, "remove_path", protected)
+    with pytest.raises(SystemExit) as exc:
+        final.note(completed_detail, "Slow down.")
+    assert str(exc.value) == f"teach-back: cannot remove {root / 'teach-back'}"
+    assert (root / "final.txt").read_text() == old
+
+
+def test_claude_note_missing_sheet_recorded(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(final, "make_sheet", lambda *_: False)
+    with pytest.raises(SystemExit, match="round 3 missing previous/sheet.png"):
+        final.note(completed_detail, "Slow down.", director="claude")
+    rows = (completed_detail / "final/rounds.md").read_text()
+    assert rows.count("| 3 | director | 0 | no sheet for claude |") == 1
+
+
+def test_claude_note_director_rounds(completed_detail: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(final, "write", _base_writer(calls))
+    with pytest.raises(SystemExit, match="claude cannot watch"):
+        final.main(["note", str(completed_detail), "Slow down.", "--director", "claude"])
+    assert [(d.name, family) for family, prompt, d, _ in calls if "Notes: 0" in prompt] == [
+        ("round3", "claude"), ("round4", "claude"),
+    ]
+
+
+def test_note_removes_stale_teachback(completed_detail: Path) -> None:
+    root = completed_detail / "final"
     assert (root / "teach-back.md").is_file()
     assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
     with pytest.raises(SystemExit) as exc:
-        final.note(tmp_path, "Slow down.", director="claude")
+        final.note(completed_detail, "Slow down.", director="claude")
     assert str(exc.value) == "teach-back: claude cannot watch the film"
     assert Path((root / "final.txt").read_text().strip()).read_bytes() == b"video-round2"
     assert not (root / "teach-back.md").exists()
     assert not (root / "teach-back").exists()
+
+
+def test_codex_leading_dash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        assert argv[argv.index("-i"):] == ["-i", "./-draft.mp4", "-C", str(cwd), "-"]
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    video = tmp_path / "-draft.mp4"
+    video.touch()
+    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=video)
+
+
+def test_director_commands_watching_postscript() -> None:
+    assert final.FAMILIES["gpt"].watch_postscript == (
+        "\n\nFor you only: you have no separate file tools, so use your shell to read and write "
+        "files inside your folder (cat, ls, apply_patch and the like). "
+        "Use your video viewing tool as instructed. You may also run ffprobe and ffmpeg "
+        "read-only on the attached film to measure it. Run nothing else."
+    )
 
 
 def test_codex_stdin_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1419,18 +1494,7 @@ def test_codex_invalid_attachment(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert str(exc.value) == f"gpt: {reason}"
 
 
-@pytest.mark.parametrize("options, executable", [
-    ([], "codex"), (["--director", "gemini"], "agy"), (["--director", "gpt"], "codex"),
-], ids=["default", "gemini", "gpt"])
-@pytest.mark.parametrize("at_cap", [False, True])
-def test_director_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                           options: list[str], executable: str, at_cap: bool) -> None:
-    tmp_path = tmp_path / "cut, revised"
-    _seed_detail_dir(tmp_path, prediction="b")
-    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
-    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
-    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
-    notes = "Notes: 1\n\n1. [TASTE 4.1] Slow down.\n" if at_cap else "Notes: 0\n"
+def _record_reviews(monkeypatch: pytest.MonkeyPatch, executable: str, notes: str) -> list[tuple[str, bytes]]:
     standin = _base_writer([], director_notes=[notes])
     reviews = []
 
@@ -1445,12 +1509,11 @@ def test_director_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
             assert "sample densely wherever anything moves" in prompt.lower()
             if executable == "codex":
                 assert argv[argv.index("-m") + 1] == "gpt-6.3-astra"
-                attached = argv[argv.index("-i") + 1]
-                assert attached == video
-                assert argv[-3:] == ["-C", str(cwd), "-"]
-                reviews.append((cwd.name, (cwd / attached).read_bytes()))
+                assert argv.count("-i") == 1
+                assert argv[argv.index("-i"):] == ["-i", video, "-C", str(cwd), "-"]
+                reviews.append((cwd.name, (cwd / video).read_bytes()))
                 assert stdin_text == prompt and prompt not in argv
-                assert "ffprobe" in prompt and "ffmpeg" in prompt and "read-only" in prompt
+                assert prompt.endswith(final.FAMILIES["gpt"].watch_postscript)
             else:
                 reviews.append((cwd.name, (cwd / video).read_bytes()))
                 assert stdin_text is None and "-i" not in argv
@@ -1458,6 +1521,39 @@ def test_director_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         return 0, "", "", False
 
     monkeypatch.setattr(final, "run_proc", fake_run)
+    return reviews
+
+
+def test_director_commands_after_failed_render(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_detail_dir(tmp_path, prediction="b")
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    reviews = _record_reviews(monkeypatch, "codex", "Notes: 0\n")
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "render failed")))
+    assert final.detail(tmp_path, pick="b") == 0
+    with pytest.raises(SystemExit, match="did not render"):
+        final.note(tmp_path, "Slow down.")
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    assert final.note(tmp_path, "Retry.") == 0
+    assert reviews == [
+        ("round1", b"sketch-b-video"), ("teach-back", b"sketch-b-video"),
+        ("round4", b"video-round3"), ("teach-back", b"video-round3"),
+    ]
+
+
+@pytest.mark.parametrize("options, executable", [
+    ([], "codex"), (["--director", "gemini"], "agy"), (["--director", "gpt"], "codex"),
+], ids=["default", "gemini", "gpt"])
+@pytest.mark.parametrize("at_cap", [False, True])
+def test_director_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                           options: list[str], executable: str, at_cap: bool) -> None:
+    tmp_path = tmp_path / "cut, revised"
+    _seed_detail_dir(tmp_path, prediction="b")
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
+    monkeypatch.setattr(final, "make_sheet", _fake_sheet)
+    monkeypatch.setattr(final, "film_seconds", lambda _: 60.0)
+    notes = "Notes: 1\n\n1. [TASTE 4.1] Slow down.\n" if at_cap else "Notes: 0\n"
+    reviews = _record_reviews(monkeypatch, executable, notes)
     options = [*options, "--rounds", "1"]
     assert final.main(["detail", str(tmp_path), "--pick", "b", *options]) == 0
     assert final.main(["note", str(tmp_path), "Slow down.", *options]) == 0
