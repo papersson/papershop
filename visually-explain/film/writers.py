@@ -892,7 +892,7 @@ def chapter(
 def figure_lines(f) -> str:
     """A figure as a chapter's writer is told it: its verbs, and each part by its name with what it is."""
     v = (f"{f.id}.show a, b; {f.id}.hide a; {f.id}.quiet a; {f.id}.look a, b (at most {figure.LOOK_MOST}); "
-         f"{f.id}.draw line; {f.id}.move part -> place (or -> home); {f.id}.tint part accent; {f.id}.write text (new text)")
+         f"{f.id}.draw line; {f.id}.move part -> place (or -> home; comma-separated mappings move rows together); {f.id}.tint part accent; {f.id}.write text (new text)")
     return (f"  {f.id}: a diagram, the whole frame drawn for one idea ({f.stands_for}). A beat whose directions name it shows "
             f"it and nothing else, so give the other members beats of their own; at most {story.FIGURE_CHANGES} of its "
             f"directions a sentence. Its directions: {v}, each optionally ending in slowly. Its parts, by these names "

@@ -738,7 +738,11 @@ def apply(fig: Figure, st: State, d: Direction) -> State:
             return replace(st, lit=tuple(parts))
         case Draw(parts=parts):
             return replace(st, drawn={**st.drawn, **{p: 1.0 for p in parts}}, shown={**st.shown, **{p: 1.0 for p in parts}})
-        case MoveInDiagram(part=part, to=to):
+        case MoveInDiagram(part=part, to=to, peers=peers):
+            if peers:
+                for p, dest in ((part, to), *peers):
+                    st = apply(fig, st, replace(d, part=p, to=dest, peers=()))
+                return st
             match to:
                 case Home():
                     place = ""
@@ -758,17 +762,29 @@ def apply(fig: Figure, st: State, d: Direction) -> State:
             assert_never(never)
 
 
-def moved(fig: Figure, part: str, where: str | Placement, moves: dict[str, Matrix]) -> Matrix:
+def container(fig: Figure, part: str) -> bool:
+    """A plain box with its own words is a container, rather than a scalable illustration."""
+    shapes = [n for n in fig.parts[part].walk() if n.tag in SHAPES and "data-place" not in n.attrs]
+    return len(shapes) == 1 and shapes[0].tag == "rect"
+
+
+def moved(fig: Figure, part: str, where: str | Placement | Box, moves: dict[str, Matrix]) -> Matrix:
     """The absolute map that puts a part at `where` (a place's name, "" for where it was drawn, or (x, y, s): its
     centre and scale there), given the maps of the parts already moved: a place goes where its part goes."""
     if where == "":
         return I
     m = matrices(fig, moves)
-    if isinstance(where, str):
-        where = fit(box_of(fig, list(fig.parts[part].walk()), fig.matrix), box_of(fig, [fig.places[where]], m))
-    x, y, s = where
     bx, by, bw, bh = box_of(fig, list(fig.parts[part].walk()), fig.matrix)
-    want: Matrix = (s, 0.0, 0.0, s, x - s * (bx + bw / 2), y - s * (by + bh / 2))
+    if isinstance(where, str):
+        target = box_of(fig, [fig.places[where]], m)
+        where = target if container(fig, part) and target[2] >= bw and target[3] >= bh else fit((bx, by, bw, bh), target)
+    if len(where) == 4:
+        x, y, w, h = where
+        sx, sy = w / max(bw, 1e-9), h / max(bh, 1e-9)
+        want: Matrix = (sx, 0.0, 0.0, sy, x - sx * bx, y - sy * by)
+    else:
+        x, y, s = where
+        want = (s, 0.0, 0.0, s, x - s * (bx + bw / 2), y - s * (by + bh / 2))
     above = I
     for a in fig.parts[part].ancestors():  # what moves its holders already does, it does not do again
         if (pid := a.get("id")) is not None and pid in moves:
@@ -791,6 +807,13 @@ def matrices(fig: Figure, moves: dict[str, Matrix]) -> dict[Node, Matrix]:
         for a in [n, *n.ancestors()]:  # a moved ancestor carries it
             if (pid := a.get("id")) is not None and pid in moves and pid in fig.parts:
                 m = mul(moves[pid], m)
+        if n.tag == "text" and any(a.get("id") in moves and container(fig, a.get("id", ""))
+                                   and scale_of(moves[a.get("id", "")]) > 1 + 1e-6 for a in n.ancestors()):
+            # Move the baseline's anchor with the box, but retain the drawn glyph metrics.
+            x, y = float(n.get("x", "0")), float(n.get("y", "0"))
+            px, py = at(m, x, y)
+            base = fig.matrix[n]
+            m = (*base[:4], px - base[0] * x - base[2] * y, py - base[1] * x - base[3] * y)
         out[n] = m
     return out
 
@@ -1039,6 +1062,13 @@ def change(body: str, fig: Figure, word: direction.Cue, fail: Callable[[str, str
                  f"its lines are {', '.join(fig.drawn) or 'none (mark a <line>, <polyline> or <path> data-draw)'}")
         return Draw(diagram, tuple(PartName(p) for p in ps), cue=word, slow=slow)
     if verb == "move":
+        if "," in rest:
+            moves = [change(f"{fig.id}.move {item.strip()}", fig, word, fail) for item in rest.split(",")]
+            assert all(isinstance(d, MoveInDiagram) for d in moves)
+            first, *others = [d for d in moves if isinstance(d, MoveInDiagram)]
+            if len({d.part for d in moves if isinstance(d, MoveInDiagram)}) != len(moves):
+                fail("wrong_arguments", "a move names each moving part once")
+            return replace(first, slow=slow, peers=tuple((d.part, d.to) for d in others))
         mm = re.fullmatch(rf"({story.NAME}) -> ({story.NAME})", rest)
         if not mm:
             fail("no_form", f"a move is {form['move'].replace('fig', fig.id)}")

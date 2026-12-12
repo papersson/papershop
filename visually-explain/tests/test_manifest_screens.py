@@ -12,6 +12,7 @@ import math
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
@@ -192,12 +193,81 @@ LABEL_OFF = stage.STRAIGHT, 0.15  # px between a label's ink and its place, at t
                                # line's error, and this share of the label's height for a letter's side bearing
 
 
-def _grey(tl, drawings, t, tmp: Path) -> np.ndarray:
+def _grey(tl, drawings, t, tmp: Path, frame=None) -> np.ndarray:
     out = tmp / f"still-{t:.2f}.png"
-    frames.still(tl, drawings, t, out)
+    frames.still(tl, drawings, t, out, **({'frame': frame} if frame is not None else {}))
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
                          capture_output=True, check=True).stdout
     return np.frombuffer(raw, np.uint8).reshape(stage.HEIGHT, stage.WIDTH).astype(int)
+
+
+def _label_clip(svg, labels, view):
+    """Isolate the sample's label ink, retaining the actual viewport/clip ancestry."""
+    root = ET.fromstring(svg)
+    def keep(node):
+        tag = node.tag.rsplit('}', 1)[-1]
+        if tag == 'svg' and node is not root and float(node.get('y', '0')) != view[1]:
+            node.set('opacity', '0')
+        if tag == 'text':
+            if ''.join(node.itertext()) not in labels:
+                node.set('opacity', '0')
+            else:
+                node.set('fill', '#000000')
+            return
+        for child in list(node):
+            if child.tag.rsplit('}', 1)[-1] in ('rect', 'path', 'ellipse', 'circle', 'line', 'polygon', 'polyline') and tag not in ('defs', 'clipPath', 'mask'):
+                node.remove(child)
+            else:
+                keep(child)
+    keep(root)
+    root.insert(0, ET.Element('rect', {'width': '1920', 'height': '1080', 'fill': '#ffffff'}))
+    return ET.tostring(root, encoding='unicode')
+
+
+def _assert_no_ink_outside(img, view):
+    x, y, w, h = map(round, view)
+    outside = np.ones(img.shape, dtype=bool)
+    outside[y:y+h, x:x+w] = False
+    assert not np.any(img[outside] < 250), 'label ink escaped its declared view'
+
+
+def _assert_cropped_label_ink(img, view, labels):
+    assert labels, 'sample has no labels to check'
+    _assert_no_ink_outside(img, view)
+    x, y, w, h = map(round, view)
+    assert np.any(img[y:y+h, x:x+w] < 250), 'sample has no label ink inside its view'
+
+
+def test_cropped_geometry_rejects_empty_labels_empty_ink_and_escaped_ink():
+    image = np.full((100, 100), 255)
+    view = (0, 0, 50, 50)
+    with pytest.raises(AssertionError, match='no label ink'):
+        _assert_cropped_label_ink(image, view, ['value42'])
+    image[20:30, 20:30] = 0
+    with pytest.raises(AssertionError, match='no labels'):
+        _assert_cropped_label_ink(image, view, [])
+    _assert_cropped_label_ink(image, view, ['value42'])
+    image[70, 70] = 0
+    with pytest.raises(AssertionError, match='escaped'):
+        _assert_cropped_label_ink(image, view, ['value42'])
+
+
+def test_a_cropped_label_sample_detects_ink_escaping_its_view(tmp_path):
+    from film import cast
+    look = cast.look(plan())
+    tl = stage.Timeline(1, (), (), look, ())
+    label = '<text x="100" y="600" font-size="48" fill="black">Patron</text>'
+    clipped = '<svg width="1920" height="1080"><svg width="1920" height="540">' + label + '</svg></svg>'
+    escaped = '<svg width="1920" height="1080">' + label + '</svg>'
+    view = (0, 0, 1920, 540)
+    for source, bad in ((clipped, False), (escaped, True)):
+        isolated = _label_clip(source, ['Patron'], view)
+        img = _grey(tl, {}, 0, tmp_path, frame=lambda *_: isolated)
+        if bad:
+            with pytest.raises(AssertionError, match='escaped'):
+                _assert_no_ink_outside(img, view)
+        else:
+            _assert_no_ink_outside(img, view)
 
 
 def _label_places(s, d):
@@ -231,7 +301,7 @@ def _iou(p, q):
 
 def _samples(declared, tl):
     """Moments to look at: the middle of two entries of each kind, and, inside entries of three frames or more (never
-    at their ends), the window's first one (rising and fading in) and moving ones spread over the film (sampling an
+    at their ends), the window's first one (rising and fading in) and first encoded frames of moving pieces spread over the film (sampling an
     entering segment once entered rather than at its faint midpoint)."""
     k, out = kinds(declared), []
     entered = {a.id: a.enter + stage.ENTER for a in tl.tracks}
@@ -242,7 +312,10 @@ def _samples(declared, tl):
         at = min(s["start"] for s in declared if s["window"] == w) + round(0.3 * FPS) / FPS  # from its first faint
         out += [("coming in", s, at) for s in declared if s["window"] == w and s["start"] <= at < s["end"]][:1]  # frame)
     for s in long[::max(1, len(long) // 6)]:
-        t = s["start"] + round((s["end"] - s["start"]) * FPS / 2) / FPS
+        # The first encoded frame of each selected moving piece tests the
+        # cropped ink as it leaves the view, before the piece can be all blank.
+        # Empty samples still fail the ink assertion; none are silently skipped.
+        t = math.ceil(s["start"] * FPS) / FPS
         if t < entered[s["window"]]:
             t = min((round(s["end"] * FPS) - 1) / FPS, math.ceil(entered[s["window"]] * FPS) / FPS)
         out.append(("moving", s, t))
@@ -250,16 +323,50 @@ def _samples(declared, tl):
 
 
 def _in_place(img, s, t, d, change=lambda b: b):
-    """Of the labels the entry's box (at t, changed) puts wholly inside its view, those drawn there, and all of them."""
+    """Check predicted positions, using a label's visible portion when all labels are cropped."""
+    assert s['labels'], 'sample has no labels to check'
     v = s.get("view", (0, 0, 1920, 1080))
-    places = {t_: r for t_, r in _label_places({**s, "box": change(at(s, t))}, d).items()
-              if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
+    predicted = _label_places({**s, "box": change(at(s, t))}, d)
+    places = _whole_places(predicted, v)
+    if not places:
+        for label, (x, y, w, h, _) in predicted.items():
+            left, top = max(x, v[0]), max(y, v[1])
+            right, bottom = min(x + w, v[0] + v[2]), min(y + h, v[1] + v[3])
+            if right > left and bottom > top:
+                places[label] = (left, top, right - left, bottom - top, 'start')
+    assert places, 'sample has no predicted labels inside its view'
     # a place is measured by Geist SemiBold's advances, the widest weight, so lighter ink is narrower: its start is
     # compared (its middle, for a centred label), and its middle down the frame
     across = lambda b, r: b[0] - r[0] if r[4] == "start" else b[0] + b[2] / 2 - r[0] - r[2] / 2
-    near = lambda r: LABEL_OFF[0] + LABEL_OFF[1] * r[3]
-    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(r)
-               and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(r) for r in places.values()), len(places)
+    near = lambda label: LABEL_OFF[0] + LABEL_OFF[1] * predicted[label][3]
+    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(label)
+               and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(label) for label, r in places.items()), len(places)
+
+
+def _whole_places(predicted, v):
+    return {label: r for label, r in predicted.items()
+            if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
+
+
+def test_geometry_rejects_a_declared_box_with_all_labels_outside_the_view():
+    d = screens.drawing(plan().screens['desk'])
+    entry = {'start': 0., 'end': 1., 'box': [10000, 10000, d.box[2], d.box[3]],
+             'labels': list(screens.labels(d.screen)), 'view': [0, 0, 1920, 1080]}
+    img = np.full((1080, 1920), 255)
+    img[100:120, 100:200] = 0  # unrelated actual ink cannot validate the declared position
+    with pytest.raises(AssertionError, match='no predicted labels'):
+        _in_place(img, entry, .5, d)
+
+
+@pytest.mark.parametrize('how', ['moved', 'grown'])
+def test_geometry_rejects_moved_and_grown_paths_without_labels(how):
+    d = screens.drawing(plan().screens['desk'])
+    entry = {'start': 0., 'end': 1., 'box': [0, 0, d.box[2], d.box[3]],
+             'labels': list(screens.labels(d.screen)), 'view': [0, 0, 1920, 1080]}
+    change = (lambda b: [b[0] + 10000, b[1] + 10000, b[2], b[3]]) if how == 'moved' else (
+              lambda b: [b[0], b[1], b[2] * 10000, b[3] * 10000])
+    with pytest.raises(AssertionError, match='no predicted labels'):
+        _in_place(np.full((1080, 1920), 255), entry, .5, d, change)
 
 
 def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path):
@@ -270,6 +377,7 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
     declared = json.loads((loan / "film.json").read_text())["screens"]
     (ch, tl, drawings), = make.staged(loan)
     passed_changed = []
+    checked_kinds = set()
     for kind, s, t in _samples(declared, tl):
         if next(op for a, _, op in stage.scene(tl, t) if a.id == s["window"]) < 0.3:
             continue  # too faint for this ink count; the reader's own test above covers the faint frames
@@ -280,7 +388,14 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
             sides = [g[y - 6:y + 7, x + 16:x + w - 16].T, g[y + h - 6:y + h + 7, x + 16:x + w - 16].T,
                      g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
             assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
+        assert s['labels'], 'sample has no labels to check'
+        view = s.get('view', (0, 0, 1920, 1080))
+        if not _whole_places(_label_places({**s, 'box': at(s, t)}, d), view):
+            isolated = _label_clip(stage.frame(tl, drawings, round(t * FPS)), s['labels'], view)
+            img = _grey(tl, drawings, t, tmp_path, frame=lambda *_: isolated)
+            _assert_cropped_label_ink(img, view, s['labels'])
         found, n = _in_place(img, s, t, d)
+        checked_kinds.add(kind)
         assert n and found >= 0.9 * n, (kind, round(t, 2), s, found, n)
         for how, change in (("moved 12 px", lambda b: [b[0] + 12, b[1] + 12, b[2], b[3]]),
                             ("grown 5 %", lambda b: [b[0], b[1], b[2] * 1.05, b[3] * 1.05])):
@@ -288,12 +403,33 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
             if m >= 3 and f >= 0.9 * m:
                 passed_changed.append((kind, round(t, 2), how, f, m))
     assert passed_changed == []  # a box moved or grown a little puts too many labels where they are not
+    assert checked_kinds == {"whole", "still", "split", "moving", "coming in"}
 
 
 def test_a_film_without_a_window_writes_no_screens(tmp_path, voice, quick, capsys):
     film = copy(tmp_path, "closure")  # a code block and drawings, whatever they look like, are never declared
     run(make.render(film), capsys)
     assert list(json.loads((film / "film.json").read_text())) == ["chapters", "sentences", "sounds", "helpers"]
+
+
+def test_rendered_geometry_rejects_a_corrupted_empty_label_entry(loan, tmp_path, monkeypatch):
+    samples = _samples
+    def corrupted(declared, tl):
+        return [(kind, {**entry, 'labels': []}, t) for kind, entry, t in samples(declared, tl)]
+    monkeypatch.setattr(sys.modules[__name__], '_samples', corrupted)
+    with pytest.raises(AssertionError, match='no labels'):
+        test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path)
+
+
+def test_rendered_geometry_rejects_a_corrupted_off_view_box(loan, tmp_path, monkeypatch):
+    samples = _samples
+    def corrupted(declared, tl):
+        kind, entry, t = next(sample for sample in samples(declared, tl) if sample[0] == 'moving')
+        box = [10000, 10000, entry['box'][2], entry['box'][3]]
+        return [(kind, {**entry, 'box': box, 'to': box}, t)]
+    monkeypatch.setattr(sys.modules[__name__], '_samples', corrupted)
+    with pytest.raises(AssertionError, match='no predicted labels'):
+        test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path)
 
 
 def test_the_windows_declared_together_stay_inside_what_the_test_accepts():

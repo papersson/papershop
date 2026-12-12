@@ -3722,14 +3722,26 @@ S Plum took two comparisons in one slot, and the other seven slots never saw it.
     sp2_gu4_15 = [_speak(s) for s in ch2_gu4_15.sentences]
     tl2_gu4_15 = stage.stage(ch2_gu4_15, plan_gu4, drawings_gu4, sp2_gu4_15, lk_gu4, text_min=stage.FLOOR)
     stage.check_timeline(tl2_gu4_15, ch2_gu4_15, plan_gu4, drawings_gu4, sp2_gu4_15, text=ch2_gu4_15_txt)
-    # Beat 3 sentence 10: kiwi 7 and fig 2 plum 9 are both visible and disjoint from each other and digits 0..7
-    t_gu15_b3 = tl2_gu4_15.sentences[9][1] - 0.05
+    # Beat 3 sentence 10: after matching letters settle, both complete values are
+    # visible and disjoint from each other and digits 0..7. The final-word cue
+    # starts the replacement; the sentence's last frame is still mid-transition.
+    t_gu15_b3 = tl2_gu4_15.sentences[9][1] + stage.FADE
     gu15_texts = lint.read(stage.frame(tl2_gu4_15, drawings_gu4, round(t_gu15_b3 * stage.FPS)))[0]
     gu15_words = {x[0] for x in gu15_texts}
     assert {"kiwi 7", "fig 2 plum 9", "4", "6"} <= gu15_words, gu15_texts
     gu15_kiwi = next(x for x in gu15_texts if x[0] == "kiwi 7")
     gu15_chain = next(x for x in gu15_texts if x[0] == "fig 2 plum 9")
     assert not _box_hits((gu15_kiwi[1], gu15_kiwi[2], gu15_kiwi[3], gu15_kiwi[4]), (gu15_chain[1], gu15_chain[2], gu15_chain[3], gu15_chain[4]))
+    # Keep the original in-sentence sample too: the chain is individual glyphs
+    # here, each of which must clear kiwi and the other slot digits.
+    near_end = tl2_gu4_15.sentences[9][1] - .05
+    near_texts = lint.read(stage.frame(tl2_gu4_15, drawings_gu4, round(near_end * stage.FPS)))[0]
+    kiwi = next(x for x in near_texts if x[0] == 'kiwi 7')
+    glyphs = [x for x in near_texts if len(x[0]) == 1 and not x[0].isspace()]
+    assert glyphs
+    assert all(not _box_hits(kiwi[1:5], glyph[1:5]) for glyph in glyphs), near_texts
+    for j, glyph in enumerate(glyphs):
+        assert all(not _box_hits(glyph[1:5], other[1:5]) for other in glyphs[j + 1:]), near_texts
 
     # gave-up-4 ch2 writer 1 repair (line 10): slot_4/slot_6 no longer collide; refused only for real
     # overlap between table.slot_6 and lookup_code when both sit side by side in Beat 4

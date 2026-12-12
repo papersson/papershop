@@ -39,11 +39,10 @@ from test_polish import copy, voice  # noqa: F401  (voice: the pool replaced by 
 FIX = Path(__file__).parent / "fixtures"
 STAGE_FILMS = ("hash", "closure", "loan", "fridge", "tcp")
 FIGURE_FILMS = ("HASH", "TCP")
-# sha256 of every 7th frame's SVG, joined, made by the stage at 210fe9a, before a film could choose its ways.
-# loan's is from 3d63441: the close shot that cuts no text changed three of its shots on purpose, before the ways
-# were merged, and the ways leave it at that digest.
-BEFORE = {"hash": "e9fd866adfb682d7", "closure": "2b81390b6864fd5c", "loan": "0a1875d17a7e72d1",
-          "fridge": "eb1f7e51eff11f03", "tcp": "7754cb2b75a4c4af", "HASH": "69c4effc2bc3417b", "TCP": "0416ffbbefaad137"}
+# sha256 of every 7th SVG frame, joined. Re-pinned for shared text, distance
+# pacing and stagger: these defaults also apply when no ways are selected.
+BEFORE = {"hash": "15a3d3eea4495f37", "closure": "b59d6e6c175de3e9", "loan": "93bb55e76ede12cc",
+          "fridge": "1689b11c38b2e9a4", "tcp": "5dfb0bf38cb0bd8d", "HASH": "804eac606db613f7", "TCP": "66fcdc3c6edcc071"}
 
 
 def with_ways(text: str, ways: str) -> str:
@@ -75,7 +74,7 @@ def digest(name: str, ways: str = "", every: int = 7) -> str:
 
 @pytest.mark.parametrize("name", STAGE_FILMS + FIGURE_FILMS)
 def test_with_no_E_line_every_frame_is_what_it_was(name):
-    """The SVG of every 7th frame, byte for byte as before the ways existed: the same SVG is the same pixels."""
+    """The SVG of every 7th frame, pinned with the current motion defaults and no ways."""
     assert digest(name) == BEFORE[name]
 
 

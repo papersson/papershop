@@ -29,7 +29,16 @@ def test_a_field_said_last_is_reported_with_its_word_and_the_fix():
 
 
 def test_a_close_shot_left_inside_its_sentence_is_reported_with_the_newcomer_that_caused_it():
-    found = {f.rule: f for f in lint.check(_seen("intro_noat"))}
+    # Distance pacing repairs this scene's old close-shot fault. Move its exit
+    # and newcomer into the preceding sentence to retain a faulty fixture.
+    from dataclasses import replace
+    s = _seen("intro_noat")
+    assert not {"close", "swerve"} & {f.rule for f in lint.check(s)}
+    keys = list(s.tl.camera)
+    keys[2] = (s.tl.sentences[1][1] - .2, keys[2][1])
+    tracks = tuple(replace(a, enter=keys[2][0]) if a.id == "catalogue" else a for a in s.tl.tracks)
+    bad = lint.Seen(s.plan, s.ch, replace(s.tl, camera=tuple(keys), tracks=tracks), s.drawings)
+    found = {f.rule: f for f in lint.check(bad)}
     assert {"close", "glide", "swerve"} <= set(found)
     assert found["close"].sentence == 1 and "make room for catalogue" in found["close"].says
     assert found["close"].fix.startswith("give that change an @word")
@@ -100,9 +109,12 @@ def test_a_figure_fault_is_reported_and_an_honest_figure_chapter_is_clean():
         (3, "figure", "handshake", "figure handshake: synack_label arrives while packet leaves")]
     raft = lint.check(_figure_seen(F.RAFT_PLAN, F.RAFT))  # the copies leaving the leader cross the other x=9
     assert raft and {f.rule for f in raft} == {"figure"} and {5, 6} <= {f.sentence for f in raft} <= {4, 5, 6}
-    hash_ = lint.check(_figure_seen(F.HASH_PLAN, F.HASH))  # two cards and a figure beat between stage beats: the
-    # stage's rules say nothing; the figure's say nothing either, since the owl's words moved clear of its road
-    assert hash_ == []
+    hash_ = lint.check(_figure_seen(F.HASH_PLAN, F.HASH))
+    # test_hash_key_func_label_crossing_is_bounded_between_video_frames pins
+    # this pair to subframes 16153..16156 at 300 Hz (4/300 s maximum), with
+    # no overlap on an encoded frame. Lint still reports the continuous crossing.
+    assert [(f.sentence, f.rule, f.who, f.says) for f in hash_] == [
+        (9, "figure", "hashing", "figure hashing: the <rect> on line 13 lies over func_label ('add the letters')")]
 
 
 def test_a_film_with_a_figure_is_linted_from_its_folder_with_its_voice(tmp_path, voice, capsys):

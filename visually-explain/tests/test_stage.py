@@ -502,13 +502,13 @@ def test_a1_fade_windows_preserve_selection_colour_value_and_reach_without_zero_
 
 
 def test_a1_snap_off_matches_step1_figure_ways_and_emits_no_zero_op_ghosts(monkeypatch):
-    """A1: with _snap disabled, figure test_ways films match 248b121 hashes byte-for-byte, and
+    """With _snap disabled, figure test_ways films match the motion-default pins, and
     _member never emits a point overlay when its point window is identically zero."""
     import test_ways as tw
 
     monkeypatch.setattr(stage, "_snap", lambda t: t)
-    assert tw.digest("HASH") == "c56e03f1d436c997"
-    assert tw.digest("TCP") == "89e0a6cd5c7cc53e"
+    assert tw.digest("HASH") == "8e18cf67d49a082d"
+    assert tw.digest("TCP") == "0ad38dff27c2c631"
     # Verify on a stage actor with an expired point (t in [e, e + FADE)) that no overlay <g> is emitted
     d_tag = DRAWINGS["tag"]
     a = stage.Actor("tag", "tag", "drawing", (0, 0, 100, 150), 0.0, 9.0,

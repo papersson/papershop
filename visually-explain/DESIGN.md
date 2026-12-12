@@ -611,6 +611,7 @@ beat. Its lines are `figure.verb …`, `@word` as everywhere, and `slowly` for t
 | `pipe.look a, b` | look here: these parts (at most 3) at full strength, every other part quiet, until the sentence ends |
 | `pipe.draw line` | a `data-draw` line is drawn along its length |
 | `pipe.move part -> place` | the part travels on an arc to the place, at the place's size, arriving on its word (`-> home`: back) |
+| `pipe.move row_a -> slot_b, row_b -> slot_a` | several identified rows travel to their new places in one change, all arriving on the cue; the writer supplies the permutation |
 | `pipe.tint part accent` | the part's shapes take a colour of the film by name (a mass its fill, a line its stroke); its words keep theirs, unless the part is the text |
 | `pipe.write text (new words)` | the text now reads that: what goes fades, the letters both share slide so the rest closes up, what comes fades in |
 | `hold` | nothing changes |
@@ -621,6 +622,46 @@ across stage beats; each chapter starts from the drawing as drawn. A part that h
 what its group draws after it, the one moved last on top, and one resting in a place over the place's
 holder. A place drawn inside a part goes where its part goes, and what has arrived in it goes too, until
 it is moved again.
+
+**Motion defaults.** A show list reveals peers in reading order (top to bottom, then left to right),
+normally 0.42 s apart. Its first reveal starts on the cue; the interval compresses to fit the sentence.
+A unique code-styled value or literal already visible elsewhere travels into a newly shown copy, including across figure
+seams, from a code literal, and back into a stage label. The source remains when the operation is a
+copy. Plain prose category labels and repeated, ambiguous values are not matched. A later reveal is never borrowed as a destination.
+A title card interrupts continuity.
+
+A plain rectangular container moved to a larger place grows its width and height independently;
+its text anchors travel with it but its glyphs keep their size. Smaller places retain the ordinary
+fit behavior. Text replacement keeps matching letters in figures, stage values and replacement fields.
+Initial code and field entry still type. Reordering uses the existing move verb with comma-separated
+part-to-place mappings: the writer must identify the rows and their final slots, since replacing a
+word is not evidence that two rows swapped. Each part retains its identity and existing arc.
+
+Travel duration is `0.45 + 1.35 * log(distance / 120) / log(1000 / 120)` seconds for distance clamped
+to 120–1,000 pixels at 1080p. Equal distance ratios add equal time; this interpolates both observed
+boundaries without extrapolating beyond them. A move still lands on its cue. Available time begins
+no earlier than the current sentence's lead or the part's preceding move. Stage travel waits for its
+actor to enter; a figure move never grants a hidden part presence. A shorter window compresses the
+journey, even to zero at an immediate deadline, rather than exposing a hidden part or delaying
+narration. Automatic layout moves in a rest keep that rest's existing safe window, so they cannot
+extend backward under a card. `slowly` doubles preferred figure travel time before these constraints.
+Shared copies start on the reveal cue and use the sentence's remaining room. A shared value across a
+seam holds at its source until its distance-paced departure, landing as the next view arrives. Easing remains
+monotonic smootherstep; the path remains the existing arc, with no spring.
+
+A shared copy begins with its source's ink, type and immediate background, including a translucent
+code-line highlight. Its small opaque plate and ink morph to the ground look within the first fifth
+of the eased path, stay steady through the middle, then take the destination look in the final fifth.
+Same-polarity colours interpolate in linear light to keep at least 3:1 contrast. Opposite-polarity
+text fades out and back in over the morphing plate within at most 0.15 seconds at either end. One
+settled copy frame precedes handover; no added plate or recolouring remains on the destination.
+Endpoint text keeps its effective opacity and uses the figure parser's font-weight normalisation.
+Filled shapes supply occlusion and flat backdrops, including circles, ellipses, polygons, polylines
+and straight-edged paths. A carry is declined if coverage or a uniform backdrop cannot be proved
+(including gradients, patterns, images, filters and unresolved curves); its destination reveals
+normally. Flights are compressed to the incoming view's remaining lifetime. With no room, reveals
+and carries land directly at the cue without a flight. Contrast below 3:1 inside the bounded
+polarity fade-through is intentional.
 
 **What the stage decides.** Each change's time is the stage's for its kind (`ENTER`, `EXIT`, `FOCUS`,
 `LINK`, `MOVE`, `POSE`) and `WRITE`; `slowly` doubles it. A picture comes and goes through the paper:
@@ -1222,6 +1263,16 @@ Every numbered rule of the eight principles in the owner's taste lives in `visua
 | 5.5 | Motion is smooth and keeps identity: things transform rather than being swapped like slides. | the stage | `stage.ease`, `stage.place` (eased arcs), `stage.shifts` (pose morphs on one base drawing), `cast.parse_drawing` (all poses share one base drawing), `pictures/figure.py` (`_arc`, `_fold`). Tests: `test_stage.py::test_each_change_lands_on_its_word`, `test_cast.py::test_svg_shifts_each_part_about_its_pivot_in_the_films_colours`, `test_figure.py::test_a_figure_comes_and_goes_in_the_rest_between_beats_without_a_jump`. |
 | 5.6 | When one thing asks and another replies, both directions are drawn: the reply comes back as an arrow, as the question went out. | a writer's prompt | `chapter.md` |
 | 5.7 | Diagrams, not characters: the picture is drawn the way a lecturer draws on a board — boxes, arrows, labels and the structure itself, plain on purpose; no characters and no objects standing beside the idea (a tag, a grinder, a pointing hand). Clean vector on the dark ground, not a sketched marker look; a familiar thing keeps its familiar shape where that shape is the idea. | a writer's prompt | `plan.md`, `drawing.md`, `figure.md` (for now) |
+| 5.8 | Patrik currently leans toward carrying the same visible value into its next place, rather than fading between copies (p50, p61). | the stage (part) | `pictures/continuity.py` (`pairs`, `carry`), `pictures/figure.py` (`draw`, `seam`): unique code-styled values and literals carry across a reveal or a figure/stage seam, including a literal inside code and settled matching-letter text. Repeated prose labels and ambiguous values are not guessed. Tests: `test_motion.py::test_shared_value_can_start_from_text_that_a_later_sentence_writes`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_motion.py::test_shared_value_returns_from_a_figure_to_the_stage`, `test_motion.py::test_overlapping_reveals_each_carry_only_their_own_destination`. |
+| 5.9 | Patrik currently leans toward a container growing into the view of its contents, with its words staying their own size (p51, p62). | the stage (part) | `figure.container`, `figure.moved`, `figure.matrices`, `pictures/figure.py` (`_moves`, `draw`): moving a plain rectangular container to a larger place grows width and height independently and preserves text metrics. Test: `test_motion.py::test_container_grows_in_two_dimensions_without_scaling_its_words`. |
+| 5.10 | Patrik currently leans toward keeping matching letters visible when text changes; only the changed letters leave and arrive (p52, p63). | the stage (part) | `pictures/figure.py` `_written` matches figure letters; `stage._frame_base` and `pictures/continuity.py` `rewrite` match replacement stage values and fields. Initial field entry still types. Tests: `test_motion.py::test_matching_letters_survive_stage_value_replacement`, `test_motion.py::test_replaced_field_keeps_its_letters_and_does_not_resume_typing`, `test_figure.py::test_what_a_figure_looks_like_at_its_moments`. |
+| 5.11 | Patrik currently leans toward easing into and out of a move, including an entrance from outside the stage (p53, p64). | the stage | `stage.ease`, `stage.place`, `pictures/figure.py` `_arc`: symmetric quintic smootherstep. Test: `test_motion.py::test_ease_gathers_speed_and_slows_even_when_entering_offstage`. |
+| 5.12 | Patrik currently leans toward peers appearing one after another in reading order (p54, p65). | the stage (part) | `pictures/figure.py` `_events`, `STAGGER`: a show list starts on its cue and reveals peers top to bottom, then left to right, 0.42 s apart when the sentence has room; spacing compresses when needed. Test: `test_motion.py::test_peers_stagger_in_reading_order_without_early_reveals`. |
+| 5.13 | Patrik currently leans toward each item travelling to its new place when items are reordered (p56, p67). | the stage (part) | `figure.change`, `figure.apply`, `direction.MoveInDiagram.peers`, `pictures/figure.py` (`_events`, `_moves`): one move line can name several row-to-place mappings; identities travel and land on the cue. A permutation cannot be inferred from unrelated replacement words. Test: `test_motion.py::test_rows_travel_together_to_authored_places_and_land_on_the_word`. |
+| 5.14 | Patrik currently leans toward arrows drawing from their source toward their target (p58, p69). | the stage | `stage._link`, `pictures/figure.py` `draw`: the stroke reveals along its authored source-to-target path and the arrowhead appears at completion. Test: `test_motion.py::test_arrows_draw_from_source_toward_target`. |
+| 5.15 | Patrik currently leans toward settling directly, without overshoot or a spring, even for a small label (p59, p70). | the stage | `stage.ease`, `stage.place`, `pictures/figure.py` `_arc`: progress is monotonic and clamped. Test: `test_motion.py::test_settling_has_no_spring_or_overshoot`. |
+| 5.16 | Patrik's current boundary is that a farther move gets more time: about 0.45 s for 120 px and 1.8 s for 1,000 px at 1080p (p57, p68). Narration still sets the arrival. | the stage (part) | `stage.travel_time`, `stage.travel_start`, `stage._stage_base`, `pictures/figure.py` `_events`: log-linear duration through both picks, clamped outside them. A short cue window compresses the move; it does not advance a reveal or delay speech. Test: `test_motion.py::test_duration_follows_distance_and_compresses_to_a_cue_without_early_presence`. |
+| 5.17 | The route remains open: Patrik picked straight for the diagonal move in p55 and curved for the long level move in p66. Neither is a general preference yet. | nowhere yet | The two moments do not confirm one route. Existing arcs in `stage.place` and `pictures/figure.py` `_arc` stay unchanged. (open) |
 | 6.1 | What is shown is real where you can read it: real code, real titles and names, a record shown as the window it lives in. | a writer's prompt | `plan.md` |
 | 6.2 | Real wins over clean: real code with more marks beats three clean boxes. | a writer's prompt | `plan.md` |
 | 6.3 | The concept comes before the detail, carried by one small, true worked example in which every step does visible work. | a writer's prompt | `plan.md` |

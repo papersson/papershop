@@ -244,15 +244,17 @@ def _only(c: Direction, added: AbstractSet[str]) -> bool:
             | Draw(diagram=diagram, parts=parts)
         ):
             return diagram in added or (bool(parts) and set(parts) <= added)
-        case MoveInDiagram(diagram=diagram, part=part, to=to):
-            match to:
-                case Home():
-                    dest = "home"
-                case str():
-                    dest = to
-                case _ as never:
-                    assert_never(never)
-            return diagram in added or {part, dest} <= added
+        case MoveInDiagram(diagram=diagram, part=part, to=to, peers=peers):
+            named = {str(p) for p, _ in ((part, to), *peers)}
+            for _, target in ((part, to), *peers):
+                match target:
+                    case Home():
+                        named.add("home")
+                    case str():
+                        named.add(target)
+                    case _ as never:
+                        assert_never(never)
+            return diagram in added or named <= added
         case Tint(diagram=diagram, part=part) | Write(diagram=diagram, part=part):
             return diagram in added or part in added
         case _ as never:
@@ -297,14 +299,18 @@ def _shown_things(d: Direction) -> tuple[str, ...]:
             | Draw(diagram=diagram, parts=parts)
         ):
             return tuple(f"{diagram}.{p}" for p in parts)
-        case MoveInDiagram(diagram=diagram, part=part, to=to):
-            match to:
-                case Home():
-                    return (f"{diagram}.{part}",)
-                case str():
-                    return (f"{diagram}.{part}", f"{diagram}.{to}")
-                case _ as never:
-                    assert_never(never)
+        case MoveInDiagram(diagram=diagram, part=part, to=to, peers=peers):
+            named: list[str] = []
+            for p, target in ((part, to), *peers):
+                named.append(f"{diagram}.{p}")
+                match target:
+                    case Home():
+                        pass
+                    case str():
+                        named.append(f"{diagram}.{target}")
+                    case _ as never:
+                        assert_never(never)
+            return tuple(named)
         case Write(diagram=diagram, part=part):
             return (f"{diagram}.{part}",)
         case Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold() | Tint():
