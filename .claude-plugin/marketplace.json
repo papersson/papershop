@@ -29,7 +29,7 @@
     {
       "name": "elicit",
       "source": "./elicit",
-      "version": "0.4.3"
+      "version": "0.4.4"
     },
     {
       "name": "polish-ui",
@@ -39,8 +39,8 @@
     {
       "name": "walk-me-through",
       "source": "./walk-me-through",
-      "version": "0.6.0",
-      "description": "Explain a mechanism, or a system as a few chapters, as a click-through HTML page: one change per click on a stage drawn from the real data, one thing lit while the rest steps back, and a short caption beside its subject on every click, so each screen is understood with nobody explaining it. A click list approved before building, stills of the cast, and a checker that enforces the rules. The same page plays as a video: each line types out beside its subject, then its one change, with a quiet sound per kind of change."
+      "version": "0.6.1",
+      "description": "Explain a mechanism, or a system as a few chapters, as a click-through HTML page: one change per click on a stage drawn from the real data, one thing lit while the rest steps back, and a caption of at most 12 words beside its subject, so each screen is understood with nobody explaining it. A click list approved before building, stills of the cast, and checks by script, screenshots and a fresh reader. The same page plays as a video with typed captions and quiet sounds."
     },
     {
       "name": "correctness",
