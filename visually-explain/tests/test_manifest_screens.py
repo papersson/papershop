@@ -323,16 +323,50 @@ def _samples(declared, tl):
 
 
 def _in_place(img, s, t, d, change=lambda b: b):
-    """Of the labels the entry's box (at t, changed) puts wholly inside its view, those drawn there, and all of them."""
+    """Check predicted positions, using a label's visible portion when all labels are cropped."""
+    assert s['labels'], 'sample has no labels to check'
     v = s.get("view", (0, 0, 1920, 1080))
-    places = {t_: r for t_, r in _label_places({**s, "box": change(at(s, t))}, d).items()
-              if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
+    predicted = _label_places({**s, "box": change(at(s, t))}, d)
+    places = _whole_places(predicted, v)
+    if not places:
+        for label, (x, y, w, h, _) in predicted.items():
+            left, top = max(x, v[0]), max(y, v[1])
+            right, bottom = min(x + w, v[0] + v[2]), min(y + h, v[1] + v[3])
+            if right > left and bottom > top:
+                places[label] = (left, top, right - left, bottom - top, 'start')
+    assert places, 'sample has no predicted labels inside its view'
     # a place is measured by Geist SemiBold's advances, the widest weight, so lighter ink is narrower: its start is
     # compared (its middle, for a centred label), and its middle down the frame
     across = lambda b, r: b[0] - r[0] if r[4] == "start" else b[0] + b[2] / 2 - r[0] - r[2] / 2
-    near = lambda r: LABEL_OFF[0] + LABEL_OFF[1] * r[3]
-    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(r)
-               and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(r) for r in places.values()), len(places)
+    near = lambda label: LABEL_OFF[0] + LABEL_OFF[1] * predicted[label][3]
+    return sum((b := _ink_box(img, r)) is not None and _iou(b, r) >= LABEL_INK / 2 and abs(across(b, r)) <= near(label)
+               and abs(b[1] + b[3] / 2 - r[1] - r[3] / 2) <= near(label) for label, r in places.items()), len(places)
+
+
+def _whole_places(predicted, v):
+    return {label: r for label, r in predicted.items()
+            if r[0] >= v[0] and r[1] >= v[1] and r[0] + r[2] <= v[0] + v[2] and r[1] + r[3] <= v[1] + v[3]}
+
+
+def test_geometry_rejects_a_declared_box_with_all_labels_outside_the_view():
+    d = screens.drawing(plan().screens['desk'])
+    entry = {'start': 0., 'end': 1., 'box': [10000, 10000, d.box[2], d.box[3]],
+             'labels': list(screens.labels(d.screen)), 'view': [0, 0, 1920, 1080]}
+    img = np.full((1080, 1920), 255)
+    img[100:120, 100:200] = 0  # unrelated actual ink cannot validate the declared position
+    with pytest.raises(AssertionError, match='no predicted labels'):
+        _in_place(img, entry, .5, d)
+
+
+@pytest.mark.parametrize('how', ['moved', 'grown'])
+def test_geometry_rejects_moved_and_grown_paths_without_labels(how):
+    d = screens.drawing(plan().screens['desk'])
+    entry = {'start': 0., 'end': 1., 'box': [0, 0, d.box[2], d.box[3]],
+             'labels': list(screens.labels(d.screen)), 'view': [0, 0, 1920, 1080]}
+    change = (lambda b: [b[0] + 10000, b[1] + 10000, b[2], b[3]]) if how == 'moved' else (
+              lambda b: [b[0], b[1], b[2] * 10000, b[3] * 10000])
+    with pytest.raises(AssertionError, match='no predicted labels'):
+        _in_place(np.full((1080, 1920), 255), entry, .5, d, change)
 
 
 def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path):
@@ -354,15 +388,15 @@ def test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_render
             sides = [g[y - 6:y + 7, x + 16:x + w - 16].T, g[y + h - 6:y + h + 7, x + 16:x + w - 16].T,
                      g[y + 16:y + h - 16, x - 6:x + 7], g[y + 16:y + h - 16, x + w - 6:x + w + 7]]
             assert all((np.abs(np.diff(side, axis=1)).max(axis=1) > 24).mean() >= 0.9 for side in sides), (kind, s)
-        found, n = _in_place(img, s, t, d)
         assert s['labels'], 'sample has no labels to check'
-        if not n:
-            view = s.get('view', (0, 0, 1920, 1080))
+        view = s.get('view', (0, 0, 1920, 1080))
+        if not _whole_places(_label_places({**s, 'box': at(s, t)}, d), view):
             isolated = _label_clip(stage.frame(tl, drawings, round(t * FPS)), s['labels'], view)
-            ink = _grey(tl, drawings, t, tmp_path, frame=lambda *_: isolated)
-            _assert_cropped_label_ink(ink, view, s['labels'])
+            img = _grey(tl, drawings, t, tmp_path, frame=lambda *_: isolated)
+            _assert_cropped_label_ink(img, view, s['labels'])
+        found, n = _in_place(img, s, t, d)
         checked_kinds.add(kind)
-        assert found >= 0.9 * n, (kind, round(t, 2), s, found, n)
+        assert n and found >= 0.9 * n, (kind, round(t, 2), s, found, n)
         for how, change in (("moved 12 px", lambda b: [b[0] + 12, b[1] + 12, b[2], b[3]]),
                             ("grown 5 %", lambda b: [b[0], b[1], b[2] * 1.05, b[3] * 1.05])):
             f, m = _in_place(img, s, t, d, change)
@@ -384,6 +418,17 @@ def test_rendered_geometry_rejects_a_corrupted_empty_label_entry(loan, tmp_path,
         return [(kind, {**entry, 'labels': []}, t) for kind, entry, t in samples(declared, tl)]
     monkeypatch.setattr(sys.modules[__name__], '_samples', corrupted)
     with pytest.raises(AssertionError, match='no labels'):
+        test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path)
+
+
+def test_rendered_geometry_rejects_a_corrupted_off_view_box(loan, tmp_path, monkeypatch):
+    samples = _samples
+    def corrupted(declared, tl):
+        kind, entry, t = next(sample for sample in samples(declared, tl) if sample[0] == 'moving')
+        box = [10000, 10000, entry['box'][2], entry['box'][3]]
+        return [(kind, {**entry, 'box': box, 'to': box}, t)]
+    monkeypatch.setattr(sys.modules[__name__], '_samples', corrupted)
+    with pytest.raises(AssertionError, match='no predicted labels'):
         test_the_boxes_are_where_the_outline_and_the_labels_really_are_on_the_rendered_frames(loan, tmp_path)
 
 
