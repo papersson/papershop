@@ -1,11 +1,13 @@
 """Tests for sketch, detail, note and resume (`film/final.py`), using stand-in model families only."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import sys
 from collections.abc import Callable, Sequence
+from itertools import cycle
 from pathlib import Path
 
 import numpy as np
@@ -121,14 +123,20 @@ def _base_writer(
         "Notes: 1\n\n1. [TASTE 4.1] Beat 2: the acknowledgment jump from 1000 to 1001 goes by too fast.\n",
         "Notes: 0\n",
     ]
+    votes = cycle(("2", "1"))
     notes_queue = list(director_notes) if director_notes is not None else default_notes
 
-    def standin(family: final.Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
+    def standin(family: final.Family, prompt: str, folder: Path, *, videos: Sequence[Path] = ()) -> None:
         folder.mkdir(parents=True, exist_ok=True)
+        if "Better: same" in prompt:
+            assert family.can_watch
+            choice = next(votes)
+            (folder / "compare.md").write_text(f"Better: {choice}\nThe handshake is clearer.\n")
+            return
         entries = tuple(sorted(p.name for p in folder.iterdir()))
         calls.append((family.name, prompt, folder, entries))
-        if watched is not None and video is not None:
-            watched.append((folder.name, video.read_bytes()))
+        if watched is not None and videos:
+            watched.append((folder.name, videos[0].read_bytes()))
         if "takeaway.txt" in prompt:
             (folder / "takeaway.txt").write_text(
                 "Each side must hear its own starting sequence number acknowledged. "
@@ -962,7 +970,7 @@ def test_note_refuses_after_unfinished_detail_and_requires_final_txt(
         [], director_notes=["Notes: 1\n\n1. [TASTE 4.1] Slow down.\n", "Notes: 0\n"]
     )
 
-    def crash_on_r2_director(family: final.Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
+    def crash_on_r2_director(family: final.Family, prompt: str, folder: Path, *, videos: Sequence[Path] = ()) -> None:
         if folder.name == "round2" and "notes.md" in prompt and "Notes: 0" in prompt:
             raise final.FamilyFailed(family.name, "director crashed")
         base_standin(family, prompt, folder)
@@ -1470,7 +1478,7 @@ def test_codex_leading_dash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(final, "run_proc", fake_run)
     video = tmp_path / "-draft.mp4"
     video.write_bytes(b"cut")
-    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=video)
+    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, videos=[video])
 
 
 def test_director_commands_watching_postscript() -> None:
@@ -1478,7 +1486,7 @@ def test_director_commands_watching_postscript() -> None:
         "\n\nFor you only: you have no separate file tools, so use your shell to read and write "
         "files inside your folder (cat, ls, apply_patch and the like). "
         "Use your video viewing tool as instructed. You may also run ffprobe and ffmpeg "
-        "read-only on the attached film to measure it. Run nothing else."
+        "read-only on attached films to measure them. Run nothing else."
     )
 
 
@@ -1490,7 +1498,7 @@ def test_codex_stdin_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(final, "run_proc", fake_run)
     (tmp_path / "film.mp4").write_bytes(b"cut")
-    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, video=tmp_path / "film.mp4")
+    final.write(final.FAMILIES["gpt"], "Watch this.", tmp_path, videos=[tmp_path / "film.mp4"])
 
 
 @pytest.mark.parametrize("name, reason", [
@@ -1501,7 +1509,7 @@ def test_codex_invalid_attachment(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("unexpected Codex invocation"))
     folder = tmp_path / "round1"
     with pytest.raises(SystemExit) as exc:
-        final.write(final.FAMILIES["gpt"], "Watch this.", folder, video=folder / name)
+        final.write(final.FAMILIES["gpt"], "Watch this.", folder, videos=[folder / name])
     assert str(exc.value) == f"gpt: {reason}"
 
 
@@ -1617,7 +1625,7 @@ def test_detail_non_hearing_director_gets_frame_sheet(tmp_path: Path, monkeypatc
 def test_command_lines_name_only_the_models_folder_unknown_family_and_example_filter(tmp_path: Path) -> None:
     folder = tmp_path / "work"
 
-    gem = final.FAMILIES["gemini"].command("hello", folder, None)
+    gem = final.FAMILIES["gemini"].command("hello", folder, [])
     assert gem == [
         "agy", "-p", "hello", "--model", "gemini-4-neon-high", "--print-timeout", "0",
         "--disable-slash-commands", "--add-dir", str(folder),
@@ -1625,7 +1633,7 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     assert gem.count("--add-dir") == 1
     assert not final.FAMILIES["gemini"].stdin and final.FAMILIES["gemini"].can_watch
 
-    cla = final.FAMILIES["claude"].command("hello", folder, None)
+    cla = final.FAMILIES["claude"].command("hello", folder, [])
     assert cla == [
         "claude", "-p", "hello", "--model", "opus", "--permission-mode", "acceptEdits",
         "--allowedTools", "Read,Write,Edit,Glob,Grep",
@@ -1634,7 +1642,7 @@ def test_command_lines_name_only_the_models_folder_unknown_family_and_example_fi
     assert "--add-dir" not in cla
     assert not final.FAMILIES["claude"].stdin and not final.FAMILIES["claude"].can_watch
 
-    gpt = final.FAMILIES["gpt"].command("hello", folder, None)
+    gpt = final.FAMILIES["gpt"].command("hello", folder, [])
     assert gpt == [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
         "-c", "notify=[]", "-c", 'approval_policy="never"',
@@ -1842,7 +1850,7 @@ def test_codex_relative_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         return 0, "", "", False
 
     monkeypatch.setattr(final, "run_proc", fake_run)
-    final.write(final.FAMILIES["gpt"], "Watch", folder, video=video)
+    final.write(final.FAMILIES["gpt"], "Watch", folder, videos=[video])
 
 
 def test_director_commands_repaired_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1876,6 +1884,8 @@ def test_director_commands_without_sheet(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_detail_prompt_contract() -> None:
     prompt = final._prompt("detail", his_notes="", premise="", spine="", watch="", output="notes.md")
+    assert "watching once would misunderstand, lose the thread, or be visibly distracted" in " ".join(prompt.split())
+    assert "Every note MUST cite the exact item or fault" in prompt
     assert "write ONLY what **must** be fixed" in prompt
     assert "Line 1 MUST be `Notes: N`, where `N` is the exact integer count of notes" in prompt
     assert "When nothing must be fixed, write ONLY the single line:\n  `Notes: 0`\n  and nothing else." in prompt
@@ -1926,7 +1936,7 @@ def test_writer_commands(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: 
 
     def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
         prompt = stdin_text if stdin_text is not None else argv[argv.index("-p") + 1]
-        if "Notes: 0" not in prompt and "retelling.txt" not in prompt:
+        if "Notes: 0" not in prompt and "retelling.txt" not in prompt and "Better: same" not in prompt:
             assert "custom spine" in prompt
             commands.append((cwd.name, argv[0]))
         standin(final.FAMILIES[log_path.stem], prompt, cwd)
@@ -1962,8 +1972,8 @@ def test_family_failure_line(picked: Path, monkeypatch: pytest.MonkeyPatch,
                              capsys: pytest.CaptureFixture[str], stage: str) -> None:
     standin = _base_writer([], director_notes=["Notes: 1\n\n1. Slow down.\n"])
 
-    def fail(family, prompt, folder, *, video=None):
-        role = ("teach-back" if folder.name == "teach-back" else "director" if video
+    def fail(family, prompt, folder, *, videos=()):
+        role = ("teach-back" if folder.name == "teach-back" else "director" if videos
                 else "repair" if "refusals or findings (verbatim)" in prompt else "writer")
         if role == stage or (role == "repair" and stage == "lint-repair"):
             raise final.FamilyFailed(family.name, "usage limit\nmore details")
@@ -2063,8 +2073,8 @@ def test_resume_teachback_only(completed_detail: Path, monkeypatch: pytest.Monke
 @pytest.mark.parametrize("options, cap", [([], 3), (["--rounds", "1"], 1)])
 def test_resume_note_cap(completed_detail: Path, monkeypatch: pytest.MonkeyPatch,
                          options: list[str], cap: int) -> None:
-    def stop_after_writer(family, prompt, folder, *, video=None):
-        if video:
+    def stop_after_writer(family, prompt, folder, *, videos=()):
+        if videos:
             raise final.FamilyFailed(family.name, "offline")
         _write_sketch_files(folder)
 
@@ -2098,6 +2108,10 @@ def test_resume_round_selection(picked: Path, monkeypatch: pytest.MonkeyPatch) -
         if n != 14:
             final_io.append_round_record(root, n, "director", 1, 60, "stamp")
     final_io.append_round_record(root, 11, "director", 1, None, "stamp", outcome="render failed")
+    previous = root / "round10/previous/film"
+    previous.mkdir(parents=True)
+    (previous / "film.mp4").write_bytes(b"2")
+    (previous.parent / "source.txt").write_text("round2\n")
     # Round 13 has an old pass row and a partial MP4, but no marker.
     watched = []
     monkeypatch.setattr(final, "write", _base_writer([], watched=watched, director_notes=["Notes: 0"]))
@@ -2240,9 +2254,9 @@ def test_stale_teachback(completed_detail: Path, monkeypatch: pytest.MonkeyPatch
 def test_bad_retelling(picked: Path, monkeypatch: pytest.MonkeyPatch, output: str) -> None:
     standin = _base_writer([], director_notes=["Notes: 0"])
 
-    def bad(family, prompt, folder, *, video=None):
+    def bad(family, prompt, folder, *, videos=()):
         if folder.name != "teach-back":
-            return standin(family, prompt, folder, video=video)
+            return standin(family, prompt, folder, videos=videos)
         target = folder / "retelling.txt"
         if output == "blank":
             target.write_text(" \n\t")
@@ -2906,7 +2920,7 @@ def test_empty_attachment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     video.touch()
     monkeypatch.setattr(final, "run_proc", lambda *a, **kw: pytest.fail("empty attachment sent"))
     with pytest.raises(SystemExit, match="invalid film"):
-        final.write(final.FAMILIES["gpt"], "Watch.", tmp_path, video=video)
+        final.write(final.FAMILIES["gpt"], "Watch.", tmp_path, videos=[video])
 
 
 def test_atomic_append_keeps_line_endings(tmp_path: Path) -> None:
@@ -2915,3 +2929,646 @@ def test_atomic_append_keeps_line_endings(tmp_path: Path) -> None:
     notes.write_bytes(original)
     final_io.append_his_note(tmp_path, "Cut.", "2026-12-10")
     assert notes.read_bytes() == original + b"\n## 2026-12-10\n\nCut.\n"
+
+
+def _comparison_commands(monkeypatch: pytest.MonkeyPatch, answers: Sequence[str | None],
+                         *, notes: Sequence[str] | None = None, director: str | None = None,
+                         fail_call: int | None = None) -> list[tuple[bytes, bytes]]:
+    """Record the films in viewing order at the CLI boundary, after staging and argument building."""
+    pairs = []
+    tasks = set()
+    replies = iter(answers)
+    standin = _base_writer([], director_notes=notes)
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        prompt = stdin_text if stdin_text is not None else argv[argv.index("-p") + 1]
+        if "Better: same" in prompt:
+            assert "seeing it once" in prompt and "three-way handshake" in prompt
+            assert not re.search(r"\b(new(?:er)?|old(?:er)?|rewrite|before|previous|round\s*\d+)\b", prompt, re.I)
+            paths = ["cut-1.mp4", "cut-2.mp4"]
+            assert re.findall(r"cut ([12]): `([^`]+)`", prompt) == [("1", paths[0]), ("2", paths[1])]
+            assert cwd not in tasks and cwd.name not in ("pair-a", "pair-b")
+            tasks.add(cwd)
+            if director:
+                assert argv[0] == {"gpt": "codex", "gemini": "agy"}[director]
+            assert sorted(p.name for p in cwd.iterdir()) == paths
+            if argv[0] == "codex":
+                assert argv[argv.index("-i"):] == ["-i", paths[0], "-i", paths[1], "-C", str(cwd), "-"]
+                assert stdin_text == prompt
+            else:
+                assert argv[0] == "agy" and "-i" not in argv and stdin_text is None
+            pairs.append(tuple((cwd / path).read_bytes() for path in paths))
+            assert len(pairs) <= len(answers), "unexpected comparison call"
+            answer = next(replies)
+            if answer is None:
+                raise KeyboardInterrupt
+            (cwd / "compare.md").write_text(answer)
+            if len(pairs) == fail_call:
+                log_path.write_text("director stopped")
+                return 1, "", "", False
+        else:
+            standin(final.FAMILIES[log_path.stem], prompt, cwd)
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    return pairs
+
+
+def _vote(choice: str) -> str:
+    return f"Better: {choice}\nThe message labels make the exchange easier to follow. They stay visible.\n"
+
+
+@pytest.mark.parametrize("director", ["gpt", "gemini"])
+def test_compare_both_wins(picked: Path, monkeypatch: pytest.MonkeyPatch, director: str) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("1")], director=director)
+    assert final.detail(picked, "b", director=director) == 0
+    assert pairs == [(b"sketch-b-video", b"video-round1"), (b"video-round1", b"sketch-b-video")]
+    root = picked / "final"
+    assert (root / "round1/previous/film/film.mp4").read_bytes() == b"sketch-b-video"
+    assert (root / "round2/notes.md").read_text().strip() == "Notes: 0"
+    assert (root / "teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+@pytest.mark.parametrize("votes,wins", [
+    (("same", "same"), 0), (("1", "2"), 0), (("1", "1"), 1), (("2", "2"), 1), (("2", "same"), 1),
+], ids=["same", "loss", "split", "split-second", "one-tie"])
+def test_compare_stop(picked: Path, monkeypatch: pytest.MonkeyPatch, votes: tuple[str, str], wins: int) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote(v) for v in votes])
+    assert final.detail(picked, "b") == 0
+    root = picked / "final"
+    assert pairs == [(b"sketch-b-video", b"video-round1"), (b"video-round1", b"sketch-b-video")]
+    assert not (root / "round2/notes.md").exists()
+    assert f"| 2 | director | 0 | not better ({wins} of 2) |" in (root / "rounds.md").read_text()
+    assert (root / "final.txt").read_text().strip() == str(picked / "sketch-b/film/film.mp4")
+    assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+    assert (root / "round1/rendered.txt").is_file()
+    assert final.resume(picked) == 0
+    assert len(pairs) == 2
+
+
+def test_compare_gemini_stop(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _comparison_commands(monkeypatch, [_vote("same")] * 2, director="gemini")
+    assert final.detail(picked, "b", director="gemini") == 0
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+
+
+@pytest.mark.parametrize("call", [1, 2])
+def test_compare_failed_command(picked: Path, monkeypatch: pytest.MonkeyPatch, call: int) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("1")], fail_call=call)
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    root = picked / "final"
+    assert len(pairs) == call
+    assert not (root / "round1/comparison.txt").exists()
+    assert not (root / "final.txt").exists()
+    assert "compare failed" in (root / "rounds.md").read_text()
+    assert [p.read_text() for p in (root / "round2").glob("pair-*/gpt.log")] == ["director stopped"]
+
+
+def test_compare_reason(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reason = "The U.S. example helps.\nCut 1 explains it better: watch e.g. the ACK. It stays visible."
+    _comparison_commands(monkeypatch, ["Better: 2\n" + reason, "Better: 1\n" + "x" * 600])
+    assert final.detail(picked, "b") == 0
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+@pytest.mark.parametrize("bad", [
+    "Better: 3\nClearer.", "Better: 1.\nClearer.", "Better: same\n", "Better: 1\nBetter: 2",
+    "Better: 1\nClear.\n\u2003Better\u00a0: 2", "Better: 1\nbetter: 2",
+    "Better: 1\nClear.\n  BeTTeR : 2", "Better: 1\n" + "x" * 601, " Better: 1\nClear.",
+])
+def test_compare_malformed(picked: Path, monkeypatch: pytest.MonkeyPatch, bad: str) -> None:
+    _comparison_commands(monkeypatch, [_vote("2"), bad])
+    with pytest.raises(SystemExit) as exc:
+        final.main(["detail", str(picked), "--pick", "b"])
+    line, = str(exc.value).splitlines()
+    assert "detail round 2 compare (gpt) failed: malformed" in line
+    assert "pair-b/compare.md" in line and "pair-b/gpt.log" in line
+    root = picked / "final"
+    assert "| 2 | director | 0 | compare failed |" in (root / "rounds.md").read_text()
+    assert not (root / "final.txt").exists()
+
+
+def test_compare_resume(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), None, _vote("same"), _vote("same")])
+    with pytest.raises(KeyboardInterrupt):
+        final.detail(picked, "b")
+    root = picked / "final"
+    marker = (root / "round1/rendered.txt").read_bytes()
+    assert final.resume(picked) == 0
+    assert pairs == [(b"sketch-b-video", b"video-round1"), (b"video-round1", b"sketch-b-video")] * 2
+    assert (picked / ".failed/round2-1/pair-a/compare.md").read_text() == _vote("2")
+    assert (root / "round1/rendered.txt").read_bytes() == marker
+    assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+    (root / "teach-back.md").unlink()
+    assert final.resume(picked) == 0
+    assert (root / "teach-back.md").is_file() and len(pairs) == 4
+
+
+def test_compare_note(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = picked / "final"
+    pairs = _comparison_commands(monkeypatch, [_vote("same")] * 2,
+                                 notes=["Notes: 0", "Notes: 1\n\n1. [Premise] Slow down.", "Notes: 0"])
+    assert final.detail(picked, "b") == 0
+    assert final.note(picked, "Hold the label.") == 0
+    assert not (root / "pending-note.md").exists()
+    assert pairs == [(b"video-round2", b"video-round3"), (b"video-round3", b"video-round2")]
+    assert (root / "teach-back/film.mp4").read_bytes() == b"video-round2"
+    assert final.resume(picked) == 0
+    assert final.note(picked, "Slow down.", rounds=1) == 0
+    assert (root / "round5/previous/film/film.mp4").read_bytes() == b"video-round2"
+    assert (root / "teach-back/film.mp4").read_bytes() == b"video-round5"
+    assert len(pairs) == 2
+
+
+def test_compare_claude_skips_pairs(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [])
+    with pytest.raises(SystemExit, match="claude cannot watch"):
+        final.detail(picked, "b", director="claude")
+    assert pairs == []
+    root = picked / "final"
+    assert (root / "round2/notes.md").read_text().strip() == "Notes: 0"
+    assert (root / "final.txt").read_text().strip() == str(root / "round1/film/film.mp4")
+
+
+@pytest.mark.parametrize("director", ["gpt", "gemini"])
+def test_compare_prompt_independent_of_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, director: str) -> None:
+    """Even with the old order-specific folder names, write must pass the same prompt."""
+    family = final.FAMILIES[director]
+    prompt = final._prompt("compare", premise="Explain the handshake.")
+    sent = []
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        sent.append(stdin_text if family.stdin else argv[argv.index("-p") + 1])
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    for name in ("pair-a", "pair-b"):
+        folder = tmp_path / name
+        folder.mkdir()
+        videos = [folder / "cut-1.mp4", folder / "cut-2.mp4"]
+        for video in videos:
+            video.write_bytes(b"film")
+        final.write(family, prompt, folder, videos=videos)
+    assert sent == [prompt + family.watch_postscript] * 2
+
+
+def test_compare_attachment_guards(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first, second = picked / "one.mp4", picked / "-two.mp4"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    gpt = final.FAMILIES["gpt"]
+    for path, error in [(picked.parent / "outside.mp4", "inside"), (picked / "x,y.mp4", "comma"),
+                        (picked / "absent.mp4", "invalid film")]:
+        with pytest.raises(SystemExit, match=error):
+            final.write(gpt, "Watch.", picked, videos=[first, path])
+
+    def fake_run(argv, timeout, *, cwd, stdin_text, log_path):
+        assert argv[argv.index("-i"):] == ["-i", "one.mp4", "-i", "./-two.mp4", "-C", str(cwd), "-"]
+        return 0, "", "", False
+
+    monkeypatch.setattr(final, "run_proc", fake_run)
+    final.write(gpt, "Watch.", picked, videos=[first, second])
+
+
+@pytest.mark.parametrize("stage", ["writer", "pending", "consumed"])
+def test_compare_resume_note(picked: Path, monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    root = picked / "final"
+    pending = root / "pending-note.md"
+    pairs = _comparison_commands(monkeypatch, [], notes=["Notes: 0"])
+    assert final.detail(picked, "b") == 0
+    unlink = Path.unlink
+
+    def stop(path, *args, **kwargs):
+        if path == pending:
+            if stage == "consumed":
+                unlink(path)
+            raise KeyboardInterrupt
+        return unlink(path, *args, **kwargs)
+
+    def interrupt_writer(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        if stage == "writer":
+            patch.setattr(final, "run_proc", interrupt_writer)
+        else:
+            patch.setattr(Path, "unlink", stop)
+        final.note(picked, "Hold the label.")
+    assert pending.exists() == (stage != "consumed")
+    assert final.resume(picked) == 0
+    assert not pending.exists() and not pairs
+    # Before a render marker, resume reuses the first round after the published sketch.
+    expected = b"video-round1" if stage == "writer" else b"video-round2"
+    assert (root / "teach-back/film.mp4").read_bytes() == expected
+
+
+@pytest.mark.parametrize("citation", ["[His note]", "[ HiS  NoTe ]", "[His\n   note]"])
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_compare_detail_note(picked: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool, citation: str) -> None:
+    notes = [f"Notes: 2\n\n1. [Premise] Count.\n2. {citation} The ACK disappears.", "Notes: 0"]
+    pairs = _comparison_commands(monkeypatch, [], notes=notes)
+    run = final.run_proc
+
+    def stop(*args, **kwargs):
+        if kwargs["cwd"].name == "round2":
+            raise KeyboardInterrupt
+        return run(*args, **kwargs)
+
+    if interrupt:
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(final, "run_proc", stop)
+            final.detail(picked, "b", note="Keep the ACK visible.")
+        (picked / "final/round1/notes.md").unlink()
+        assert final.resume(picked) == 0
+    else:
+        assert final.detail(picked, "b", note="Keep the ACK visible.") == 0
+    assert not pairs
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+def _decision(first: str, second: str, choice: str) -> str:
+    return (
+        f"Better: {first}\nBetter: {second}\n"
+        f"Source SHA256: {hashlib.sha256(b'sketch-b-video').hexdigest()}\n"
+        f"Rewrite SHA256: {hashlib.sha256(b'video-round1').hexdigest()}\nKeep: {choice}\n"
+    )
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_compare_interrupted_publication(picked: Path, monkeypatch: pytest.MonkeyPatch, after: bool) -> None:
+    root = picked / "final"
+    pairs = _comparison_commands(monkeypatch, [_vote("same"), _vote("1")])
+    publish = final._publish_cut
+
+    def stop(*args):
+        assert (root / "round1/comparison.txt").read_text() == _decision("same", "1", "sketch-b")
+        if after:
+            publish(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "_publish_cut", stop)
+        final.detail(picked, "b")
+    assert (root / "final.txt").exists() == after
+    assert final.resume(picked) == 0
+    assert len(pairs) == 2
+    assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+
+
+def test_compare_won_before_writer_failure(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fix = "Notes: 1\n\n1. [Premise] Slow down."
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("1")], notes=[fix, fix, "Notes: 0"])
+    run = final.run_proc
+
+    def fail(*args, **kwargs):
+        if "Detail round 2:" in (kwargs["stdin_text"] or ""):
+            return 1, "", "", False
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "run_proc", fail)
+        assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    root = picked / "final"
+    assert "writer failed" in (root / "rounds.md").read_text()
+    assert (root / "round1/comparison.txt").read_text() == _decision("2", "1", "round1")
+    assert final.resume(picked) == 0
+    assert len(pairs) == 2
+    assert (root / "teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+@pytest.mark.parametrize("damage", ["marker", "video", "replacement", "snapshot"])
+def test_compare_snapshot(picked: Path, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("1"), None, _vote("same"), _vote("same")],
+                                 notes=["Notes: 1\n\n1. Slow down."])
+    with pytest.raises(KeyboardInterrupt):
+        final.detail(picked, "b")
+    root = picked / "final"
+    if damage == "snapshot":
+        (root / "round2/previous/film/film.mp4").unlink()
+        before = _snapshot(picked)
+        with pytest.raises(SystemExit) as exc:
+            final.resume(picked)
+        line, = str(exc.value).splitlines()
+        assert "round2/previous/film/film.mp4" in line
+        assert _snapshot(picked) == before
+        return
+    if damage == "marker":
+        (root / "round1/rendered.txt").unlink()
+        assert final.resume(picked) == 0
+        assert (root / "teach-back/film.mp4").read_bytes() == b"video-round1"
+    else:
+        original = root / "round1/film/film.mp4"
+        if damage == "replacement":
+            original.write_bytes(b"video-roundX")
+        else:
+            original.unlink()
+        with pytest.raises(SystemExit, match="cannot match"):
+            final.resume(picked)
+        assert not (root / "final.txt").exists()
+        (root / "round1/film/film.mp4").write_bytes(b"video-round1")
+        assert final.resume(picked) == 0
+        assert (root / "teach-back/film.mp4").read_bytes() == b"video-round1"
+    assert len(pairs) == 5
+    assert pairs[-2:] == [(b"video-round1", b"video-round2"), (b"video-round2", b"video-round1")]
+
+
+def test_compare_isolation(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _comparison_commands(monkeypatch, [_vote("2"), _vote("1")])
+    run = final.run_proc
+    tasks = []
+
+    def inspect(*args, **kwargs):
+        if "Better: same" in (kwargs["stdin_text"] or ""):
+            task = kwargs["cwd"]
+            assert not task.is_relative_to(picked)
+            assert all(not old.exists() for old in tasks)
+            tasks.append(task)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(final, "run_proc", inspect)
+    assert final.detail(picked, "b") == 0
+    assert len(tasks) == 2 and not any(task.exists() for task in tasks)
+
+
+def test_compare_record_failure(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = picked / "final"
+    record = root / "round1/comparison.txt"
+    pairs = _comparison_commands(monkeypatch, [_vote("same")] * 2 + [_vote("2"), _vote("1")])
+    replace = final_io.os.replace
+
+    def fail(src, dst):
+        if dst == record:
+            assert Path(src).parent == record.parent
+            assert Path(src).read_text() == _decision("same", "same", "sketch-b")
+            raise OSError("disk full")
+        return replace(src, dst)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit) as exc:
+        patch.setattr(final_io.os, "replace", fail)
+        final.main(["detail", str(picked), "--pick", "b"])
+    line, = str(exc.value).splitlines()
+    assert "detail round 2 compare (gpt) failed" in line and str(record) in line and "disk full" in line
+    assert not record.exists() and not (root / "final.txt").exists()
+    record.write_text("Better: same\nBetter: same\n")
+    assert final.resume(picked) == 0
+    assert len(pairs) == 4
+    assert (root / "rounds.md").read_text().count("| 2 | director | 0 | compare failed |") == 1
+    assert record.read_text() == _decision("2", "1", "round1")
+    assert (root / "teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+def test_compare_at_cap(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("same")] * 2)
+    assert final.detail(picked, "b", rounds=1) == 0
+    assert len(pairs) == 2
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+
+
+def test_compare_legacy(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [None])
+    with pytest.raises(KeyboardInterrupt):
+        final.detail(picked, "b")
+    (picked / "final/round1/previous/source.txt").unlink()
+    before = _snapshot(picked)
+    with pytest.raises(SystemExit) as exc:
+        final.resume(picked)
+    line, = str(exc.value).splitlines()
+    assert "previous/source.txt" in line
+    assert _snapshot(picked) == before and len(pairs) == 1
+
+
+def test_compare_mention(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    notes = ["Notes: 1\n\n1. [Premise] His note is satisfied.\n   [His note] needs no work."]
+    pairs = _comparison_commands(monkeypatch, [None, _vote("same"), _vote("same")], notes=notes)
+    with pytest.raises(KeyboardInterrupt):
+        final.detail(picked, "b")
+    (picked / "final/round1/notes.md").write_text("Notes: 1\n\n1. [His note] Changed.")
+    assert final.resume(picked) == 0
+    assert len(pairs) == 3
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+
+
+def test_compare_log_failure(picked: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    _comparison_commands(monkeypatch, [_vote("2")], fail_call=1)
+    copy = final.copy_regular_file
+
+    def full(src, dst):
+        if dst.parent.name == "pair-a" and dst.name == "gpt.log":
+            raise OSError("disk full")
+        return copy(src, dst)
+
+    monkeypatch.setattr(final, "copy_regular_file", full)
+    assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    line, = capsys.readouterr().err.splitlines()
+    assert "exited with status 1: director stopped" in line
+    assert "gpt.log (unavailable)" in line
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_compare_recover_stop(picked: Path, monkeypatch: pytest.MonkeyPatch, missing: bool) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("same")])
+    root = picked / "final"
+    append = final.append_round_record
+
+    def full(*args, **kwargs):
+        if kwargs.get("outcome"):
+            raise OSError("disk full")
+        return append(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(final, "append_round_record", full)
+        assert final.main(["detail", str(picked), "--pick", "b"]) == 1
+    if missing:
+        (root / "round1/film/film.mp4").unlink()
+    row = "| 2 | director | 0 | not better (1 of 2) |"
+    assert row not in (root / "rounds.md").read_text()
+    publish = final._publish_cut
+
+    def check_history(*args):
+        assert row in (root / "rounds.md").read_text()
+        publish(*args)
+
+    monkeypatch.setattr(final, "_publish_cut", check_history)
+    assert final.resume(picked) == 0
+    assert final.resume(picked) == 0
+    assert (root / "rounds.md").read_text().count(row) == 1
+    assert (root / "teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+    assert len(pairs) == 2
+
+
+@pytest.mark.parametrize("rewrite_wins", [True, False])
+@pytest.mark.parametrize("damage", ["source", "snapshot", "rewrite", "missing-loser", "missing-winner"])
+def test_compare_identity(picked: Path, monkeypatch: pytest.MonkeyPatch, rewrite_wins: bool, damage: str) -> None:
+    votes = ("2", "1") if rewrite_wins else ("1", "1")
+    pairs = _comparison_commands(monkeypatch, [_vote(v) for v in votes])
+    root = picked / "final"
+    save = final.atomic_write_text
+
+    def stop(path, text):
+        save(path, text)
+        if path.name == "comparison.txt":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "atomic_write_text", stop)
+        final.detail(picked, "b")
+    source = picked / "sketch-b/film/film.mp4"
+    snapshot = root / "round1/previous/film/film.mp4"
+    rewrite = root / "round1/film/film.mp4"
+    winner, loser = (rewrite, source) if rewrite_wins else (source, rewrite)
+    if damage == "missing-loser":
+        loser.unlink()
+        assert final.resume(picked) == 0
+        assert (root / "teach-back/film.mp4").read_bytes() == winner.read_bytes()
+    else:
+        if damage == "missing-winner":
+            winner.unlink()
+        else:
+            {"source": source, "snapshot": snapshot, "rewrite": rewrite}[damage].write_bytes(b"changed")
+        before = _snapshot(picked)
+        with pytest.raises(SystemExit) as exc:
+            final.resume(picked)
+        line, = str(exc.value).splitlines()
+        assert "cannot match" in line and "comparison.txt" in line
+        assert _snapshot(picked) == before
+    assert len(pairs) == 2
+
+
+def test_compare_director_bar(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _comparison_commands(monkeypatch, [], notes=["Notes: 0"])
+    run = final.run_proc
+    prompts = []
+
+    def capture(*args, **kwargs):
+        if kwargs["cwd"].name == "round1":
+            prompts.append(" ".join(kwargs["stdin_text"].split()))
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(final, "run_proc", capture)
+    assert final.detail(picked, "b") == 0
+    prompt, = prompts
+    assert "watching once would misunderstand, lose the thread, or be visibly distracted" in prompt
+    assert "A citation alone is insufficient" in prompt
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_compare_next_rewrite(picked: Path, monkeypatch: pytest.MonkeyPatch, resume: bool) -> None:
+    fix = "Notes: 1\n\n1. [Premise] Slow down."
+    replies = [_vote("2"), _vote("1"), _vote("same"), _vote("same")]
+    pairs = _comparison_commands(monkeypatch, ([None] if resume else []) + replies, notes=[fix, fix, "Notes: 0"])
+    if resume:
+        with pytest.raises(KeyboardInterrupt):
+            final.detail(picked, "b")
+        assert final.resume(picked) == 0
+    else:
+        assert final.detail(picked, "b") == 0
+    first = (b"sketch-b-video", b"video-round1")
+    second = (b"video-round1", b"video-round2")
+    assert pairs == ([first] if resume else []) + [first, first[::-1], second, second[::-1]]
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"video-round1"
+
+
+@pytest.mark.parametrize("history", [None, "# His notes\n", "# His notes\n\n## 2026-12-10\n\n  "])
+def test_compare_phantom_note(picked: Path, monkeypatch: pytest.MonkeyPatch, history: str | None) -> None:
+    if history is not None:
+        (picked / "his-notes.md").write_text(history)
+    pairs = _comparison_commands(monkeypatch, [_vote("same")] * 2,
+                                 notes=["Notes: 1\n\n1. [His note] Slow down.", "Notes: 0"])
+    assert final.detail(picked, "b") == 0
+    assert len(pairs) == 2
+    assert "note:his" not in (picked / "final/round1/rendered.txt").read_text()
+    assert (picked / "final/teach-back/film.mp4").read_bytes() == b"sketch-b-video"
+
+
+def test_compare_digest_failure(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [])
+
+    def fail(video):
+        raise OSError("digest read error")
+
+    monkeypatch.setattr(final, "film_digest", fail)
+    with pytest.raises(SystemExit) as exc:
+        final.main(["detail", str(picked), "--pick", "b"])
+    line, = str(exc.value).splitlines()
+    assert "detail round 2 compare (gpt) failed" in line and "digest read error" in line
+    assert not pairs
+    assert (picked / "final/rounds.md").read_text().count("| 2 | director | 0 | compare failed |") == 1
+
+
+def test_compare_source_before_voting(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [None, _vote("2"), _vote("1")])
+    with pytest.raises(KeyboardInterrupt):
+        final.detail(picked, "b")
+    root = picked / "final"
+    (root / "round1/previous/film/film.mp4").write_bytes(b"damaged")
+    with pytest.raises(SystemExit, match="cannot match"):
+        final.resume(picked)
+    assert len(pairs) == 1
+    assert not (root / "round1/comparison.txt").exists()
+    assert not (root / "final.txt").exists()
+
+
+@pytest.mark.parametrize("change", ["snapshot", "rewrite", "review"])
+def test_compare_live_change(picked: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    root = picked / "final"
+    pairs = _comparison_commands(monkeypatch, [_vote("2"), _vote("1")])
+    run = final.run_proc
+    files = []
+
+    def replace(*args, **kwargs):
+        task = kwargs["cwd"]
+        if (task / "cut-1.mp4").exists():
+            files.append(tuple((task / f"cut-{n}.mp4").stat().st_ino for n in (1, 2)))
+        result = run(*args, **kwargs)
+        if change == "review":
+            if task == root / "round2":
+                (root / "round1/film/film.mp4").write_bytes(b"replacement")
+        elif len(pairs) == 1:
+            folder = root / "round1"
+            if change == "snapshot":
+                folder = folder / "previous"
+            (folder / "film/film.mp4").write_bytes(b"replacement")
+        return result
+
+    monkeypatch.setattr(final, "run_proc", replace)
+    with pytest.raises(SystemExit) as exc:
+        final.main(["detail", str(picked), "--pick", "b"])
+    line, = str(exc.value).splitlines()
+    assert "cannot match" in line
+    assert pairs == [(b"sketch-b-video", b"video-round1"), (b"video-round1", b"sketch-b-video")]
+    assert files[0] == files[1][::-1]
+    assert not (root / "final.txt").exists() and not (root / "teach-back").exists()
+
+
+@pytest.mark.parametrize("wins", [False, True])
+def test_compare_without_marker(picked: Path, monkeypatch: pytest.MonkeyPatch, wins: bool) -> None:
+    root = picked / "final"
+    fix = "Notes: 1\n\n1. [Premise] Slow down."
+    win = [_vote("2"), _vote("1")]
+    pairs = _comparison_commands(monkeypatch, win + (win if wins else [_vote("same")] * 2),
+                                 notes=[fix, fix, "Notes: 0"])
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "_publish_cut", interrupt)
+        final.detail(picked, "b")
+    record = root / "round2/comparison.txt"
+    original = record.read_bytes()
+    (root / "round2/rendered.txt").unlink()
+    assert final.resume(picked) == 0
+    assert record.read_bytes() == original and len(pairs) == 4
+    assert not (picked / ".failed/round2-1").exists()
+    assert (root / "teach-back/film.mp4").read_bytes() == (b"video-round2" if wins else b"video-round1")
+
+
+def test_compare_inconsistent_keep(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = _comparison_commands(monkeypatch, [_vote("same")] * 2)
+    assert final.detail(picked, "b") == 0
+    record = picked / "final/round1/comparison.txt"
+    record.write_text(record.read_text().replace("Keep: sketch-b", "Keep: round1"))
+    before = _snapshot(picked)
+    with pytest.raises(SystemExit, match="inconsistent decision"):
+        final.resume(picked)
+    assert _snapshot(picked) == before and len(pairs) == 2

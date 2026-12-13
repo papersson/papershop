@@ -1,11 +1,11 @@
-"""Final stage: diverge with three page-one sketches, record a pick, and loop until no notes.
+"""Final stage: diverge with three page-one sketches, record a pick, and keep rewrites that improve the film.
 
 Each language model is started in its own task folder and told to write only there (treatment,
 plan, chapters, SVG diagrams, director notes); this module runs the tool's own `lint` and `render`
 on what was written and sends their output back for repair turns. `sketch` builds a premise card,
 chooses three distinct teaching spines, runs three model families in parallel, makes a frame sheet
 per sketch, records a blind judge prediction, and writes a summary. `detail` records the user's
-pick and note, loops director and writer rounds until the director has no notes (or hits the cap),
+pick and note, loops until a rewrite fails to improve the film, no notes remain or the cap is reached,
 and ends with a no-context teach-back report. `note` records a note from Patrik, rewrites from the
 latest cut, and runs the same director loop. `resume` continues a stopped detail or note.
 All three take independent `--writer` and `--director` options (both default to gpt). The pick
@@ -26,9 +26,14 @@ supplies the spine. Terminal family and file errors end the command with one lin
    writer and prediction match in `DIR/pick.md`. Indent note continuations in the pick record.
 3. Rebuild the pick's sheet and loop from `DIR/final/round1/`: copy `previous/`, `premise.md`,
    `reference/` (`TASTE.md`, `GLOSSARY.md`, `DESIGN.md`, examples) and any `his-notes.md` before
-   running the director; parse `notes.md` strictly; stop on `Notes: 0` (the watched cut passes) or
-   at the writer-round cap (default 3, leaving unanswered notes in that round's folder); otherwise
-   run the selected writer, lint, render, build `sheet.png`, and record each round in
+   running the director. Rewrites answering Patrik go straight to review. For director-only
+   rewrites, watching directors compare the writer's snapshot with the rewrite in both orders
+   using one staged pair in fresh temporary folders. Check the source before voting, save both
+   verdicts, film digests and the decision atomically, then verify the winner before publication.
+   Keep the source and skip notes unless the rewrite wins twice. Claude reviews sheets only.
+   Parse `notes.md` strictly and stop on `Notes: 0` or at the writer-round cap (default 3,
+   leaving unanswered notes in that round's folder).
+   Otherwise run the selected writer, lint, render, build `sheet.png`, and record each round in
    `DIR/final/rounds.md`. After the sheet attempt and history append, atomically mark a rendered
    writer round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
 4. Write the final cut path to `DIR/final/final.txt` and run no-context teach-back in
@@ -51,8 +56,10 @@ supplies the spine. Terminal family and file errors end the command with one lin
 `resume` steps:
 1. Require `final/`, `premise.md`, the last pick in `pick.md`, and a positive round cap.
 2. Consider round1 through round999999 without leading zeros. Choose the highest round with
-   a valid duration, UTC timestamp and optional note id in a regular `rendered.txt`
-   and a readable, nonempty regular `film/film.mp4`. Keep a newer publication named by
+   a complete comparison decision, even without a render marker, or a valid `rendered.txt`
+   and a readable, nonempty regular `film/film.mp4`. Skip a rejected rewrite whose
+   `comparison.txt` names the current publication. Verify the films and restore any missing stop row. Repeat both
+   calls only with the writer's snapshot and `previous/source.txt`. Keep a newer cut in
    `final.txt`. Stop on inspection errors or a missing or empty marked note cut.
    Refuse an unpublished run with round videos but no markers, or a last failed Patrik
    row without a pending note. Otherwise the fallback is the picked sketch.
@@ -71,11 +78,12 @@ belong to the writer. Failed turns identify the command, round (0 for a sketch),
 DIR layout: `premise.md`, `premise-work/`, `spines.md`, `spines-work/`, `sketches.md`,
 `prediction.md`, `pick.md`, `his-notes.md`, `sketch-{a,b,c}/`, `sheet-{a,b,c}.png`, `judging/`,
 `.failed/`, `.keep/`, `final/final.txt`, `final/rounds.md`, `final/roundN/`, `final/teach-back/`,
-`final/teach-back.md`, `final/pending-note.md`, `final/roundN/rendered.txt`.
+`final/teach-back.md`, `final/pending-note.md`, `final/roundN/rendered.txt`, `final/roundN/comparison.txt`.
 """
 from __future__ import annotations
 
 import argparse
+import filecmp
 import re
 import secrets
 import shutil
@@ -90,12 +98,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from film.final_io import (
-    EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
-    append_his_note, append_round_record, atomic_write_text, check_path, check_run, check_sketch,
-    clear_or_archive, copy_reference, copy_regular_file,
-    copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
-    parse_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
-    read_premise, read_utf8, readable_video, record_pick, remove_path, render_marker, restore_rollback,
+    EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, Comparison, PremiseCard, SketchResult,
+    active_render, append_his_note, append_round_record, atomic_write_text, check_path, check_run, check_sketch,
+    clear_or_archive, comparison_choice, comparison_source, copy_reference, copy_regular_file,
+    copy_tree, film_digest, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
+    numbered_notes, parse_comparison, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
+    read_premise, read_utf8, readable_video, record_pick, remove_path, restore_rollback,
     run_proc, save_rollback, say, sketch_section, tool, words, write_final_cut, write_premise, write_summary,
 )
 
@@ -129,16 +137,16 @@ class FamilyFailed(RuntimeError):
 class Family:
     """One language-model CLI family started in a task folder and told to write only there."""
     name: str
-    command: Callable[[str, Path, Path | None], list[str]]
+    command: Callable[[str, Path, Sequence[Path]], list[str]]
     stdin: bool
     can_watch: bool = False
     postscript: str = ""
     watch_postscript: str = ""
 
 
-def _gemini_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
+def _gemini_cmd(prompt: str, folder: Path, videos: Sequence[Path] = ()) -> list[str]:
     """Build `agy` CLI args started in `folder` (`agy` has no flag that confines it)."""
-    del video  # agy reads the path from the prompt.
+    del videos  # agy reads the path from the prompt.
     # Started in folder and told to write only there; agy has no flag that confines reads or
     # writes. None of the family commands is a hard read boundary.
     return [
@@ -147,11 +155,11 @@ def _gemini_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[st
     ]
 
 
-def _claude_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
+def _claude_cmd(prompt: str, folder: Path, videos: Sequence[Path] = ()) -> list[str]:
     """Build `claude` CLI args: file tools pre-approved, shell and web tools refused."""
     # Started in folder and told to write only there; Read/Write/Edit/Glob/Grep are pre-approved
     # and Bash/WebSearch/WebFetch/Task refused. Not a hard read boundary.
-    del folder, video
+    del folder, videos
     return [
         "claude", "-p", prompt, "--model", "opus", "--permission-mode", "acceptEdits",
         "--allowedTools", "Read,Write,Edit,Glob,Grep",
@@ -159,13 +167,13 @@ def _claude_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[st
     ]
 
 
-def _gpt_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
+def _gpt_cmd(prompt: str, folder: Path, videos: Sequence[Path] = ()) -> list[str]:
     """Build `codex` CLI args: prompt on stdin, sandbox allows writes only in `folder`."""
     # Started in folder and told to write only there; workspace-write allows writes only in
     # folder. Not a hard read boundary.
     del prompt
-    attachment = []
-    if video is not None:
+    attachments = []
+    for video in videos:
         try:
             relative = str(video.resolve().relative_to(folder.resolve()))
         except ValueError:
@@ -173,11 +181,11 @@ def _gpt_cmd(prompt: str, folder: Path, video: Path | None = None) -> list[str]:
         if "," in relative:
             raise SystemExit("gpt: relative video path contains a comma")
         # Codex consumes multiple -i values until the next flag, including a lone "-".
-        attachment = ["-i", f"./{relative}" if relative.startswith("-") else relative]
+        attachments += ["-i", f"./{relative}" if relative.startswith("-") else relative]
     return [
         "codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write",
         "-c", "notify=[]", "-c", 'approval_policy="never"',
-        "-m", "gpt-6.3-astra", *attachment, "-C", str(folder), "-",
+        "-m", "gpt-6.3-astra", *attachments, "-C", str(folder), "-",
     ]
 
 
@@ -198,7 +206,7 @@ FAMILIES: dict[str, Family] = {
         "gpt", _gpt_cmd, stdin=True, can_watch=True, postscript=GPT_POSTSCRIPT,
         watch_postscript=GPT_FILE_ACCESS + (
             "Use your video viewing tool as instructed. You may also run ffprobe and ffmpeg "
-            "read-only on the attached film to measure it. Run nothing else."
+            "read-only on attached films to measure them. Run nothing else."
         ),
     ),
 }
@@ -211,14 +219,15 @@ def _family(name: str) -> Family:
     return FAMILIES[name]
 
 
-def write(family: Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
+def write(family: Family, prompt: str, folder: Path, *, videos: Sequence[Path] = ()) -> None:
     """Run `family` inside `folder`, appending stdout/stderr to `<folder>/<family>.log`."""
     folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    prompt += family.watch_postscript if video else family.postscript
-    argv = family.command(prompt, folder, video)
-    if video is not None and (not is_real_file(video) or not video.stat().st_size):
-        raise SystemExit(f"{family.name}: missing or invalid film {video}")
+    prompt += family.watch_postscript if videos else family.postscript
+    argv = family.command(prompt, folder, videos)
+    for video in videos:
+        if not is_real_file(video) or not video.stat().st_size:
+            raise SystemExit(f"{family.name}: missing or invalid film {video}")
     stdin_text = prompt if family.stdin else None
     log = folder / f"{family.name}.log"
     try:
@@ -588,6 +597,7 @@ def _stage_round_dir(
         raise SystemExit(f"film: occupied round {rdir}")
     prev_dir = rdir / "previous"
     copy_tree(prev_film, prev_dir / "film", include_video=True)
+    (prev_dir / "source.txt").write_text(prev_film.parent.name + "\n", encoding="utf-8")
     if prev_sheet is not None:
         copy_regular_file(prev_sheet, prev_dir / "sheet.png")
     copy_regular_file(premise_path, rdir / "premise.md")
@@ -636,6 +646,7 @@ def _his_note_writer_extra(round_num: int, newest_note: str, all_his_notes: str)
 def _turn(
     label: str, number: int, role: str, family: Family, folder: Path,
     *, whose: str = "director", count: int = 0, now: str | None = None, outcome: str | None = None,
+    log_folder: Callable[[], Path] | None = None,
 ) -> Generator[None, None, None]:
     """Record a failed round and identify the specific turn even for a shared family."""
     try:
@@ -643,13 +654,15 @@ def _turn(
     except (FamilyFailed, OSError, ValueError, SystemExit) as exc:
         if role == "render" and isinstance(exc, FamilyFailed):
             role = "writer"
-        log = folder / f"{family.name}.log"
+        log = (log_folder() if log_folder else folder) / f"{family.name}.log"
         if role == "render":
             log = folder / "render.log"
         reason = one_line(str(exc))
         if isinstance(exc, FamilyFailed):
             reason = (exc.why.splitlines() or ["unknown error"])[0]
         message = f"film: {label} round {number} {role} ({family.name}) failed: {reason}; log {log}"
+        if role == "compare" and not is_real_file(log):
+            message += " (unavailable)"
         if role != "teach-back":
             try:
                 append_round_record(
@@ -674,9 +687,10 @@ def _try_sheet(film: Path, path: Path) -> bool:
 
 def _record_success(
     label: str, final_dir: Path, number: int, whose: str, count: int, seconds: float | None, stamp: str,
+    *, outcome: str | None = None,
 ) -> None:
     try:
-        append_round_record(final_dir, number, whose, count, seconds, stamp)
+        append_round_record(final_dir, number, whose, count, seconds, stamp, outcome=outcome)
     except OSError as exc:
         raise OSError(
             f"{label} round {number} succeeded but cannot write {one_line(str(final_dir / 'rounds.md'))}: {exc}"
@@ -735,21 +749,117 @@ def _run_writer(
     return rdir / "film", (sheet_path if sheet_made else None)
 
 
+def _snapshot(film: Path) -> tuple[Path, Path]:
+    """Get both the cut to compare and its original publication path before voting."""
+    previous = film.parent / "previous"
+    source = previous / "film"
+    if not check_path(previous, directory=True) or not readable_video(source):
+        raise SystemExit(f"film: missing or invalid snapshot {source / 'film.mp4'}")
+    return source, comparison_source(film.parent)
+
+
+def _check_source(snapshot: Path, source: Path) -> None:
+    """Compare the staged bytes with the original before spending a vote."""
+    if (not check_path(source.parent, directory=True) or not readable_video(source)
+            or not filecmp.cmp(source / "film.mp4", snapshot, shallow=False)):
+        raise SystemExit(f"film: cannot match {source} to {snapshot}")
+
+
+def _comparison_vote(
+    director: Family, prompt: str, sources: tuple[Path, Path], saved: Path,
+) -> str:
+    """Expose just the two films in a fresh task folder, then save the log and verdict."""
+    saved.mkdir()
+    with tempfile.TemporaryDirectory() as tmp:
+        task = Path(tmp).resolve()
+        if task.is_relative_to(saved.parents[2]):
+            raise SystemExit("comparison needs a temporary directory outside the run")
+        videos = [task / "cut-1.mp4", task / "cut-2.mp4"]
+        for src, dst in zip(sources, videos, strict=True):
+            dst.hardlink_to(src)
+        try:
+            write(director, prompt, task, videos=videos)
+        finally:
+            log = f"{director.name}.log"
+            with suppress(OSError):
+                copy_regular_file(task / log, saved / log)
+        answer = saved / "compare.md"
+        if not copy_regular_file(task / "compare.md", answer):
+            raise SystemExit(f"director did not write {answer}")
+    try:
+        return parse_comparison(read_utf8(answer))
+    except ValueError as exc:
+        raise SystemExit(f"malformed {answer}: {exc}") from None
+
+
+def _compare(
+    rdir: Path, earlier: tuple[Path, Path], premise: str, director: Family, label: str, number: int, now: str | None,
+) -> int:
+    """Compare the writer's snapshot and rewrite in separate, anonymous task folders."""
+    snapshot, source = earlier
+    writer_round = snapshot.parent.parent
+    saved = rdir / "pair-a"
+    with (
+        _turn(label, number, "compare", director, rdir, now=now, log_folder=lambda: saved),
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        # Each task gets fresh names for the same two private copies.
+        first, second = Path(tmp) / "a", Path(tmp) / "b"
+        for src, dst in ((snapshot / "film.mp4", first), (rdir / "previous/film/film.mp4", second)):
+            if not is_real_file(src):
+                raise SystemExit(f"missing or invalid film {src}")
+            shutil.copyfile(src, dst)
+        _check_source(first, source)
+        before, after = film_digest(first), film_digest(second)
+        prompt = _prompt("compare", premise=premise)
+        votes = []
+        for name, sources in (("pair-a", (first, second)), ("pair-b", (second, first))):
+            saved = rdir / name
+            votes.append(_comparison_vote(director, prompt, sources, saved))
+            if film_digest(first) != before or film_digest(second) != after:
+                raise SystemExit("staged films changed during comparison")
+        wins = (votes[0] == "2") + (votes[1] == "1")
+        choice = writer_round.name if wins == 2 else source.parent.name
+        record = writer_round / "comparison.txt"
+        text = (
+            f"Better: {votes[0]}\nBetter: {votes[1]}\n"
+            f"Source SHA256: {before}\nRewrite SHA256: {after}\nKeep: {choice}\n"
+        )
+        try:
+            atomic_write_text(record, text)
+            if read_utf8(record) != text:
+                raise OSError("decision changed during save")
+        except OSError as exc:
+            raise OSError(f"cannot save comparison in {record}: {exc}") from None
+        return wins
+
+
+def _record_stop(label: str, final_dir: Path, number: int, wins: int, now: str | None) -> str:
+    outcome = f"not better ({wins} of 2)"
+    path = final_dir / "rounds.md"
+    prefix = f"| {number} | director | 0 | {outcome} |"
+    rows = read_utf8(path).splitlines() if check_path(path) else []
+    if not any(row.startswith(prefix) and row.endswith(" |") for row in rows):
+        _record_success(label, final_dir, number, "director", 0, None, _utc_stamp(now), outcome=outcome)
+    return outcome
+
+
 def _run_director_loop(
     out_dir: Path, start_round: int, start_film: Path, start_sheet: Path | None,
     card: PremiseCard, spine: str, writer: Family, examples: Sequence[Path],
     cap: int, label: str, *, director: Family, writer_rounds: int = 0, now: str | None = None,
-) -> tuple[Path, Path | None]:
-    """Loop director -> writer until the director writes `Notes: 0` or `cap` writer rounds run."""
+    earlier: tuple[Path, Path] | None = None, decision: Comparison | None = None,
+) -> Path:
+    """Return the chosen film after recording each comparison in the writer round."""
 
-    def review(rdir: Path, d_msg: str, video: Path | None) -> tuple[str, int]:
-        write(director, d_msg, rdir, video=video)
+    def review(rdir: Path, d_msg: str, video: Path | None) -> tuple[str, list[str]]:
+        write(director, d_msg, rdir, videos=[video] if video else [])
         notes_path = rdir / "notes.md"
         if not is_real_file(notes_path):
             raise SystemExit(f"director did not write {notes_path}")
         try:
             notes_text = notes_path.read_text(encoding="utf-8")
-            return notes_text, parse_notes(notes_text)
+            return notes_text, numbered_notes(notes_text)
         except ValueError as err:
             raise SystemExit(f"malformed {notes_path}: {err}") from None
         except OSError:
@@ -769,6 +879,15 @@ def _run_director_loop(
         his_notes = read_his_notes(out_dir)
         if his_notes:
             copy_regular_file(out_dir / "his-notes.md", rdir / "reference" / "his-notes.md")
+        if director.can_watch and earlier is not None:
+            wins = _compare(rdir, earlier, premise_text, director, label, round_num, now)
+            with _turn(label, round_num, "compare", director, rdir, now=now):
+                decision = comparison_choice(cur_film.parent)
+            if wins < 2:
+                retained = earlier[1]
+                outcome = _record_stop(label, final_dir, round_num, wins, now)
+                say(f"{label}: round {round_num} {outcome}, keeping {retained}")
+                return retained
         video = rdir / "previous/film/film.mp4" if director.can_watch else None
         if video:
             watch = (
@@ -787,25 +906,36 @@ def _run_director_loop(
             watch=watch, output="notes.md",
         )
         with _turn(label, round_num, "director", director, rdir, now=now):
-            notes_text, note_count = review(rdir, d_msg, video)
+            notes_text, items = review(rdir, d_msg, video)
+        note_count = len(items)
         say(f"{label}: round {round_num} director wrote {note_count} note(s)")
         if note_count == 0 or writer_rounds >= cap:
             _record_success(
                 label, final_dir, round_num, "director", note_count, film_seconds(cur_film), _utc_stamp(now),
             )
-            if note_count == 0:
-                return cur_film, cur_sheet
-            say(
-                f"{label}: reached cap of {cap} writer round(s) with {note_count} note(s) left "
-                f"(see {notes_path})"
-            )
-            return cur_film, cur_sheet
+            if note_count:
+                say(
+                    f"{label}: reached cap of {cap} writer round(s) with {note_count} note(s) left "
+                    f"(see {notes_path})"
+                )
+            if decision:
+                # The director review can take long enough for a rerender.
+                with _turn(label, round_num, "compare", director, rdir, now=now):
+                    if not readable_video(cur_film) or film_digest(cur_film / "film.mp4") != decision.rewrite_digest:
+                        raise SystemExit(f"cannot match {cur_film} to {cur_film.parent / 'comparison.txt'}")
+            return cur_film
+        decision = None
+        entries = re.split(r"^## [0-9]{4}-[0-9]{2}-[0-9]{2}$", his_notes, flags=re.M)
+        cited = any(entry.strip() for entry in entries[1:]) and any(
+            re.match(r"\[\s*his\s+note\s*\]", item, re.I) for item in items
+        )
         extra = _director_writer_extra(round_num, notes_text.strip(), his_notes)
         cur_film, cur_sheet = _run_writer(
             out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
             "- (keep your spine; deepen it from the director notes)", extra, label,
-            whose="director", note_count=note_count, now=now,
+            whose="director", note_count=note_count, now=now, note_id="his" if cited else None,
         )
+        earlier = _snapshot(cur_film) if director.can_watch and not cited else None
         writer_rounds += 1
         round_num += 1
 
@@ -872,7 +1002,7 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: 
         raise SystemExit(f"teach-back: cannot copy {final_video} to {tb_dir / 'film.mp4'}")
     retelling_path = tb_dir / "retelling.txt"
     msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
-    write(director, msg, tb_dir, video=tb_dir / "film.mp4")
+    write(director, msg, tb_dir, videos=[tb_dir / "film.mp4"])
     try:
         raw = (
             retelling_path.read_text(encoding="utf-8").strip()
@@ -951,7 +1081,7 @@ def detail(
     start_sheet: Path | None = pick_sheet if _try_sheet(start_film, pick_sheet) else None
     if start_sheet is None:
         say(f"detail: sheet-{pick} could not be made")
-    final_film, _ = _run_director_loop(
+    final_film = _run_director_loop(
         out_dir, 1, start_film, start_sheet, card, spine, author, examples, rounds, "detail",
         director=reviewer, now=now,
     )
@@ -1040,7 +1170,7 @@ def note(
     for _, folder in folders:
         if folder / "film" == latest_film:
             break
-        if render_marker(folder / "rendered.txt") is not None:
+        if active_render(folder, latest_film) is not None:
             raise SystemExit(unfinished)
     if not check_path(final_dir / "final.txt"):
         raise SystemExit(f"note: {final_dir} has no cut yet; run film detail first")
@@ -1089,7 +1219,7 @@ def _apply_note(
         whose="patrik", note_count=1, now=now, note_id=request.token,
     )
     (final_dir / "pending-note.md").unlink()
-    final_film, _ = _run_director_loop(
+    final_film = _run_director_loop(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, author, examples, rounds, label,
         director=reviewer, writer_rounds=1, now=now,
     )
@@ -1120,7 +1250,13 @@ def resume(
     request = PendingNote.load(pending) if check_path(pending) else None
     if request is None:
         _check_legacy_note(final_dir)
-    number, film, sheet, note_id = newest_cut(out_dir, pick, folders, published)
+    number, film, sheet, note_id, decision = newest_cut(out_dir, pick, folders, published)
+    if decision and decision.wins < 2:
+        film, wins = decision.winner, decision.wins
+        _record_stop("resume", final_dir, number + 1, wins, now)
+        if published != film:
+            return _finish(final_dir, film, read_premise(premise_path), reviewer, "resume")
+        sheet = film.parent / "sheet.png"
     if request is None and published == film:
         report = final_dir / "teach-back.md"
         body = read_utf8(report) if is_real_file(report) else ""
@@ -1135,6 +1271,9 @@ def resume(
     card = read_premise(premise_path)
     spine = _pick_spine(out_dir, pick)
     examples = _example_paths(card.subject)
+    earlier = None
+    if number and request is None and note_id == "" and decision is None and reviewer.can_watch:
+        earlier = _snapshot(film)
     if request is not None:
         if note_id == request.token:
             pending.unlink()
@@ -1151,9 +1290,10 @@ def resume(
             out_dir, request, number + 1, film, start_sheet, card, spine, author,
             examples, rounds, "resume", reviewer, now,
         )
-    final_film, _ = _run_director_loop(
+    final_film = _run_director_loop(
         out_dir, number + 1, film, start_sheet,
-        card, spine, author, examples, rounds, "resume", director=reviewer, now=now,
+        card, spine, author, examples, rounds, "resume", director=reviewer, now=now, earlier=earlier,
+        decision=decision,
     )
     return _finish(final_dir, final_film, card, reviewer, "resume")
 

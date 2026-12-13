@@ -32,13 +32,16 @@ Judge strictly against these four sources, in order of priority:
 4. The named faults in `reference/GLOSSARY.md`.
 
 Strict bar for writing a note:
+- Name a moment where someone watching once would misunderstand, lose the thread, or be visibly
+  distracted. Say what they would miss or what would distract them. A citation alone is insufficient.
 - Every note MUST cite the exact item or fault it breaks: `His note`, `TASTE <id>`, `Premise`, or
-  `GLOSSARY <id>`.
+  `GLOSSARY <id>`. Put the citation in brackets immediately after the number, for example
+  `1. [Premise] 00:05 — ...`. Use `[His note]` only when citing a note Patrik supplied above.
 - Do NOT write notes from your own taste or preferences that are not in one of those four sources.
 - **Problems and moments, never solutions:** name the exact moment and what breaks the cited item
   or fault; leave the fix to the writer, who will rewrite whole chapters and diagrams from your
   notes.
-- If nothing breaks those four sources, write NO notes. Do not invent notes just to polish or add
+- If no moment meets this bar, write NO notes. Do not invent notes just to polish or add
   ideas.
 
 ## Exact output format for `{output}`
