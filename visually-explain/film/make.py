@@ -29,7 +29,7 @@ from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, 
 from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, as_completed, wait as wait_futures
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal, NoReturn, assert_never, overload
+from typing import Literal, NoReturn, TypedDict, assert_never, overload
 
 import numpy as np
 
@@ -91,6 +91,19 @@ def _live_eleven() -> int:
         return _LIVE_ELEVEN
 
 
+# Local speech needs the location only for corrected sentences. Paid speech needs the previous line.
+SpeechContext = words.Position | str | None
+SpeechKey = str | tuple[str, SpeechContext]
+
+
+class _LocalOptions(TypedDict, total=False):
+    position: words.Position
+    local_cache: Path
+    keep_speech: bool
+    on_miss: Callable[[], object] | None
+    use_index: bool
+
+
 class Speaker:
     """One speaking adapter per film: engine, caches, previous_text, lazy key, paid count, and drain on error."""
 
@@ -120,13 +133,24 @@ class Speaker:
                 self._error = err
             return self._error
 
-    def pairs(self, sentences: Sequence[story.Sentence]) -> list[tuple[str, str | None]]:
-        return [(s.text, None if self.voice.is_local or not i else sentences[i - 1].text) for i, s in enumerate(sentences)]
+    def pairs(self, ch: story.Chapter) -> list[tuple[str, SpeechContext]]:
+        if not self.voice.is_local:
+            return [(s.text, ch.sentences[i - 1].text if i else None) for i, s in enumerate(ch.sentences)]
+        corrected = {(k.chapter, k.sentence, k.text) for k in words.read_pronunciations(self.f.root)}
+        return [(s.text, (ch.n, i) if (ch.n, i, s.text) in corrected else None)
+                for i, s in enumerate(ch.sentences, 1)]
+
+    def cached(self, text: str, context: SpeechContext) -> words.Spoken | None:
+        return words.load_cached_speech(
+            text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
+            previous_text=context if isinstance(context, str) else None,
+            position=context if isinstance(context, tuple) else None,
+        )
 
     def speak(
         self,
         text: str,
-        previous_text: str | None = None,
+        context: SpeechContext = None,
         on_miss: Callable[[], object] | None = None,
         use_index: bool = True,
     ) -> words.Spoken:
@@ -136,24 +160,17 @@ class Speaker:
         if on_miss is not None and not pass_miss:
             on_miss()  # monkeypatched words.speak without on_miss: treat as synthesized
         if self.voice.is_local:
-            ws = story.split_words(text)
-            vc = self.f.cache / "voice"
+            options: _LocalOptions = {}
+            if isinstance(context, tuple):
+                options["position"] = context
             if self.keep_speech:
-                lc = self.f.root / words.LOCAL_CACHE
-                if pass_miss and pass_idx:
-                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, on_miss=on_miss, use_index=False)
-                if pass_miss:
-                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, on_miss=on_miss)
-                if pass_idx:
-                    return words.speak(text, ws, vc, local_cache=lc, keep_speech=True, use_index=False)
-                return words.speak(text, ws, vc, local_cache=lc, keep_speech=True)
-            if pass_miss and pass_idx:
-                return words.speak(text, ws, vc, on_miss=on_miss, use_index=False)
+                options.update(local_cache=self.f.root / words.LOCAL_CACHE, keep_speech=True)
             if pass_miss:
-                return words.speak(text, ws, vc, on_miss=on_miss)
+                options["on_miss"] = on_miss
             if pass_idx:
-                return words.speak(text, ws, vc, use_index=False)
-            return words.speak(text, ws, vc)
+                options["use_index"] = False
+            return words.speak(text, story.split_words(text), self.f.cache / "voice", **options)
+        previous_text = context if isinstance(context, str) else None
         with self._lock:
             if self._error is not None:
                 raise self._error
@@ -199,7 +216,7 @@ class Speaker:
                 self._idle.wait(timeout=left)
 
     @contextlib.contextmanager
-    def pool(self) -> Generator[Callable[[str, str | None], Future[words.Spoken]]]:
+    def pool(self) -> Generator[Callable[[str, SpeechContext], Future[words.Spoken]]]:
         if self.voice.is_local:
             with ThreadPoolExecutor(words.WORKERS) as ex:
                 yield lambda text, prev=None: ex.submit(self.speak, text, prev)
@@ -257,14 +274,14 @@ class Film:
                 asyncio.Future[dict[str, tuple[str, cast.Drawing]]],
             ],
         ] = {}
-        self.newly_spoken: set[str | tuple[str, str | None]] = set()
+        self.newly_spoken: set[SpeechKey] = set()
         self.cores = asyncio.Semaphore(1)  # a render fills every core: one at a time, so the first chapter is first
         # Sentences wait here, chapter 1's first, and only as many go to the pool as it has workers: a later
         # chapter's sentences never queue in the pool ahead of an earlier one's.
         self.sentences: asyncio.PriorityQueue[
-            tuple[int, int, str | tuple[str, str | None], str, str | None, asyncio.Future[words.Spoken]]
+            tuple[int, int, SpeechKey, str, SpeechContext, asyncio.Future[words.Spoken]]
         ] = asyncio.PriorityQueue()
-        self.said: dict[str | tuple[str, str | None], asyncio.Future[words.Spoken]] = {}
+        self.said: dict[SpeechKey, asyncio.Future[words.Spoken]] = {}
         voice_workers = words.WORKERS if voice.is_local else words.ELEVEN_CONCURRENCY
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(voice_workers)]
 
@@ -346,14 +363,13 @@ class Film:
         return (f"the film waited longest on {worst}: {took(worst):.1f} s of {self.steps[last][1] - self.f.t0:.1f} s "
                 f"(path: {' < '.join(path)})")
 
-    def say(self, n: int, text: str, previous_text: str | None = None) -> asyncio.Future[words.Spoken]:
+    def say(self, n: int, text: str, context: SpeechContext = None) -> asyncio.Future[words.Spoken]:
         """The sentence spoken, once however often it is asked for: a repaired chapter's lines come again,
         and only the sentences that changed are new."""
-        prev = None if self.voice.is_local else previous_text
-        key: str | tuple[str, str | None] = text if self.voice.is_local else (text, prev)
+        key: SpeechKey = text if self.voice.is_local and context is None else (text, context)
         if key not in self.said:
             self.said[key] = asyncio.get_running_loop().create_future()
-            self.sentences.put_nowait((n, len(self.said), key, text, prev, self.said[key]))
+            self.sentences.put_nowait((n, len(self.said), key, text, context, self.said[key]))
         return self.said[key]
 
     def line(self, n: int, line: str) -> None:
@@ -1277,7 +1293,7 @@ def _validate_candidate(
         if len(drawings) != len(ids):
             return None
         if film.voice.is_local:
-            pairs = film.speaker.pairs(ch.sentences)
+            pairs = film.speaker.pairs(ch)
             say_futs = [film.say(n, t, p) for t, p in pairs]
             if say_futs:
                 left = _remaining(end, n, "speech", budget_s=budget)
@@ -1608,7 +1624,7 @@ async def _produce_chapter(
     prev_pic_meta = film.f.frames_meta(prev_ref.pic) if isinstance(prev_ref, folder.ChapterRef) else None
     prev_snd_meta = prev_ref.sound / "meta.json" if isinstance(prev_ref, folder.ChapterRef) else None
     spoken = list(spoken)
-    pairs = film.speaker.pairs(ch.sentences)
+    pairs = film.speaker.pairs(ch)
 
     async def reload_stale(bad: list[int]) -> None:
         for idx in bad:
@@ -1972,7 +1988,7 @@ async def _build_refused_chapter(
                 if stage_fail_reason is None:
                     stage_fail_reason = _first(exc)
                 continue
-        pairs = film.speaker.pairs(cand_ch.sentences)
+        pairs = film.speaker.pairs(cand_ch)
         try:
             spoken = list(await asyncio.gather(*(film.say(n, t, p) for t, p in pairs)))
             await asyncio.to_thread(
@@ -2057,12 +2073,12 @@ async def chapter(
     plan = film.plan
     ch = await check_facts(plan, ch)
     ids = sorted(story.named(ch) & set(plan.cast))
-    pairs = film.speaker.pairs(ch.sentences)
+    pairs = film.speaker.pairs(ch)
 
     def speak_meta() -> dict[str, object]:
         indices = sorted(
             idx for idx, (t, p) in enumerate(pairs)
-            if (t if film.voice.is_local else (t, p)) in film.newly_spoken
+            if (t if film.voice.is_local and p is None else (t, p)) in film.newly_spoken
         )
         if not indices:
             return {"cached": True, "reason": "cached"}
@@ -2420,7 +2436,7 @@ async def _lint_chapter_in_memory(
     real: dict[str, cast.Drawing] = {k: d for k, d in drawings.items() if isinstance(d, cast.Drawing)}
     if len(real) != len(ids):
         return []
-    pairs = film.speaker.pairs(ch.sentences)
+    pairs = film.speaker.pairs(ch)
     spoken = list(await asyncio.gather(*(film.say(n, t, p) for t, p in pairs)))
     every = (
         (tuple(c for s in ch.sentences for c in s.changes) if len(cand_plan.heads) == 1 else film.every)
@@ -2904,7 +2920,7 @@ async def _qc_loop_chapter(
                     plan_now = left
                 new_ch = await check_facts(plan_now, working_ch)
                 ids = sorted(story.named(new_ch) & set(plan_now.cast))
-                pairs = film.speaker.pairs(new_ch.sentences)
+                pairs = film.speaker.pairs(new_ch)
                 spoken_new = list(await asyncio.gather(*(film.say(n, t, p) for t, p in pairs)))
                 for cid in ids:
                     if (plan_now.cast[cid], plan_now.look) not in film.drawings:
@@ -3869,7 +3885,7 @@ class Lints:
         d = _run_bounded(end, n, "drawings", _compile_all)
         ex = ThreadPoolExecutor(words.WORKERS)
         try:
-            futs = [ex.submit(self.film.speaker.speak, t, p) for t, p in self.film.speaker.pairs(ch.sentences)]
+            futs = [ex.submit(self.film.speaker.speak, t, p) for t, p in self.film.speaker.pairs(ch)]
             pending: set[Future[words.Spoken]] = set(futs)
             while pending:
                 left = _remaining(end, n, "speech")
@@ -4502,10 +4518,8 @@ def _snapshot_pre_edit_stage(
                 return None
         speaker = Speaker(f, voice)
         spoken: list[words.Spoken] = []
-        for t_text, prev_text in speaker.pairs(orig_ch.sentences):
-            sp = words.load_cached_speech(
-                t_text, story.split_words(t_text), f.cache / "voice", voice=voice, previous_text=prev_text,
-            )
+        for t_text, prev_text in speaker.pairs(orig_ch):
+            sp = speaker.cached(t_text, prev_text)
             if sp is None:
                 return None
             spoken.append(sp)
@@ -5466,7 +5480,7 @@ def staged(
     plan, chapters, drawn = from_disk(f, text_min=floor)
     look, every = cast.look(plan), _every(chapters)
     with speaker.pool() as submit:
-        spoken = {n: [submit(t, p) for t, p in speaker.pairs(ch.sentences)] for n, (ch, _) in chapters.items()}
+        spoken = {n: [submit(t, p) for t, p in speaker.pairs(ch)] for n, (ch, _) in chapters.items()}
         if not speaker.voice.is_local:
             for done in as_completed([s for futs in spoken.values() for s in futs]):
                 done.result()
@@ -5698,10 +5712,8 @@ def qc(root: Path, chapter_n: int | None = None, listen: bool = False, rounds: i
                 d[i], got[i] = compiled, (drawn[i], compiled)
 
         said: list[words.Spoken] = []
-        for text, prev in speaker.pairs(ch.sentences):
-            sp = words.load_cached_speech(
-                text, story.split_words(text), f.cache / "voice", voice=voice, previous_text=prev,
-            )
+        for text, prev in speaker.pairs(ch):
+            sp = speaker.cached(text, prev)
             if sp is None:
                 _stale(n)
             said.append(sp)
@@ -5809,10 +5821,8 @@ def inspect_film(root: Path, only: int | None = None) -> None:
                 d[i], got[i] = compiled, (drawn[i], compiled)
 
         said: list[words.Spoken] = []
-        for idx, (text, prev) in enumerate(speaker.pairs(ch.sentences)):
-            sp = words.load_cached_speech(
-                text, story.split_words(text), f.cache / "voice", voice=voice, previous_text=prev,
-            )
+        for idx, (text, prev) in enumerate(speaker.pairs(ch)):
+            sp = speaker.cached(text, prev)
             if sp is None:
                 raise refused(f"chapter {n} sentence {idx + 1} has no cached speech; run: film render {root}")
             said.append(sp)

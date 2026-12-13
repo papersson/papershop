@@ -131,7 +131,7 @@ def _stage_chapter_lenient(root: Path, chapter_n: int) -> lint.Seen:
 
     speaker = make.Speaker(f, voice)
     with speaker.pool() as submit:
-        futs = [submit(text, prev) for text, prev in speaker.pairs(ch.sentences)]
+        futs = [submit(text, prev) for text, prev in speaker.pairs(ch)]
         said = [fut.result() for fut in futs]
 
     look = cast.look(plan)

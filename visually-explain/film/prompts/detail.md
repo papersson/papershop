@@ -38,9 +38,10 @@ Strict bar for writing a note:
   `GLOSSARY <id>`. Put the citation in brackets immediately after the number, like this:
   `1. [Premise] 00:05 — ...`. Use `[His note]` only when citing a note Patrik supplied above.
 - For a mispronounced or wrongly stressed word, use `[GLOSSARY misspoken]` and put the exact
-  word from the narration in backticks. Use backticks only for the affected word. Describe
-  what you heard in plain text. The local voice fixes how it says them. For an odd pause or a
-  cut-off sentence, leave out the backticks.
+  word from the narration in backticks, preserving case. Give one occurrence per note and
+  put its time or time range immediately after the citation. If the word occurs twice, use
+  fractional seconds to isolate it. Describe what you heard in plain text. For an odd pause
+  or a cut-off sentence, leave out the backticks.
 - Do NOT write notes from your own taste or preferences that are not in one of those four sources.
 - **Problems and moments, never solutions:** name the exact moment and what breaks the cited item
   or fault. Leave the fix to the writer or the voice.
@@ -60,7 +61,7 @@ Strict bar for writing a note:
   Notes: 2
 
   1. [TASTE 1.9] 00:00-00:08 — ...
-  2. [GLOSSARY misspoken] 00:25 — `live` rhymes with five, making the objects sound alive.
+  2. [GLOSSARY misspoken] 00:25.1-00:25.5 — `live` rhymes with five, making the objects sound alive.
   ```
 
 Write only `{output}`. Do not run shell commands except as explicitly allowed below.

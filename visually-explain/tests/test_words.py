@@ -650,8 +650,12 @@ def test_misaki_pronunciation_changes_only_the_named_word(tmp_path):
     text = "A TCP client asks where the objects your code creates all live."
     keep = tmp_path / ".cache/voice"
     before = [(t.text, t.phonemes) for t in g2p(text)[1]]
-    (tmp_path / words.PRONUNCIATIONS).write_text(f"live {words.pronunciation('live')}\n")
-    after = [(t.text, t.phonemes) for t in g2p(words.local_text(text, keep))[1]]
+    key = words.Occurrence(1, 2, text, text.index("live"), "live")
+    (tmp_path / words.PRONUNCIATIONS).write_text(words.format_pronunciations({key: "lˈɪv"}))
+    assert words.local_text(text, keep, position=(2, 2)) == text
+    assert words.local_text(text, keep, position=(1, 1)) == text
+    assert words.local_text(text.upper(), keep, position=(1, 2)) == text.upper()
+    after = [(t.text, t.phonemes) for t in g2p(words.local_text(text, keep, position=(1, 2)))[1]]
     assert [(a, b) for a, b in zip(before, after, strict=True) if a != b] == [
         (("live", "lˈIv"), ("live", "lˈɪv"))
     ]
@@ -665,21 +669,25 @@ def test_pronunciation_cache_changes_only_matching_sentences(tmp_path, monkeypat
 
     def ask(text):
         requests.append(text)
-        return burst(1), [("Live" if "Live" in text else "Olive", .3, 1.3)]
+        return burst(2 if "[" in text else 1), [("Live" if "Live" in text else "Olive", .3, 1.3)]
 
     monkeypatch.setattr(words, "_ask", ask)
     lines = ["Live.", "Olive."]
 
+    key = words.Occurrence(1, 1, "Live.", 0, "Live")
+
     def render():
-        for text in lines:
-            words.speak(text, (text,), keep, keep_speech=kept)
+        for i, text in enumerate(lines, 1):
+            words.speak(text, (text,), keep, position=(1, i), keep_speech=kept)
 
     render()
-    path.write_text("live lˈɪv\n")
-    assert words.load_cached_speech(lines[0], (lines[0],), keep) is None
+    path.write_text(words.format_pronunciations({key: "lˈɪv"}))
+    assert words.load_cached_speech(lines[0], (lines[0],), keep, position=(1, 1)) is None
     render()
-    assert words.load_cached_speech(lines[0], (lines[0],), keep) is not None
-    path.write_text("live lˈIv\nphoto fˈOtˌO\n")
+    assert words.load_cached_speech(lines[0], (lines[0],), keep, position=(1, 1)) is not None
+    assert len(words.speak("Live.", ("Live",), keep, position=(1, 1)).samples) == 2 * RATE
+    assert len(words.speak("Live.", ("Live",), keep, position=(1, 2)).samples) == RATE
+    path.write_text(words.format_pronunciations({key: "lˈIv"}))
     render()
     path.unlink()
     render()

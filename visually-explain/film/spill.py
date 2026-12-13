@@ -633,6 +633,7 @@ def stage_chapter_in_memory(
             f.cache / "voice",
             voice=voice,
             previous_text=prev_text,
+            position=(ch.n, idx + 1),
         )
         spoken.append(cached if cached is not None else _estimated_spoken(sen))
 

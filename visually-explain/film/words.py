@@ -36,8 +36,12 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from misaki.en import G2P
 
 RATE = 24_000  # samples a second, the voice's own
 VOICE = "af_heart"
@@ -1200,13 +1204,82 @@ def _write_local_cache(
 
 
 PRONUNCIATIONS = "pronunciations.txt"
-# English sounds accepted by the pinned US voice, including Kokoro's T (flapped t).
-_SOUNDS = frozenset("AIOTWYbdfhijklmnpstuvwzæðŋɑɐɔəɛɜɡɪɹɾʃʊʌʒʤʧˈˌθᵊᵻʔ")
-_WORD = re.compile(r"\b[^\W_]+\b")
+# Phonemes and the space from the pinned Kokoro config.json vocabulary (exclude punctuation).
+INVENTORY = " ̃ʣʥʦʨᵝꭧAIOQSTWYᵊabcdefhijklmnopqrstuvwxyzɑɐɒæβɔɕçɖðʤəɚɛɜɟɡɥɨɪʝɯɰŋɳɲɴøɸθœɹɾɻʁɽʂʃʈʧʊʋʌɣɤχʎʒʔˈˌːʰʲ↓→↗↘ᵻ"
+Position = tuple[int, int]  # chapter and sentence, both one-based
 
 
-def read_pronunciations(root: Path) -> dict[str, str]:
-    """One word and its US misaki sounds per line, scoped to this film."""
+@dataclass(frozen=True, order=True)
+class Occurrence:
+    chapter: int
+    sentence: int
+    text: str
+    offset: int
+    word: str
+
+
+def valid_sounds(ps: str) -> bool:
+    return bool(ps.strip(" ˈˌ")) and ps == ps.strip() and all(c in INVENTORY for c in ps)
+
+
+@functools.cache
+def _misaki() -> G2P:
+    from misaki import en, espeak
+    return en.G2P(trf=False, british=False, fallback=espeak.EspeakFallback(british=False), unk="")
+
+
+_G2P_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=256)
+def tokens(text: str) -> tuple[tuple[str, str, str], ...]:
+    # The render threads share a single lazy tokenizer for checking corrected lines.
+    with _G2P_LOCK:
+        return tuple((str(t.text), str(t.phonemes or ""), str(t.whitespace)) for t in _misaki()(text)[1])
+
+
+def word_offsets(text: str, word: str) -> dict[int, int]:
+    """Character offset to Misaki token index, with exact spelling and punctuation."""
+    result = {}
+    at = 0
+    for i, (name, _, _) in enumerate(tokens(text)):
+        start = text.find(name, at)
+        if start < 0:
+            break
+        if name == word:
+            result[start] = i
+        at = start + len(name)
+    return result
+
+
+def marked_line(text: str, position: Position, readings: dict[Occurrence, str]) -> str | None:
+    entries = tuple((k, ps) for k, ps in readings.items() if (k.chapter, k.sentence) == position and k.text == text)
+    return _checked_line(text, entries) if entries else text
+
+
+@functools.lru_cache(maxsize=256)
+def _checked_line(text: str, entries: tuple[tuple[Occurrence, str], ...]) -> str | None:
+    """Reject markup if Misaki changes any other token, its whitespace or its sounds."""
+    expected = list(tokens(text))
+    for key, ps in entries:
+        i = word_offsets(text, key.word).get(key.offset)
+        if i is None:
+            return None
+        expected[i] = (key.word, ps, expected[i][2])
+    # Insert from the right so offsets always refer to the unmarked sentence.
+    marked = text
+    for key, ps in sorted(entries, reverse=True):
+        i = key.offset
+        marked = f"{marked[:i]}[{key.word}](/{ps}/){marked[i + len(key.word):]}"
+    return marked if tokens(marked) == tuple(expected) else None
+
+
+def format_pronunciations(readings: dict[Occurrence, str]) -> str:
+    return "".join(json.dumps({**vars(key), "sounds": ps}, ensure_ascii=False) + "\n"
+                   for key, ps in sorted(readings.items()))
+
+
+def read_pronunciations(root: Path) -> dict[Occurrence, str]:
     path = root / PRONUNCIATIONS
     try:
         if not stat.S_ISREG(path.lstat().st_mode):
@@ -1216,57 +1289,45 @@ def read_pronunciations(root: Path) -> dict[str, str]:
         return {}
     except (OSError, UnicodeError) as exc:
         raise VoiceError(f"cannot read {path}: {exc}") from None
-    result: dict[str, str] = {}
+    result: dict[Occurrence, str] = {}
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
-        parts = line.split()
-        if (len(parts) != 2 or not _WORD.fullmatch(parts[0]) or parts[0].lower() in result
-                or not set(parts[1]) <= _SOUNDS or not parts[1].strip("ˈˌ")):
-            raise VoiceError(f"{path} line {number}: expected a unique word and US misaki sounds, e.g. live lˈɪv")
-        result[parts[0].lower()] = parts[1]
+        try:
+            fields = json.loads(line)
+            ps = fields.pop("sounds")
+            key = Occurrence(**fields)
+            if (not all(type(n) is int and n > 0 for n in (key.chapter, key.sentence))
+                    or type(key.offset) is not int or key.offset < 0 or not isinstance(key.text, str)
+                    or not isinstance(key.word, str) or not key.word or not isinstance(ps, str)
+                    or not key.text.startswith(key.word, key.offset) or key in result or not valid_sounds(ps)):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise VoiceError(f"{path} line {number}: expected one occurrence and Kokoro phonemes") from None
+        result[key] = ps
     return result
 
 
-def local_text(text: str, keep: Path, local_cache: Path | None = None) -> str:
+def local_text(text: str, keep: Path, local_cache: Path | None = None, *, position: Position | None = None) -> str:
     """Key both local caches by exactly what the pool sees. Align against the original text."""
     directory = _local_cache_dir(keep, local_cache)
-    if directory is None or not (sounds := read_pronunciations(directory.parent)):
+    if directory is None:
         return text
-
-    def mark(match: re.Match[str]) -> str:
-        word = match[0]
-        ps = sounds.get(word.lower())
-        return f"[{word}](/{ps}/)" if ps is not None else word
-
-    return _WORD.sub(mark, text)
-
-
-def pronunciation(word: str) -> str:
-    """A second reading from the spelling, independent of the director's description of the error."""
-    # The isolated dictionary reading is adjectival for live. Give photo a full t and
-    # secondary stress on its last vowel instead of the usual American flap.
-    readings = {"live": "lˈɪv", "photo": "fˈOtˌO"}
-    if word.lower() in readings:
-        return readings[word.lower()]
-    from misaki import espeak
-    from misaki.token import MToken
-
-    try:
-        sounds, _ = espeak.EspeakFallback(british=False)(MToken(word, "", ""))
-    except Exception as exc:
-        raise VoiceError(f"cannot pronounce {word}: {exc}") from None
-    if not isinstance(sounds, str) or not sounds or not set(sounds) <= _SOUNDS:
-        raise VoiceError(f"no US pronunciation for {word}")
-    return sounds
+    readings = read_pronunciations(directory.parent)
+    if position is None:
+        return text
+    marked = marked_line(text, position, readings)
+    if marked is None:
+        raise VoiceError(f"{directory.parent / PRONUNCIATIONS}: unsafe token change at {position}")
+    return marked
 
 
 def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
                        voice: VoiceConfig | None = None, previous_text: str | None = None,
-                       local_cache: Path | None = None) -> Spoken | None:
+                       local_cache: Path | None = None, position: Position | None = None) -> Spoken | None:
     """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
     is_local = voice is None or voice.is_local
-    spoken_text = local_text(text, keep, local_cache) if is_local else text
+    spoken_text = local_text(text, keep, local_cache, position=position) if is_local else text
     key = raw_key(spoken_text, voice=voice, previous_text=previous_text)
     if is_local:
         kept = _load_local_cache(spoken_text, keep, local_cache)
@@ -1287,7 +1348,7 @@ def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
           previous_text: str | None = None, eleven_cache: Path | None = None, local_cache: Path | None = None,
-          keep_speech: bool = False, on_paid=None, key_fn=None,
+          position: Position | None = None, keep_speech: bool = False, on_paid=None, key_fn=None,
           stop=None, on_miss=None, use_index: bool = True) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
     The same text gives the same Spoken: for the local voice, kept speech in `kokoro_cache/` is read
@@ -1297,7 +1358,7 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     voice and settings (or model revisions for local), so a redo speaks only the sentences that changed
     and local/ElevenLabs caches never collide."""
     is_local = voice is None or voice.is_local
-    spoken_text = local_text(text, keep, local_cache) if is_local else text
+    spoken_text = local_text(text, keep, local_cache, position=position) if is_local else text
     key = raw_key(spoken_text, voice=voice, previous_text=previous_text)
     path = keep / f"{key[:40]}.npz"
 
