@@ -30,11 +30,12 @@ supplies the spine. Terminal family and file errors end the command with one lin
    it draws fewer must-fix notes than it answered. Otherwise stop and publish its source,
    including on a tie. A rewrite answering Patrik starts a new count. This includes a
    numbered item starting with [His note] when there is a dated note in his-notes.md.
-   Parse `notes.md` strictly and stop on `Notes: 0` or at the writer-round cap (default 3,
+   Parse `notes.md` strictly and stop on `Notes: 0` or at the render cap (default 3,
    leaving unanswered notes in that round's folder).
-   Otherwise run the selected writer, lint, render, build `sheet.png`, and record each round in
+   Send named misspoken words to the local voice and only remaining notes to the writer.
+   Lint, render, build `sheet.png`, and record each round in
    `DIR/final/rounds.md`. After the sheet attempt and history append, atomically mark a rendered
-   writer round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
+   round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
 4. Write the final cut path to `DIR/final/final.txt` and run no-context teach-back in
    `DIR/final/teach-back/` (`film.mp4` only). A nonempty regular `retelling.txt` produces
    `teach-back.md` naming the published film.
@@ -49,7 +50,7 @@ supplies the spine. Terminal family and file errors end the command with one lin
    cut named in `final.txt`, lint, render, build `sheet.png`, and record the round in
    `DIR/final/rounds.md`.
 4. Run the director loop above on that cut (passing all `his-notes.md`, oldest first, to both
-   director and writer in every later round; `--rounds`, default 3, caps all writer rounds in the
+   director and writer in every later round; `--rounds`, default 3, caps all rendered rounds in the
    command, counting step 3 as the first), update `DIR/final/final.txt` and `teach-back.md`.
 
 `resume` steps:
@@ -98,10 +99,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from film import words as speech
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
     append_his_note, append_round_record, archive_path, atomic_write_text, check_path, check_run, check_sketch,
-    clear_or_archive, copy_reference, copy_regular_file,
+    clear_or_archive, copy_dir_regular, copy_reference, copy_regular_file,
     copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
     numbered_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
     read_premise, read_utf8, readable_video, record_pick, remove_path, render_marker, restore_rollback,
@@ -369,23 +371,31 @@ def _check_and_render(film_dir: Path, card: PremiseCard) -> tuple[int, str, bool
 def _lint_and_render(
     work_dir: Path, family: Family, card: PremiseCard, spine: str,
     *, keep_dir: Path | None = None, require_repair: bool = False,
+    pronunciations: str = "", voice_only: bool = False,
 ) -> tuple[Path | None, int, str]:
     """Lint and render `work_dir/film`, backing up film and treatment outside `work_dir`."""
     film_dir = work_dir / "film"
+
+    def check() -> tuple[int, str, bool, str]:
+        # A repair can replace the whole film folder. Restore the voice before every lint.
+        if pronunciations and is_real_dir(film_dir):
+            atomic_write_text(film_dir / speech.PRONUNCIATIONS, pronunciations)
+        return _check_and_render(film_dir, card)
+
     repairs = 0
-    lint_code, lint_text, ok, err = _check_and_render(film_dir, card)
-    while not ok and repairs < REPAIRS:
+    lint_code, lint_text, ok, err = check()
+    while not voice_only and not ok and repairs < REPAIRS:
         repairs += 1
         msg = _prompt(
             "repair", folder=str(work_dir), film_folder=str(film_dir), spine=spine, findings=err
         )
         write(family, msg, work_dir)
-        lint_code, lint_text, ok, err = _check_and_render(film_dir, card)
+        lint_code, lint_text, ok, err = check()
     if not ok:
         return None, repairs, err
     backup = keep_dir if keep_dir is not None else work_dir.parent / ".keep" / work_dir.name
     for _ in range(LINT_REPAIRS):
-        if lint_code == 0:
+        if voice_only or lint_code == 0:
             break
         save_rollback(work_dir, backup)
         repairs += 1
@@ -398,7 +408,7 @@ def _lint_and_render(
         try:
             write(family, msg, work_dir)
             if is_real_dir(film_dir):
-                new_code, new_text, new_ok, _ = _check_and_render(film_dir, card)
+                new_code, new_text, new_ok, _ = check()
                 if new_ok:
                     lint_code = new_code
                     lint_text = new_text
@@ -653,7 +663,7 @@ def _turn(
     """Record a failed round and identify the specific turn even for a shared family."""
     try:
         yield
-    except (FamilyFailed, OSError, ValueError, SystemExit) as exc:
+    except (FamilyFailed, OSError, ValueError, SystemExit, speech.VoiceError) as exc:
         if role == "render" and isinstance(exc, FamilyFailed):
             role = "writer"
         log = folder / f"{family.name}.log"
@@ -700,10 +710,8 @@ def _record_success(
 def _run_writer(
     out_dir: Path, rdir: Path, round_num: int, card: PremiseCard, spine: str, writer: Family,
     docs_md: str, ex_md: str, other_spines: str, extra: str, label: str,
-    *, whose: str, note_count: int, cap: int, now: str | None, note_id: str | None = None,
-) -> tuple[Path, Path | None]:
-    """Run the writer, lint/render, sheet, and `rounds.md` entry for one `final/roundN/` cut."""
-    final_dir = out_dir / "final"
+    *, whose: str, note_count: int, now: str | None,
+) -> None:
     premise_text = read_utf8(out_dir / "premise.md").strip()
     len_match = re.search(r"\d+(?:\.\d+)?", card.length)
     mins = str(len_match.group(0)) if len_match is not None else "2"
@@ -718,10 +726,39 @@ def _run_writer(
         has_plan = is_real_dir(rdir / "film") and is_real_file(rdir / "film" / "plan.txt")
         if not has_tr or not has_plan:
             raise SystemExit("missing treatment.md or film/plan.txt")
+
+
+def _run_round(
+    out_dir: Path, rdir: Path, round_num: int, card: PremiseCard, spine: str, writer: Family,
+    docs_md: str, ex_md: str, other_spines: str, extra: str | None, label: str,
+    *, whose: str, note_count: int, cap: int, now: str | None, note_id: str | None = None,
+    source: Path, targets: Sequence[str] = (),
+) -> tuple[Path, Path | None]:
+    """Writer and voice rounds share the same rendering, history and recovery markers."""
+    final_dir = out_dir / "final"
+    film = rdir / "film"
+    if extra is not None:
+        _run_writer(out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md, other_spines,
+                    extra, label, whose=whose, note_count=note_count, now=now)
     keep_dir = out_dir / ".keep" / f"final-round{round_num}"
     with _turn(label, round_num, "render", writer, rdir, whose=whose, count=note_count, now=now):
+        if extra is None:
+            copy_tree(source, film)
+            copy_regular_file(source.parent / "treatment.md", rdir / "treatment.md")
+        readings = speech.read_pronunciations(source)
+        for word in targets:
+            readings[word.lower()] = speech.pronunciation(word)
+        if targets:
+            # Staging deliberately skips speech. Reuse unchanged lines without sharing writable files.
+            if is_real_dir(source / ".cache") and is_real_dir(source / ".cache/voice"):
+                check_path(film / ".cache", directory=True)
+                copy_dir_regular(source / ".cache/voice", film / ".cache/voice")
+            if is_real_dir(source / speech.LOCAL_CACHE):
+                copy_dir_regular(source / speech.LOCAL_CACHE, film / speech.LOCAL_CACHE)
         video, repairs, err = _lint_and_render(
             rdir, writer, card, spine, keep_dir=keep_dir, require_repair=True,
+            pronunciations="".join(f"{word} {ps}\n" for word, ps in sorted(readings.items())),
+            voice_only=extra is None,
         )
         if video is None or not readable_video(rdir / "film"):
             error = err.rstrip() or "missing output"
@@ -779,7 +816,7 @@ def _verify_review(final_dir: Path, film: Path) -> None:
 
 
 def _writer_rounds(folders: Sequence[tuple[int, Path]], number: int) -> int:
-    """Count completed writers back through the latest direct note, including citations."""
+    """Count completed renders back through the latest direct note, including citations."""
     count = 0
     for n, folder in folders:
         if n > number:
@@ -884,13 +921,42 @@ def _review(
         return _read_review(rdir)
 
 
+def _route_notes(items: Sequence[str], film: Path) -> tuple[list[str], list[str]]:
+    """Only route named words. Pauses and cut-off sentences still need editorial attention."""
+    remaining: list[str] = []
+    targets: list[str] = []
+    spoken: set[str] | None = None
+    for item in items:
+        if not re.match(r"\[\s*GLOSSARY\s+misspoken\s*\]", item, re.I):
+            remaining.append(item)
+            continue
+        if spoken is None:
+            spoken = {
+                word.lower() for chapter in film.glob("ch[0-9]*.txt") if is_real_file(chapter)
+                for line in read_utf8(chapter).splitlines() if line.startswith("S ")
+                for word in re.findall(r"\b[^\W_]+\b", line[2:])
+            }
+        # New reviews use backticks. Old ones quote the line, the word(s) and sometimes
+        # a sound-alike. Match individual words in the script, never the comparison.
+        names = re.findall(r"`([^\W_]+)`", item)
+        if not names:
+            names = [m[1] for m in re.finditer(r"""(?<!\w)["“‘']([^\W_]+)[.,!?]?["”’'](?!\w)""", item)
+                     if not re.search(r"\b(?:as|like|with)\s+$", item[:m.start()], re.I)]
+        found = [name for name in names if name.lower() in spoken]
+        if found:
+            targets.extend(found)
+        else:
+            remaining.append(item)
+    return remaining, list(dict.fromkeys(targets))
+
+
 def _run_director_loop(
     out_dir: Path, start_round: int, start_film: Path, start_sheet: Path | None,
     card: PremiseCard, spine: str, writer: Family, examples: Sequence[Path],
     cap: int, label: str, *, director: Family, writer_rounds: int = 0, now: str | None = None,
     baseline: Baseline | None = None, saved: tuple[str, list[str]] | None = None,
 ) -> Path:
-    """Compare each independent review with the notes the writer answered."""
+    """Compare each independent review with the full count answered by the last round."""
     round_num = start_round
     cur_film = start_film
     cur_sheet = start_sheet
@@ -924,11 +990,20 @@ def _run_director_loop(
             re.match(r"\[\s*his\s+note\s*\]", item, re.I) for item in items
         )
         baseline = None if cited else Baseline(cur_film, note_count)
-        extra = _director_writer_extra(round_num, notes_text.strip(), his_notes)
-        cur_film, cur_sheet = _run_writer(
+        remaining, targets = _route_notes(items, rdir / "previous/film")
+        if targets:
+            say(f"{label}: round {round_num} local voice: {', '.join(targets)}")
+            notes_text = f"Notes: {len(remaining)}\n\n" + "\n".join(
+                f"{i}. {item}" for i, item in enumerate(remaining, 1)
+            )
+        extra = _director_writer_extra(round_num, notes_text.strip(), his_notes) if remaining else None
+        if extra is not None and targets:
+            extra += "\nUse only the notes above. The voice handles the other items in notes.md.\n"
+        cur_film, cur_sheet = _run_round(
             out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
             "- (keep your spine; deepen it from the director notes)", extra, label,
             whose="director", note_count=note_count, cap=cap, now=now, note_id="his" if cited else None,
+            source=cur_film, targets=targets,
         )
         writer_rounds += 1
         round_num += 1
@@ -1213,10 +1288,10 @@ def _apply_note(
         _try_sheet(latest_film, rdir / "previous" / "sheet.png")
     copy_regular_file(his_path, rdir / "his-notes.md")
     extra = _his_note_writer_extra(round_num, request.text, all_his_notes)
-    new_film, new_sheet = _run_writer(
+    new_film, new_sheet = _run_round(
         out_dir, rdir, round_num, card, spine, author, docs_md, ex_md,
         "- (keep your spine; apply Patrik's note)", extra, label,
-        whose="patrik", note_count=1, cap=rounds, now=now, note_id=request.token,
+        whose="patrik", note_count=1, cap=rounds, now=now, note_id=request.token, source=latest_film,
     )
     (final_dir / "pending-note.md").unlink()
     final_film = _run_director_loop(
@@ -1330,7 +1405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sk.add_argument("--minutes", type=float, required=True)
     sk.add_argument("--out", type=Path, required=True)
     sk.add_argument("--families", default=",".join(DEFAULT_FAMILIES))
-    dt = sub.add_parser("detail", help="loop director and writer rounds on the picked sketch")
+    dt = sub.add_parser("detail", help="review and improve the picked sketch")
     dt.add_argument("dir", type=Path)
     dt.add_argument("--pick", required=True, choices=SLOTS)
     dt.add_argument("--note")
@@ -1342,7 +1417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for command in (dt, nt, rs):
         default = f"last render's limit or {DEFAULT_ROUNDS}" if command is rs else str(DEFAULT_ROUNDS)
         command.add_argument("--rounds", type=int, default=None if command is rs else DEFAULT_ROUNDS,
-                             help=f"cap on all writer rounds in one command (default: {default})")
+                             help=f"cap on writer and voice rounds in one command (default: {default})")
         command.add_argument("--writer", default=DEFAULT_WRITER, metavar="NAME",
                              help="writer family (default: %(default)s)")
         command.add_argument("--director", default=DEFAULT_DIRECTOR, metavar="NAME",

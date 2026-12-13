@@ -641,3 +641,62 @@ def test_lazy_spoken_rejects_replaced_npz_and_render_falls_back_unindexed(monkey
     assert s0_dur == pytest.approx(len(expected_b_samples) / words.RATE, abs=1e-3)
     assert manifest_b["sentences"][0]["end"] > manifest_a["sentences"][0]["end"] + 0.4
 
+
+
+def test_misaki_pronunciation_changes_only_the_named_word(tmp_path):
+    from misaki import en, espeak
+
+    g2p = en.G2P(trf=False, british=False, fallback=espeak.EspeakFallback(british=False), unk="")
+    text = "A TCP client asks where the objects your code creates all live."
+    keep = tmp_path / ".cache/voice"
+    before = [(t.text, t.phonemes) for t in g2p(text)[1]]
+    (tmp_path / words.PRONUNCIATIONS).write_text(f"live {words.pronunciation('live')}\n")
+    after = [(t.text, t.phonemes) for t in g2p(words.local_text(text, keep))[1]]
+    assert [(a, b) for a, b in zip(before, after, strict=True) if a != b] == [
+        (("live", "lˈIv"), ("live", "lˈɪv"))
+    ]
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_pronunciation_cache_changes_only_matching_sentences(tmp_path, monkeypatch, kept):
+    keep = tmp_path / ".cache/voice"
+    path = tmp_path / words.PRONUNCIATIONS
+    requests = []
+
+    def ask(text):
+        requests.append(text)
+        return burst(1), [("Live" if "Live" in text else "Olive", .3, 1.3)]
+
+    monkeypatch.setattr(words, "_ask", ask)
+    lines = ["Live.", "Olive."]
+
+    def render():
+        for text in lines:
+            words.speak(text, (text,), keep, keep_speech=kept)
+
+    render()
+    path.write_text("live lˈɪv\n")
+    assert words.load_cached_speech(lines[0], (lines[0],), keep) is None
+    render()
+    assert words.load_cached_speech(lines[0], (lines[0],), keep) is not None
+    path.write_text("live lˈIv\nphoto fˈOtˌO\n")
+    render()
+    path.unlink()
+    render()
+    assert requests == [*lines, "[Live](/lˈɪv/).", "[Live](/lˈIv/)."]
+
+
+def test_pronunciations_are_local_only(tmp_path, monkeypatch):
+    keep = tmp_path / ".cache/voice"
+    (tmp_path / words.PRONUNCIATIONS).write_text("live /bad/\n")
+    with pytest.raises(words.VoiceError, match="pronunciations.txt line 1"):
+        words.speak("live", ("live",), keep)
+    requests = []
+
+    def paid(text, *args, **kwargs):
+        requests.append(text)
+        return burst(1), [("live", .3, 1.3)], None
+
+    monkeypatch.setattr(words, "_ask_eleven", paid)
+    words.speak("live", ("live",), keep, voice=words.parse_voice("elevenlabs"))
+    assert requests == ["live"]

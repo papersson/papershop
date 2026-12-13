@@ -3257,3 +3257,96 @@ def test_resume_note_cap_includes_citation(picked: Path, monkeypatch: pytest.Mon
     assert reviews[-3:] == [
         ("round4", b"video-round3"), ("round5", b"video-round4"), ("teach-back", b"video-round4"),
     ]
+
+
+def _voice_source(picked: Path) -> Path:
+    source = picked / "sketch-b/film"
+    (source / "ch1.txt").write_text("S Where the objects your code creates all live.\nS Your photo still waits.\n")
+    (source / ".cache/voice").mkdir(parents=True)
+    (source / ".cache/voice/unchanged.npz").write_bytes(b"speech")
+    return source
+
+
+_LIVE = '[GLOSSARY misspoken] In “where the objects your code creates all live,” the voice stresses the second syllable of “objects” and pronounces “live” to rhyme with “five.”'
+_PHOTO = '[GLOSSARY misspoken] In “your photo still waits,” “photo” comes out as “foat.”'
+
+
+def test_misspoken_only_renders_without_writer(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _voice_source(picked)
+    notes = f"Notes: 2\n\n1. {_LIVE}\n2. {_PHOTO}\n"
+    reviews = _record_reviews(monkeypatch, "codex", [notes, _notes(0)])
+    monkeypatch.setattr(final, "tool", _fake_tool(lambda _: (1, "lint finding"), _tagged_render))
+    monkeypatch.setattr(final, "_run_writer", lambda *a, **k: pytest.fail("unexpected writer"))
+    assert final.detail(picked, "b") == 0
+    cut = picked / "final/round1/film"
+    assert (cut / "ch1.txt").read_bytes() == (source / "ch1.txt").read_bytes()
+    assert (cut / ".cache/voice/unchanged.npz").read_bytes() == b"speech"
+    assert not (source / words.PRONUNCIATIONS).exists()
+    assert words.read_pronunciations(cut) == {"live": "lˈɪv", "objects": "ˈɑbʤɛkts", "photo": "fˈOtˌO"}
+    assert reviews == [("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"video-round1")]
+    assert (cut.parent / "rendered.txt").is_file()
+    assert (cut.parent / "notes.md").read_text() == notes
+
+
+def test_misspoken_mixed_filters_writer_and_keeps_count(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _voice_source(picked)
+    notes = "Notes: 2\n\n1. [GLOSSARY misspoken] `live` sounds like five.\n2. [Premise] Show the count.\n"
+    reviews = _record_reviews(monkeypatch, "codex", [notes, _notes(1), _notes(0)])
+    run = final.run_proc
+    prompts = []
+
+    def record(*args, **kwargs):
+        if "Detail round" in kwargs["stdin_text"]:
+            prompts.append(kwargs["stdin_text"])
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(final, "run_proc", record)
+    assert final.detail(picked, "b") == 0
+    assert len(prompts) == 2 and "Notes: 1\n\n1. [Premise] Show the count." in prompts[0]
+    assert "sounds like five" not in prompts[0]
+    assert reviews[-1] == ("teach-back", b"video-round2")
+    for number in [1, 2]:
+        assert words.read_pronunciations(picked / f"final/round{number}/film") == {"live": "lˈɪv"}
+    assert (picked / "final/round1/notes.md").read_text() == notes
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_misspoken_round_counts_toward_cap(picked: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
+    _voice_source(picked)
+    reviews = _record_reviews(monkeypatch, "codex", [f"Notes: 2\n\n1. {_LIVE}\n2. {_PHOTO}", _notes(1), _notes(0)])
+    if interrupt:
+        with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+            patch.setattr(final, "_review", _interrupt_second_review(final._review))
+            final.detail(picked, "b", rounds=1)
+        assert final.resume(picked) == 0
+    else:
+        assert final.detail(picked, "b", rounds=1) == 0
+    assert reviews[-1] == ("teach-back", b"video-round1")
+    assert (picked / "final/round2/notes.md").read_text() == _notes(1)
+    assert not (picked / "final/round2/rendered.txt").exists()
+    assert words.read_pronunciations(picked / "final/round1/film")["live"] == "lˈɪv"
+
+
+def _interrupt_second_review(review):
+    def interrupted(folder, *args):
+        if folder.name == "round2":
+            raise KeyboardInterrupt
+        return review(folder, *args)
+    return interrupted
+
+
+def test_misspoken_render_failure_resume_and_tie(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _voice_source(picked)
+    reviews = _record_reviews(monkeypatch, "codex", [f"Notes: 1\n\n1. {_LIVE}", f"Notes: 1\n\n1. {_PHOTO}"])
+    monkeypatch.setattr(final, "_run_writer", lambda *a, **k: pytest.fail("unexpected writer"))
+    with monkeypatch.context() as patch, pytest.raises(SystemExit) as failure:
+        patch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (2, "details\nbroken render")))
+        final.detail(picked, "b")
+    line, = str(failure.value).splitlines()
+    assert "round 1 render" in line and "broken render" in line
+    root = picked / "final"
+    assert (root / "round1/reviewed.txt").is_file() and not (root / "round1/rendered.txt").exists()
+    assert final.resume(picked) == 0
+    assert reviews == [("round1", b"sketch-b-video"), ("round2", b"video-round1"), ("teach-back", b"sketch-b-video")]
+    assert "not better (1 notes vs 1)" in (root / "rounds.md").read_text()
+    assert (root / "final.txt").read_text().strip() == str(source / "film.mp4")

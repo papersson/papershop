@@ -25,6 +25,7 @@ import re
 import shutil
 import socket
 import ssl
+import stat
 import struct
 import subprocess
 import sys
@@ -1024,7 +1025,7 @@ def _validate_local_tokens(
 
 
 def local_cache_key(text: str) -> str:
-    """16 hex chars of sha256(text): kept speech is addressed by the unmarked sentence alone."""
+    """16 hex chars of sha256(text): kept speech is addressed by the sentence sent to the pool."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
@@ -1198,14 +1199,77 @@ def _write_local_cache(
     return _keep_local_entry(path, text, lambda: (audio, tokens), stop=stop)
 
 
+PRONUNCIATIONS = "pronunciations.txt"
+# English sounds accepted by the pinned US voice, including Kokoro's T (flapped t).
+_SOUNDS = frozenset("AIOTWYbdfhijklmnpstuvwzæðŋɑɐɔəɛɜɡɪɹɾʃʊʌʒʤʧˈˌθᵊᵻʔ")
+_WORD = re.compile(r"\b[^\W_]+\b")
+
+
+def read_pronunciations(root: Path) -> dict[str, str]:
+    """One word and its US misaki sounds per line, scoped to this film."""
+    path = root / PRONUNCIATIONS
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise VoiceError(f"expected a regular file at {path}")
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as exc:
+        raise VoiceError(f"cannot read {path}: {exc}") from None
+    result: dict[str, str] = {}
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 2 or not _WORD.fullmatch(parts[0]) or parts[0].lower() in result
+                or not set(parts[1]) <= _SOUNDS or not parts[1].strip("ˈˌ")):
+            raise VoiceError(f"{path} line {number}: expected a unique word and US misaki sounds, e.g. live lˈɪv")
+        result[parts[0].lower()] = parts[1]
+    return result
+
+
+def local_text(text: str, keep: Path, local_cache: Path | None = None) -> str:
+    """Key both local caches by exactly what the pool sees. Align against the original text."""
+    directory = _local_cache_dir(keep, local_cache)
+    if directory is None or not (sounds := read_pronunciations(directory.parent)):
+        return text
+
+    def mark(match: re.Match[str]) -> str:
+        word = match[0]
+        ps = sounds.get(word.lower())
+        return f"[{word}](/{ps}/)" if ps is not None else word
+
+    return _WORD.sub(mark, text)
+
+
+def pronunciation(word: str) -> str:
+    """A second reading from the spelling, independent of the director's description of the error."""
+    # The isolated dictionary reading is adjectival for live. Give photo a full t and
+    # secondary stress on its last vowel instead of the usual American flap.
+    readings = {"live": "lˈɪv", "photo": "fˈOtˌO"}
+    if word.lower() in readings:
+        return readings[word.lower()]
+    from misaki import espeak
+    from misaki.token import MToken
+
+    try:
+        sounds, _ = espeak.EspeakFallback(british=False)(MToken(word, "", ""))
+    except Exception as exc:
+        raise VoiceError(f"cannot pronounce {word}: {exc}") from None
+    if not isinstance(sounds, str) or not sounds or not set(sounds) <= _SOUNDS:
+        raise VoiceError(f"no US pronunciation for {word}")
+    return sounds
+
+
 def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
                        voice: VoiceConfig | None = None, previous_text: str | None = None,
                        local_cache: Path | None = None) -> Spoken | None:
     """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
     is_local = voice is None or voice.is_local
-    key = raw_key(text, voice=voice, previous_text=previous_text)
+    spoken_text = local_text(text, keep, local_cache) if is_local else text
+    key = raw_key(spoken_text, voice=voice, previous_text=previous_text)
     if is_local:
-        kept = _load_local_cache(text, keep, local_cache)
+        kept = _load_local_cache(spoken_text, keep, local_cache)
         if kept is not None:
             samples, tokens = finish(*kept)
             starts, ends = align(text, words, tokens)
@@ -1233,12 +1297,13 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     voice and settings (or model revisions for local), so a redo speaks only the sentences that changed
     and local/ElevenLabs caches never collide."""
     is_local = voice is None or voice.is_local
-    key = raw_key(text, voice=voice, previous_text=previous_text)
+    spoken_text = local_text(text, keep, local_cache) if is_local else text
+    key = raw_key(spoken_text, voice=voice, previous_text=previous_text)
     path = keep / f"{key[:40]}.npz"
 
     def run_speak() -> Spoken:
         if is_local:
-            kept = _load_local_cache(text, keep, local_cache)
+            kept = _load_local_cache(spoken_text, keep, local_cache)
             if kept is not None:
                 samples, tokens = finish(*kept)
                 starts, ends = align(text, words, tokens)
@@ -1247,7 +1312,7 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
                 local_dir = _local_cache_dir(keep, local_cache)
                 if local_dir is None:
                     raise VoiceError("cannot keep local speech without a film folder or local_cache directory")
-                kept_path = local_cache_path(local_dir, text)
+                kept_path = local_cache_path(local_dir, spoken_text)
 
                 def produce() -> tuple[np.ndarray, object]:
                     cached_raw = _load_voice_cache(path)
@@ -1255,9 +1320,9 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
                         return cached_raw
                     if on_miss is not None:
                         on_miss()
-                    return _ask(text)
+                    return _ask(spoken_text)
 
-                audio_q, raw_tokens = _keep_local_entry(kept_path, text, produce, stop=stop)
+                audio_q, raw_tokens = _keep_local_entry(kept_path, spoken_text, produce, stop=stop)
                 samples, tokens = finish(audio_q, raw_tokens)
                 starts, ends = align(text, words, tokens)
                 return Spoken(samples, starts, ends)
@@ -1292,7 +1357,7 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
         if on_miss is not None:
             on_miss()
         if is_local:
-            audio, tokens = _ask(text)
+            audio, tokens = _ask(spoken_text)
             wrote_stat = None
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
