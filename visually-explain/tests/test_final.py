@@ -51,11 +51,18 @@ def _seed_local_speech_cache(film_dir: Path) -> None:
     ch = story.parse_chapter((film_dir / "ch1.txt").read_text(encoding="utf-8"), plan, 1, on_disk=True)
     local_dir = film_dir / words.LOCAL_CACHE
     local_dir.mkdir(parents=True, exist_ok=True)
-    for sent in ch.sentences:
+    manifest = film_dir / "film.json"
+    data = json.loads(manifest.read_text()) if manifest.exists() else None
+    for i, sent in enumerate(ch.sentences):
         ws = story.split_words(sent.text)
         tokens = [(w, 0.05 + 0.25 * k, 0.05 + 0.25 * k + 0.2) for k, w in enumerate(ws)]
         audio = np.full(int((0.1 + 0.25 * len(ws)) * words.RATE), 0.1, dtype=np.float32)
         words._write_local_cache(words.local_cache_path(local_dir, sent.text), sent.text, audio, tokens)
+        if data:
+            row = data["sentences"][i]
+            row["end"] = row["start"] + len(audio) / words.RATE
+    if data:
+        manifest.write_text(json.dumps(data))
 
 
 def _fake_tool(
@@ -3255,6 +3262,12 @@ def test_resume_explicit_default_survives_interrupted_voice(picked, monkeypatch)
         patch.setattr(final, "_review", _interrupt_second_review(final._review))
         final.detail(picked, "b", rounds=1)
 
+    def interrupt_staging(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "_stage_round_dir", interrupt_staging)
+        final.resume(picked, rounds=3)
     run = final.run_proc
 
     def stop(*args, **kwargs):
@@ -3264,7 +3277,7 @@ def test_resume_explicit_default_survives_interrupted_voice(picked, monkeypatch)
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(final, "run_proc", stop)
-        final.resume(picked, rounds=3)
+        final.resume(picked)
     assert final.resume(picked) == 0
     assert words.read_pronunciations(picked / "final/round2/film") == {_LIVE_KEY: "lˈɪv"}
 
@@ -3301,7 +3314,6 @@ def _timed_source(source: Path, *lines: str) -> None:
     path.write_text(chapter)
     times = [{"text": story.unmarked(line[2:]), "chapter": 0, "start": i * 3, "end": i * 3 + 2.8}
              for i, line in enumerate(line for line in chapter.splitlines() if line.startswith("S "))]
-    (source / "film.json").write_text(json.dumps({"sentences": times}))
     keep = source / ".cache/voice"
     keep.mkdir(parents=True, exist_ok=True)
     for text in lines:
@@ -3309,7 +3321,13 @@ def _timed_source(source: Path, *lines: str) -> None:
         step = 2.2 / len(names)
         raw = [(name, .05 + step * i, step * (i + 1)) for i, name in enumerate(names)]
         np.savez(keep / f"{words.raw_key(text)[:40]}.npz",
-                 audio=np.full(3 * words.RATE, .1, np.float32), tokens=json.dumps(raw))
+                 audio=np.full(round(2.8 * words.RATE), .1, np.float32), tokens=json.dumps(raw))
+    # A writer round can inherit kept speech, which takes precedence over raw speech.
+    for row in times:
+        cached = words.cached_tokens(row["text"], keep)
+        if cached is not None:
+            row["end"] = row["start"] + len(cached[0]) / words.RATE
+    (source / "film.json").write_text(json.dumps({"sentences": times}))
 
 
 def _voice_source(picked: Path) -> Path:
@@ -3382,13 +3400,18 @@ def test_misspoken_mixed_filters_writer_and_keeps_count(picked: Path, monkeypatc
     assert (picked / "final/round1/notes.md").read_text() == notes
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
-def test_misspoken_round_counts_toward_cap(picked: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool) -> None:
+@pytest.mark.parametrize("interrupt", [False, True, "sheet"])
+def test_misspoken_round_counts_toward_cap(picked: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool | str) -> None:
     _voice_source(picked)
     reviews = _record_reviews(monkeypatch, "codex", [f"Notes: 2\n\n1. {_LIVE}\n2. {_PHOTO}", _notes(1), _notes(0)])
     if interrupt:
         with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
-            patch.setattr(final, "_review", _interrupt_second_review(final._review))
+            if interrupt == "sheet":
+                def stop(*args):
+                    raise KeyboardInterrupt
+                patch.setattr(final, "make_sheet", stop)
+            else:
+                patch.setattr(final, "_review", _interrupt_second_review(final._review))
             final.detail(picked, "b", rounds=1)
         assert final.resume(picked) == 0
     else:
@@ -3431,16 +3454,18 @@ def test_misspoken_render_failure_resume_and_tie(picked: Path, monkeypatch: pyte
     assert (root / "final.txt").read_text().strip() == str(source / "film.mp4")
 
 
-def test_voice_repair_restores_both_caches(picked, monkeypatch):
+@pytest.mark.parametrize("readings", [{}, {_LIVE_KEY: "lˈɪv"}])
+def test_voice_repair_restores_both_caches(picked, monkeypatch, readings):
     source = _voice_source(picked)
-    (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations({_LIVE_KEY: "lˈɪv"}))
+    if readings:
+        (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations(readings))
     notes = _notes(1)
     _record_reviews(monkeypatch, "codex", [notes, _notes(0)])
     visits = []
 
     def lint(folder):
         visits.append(folder)
-        assert words.read_pronunciations(folder) == {_LIVE_KEY: "lˈɪv"}
+        assert words.read_pronunciations(folder) == readings
         assert words.load_cached_speech(_RAW, story.split_words(_RAW), folder / ".cache/voice")
         text = "Two jobs, one trip."
         assert words.load_cached_speech(text, story.split_words(text), folder / ".cache/voice")
@@ -3515,6 +3540,11 @@ def test_voice_only_exact_timed_tokens(picked, monkeypatch):
         review = accepted + [item]
         assert final._route_notes(review, source, final.FAMILIES["gemini"], picked) == (review, {})
     assert not calls
+    # Switching engines can leave perfectly usable local timings on disk.
+    (source / "voice.txt").write_text("elevenlabs\n")
+    assert final._route_notes(accepted, source, final.FAMILIES["gemini"], picked) == (accepted, {})
+    assert not calls
+    (source / "voice.txt").unlink()
     remaining, fixes = final._route_notes(accepted + accepted, source, final.FAMILIES["gemini"], picked)
     assert not remaining
     assert calls == list(targets)
@@ -3526,6 +3556,9 @@ def test_voice_only_exact_timed_tokens(picked, monkeypatch):
 
 
 @pytest.mark.parametrize("text,word,time,expected", [
+    ("Use live_data to go live.", "live", "06.5-00:08.1", None),
+    ("Use data_live to go live.", "live", "06.5-00:08.1", None),
+    ("Use live_data to go live.", "live", "08.1", "lˈɪv"),
     ("One Node.js server runs.", "Node", "06.7", None),
     ("Send photo.png now.", "photo", "07", None),
     ("The cache's size grows.", "cache", "06.7", None),
@@ -3611,8 +3644,17 @@ def test_voice_uses_word_times_and_current_reading(picked, monkeypatch):
 
     asyncio.run(queued())
     assert requests == ["We live near a [live](/lˈaɪv/) broadcast."]
+    # A new cache alone does not change the cut under review.
+    assert final._route_notes([item], source, final.FAMILIES["gpt"], picked / "stale") == ([item], {})
+    assert len(calls) == 1
+    manifest = source / "film.json"
+    data = json.loads(manifest.read_text())
+    data["sentences"][2]["end"] = 8.0
+    manifest.write_text(json.dumps(data))
     assert final._route_notes([item], source, final.FAMILIES["gpt"], picked / "again") == ([item], {})
     assert len(calls) == 2 and "Current phonemes: lˈaɪv" in calls[1]
+
+    _check_staged_speech(source, speaker)
 
     # Redo streams a retained line before parsing. Only its correction is cached.
     words.local_cache_path(source / words.LOCAL_CACHE, text).unlink()
@@ -3632,6 +3674,24 @@ def test_voice_uses_word_times_and_current_reading(picked, monkeypatch):
     assert len(requests) == 1
 
 
+def _check_staged_speech(source, speaker):
+    from dataclasses import replace
+    from film import make, spill
+
+    folder = make.folder_of(source)
+    plan, chapters, _ = make.from_disk(folder)
+    chapter = chapters[1][0]
+    # The same sentence at the same index in a different chapter stays plain.
+    other = speaker.pairs(replace(chapter, n=2))[2]
+    assert speaker.cached(*other).seconds == pytest.approx(1.6)
+    _, timeline, _, _ = make.staged(source, voices=True)[0]
+    seen = spill.stage_chapter_in_memory(folder, plan, chapter, make.cast.look(plan),
+                                         words.LOCAL, make.folder_floor(source))
+    for staged in (timeline, seen.tl):
+        start, end = staged.sentences[2]
+        assert end - start == pytest.approx(2.0)
+
+
 def test_voice_rejects_changed_neighbor_and_preserves_plural(picked, monkeypatch):
     source = picked / "sketch-b/film"
     _timed_source(source, "The photo is here.", "The GPUs run.")
@@ -3645,6 +3705,18 @@ def test_voice_rejects_changed_neighbor_and_preserves_plural(picked, monkeypatch
     remaining, fixes = final._route_notes([plural], source, final.FAMILIES["gpt"], picked)
     assert not remaining
     assert fixes == {words.Occurrence(1, 6, "The GPUs run.", 4, "GPUs"): "ʤˈipˈijˈuz"}
+
+    # A changed neighbor is safe when both words were explicitly corrected.
+    line = "The SQL query runs."
+    _copy_tcp_fixture(source)
+    _timed_source(source, line)
+    notes = ["[GLOSSARY misspoken] 00:06.8 `SQL` sounded like sequel.",
+             "[GLOSSARY misspoken] 00:06.2 `The` needs the vowel in thee."]
+    answers = iter(["ˌɛskjˌuˈɛl", "ði"])
+    for order in (notes, notes[::-1]):
+        remaining, fixes = final._route_notes(order, source, final.FAMILIES["gpt"], picked)
+        assert not remaining
+        assert words.marked_line(line, (1, 3), fixes) == "[The](/ði/) [SQL](/ˌɛskjˌuˈɛl/) query runs."
 
 
 def test_voice_manifest_must_match_planned_chapters(picked):
@@ -3663,3 +3735,53 @@ def test_voice_manifest_must_match_planned_chapters(picked):
     manifest.write_text(json.dumps(data))
     assert not final._narration(source)
     assert final._route_notes([_LIVE], source, final.FAMILIES["gpt"], picked) == ([_LIVE], {})
+
+
+class TestRoundInputs:
+    def test_writer_overrides_only_its_own_occurrence(self, picked, monkeypatch):
+        source = _voice_source(picked)
+        old = {_LIVE_KEY: "lˈɪv", _PHOTO_KEY: "fˈOTO"}
+        (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations(old))
+        _record_reviews(monkeypatch, "codex", [_notes(0), _notes(0)])
+        assert final.detail(picked, "b") == 0
+        run = final.run_proc
+
+        def writer(*args, **kwargs):
+            result = run(*args, **kwargs)
+            if "rewrite from Patrik's note" in kwargs["stdin_text"]:
+                film = kwargs["cwd"] / "film"
+                _timed_source(film, _VERB, _PICTURE)
+                (film / words.PRONUNCIATIONS).write_text(words.format_pronunciations({_PHOTO_KEY: "fˈOtˌO"}))
+            return result
+
+        monkeypatch.setattr(final, "run_proc", writer)
+        assert final.note(picked, "Fix the pronunciation of photo.") == 0
+        cut = picked / "final/round2/film"
+        assert words.read_pronunciations(cut) == {_LIVE_KEY: "lˈɪv", _PHOTO_KEY: "fˈOtˌO"}
+        assert words.read_pronunciations(source) == old
+        assert words.load_cached_speech(_RAW, story.split_words(_RAW), cut / ".cache/voice")
+
+    def test_voice_round_replaces_the_copied_reading(self, picked, monkeypatch):
+        source = _voice_source(picked)
+        old = {_LIVE_KEY: "lˌIv"}
+        (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations(old))
+        marked = words.marked_line(_VERB, (1, 3), old)
+        cache = source / words.LOCAL_CACHE
+        audio, tokens = words.read_local_cache(words.local_cache_path(cache, _VERB), _VERB)
+        words._write_local_cache(words.local_cache_path(cache, marked), marked, audio, tokens)
+        _record_reviews(monkeypatch, "codex", [f"Notes: 1\n\n1. {_LIVE}", _notes(0)])
+        assert final.detail(picked, "b") == 0
+        assert words.read_pronunciations(picked / "final/round1/film") == {_LIVE_KEY: "lˈɪv"}
+
+    def test_voice_round_keeps_refused_chapter_loadable(self, picked, monkeypatch):
+        from film import folder, make
+
+        source = _voice_source(picked)
+        chapter = source / "ch1.txt"
+        chapter.write_text(chapter.read_text().replace("> server.listening\n", ""))
+        folder.write_refused(source, {1: folder.RefusedChapter(1, "refused_attempt", None, ())})
+        _record_reviews(monkeypatch, "codex", [f"Notes: 1\n\n1. {_LIVE}", _notes(0)])
+        assert final.detail(picked, "b") == 0
+        cut = picked / "final/round1/film"
+        assert words.read_pronunciations(cut) == {_LIVE_KEY: "lˈɪv"}
+        make.from_disk(make.folder_of(cut), compile_drawings=False)

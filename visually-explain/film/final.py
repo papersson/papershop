@@ -87,6 +87,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import secrets
 import shutil
@@ -104,7 +105,7 @@ from film import words as speech
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
     append_his_note, append_round_record, archive_path, atomic_write_text, check_path, check_run, check_sketch,
-    clear_or_archive, copy_dir_regular, copy_reference, copy_regular_file,
+    clear_or_archive, copy_reference, copy_regular_file,
     copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
     numbered_notes, parse_spines, prepare_film_dir, read_final_cut, read_his_notes, read_last_pick,
     read_premise, read_utf8, readable_video, record_pick, remove_path, render_marker, restore_rollback,
@@ -369,10 +370,28 @@ def _check_and_render(film_dir: Path, card: PremiseCard) -> tuple[int, str, bool
     return lint_code, lint_text, False, err
 
 
+def _copy_speech_caches(source: Path, film: Path) -> None:
+    """Fill missing entries even if the writer already ran lint."""
+    for name in (speech.LOCAL_CACHE, ".cache/voice"):
+        if name == ".cache/voice":
+            if not is_real_dir(source / ".cache"):
+                continue
+            check_path(film / ".cache", directory=True)
+        if not is_real_dir(source / name):
+            continue
+        dest = film / name
+        if not check_path(dest, directory=True):
+            dest.mkdir(parents=True)
+        for entry in (source / name).iterdir():
+            if is_real_file(entry) and not check_path(dest / entry.name):
+                copy_regular_file(entry, dest / entry.name)
+
+
 def _lint_and_render(
     work_dir: Path, family: Family, card: PremiseCard, spine: str,
     *, keep_dir: Path | None = None, require_repair: bool = False,
-    pronunciations: str = "", cache_source: Path | None = None, voice_only: bool = False,
+    pronunciations: dict[speech.Occurrence, str] | None = None, cache_source: Path | None = None,
+    voice_only: bool = False,
 ) -> tuple[Path | None, int, str]:
     """Lint and render `work_dir/film`, backing up film and treatment outside `work_dir`."""
     film_dir = work_dir / "film"
@@ -380,14 +399,13 @@ def _lint_and_render(
     def check() -> tuple[int, str, bool, str]:
         # A repair can replace the whole film folder. Restore the voice before every lint.
         if cache_source is not None and is_real_dir(film_dir):
-            if is_real_dir(cache_source / ".cache") and is_real_dir(cache_source / ".cache/voice"):
-                check_path(film_dir / ".cache", directory=True)
-                if not check_path(film_dir / ".cache/voice", directory=True):
-                    copy_dir_regular(cache_source / ".cache/voice", film_dir / ".cache/voice")
-            if is_real_dir(cache_source / speech.LOCAL_CACHE) and not check_path(film_dir / speech.LOCAL_CACHE, directory=True):
-                copy_dir_regular(cache_source / speech.LOCAL_CACHE, film_dir / speech.LOCAL_CACHE)
-        if pronunciations and is_real_dir(film_dir):
-            atomic_write_text(film_dir / speech.PRONUNCIATIONS, pronunciations)
+            _copy_speech_caches(cache_source, film_dir)
+        if pronunciations is not None and is_real_dir(film_dir):
+            # Voice-only rounds copied the old file. Only a writer can supply newer entries.
+            if not voice_only:
+                pronunciations.update(speech.read_pronunciations(film_dir))
+            if pronunciations:
+                atomic_write_text(film_dir / speech.PRONUNCIATIONS, speech.format_pronunciations(pronunciations))
         return _check_and_render(film_dir, card)
 
     repairs = 0
@@ -614,7 +632,7 @@ def _stage_round_dir(
 ) -> tuple[str, str]:
     """Prepare `roundN/` with `previous/`, `premise.md`, and `reference/` before any model runs."""
     rdir.mkdir(exist_ok=True)
-    allowed = REVIEW_FILES if reviewed else ()
+    allowed = REVIEW_FILES if reviewed else ("cap.txt",)
     if not is_real_dir(rdir) or any(item.name not in allowed for item in rdir.iterdir()):
         raise SystemExit(f"film: occupied round {rdir}")
     prev_dir = rdir / "previous"
@@ -757,7 +775,7 @@ def _run_round(
         readings.update(targets or {})
         video, repairs, err = _lint_and_render(
             rdir, writer, card, spine, keep_dir=keep_dir, require_repair=True,
-            pronunciations=speech.format_pronunciations(readings), cache_source=source if readings else None,
+            pronunciations=readings, cache_source=source,
             voice_only=extra is None,
         )
         if video is None or not readable_video(rdir / "film"):
@@ -996,7 +1014,8 @@ def _locate(film: Path, lines: list[tuple[int, int, str, float, float]], word: s
         if not overlaps(a, b) or word not in text:
             continue
         cached = speech.cached_tokens(text, film / ".cache/voice", position=(n, i))
-        if cached is None:
+        # film.json rounds each endpoint to four decimal places.
+        if cached is None or not math.isclose(b - a, len(cached[0]) / speech.RATE, abs_tol=1e-4 + 1e-9, rel_tol=0):
             return None
         # The cache contains spoken tokens only. Match equal spellings in order,
         # keeping the two timings in "live—live" separate even though it is one cue.
@@ -1005,8 +1024,8 @@ def _locate(film: Path, lines: list[tuple[int, int, str, float, float]], word: s
         for name, s, e in cached[1]:
             if name == word:
                 times.append((s, e))
-            elif overlaps(a + s, a + e) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", name):
-                return None  # The interval also names part of a compound or filename.
+            elif overlaps(a + s, a + e) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", name.replace("_", " ")):
+                return None  # The interval also names part of a compound, identifier or filename.
         if len(times) != len(offsets):
             return None
         for (offset, index), (s, e) in zip(offsets.items(), times):
@@ -1052,7 +1071,9 @@ def _route_notes(items: Sequence[str], film: Path, writer: Family, rdir: Path) -
         if ps is None or (" " in ps and " " not in original):
             return fallback
         readings[key] = accepted[key] = ps
-        if speech.marked_line(key.text, (key.chapter, key.sentence), readings) is None:
+    # Adjacent corrections can depend on each other (e.g. the vowel in "The SQL").
+    for chapter, sentence, text in {(k.chapter, k.sentence, k.text) for k in accepted}:
+        if speech.marked_line(text, (chapter, sentence), readings) is None:
             return fallback
     return [], accepted
 
@@ -1244,7 +1265,9 @@ def detail(
         append_his_note(out_dir, note, _utc_date(now))
     record_pick(out_dir, pick, note, _utc_stamp(now), writer)
     # Once the pick is recorded, an interruption must lead to resume, even during sheet creation.
-    (final_dir / "round1").mkdir()
+    first = final_dir / "round1"
+    first.mkdir()
+    _write_marker(first / "cap.txt", f"{rounds}\n", "detail", 1)
     say(f"detail: recorded pick {pick}, writer {writer}, director {director}")
     spine = _pick_spine(out_dir, pick)
     examples = _example_paths(card.subject)
@@ -1488,12 +1511,15 @@ def resume(
         return _finish(final_dir, film, read_premise(premise_path), reviewer, "resume", publish=False)
 
     _check_round_limit(number, max(0, rounds - writer_rounds))
+    # Preserve an explicit resume limit through archiving and staging as well.
+    review.mkdir(exist_ok=True)
+    _write_marker(cap_path, f"{rounds}\n", "resume", number + 1)
     card = read_premise(premise_path)
     spine = _pick_spine(out_dir, pick)
     examples = _example_paths(card.subject)
     for n, folder in folders:
-        if saved is not None and folder == review:
-            archive_path(out_dir, folder, folder.name, keep=REVIEW_FILES)
+        if folder == review:
+            archive_path(out_dir, folder, folder.name, keep=REVIEW_FILES if saved is not None else ("cap.txt",))
         elif n > number:
             clear_or_archive(out_dir, folder, folder.name)
     say(f"resume: round {number + 1} from {film}, writer {writer}, director {director}")

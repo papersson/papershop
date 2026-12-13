@@ -334,7 +334,7 @@ def restore_rollback(work_dir: Path, keep_dir: Path) -> None:
 
 
 def copy_tree(src: Path, dst: Path, *, include_video: bool = False) -> None:
-    """Copy regular text/SVG files (plus optional `film.mp4`), skipping all symlinks."""
+    """Copy chapter inputs including refused.json (plus optional `film.mp4`), skipping all symlinks."""
     if not is_real_dir(src):
         return
     if dst.is_symlink():
@@ -346,7 +346,7 @@ def copy_tree(src: Path, dst: Path, *, include_video: bool = False) -> None:
         if is_real_dir(item):
             copy_tree(item, dst / item.name, include_video=include_video)
         elif is_real_file(item):
-            wanted = item.suffix.lower() in TEXT_EXTS
+            wanted = item.suffix.lower() in TEXT_EXTS or item.name == "refused.json"
             if wanted or (include_video and item.name == "film.mp4"):
                 copy_regular_file(item, dst / item.name)
 
