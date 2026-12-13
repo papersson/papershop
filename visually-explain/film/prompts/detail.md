@@ -39,7 +39,7 @@ Strict bar for writing a note:
   `1. [Premise] 00:05 — ...`. Use `[His note]` only when citing a note Patrik supplied above.
 - For a mispronounced or wrongly stressed word, use `[GLOSSARY misspoken]` and put the exact
   word from the narration in backticks. Use backticks only for the affected word. Describe
-  what you heard in plain text. The local voice handles these words. For an odd pause or a
+  what you heard in plain text. The local voice fixes how it says them. For an odd pause or a
   cut-off sentence, leave out the backticks.
 - Do NOT write notes from your own taste or preferences that are not in one of those four sources.
 - **Problems and moments, never solutions:** name the exact moment and what breaks the cited item
