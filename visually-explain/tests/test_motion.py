@@ -850,3 +850,479 @@ def test_container_can_grow_only_vertically_and_return_without_a_type_jump():
     for t in (1, 1.5, 2, 3, 3.5, 3.99, 4):
         text = next(n for n in continuity.texts(runtime.draw(f, tr, LOOK, t)) if n.words == "port=8080")
         assert text.size == pytest.approx(48, abs=.001)
+
+
+def test_show_keeps_a_pointer_inside_its_leaf_label_intact():
+    svg = """<svg viewBox="0 0 1920 1080">
+    <text id="match" x="1270" y="805" font-family="Geist Mono" font-size="56" text-anchor="middle">x   row 28</text>
+    <text id="result" data-hidden="" x="1019" y="991" font-family="Geist Mono" font-size="56" text-anchor="middle">row 28</text>
+    </svg>"""
+    f = figure.parse("sample", "a lookup", svg, LOOK)
+    tr = runtime.tracks(f, (runtime.Event(1, 2, read("show result", f), 0),), LOOK.quiet)
+    for i in range(31):
+        t = 1 + i / 30
+        frame = xml(runtime.draw(f, tr, LOOK, t))
+        plates = [n for n in frame.iter() if "data-carry-plate" in n.attrib]
+        assert len(plates) == 1
+        box = tuple(float(plates[0].get(k)) for k in ("x", "y", "width", "height"))
+        assert not stage._overlaps(box, (1135.6, 764, 33.6, 54))  # x stays readable
+        if i == 15:
+            assert 918 < box[0] < 1199 and 805 < box[1] < 935
+
+
+def test_seam_declines_a_flight_across_an_incoming_label():
+    before = '<text x="100" y="500" font-size="48">value42</text>'
+    dest = before.replace('x="100"', 'x="1100"')
+    # Midway the baseline bows up to 440. The straight segment would miss.
+    after = dest + '<text x="600" y="410" font-size="48">branch</text>'
+    for u in (0, .25, .5, .75, 1):
+        assert continuity.carry(before, after, after, u, "#fff", copy=False) == after
+    clear = after.replace('y="410"', 'y="350"')
+    assert 'data-carry=' in continuity.carry(before, clear, clear, .5, "#fff", copy=False)
+
+
+def test_crossing_copies_reveal_in_place_but_a_clear_copy_still_flies():
+    def label(value, x, y):
+        return f'<text x="{x}" y="{y}" font-size="48">value{value}</text>'
+    before = label(1, 100, 200) + label(2, 100, 600) + label(3, 100, 900)
+    after = before + label(1, 1100, 600) + label(2, 1100, 200) + label(3, 1100, 900)
+    frame = xml(continuity.carry(before, after, after, .5, "#fff"))
+    assert [n.text for n in frame.iter() if "data-carry" in n.attrib] == ["value3"]
+
+
+def test_departing_inline_token_leaves_no_duplicate_ink():
+    import subprocess
+    from film.pictures import frames
+    source = '<text id="a" x="100" y="200" font-size="48" font-family="Geist Mono" fill="#fff">find value42</text>'
+    target = '<text id="b" x="1100" y="200" font-size="48" font-family="Geist Mono" fill="#fff">value42</text>'
+    body = continuity.carry(source, source + target, source + target, .3, "#fff", paper="#111111")
+    assert 'data-carry=' in body
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080">{body}</svg>'.encode()
+    pixels = subprocess.run(['film-raster', str(frames.FONTS), '--rgba'],
+                            input=len(svg).to_bytes(4, 'little') + svg, capture_output=True, check=True).stdout
+    alpha = np.frombuffer(pixels, np.uint8).reshape(1080, 1920, 4)[:, :, 3]
+    assert alpha[150:200, 100:220].any()  # prefix
+    assert not alpha[150:200, 245:350].any()  # exposed portion of the old token
+
+
+def _label(name, x, y, words, hidden=False):
+    attr = ' data-hidden=""' if hidden else ''
+    return f'<text id="{name}" x="{x}" y="{y}" font-family="Geist Mono" font-size="48"{attr}>{words}</text>'
+
+
+def _diagram(body, name="sample"):
+    return figure.parse(name, "a lookup", f'<svg viewBox="0 0 1920 1080">{body}</svg>', LOOK)
+
+
+def _show(body, *changes):
+    f = _diagram(body)
+    tr = runtime.tracks(f, tuple(runtime.Event(start, end, read(change, f), 0)
+                                 for start, end, change in changes), LOOK.quiet)
+    return lambda t: runtime.draw(f, tr, LOOK, t)
+
+
+def test_separated_copies_can_cross_the_same_place_at_different_times():
+    before = _label("a", 100, 500, "value42") + _label("b", 360, 150, "value63")
+    after = before + _label("c", 1100, 500, "value42") + _label("d", 360, 970, "value63")
+    assert len(continuity.pairs(before, after)) == 2
+    for i in range(55):
+        frame = xml(continuity.carry(before, after, after, i / 54, "#fff"))
+        first, second = [tuple(float(n.get(k)) for k in ("x", "y", "width", "height"))
+                         for n in frame.iter() if "data-carry-plate" in n.attrib]
+        assert not stage._overlaps(first, second)
+    # Same paths, but let the vertical copy set out half a second earlier.
+    horizontal, vertical = continuity.candidates(before, after)
+    crossing = [continuity.Flight(*horizontal, .5, .5, 2.3, "sample"),
+                continuity.Flight(*vertical, 0, 0, 1.8, "sample")]
+    assert not continuity.clear_flights(crossing, lambda i: (after, []))
+
+
+def test_staggered_collisions_fall_back_for_the_whole_show():
+    f = _diagram(_label("a", 100, 500, "row11") + _label("b", 832, 360, "row22")
+                 + _label("top", 1100, 500, "row11", True) + _label("bottom", 832, 990, "row22", True))
+    ch = story.Chapter(1, ("one",), (story.Sentence("It comes here", ("It", "comes", "here"), (),
+                       (read("show top, bottom", f),), 0),), figures=("sample",))
+    said = words.Spoken(np.zeros(4 * words.RATE, np.float32), (0., 1., 2.), (.5, 1.5, 2.5))
+    es = runtime._events(ch, ((1., 5.),), [said], {"sample": f}, LOOK)
+    tr = runtime.tracks(f, es, LOOK.quiet)
+    assert all("data-carry" not in runtime.draw(f, tr, LOOK, i / 30) for i in range(30, 99))
+    assert [e.t1 - e.t0 for e in es] == pytest.approx([stage.ENTER] * 2)
+
+
+def test_show_and_seam_are_checked_on_one_clock():
+    a = _diagram(_label("source", 100, 500, "row11"), "a")
+    b = _diagram(_label("dest", 1100, 500, "row11") + _label("other", 832, 360, "row22")
+                 + _label("bottom", 832, 990, "row22", True), "b")
+    show = dataclasses.replace(read("show peer_a"), diagram="b", parts=("bottom",))
+    tr = runtime.tracks(b, (runtime.Event(4.42, 4.42 + stage.travel_time(630), show, 0),), LOOK.quiet)
+    tl = runtime.Timeline(8, (), (), LOOK, (), overlays=(runtime.Overlay("figure", "a", 0, .45, 3, .45),
+        runtime.Overlay("figure", "b", 4, .45, math.inf, .45)), figures=(("a", a), ("b", b)),
+        tracks_of=(("a", runtime.tracks(a, (), LOOK.quiet)), ("b", tr)))
+    assert all("data-carry" not in stage.frame(tl, {}, i) for i in range(90, 182))
+
+
+def test_a_later_reveal_blocks_only_while_on_screen():
+    body = (_label("a", 100, 500, "value42") + _label("dest", 1100, 500, "value42", True)
+            + _label("link", 620, 440, "fetch", True))
+    def frame(cue):
+        return _show(body, (1, 2.8, "show dest"), (cue, cue + .45, "show link"))(1.9)
+    assert "data-carry" not in frame(1.42)
+    assert "data-carry" in frame(2.4)
+
+
+@pytest.mark.parametrize("inside", ["", _label("balance", 575, 705, "Balance")])
+def test_moving_box_and_its_label_block_in_transit(inside):
+    body = (_label("a", 100, 500, "value42") + _label("b", 1100, 500, "value42", True)
+            + '<g id="box"><rect x="525" y="630" width="300" height="120" stroke="ink" fill="none"/>'
+            + inside + '</g><rect id="slot" data-place="" x="525" y="100" width="300" height="120"/>')
+    assert "data-carry" not in _show(body, (1, 2.8, "show b"), (1.1, 2.7, "move box -> slot"))(1.9)
+    assert "data-carry" in _show(body, (1, 2.8, "show b"), (2.5, 4.1, "move box -> slot"))(1.9)
+
+
+def test_quarter_turned_axis_blocks_a_copy():
+    body = (_label("a", 100, 500, "value42") + _label("b", 1100, 500, "value42", True)
+            + '<text id="axis" transform="translate(650 560) rotate(-90)" font-size="48">Branch</text>')
+    assert "data-carry" not in _show(body, (1, 2.8, "show b"))(1.9)
+
+
+def test_departing_token_hides_each_glyph_before_a_later_write():
+    body = _label("a", 100, 500, "find value42") + _label("b", 1100, 500, "value42", True)
+    frame = xml(_show(body, (1, 2.8, "show b"), (4, 5, "write a (find value43)"))(1.54))
+    line = next(n for n in frame.iter() if n.get("data-value") == "find value42")
+    assert any("data-carry" in n.attrib for n in frame.iter())
+    assert "".join(n.text for n in line if n.get("opacity") != "0") == "find"
+
+
+def test_both_departing_tokens_are_hidden_on_one_line():
+    body = (_label("a", 740, 500, "value11 value22") + '<g id="pair" data-hidden="">'
+            + _label("left", 100, 500, "value11") + _label("right", 1600, 500, "value22") + "</g>")
+    frame = xml(_show(body, (1, 2.8, "show pair"))(1.54))
+    assert len([n for n in frame.iter() if "data-carry" in n.attrib]) == 2
+    line = next(n for n in frame.iter() if n.get("id") == "sample-a")
+    assert [n.text for n in line if n.get("fill-opacity") == "0"] == ["value11", "value22"]
+
+
+def test_matched_offset_preserves_an_earlier_substring():
+    source = _label("a", 100, 350, "128 row 28")
+    after = source + _label("b", 1200, 350, "28")
+    frame = xml(continuity.carry(source, after, after, .15, "#fff"))
+    line = next(n for n in frame.iter() if n.get("id") == "a")
+    assert line.text == "128 row " and line[0].text == "28" and line[0].get("fill-opacity") == "0"
+    moving = next(n for n in frame.iter() if "data-carry" in n.attrib)
+    assert float(moving.get("x")) > 100 + 8 * 28.8
+
+
+def test_email_returns_as_soon_as_the_plate_clears_its_ink():
+    source = _label("a", 100, 500, "find customer@example.com")
+    after = source + _label("b", 1100, 500, "customer@example.com")
+    frame = xml(continuity.carry(source, after, after, .5, "#fff"))
+    plate = next(n for n in frame.iter() if "data-carry-plate" in n.attrib)
+    assert 452 < float(plate.get("y")) + float(plate.get("height")) < 465
+    assert next(n for n in frame.iter() if n.get("id") == "a").text == "find customer@example.com"
+
+
+def _marked_code(floor, lines, row=0, typed=None):
+    box = (100, 150, 850, 48 * (len(lines) * stage.CODE_LINE + 2 * stage.CODE_PAD))
+    actor = stage.Actor("example", "example", "code", box, 0, 10, lines=lines,
+                        typed=typed or tuple((0,) * len(s) for s in lines), marks=((1, row),))
+    return stage._code(actor, 2, 60, box, 1, LOOK.colours, LOOK, text_min=floor)
+
+
+def test_underline_preserves_unique_and_ambiguous_code_sources():
+    target = _label("target", 1400, 200, "8080")
+    assert continuity.pairs(_marked_code(48, ("let port = 8080",)), target)
+    assert not continuity.pairs(_marked_code(48, ("let port = 8080", "print(8080)")), target)
+
+
+def test_code_underline_default_starts_at_48():
+    assert "data-mark=" not in _marked_code(40, ("load()",))
+    assert "data-mark=" in _marked_code(48, ("load()",))
+    assert "data-mark=" in _marked_code(54, ("load()",))
+
+
+def test_blank_code_line_keeps_the_band():
+    lines = ("load()", "", "save()")
+    frame = _marked_code(48, lines, 1)
+    assert frame == _marked_code(34, lines, 1)
+    assert _has_band(frame)
+
+
+def _has_band(frame):
+    return any(n.tag == "rect" and n.get("fill") == LOOK.colours["accent"] and float(n.get("opacity", 0)) > 0
+               and float(n.get("width")) > 0 and float(n.get("height")) > 0 for n in xml(frame).iter())
+
+
+def test_mark_ahead_of_typing_keeps_the_band_until_ink_appears():
+    lines = ("load()", "  save()")
+    for count in (0, 2, 3):
+        frame = _marked_code(48, lines, 1, ((0,) * 6, (0,) * count + (90,) * (8 - count)))
+        assert _has_band(frame) == (count < 3)
+        assert ("data-mark=" in frame) == (count == 3)
+
+
+def test_rejected_copy_exposes_its_destination_to_other_flights():
+    before = _label("a", 100, 500, "row11") + _label("b", 410, 1000, "row22")
+    after = before + _label("c", 1100, 500, "row11") + _label("d", 410, 440, "row22")
+    # row11 passes through the empty destination of row22 long before row22 arrives.
+    assert len(continuity.pairs(before, after)) == 2
+    # Block row22. Now its ordinary reveal would collide with row11.
+    assert not continuity.pairs(before, after + _label("block", 410, 750, "Balance"))
+
+
+def test_a_dim_source_returns_at_its_current_opacity():
+    source = _label("a", 100, 500, "value42")
+    after = source + _label("b", 1100, 500, "value42")
+    canvas = after.replace('id="a"', 'id="a" opacity="0.2"')
+    frame = xml(continuity.carry(source, after, canvas, .5, "#fff"))
+    assert any("data-carry" in n.attrib for n in frame.iter())
+    assert next(n for n in frame.iter() if n.get("id") == "a").get("opacity") == "0.2"
+
+
+def _sequence(*scenes):
+    from test_stage import PLAN, sentence
+    names = tuple(name for name, *_ in scenes)
+    figures = {name: _diagram(body, name) for name, body, _, _ in scenes}
+    sentences = tuple(sentence("Here.", j, d.Show(name, (part,)) if part else d.Hold())
+                      for j, (name, _, part, _) in enumerate(scenes))
+    spoken = [words.Spoken(np.zeros(round(length * words.RATE), np.float32), (0.,), (length,))
+              for _, _, _, length in scenes]
+    return stage.stage(story.Chapter(1, names, sentences, figures=names),
+                       dataclasses.replace(PLAN, figures=figures), {}, spoken, LOOK, text_min=48)
+
+
+@pytest.mark.parametrize("value, incoming", [("28", "28 000"), ("row 28", "row 28 pending")])
+def test_seam_hides_only_its_own_source(value, incoming):
+    old = _label("old", 1200, 500, value)
+    new = _label("amount", 1200, 500, incoming) + _label("dest", 200, 500, value)
+    # Exercise drawing independently of whether planning declines this overlap.
+    a, b = continuity.candidates(old, new)[0]
+    flight = continuity.Flight(a, b, 0, 0, 1.8)
+    frame = xml(continuity.carry("", "", old + new, .5, "#fff", copy=False, planned=flight))
+    assert frame.find(".//*[@id='old']").get("opacity") == "0"
+    assert frame.find(".//*[@id='amount']").text == incoming
+    assert not continuity.clear_flights([flight], lambda i: (new, []))
+
+
+def test_retained_source_and_first_show_make_one_flight():
+    source = _label("src", 100, 500, "value42")
+    tl = _sequence(("a", source, None, 2.), ("b", source + _label("dest", 1100, 500, "value42", True), "dest", 3.))
+    t = tl.sentences[1][0]
+    frame = xml(stage.frame(tl, {}, round((t + .9) * stage.FPS)))
+    copies = [n for n in frame.iter() if "data-carry" in n.attrib]
+    assert len(copies) == 1 and 500 < float(copies[0].get("x")) < 700
+    assert frame.find(".//*[@id='b-src']").get("opacity") != "0"
+
+
+def test_short_middle_beat_hands_over_one_copy():
+    def through(title_y):
+        return _sequence(("a", _label("src", 100, 500, "value42"), None, 2.),
+                         ("b", _label("mid", 1100, 500, "value42", True)
+                          + _label("title", 700, title_y, "Cache"), "mid", .5),
+                         ("c", _label("dest", 100, 800, "value42"), None, 2.))
+
+    tl = through(200)
+
+    def copy_at(t):
+        frame = xml(stage.frame(tl, {}, math.ceil(t * stage.FPS)))
+        copies = [n for n in frame.iter() if "data-carry" in n.attrib]
+        assert len(copies) == 1
+        return float(copies[0].get("x"))
+    middle = tl.overlays[1].t1
+    assert 100 < copy_at((tl.sentences[1][0] + middle) / 2) < 1100
+    assert copy_at(middle) == 1100
+    assert 100 < copy_at(tl.overlays[2].t0 + .9) < 1100
+    # Lower the title into the first arc. The handoff cannot excuse hitting it.
+    blocked = through(440)
+    i = math.ceil((blocked.sentences[1][0] + middle) / 2 * stage.FPS)
+    assert "data-carry" not in stage.frame(blocked, {}, i)
+
+
+def test_seam_veto_restores_normal_show_pace():
+    tl = _sequence(("a", _label("src", 100, 500, "row11"), None, 2.),
+                   ("b", _label("dest", 1100, 500, "row11") + _label("other", 832, 360, "row22")
+                    + _label("bottom", 832, 990, "row22", True), "bottom", 3.))
+    i = math.ceil((tl.sentences[1][0] + stage.ENTER) * stage.FPS)
+    frame = stage.frame(tl, {}, i)
+    assert "data-carry" not in frame
+    assert float(xml(frame).find(".//*[@id='b-bottom']").get("opacity", 1)) == 1
+
+
+def test_colon_ink_leaves_room_to_depart():
+    source = _label("a", 100, 500, "port:8080")
+    after = source + _label("b", 1100, 500, "8080")
+    assert continuity.pairs(source, after)
+    # A plate leaving to the left would erase the colon.
+    assert not continuity.pairs(source, after.replace('x="1100"', 'x="20"'))
+
+
+@pytest.mark.parametrize("letter", "ÅÉÖ")
+def test_plate_must_clear_the_accent(letter):
+    before = _label("a", 100, 500, "value42")
+    after = before + _label("b", 1100, 500, "value42") + _label("accent", 670, 530, letter).replace("48", "96")
+    assert not continuity.pairs(before, after)
+    assert continuity.pairs(before, after.replace(letter, "A"))
+
+
+def test_top_row_flight_stays_inside_the_frame_or_reveals_in_place():
+    body = _label("a", 100, 70, "value42") + _label("b", 1600, 70, "value42", True)
+    frame = _show(body, (1, 2.8, "show b"))
+    for i in range(30, 85):
+        for n in xml(frame(i / 30)).iter():
+            if "data-carry-plate" in n.attrib:
+                assert float(n.get("y")) >= 0
+    assert xml(frame(2.9)).find(".//*[@id='sample-b']").get("opacity") is None
+
+
+def test_landing_follows_a_move_after_the_show_cue():
+    body = (_label("a", 100, 500, "value42") + _label("b", 1100, 500, "value42", True)
+            + '<rect id="slot" data-place="" x="1100" y="820" width="202" height="46"/>')
+    frame = _show(body, (1, 2.8, "show b"), (1.5, 2.5, "move b -> slot"))
+    landing = xml(frame(84 / 30)).find(".//*[@data-carry]")
+    assert landing is not None
+    target = next(t for t in continuity.obstacles(frame(85 / 30)) if t.key == "sample-b")
+    assert float(landing.get("y")) == pytest.approx(target.y, abs=.01)
+    assert target.y > 820
+
+
+def test_box_follows_its_moving_slot_across_the_path():
+    body = (_label("a", 100, 500, "value42") + _label("b", 1100, 500, "value42", True)
+            + '<rect id="box" x="120" y="730" width="300" height="120" stroke="ink" fill="none"/>'
+            + '<g id="holder"><circle cx="675" cy="790" r="20" fill="ink"/>'
+            + '<rect id="slot" data-place="" x="525" y="630" width="300" height="120"/></g>'
+            + '<rect id="top" data-place="" x="425" y="380" width="300" height="180"/>')
+    changes = ((0, .9, "move box -> slot"), (1, 2.8, "show b"))
+    assert "data-carry" in _show(body, *changes)(1.9)
+    assert "data-carry" not in _show(body, *changes, (1.1, 2.7, "move holder -> top"))(1.9)
+
+
+def test_lint_reads_only_visible_ink_during_a_copy():
+    from film import lint
+    body = _label("src", 100, 500, "find value42") + _label("dest", 1300, 500, "value42", True)
+    svg = _show(body, (1, 2.8, "show dest"))(46 / 30)
+    labels = [t[0] for t in lint.read(f"<svg>{svg}</svg>")[0]]
+    assert labels == ["find ", "value42"]
+    nested = '<text>one<tspan fill-opacity="0">two<tspan>three</tspan></tspan>four</text>'
+    assert [t[0] for t in lint.read(f'<svg>{nested}<text fill-opacity="0">five</text></svg>')[0]] == ["onefour"]
+
+
+def test_anonymous_source_keeps_its_identity_when_an_earlier_sibling_appears():
+    source = _label("src", 100, 500, "value42").replace(' id="src"', '')
+    body = _label("dest", 1100, 500, "value42", True) + source
+    frame = _show(body, (1, 2.8, "show dest"))(1.2)
+    assert "data-carry" in frame
+    assert len([t for t in continuity.obstacles(frame) if t.words == "value42"]) == 1
+
+
+@pytest.mark.parametrize("enter", [4.55, 5.1])
+def test_stage_destination_survives_an_earlier_actor_entering(enter):
+    from test_stage import DRAWINGS
+    fig = _diagram(_label("v", 100, 500, "value42"), "source")
+    drawings = {"tag": dataclasses.replace(DRAWINGS["tag"], label=("card", 0, 0, 100, 150))}
+    tag = stage.Actor("tag", "tag", "drawing", (1000, 200, 400, 600), 3.9, 8,
+                      poses=((-1, "a", "a"),), values=((4.35, 8, "value42"),))
+    code = stage.Actor("example", "example", "code", (100, 800, 550, 200), enter, 8,
+                       lines=("load()",), typed=((165,) * 6,))
+    tl = runtime.Timeline(8, ((0, 2), (4.35, 7)), (), LOOK, (code, tag),
+                          overlays=(runtime.Overlay("figure", "source", 0, .45, 3, .45),),
+                          figures=(("source", fig),), tracks_of=(("source", runtime.tracks(fig, (), LOOK.quiet)),))
+    assert "data-text-key" not in stage._frame_base(tl, drawings, 184)
+    for i in range(131, 185):
+        svg = stage.frame(tl, drawings, i)
+        assert "data-text-key" not in svg
+        assert ("data-carry=" in svg) == (i < 184)
+        assert sum(t.words == "value42" for t in continuity.obstacles(svg)) == 1
+
+
+def test_retained_copy_is_parked_across_the_gap():
+    src = _label("src", 100, 500, "row11")
+    tl = _sequence(("a", src, None, 2.), ("b", src + _label("dest", 1100, 500, "row11", True), "dest", 3.))
+    for i in range(math.ceil(tl.overlays[0].t1 * stage.FPS), math.ceil(tl.events[0].t0 * stage.FPS)):
+        value, = [v for v in continuity.obstacles(stage.frame(tl, {}, i)) if v.words == "row11"]
+        assert (value.x, value.opacity) == (100, 1)
+
+
+def test_combined_plan_allows_crossing_an_empty_landing_site():
+    tl = _sequence(("a", _label("src", 100, 500, "row11"), None, 2.),
+                   ("b", _label("dest", 1100, 500, "row11") + _label("src", 860, 530, "row22")
+                    + _label("out", 1360, 530, "row22", True), "out", 3.))
+    frame = xml(stage.frame(tl, {}, 165))
+    assert {n.text for n in frame.iter() if "data-carry" in n.attrib} == {"row11", "row22"}
+
+
+def test_only_ink_inside_the_upper_view_can_block_a_copy():
+    source = _label("a", 100, 800, "row11")
+    dest = _label("b", 1100, 800, "row11")
+    upper = '<svg width="1920" height="540" viewBox="0 0 1920 540">' + _label("c", 670, 740, "price") + '</svg>'
+    assert continuity.pairs(source, '<svg>' + upper + dest + '</svg>')
+    assert not continuity.pairs(source, '<svg>' + upper.replace("540", "840") + dest + '</svg>')
+    rect = '<defs><clipPath id="view"><rect width="1920" height="540"/></clipPath></defs>'
+    clipped = rect + '<g clip-path="url(#view)">' + _label("c", 670, 740, "price") + '</g>'
+    assert continuity.pairs(source, clipped + dest)
+    assert not continuity.pairs(source, clipped.replace("540", "740") + dest)
+
+
+def test_lint_preserves_hidden_advances_and_anchor():
+    from film import lint
+    hidden = '<tspan fill-opacity="0">abc</tspan>'
+    for anchor, left in (("start", 390), ("middle", 270), ("end", 150)):
+        svg = f'<svg><text x="300" y="500" font-size="50" text-anchor="{anchor}">{hidden}ok{hidden}</text></svg>'
+        label, = lint.read(svg)[0]
+        assert label[:4] == ("ok", left, 464, 60)
+    line, = lint.read(f'<svg><text font-size="50">a{hidden}b</text></svg>')[0]
+    assert line[0] == "ab" and line[3] == 150
+
+
+@pytest.mark.parametrize("anchor, x, later", [("end", 620, ()), ("start", 140, ((4, 5, "write title (DATA COST)"),))])
+def test_plate_clears_the_last_letter_of_a_kerned_heading(anchor, x, later):
+    pair = _label("a", 600, 180, "row42") + _label("b", 600, 880, "row42", True)
+    title = f'<text id="title" x="{x}" text-anchor="{anchor}" y="500" font-size="80">DATA VALUE</text>'
+    assert "data-carry" not in _show(pair + title, (1, 2.8, "show b"), *later)(2.1)
+    assert "data-carry" in _show(pair + title.replace(str(x), str(x - 50)), (1, 2.8, "show b"), *later)(2.1)
+
+
+def test_later_write_keeps_last_digit_hidden_until_clear():
+    body = ('<text id="a" x="100" y="500" font-size="64">VAULT42</text>'
+            '<text id="b" x="590" y="500" font-size="64" data-hidden="">VAULT42</text>')
+    frame = _show(body, (1, 2.8, "show b"), (4, 5, "write a (Changed)"))
+    assert "data-carry=" in frame(58 / 30)
+    assert xml(frame(58 / 30)).find(".//*[@id='sample-a']").get("opacity") == "0"
+    assert xml(frame(62 / 30)).find(".//*[@id='sample-a']").get("opacity") is None
+
+
+def test_distant_descenders_leave_the_arc_clear():
+    source = _label("a", 100, 500, "value42")
+    pair = source + _label("b", 1100, 500, "value42")
+    title = _label("title", 100, 388, "pending transactions")
+    assert continuity.pairs(source, pair + title)
+    assert not continuity.pairs(source, pair + title.replace("transactions", "processing"))
+
+
+def test_show_cannot_depart_from_an_incoming_hidden_value():
+    from test_stage import PLAN, sentence
+    a = _diagram(_label("src", 100, 500, "row11"), "a")
+    b = _diagram(_label("mid", 1100, 500, "row11") + _label("dest", 1700, 500, "row11", True), "b")
+    ch = story.Chapter(1, ("a", "b"), (sentence("Here.", 0, d.Hold()),
+                       story.Sentence("It moves again", ("It", "moves", "again"), (),
+                                      (d.Show("b", ("dest",), cue=1),), 1)), figures=("a", "b"))
+    spoken = [words.Spoken(np.zeros(2 * words.RATE, np.float32), (0.,), (2.,)),
+              words.Spoken(np.zeros(4 * words.RATE, np.float32), (0., .3, .8), (.2, .7, 1.3))]
+    tl = stage.stage(ch, dataclasses.replace(PLAN, figures={"a": a, "b": b}), {}, spoken, LOOK, text_min=48)
+    cue = tl.events[0].t0
+    for i in range(math.ceil(cue * stage.FPS), math.ceil((cue + stage.ENTER) * stage.FPS) + 1):
+        frame = xml(stage.frame(tl, {}, i))
+        moving = [n for n in frame.iter() if "data-carry" in n.attrib]
+        assert len(moving) == 1 and float(moving[0].get("x")) < 1100
+    assert float(frame.find(".//*[@id='b-dest']").get("opacity", 1)) == 1
+
+
+def test_destination_hidden_by_landing_declines_trip():
+    pair = _label("a", 100, 500, "value42") + _label("b", 1500, 500, "value42", True)
+    frame = _show(pair, (1, 2.8, "show b"), (1.7, 2.15, "hide b"))
+    assert all("data-carry" not in frame(i / 30) for i in range(30, 86))
+
+
+def test_landing_uses_completed_tint():
+    pair = _label("a", 100, 500, "value42") + _label("b", 1500, 500, "value42", True)
+    frame = _show(pair, (1, 2.8, "show b"), (1.7, 2.2, "tint b accent"))
+    landing = xml(frame(84 / 30)).find(".//*[@data-carry]")
+    assert landing.get("fill") == xml(frame(85 / 30)).find(".//*[@id='sample-b']").get("fill") == LOOK.colours["accent"]

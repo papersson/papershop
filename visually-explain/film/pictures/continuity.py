@@ -10,8 +10,11 @@ import functools
 import math
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from xml.sax.saxutils import escape
+
+import uharfbuzz as hb
 
 from .. import figure, screens, story
 from . import stage
@@ -39,6 +42,11 @@ class Text:
     background: tuple[tuple[str, float], ...] = ()
     runs: tuple[tuple[int, int, str], ...] = ()
     opacity: float = 1.0
+    offset: int = 0  # start of the matched token in the original line
+    turned: bool = False
+    width: float = 0.
+    origins: tuple[float, ...] = field(default=(), hash=False)
+    ink: tuple[tuple[int, stage.Box], ...] = field(default=(), hash=False)  # character index and visible glyph
 
 
 @dataclass(frozen=True)
@@ -346,13 +354,28 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
     surfaces: list[Surface] = []
 
     def box(matrix: figure.Matrix, x: float, y: float, w: float, h: float) -> tuple[float, float, float, float]:
+        if matrix[1] == matrix[2] == 0 and matrix[0] > 0 and matrix[3] > 0:
+            left, top = figure.at(matrix, x, y)
+            return left, top, left + w * matrix[0], top + h * matrix[3]
         points = [figure.at(matrix, px, py) for px, py in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))]
         return min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)
+
+    def clip_box(n: ET.Element, matrix: figure.Matrix) -> tuple[float, float, float, float]:
+        clip = definitions.get(n.get("clip-path", "")[5:-1])
+        if (clip is None or len(clip) != 1 or clip[0].tag.rsplit("}", 1)[-1] != "rect" or
+                clip.get("clipPathUnits", "userSpaceOnUse") != "userSpaceOnUse"):
+            raise ValueError("unresolved clip")
+        r = clip[0]
+        cm = figure.mul(matrix, figure._transform("frame", figure.Node("g", dict(clip.attrib), 0)))
+        cm = figure.mul(cm, figure._transform("frame", figure.Node("rect", dict(r.attrib), 0)))
+        if abs(cm[1]) + abs(cm[2]) > 1e-6 or _length(r, "rx") or _length(r, "ry") or r.get("clip-path", "none") != "none":
+            raise ValueError("clip is not an axis-aligned rectangle")
+        return box(cm, *(_length(r, k) for k in ("x", "y", "width", "height")))
 
     def walk(n: ET.Element, matrix: figure.Matrix, style: dict[str, str], opacity: float, key: str = "",
              parts: frozenset[str] = frozenset(), clips: tuple[tuple[float, float, float, float], ...] = (),
              groups: tuple[int, ...] = ()) -> None:
-        key = n.get("id", key)
+        key = n.get("data-text-key", n.get("id", key))
         if (nid := n.get("id")) is not None:
             parts = parts | {nid}
         style = style | {k: v for k, v in n.attrib.items() if k in
@@ -366,7 +389,7 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
             groups += (order[n],)
         if tag in ("defs", "mask", "clipPath"):
             return
-        if visible and (n.get("display") == "none" or n.get("visibility") == "hidden"):
+        if n.get("display") == "none" or n.get("visibility") == "hidden":
             return
         if visible and (style.get("mask", "none") != "none" or style.get("filter", "none") != "none"):
             surfaces.append(Surface(order[n], (-math.inf, -math.inf, math.inf, math.inf),
@@ -385,18 +408,15 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
                 sx = sy = max(sx, sy) if "slice" in n.get("preserveAspectRatio", "") else min(sx, sy)
             matrix = figure.mul(matrix, (sx, 0, 0, sy, x - vb[0] * sx + (w - vb[2] * sx) / 2,
                                          y - vb[1] * sy + (h - vb[3] * sy) / 2))
-        if visible and n.get("clip-path", "none") != "none":
-            clip = definitions.get(n.get("clip-path", "")[5:-1])
-            if (clip is None or len(clip) != 1 or clip[0].tag.rsplit("}", 1)[-1] != "rect" or
-                    clip.get("clipPathUnits", "userSpaceOnUse") != "userSpaceOnUse"):
-                raise ValueError("unresolved clip")
-            r = clip[0]
-            cm = figure.mul(matrix, figure._transform("frame", figure.Node("g", dict(clip.attrib), 0)))
-            cm = figure.mul(cm, figure._transform("frame", figure.Node("rect", dict(r.attrib), 0)))
-            if abs(cm[1]) + abs(cm[2]) > 1e-6 or _length(r, "rx") or _length(r, "ry") or r.get("clip-path", "none") != "none":
-                raise ValueError("clip is not an axis-aligned rectangle")
-            clips += (box(cm, *(_length(r, k) for k in ("x", "y", "width", "height"))),)
-        if tag in figure.SHAPES or tag in ("image", "use", "foreignObject"):
+        if n.get("clip-path", "none") != "none":
+            try:
+                clips += (clip_box(n, matrix),)
+            except ValueError:
+                if visible:
+                    raise  # decline unknown endpoints, keep their ink as an obstacle
+        if tag == "line" and "data-mark" in n.attrib:
+            return  # the stage's underline belongs to the text, not its backdrop
+        if visible and (tag in figure.SHAPES or tag in ("image", "use", "foreignObject")):
             node = figure.Node(tag, style | dict(n.attrib), 0)
             unknown = (tag not in figure.SHAPES or style.get("filter", "none") != "none" or style.get("mask", "none") != "none" or
                        (tag == "path" and re.search(r"[CcSsQqTtAa]", n.get("d", "")) is not None))
@@ -425,16 +445,33 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
             if opacity * _length(text_node, "fill-opacity", "1") < min_opacity:
                 return
             words = n.get("data-value", "".join(n.itertext()))
-            if not words or abs(matrix[1]) + abs(matrix[2]) > 1e-6:
+            rotated = abs(matrix[1]) + abs(matrix[2]) > 1e-6
+            if not words or (rotated and visible):
                 return  # rotated labels are not travelling values
             family, _, normal_weight, _ = figure.font_of(text_node)
             size = _length(text_node, "font-size")
             weight = str(normal_weight)
-            width = screens.advance(words, size, family, int(weight))
-            anchor = n[0] if "data-value" in n.attrib and len(n) else n
+            if "data-value" in n.attrib and len(n):
+                anchor = n[0]
+                layout = _written_layout(n, words, family, normal_weight, size)
+            else:
+                anchor = n
+                layout = _shape(words, family, normal_weight)
+            width = layout.width * size
             x = _length(anchor, "x") + _length(anchor, "dx") - figure.ANCHOR.get(style.get("text-anchor", "start"), 0) * width
-            x, y = figure.at(matrix, x, _length(anchor, "y") + _length(anchor, "dy"))
+            y = _length(anchor, "y") + _length(anchor, "dy")
+            # Clip individual glyphs to the nested SVG viewports. A partially
+            # visible line still protects the ink inside its own camera view.
+            ink = []
+            for index, (dx, dy, w, h) in layout.ink:
+                left, top, right, bottom = box(matrix, x + dx * size, y + dy * size, w * size, h * size)
+                for l, t, r, b in clips:
+                    left, top, right, bottom = max(l, left), max(t, top), min(r, right), min(b, bottom)
+                if left < right and top < bottom:
+                    ink.append((index, (left, top, right - left, bottom - top)))
+            x, y = figure.at(matrix, x, y)
             size *= abs(matrix[0])
+            origins = tuple(x + dx * size for dx in layout.origins)
             bounds = (x, y - size, x + width * abs(matrix[0]), y + size * .25)
             if visible and any(bounds[0] < c[0] or bounds[1] < c[1] or bounds[2] > c[2] or bounds[3] > c[3] for c in clips):
                 return
@@ -460,7 +497,8 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
                         offset += len(child.tail)
             spans(n, style.get("fill", "#ffffff"))
             out.append((n, Text(words, x, y, size, family, weight, style.get("fill", "#ffffff"), key, parts, matrix,
-                                background, tuple(runs), opacity * _length(text_node, "fill-opacity", "1"))))
+                                background, tuple(runs), opacity * _length(text_node, "fill-opacity", "1"),
+                                turned=rotated, width=width * abs(matrix[0]), origins=origins, ink=tuple(ink))))
             return
         for i, child in enumerate(n):
             walk(child, matrix, style, opacity, f"{key}/{i}", parts, clips, groups)
@@ -468,7 +506,7 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
     walk(root, figure.I, {}, 1.0)
     if visible:
         out = [(n, v) for n, v in out if not any(s.order > order[n] and s.alpha > 0 and
-               s.overlaps((v.x, v.y - figure.ASCENT * v.size, v.x + screens.advance(v.words, v.size, v.family, int(v.weight)), v.y + figure.DESCENT * v.size))
+               s.overlaps((v.x, v.y - figure.ASCENT * v.size, v.x + v.width, v.y + figure.DESCENT * v.size))
                for s in surfaces)]
     return out
 
@@ -478,8 +516,202 @@ def texts(svg: str) -> tuple[Text, ...]:
     return tuple(t for _, t in _texts(_root(svg)))
 
 
+def _placement(a: Text, b: Text, q: float) -> tuple[float, float, float]:
+    # Leaving over a prefix for a lower row: clear the line vertically before
+    # crossing, then straighten out again to enter the destination from above.
+    if a.offset and b.x < a.x and b.y - a.y >= 3 * max(a.size, b.size):
+        return (a.x + (b.x - a.x) * stage.ease((q - .2) / .6),
+                a.y + (b.y - a.y) * q, a.size + (b.size - a.size) * q)
+    control = min(a.y, b.y) - stage.ARC * math.hypot(b.x - a.x, b.y - a.y)
+    return (a.x + (b.x - a.x) * q,
+            (1 - q) ** 2 * a.y + 2 * q * (1 - q) * control + q * q * b.y,
+            a.size + (b.size - a.size) * q)
+
+
+def _plate(a: Text, b: Text, q: float) -> stage.Box:
+    x, y, size = _placement(a, b, q)
+    family = a.family if q < .8 else b.family
+    weight = round(int(a.weight) + (int(b.weight) - int(a.weight)) * q)
+    return x - 3, y - size, _shape(b.words, family, weight).width * size + 6, 1.25 * size
+
+
+@functools.cache
+def _font(name: str) -> hb.Font:
+    return hb.Font(hb.Face((screens.FONTS / name).read_bytes()))
+
+
+@dataclass(frozen=True)
+class _Layout:
+    width: float
+    origins: tuple[float, ...]
+    ink: tuple[tuple[int, stage.Box], ...]
+
+
+@functools.lru_cache(maxsize=4096)
+def _shape(words: str, family: str, weight: int) -> _Layout:
+    """Use one shaping pass for the anchor, token positions and glyph ink, in ems."""
+    weights = screens.WEIGHTS if family == "Geist" else {400: "GeistMono-Regular.otf", 500: "GeistMono-Medium.otf"}
+    font = _font(weights[min(weights, key=lambda w: abs(w - weight))])
+    buf = hb.Buffer()
+    buf.add_str(words)
+    buf.guess_segment_properties()
+    hb.shape(font, buf)
+    em = font.face.upem
+    pen = 0
+    origins: dict[int, float] = {}
+    ink = []
+    for glyph, pos in zip(buf.glyph_infos, buf.glyph_positions):
+        origins.setdefault(glyph.cluster, pen / em)
+        ext = font.get_glyph_extents(glyph.codepoint)
+        if ext and ext.width and ext.height:
+            x = pen + pos.x_offset + ext.x_bearing
+            y = -pos.y_offset - ext.y_bearing
+            ink.append((glyph.cluster, (x / em, y / em, ext.width / em, -ext.height / em)))
+        pen += pos.x_advance
+    # Ligatures share the origin of their cluster.
+    offsets = []
+    origin = 0.
+    for i in range(len(words)):
+        origin = origins.get(i, origin)
+        offsets.append(origin)
+    return _Layout(pen / em, tuple(offsets), tuple(ink))
+
+
+def _written_layout(node: ET.Element, words: str, family: str, weight: int, size: float) -> _Layout:
+    """_written places each non-space explicitly, even before its first write."""
+    first = _length(node[0], "x")
+    children = iter(node)
+    origins = []
+    ink = []
+    pen = 0.
+    for i, ch in enumerate(words):
+        glyph = _shape(ch, family, weight)
+        if ch != " ":
+            child = next(children, None)
+            if child is None:
+                raise ValueError("missing written letter")
+            pen = (_length(child, "x") - first) / size
+            if _length(child, "opacity", "1") > 0:
+                ink.extend((i, (pen + x, y, w, h)) for _, (x, y, w, h) in glyph.ink)
+        origins.append(pen)
+        pen += glyph.width
+    return _Layout(pen, tuple(origins), tuple(ink))
+
+
+def _covers(plate: stage.Box, label: Text) -> bool:
+    return any(stage._overlaps(plate, box) for _, box in label.ink)
+
+
+def _source(label: Text, a: Text) -> bool:
+    if label.key != a.key or label.turned or abs(label.y - a.y) > 1 or not label.words.startswith(a.words, a.offset):
+        return False
+    return abs(label.origins[a.offset] - a.x) <= 1
+
+
+def _destination(label: Text, b: Text) -> bool:
+    return not label.turned and label.words == b.words and label.key == b.key
+
+
+def _progress(u: float, duration: float) -> float:
+    # Register exactly one source frame even for cues between frame boundaries.
+    return 0. if u < min(1., 1 / (stage.FPS * max(duration, .001))) else u
+
+
+@dataclass(frozen=True)
+class Flight:
+    source: Text
+    dest: Text
+    start: float  # a seam parks the source here until cue
+    cue: float
+    end: float
+    diagram: str | None = None  # None for a seam, drawn over both pictures
+    parked: Text | None = None  # previous picture's source before a retained copy
+
+    def progress(self, t: float) -> float:
+        return max(0., (t - self.cue) / (self.end - self.cue)) if self.end > self.cue else 1.
+
+
+def handoff(first: Flight, second: Flight) -> bool:
+    return (abs(first.end - second.start) < stage.EPS and first.dest.key == second.source.key
+            and first.dest.words == second.source.words and abs(first.dest.x - second.source.x) < 1
+            and abs(first.dest.y - second.source.y) < 1)
+
+
+def obstacles(svg: str) -> list[Text]:
+    # Even fading labels and labels on nonuniform backgrounds can be covered.
+    return [t for _, t in _texts(_root(svg), min_opacity=.001, visible=False) if t.ink]
+
+
+def clear_flights(flights: list[Flight], picture: Callable[[int], tuple[str, list[stage.Box]]]) -> list[Flight]:
+    """Plan once on the encoded clock. A rejected flight reveals its destination
+    normally, so check the newly exposed words before accepting the others."""
+    frames: dict[int, dict[Flight, stage.Box]] = {}
+    blocked: set[Flight] = set()
+
+    # Inspect the complete backdrop only at landing. On the way even a
+    # partly visible label on an uneven ground counts as an obstacle.
+    scene = functools.cache(picture)
+    labels_in = functools.cache(obstacles)
+
+    # The cue selects the element. A later move (including its holder's move)
+    # determines where that element will be on the actual landing frame.
+    landed = []
+    for f in flights:
+        duration = f.end - f.cue
+        if duration < 1 / stage.FPS:
+            landed.append(f)
+            continue
+        last = math.ceil(f.end * stage.FPS)
+        target = next((t for t in texts(scene(last)[0]) if _destination(t, f.dest)), None)
+        if target is None:
+            continue  # hidden, rewritten or no longer a safe endpoint
+        f = replace(f, dest=target)
+        landed.append(f)
+        for i in range(math.ceil(f.start * stage.FPS), last + 1):
+            u = _progress(f.progress(i / stage.FPS), duration)
+            source = f.parked if f.parked is not None and i / stage.FPS < f.cue else f.source
+            plate = _plate(source, f.dest, stage.ease(u))
+            x, y, w, h = plate
+            if x < 0 or y < 0 or x + w > stage.WIDTH or y + h > stage.HEIGHT:
+                blocked.add(f)
+                break
+            frames.setdefault(i, {})[f] = plate
+    # The ordinary drawing includes incoming values that the overlay hides.
+    # A second trip cannot borrow one until its registration frame.
+    for f in landed:
+        if any(other is not f and other.start <= f.start < other.end - stage.EPS
+               and other.end - other.cue >= 1 / stage.FPS and other.dest.key == f.source.key
+               for other in landed):
+            blocked.add(f)
+    while True:
+        rejected: set[Flight] = set()
+        for i, plates in frames.items():
+            active = [f for f in plates if f not in blocked]
+            if not active:
+                continue
+            svg, boxes = scene(i)
+            occupied = list(boxes)
+            for label in labels_in(svg):
+                if any(_destination(label, f.dest) for f in active):
+                    continue
+                hidden = [(a.offset, a.offset + len(a.words)) for f in active
+                          for a in (f.source, f.parked if i / stage.FPS < f.cue else None)
+                          if a is not None and _source(label, a)
+                          and (f.diagram is None or i / stage.FPS < f.cue or _covers(plates[f], a))]
+                occupied.extend(box for index, box in label.ink if not any(lo <= index < hi for lo, hi in hidden))
+            for j, f in enumerate(active):
+                if any(stage._overlaps(plates[f], box) for box in occupied):
+                    rejected.add(f)
+                for other in active[:j]:
+                    if stage._overlaps(plates[f], plates[other]) and not (handoff(f, other) or handoff(other, f)):
+                        rejected.update((f, other))
+        if not rejected:
+            return [f for f in landed if f not in blocked]
+        blocked.update(rejected)
+
+
 @functools.lru_cache(maxsize=256)
-def pairs(before: str, after: str, destinations: frozenset[str] | None = None) -> list[tuple[Text, Text]]:
+def candidates(before: str, after: str, destinations: frozenset[str] | None = None) -> list[tuple[Text, Text]]:
     old, new = texts(before), texts(after)
     out: list[tuple[Text, Text]] = []
     arriving = [b for b in new if not any(a.words == b.words and math.hypot(a.x - b.x, a.y - b.y) < 1 for a in old)]
@@ -492,81 +724,93 @@ def pairs(before: str, after: str, destinations: frozenset[str] | None = None) -
         if len(sources) != 1:
             continue
         source, offset = sources[0]
-        prefix = source.words[:offset]
-        x = source.x + screens.advance(prefix, source.size, source.family, int(source.weight))
+        x = source.origins[offset]
+        ink = tuple((i - offset, box) for i, box in source.ink if offset <= i < offset + len(dest.words))
         colour = next((c for start, end, c in source.runs if start <= offset < end), source.colour)
         if not _flat(colour):
             continue
-        out.append((replace(source, words=dest.words, x=x, colour=colour), dest))
+        out.append((replace(source, words=dest.words, x=x, colour=colour, offset=offset, ink=ink), dest))
     return out
 
 
+@functools.lru_cache(maxsize=256)
+def pairs(before: str, after: str, destinations: frozenset[str] | None = None, *, duration: float = 1.8) -> list[tuple[Text, Text]]:
+    flights = [Flight(a, b, 0, 0, duration, "") for a, b in candidates(before, after, destinations)]
+    return [(f.source, f.dest) for f in clear_flights(flights, lambda i: (after, []))]
+
+
+def _hide(node: ET.Element, label: Text, source: Text) -> None:
+    """Hide a range without changing advances, including syntax spans and their tails."""
+    if label.words == source.words:
+        node.set("opacity", "0")
+        return
+    start, end = source.offset, source.offset + len(source.words)
+    if "data-value" in node.attrib:  # _written omits spaces and positions each glyph
+        for child, i in zip(node, (i for i, ch in enumerate(label.words) if ch != " ")):
+            if start <= i < end:
+                child.set("opacity", "0")
+        return
+
+    offset = 0
+
+    def visit(parent: ET.Element) -> None:
+        nonlocal offset
+        children = list(parent)
+        for previous in [None, *children]:
+            if previous is not None:
+                visit(previous)
+            words = (parent.text if previous is None else previous.tail) or ""
+            lo, hi = max(0, start - offset), min(len(words), end - offset)
+            offset += len(words)
+            if lo >= hi:
+                continue
+            # resvg ignores plain opacity on tspans.
+            hidden = ET.Element("tspan", {"fill-opacity": "0"})
+            hidden.text, hidden.tail = words[lo:hi], words[hi:]
+            if previous is None:
+                parent.text = words[:lo]
+                parent.insert(0, hidden)
+            else:
+                previous.tail = words[:lo]
+                parent.insert(list(parent).index(previous) + 1, hidden)
+    visit(node)
+
+
 def carry(before: str, after: str, canvas: str, u: float, ink: str, *, copy: bool = True,
-          destinations: frozenset[str] | None = None, paper: str = "#ffffff", duration: float = 1.8) -> str:
+          destinations: frozenset[str] | None = None, paper: str = "#ffffff", duration: float = 1.8,
+          planned: Flight | None = None) -> str:
     """Draw each new unambiguous value once, travelling above the current picture."""
     if duration < 1 / stage.FPS:
         return canvas  # no flight: the ordinary reveal has already landed
-    matched = pairs(before, after, destinations)
+    matched = [(planned.source, planned.dest)] if planned else pairs(before, after, destinations, duration=duration)
     if not matched:
         return canvas
     # Keep one encoded frame of the settled copy, then hand over unchanged.
     # This preserves the cue-time landing even when the cue falls between frames.
     if u >= 1 + 1 / (stage.FPS * max(duration, .001)):
         return canvas
-    # A cue between frame boundaries still gets one exactly registered source frame.
-    if 0 <= u < min(1., 1 / (stage.FPS * max(duration, .001))):
-        u = 0.
+    u = _progress(u, duration)
     root = _root(canvas)
     q = stage.ease(u)
-    def placement(a: Text, b: Text) -> tuple[float, float, float]:
-        return (a.x + (b.x - a.x) * q,
-                (1 - q) ** 2 * a.y + 2 * q * (1 - q) * (min(a.y, b.y) - stage.ARC * math.hypot(b.x - a.x, b.y - a.y)) + q * q * b.y,
-                a.size + (b.size - a.size) * q)
-
-    for node, text in _texts(root, min_opacity=0.001, visible=False):
-        if any(text.words == b.words and ((b.key and text.key == b.key) or math.hypot(text.x - b.x, text.y - b.y) < 1)
-               for _, b in matched):
+    for node, text in _texts(root, min_opacity=.001, visible=False):
+        if any(_destination(text, b) for _, b in matched):
             node.set("opacity", "0")
-        for source, dest in matched:
-            x, y, size = placement(source, dest)
-            width = screens.advance(dest.words, size, source.family, int(source.weight))
-            source_width = screens.advance(source.words, source.size, source.family, int(source.weight))
-            touching = (x - 3 < source.x + source_width and x + width + 3 > source.x and
-                        y - size < source.y + source.size * .25 and y + size * .25 > source.y - source.size)
-            if copy and not touching:
-                continue  # restore a retained source once the departing plate clears it
-            if text.key != source.key:
-                continue
-            if source.words not in text.words or abs(text.y - source.y) > 1:
-                continue
-            if text.words == source.words:
-                node.set("opacity", "0")
-                continue
-            for piece in list(node.iter()):
-                if piece.text is not None and source.words in piece.text:
-                    prefix, suffix = piece.text.split(source.words, 1)
-                    piece.text = prefix
-                    hidden = ET.Element("tspan", {"opacity": "0"})
-                    hidden.text, hidden.tail = source.words, suffix
-                    piece.insert(0, hidden)
-    # Hidden incoming text may not be in _texts yet. Suppress it by its exact content;
-    # an already visible source remains a source (copying a value does not delete it).
-    for node in root.iter():
-        if node.tag.rsplit("}", 1)[-1] == "text" and node.get("opacity") != "0":
-            value = "".join(node.itertext())
-            if any(value == b.words for _, b in matched):
-                current = next((t for n, t in _texts(root) if n is node), None)
-                if current is None:
-                    node.set("opacity", "0")
+        for a, b in matched:
+            if _source(text, a) and (not copy or _covers(_plate(a, b, q), a)):
+                _hide(node, text, a)
+        if planned and planned.parked and not copy and _source(text, planned.parked):
+            _hide(node, text, planned.parked)
+    if planned and planned.parked and not copy:
+        matched = [(planned.parked, planned.dest)]
     overlay = []
     for a, b in matched:
-        x, y, size = placement(a, b)
+        x, y, size = _placement(a, b, q)
         family = a.family if q < .8 else b.family
         weight = str(round(int(a.weight) + (int(b.weight) - int(a.weight)) * q))
         background, colour, alpha = _look(a, b, u, duration, ink, paper)
-        width = screens.advance(b.words, size, family, int(weight))
-        overlay.append(f'<rect data-carry-plate="" x="{x - 3:.3f}" y="{y - size:.3f}" width="{width + 6:.3f}" '
-                       f'height="{size * 1.25:.3f}" fill="{background}"/>')
+        left, top, width, height = _plate(a, b, q)
+        overlay.append(f'<rect data-carry-plate="" x="{left:.3f}" y="{top:.3f}" width="{width:.3f}" '
+                       f'height="{height:.3f}" fill="{background}"/>')
         opacity = f' opacity="{alpha:.6f}"' if alpha < 1 else ''
         overlay.append(f'<text data-carry="" x="{x:.3f}" y="{y:.3f}" font-family="{escape(family)}" '
                        f'font-size="{size:.3f}" font-weight="{weight}" fill="{colour}"{opacity}>{escape(b.words)}</text>')
@@ -579,12 +823,14 @@ def carry(before: str, after: str, canvas: str, u: float, ink: str, *, copy: boo
 
 def rewrite(before: str, after: str, u: float, canvas: str | None = None) -> str:
     """Keep matching glyphs when an existing stage label or field is replaced."""
-    old = tuple(t for _, t in _texts(_root(before), min_opacity=0.001, visible=False))
+    old = tuple(t for _, t in _texts(_root(before), min_opacity=0.001, visible=False) if not t.turned)
     root = _root(canvas if canvas is not None else after)
     targets = {t.key: t for _, t in _texts(_root(after), min_opacity=0.001, visible=False)}
     changed = False
     for node, current in _texts(root, min_opacity=0.001, visible=False):
         b = targets.get(current.key, current)
+        if b.turned or current.turned:
+            continue
         candidates = [a for a in old if a.key == b.key and a.family == b.family and abs(a.y - b.y) < 1
                       and abs(a.size - b.size) < 1 and abs(a.x - b.x) < max(a.size * len(a.words), b.size * len(b.words)) / 2]
         if len(candidates) != 1 or candidates[0].words == b.words:

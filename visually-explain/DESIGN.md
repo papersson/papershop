@@ -431,8 +431,9 @@ turns.
   the ring; a part that is not text keeps the stage's own close ring, exactly as without the way: a line in the accent under the text pointed
   at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
   said of a part (its pill or its label), a window's field (a part taller than two lines of its type, a grid, is
-  not text), a marked code line's typed text in place of its band (a line is the least of code a sentence can
-  point at; a token inside one is not a direction). Each line is as wide as the words shown at that moment (the
+  not text), a marked code line's typed text. Films with a floor of at least 48 px underline marked
+  code by default. Lower floors keep the band unless the film selects `underline`. A line keeps its band
+  until it has visible typed characters. A direction can mark a line of code as a whole. Each line is as wide as the words shown at that moment (the
   value said, "owl" of "owl 7"; a field's value, not its box) and in the accent moved until it keeps 3:1 on what is behind it. A
   block in a window (a grid, a note) keeps its ring too. With either way, a mark ends with its sentence as a point
   does, and pointed text is drawn whole from its pointing's first frame, so its words never dip. Under `strong` a
@@ -646,8 +647,9 @@ journey, even to zero at an immediate deadline, rather than exposing a hidden pa
 narration. Automatic layout moves in a rest keep that rest's existing safe window, so they cannot
 extend backward under a card. `slowly` doubles preferred figure travel time before these constraints.
 Shared copies start on the reveal cue and use the sentence's remaining room. A shared value across a
-seam holds at its source until its distance-paced departure, landing as the next view arrives. Easing remains
-monotonic smootherstep; the path remains the existing arc, with no spring.
+seam holds at its source until its distance-paced departure, landing as the next view arrives. The usual path is an arc with
+monotonic smootherstep easing. When an inline token heads left over its prefix to a row at
+least three type sizes lower, it leaves vertically and crosses in the middle of the descent.
 
 A shared copy begins with its source's ink, type and immediate background, including a translucent
 code-line highlight. Its small opaque plate and ink morph to the ground look within the first fifth
@@ -659,7 +661,24 @@ Endpoint text keeps its effective opacity and uses the figure parser's font-weig
 Filled shapes supply occlusion and flat backdrops, including circles, ellipses, polygons, polylines
 and straight-edged paths. A carry is declined if coverage or a uniform backdrop cannot be proved
 (including gradients, patterns, images, filters and unresolved curves); its destination reveals
-normally. Flights are compressed to the incoming view's remaining lifetime. With no room, reveals
+normally. The code underline is part of the mark and does not change the backdrop.
+The cue selects the elements. Stage labels keep their identity within each actor and view
+when another actor enters. The landing frame supplies the destination's position, type,
+colour, opacity and background. A missing or hidden destination cancels the trip.
+The plate must stay inside the picture on every encoded frame and clear the visible ink
+in each camera view. HarfBuzz shapes anchored labels in the bundled fonts. A label with
+a later write uses its individually placed letters. Each glyph counts where it is drawn,
+including quarter-turned labels and later reveals. Moving boxes count even when they follow
+a moving slot.
+
+Shows and seams share one clock. When both propose the same copy, the seam holds the old
+source through the gap and the show takes over at the cue. A value still in transit cannot
+start another trip. Successive legs can share one handoff frame. If separate plates overlap,
+both copies fall back to ordinary reveals and the check repeats with the exposed words.
+Paths may cross at different times. Only the source element hides its departing token.
+The token keeps its space in the line, including in lint's measurements. A retained source
+regains its ink when the plate clears it.
+Flights are compressed to the incoming view's remaining lifetime. With no room, reveals
 and carries land directly at the cue without a flight. Contrast below 3:1 inside the bounded
 polarity fade-through is intentional.
 
@@ -1242,7 +1261,7 @@ Every numbered rule of the eight principles in the owner's taste lives in `visua
 | 1.3 | One change at a time, and text too arrives one piece at a time. | the stage (part) | Parser caps directions per sentence (`story.parse_chapter`, `story.MOST_CHANGES = 2`, `story.FIGURE_CHANGES = 3`) and stage reveals pieces and typed text gradually (`stage._pieces`, `stage._type`, `stage._screen` `stage.TYPE_FIELD`, `pictures/figure.py` `_written`), but does not stagger two directions placed on the same cue word. Tests: `test_story.py::test_refuses_a_third_change`, `test_legible.py::test_pieces_arrive_one_at_a_time_each_with_its_word`, `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_screens.py::test_the_window_shows_its_real_labels_and_what_was_typed`. Also: `chapter.md`. |
 | 1.4 | Leading the eye wins over real content. | a writer's prompt | `plan.md` |
 | 1.5 | There are many ways to light a thing and many ways to fade the rest, and a film picks from the collection of good ones. | the stage | `story.WAYS`, `story.Plan.ways`, `cast.Look.ways`, `make.make(..., ways=...)` (`strong`, `underline` on the `E` line). Tests: `test_ways.py::test_the_parser_reads_the_ways_refuses_an_unknown_one_and_writes_them_back`, `test_ways.py::test_make_keeps_the_ways_through_redo_and_render`. |
-| 1.6 | The light goes on the thing itself, or on a thin line attached to it: an underline for words, a close ring hugging a drawn part; nothing loose is added round or behind it. | the stage (part) | Stage draws a close ring on parts and window fields (`stage._member`, `stage._screen`, `stage.RING`, `stage.SCREEN_RING`) and underlines words under `underline` (`stage._underline`, `stage._label_line`), but puts a translucent band behind a marked code line (`stage._code`) when `underline` is not enabled. Tests: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere`, `test_ways.py::test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_ring`. |
+| 1.6 | The light goes on the thing itself, or on a thin line attached to it: an underline for words, a close ring hugging a drawn part; nothing loose is added round or behind it. | the stage (part) | Stage draws a close ring on parts and window fields (`stage._member`, `stage._screen`, `stage.RING`, `stage.SCREEN_RING`) and underlines words under `underline` (`stage._underline`, `stage._label_line`), and marks typed code with an underline by default at floors of 48 px or more (`stage._code`). Blank lines and lower floors without `underline` keep the band. Tests: `test_ways.py::test_current_films_mark_code_under_the_typed_words_by_default`, `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere`, `test_ways.py::test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_ring`. |
 | 1.7 | Words the sentence is not about are pushed far back; drawn things keep their strength. | the stage (part) | Stage pushes unlit words to a sixth (`stage._held`, `stage.STRONG_TEXT = 0.17`, `stage._code`) and veils dark windows (`stage.veils`, `stage.STRONG_FILL = 0.33`) while drawings stay at `cast.Look.quiet` only when `strong` is in `cast.Look.ways`; without `strong`, words and drawings dim equally to `cast.Look.quiet`. Tests: `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`, `test_ways.py::test_a_pointed_field_on_a_dark_ground_is_at_full_strength_and_the_rest_of_its_window_held_back`. |
 | 1.8 | Motion that leads the eye happens once, quickly, where the thing is. | the stage | `stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.ease`, `stage.light`, `stage._drawn`; single in-place transition with no looping or sliding pointer. Test: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere` (no test directly pins the 0.35 s cap). |
 | 1.9 | Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts") | a writer's prompt | `plan.md`, `chapter.md` (for now) |
@@ -1270,7 +1289,7 @@ Every numbered rule of the eight principles in the owner's taste lives in `visua
 | 5.5 | Motion is smooth and keeps identity: things transform rather than being swapped like slides. | the stage | `stage.ease`, `stage.place` (eased arcs), `stage.shifts` (pose morphs on one base drawing), `cast.parse_drawing` (all poses share one base drawing), `pictures/figure.py` (`_arc`, `_fold`). Tests: `test_stage.py::test_each_change_lands_on_its_word`, `test_cast.py::test_svg_shifts_each_part_about_its_pivot_in_the_films_colours`, `test_figure.py::test_a_figure_comes_and_goes_in_the_rest_between_beats_without_a_jump`. |
 | 5.6 | When one thing asks and another replies, both directions are drawn: the reply comes back as an arrow, as the question went out. | a writer's prompt | `chapter.md` |
 | 5.7 | Diagrams, not characters: the picture is drawn the way a lecturer draws on a board — boxes, arrows, labels and the structure itself, plain on purpose; no characters and no objects standing beside the idea (a tag, a grinder, a pointing hand). Clean vector on the dark ground, not a sketched marker look; a familiar thing keeps its familiar shape where that shape is the idea. | a writer's prompt | `plan.md`, `drawing.md`, `figure.md` (for now) |
-| 5.8 | Patrik currently leans toward carrying the same visible value into its next place, rather than fading between copies (p50, p61). | the stage (part) | `pictures/continuity.py` (`pairs`, `carry`), `pictures/figure.py` (`draw`, `seam`): unique code-styled values and literals carry across a reveal or a figure/stage seam, including a literal inside code and settled matching-letter text. Repeated prose labels and ambiguous values are not guessed. Tests: `test_motion.py::test_shared_value_can_start_from_text_that_a_later_sentence_writes`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_motion.py::test_shared_value_returns_from_a_figure_to_the_stage`, `test_motion.py::test_overlapping_reveals_each_carry_only_their_own_destination`. |
+| 5.8 | Patrik currently leans toward carrying the same visible value into its next place, rather than fading between copies (p50, p61). | the stage (part) | `pictures/continuity.py` (`candidates`, `clear_flights`, `carry`), `pictures/figure.py` (`draw`, `seam`): unique code-styled values and literals carry across a reveal or a figure/stage seam, including a literal inside code and settled matching-letter text. Ambiguous values, repeated prose labels and copies that would collide on screen reveal in place. Tests: `test_motion.py::test_shared_value_can_start_from_text_that_a_later_sentence_writes`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_motion.py::test_shared_value_returns_from_a_figure_to_the_stage`, `test_motion.py::test_overlapping_reveals_each_carry_only_their_own_destination`. |
 | 5.9 | Patrik currently leans toward a container growing into the view of its contents, with its words staying their own size (p51, p62). | the stage (part) | `figure.container`, `figure.moved`, `figure.matrices`, `pictures/figure.py` (`_moves`, `draw`): moving a plain rectangular container to a larger place grows width and height independently and preserves text metrics. Test: `test_motion.py::test_container_grows_in_two_dimensions_without_scaling_its_words`. |
 | 5.10 | Patrik currently leans toward keeping matching letters visible when text changes; only the changed letters leave and arrive (p52, p63). | the stage (part) | `pictures/figure.py` `_written` matches figure letters; `stage._frame_base` and `pictures/continuity.py` `rewrite` match replacement stage values and fields. Initial field entry still types. Tests: `test_motion.py::test_matching_letters_survive_stage_value_replacement`, `test_motion.py::test_replaced_field_keeps_its_letters_and_does_not_resume_typing`, `test_figure.py::test_what_a_figure_looks_like_at_its_moments`. |
 | 5.11 | Patrik currently leans toward easing into and out of a move, including an entrance from outside the stage (p53, p64). | the stage | `stage.ease`, `stage.place`, `pictures/figure.py` `_arc`: symmetric quintic smootherstep. Test: `test_motion.py::test_ease_gathers_speed_and_slows_even_when_entering_offstage`. |

@@ -130,7 +130,34 @@ def _walk(svg: str, accent: set[str] | None = None) -> tuple[list[TextEntry], li
     rings: list[RingEntry] = []
     frame: stage.Box = (0.0, 0.0, float(WIDTH), float(HEIGHT))
 
-    def walk(el: ET.Element, m: Affine, sw: float, stroke: str | None, op: float, view: stage.Box | None) -> None:
+    def visible_text(el: ET.Element, fill: str) -> tuple[str, int, int, int]:
+        # Transparent spans still advance the pen and count towards the anchor.
+        parts: list[str] = []
+        first = last = pen = 0
+
+        def add(text: str | None, visible: bool) -> None:
+            nonlocal first, last, pen
+            if text is not None and text != "":
+                if visible:
+                    if not parts:
+                        first = pen
+                    parts.append(text)
+                    last = pen + len(text)
+                pen += len(text)
+
+        def visit(node: ET.Element, inherited: str) -> None:
+            own = node.get("fill-opacity", inherited)
+            visible = float(own.removesuffix("%")) > 0
+            add(node.text, visible)
+            for child in node:
+                visit(child, own)
+                add(child.tail, visible)
+
+        visit(el, fill)
+        return "".join(parts), first, last, pen
+
+    def walk(el: ET.Element, m: Affine, sw: float, stroke: str | None, op: float, view: stage.Box | None,
+             fill: str = "1") -> None:
         vb = el.get("viewBox")
         if vb is not None and vb:  # the frame, or one half of a split: its own view of the stage
             x, y, w, h = (float(el.get(a, "0")) for a in ("x", "y", "width", "height"))
@@ -145,13 +172,17 @@ def _walk(svg: str, accent: set[str] | None = None) -> tuple[list[TextEntry], li
         tag = el.tag.rpartition("}")[2]
         k = math.sqrt(abs(m[0] * m[3] - m[1] * m[2]))
         if tag == "text":
-            content = "".join(el.itertext())
+            content, first, last, count = visible_text(el, fill)
+            if not content:
+                return
             f = float(el.get("font-size", "16")) * k
             x, y = float(el.get("x", "0")), float(el.get("y", "0"))
             x, y = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
-            w = len(content) * 0.6 * f
+            anchor = {"middle": .5, "end": 1.}.get(el.get("text-anchor", "start"), 0.)
+            x += (first - anchor * count) * 0.6 * f
+            w = (last - first) * 0.6 * f
             if op > 0.05:
-                texts.append((content, x - w / 2 if el.get("text-anchor") == "middle" else x, y - 0.72 * f, w, 0.8 * f, f, op))
+                texts.append((content, x, y - 0.72 * f, w, 0.8 * f, f, op))
             return
         if tag in ("rect", "ellipse", "path", "polygon", "polyline", "line", "circle") and stroke not in (None, "none") \
                 and op > 0.05 and float(el.get("stroke-opacity", "1")) > 0.5:
@@ -163,7 +194,7 @@ def _walk(svg: str, accent: set[str] | None = None) -> tuple[list[TextEntry], li
             rings.append(((x - half, y - half, float(el.get("width") or "0") * k + 2 * half, float(el.get("height") or "0") * k + 2 * half),
                           op, view if view is not None else frame))
         for c in el:
-            walk(c, m, sw, stroke, op, view)
+            walk(c, m, sw, stroke, op, view, el.get("fill-opacity", fill))
 
     walk(ET.fromstring(svg), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 1.0, None, 1.0, None)
     return texts, strokes, rings
