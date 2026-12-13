@@ -1,7 +1,6 @@
 """Low-level subprocess, file-staging, and markdown card helpers for `film/final.py`."""
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import re
@@ -269,15 +268,21 @@ def make_sheet(film_dir: Path, out: Path) -> bool:
     return False
 
 
-def archive_path(out_dir: Path, src: Path, prefix: str) -> Path:
-    """Move `src` to the next free `DIR/.failed/<prefix>-<n>` without deleting anything."""
+def archive_path(out_dir: Path, src: Path, prefix: str, *, keep: tuple[str, ...] = ()) -> Path:
+    """Archive a failed task, optionally leaving completed inputs in place for retries."""
     failed = out_dir / ".failed"
     failed.mkdir(parents=True, exist_ok=True)
     index = 1
     while (failed / f"{prefix}-{index}").exists() or (failed / f"{prefix}-{index}").is_symlink():
         index += 1
     dest = failed / f"{prefix}-{index}"
-    shutil.move(str(src), str(dest))
+    if keep:
+        dest.mkdir()
+        for item in src.iterdir():
+            if item.name not in keep:
+                item.rename(dest / item.name)
+    else:
+        shutil.move(str(src), str(dest))
     return dest
 
 
@@ -510,18 +515,6 @@ def record_pick(out_dir: Path, pick: str, note: str | None, stamp: str, writer: 
     _append_entry(out_dir / "pick.md", "", block, blank_line=True)
 
 
-def parse_comparison(text: str) -> str:
-    """Require one exact verdict and a brief explanation."""
-    lines = text.splitlines()
-    verdict = re.fullmatch(r"Better: (1|2|same)", lines[0]) if lines else None
-    if not verdict:
-        raise ValueError("line 1 must be Better: 1, Better: 2 or Better: same")
-    reason = "\n".join(lines[1:]).strip()
-    if not reason or len(reason) > 600 or re.search(r"^\s*better\s*:", reason, re.I | re.M):
-        raise ValueError("give one reason of up to 600 characters without another verdict")
-    return str(verdict[1])
-
-
 def parse_notes(text: str) -> int:
     """Count validated director notes (zero means pass)."""
     return len(numbered_notes(text))
@@ -634,13 +627,18 @@ def round_paths(final_dir: Path) -> list[tuple[int, Path]]:
 
 
 def render_marker(path: Path) -> str | None:
-    """Return a pending id, "his" for a citation, an empty string for a plain render, or None for no valid marker."""
+    marker = _render_info(path)
+    return marker[0] if marker else None
+
+
+def _render_info(path: Path) -> tuple[str, int | None] | None:
+    """Read the note identity and any explicit writer limit from a completed render."""
     if not stat.S_ISREG(_mode(path)):
         return None
     match = re.fullmatch(
         r"(?:[0-9]+(?:\.[0-9]+)? s|unknown) "
         r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"
-        r"(?: note:([a-f0-9]{32}|his))?\n?", read_utf8(path),
+        r"(?: rounds:([1-9][0-9]{0,5}))?(?: note:([a-f0-9]{32}|his))?\n?", read_utf8(path),
     )
     if not match:
         return None
@@ -648,7 +646,7 @@ def render_marker(path: Path) -> str | None:
         datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%SZ")
     except ValueError:
         return None
-    return str(match[2] or "")
+    return str(match[3] or ""), int(match[2]) if match[2] else None
 
 
 def readable_video(film: Path) -> bool:
@@ -662,93 +660,24 @@ def readable_video(film: Path) -> bool:
         raise OSError(f"cannot open {one_line(str(video))}: {exc}") from None
 
 
-def comparison_source(folder: Path) -> Path:
-    """Resolve the publication path recorded when staging the writer's snapshot."""
-    path = folder / "previous/source.txt"
-    name = read_utf8(path).strip() if check_path(path) else ""
-    if not re.fullmatch(r"round[1-9]\d{0,5}|sketch-[abc]", name) or name == folder.name:
-        raise SystemExit(f"film: missing or invalid source in {path}")
-    root = folder.parent.parent if name.startswith("sketch-") else folder.parent
-    return root / name / "film"
-
-
-def film_digest(video: Path) -> str:
-    with video.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-@dataclass(frozen=True)
-class Comparison:
-    winner: Path
-    wins: int
-    rewrite_digest: str
-
-
-def comparison_choice(folder: Path) -> Comparison | None:
-    """Verify a saved pair against the films before using either outcome."""
-    path = folder / "comparison.txt"
-    if not check_path(path):
-        return None
-    text = read_utf8(path)
-    if "Keep:" not in text:
-        return None
-    match = re.fullmatch(
-        r"Better: (1|2|same)\nBetter: (1|2|same)\n"
-        r"Source SHA256: ([0-9a-f]{64})\nRewrite SHA256: ([0-9a-f]{64})\nKeep: (\S+)\n?", text,
-    )
-    if not match:
-        raise SystemExit(f"film: invalid decision in {path}")
-    wins = int(match[1] == "2") + int(match[2] == "1")
-    previous = folder / "previous"
-    check_path(previous, directory=True)
-    source = comparison_source(folder)
-    rewrite = folder / "film"
-    winner = rewrite if wins == 2 else source
-    if winner.parent.name != match[5]:
-        raise SystemExit(f"film: inconsistent decision in {path}")
-    for film, digest, required in (
-        (source, match[3], winner == source),
-        (previous / "film", match[3], winner == source),
-        (rewrite, match[4], winner == rewrite),
-    ):
-        video = film / "film.mp4"
-        check_path(film.parent, directory=True)
-        check_path(film, directory=True)
-        if not check_path(video) and not required:
-            continue
-        if not readable_video(film) or film_digest(video) != digest:
-            raise SystemExit(f"film: cannot match {video} to {path}")
-    return Comparison(winner, wins, match[4])
-
-
-def active_render(folder: Path, published: Path | None) -> str | None:
-    """Skip a rejected rewrite when its source is already published."""
-    decision = comparison_choice(folder)
-    if decision:
-        return None if decision.winner == published else ""
-    return render_marker(folder / "rendered.txt")
-
-
 def newest_cut(
     out_dir: Path, pick: str, rounds: Sequence[tuple[int, Path]], published: Path | None,
-) -> tuple[int, Path, Path, str | None, Comparison | None]:
+) -> tuple[int, Path, Path, str | None, int | None]:
     """Choose the newest completed writer round, including pre-marker publications."""
     unmarked_video = False
     for number, folder in rounds:
         film = folder / "film"
-        # A complete decision identifies the render even if its marker was lost.
-        decision = comparison_choice(folder)
-        if decision:
-            return number, film, folder / "sheet.png", "", decision
-        note_id = render_marker(folder / "rendered.txt")
+        note_id, limit = _render_info(folder / "rendered.txt") or (None, None)
         if note_id is not None or film == published:
             if readable_video(film):
-                return number, film, folder / "sheet.png", note_id, None
+                return number, film, folder / "sheet.png", note_id, limit
             if published is not None or note_id not in (None, ""):
                 raise SystemExit(f"resume: missing or empty cut at {film / 'film.mp4'}")
         elif published is None and stat.S_ISDIR(_mode(film)) and stat.S_ISREG(_mode(film / "film.mp4")):
             unmarked_video = True
-    if unmarked_video and not any(_mode(folder / "rendered.txt") for _, folder in rounds):
+    if unmarked_video and not any(
+        _mode(folder / name) for _, folder in rounds for name in ("rendered.txt", "reviewed.txt")
+    ):
         raise SystemExit(
             "resume: this run predates render markers; add roundN/rendered.txt to finished rounds or move final/ away"
         )

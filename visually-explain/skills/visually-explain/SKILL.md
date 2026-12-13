@@ -54,7 +54,7 @@ cat DIR/final/final.txt
 cat DIR/final/teach-back.md
 ```
 
-The pick supplies the spine. GPT directs and writes by default. A rewrite answering your note becomes the new baseline, including when the director cites a note in `his-notes.md` by starting a numbered item with `[His note]`. For rewrites based on director feedback alone, GPT and Gemini watch with sound and compare the rewrite with its source in both orders, keeping the source unless the rewrite wins twice. Otherwise the loop stops when the director has no notes or reaches the backstop of three writer rounds. Flag any unanswered notes at the cap. Choose roles independently with `--writer` and `--director`. Claude can write, but as director it sees only sheets and cannot do teach-back.
+The pick supplies the spine. GPT directs and writes by default. A rewrite answering your note becomes the new baseline, including when the director cites a note in `his-notes.md` by starting a numbered item with `[His note]`. The director reviews each cut on its own. If a rewrite based on director feedback alone draws as many must-fix notes as it answered or more, the loop stops and keeps the earlier cut. The loop also stops at zero notes or after three writer rounds by default. Flag any unanswered notes at the cap. Choose roles independently with `--writer` and `--director`. Claude can write, but as director it sees only sheets and cannot do teach-back.
 
 Tell the person the film is ready and give them **the MP4 named in final.txt**. A fresh instance of the director model watches only the film and retells it in three sentences. Compare that retelling with the intended takeaway in the report. Say briefly what landed and what the viewer missed.
 
