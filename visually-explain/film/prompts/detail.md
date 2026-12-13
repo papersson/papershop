@@ -35,7 +35,7 @@ Strict bar for writing a note:
 - Name a moment where someone watching once would misunderstand, lose the thread, or be visibly
   distracted. Say what they would miss or what would distract them. A citation alone is insufficient.
 - Every note MUST cite the exact item or fault it breaks: `His note`, `TASTE <id>`, `Premise`, or
-  `GLOSSARY <id>`. Put the citation in brackets immediately after the number, for example
+  `GLOSSARY <id>`. Put the citation in brackets immediately after the number, like this:
   `1. [Premise] 00:05 — ...`. Use `[His note]` only when citing a note Patrik supplied above.
 - Do NOT write notes from your own taste or preferences that are not in one of those four sources.
 - **Problems and moments, never solutions:** name the exact moment and what breaks the cited item
