@@ -456,6 +456,17 @@ def test_a_source_must_be_visible_in_its_view_and_clip(wrapper):
     assert 'data-carry=""' not in continuity.carry(wrapper.format(source), after, after, .5, '#fff')
 
 
+def test_centred_replacement_keeps_thin_space_cell_width():
+    before = '<text x="300" y="500" text-anchor="middle" font-family="Geist Mono" font-size="40">3\u2009→ 1</text>'
+    after = before.replace("→ 1", "→ 2")
+    # Five 24 px cells, including the thin space. The arrow stays on the centre cell.
+    for u in (.1, .5, .9):
+        root = xml(continuity.rewrite(before, after, u))
+        positions = {n.text: float(n.get("x")) for n in root.iter() if "data-match" in n.attrib}
+        assert positions["3"] == 240
+        assert positions["→"] == 288
+
+
 def test_replacement_glyphs_keep_nested_viewports_opacity_and_clipping():
     before = '''<svg width="1920" height="1080" viewBox="0 0 1920 1080">
       <svg x="0" y="540" width="1920" height="540" viewBox="-180 365 960 270">

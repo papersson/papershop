@@ -456,7 +456,7 @@ def _read_texts(root: ET.Element, min_opacity: float, *, visible: bool) -> list[
                 layout = _written_layout(n, words, family, normal_weight, size)
             else:
                 anchor = n
-                layout = _shape(words, family, normal_weight)
+                layout = _layout(words, family, normal_weight)
             width = layout.width * size
             x = _length(anchor, "x") + _length(anchor, "dx") - figure.ANCHOR.get(style.get("text-anchor", "start"), 0) * width
             y = _length(anchor, "y") + _length(anchor, "dy")
@@ -532,7 +532,7 @@ def _plate(a: Text, b: Text, q: float) -> stage.Box:
     x, y, size = _placement(a, b, q)
     family = a.family if q < .8 else b.family
     weight = round(int(a.weight) + (int(b.weight) - int(a.weight)) * q)
-    return x - 3, y - size, _shape(b.words, family, weight).width * size + 6, 1.25 * size
+    return x - 3, y - size, screens.advance(b.words, size, family, weight) + 6, 1.25 * size
 
 
 @functools.cache
@@ -548,33 +548,32 @@ class _Layout:
 
 
 @functools.lru_cache(maxsize=4096)
-def _shape(words: str, family: str, weight: int) -> _Layout:
-    """Use one shaping pass for the anchor, token positions and glyph ink, in ems."""
+def _glyph_ink(ch: str, family: str, weight: int) -> tuple[stage.Box, ...]:
+    """HarfBuzz supplies ink relative to the renderer's origin, in ems."""
     weights = screens.WEIGHTS if family == "Geist" else {400: "GeistMono-Regular.otf", 500: "GeistMono-Medium.otf"}
     font = _font(weights[min(weights, key=lambda w: abs(w - weight))])
     buf = hb.Buffer()
-    buf.add_str(words)
+    buf.add_str(ch)
     buf.guess_segment_properties()
     hb.shape(font, buf)
     em = font.face.upem
-    pen = 0
-    origins: dict[int, float] = {}
     ink = []
     for glyph, pos in zip(buf.glyph_infos, buf.glyph_positions):
-        origins.setdefault(glyph.cluster, pen / em)
         ext = font.get_glyph_extents(glyph.codepoint)
         if ext and ext.width and ext.height:
-            x = pen + pos.x_offset + ext.x_bearing
+            x = pos.x_offset + ext.x_bearing
             y = -pos.y_offset - ext.y_bearing
-            ink.append((glyph.cluster, (x / em, y / em, ext.width / em, -ext.height / em)))
-        pen += pos.x_advance
-    # Ligatures share the origin of their cluster.
-    offsets = []
-    origin = 0.
-    for i in range(len(words)):
-        origin = origins.get(i, origin)
-        offsets.append(origin)
-    return _Layout(pen / em, tuple(offsets), tuple(ink))
+            ink.append((x / em, y / em, ext.width / em, -ext.height / em))
+    return tuple(ink)
+
+
+@functools.lru_cache(maxsize=4096)
+def _layout(words: str, family: str, weight: int) -> _Layout:
+    """Anchor and place replacement glyphs with the same prefix widths, in ems."""
+    offsets = tuple(screens.advance(words[:i], 1., family, weight) for i in range(len(words) + 1))
+    ink = tuple((i, (offsets[i] + x, y, w, h)) for i, ch in enumerate(words)
+                for x, y, w, h in _glyph_ink(ch, family, weight))
+    return _Layout(offsets[-1], offsets[:-1], ink)
 
 
 def _written_layout(node: ET.Element, words: str, family: str, weight: int, size: float) -> _Layout:
@@ -585,16 +584,15 @@ def _written_layout(node: ET.Element, words: str, family: str, weight: int, size
     ink = []
     pen = 0.
     for i, ch in enumerate(words):
-        glyph = _shape(ch, family, weight)
         if ch != " ":
             child = next(children, None)
             if child is None:
                 raise ValueError("missing written letter")
             pen = (_length(child, "x") - first) / size
             if _length(child, "opacity", "1") > 0:
-                ink.extend((i, (pen + x, y, w, h)) for _, (x, y, w, h) in glyph.ink)
+                ink.extend((i, (pen + x, y, w, h)) for x, y, w, h in _glyph_ink(ch, family, weight))
         origins.append(pen)
-        pen += glyph.width
+        pen += screens.advance(ch, 1., family, weight)
     return _Layout(pen, tuple(origins), tuple(ink))
 
 
@@ -838,8 +836,7 @@ def rewrite(before: str, after: str, u: float, canvas: str | None = None) -> str
         a = candidates[0]
         changed = True
         letters: list[tuple[str, float, float]] = []
-        xa = [a.x + screens.advance(a.words[:i], a.size, a.family, int(a.weight)) for i in range(len(a.words))]
-        xb = [b.x + screens.advance(b.words[:i], b.size, b.family, int(b.weight)) for i in range(len(b.words))]
+        xa, xb = a.origins, b.origins
         for op, i, j, k, l in difflib.SequenceMatcher(None, a.words, b.words, autojunk=False).get_opcodes():
             if op == "equal":
                 letters.extend((b.words[k + d], xa[i + d] + (xb[k + d] - xa[i + d]) * stage.ease(u), 1.0) for d in range(j - i))
