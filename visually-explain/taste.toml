@@ -53,7 +53,7 @@ principle = "Lead the eye"
 rule = "The light goes on the thing itself, or on a thin line attached to it: an underline for words, a close ring hugging a drawn part; nothing loose is added round or behind it."
 home = "stage"
 covers = "part"
-where = "Stage draws a close ring on parts and window fields (`stage._member`, `stage._screen`, `stage.RING`, `stage.SCREEN_RING`) and underlines words under `underline` (`stage._underline`, `stage._label_line`), but puts a translucent band behind a marked code line (`stage._code`) when `underline` is not enabled. Tests: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere`, `test_ways.py::test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_ring`."
+where = "Stage draws a close ring on parts and window fields (`stage._member`, `stage._screen`, `stage.RING`, `stage.SCREEN_RING`) and underlines words under `underline` (`stage._underline`, `stage._label_line`), and marks typed code with an underline by default at floors of 48 px or more (`stage._code`). Blank lines and lower floors without `underline` keep the band. Tests: `test_ways.py::test_current_films_mark_code_under_the_typed_words_by_default`, `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere`, `test_ways.py::test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_ring`."
 
 [[rule]]
 id = "1.7"
@@ -289,7 +289,7 @@ principle = "The picture is the explanation"
 rule = "Patrik currently leans toward carrying the same visible value into its next place, rather than fading between copies (p50, p61)."
 home = "stage"
 covers = "part"
-where = "`pictures/continuity.py` (`pairs`, `carry`), `pictures/figure.py` (`draw`, `seam`): unique code-styled values and literals carry across a reveal or a figure/stage seam, including a literal inside code and settled matching-letter text. Repeated prose labels and ambiguous values are not guessed. Tests: `test_motion.py::test_shared_value_can_start_from_text_that_a_later_sentence_writes`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_motion.py::test_shared_value_returns_from_a_figure_to_the_stage`, `test_motion.py::test_overlapping_reveals_each_carry_only_their_own_destination`."
+where = "`pictures/continuity.py` (`candidates`, `clear_flights`, `carry`), `pictures/figure.py` (`draw`, `seam`): unique code-styled values and literals carry across a reveal or a figure/stage seam, including a literal inside code and settled matching-letter text. Ambiguous values, repeated prose labels and copies that would collide on screen reveal in place. Tests: `test_motion.py::test_shared_value_can_start_from_text_that_a_later_sentence_writes`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_motion.py::test_shared_value_returns_from_a_figure_to_the_stage`, `test_motion.py::test_overlapping_reveals_each_carry_only_their_own_destination`."
 
 [[rule]]
 id = "5.9"

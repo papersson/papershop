@@ -5,6 +5,7 @@ description = "A narrated explainer film from one sentence"
 requires-python = "==3.12.*"
 dependencies = [
   "numpy==2.3.5",
+  "uharfbuzz==0.53.3",  # glyph ink bounds for moving text
   # The voice: Kokoro through onnxruntime, with misaki turning text into the sounds to speak.
   "onnxruntime==1.23.2",
   "misaki[en]==0.9.4",

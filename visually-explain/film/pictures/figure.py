@@ -93,6 +93,8 @@ class Event:
     t1: float
     direction: InDiagram
     sentence: int
+    reveal_only: bool = False  # a blocked show must not retry at fade speed
+    fade_end: float | None = None  # ordinary end before stretching a show for travel
 
 
 def event_parts(d: InDiagram) -> tuple[PartName, ...]:
@@ -285,6 +287,7 @@ def _events(
     spoken: list[words.Spoken],
     figures: dict[str, notation.Figure] | None = None,
     look: cast.Look | None = None,
+    *, combined: bool = False,
 ) -> tuple[Event, ...]:
     out: list[Event] = []
     for k, s in enumerate(chapter.sentences):
@@ -369,27 +372,43 @@ def _events(
                     assert_never(never)
         out = revised
         paced: list[Event] = []
-        for e in sorted(out, key=lambda e: e.t0):
+        original = sorted(out, key=lambda e: e.t0)
+        palette = look or cast.Look(dict.fromkeys(("ink", "paper", "accent", "accent2", "muted"), "#ffffff"), 4, 0)
+        for e in original:
             match e.direction:
                 case Show(parts=parts):
                     fig = figures[e.direction.diagram]
                     prior = tracks(fig, tuple(paced), 1.0)
-                    palette = look or cast.Look(dict.fromkeys(("ink", "paper", "accent", "accent2", "muted"), "#ffffff"), 4, 0)
                     before = draw(fig, prior, palette, e.t0, carry=False)
                     following = tracks(fig, (*paced, e), 1.0)
                     after = draw(fig, following, palette, e.t1, carry=False)
-                    matched = continuity.pairs(before, after, frozenset(f"{fig.id}-{p}" for p in parts))
+                    matched = continuity.candidates(before, after, frozenset(f"{fig.id}-{p}" for p in parts))
                     lengths = [math.hypot(b.x - a.x, b.y - a.y) for a, b in matched]
                     if lengths:
                         end = min(spans[e.sentence][1], e.t0 + stage.travel_time(max(lengths)))
-                        e = dataclasses.replace(e, t1=max(e.t1, end))
+                        if end > e.t1:
+                            e = dataclasses.replace(e, t1=end, fade_end=e.t1)
                 case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
                     pass
                 case _ as never:
                     assert_never(never)
             paced.append(e)
+        # A seam may hide an obstacle. Keep all proposals until the combined
+        # check in plan_flights. Standalone drawings need a local decision.
+        for fid in {e.direction.diagram for e in paced if e.fade_end is not None and not combined}:
+            fig = figures[fid]
+            trial = tracks(fig, tuple(paced), palette.quiet)
+            clear = _show_plan(fig, trial, palette)
+            paced = [_reveal(e, clear) if e.direction.diagram == fid else e for e in paced]
         out = paced
     return tuple(sorted(out, key=lambda e: e.t0))
+
+
+def _reveal(e: Event, clear: Sequence[continuity.Flight]) -> Event:
+    if e.fade_end is None or any(f.diagram == e.direction.diagram and f.cue == e.t0 and f.end == e.t1 and
+                                 any(f"{f.diagram}-{p}" in f.dest.parts for p in event_parts(e.direction)) for f in clear):
+        return e
+    return dataclasses.replace(e, t1=e.fade_end, fade_end=None, reveal_only=True)
 
 
 # What a figure shows at a moment ------------------------------------------------------------------
@@ -405,6 +424,7 @@ class Tracks:
     tracks: dict[tuple[str, str], tuple[TrackEntry, ...]]
     looks: tuple[tuple[float, float, tuple[PartName, ...]], ...]  # (t0, t1, parts)
     written: frozenset[str]  # the texts some sentence writes: set letter by letter all chapter long
+    reveal_only: frozenset[tuple[float, str]] = frozenset()
 
 
 def _settled(entries: Sequence[TrackEntry], init: str | None, t: float) -> str | None:
@@ -538,7 +558,9 @@ def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tra
                 looks.append((e.t0, e.t1, parts))
             case _ as never:
                 assert_never(never)
-    return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written))
+    declined = frozenset((e.t0, p) for e in events if e.reveal_only and e.direction.diagram == fig.id
+                         for p in event_parts(e.direction))
+    return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written), declined)
 
 
 def _discrete_opt(entries: Sequence[TrackEntry], init: str | None, t: float) -> tuple[str | None, str | None, float]:
@@ -643,11 +665,17 @@ def _attrs(at: dict[str, str]) -> str:
     return "".join(f' {k}="{escape(v, {chr(34): "&quot;"})}"' for k, v in at.items())
 
 
-def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: bool = True) -> str:
+def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: bool = True,
+         boxes: list[stage.Box] | None = None) -> str:
     """The figure at t as SVG elements for a 1920x1080 frame, its ground included."""
     mo = moment(fig, tr, t)
     m = notation.matrices(fig, mo.moves)
     seen = {n: notation.visible(fig, n, {p: mo.shown[p] * mo.level[p] for p in fig.parts}) for n in fig.painted}
+    # Compare absolute transforms, including rectangles carried by a moving slot.
+    if boxes is not None and mo.moves:
+        neighbours = [notation.matrices(fig, _moves(fig, tr.tracks, t + dt)) for dt in (-1 / FPS, 1 / FPS)]
+        boxes.extend(notation.box_of(fig, [n], m) for n in fig.painted if n.tag == "rect" and n in fig.local
+                     and seen[n] > 0 and any(other[n] != m[n] for other in neighbours))
     paints, ink, needs = colours(fig, mo, look, m, seen)
     hold = 1 - (1 - look.quiet) * mo.look  # what a look leaves at less than full strength is at this
     lit, under = set(mo.lit), _holds(fig)
@@ -675,6 +703,9 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
               if not k.startswith("data-") and k not in ("opacity", "transform", "fill", "stroke")}
         if n.tag == "text":  # each shape and text says its own colours: a group's are its children's
             at["fill"], at["stroke"] = ink[n], "none"
+            if "id" not in at:
+                # The output path changes as siblings appear or the figure fades.
+                at = {"data-text-key": f"@{fig.id}/{fig.texts.index(n)}", **at}
         elif n.tag in notation.SHAPES:
             for k, v in zip(("fill", "stroke"), paints[n] if n in paints else (notation.paint(n, "fill", look), notation.paint(n, "stroke", look))):
                 own = n.inherited(k, "")
@@ -721,37 +752,68 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
     body = "".join(node(c, False) for c in sorted(fig.root.children, key=lambda c: rank.get(c.get("id"), -1)))
     result = (f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
               f'<g fill="{look.colours["ink"]}" font-family="Geist">{body}</g>')
-    if carry:
-        intervals = {(t0, t1) for (prop, _), es in tr.tracks.items() if prop == "shown"
-                     for t0, t1, frm, to in es if frm == 0 and to == 1 and t0 <= t}
-        for t0, t1 in sorted(intervals):
-            if t1 <= t0:
-                continue  # no room: shown tracks land directly at the cue
-            # A later reveal within this interval is not a destination yet. Freeze the
-            # set of changes at this onset so shared text cannot anticipate that cue.
-            before, after, destinations = _carry_frames(fig, tr, look, t0, t1)
-            result = continuity.carry(before, after, result, (t - t0) / (t1 - t0), look.colours["ink"],
-                                      destinations=destinations, paper=look.colours["paper"], duration=t1 - t0)
-    return result
+    return _paint(result, _show_plan(fig, tr, look), look, t, fig.id) if carry else result
 
 
-_CARRY_FRAMES: dict[tuple[int, int, int, float, float], tuple[notation.Figure, Tracks, cast.Look, str, str, frozenset[str]]] = {}
+def _paint(canvas: str, plan: Sequence[continuity.Flight], look: cast.Look, t: float, diagram: str | None = None) -> str:
+    for f in plan:
+        # Park above both fading pictures, then let the show own the copy.
+        layer = None if f.parked is not None and t < f.cue else f.diagram
+        if layer == diagram and f.start <= t < f.end + 1 / FPS:
+            if t >= f.end and any(continuity.handoff(f, other) for other in plan):
+                continue  # the departing leg draws the shared registration frame
+            canvas = continuity.carry("", "", canvas, f.progress(t), look.colours["ink"], copy=diagram is not None,
+                                      paper=look.colours["paper"], duration=f.end - f.cue, planned=f)
+    return canvas
 
 
-def _carry_frames(fig: notation.Figure, tr: Tracks, look: cast.Look, t0: float, t1: float) -> tuple[str, str, frozenset[str]]:
-    key = id(fig), id(tr), id(look), t0, t1
-    if key not in _CARRY_FRAMES:
-        started = dataclasses.replace(tr, tracks={key: tuple(e for e in es if e[0] <= t0)
-                                                 for key, es in tr.tracks.items()})
-        started = dataclasses.replace(started, tracks={key: es for key, es in started.tracks.items() if es})
+def _started(tr: Tracks, cutoff: float) -> Tracks:
+    """Freeze identity at the cue. Later events still participate in collision checks."""
+    return dataclasses.replace(tr, tracks={key: tuple(e for e in es if e[0] <= cutoff)
+                                           for key, es in tr.tracks.items() if es and es[0][0] <= cutoff})
+
+
+def _shows(fig: notation.Figure, tr: Tracks, look: cast.Look) -> list[continuity.Flight]:
+    intervals: dict[tuple[float, float], set[str]] = {}
+    for (prop, p), es in tr.tracks.items():
+        if prop == "shown":
+            for t0, t1, frm, to in es:
+                if frm == 0 and to == 1 and t1 - t0 >= 1 / FPS and (t0, p) not in tr.reveal_only:
+                    intervals.setdefault((t0, t1), set()).add(f"{fig.id}-{p}")
+    flights = []
+    for (t0, t1), parts in sorted(intervals.items()):
         before = draw(fig, tr, look, t0 - stage.EPS * 2, carry=False)
-        after = draw(fig, started, look, t1, carry=False)
-        destinations = frozenset(f"{fig.id}-{p}" for (prop, p), es in tr.tracks.items() if prop == "shown"
-                                 and any(e[0] == t0 and e[1] == t1 and e[2] == 0 and e[3] == 1 for e in es))
-        if len(_CARRY_FRAMES) >= 256:
-            _CARRY_FRAMES.clear()
-        _CARRY_FRAMES[key] = fig, tr, look, before, after, destinations
-    return _CARRY_FRAMES[key][3:]
+        after = draw(fig, _started(tr, t0), look, t1, carry=False)
+        flights.extend(continuity.Flight(a, b, t0, t0, t1, fig.id)
+                       for a, b in continuity.candidates(before, after, frozenset(parts)))
+    return flights
+
+
+@dataclass(frozen=True)
+class _Plan:
+    flights: list[continuity.Flight]
+    display: Timeline | None = None
+
+
+# Retain the objects alongside their ids, so an id cannot be reused while cached.
+_PLANS: dict[tuple[int, ...], tuple[tuple[object, ...], _Plan]] = {}
+
+
+def _plan(objects: tuple[object, ...], build: Callable[[], _Plan]) -> _Plan:
+    key = tuple(map(id, objects))
+    if key not in _PLANS:
+        if len(_PLANS) >= 64:
+            _PLANS.clear()
+        _PLANS[key] = objects, build()
+    return _PLANS[key][1]
+
+
+def _show_plan(fig: notation.Figure, tr: Tracks, look: cast.Look) -> list[continuity.Flight]:
+    def picture(i: int) -> tuple[str, list[stage.Box]]:
+        boxes: list[stage.Box] = []
+        svg = draw(fig, tr, look, i / FPS, carry=False, boxes=boxes)
+        return svg, boxes
+    return _plan((fig, tr, look), lambda: _Plan(continuity.clear_flights(_shows(fig, tr, look), picture))).flights
 
 
 _HOLDS: dict[int, tuple[notation.Figure, dict[notation.Node, tuple[frozenset[str], frozenset[notation.Node]]]]] = {}
@@ -869,6 +931,10 @@ class _StageFn(Protocol):
     ) -> stage.Timeline: ...
 
 
+class _BaseFrameFn(Protocol):
+    def __call__(self, timeline: stage.Timeline, drawings: dict[str, cast.Drawing], i: int, *, keyed: bool = False) -> str: ...
+
+
 class _FrameFn(Protocol):
     def __call__(self, timeline: stage.Timeline, drawings: dict[str, cast.Drawing], i: int) -> str: ...
 
@@ -879,7 +945,7 @@ class _StandingFn(Protocol):
 
 def seam(
     stage_fn: _StageFn,
-    frame_fn: _FrameFn,
+    frame_fn: _BaseFrameFn,
     standing_fn: _StandingFn,
 ) -> tuple[_StageFn, _FrameFn, _StandingFn]:
     """The stage's `stage`, `frame` and `standing`, taught figures and cards. A chapter with neither is the stage's
@@ -911,32 +977,52 @@ def seam(
         )
         return _timeline(base, chapter, plan, plain, kinds, where, spoken, look)
 
-    @functools.wraps(frame_fn)
-    def framed(timeline: stage.Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
-        if not isinstance(timeline, Timeline):
-            return frame_fn(timeline, drawings, i)
+    def canvas(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, boxes: list[stage.Box] | None = None,
+               plan: Sequence[continuity.Flight] = ()) -> str:
         t, look = i / FPS, timeline.look
         live = [(o, a) for o in timeline.overlays if (a := o.alpha(t)) > 0]
         veil = max((o.veil(t) for o in timeline.overlays), default=0.0)
         held = next((round(o.hold * FPS) for o in timeline.overlays if o.hold - stage.EPS <= t < o.t0 - stage.EPS), i)  # still until covered
-        doc = frame_fn(timeline, drawings, held) if veil < 0.999 else (
+        if boxes is not None and veil < .999:
+            at = held / FPS
+            aim = stage.camera(timeline, at)
+            views: tuple[stage.View, ...] = aim if len(aim) == 2 else (aim,)
+            tall = HEIGHT / len(views)
+            for actor, (x, y, w, h), _ in stage.scene(timeline, at):
+                if not any(move.t0 <= at <= move.t1 for move in actor.moves):
+                    continue
+                if actor.kind == "drawing":
+                    y += stage.RISE * (1 - stage.ease((at - actor.enter) / stage.ENTER))
+                for j, (cx, cy, z) in enumerate(views):
+                    top = (j + .5) * tall + (y - cy) * z
+                    bottom = min(top + h * z, (j + 1) * tall)
+                    top = max(top, j * tall)
+                    if top < bottom:
+                        boxes.append((WIDTH / 2 + (x - cx) * z, top, w * z, bottom - top))
+        doc = frame_fn(timeline, drawings, held, keyed=bool(timeline.figures)) if veil < 0.999 else (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}"></svg>')
         figs, trs = dict(timeline.figures), dict(timeline.tracks_of)
         body = [f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"'
                 + (f' opacity="{veil:.3f}"/>' if veil < 0.999 else "/>")] if veil > 0 else []
         for o, a in live:  # over the paper: the stage under it, and at most one picture coming or going
-            inner = _card(o.what, look) if o.kind == "card" else draw(figs[o.what], trs[o.what], look, t)
+            inner = _card(o.what, look) if o.kind == "card" else draw(figs[o.what], trs[o.what], look, t, carry=False, boxes=boxes)
+            if o.kind == "figure":
+                inner = _paint(inner, plan, look, t, o.what)
             body.append(inner if a >= 0.999 else f'<g opacity="{a:.3f}">{inner}</g>')
-        result = doc[:-len("</svg>")] + "".join(body) + "</svg>"
+        return doc[:-len("</svg>")] + "".join(body) + "</svg>"
+
+    def plan_flights(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> _Plan:
+        figs, trs, look = dict(timeline.figures), dict(timeline.tracks_of), timeline.look
+        flights = [f for name, fig in figs.items() for f in _shows(fig, trs[name], look)]
         for j, incoming in enumerate(timeline.overlays):
             if incoming.kind != "figure":
                 continue
             previous = timeline.overlays[j - 1] if j else None
             start = incoming.hold if math.isfinite(incoming.hold) else previous.t1 if previous is not None else math.inf
-            if not math.isfinite(start) or not start <= t < incoming.t1:
+            if not math.isfinite(start) or start >= incoming.t1:
                 continue
             if math.isfinite(incoming.hold):
-                before = frame_fn(timeline, drawings, round(incoming.hold * FPS))
+                before = frame_fn(timeline, drawings, round(incoming.hold * FPS), keyed=True)
             elif previous is not None and previous.kind == "figure":
                 before = draw(figs[previous.what], trs[previous.what], look, start, carry=False)
             else:
@@ -946,19 +1032,23 @@ def seam(
             # no motion toward that destination begins earlier.
             tr = trs[incoming.what]
             cutoff = incoming.t0 + incoming.fade_in
-            started = dataclasses.replace(tr, tracks={key: tuple(e for e in es if e[0] <= cutoff)
-                                                     for key, es in tr.tracks.items()})
-            started = dataclasses.replace(started, tracks={key: es for key, es in started.tracks.items() if es})
+            started = _started(tr, cutoff)
             after = draw(figs[incoming.what], started, look, cutoff + 2, carry=False)
-            matched = continuity.pairs(before, after)
+            matched = continuity.candidates(before, after)
             for a, b in matched:
                 cue = max([incoming.t0] + [e[0] for (prop, p), es in started.tracks.items()
                           if prop == "shown" and f"{incoming.what}-{p}" in b.parts
                           for e in es if e[2] == 0 and e[3] == 1])
                 end = max(cue, min(incoming.t1, cue + stage.travel_time(math.hypot(b.x - a.x, b.y - a.y))))
-                result = continuity.carry(before, after, result, 1. if end <= cue else max(0., (t - cue) / (end - cue)),
-                                          look.colours["ink"], copy=False,
-                                          destinations=frozenset((b.key,)), paper=look.colours["paper"], duration=end - cue)
+                # A retained source can also start a show inside the new picture.
+                # Let that show own the journey and restore the retained source.
+                for k, f in enumerate(flights):
+                    if (f.diagram == incoming.what and f.dest.key == b.key and f.dest.words == b.words
+                            and abs(f.cue - cue) < stage.EPS and math.hypot(f.source.x - a.x, f.source.y - a.y) < 1):
+                        flights[k] = dataclasses.replace(f, start=start, parked=a)
+                        break
+                else:
+                    flights.append(continuity.Flight(a, b, start, cue, end))
         for j, outgoing in enumerate(timeline.overlays):
             if outgoing.kind != "figure" or not math.isfinite(outgoing.t1):
                 continue
@@ -968,11 +1058,11 @@ def seam(
             if following is not None and following.t0 <= end:
                 continue
             start = outgoing.t1
-            if not math.isfinite(end) or not start <= t < (following.t0 if following is not None else timeline.seconds):
+            if not math.isfinite(end) or start >= (following.t0 if following is not None else timeline.seconds):
                 continue
             before = draw(figs[outgoing.what], trs[outgoing.what], look, start, carry=False)
-            after = frame_fn(timeline, drawings, math.ceil((end + stage.FADE) * FPS))
-            matched = continuity.pairs(before, after)
+            after = frame_fn(timeline, drawings, math.ceil((end + stage.FADE) * FPS), keyed=True)
+            matched = continuity.candidates(before, after)
             for a, b in matched:
                 reveals = [(s, v) for actor in timeline.tracks for s, v in
                            [*((s, v) for s, _, v in actor.values), *((s, v) for s, _, _, v in actor.points),
@@ -980,10 +1070,30 @@ def seam(
                 cue = max([end] + [s for s, v in reveals if end <= s <= end + stage.FADE and v and v in b.words])
                 duration = max(0., min(following.t0 if following is not None else timeline.seconds,
                                       cue + stage.travel_time(math.hypot(b.x - a.x, b.y - a.y))) - cue)
-                result = continuity.carry(before, after, result, 1. if duration <= 0 else max(0., (t - cue) / duration),
-                                          look.colours["ink"], copy=False, destinations=frozenset((b.key,)),
-                                          paper=look.colours["paper"], duration=duration)
-        return result
+                flights.append(continuity.Flight(a, b, start, cue, cue + duration))
+
+        def picture(i: int) -> tuple[str, list[stage.Box]]:
+            boxes: list[stage.Box] = []
+            return canvas(timeline, drawings, i, boxes), boxes
+        # A seam can still veto a locally clear show. Rebuild the display tracks
+        # at the original pace, then recheck survivors against the earlier ink.
+        while True:
+            flights = continuity.clear_flights(flights, picture)
+            events = tuple(_reveal(e, flights) for e in timeline.events)
+            if events == timeline.events:
+                return _Plan(flights, timeline)
+            revised = tuple((name, tracks(fig, events, look.quiet)) for name, fig in figs.items())
+            timeline = dataclasses.replace(timeline, events=events, tracks_of=revised)
+
+    @functools.wraps(frame_fn)
+    def framed(timeline: stage.Timeline, drawings: dict[str, cast.Drawing], i: int) -> str:
+        if not isinstance(timeline, Timeline):
+            return frame_fn(timeline, drawings, i)
+        plan = _plan((timeline, *drawings.values()), lambda: plan_flights(timeline, drawings))
+        doc = canvas(plan.display or timeline, drawings, i, plan=plan.flights)
+        painted = _paint(doc, plan.flights, timeline.look, i / FPS)
+        # Keep the temporary keys out of the encoded SVG.
+        return re.sub(r'<(text|g) data-text-key="[^"]*"', r'<\1', painted)
 
     @functools.wraps(standing_fn)
     def standing(timeline: stage.Timeline, drawings: dict[str, cast.Drawing]) -> list[stage.Standing]:
@@ -1028,7 +1138,7 @@ def _timeline(
     look: cast.Look,
 ) -> Timeline:
     spans = tuple(base.sentences[j] for j in where)  # the chapter's own sentences; a card's silence is not one
-    events = _events(chapter, spans, spoken, plan.figures, look)
+    events = _events(chapter, spans, spoken, plan.figures, look, combined=True)
     used = sorted({f for f in (chapter.figures or ()) if f})
     figs = tuple((f, plan.figures[f]) for f in used)
     trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)

@@ -508,7 +508,7 @@ def test_a1_snap_off_matches_step1_figure_ways_and_emits_no_zero_op_ghosts(monke
 
     monkeypatch.setattr(stage, "_snap", lambda t: t)
     assert tw.digest("HASH") == "8e18cf67d49a082d"
-    assert tw.digest("TCP") == "0ad38dff27c2c631"
+    assert tw.digest("TCP") == "ab09ba7f57c7fcb8"
     # Verify on a stage actor with an expired point (t in [e, e + FADE)) that no overlay <g> is emitted
     d_tag = DRAWINGS["tag"]
     a = stage.Actor("tag", "tag", "drawing", (0, 0, 100, 150), 0.0, 9.0,

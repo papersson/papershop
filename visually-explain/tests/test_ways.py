@@ -41,8 +41,9 @@ STAGE_FILMS = ("hash", "closure", "loan", "fridge", "tcp")
 FIGURE_FILMS = ("HASH", "TCP")
 # sha256 of every 7th SVG frame, joined. Re-pinned for shared text, distance
 # pacing and stagger: these defaults also apply when no ways are selected.
+# TCP frame 525 hides the original SYN ink while its copy departs.
 BEFORE = {"hash": "15a3d3eea4495f37", "closure": "b59d6e6c175de3e9", "loan": "93bb55e76ede12cc",
-          "fridge": "1689b11c38b2e9a4", "tcp": "5dfb0bf38cb0bd8d", "HASH": "804eac606db613f7", "TCP": "66fcdc3c6edcc071"}
+          "fridge": "1689b11c38b2e9a4", "tcp": "5dfb0bf38cb0bd8d", "HASH": "804eac606db613f7", "TCP": "3fad49ad6614cca2"}
 
 
 def with_ways(text: str, ways: str) -> str:
@@ -590,3 +591,13 @@ def test_unsaid_flags_a_sentence_that_names_what_is_held_back():
         assert not [f for f in lint.check(lint.Seen(plan, ch, tl, d)) if f.rule == "unsaid"]
     print("unsaid sentences under strong:", counts)
     assert counts["hash"] >= 1  # "owl never moved", owl held back
+
+
+def test_current_films_mark_code_under_the_typed_words_by_default():
+    _, _, drawings, tl = fixture("closure")
+    code = next(a for a in tl.tracks if a.kind == "code")
+    start, row = code.marks[0]
+    i = round((start + 1) * stage.FPS)
+    frame = stage.frame(dataclasses.replace(tl, text_min=stage.FLOOR), drawings, i)
+    assert f'data-mark="{code.id}.{row + 1}"' in frame
+    assert f'fill="{tl.look.colours["accent"]}" opacity="{stage.MARK:.3f}"' not in frame

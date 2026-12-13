@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import dataclasses
 import functools
+import itertools
 import math
 import random
 import re
@@ -7059,7 +7060,13 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     return dataclasses.replace(tl, tracks=tracks, camera=tuple(c for c in tl.camera if on(c[0])))
 
 
-def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *, matching: bool = True) -> str:
+def _key_text(svg: str, prefix: str) -> str:
+    indices = itertools.count()
+    return re.sub(r"<text\b", lambda _: f'<text data-text-key="{prefix}/{next(indices)}"', svg)
+
+
+def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *,
+                matching: bool = True, keyed: bool = False) -> str:
     """Frame i as an SVG document of WIDTH x HEIGHT: the stage through the camera, or through its two
     views, one above the other, each drawing only what it shows."""
     t, look = i / FPS, timeline.look
@@ -7071,7 +7078,7 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *
                    *(s for s, part, _ in a.fills if any(p < s and q == part for p, q, _ in a.fills))]
                   if s <= t < s + FADE]
         if active:
-            canvas = _frame_base(timeline, drawings, i, matching=False)
+            canvas = _frame_base(timeline, drawings, i, matching=False, keyed=keyed)
             for who, start in sorted(set(active)):
                 before = tuple(dataclasses.replace(a,
                     values=tuple(v for v in a.values if v[0] != start),
@@ -7081,8 +7088,8 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *
                     values=tuple((s - FADE if s == start else s, e, v) for s, e, v in a.values),
                     points=tuple((s - FADE if s == start else s, e, p, v) for s, e, p, v in a.points),
                     fills=tuple((s - TYPE_FIELD if s == start else s, p, v) for s, p, v in a.fills)) if a.id == who else a for a in timeline.tracks)
-                old = _frame_base(dataclasses.replace(timeline, tracks=before), drawings, i, matching=False)
-                new = _frame_base(dataclasses.replace(timeline, tracks=after), drawings, i, matching=False)
+                old = _frame_base(dataclasses.replace(timeline, tracks=before), drawings, i, matching=False, keyed=keyed)
+                new = _frame_base(dataclasses.replace(timeline, tracks=after), drawings, i, matching=False, keyed=keyed)
                 canvas = continuity.rewrite(old, new, (t - start) / FADE, canvas)
             return canvas
     seen, aim = scene(timeline, t), camera(timeline, t)
@@ -7100,9 +7107,17 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *
         value_font = _value_font(timeline.text_min)
         number_font = _number_font(timeline.text_min)
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
-            body.append(_code(a, t, i, box, op, look.colours, look) if a.kind == "code" else
-                        _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
-                                value_font=value_font, number_font=number_font, text_min=timeline.text_min))
+            first = len(top)
+            svg = (_code(a, t, i, box, op, look.colours, look, text_min=timeline.text_min) if a.kind == "code" else
+                   _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
+                           value_font=value_font, number_font=number_font, text_min=timeline.text_min))
+            if keyed:
+                # The seam needs stable identities even when a sibling enters earlier in paint order.
+                prefix = f"@stage/{j}/{escape(a.id)}"
+                svg = _key_text(svg, prefix)
+                for k in range(first, len(top)):
+                    top[k] = _key_text(top[k], f"{prefix}/pill/{k - first}")
+            body.append(svg)
         if len(views) == 2:
             out.append(f'<svg x="0" y="{j * tall:.0f}" width="{WIDTH}" height="{tall:.0f}" viewBox="{sight[0]:.2f} '
                        f'{sight[1]:.2f} {sight[2]:.2f} {sight[3]:.2f}">{"".join(body + top)}</svg>')
@@ -7601,12 +7616,12 @@ KEYWORDS = set("def return if elif else for while in not and or class import fro
 TOKEN = re.compile(r"(#.*|//.*)|(\"[^\"]*\"?|'[^']*'?)|(\b\d+\b)|([A-Za-z_]\w*)|(\s+)|(.)")
 
 
-def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], look: cast.Look | None = None) -> str:
-    """A quiet editor panel: line numbers, the typed part of each line, and a marked line's band.
+def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], look: cast.Look | None = None,
+          *, text_min: int = TEXT_MIN) -> str:
+    """A quiet editor panel: line numbers, the typed part of each line, and the mark under a line.
     Keywords in the accent, strings and numbers in the second accent, comments muted: each in ink when
     its colour would not be seen on the panel. A film's ways: `strong` holds the other lines back while a line is
-    marked; `underline` marks the line with a line under its text in place of the band (a line is the least of
-    code a sentence can point at)."""
+    marked. Legacy films without `underline` retain the panel-wide band."""
     ways = look.ways if look else ()
     fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
     lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
@@ -7621,8 +7636,8 @@ def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], 
         if marked[1] <= 0.001 and end:  # its sentence is over: nothing of it is drawn
             marked = None
             continue
-        if "underline" in ways and look is not None:  # under the line's typed text, from its first letter to its last
-            text = a.lines[r][:bisect.bisect_right(a.typed[r], i)] if a.typed else a.lines[r]
+        text = a.lines[r][:bisect.bisect_right(a.typed[r], i)] if a.typed else a.lines[r]
+        if look is not None and (text_min >= FLOOR or "underline" in ways) and text.strip():
             lead = len(text) - len(text.lstrip())
             out.append(_underline(x + pad + (CODE_GUTTER + lead) * MONO * fs, y + pad + (r + 1) * lh - 0.12 * lh,
                                   len(text.strip()) * MONO * fs, LINE_MIN * 2, _seen_accent(look), gone, ease((t - s) / UNDERLINE),
