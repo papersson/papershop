@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -1219,7 +1220,7 @@ class Occurrence:
 
 
 def valid_sounds(ps: str) -> bool:
-    return bool(ps.strip(" ˈˌ")) and ps == ps.strip() and all(c in INVENTORY for c in ps)
+    return bool(ps.strip(" ̃ᵝᵊˈˌːʰʲ↓→↗↘")) and ps == ps.strip() and all(c in INVENTORY for c in ps)
 
 
 @functools.cache
@@ -1252,6 +1253,24 @@ def word_offsets(text: str, word: str) -> dict[int, int]:
     return result
 
 
+def correctable(text: str, index: int) -> bool:
+    """Exclude quantities and symbols whose sounds may belong to another token."""
+    line = tokens(text)
+    name, sounds, _ = line[index]
+    if not sounds or not re.fullmatch(r"[^\W\d_]+(?:[-.’'][^\W\d_]+)*", name):
+        return False
+    # A preceding number may make this a unit, as in "10 kg".
+    if index and line[index - 1][0][-1:].isdigit():
+        return False
+    return not any(c == "%" or unicodedata.category(c).startswith("S")
+                   for neighbor, _, _ in line[max(0, index - 1):index + 2] for c in neighbor)
+
+
+def normalize_sounds(ps: str) -> str:
+    """Misaki English applies these replacements to inline phonemes too."""
+    return ps.replace("ɾ", "T").replace("ʔ", "t")
+
+
 def marked_line(text: str, position: Position, readings: dict[Occurrence, str]) -> str | None:
     entries = tuple((k, ps) for k, ps in readings.items() if (k.chapter, k.sentence) == position and k.text == text)
     return _checked_line(text, entries) if entries else text
@@ -1265,7 +1284,7 @@ def _checked_line(text: str, entries: tuple[tuple[Occurrence, str], ...]) -> str
         i = word_offsets(text, key.word).get(key.offset)
         if i is None:
             return None
-        expected[i] = (key.word, ps, expected[i][2])
+        expected[i] = (key.word, normalize_sounds(ps), expected[i][2])
     # Insert from the right so offsets always refer to the unmarked sentence.
     marked = text
     for key, ps in sorted(entries, reverse=True):
@@ -1322,28 +1341,30 @@ def local_text(text: str, keep: Path, local_cache: Path | None = None, *, positi
     return marked
 
 
+def cached_tokens(text: str, keep: Path, *, voice: VoiceConfig | None = None,
+                  previous_text: str | None = None, local_cache: Path | None = None,
+                  position: Position | None = None) -> tuple[np.ndarray, list[tuple[str, float, float]]] | None:
+    """Finished sentence audio and individual token times, before alignment to story cues."""
+    local = voice is None or voice.is_local
+    spoken = local_text(text, keep, local_cache, position=position) if local else text
+    cached = _load_local_cache(spoken, keep, local_cache) if local else None
+    if cached is None:
+        key = raw_key(spoken, voice=voice, previous_text=previous_text)
+        cached = _read_voice_cache_readonly(keep / f"{key[:40]}.npz")
+    return finish(*cached) if cached is not None else None
+
+
 def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
                        voice: VoiceConfig | None = None, previous_text: str | None = None,
                        local_cache: Path | None = None, position: Position | None = None) -> Spoken | None:
     """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
-    is_local = voice is None or voice.is_local
-    spoken_text = local_text(text, keep, local_cache, position=position) if is_local else text
-    key = raw_key(spoken_text, voice=voice, previous_text=previous_text)
-    if is_local:
-        kept = _load_local_cache(spoken_text, keep, local_cache)
-        if kept is not None:
-            samples, tokens = finish(*kept)
-            starts, ends = align(text, words, tokens)
-            return Spoken(samples, starts, ends)
-    cached = _read_voice_cache_readonly(keep / f"{key[:40]}.npz")
+    cached = cached_tokens(text, keep, voice=voice, previous_text=previous_text,
+                           local_cache=local_cache, position=position)
     if cached is None:
         return None
-    try:
-        samples, tokens = finish(*cached)
-        starts, ends = align(text, words, tokens)
-        return Spoken(samples, starts, ends)
-    except Exception:
-        return None
+    samples, tokens = cached
+    starts, ends = align(text, words, tokens)
+    return Spoken(samples, starts, ends)
 
 
 def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,

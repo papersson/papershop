@@ -1,6 +1,7 @@
 """Tests for sketch, detail, note and resume (`film/final.py`), using stand-in model families only."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
@@ -722,7 +723,8 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
     ]
     assert len(director_calls) == 3
     assert director_calls[0][0] == "gpt"
-    assert director_calls[0][3] == ("premise.md", "previous", "reference")
+    assert director_calls[0][3] == ("cap.txt", "premise.md", "previous", "reference")
+    assert (r1 / "cap.txt").read_text() == "4\n"
     assert "previous/film/film.mp4" in director_calls[0][1]
     assert "reference/TASTE.md" in director_calls[0][1]
     assert "reference/GLOSSARY.md" in director_calls[0][1]
@@ -2215,7 +2217,7 @@ def test_pending_note(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, f
     else:
         monkeypatch.setattr(final, "tool", _fake_tool(render_fn=lambda _: (1, "failed")))
         with pytest.raises(SystemExit, match="did not render"):
-            final.note(run, text)
+            final.note(run, text, rounds=1)
     assert final.PendingNote.load(pending).text == text
     assert not (root / "round2/rendered.txt").exists()
     history = (run / "his-notes.md").read_text()
@@ -2223,7 +2225,8 @@ def test_pending_note(completed_detail: Path, monkeypatch: pytest.MonkeyPatch, f
     calls = []
     monkeypatch.setattr(final, "tool", _fake_tool(render_fn=_tagged_render))
     monkeypatch.setattr(final, "write", _base_writer(calls))
-    assert final.main(["resume", str(run), "--writer", "claude", "--rounds", "1"]) == 0
+    limit = ["--rounds", "1"] if failure == "writer" else []
+    assert final.main(["resume", str(run), "--writer", "claude", *limit]) == 0
     assert [(family, folder.name) for family, _, folder, _ in calls] == [
         ("claude", "round3"), ("gpt", "round4"), ("gpt", "teach-back"),
     ]
@@ -3239,6 +3242,33 @@ def test_citation_exempts_one_rewrite(picked: Path, monkeypatch: pytest.MonkeyPa
     assert "| 3 | director | 3 | not better (3 notes vs 3) |" in (picked / "final/rounds.md").read_text()
 
 
+def test_resume_explicit_default_survives_interrupted_voice(picked, monkeypatch):
+    _voice_source(picked)
+    _record_reviews(monkeypatch, "codex", [_notes(2), f"Notes: 1\n\n1. {_LIVE}", _notes(0)])
+
+    def render(folder):
+        _timed_source(folder, _VERB, _PICTURE)
+        return _tagged_render(folder)
+
+    monkeypatch.setattr(final, "tool", _fake_tool(render_fn=render))
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "_review", _interrupt_second_review(final._review))
+        final.detail(picked, "b", rounds=1)
+
+    run = final.run_proc
+
+    def stop(*args, **kwargs):
+        if "Kokoro phoneme inventory" in kwargs["stdin_text"]:
+            raise KeyboardInterrupt
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(final, "run_proc", stop)
+        final.resume(picked, rounds=3)
+    assert final.resume(picked) == 0
+    assert words.read_pronunciations(picked / "final/round2/film") == {_LIVE_KEY: "lˈɪv"}
+
+
 def test_resume_note_cap_includes_citation(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reviews = _record_reviews(monkeypatch, "codex", [
         _notes(1), _notes(0), "Notes: 1\n\n1. [His note] Hold.", _notes(2), _notes(0),
@@ -3272,13 +3302,20 @@ def _timed_source(source: Path, *lines: str) -> None:
     times = [{"text": story.unmarked(line[2:]), "chapter": 0, "start": i * 3, "end": i * 3 + 2.8}
              for i, line in enumerate(line for line in chapter.splitlines() if line.startswith("S "))]
     (source / "film.json").write_text(json.dumps({"sentences": times}))
+    keep = source / ".cache/voice"
+    keep.mkdir(parents=True, exist_ok=True)
+    for text in lines:
+        names = [name for name, ps, _ in words.tokens(text) if ps and ps not in ".,!?—"]
+        step = 2.2 / len(names)
+        raw = [(name, .05 + step * i, step * (i + 1)) for i, name in enumerate(names)]
+        np.savez(keep / f"{words.raw_key(text)[:40]}.npz",
+                 audio=np.full(3 * words.RATE, .1, np.float32), tokens=json.dumps(raw))
 
 
 def _voice_source(picked: Path) -> Path:
     source = picked / "sketch-b/film"
     _timed_source(source, _VERB, _PICTURE)
     _seed_local_speech_cache(source)
-    (source / ".cache/voice").mkdir(parents=True)
     audio, tokens = words.read_local_cache(words.local_cache_path(source / words.LOCAL_CACHE, _RAW), _RAW)
     words.local_cache_path(source / words.LOCAL_CACHE, _RAW).unlink()
     np.savez(source / ".cache/voice" / f"{words.raw_key(_RAW)[:40]}.npz", audio=audio, tokens=json.dumps(tokens))
@@ -3289,7 +3326,7 @@ _RAW = "Now it owes the client an answer."
 _VERB = "Where the objects your code creates all live."
 _PICTURE = "Your photo still waits."
 _LIVE = "[GLOSSARY misspoken] 00:07-00:08 — `live` rhymes with five."
-_PHOTO = "[GLOSSARY misspoken] 00:15 — `photo` comes out as foat."
+_PHOTO = "[GLOSSARY misspoken] 00:15.35 — `photo` comes out as foat."
 _LIVE_KEY = words.Occurrence(1, 3, _VERB, _VERB.index("live"), "live")
 _PHOTO_KEY = words.Occurrence(1, 6, _PICTURE, _PICTURE.index("photo"), "photo")
 
@@ -3320,23 +3357,28 @@ def test_misspoken_only_renders_without_writer(picked: Path, monkeypatch: pytest
 
 def test_misspoken_mixed_filters_writer_and_keeps_count(picked: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _voice_source(picked)
-    notes = "Notes: 2\n\n1. [GLOSSARY misspoken] 00:07 `live` sounds like five.\n2. [Premise] Show the count.\n"
+    monkeypatch.setattr(final, "_locate", lambda *a: pytest.fail("unexpected voice lookup"))
+    notes = f"Notes: 2\n\n1. {_LIVE}\n2. [Premise] Show the count.\n"
     reviews = _record_reviews(monkeypatch, "codex", [notes, _notes(1), _notes(0)])
     run = final.run_proc
     prompts = []
 
     def record(*args, **kwargs):
+        assert "Kokoro phoneme inventory" not in kwargs["stdin_text"]
+        result = run(*args, **kwargs)
         if "Detail round" in kwargs["stdin_text"]:
             prompts.append(kwargs["stdin_text"])
-        return run(*args, **kwargs)
+            _timed_source(kwargs["cwd"] / "film", _PICTURE, _VERB)
+        return result
 
     monkeypatch.setattr(final, "run_proc", record)
     assert final.detail(picked, "b") == 0
-    assert len(prompts) == 2 and "Notes: 1\n\n1. [Premise] Show the count." in prompts[0]
-    assert "sounds like five" not in prompts[0]
+    assert len(prompts) == 2 and notes.strip() in prompts[0]
     assert reviews[-1] == ("teach-back", b"video-round2")
     for number in [1, 2]:
-        assert words.read_pronunciations(picked / f"final/round{number}/film") == {_LIVE_KEY: "lˈɪv"}
+        cut = picked / f"final/round{number}/film"
+        assert _VERB in (cut / "ch1.txt").read_text()
+        assert not words.read_pronunciations(cut)
     assert (picked / "final/round1/notes.md").read_text() == notes
 
 
@@ -3391,7 +3433,8 @@ def test_misspoken_render_failure_resume_and_tie(picked: Path, monkeypatch: pyte
 
 def test_voice_repair_restores_both_caches(picked, monkeypatch):
     source = _voice_source(picked)
-    notes = f"Notes: 2\n\n1. {_LIVE}\n2. [Premise] Show the count."
+    (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations({_LIVE_KEY: "lˈɪv"}))
+    notes = _notes(1)
     _record_reviews(monkeypatch, "codex", [notes, _notes(0)])
     visits = []
 
@@ -3427,7 +3470,7 @@ def test_voice_failed_first_render_remembers_cap(picked, monkeypatch, capsys):
     assert words.read_pronunciations(picked / "final/round1/film")[_LIVE_KEY] == "lˈɪv"
 
 
-@pytest.mark.parametrize("reply", ["ɹˈid", "ɹˈɛd☃", "", "ˈ", "ɹˈɛd\nOK", "ɹˈɛd\t"])
+@pytest.mark.parametrize("reply", ["ɹˈid", "ɹˈɛd☃", "not sure", "", "ˈ", "ː", "ɹˈɛd\nOK", "ɹˈɛd\t"])
 def test_voice_invalid_or_unchanged_goes_to_writer(picked, monkeypatch, reply):
     source = picked / "sketch-b/film"
     _timed_source(source, "Read that yesterday?")
@@ -3448,6 +3491,7 @@ def test_voice_invalid_or_unchanged_goes_to_writer(picked, monkeypatch, reply):
 def test_voice_only_exact_timed_tokens(picked, monkeypatch):
     source = picked / "sketch-b/film"
     _timed_source(source, "The US server sends us the reply.", "JavaScript runs here.")
+    _seed_local_speech_cache(source)
     (source / "ch1-old.txt").write_text("S Never spoken.")
     rejected = [
         "00:07 An odd pause after “server”.", "00:07 A cut-off sentence.", "`US` sounds wrong.",
@@ -3455,9 +3499,9 @@ def test_voice_only_exact_timed_tokens(picked, monkeypatch):
         "00:07 `US` and `us` sound wrong.", "00:17-00:16 `JavaScript` sounds wrong.",
     ]
     rejected = [f"[GLOSSARY misspoken] {item}" for item in rejected]
-    targets = {"US": "jˈu ˈɛs", "JavaScript": "ʤˈævə skɹˌɪpt", "three-way": "θɹˌiwˈA"}
+    targets = {"US": "jˈuˈɛs", "JavaScript": "ʤˈævəskɹˌɪpt", "three-way": "θɹˌiwˈA"}
     accepted = [f"[GLOSSARY misspoken] 00:{t} `{word}` has the wrong stress."
-                for t, word in zip(("07", "15", "10"), targets)]
+                for t, word in zip(("06.4", "15", "10.1"), targets)]
     calls = []
 
     def answer(argv, timeout, *, cwd, stdin_text, log_path):
@@ -3467,26 +3511,53 @@ def test_voice_only_exact_timed_tokens(picked, monkeypatch):
         return 0, targets[word], "", False
 
     monkeypatch.setattr(final, "run_proc", answer)
-    remaining, fixes = final._route_notes(rejected + accepted + accepted, source, final.FAMILIES["gemini"], picked)
-    assert remaining == rejected
+    for item in rejected:
+        review = accepted + [item]
+        assert final._route_notes(review, source, final.FAMILIES["gemini"], picked) == (review, {})
+    assert not calls
+    remaining, fixes = final._route_notes(accepted + accepted, source, final.FAMILIES["gemini"], picked)
+    assert not remaining
     assert calls == list(targets)
     assert {key.word: ps for key, ps in fixes.items()} == targets
     (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations(fixes))
     assert words.local_text("The US server sends us the reply.", source / ".cache/voice", position=(1, 3)) == (
-        "The [US](/jˈu ˈɛs/) server sends us the reply."
+        "The [US](/jˈuˈɛs/) server sends us the reply."
     )
 
 
-@pytest.mark.parametrize("text,part", [
-    ("One Node.js server runs.", "Node"), ("Send photo.png now.", "photo"),
-    ("The cache's size grows.", "cache"), ("The photo’s size grows.", "photo"),
+@pytest.mark.parametrize("text,word,time,expected", [
+    ("One Node.js server runs.", "Node", "06.7", None),
+    ("Send photo.png now.", "photo", "07", None),
+    ("The cache's size grows.", "cache", "06.7", None),
+    ("The photo’s size grows.", "photo", "06.7", None),
+    ("I read the read-only file yesterday.", "read", "07.2", None),
+    ("The file photo.png contains a photo.", "photo", "06.8", None),
+    ("Now pay $5 for it.", "5", "07", None),
+    ("We save 5% today.", "5%", "07.2", None),
+    ("We use 10 Hz today.", "Hz", "07.5", None),
+    ("We use 10Hz today.", "10Hz", "07.2", None),
+    ("We live here.", "live", "06.2", None),
+    ("Pay $5 now.", "Pay", "06.2", None),
+    ("We save 5% today.", "save", "06.7", None),
+    ("I read the read-only file yesterday.", "read", "06.4-00:07.3:", None),
+    ("Watch us live—live from the studio.", "live", "07.05:", "lˌIv"),
+    ("Your photo still waits.", "photo", "06.70-00:07.00:", "fˈOTˌO"),
 ])
-def test_voice_rejects_part_of_token(picked, text, part):
+def test_voice_timed_token(picked, monkeypatch, text, word, time, expected):
     source = picked / "sketch-b/film"
     _timed_source(source, text)
     assert final._narration(source)
-    assert words.word_offsets(text, part) == {}
-    item = f"[GLOSSARY misspoken] 00:07 `{part}` sounds wrong."
+    item = f"[GLOSSARY misspoken] 00:{time} `{word}` sounds wrong."
+    if expected is not None:
+        if word == "photo":
+            # The flap in the current fˈOTO is also spelled ɾ.
+            monkeypatch.setattr(final, "run_proc", lambda *a, **k: (0, "fˈOɾO", "", False))
+            assert final._route_notes([item], source, final.FAMILIES["gpt"], picked / "noop") == ([item], {})
+        reply = "fˈOɾˌO" if word == "photo" else expected
+        monkeypatch.setattr(final, "run_proc", lambda *a, **k: (0, reply, "", False))
+        key = words.Occurrence(1, 3, text, text.rindex(word), word)
+        assert final._route_notes([item], source, final.FAMILIES["gpt"], picked) == ([], {key: expected})
+        (source / ".cache/voice" / f"{words.raw_key(text)[:40]}.npz").unlink()
     assert final._route_notes([item], source, final.FAMILIES["gpt"], picked) == ([item], {})
 
 
@@ -3508,8 +3579,13 @@ def test_voice_uses_word_times_and_current_reading(picked, monkeypatch):
         return 0, "lˈaɪv", "", False
 
     monkeypatch.setattr(final, "run_proc", answer)
-    remaining, fixes = final._route_notes([item, ambiguous], source, final.FAMILIES["gpt"], picked)
-    assert remaining == [ambiguous] and fixes == {key: "lˈaɪv"}
+    for interval in ["00:06-00:08", "00:06.35-00:07.15:", "00:06.35-00:77", "00:06.35-00:07.15x",
+                     "00:06.35-00:07.15.3", "00:06.35-invalid", "00:06.35--00:07.15"]:
+        note = ambiguous.replace("00:06-00:08", interval)
+        assert final._route_notes([note], source, final.FAMILIES["gpt"], picked) == ([note], {})
+    assert not calls
+    remaining, fixes = final._route_notes([item], source, final.FAMILIES["gpt"], picked)
+    assert not remaining and fixes == {key: "lˈaɪv"}
     (source / words.PRONUNCIATIONS).write_text(words.format_pronunciations(fixes))
     _, chapters, _ = make.from_disk(make.folder_of(source), compile_drawings=False)
     speaker = make.Speaker(make.folder_of(source))
@@ -3522,29 +3598,68 @@ def test_voice_uses_word_times_and_current_reading(picked, monkeypatch):
         return np.full(words.RATE * 2, .1, np.float32), [(w, i * .25, i * .25 + .2) for i, w in enumerate(story.split_words(text))]
 
     monkeypatch.setattr(words, "_ask", ask)
-    for i in (2, 5):
-        speaker.speak(*pairs[i])
+
+    async def queued():
+        film = make.Film(source, keep_speech=True)
+        try:
+            corrected, plain = (film.say(1, *pairs[i]) for i in (2, 5))
+            assert corrected is not plain
+            await asyncio.gather(corrected, plain)
+        finally:
+            for task in film.voices:
+                task.cancel()
+
+    asyncio.run(queued())
     assert requests == ["We live near a [live](/lˈaɪv/) broadcast."]
     assert final._route_notes([item], source, final.FAMILIES["gpt"], picked / "again") == ([item], {})
     assert len(calls) == 2 and "Current phonemes: lˈaɪv" in calls[1]
+
+    # Redo streams a retained line before parsing. Only its correction is cached.
+    words.local_cache_path(source / words.LOCAL_CACHE, text).unlink()
+    (source / ".cache/voice" / f"{words.raw_key(text)[:40]}.npz").unlink()
+
+    async def redo():
+        film = make.Film(source)
+        try:
+            film.line(1, "S " + text)
+            await film.say(1, *pairs[2])
+            await asyncio.gather(*film.said.values())
+        finally:
+            for task in film.voices:
+                task.cancel()
+
+    asyncio.run(redo())
+    assert len(requests) == 1
 
 
 def test_voice_rejects_changed_neighbor_and_preserves_plural(picked, monkeypatch):
     source = picked / "sketch-b/film"
     _timed_source(source, "The photo is here.", "The GPUs run.")
     photo = "[GLOSSARY misspoken] 00:07 `photo` sounds wrong."
-    plural = "[GLOSSARY misspoken] 00:15 `GPUs` has the wrong stress."
-    answers = iter(["ˈOtˌO", "ʤˈi pˈi jˈuz"])
+    plural = "[GLOSSARY misspoken] 00:16 `GPUs` has the wrong stress."
+    answers = iter(["ʤˈipˈijˈuz", "ˈOtˌO"])
     monkeypatch.setattr(final, "run_proc", lambda *a, **k: (0, next(answers), "", False))
-    remaining, fixes = final._route_notes([photo, plural], source, final.FAMILIES["gpt"], picked)
     # The proposed vowel onset would also turn "The" from ðə into ði.
-    assert remaining == [photo]
-    assert fixes == {words.Occurrence(1, 6, "The GPUs run.", 4, "GPUs"): "ʤˈi pˈi jˈuz"}
+    review = [plural, photo]
+    assert final._route_notes(review, source, final.FAMILIES["gpt"], picked) == (review, {})
+    remaining, fixes = final._route_notes([plural], source, final.FAMILIES["gpt"], picked)
+    assert not remaining
+    assert fixes == {words.Occurrence(1, 6, "The GPUs run.", 4, "GPUs"): "ʤˈipˈijˈuz"}
 
 
 def test_voice_manifest_must_match_planned_chapters(picked):
     source = picked / "sketch-b/film"
     _timed_source(source, _VERB)
     (source / "ch1-old.txt").write_text((source / "ch1.txt").read_text())
-    (source / "ch1.txt").write_text((source / "ch1.txt").read_text().replace(_VERB, _PICTURE))
+    assert final._narration(source)
+    path = source / "ch1.txt"
+    path.write_text(path.read_text().replace("the count its bytes start from", "where the bytes live"))
+    assert _VERB in path.read_text()
+    assert not final._narration(source)
+    path.write_text((source / "ch1-old.txt").read_text())
+    manifest = source / "film.json"
+    data = json.loads(manifest.read_text())
+    data["sentences"][2]["chapter"] = 1
+    manifest.write_text(json.dumps(data))
+    assert not final._narration(source)
     assert final._route_notes([_LIVE], source, final.FAMILIES["gpt"], picked) == ([_LIVE], {})

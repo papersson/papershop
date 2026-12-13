@@ -376,7 +376,11 @@ class Film:
         """A line of chapter n as it is written: a local sentence goes to the voice at once. A paid ElevenLabs
         voice waits until the chapter parses, so refused drafts are never paid for and previous_text matches render."""
         if self.voice.is_local and line.startswith("S "):
-            self.say(n, story.unmarked(line[2:].strip()))
+            text = story.unmarked(line[2:].strip())
+            # Drafts can restart. Wait for pairs() to supply the sentence number
+            # when this line could have a position-specific reading.
+            if not any(k.chapter == n and k.text == text for k in words.read_pronunciations(self.f.root)):
+                self.say(n, text)
 
     async def _voice(self) -> None:
         while True:

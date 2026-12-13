@@ -667,31 +667,36 @@ def test_pronunciation_cache_changes_only_matching_sentences(tmp_path, monkeypat
     path = tmp_path / words.PRONUNCIATIONS
     requests = []
 
+    raw = [("Live", .3, .6), ("now", .65, 1.3)]
+
     def ask(text):
         requests.append(text)
-        return burst(2 if "[" in text else 1), [("Live" if "Live" in text else "Olive", .3, 1.3)]
+        return burst(2 if "[" in text else 1), raw if "Live" in text else [("Olive", .3, 1.3)]
 
     monkeypatch.setattr(words, "_ask", ask)
-    lines = ["Live.", "Olive."]
+    lines = ["Live—now.", "Olive."]
 
-    key = words.Occurrence(1, 1, "Live.", 0, "Live")
+    key = words.Occurrence(1, 1, "Live—now.", 0, "Live")
 
     def render():
         for i, text in enumerate(lines, 1):
-            words.speak(text, (text,), keep, position=(1, i), keep_speech=kept)
+            spoken = words.speak(text, (text,), keep, position=(1, i), keep_speech=kept)
+            if i == 1:
+                assert spoken.starts == (0.0,)
+                assert spoken.ends == pytest.approx((1.0 - words.LAG,))
 
     render()
     path.write_text(words.format_pronunciations({key: "lˈɪv"}))
     assert words.load_cached_speech(lines[0], (lines[0],), keep, position=(1, 1)) is None
     render()
     assert words.load_cached_speech(lines[0], (lines[0],), keep, position=(1, 1)) is not None
-    assert len(words.speak("Live.", ("Live",), keep, position=(1, 1)).samples) == 2 * RATE
-    assert len(words.speak("Live.", ("Live",), keep, position=(1, 2)).samples) == RATE
+    assert len(words.speak("Live—now.", ("Live",), keep, position=(1, 1)).samples) == 2 * RATE
+    assert len(words.speak("Live—now.", ("Live",), keep, position=(1, 2)).samples) == RATE
     path.write_text(words.format_pronunciations({key: "lˈIv"}))
     render()
     path.unlink()
     render()
-    assert requests == [*lines, "[Live](/lˈɪv/).", "[Live](/lˈIv/)."]
+    assert requests == [*lines, "[Live](/lˈɪv/)—now.", "[Live](/lˈIv/)—now."]
 
 
 def test_pronunciations_are_local_only(tmp_path, monkeypatch):
