@@ -57,7 +57,7 @@
     {
       "name": "visually-explain",
       "source": "./visually-explain",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "description": "Turn one sentence into a narrated explainer film. Compare the opening and turning point of three sketches, then pick one to finish. A director watches each cut and a writer revises it. A fresh viewer retells the result so you can see what came across. Give notes in chat or on the review page, or ask for a quick one-shot draft."
     }
   ]
