@@ -7,7 +7,8 @@ description: >
   critique that teaches. Use when authoring or refining any human-facing prose (READMEs, docs,
   essays, design notes, reports, commit messages, PR descriptions, substantial comments or
   docstrings), or when asked to refine, humanize, de-slop, tighten, or critique writing. Style
-  only: it never alters facts, claims, or argument.
+  only: it never alters facts, claims, or argument. When a reply is missing what the reader needs
+  (the literal command, an explained term, a skipped step), that is content: use fix-text.
 ---
 
 # prose
@@ -79,11 +80,18 @@ sometimes; machine text uses them constantly.
   "vital", "invaluable"); labelled sentences and colon reveals ("The catch: ...", "Next steps:",
   "The answer is simple: ..."), bold lead-ins on every bullet, and a closing line that restates
   the paragraph.
+- **Lines written for effect:** a clipped fragment or very short sentence used for punch ("A
+  confident one. But it's guessing."), a slogan or quip as a title or tag, dramatic wording where
+  the plain statement would do. Readers hear these as performance; write the plain statement in a
+  full sentence.
 - **Explanation tells:** a figure where the literal verb exists ("FNV-1a *mixes* the bytes" for
   *hashes*, "the *walk* down one bucket" for *compares each key*, "*falls off* the end" for *ends*);
   a mechanism given a will ("the bucket its hash *picks*"); and a paraphrase of what the reader
   can already see ("the rest *drop away*" under a fade) in place of the reason for it. In a caption
-  or narration over a picture, say what the code or data does, with its own name and verb.
+  or narration over a picture, say what the code or data does, with its own name and verb. The
+  same goes for nouns: when the field has a term for the thing (*hybrid search*, *permissions*,
+  *DNS*), use it, and explain it in the same sentence if the reader may not know it, rather than a
+  description, metaphor or coined name in its place.
 - **Pathologies (older than LLMs, and why the tells fail):** vagueness and abstraction; Latinate
   inflation; nominalizations (zombie nouns) that hide the actor; the curse of knowledge; clutter;
   dead metaphors; verbal false limbs ("give rise to", "make contact with"); ritual hedging as

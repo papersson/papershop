@@ -4,13 +4,19 @@
     "prose@papershop": false,
     "studio@papershop": false,
     "present-your-work@papershop": false,
-    "elicit@papershop": false
+    "elicit@papershop": false,
+    "fix-text@papershop": false,
+    "fix-visual@papershop": false
   },
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/script/session-start", "timeout": 600 }
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/script/session-start",
+            "timeout": 600
+          }
         ]
       }
     ]

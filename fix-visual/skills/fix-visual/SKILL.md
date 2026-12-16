@@ -6,7 +6,7 @@ description: >
   of the real thing, text where a picture would do, unlabelled things, unclear what to do, colour
   without meaning, the wrong screen size, and visible defects. Use when the user invokes /fix-visual
   or says it is cluttered, confusing, generic, "where should I look", "keep it clean". For film
-  pacing, sound and voice-picture sync, use the film tooling's own checks.
+  pacing, sound and voice-picture sync, use the checks in visually-explain or studio.
 ---
 
 # fix-visual
@@ -78,7 +78,8 @@ ongoing motion where the medium allows it.
 
 This skill covers what is on screen in a frame or a scene: clutter, focus, what is drawn, labels,
 colour and defects. Pacing, pauses, sound levels and keeping the picture in step with the voice
-belong to the film tooling's own checks; run those as well when the piece is a film.
+belong to the film plugins' own checks (visually-explain's director loop, studio's `check` and
+audio checks); run those as well when the piece is a film.
 
 ## Examples
 

@@ -12,7 +12,7 @@
     {
       "name": "prose",
       "source": "./prose",
-      "version": "0.6.0"
+      "version": "0.7.0"
     },
     {
       "name": "studio",
@@ -69,7 +69,7 @@
     {
       "name": "fix-visual",
       "source": "./fix-visual",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "Fix a page, tool, slide, diagram or film frame against the corrections people keep making: anything the job does not need, no single place to look, generic boxes instead of the real thing, text where a picture would do, unlabelled things, unclear what to do, colour without meaning, the wrong screen size and visible defects. Looks at it rendered, fixes by place, compares before and after, and opens the result for you."
     }
   ]
