@@ -59,6 +59,18 @@
       "source": "./visually-explain",
       "version": "0.3.0",
       "description": "Turn one sentence into a narrated explainer film. Compare the opening and turning point of three sketches, then pick one to finish. A director watches each cut and a writer revises it. A fresh viewer retells the result so you can see what came across. Give notes in chat or on the review page, or ask for a quick one-shot draft."
+    },
+    {
+      "name": "fix-text",
+      "source": "./fix-text",
+      "version": "0.1.0",
+      "description": "Rewrite the agent's last reply or report so you can act on it without the session's context: the direct answer first, the literal command, path or link, every term and invented label explained, no skipped steps, the agent's own recommendation, and what you have to do. Adds only facts the session has or can look up, never invented ones. Content, not style: for machine-sounding prose, use prose."
+    },
+    {
+      "name": "fix-visual",
+      "source": "./fix-visual",
+      "version": "0.1.0",
+      "description": "Fix a page, tool, slide, diagram or film frame against the corrections people keep making: anything the job does not need, no single place to look, generic boxes instead of the real thing, text where a picture would do, unlabelled things, unclear what to do, colour without meaning, the wrong screen size and visible defects. Looks at it rendered, fixes by place, compares before and after, and opens the result for you."
     }
   ]
 }

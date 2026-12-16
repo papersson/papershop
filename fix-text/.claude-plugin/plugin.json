@@ -1,0 +1,8 @@
+{
+  "name": "fix-text",
+  "version": "0.1.0",
+  "description": "Rewrite the agent's last reply or report so you can act on it without the session's context: the direct answer first, the literal command, path or link, every term and invented label explained, no skipped steps, the agent's own recommendation, and what you have to do. Adds only facts the session has or can look up, never invented ones. Content, not style: for machine-sounding prose, use prose.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}
