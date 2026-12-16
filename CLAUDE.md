@@ -91,3 +91,10 @@ checks both), and add a `HISTORY.md` entry where the plugin keeps one. Commit me
 <what changed>`. A studio release that changes its instructions says in the entry how many words the
 core reading has before and after (`SKILL.md` plus the `taste`, `story`, `shoot`, `desk` and `kit`
 references); `SKILL.md` itself says how the instructions are kept lean.
+
+After pushing, bring both machines up to date. On the Mac, run `claude plugin marketplace update
+papershop`, then `claude plugin install <plugin>@papershop` for a new plugin or `claude plugin update`
+for a changed one, then `sync-plugin-skills`, which copies the skills to `~/.agents/skills` for Codex,
+agy and T3 Code. On z840, Nix wires a fixed list of skills: a new skill-only plugin needs its name
+added to `papershopSkills` in `~/nixos-config/home/patrikpersson/claude.nix`, then `papershop-bump`.
+The nightly bump only updates the skills already on that list.
