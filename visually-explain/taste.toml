@@ -525,10 +525,8 @@ id = "8.3"
 principle = "It looks made, and your films look like one set"
 rule = "Type is quiet and large enough for a phone; a long line of code is broken rather than shrunk."
 home = "stage"
-covers = "part"
-also = ["plan"]
-where = "Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)`, `lint.too_small`) and refuses oversized code with `unreadable_text` rather than shrinking below the floor, but nothing wraps a long code line automatically. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`."
-say = "Break long code lines in K blocks so they fit at 48 px."
+covers = "all"
+where = "Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._choose_code_cols`, `stage._wrap_code_line`, `stage._code_rows`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)`, `lint.too_small`), automatically wraps oversized code lines at whitespace/delimiter boundaries with hanging indent (and hard-break fallback) while keeping logical line numbers, typing, syntax colours and underlines intact, and refuses panels that still overflow vertically with `unreadable_text` rather than shrinking below the floor. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_stage_auto_wraps_long_code_lines_at_48_px_preserving_marks_tokens_and_overflow_refusal`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`."
 
 [[rule]]
 id = "8.4"

@@ -601,3 +601,116 @@ def test_current_films_mark_code_under_the_typed_words_by_default():
     frame = stage.frame(dataclasses.replace(tl, text_min=stage.FLOOR), drawings, i)
     assert f'data-mark="{code.id}.{row + 1}"' in frame
     assert f'fill="{tl.look.colours["accent"]}" opacity="{stage.MARK:.3f}"' not in frame
+
+
+def test_strong_on_light_ground_holds_window_words_apart_from_body():
+    """On a light ground under `strong`, non-lit window words go to STRONG_TEXT while the window body
+    stays at `rest` / `look.quiet`, and a pointed field stays at full strength."""
+    # 1. Pointed window on light ground (loan, sentence 6: `catalogue.status` reads "Available")
+    _, _, d, tl, i = still("loan", "strong", 6, "paper | calm")
+    svg = stage.frame(tl, d, i)
+    texts = lint._walk(svg)[0]
+    avail = [x[6] for x in texts if "Available" in x[0]]
+    others = [x[6] for x in texts if "Available" not in x[0] and x[0].strip()]
+    assert avail and max(avail) >= 0.95, texts
+    assert others and min(others) == pytest.approx(stage.STRONG_TEXT, abs=0.03)
+    assert all(op < lint.HELD for op in others if op < 0.9)
+    # Non-lit window body remains wrapped at `rest` (POINTED/quiet), not crushed to STRONG_TEXT
+    body_ops = [float(o) for o in re.findall(r'<g opacity="([\d.]+)"><rect', svg)]
+    assert body_ops and any(o >= stage.POINTED - 0.02 and o < 0.99 for o in body_ops), body_ops
+
+    # 2. Quiet window on light ground: body at look.quiet, words held down to STRONG_TEXT
+    _, ch, d2, tl2 = fixture("loan", "strong", "paper | calm")
+    quiet_t = None
+    quiet_i = None
+    for idx in range(0, frames.frame_count(tl2), 3):
+        t_ = idx / stage.FPS
+        sc_a = next((a for a in tl2.tracks if a.is_screen and stage.presence(a, t_) > 0.99
+                     and abs(stage.light(a, t_) - tl2.look.quiet) < 1e-4), None)
+        if sc_a is not None:
+            quiet_t, quiet_i = t_, idx
+            break
+    assert quiet_t is not None and quiet_i is not None
+    q_svg = stage.frame(tl2, d2, quiet_i)
+    q_texts = lint._walk(q_svg)[0]
+    held_q = [x[6] for x in q_texts if x[6] < lint.HELD]
+    assert held_q and min(held_q) == pytest.approx(stage.STRONG_TEXT, abs=0.03)
+
+
+def test_strong_holds_earlier_sentence_values_back_on_newly_lit_member():
+    """Under `strong`, values written by an earlier sentence on a newly lit member are held back to
+    STRONG_TEXT on their own (while the member's standing/instance name stays lit, and `hold` holds nothing back)."""
+    # 1. Named member (`card:ant` in hash): S7 writes "3", S9 moves `card:ant` (lit); "ant" stays lit, "3" held back.
+    _, ch, d, tl = fixture("hash", "strong")
+    t9, i9 = stage.still(tl, 9)
+    texts9 = lint._walk(stage.frame(t9, d, i9))[0]
+    ant_entry = next(x for x in texts9 if x[0] == "ant")
+    # Pick the "3" on card:ant (near "ant"'s y-coordinate, not table's bucket digit "3")
+    val3_ops = [x[6] for x in texts9 if x[0] == "3" and abs(x[2] - ant_entry[2]) < 80]
+    assert ant_entry[6] >= 0.95, texts9
+    assert val3_ops and max(val3_ops) == pytest.approx(stage.STRONG_TEXT, abs=0.03), texts9
+
+    # 2. Part value + unlabelled member value pill: held back in a later sentence lighting the member, full on `hold`.
+    plan_txt = """\
+T Earlier values
+R Values written in earlier sentences step back when a later sentence lights the member.
+X box holds 42 in slot and meter shows 50.
+L paper | calm
+E strong
+C box | a box "box" | slot | idle, open | medium
+C meter | a meter | dial | running, idle | medium
+H 1 Show values then pose again. | | opens: box | closes: box
+"""
+    box_drw = (
+        "part box pivot 100 100\n"
+        " rect 10 10 180 180 r8 f=accent2 s=ink\n"
+        " label 20 20 160 60\n"
+        " part slot pivot 100 140\n"
+        "  rect 30 110 140 60 r6 f=paper s=ink\n"
+        " end\n"
+        "end\n"
+        "pose idle\n"
+        "pose open | slot y=4\n"
+    )
+    meter_drw = (
+        "part dial pivot 100 100\n"
+        " rect 20 40 160 120 r8 f=accent2 s=ink\n"
+        "end\n"
+        "pose running\n"
+        "pose idle | dial y=4\n"
+    )
+    ch_txt = """\
+B One beat.
+S The box stores 42 and the meter reads 50.
+> box.slot (42) @42
+> meter.running (50) @50
+S Now the box opens and the meter idles.
+> box.open @opens
+> meter.idle @idles
+S Everything holds at full strength together.
+> hold
+"""
+    plan = story.parse_plan(plan_txt, 1)
+    ch_v = story.parse_chapter(ch_txt, plan, 1, lenient=True)
+    drws = {
+        "box": cast.parse_drawing(box_drw, plan.cast["box"]),
+        "meter": cast.parse_drawing(meter_drw, plan.cast["meter"]),
+    }
+    tl_v = stage.stage(ch_v, plan, drws, [speak(s) for s in ch_v.sentences], cast.look(plan), text_min=stage.FLOOR)
+
+    # S0: writing sentence -> pointed part "42" and new pill "50" are at full strength; unpointed "box" label is held back
+    st0, i0 = stage.still(tl_v, 0)
+    ops0 = {x[0]: x[6] for x in lint._walk(stage.frame(st0, drws, i0))[0]}
+    assert ops0["42"] >= 0.95 and ops0["50"] >= 0.95 and ops0["box"] == pytest.approx(stage.STRONG_TEXT, abs=0.03), ops0
+
+    # S1: later sentence lighting both members without rewriting values -> "box" lit, "42" & "50" held back
+    st1, i1 = stage.still(tl_v, 1)
+    ops1 = {x[0]: x[6] for x in lint._walk(stage.frame(st1, drws, i1))[0]}
+    assert ops1["box"] >= 0.95, ops1
+    assert ops1["42"] == pytest.approx(stage.STRONG_TEXT, abs=0.03), ops1
+    assert ops1["50"] == pytest.approx(stage.STRONG_TEXT, abs=0.03), ops1
+
+    # S2: `hold` sentence -> nothing held back
+    st2, i2 = stage.still(tl_v, 2)
+    ops2 = {x[0]: x[6] for x in lint._walk(stage.frame(st2, drws, i2))[0]}
+    assert ops2["box"] >= 0.95 and ops2["42"] >= 0.95 and ops2["50"] >= 0.95, ops2

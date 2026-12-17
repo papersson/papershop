@@ -3087,3 +3087,136 @@ pose lit | beam f=accent s=1.3
     assert "plum" in after_ch1_redo[0].says
 
 
+def test_screen_sync_tracks_typing_progress_and_post_fit_clipping() -> None:
+    """Typed window text counts by typing progress (`TYPE_FIELD`) rather than transition start,
+    replacements count whole immediately, and window fills are read after `screens.fit()` ellipsis clipping."""
+    from film import screens
+    from film.pictures import stage
+
+    plan_txt = """\
+T Window sync accuracy
+R Typed text appears as typed and clipped text stops at its ellipsis.
+X code 987654 and short 42
+L paper | calm
+W desk | the loan window | windows
+ title Desk
+ select mode | Short
+ field code | Code | |
+ grid items | Items | Col A | Col B | Col C | Col D
+C note | a small note | body | plain | small
+H 1 Show typed and clipped fills. | | opens: desk | closes: desk
+"""
+    plan = story.parse_plan(plan_txt, 1)
+    sc = plan.screens["desk"]
+
+    # 1. Typing progress: at t=1.0 (start) -> nothing; midway -> prefix only; at t=1.6 (done) -> full;
+    #    a replacement fill counts whole immediately (matching `stage._screen`).
+    actor = stage.Actor(
+        "desk", "desk", "drawing", (0.0, 0.0, 1200.0, 700.0), 0.0, 10.0,
+        fills=((1.0, "code", "987654"), (3.0, "code", "424242")),
+        is_screen=True,
+    )
+    texts_at = lambda t_: [txt for txt, src in sync._screen_texts_at(actor, sc, t_) if src == "window desk.code"]
+    assert texts_at(1.0) == []
+    mid = texts_at(1.0 + stage.TYPE_FIELD * 0.4)
+    assert mid and mid[0] != "987654" and "987654".startswith(mid[0])
+    assert texts_at(1.0 + stage.TYPE_FIELD) == ["987654"]
+    assert texts_at(3.0) == ["424242"]
+
+    # 2. Ellipsis clipping: a fixed-width toolbar select value clipped by `screens.fit()` hides its cut-off suffix.
+    long_cell = "alpha beta gamma delta epsilon zeta 987654"
+    lay = screens.laid(sc)
+    w_cell, sz_cell = lay.slots["mode"][2], lay.slots["mode"][3]
+    clipped = screens.fit(long_cell, w_cell, sz_cell, screens.family(long_cell))
+    assert clipped.endswith("…") and "987654" not in clipped
+    actor_clip = stage.Actor(
+        "desk", "desk", "drawing", (0.0, 0.0, 1200.0, 700.0), 0.0, 10.0,
+        fills=((0.5, "mode", long_cell),),
+        is_screen=True,
+    )
+    cell_texts = [txt for txt, src in sync._screen_texts_at(actor_clip, sc, 2.0) if src == "window desk.mode"]
+    assert cell_texts == [clipped] and "987654" not in cell_texts[0]
+
+    # 3. End-to-end `unshown_value`: typing starting 0.1 s before sentence end never finishes the number
+    #    in time -> refused; typing at the start of the sentence finishes -> accepted.
+    drws = {"desk": screens.drawing(sc)}
+    look = cast.look(plan)
+    ch_late = story.parse_chapter(
+        "B One.\nS The system stores the number 987654.\n> desk.code (987654) @987654\n",
+        plan, 1, lenient=True,
+    )
+    sp_late = [words.Spoken(None, (0.0, 0.3, 0.6, 0.9, 1.2, 1.5), (0.25, 0.55, 0.85, 1.15, 1.45, 1.6),
+                            _n_samples=int(round(1.6 * words.RATE)))]
+    tl_late = stage.stage(ch_late, plan, drws, sp_late, look)
+    refs_late = sync.chapter_refusals(tl_late, ch_late, plan, drws, sp_late)
+    assert any(r.id == "unshown_value" and "987654" in r.reason for r in refs_late), refs_late
+
+    ch_early = story.parse_chapter(
+        "B One.\nS The system stores the number 987654.\n> desk.code (987654) @system\n",
+        plan, 1, lenient=True,
+    )
+    tl_early = stage.stage(ch_early, plan, drws, sp_late, look)
+    refs_early = sync.chapter_refusals(tl_early, ch_early, plan, drws, sp_late)
+    assert not any(r.id == "unshown_value" for r in refs_early), refs_early
+
+
+def test_figure_write_sync_matches_written_transition_onset() -> None:
+    """`pictures.figure` write transitions count outgoing text only while visible (`u < 1 - GONE`)
+    and incoming text only once its fade-in crosses `VIS_FLOOR` (`u > GONE`)."""
+    from film.pictures import figure as runtime, stage
+
+    fig_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
+        '<rect id="box" x="400" y="300" width="1120" height="480" rx="16" fill="paper" stroke="ink" stroke-width="5"/>'
+        '<text id="val" x="960" y="560" font-family="Geist Mono" font-size="64" text-anchor="middle">100</text>'
+        '</svg>'
+    )
+    plan_txt = """\
+T Figure write onset
+R Incoming figure text counts once visible, not at u = 0.
+X starts at 100 then writes 999
+L night | calm
+F diag | a box showing a number
+C note | a small note | body | plain | small
+H 1 Show 100 then write 999. | | opens: diag | closes: diag
+"""
+    plan = story.parse_plan(plan_txt, 1, {"diag": fig_svg})
+    look = cast.look(plan)
+
+    # Late write (starts 0.1 s before sentence ends -> u <= 0.11 << GONE=0.6 at sentence end -> 999 unseen)
+    ch_late = story.parse_chapter(
+        "B One.\nS First it holds 100.\n> diag.look val\nS Then the box writes 999.\n> diag.write val (999) @999\n",
+        plan, 1, lenient=True,
+    )
+    sp = [
+        words.Spoken(None, (0.0, 0.3, 0.6, 0.9), (0.25, 0.55, 0.85, 1.3), _n_samples=int(round(1.3 * words.RATE))),
+        words.Spoken(None, (0.0, 0.3, 0.6, 0.9, 1.2), (0.25, 0.55, 0.85, 1.15, 1.3), _n_samples=int(round(1.3 * words.RATE))),
+    ]
+    tl_late = stage.stage(ch_late, plan, {}, sp, look)
+    seen_late = lint.Seen(plan, ch_late, tl_late, {}, 0.0, sp)
+    s1_t0, s1_t1 = tl_late.sentences[1]
+    t_write = s1_t0 + sp[1].starts[4]  # cue @999
+    # Just after write starts (u ~ 0.1): old "100" still visible, new "999" NOT yet visible
+    early_texts = sync._visible_texts_at(seen_late, t_write + 0.08)
+    assert "100" in early_texts and "999" not in early_texts, early_texts
+    # Mid-transition (u = 0.5, between 1-GONE=0.4 and GONE=0.6): neither departing "100" nor arriving "999"
+    mid_texts = sync._visible_texts_at(seen_late, t_write + 0.5 * runtime.WRITE)
+    assert "100" not in mid_texts and "999" not in mid_texts, mid_texts
+    # Past GONE fade-in (u = 0.85): new "999" IS visible
+    late_texts = sync._visible_texts_at(seen_late, t_write + 0.85 * runtime.WRITE)
+    assert "999" in late_texts and "100" not in late_texts, late_texts
+    # Because @999 is only 0.1 s before s1_t1, 999 never becomes visible during sentence 1 -> unshown_value
+    refs_late = sync.chapter_refusals(tl_late, ch_late, plan, {}, sp)
+    assert any(r.id == "unshown_value" and "999" in r.reason for r in refs_late), refs_late
+
+    # Early write (starts at @Then, 1.3 s > WRITE=0.9 s before s1_t1) -> 999 becomes visible -> accepted
+    ch_early = story.parse_chapter(
+        "B One.\nS First it holds 100.\n> diag.look val\nS Then the box writes 999.\n> diag.write val (999) @Then\n",
+        plan, 1, lenient=True,
+    )
+    tl_early = stage.stage(ch_early, plan, {}, sp, look)
+    refs_early = sync.chapter_refusals(tl_early, ch_early, plan, {}, sp)
+    assert not any(r.id == "unshown_value" for r in refs_early), refs_early
+
+
+

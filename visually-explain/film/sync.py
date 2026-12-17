@@ -1933,7 +1933,7 @@ def _film_sentences(seens: Sequence[Seen]) -> list[_SentRef]:
 
 
 def _sentence_samples(ref: _SentRef) -> list[float]:
-    """Deterministic sample times spanning [t0, t1], including cues and fade-landing points."""
+    """Deterministic sample times spanning [t0, t1], including cues and transition-landing points."""
     t0, t1 = ref.t0, ref.t1
     pts: set[float] = {t0, t1}
     if t1 > t0:
@@ -1948,6 +1948,8 @@ def _sentence_samples(ref: _SentRef) -> list[float]:
             if t0 - stage.EPS <= tc <= t1 + stage.EPS:
                 pts.add(min(t1, max(t0, tc + 0.02)))
                 pts.add(min(t1, max(t0, tc + stage.FADE + 0.02)))
+                pts.add(min(t1, max(t0, tc + stage.TYPE_FIELD + 0.02)))
+                pts.add(min(t1, max(t0, tc + runtime.WRITE + 0.02)))
     if ref.seen.spoken is not None and ref.local_k < len(ref.seen.spoken):
         sen = ref.seen.ch.sentences[ref.local_k]
         sp = ref.seen.spoken[ref.local_k]
@@ -1956,22 +1958,30 @@ def _sentence_samples(ref: _SentRef) -> list[float]:
                 tc = t0 + sp.starts[c.cue]
                 pts.add(min(t1, max(t0, tc + 0.02)))
                 pts.add(min(t1, max(t0, tc + stage.FADE + 0.02)))
+                pts.add(min(t1, max(t0, tc + stage.TYPE_FIELD + 0.02)))
+                pts.add(min(t1, max(t0, tc + runtime.WRITE + 0.02)))
     return sorted(pts)
 
 
 def _screen_texts_at(a: stage.Actor, sc: screens.Screen, t: float) -> list[tuple[str, str]]:
-    """Every `(text, source)` visible on a window `sc` at time `t`."""
-    fills_now: dict[str, str] = {}
+    """Every `(text, source)` visible on a window `sc` at time `t`, after `screens.fit()`/`_wrap()`
+    clipping and `stage.TYPE_FIELD` typing progress (single source of truth with `screens.svg`)."""
+    values: dict[str, tuple[str, float]] = {}
     for s_t, part, text in a.fills:
         if t >= s_t - stage.EPS:
-            fills_now[part] = text
+            # Matches `stage._screen`: initial entry types over TYPE_FIELD; replacements are whole.
+            values[part] = (text, 1.0 if part in values else min(1.0, max(0.0, (t - s_t) / stage.TYPE_FIELD)))
+    lay = screens.laid(sc)
+    rendered = screens.slot_lines(sc, values)
     win_src = f"window {a.id}"
     out: list[tuple[str, str]] = []
     if sc.title:
         out.append((sc.title, win_src))
-    url = fills_now.get("url", sc.url)
-    if url:
-        out.append((url, f"window {a.id}.url" if "url" in fills_now else win_src))
+    if sc.address:
+        if "url" in rendered:
+            out.append((" ".join(rendered["url"]), f"window {a.id}.url" if "url" in values else win_src))
+    elif sc.url:
+        out.append((screens.fit(sc.url, lay.width - 200, screens.SMALL), win_src))
     for raw in (sc.banner, sc.heading, sc.line, sc.note):
         if raw:
             out.append((raw, win_src))
@@ -1982,11 +1992,10 @@ def _screen_texts_at(a: stage.Actor, sc: screens.Screen, t: float) -> list[tuple
     out.extend((x, win_src) for x in sc.sheets if x)
     used_fills: set[str] = {"url"}
     if sc.select is not None:
-        sel_id, sel_val = sc.select
+        sel_id, _ = sc.select
         used_fills.add(sel_id)
-        cur_sel = fills_now.get(sel_id, sel_val)
-        if cur_sel:
-            out.append((cur_sel, f"window {a.id}.{sel_id}"))
+        if sel_id in rendered:
+            out.append((" ".join(rendered[sel_id]), f"window {a.id}.{sel_id}"))
     for col_title, items in sc.columns:
         if col_title:
             out.append((col_title, win_src))
@@ -1994,15 +2003,19 @@ def _screen_texts_at(a: stage.Actor, sc: screens.Screen, t: float) -> list[tuple
             used_fills.add(it.id)
             if it.label:
                 out.append((it.label, win_src))
-            val = fills_now.get(it.id, it.value)
-            if val:
-                out.append((val, f"window {a.id}.{it.id}"))
+            if it.id in rendered:
+                out.append((" ".join(rendered[it.id]), f"window {a.id}.{it.id}"))
             for ex in it.extra:
                 if ex:
                     out.append((ex, win_src))
-    for part, val in fills_now.items():
-        if val and part not in used_fills:
-            out.append((val, f"window {a.id}.{part}"))
+    for part, (val, u) in values.items():
+        if part not in used_fills and val:
+            if part in rendered:
+                out.append((" ".join(rendered[part]), f"window {a.id}.{part}"))
+            elif part not in lay.slots:
+                shown = val[:math.ceil(len(val) * u)]
+                if shown:
+                    out.append((shown, f"window {a.id}.{part}"))
     return out
 
 
@@ -2038,12 +2051,16 @@ def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
                     fig_src = f"figure {ov.what}.{tid}" if tid is not None and tid != "" else f"figure {ov.what}"
                     if tid is not None and tid in mo.text:
                         frm, to, u = mo.text[tid]
-                        # During a write transition that has begun, include the incoming text once started
-                        # and the outgoing text until faded out.
-                        if u < 0.6 and frm:
-                            out.append((frm, fig_src))
-                        if to:
-                            out.append((to, fig_src))
+                        if u >= 1.0 or frm == to:
+                            if to:
+                                out.append((to, fig_src))
+                        else:
+                            # Matches `pictures/figure.py` `_written`: outgoing letters fade over [0, 1 - GONE],
+                            # incoming letters fade in over [GONE, 1].
+                            if frm and (1.0 - stage.ease(u / (1.0 - runtime.GONE))) > VIS_FLOOR:
+                                out.append((frm, fig_src))
+                            if to and stage.ease((u - runtime.GONE) / (1.0 - runtime.GONE)) > VIS_FLOOR:
+                                out.append((to, fig_src))
                     else:
                         txt = notation.content(tn)
                         if txt:

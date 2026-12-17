@@ -277,9 +277,12 @@ writing any grown SVG), each candidate chapter is staged in memory inside the wr
 no second outer retry loop). Each whole validation (waiting for drawings, speech, staging, and
 `Lints.keep` in the figure redo path) is bounded by one wall-clock deadline (`make.VALIDATE_WAIT`,
 180 s), failing with one line naming what it waited for. Local voice may stream sentences as they are
-written (free and cached), while paid voices are never called on candidate drafts; known gap: with
-ElevenLabs, candidate checks run on estimated word times before speech is bought, so a fault that only
-the real times produce is reported by `film lint`, not refused. In `film make`, `plan.txt` and
+written (free and cached), while paid voices are never called on candidate drafts; with ElevenLabs,
+candidate checks reuse any already-cached sentence in `.cache/voice/` or `elevenlabs_cache/` at zero
+API cost and estimate uncached sentences from the voice's measured WPM (`voice.wpm`), word lengths,
+and punctuation pauses (`make._estimate_spoken` / `make._estimate_sentence`), so only rare timing
+faults caused by natural prosody variance on newly synthesized speech surface in `film lint` rather
+than as refusals (and any later `film redo` validates against those cached real timings). In `film make`, `plan.txt` and
 `floor.txt` are written once the plan passes (and remain in the folder with `attempts.jsonl` if a
 chapter later gives up), while nothing is rendered and no refused chapter's `chN.txt` or newly drawn
 `cast/<id>.txt` is published; a refused or stopped `film redo` writes nothing to the folder (drawing
@@ -425,8 +428,9 @@ turns.
   words (code lines, labels, numbers, values) go to `STRONG_TEXT` (a sixth), still there, while every drawing
   (members, parts, outlines, fills, arrows) is drawn exactly as without the way, at the look's own quiet: in every
   pair of a drawing the owner picked the stage's own way. A window on a dark ground is veiled to a third
-  (`STRONG_FILL`) with its pointed field on its own body (he picked that); on a light ground its words are not yet
-  held apart from it. Held words are seen, not read: lint's `tiny` does not hold a text drawn under `lint.HELD` to
+  (`STRONG_FILL`) with its pointed field on its own body (he picked that); on a light ground its non-lit
+  words (or all words when quiet) are held down to `STRONG_TEXT` while the window body stays at `rest` or
+  `look.quiet`, and its pointed field stays at full strength. Held words are seen, not read: lint's `tiny` does not hold a text drawn under `lint.HELD` to
   the reading size, and the card still counts it as shown. `underline` puts a line under pointed text in place of
   the ring; a part that is not text keeps the stage's own close ring, exactly as without the way: a line in the accent under the text pointed
   at draws itself left to right over `UNDERLINE` (0.35 s) as the pointing begins and leaves as it ends: a value
@@ -446,8 +450,11 @@ turns.
   types, writes or shows is lit while it is spoken, and a sentence that singles nothing out (a `hold`, a summing-up)
   holds nothing back. Where the words name something on screen whose words are held back ("owl never moved"), lint says
   so (`unsaid`, under `strong` only), and the chapter's writer, in a film with `strong`, is told the one line
-  `writers.STRONG_LINE`. A value an earlier sentence wrote on a member the sentence lights stays at that member's
-  strength: not yet held back on its own.
+  `writers.STRONG_LINE`. A value an earlier sentence wrote on a member the sentence lights (a part value,
+  an unlabelled member's pill, or the value beside a named member's standing/instance name) is held back
+  to `STRONG_TEXT` on its own while the member itself stays lit, without double-dimming when the member
+  is quiet, and returns to full strength on a `hold` sentence (a member with no standing/instance name
+  keeps its primary label lit).
 - **Screens are read.** A screen takes most of the row, and pointing at one of its fields takes the
   camera closer than to a drawing (`SCREEN_CLOSE`), so its labels read on a phone.
 - **Close, and whole.** The text a sentence points at or types into a field, row, property or message is never
@@ -865,9 +872,11 @@ which calls a writer or a drawer:
   lint-only, never a refusal. Lint-only findings carry `"(lint only)"` in their message, print without
   any `trial:` prefix, and never trigger a refusal or change `film lint`'s exit status. Numbered parts'
   digits count as text on screen whenever the actor is visible, matching `stage._member` as drawn
-  without checking individual part opacity. **Known gap:** text being typed into a window (`screens`)
-  or written into a figure (`pictures.figure`) counts from the start of its transition (and window
-  fills are read before `screens.fit()` ellipsis clipping); this errs toward not refusing:
+  without checking individual part opacity. Window fills (`screens.slot_lines`) are read after
+  `screens.fit()` / `_wrap()` ellipsis clipping and `stage.TYPE_FIELD` typing progress (replacements
+  count whole immediately, matching `stage._screen`), and figure writes (`pictures.figure`) count
+  outgoing text only while `1 - ease(u / (1 - GONE)) > VIS_FLOOR` and incoming text only once
+  `ease((u - GONE) / (1 - GONE)) > VIS_FLOOR`, matching `pictures/figure.py`'s `_written`:
   - `unshown_value`: screen and speech meet as quantities (`Quantity`: `Decimal` value plus canonical
     unit from one unified unit table covering attached and separated units and full-word aliases such as
     `%`/`percent`/`per cent`, `°`/`°C`/`°F`/`degree(s)`, `ms`/`millisecond(s)`, `s`/`second(s)`,
@@ -1323,7 +1332,7 @@ Every numbered rule of the eight principles in the owner's taste lives in `visua
 | 7.9 | What does mean something may be rich: to clarify, add detail. | a writer's prompt | `drawing.md` |
 | 8.1 | One ground for all films: flat, dark and neutral. | the stage | `cast.GROUND = "night"`, `cast.look_line`, `cast.look`, `writers.look_named`. Tests: `test_cast.py::test_a_film_with_no_word_about_its_look_is_on_night_the_same_ground_for_every_title`, `test_cast.py::test_an_ordinary_word_in_a_request_is_no_ask_for_another_ground`, `test_writers.py::test_a_plan_keeps_a_look_only_where_the_request_asks_for_it`. |
 | 8.2 | A finished surface, clean vector or rendered; no marker sketches, stick figures or stock footage. | the stage | Vector SVG via `cast.svg`, `screens.svg`, `pictures/figure.py`, and `film-raster`; `cast.DIRECTIONS["night"]` sets `wobble = 0.0`; `figure.ALLOWED` forbids `<image>`. Tests: `test_cast.py::test_svg_shifts_each_part_about_its_pivot_in_the_films_colours`, `test_frames.py::test_a_chapter_is_exact_constant_rate_and_the_same_every_time`, `test_figure.py::test_refuses_what_hides_or_skews_a_text_from_above_it_and_a_text_where_it_is_never_measured`. |
-| 8.3 | Type is quiet and large enough for a phone; a long line of code is broken rather than shrunk. | the stage (part) | Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)`, `lint.too_small`) and refuses oversized code with `unreadable_text` rather than shrinking below the floor, but nothing wraps a long code line automatically. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`. Also: `plan.md`. |
+| 8.3 | Type is quiet and large enough for a phone; a long line of code is broken rather than shrunk. | the stage | Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._choose_code_cols`, `stage._wrap_code_line`, `stage._code_rows`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)`, `lint.too_small`), automatically wraps oversized code lines at whitespace/delimiter boundaries with hanging indent (and hard-break fallback) while keeping logical line numbers, typing, syntax colours and underlines intact, and refuses panels that still overflow vertically with `unreadable_text` rather than shrinking below the floor. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_stage_auto_wraps_long_code_lines_at_48_px_preserving_marks_tokens_and_overflow_refusal`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`. |
 | 8.4 | No text cut by the frame's edge, and none cut short to fit a closer shot. | the stage | `stage._read_close`, `stage._check_48px_layout`, `screens.grown`, `figure.parse` (`outside_canvas`), `lint.left_early`, `lint.unread`. Tests: `test_screens.py::test_a_settled_close_shot_cuts_no_word_of_its_window_at_the_frames_edge`, `test_screens.py::test_a_pointed_fields_text_is_whole_inside_its_field_and_the_frame_at_its_sentence`, `test_stage.py::test_a_view_never_cuts_a_member`, `test_defaults.py::test_stage_refuses_unlabelled_long_value_overflowing_frame_at_48_px`. |
 | 8.5 | Overall craft and visual finish across the set of films. | nowhere yet | Names the overall craft gap across the set of films rather than a concrete stage rule or single prompt instruction. |
 | 8.6 | Things hang from a left margin with small labels beside them, like a page, over the same things centred. | nowhere yet | Based on one still case of words and lost to the stage layout in a diagram clip; not built into `stage._layout`. |
