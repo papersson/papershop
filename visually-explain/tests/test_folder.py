@@ -219,6 +219,67 @@ def test_render_keys_use_narrow_sources_and_exclude_non_render_files(monkeypatch
         folder.code.cache_clear()
 
 
+def test_split_stage_submodules_invalidate_frames_code_and_sync_make_do_not(monkeypatch, tmp_path):
+    """Every submodule under pictures/stage/ is hashed into FRAMES_CODE; sync/ and make/ never bust render caches."""
+    import shutil
+
+    stage_files = sorted(
+        p.relative_to(folder._CODE).as_posix()
+        for p in (folder._CODE / "pictures" / "stage").glob("*.py")
+    )
+    assert len(stage_files) >= 2
+    for rel in stage_files:
+        assert rel in folder.FRAMES_CODE, f"{rel} missing from folder.FRAMES_CODE"
+
+    non_render_submodules = sorted(
+        p.relative_to(folder._CODE).as_posix()
+        for pkg in ("sync", "make")
+        for p in (folder._CODE / pkg).glob("*.py")
+    )
+    assert non_render_submodules
+    all_sets = (folder.DRAWING_CODE, folder.FRAMES_CODE, folder.SOUND_CODE, folder.JOIN_CODE, folder.FILM_CODE)
+    for code_set in all_sets:
+        assert set(non_render_submodules).isdisjoint(code_set)
+
+    src_copy = tmp_path / "film_copy"
+    shutil.copytree(folder._CODE, src_copy, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(folder, "_CODE", src_copy)
+    folder.code_for.cache_clear()
+    folder.code.cache_clear()
+    try:
+        base_draw = folder.code_for(*folder.DRAWING_CODE)
+        base_frames = folder.code_for(*folder.FRAMES_CODE)
+        base_sound = folder.code_for(*folder.SOUND_CODE)
+        base_code = folder.code()
+
+        # Mutating every sync/ and make/ submodule must not invalidate any render cache key.
+        for rel in non_render_submodules:
+            p = src_copy / rel
+            p.write_text(p.read_text(encoding="utf-8") + "\n# mutation\n", encoding="utf-8")
+        folder.code_for.cache_clear()
+        folder.code.cache_clear()
+        assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+        assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+        assert folder.code_for(*folder.SOUND_CODE) == base_sound
+        assert folder.code() == base_code
+
+        # Mutating each pictures/stage/*.py submodule individually must change FRAMES_CODE (and only FRAMES_CODE).
+        for rel in stage_files:
+            p = src_copy / rel
+            orig = p.read_text(encoding="utf-8")
+            p.write_text(orig + "\n# stage mutation\n", encoding="utf-8")
+            folder.code_for.cache_clear()
+            assert folder.code_for(*folder.FRAMES_CODE) != base_frames, f"mutating {rel} did not bust FRAMES_CODE"
+            assert folder.code_for(*folder.DRAWING_CODE) == base_draw
+            assert folder.code_for(*folder.SOUND_CODE) == base_sound
+            p.write_text(orig, encoding="utf-8")
+            folder.code_for.cache_clear()
+            assert folder.code_for(*folder.FRAMES_CODE) == base_frames
+    finally:
+        folder.code_for.cache_clear()
+        folder.code.cache_clear()
+
+
 def test_tool_id_tracks_binary_without_invoking_it(monkeypatch, tmp_path):
     """Brief 8 #5: tool_id detects replaced or edited binaries without manual cache_clear, and never executes them."""
     marker = tmp_path / "invoked"

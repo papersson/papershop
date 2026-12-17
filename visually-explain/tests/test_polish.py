@@ -142,7 +142,7 @@ def test_a_chapter_that_no_longer_parses_is_refused_and_the_film_stays(tmp_path,
 def cli(*args) -> tuple[int, str, str]:
     """bin/film's own entry, in a process of its own: (exit code, stdout, stderr)."""
     r = subprocess.run([sys.executable, "-m", "film.make", *map(str, args)], capture_output=True, text=True,
-                       cwd=Path(make.__file__).parent.parent, env={**os.environ, "PYTHONPATH": str(Path(make.__file__).parent.parent)})
+                       cwd=Path(make.__file__).parents[2], env={**os.environ, "PYTHONPATH": str(Path(make.__file__).parents[2])})
     return r.returncode, r.stdout, r.stderr
 
 
@@ -615,7 +615,7 @@ def test_make_takes_audience_on_the_command_line(monkeypatch, tmp_path):
 
 # The procedure (skills/visually-explain/references/polish.md) -----------------------------------
 
-POLISH = Path(make.__file__).parent.parent / "skills" / "visually-explain" / "references" / "polish.md"
+POLISH = Path(make.__file__).parents[2] / "skills" / "visually-explain" / "references" / "polish.md"
 
 
 def test_the_polishing_pass_climbs_against_a_frozen_card_and_a_judge_that_has_passed_the_users_picks():
@@ -1048,7 +1048,7 @@ def test_sigkill_mid_render_leaves_nothing_mistaken_for_finished_and_rerun_recov
 
     inc_dir = copy(tmp_path / "inc", "hash")
     clean_dir = copy(tmp_path / "clean", "hash")
-    pkg_root = str(Path(make.__file__).parent.parent)
+    pkg_root = str(Path(make.__file__).parents[2])
     env = {**os.environ, "PYTHONPATH": pkg_root}
     orig_ch1 = (inc_dir / "ch1.txt").read_text()
 
@@ -1103,7 +1103,7 @@ def test_two_concurrent_renders_in_one_folder_both_succeed_with_right_film(tmp_p
     """Step 7: two renders at once in one folder (with sfx.wav) both exit 0 and end with the exact clean film."""
     both_dir = copy(tmp_path / "both", "closure")
     clean_dir = copy(tmp_path / "clean", "closure")
-    pkg_root = str(Path(make.__file__).parent.parent)
+    pkg_root = str(Path(make.__file__).parents[2])
     env = {**os.environ, "PYTHONPATH": pkg_root}
 
     script_both = _offline_render_script(both_dir)
@@ -1161,7 +1161,7 @@ def test_picture_key_tracks_spoken_duration_and_stage_speech_helpers(tmp_path, v
 
 def test_drawing_digest_is_canonical_across_pythonhashseed(tmp_path):
     """Brief 8 #3: compiled drawing digest and picture key are identical under different PYTHONHASHSEEDs."""
-    pkg_root = str(Path(make.__file__).parent.parent)
+    pkg_root = str(Path(make.__file__).parents[2])
     tcp2 = FIXTURES / "tcp2"
     probe = (
         "import json, hashlib, numpy as np\n"

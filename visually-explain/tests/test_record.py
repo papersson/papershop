@@ -98,8 +98,8 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                         (isinstance(id_arg, ast.Attribute) and id_arg.attr == "id")
                         or (isinstance(id_arg, ast.Name) and id_arg.id == "id")
                         or (rel_path == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
-                        or (rel_path == "sync.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
-                        or (rel_path == "make.py" and isinstance(id_arg, ast.Name) and id_arg.id == "r_id")
+                        or (rel_path == "sync/__init__.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
+                        or (rel_path == "make/build.py" and isinstance(id_arg, ast.Name) and id_arg.id == "r_id")
                     )
                     assert ok, f"{path}:{node.lineno}: non-literal Refusal id {ast.dump(id_arg)}"
             elif name == "fail" and path.name in ("story.py", "screens.py", "figure.py"):
