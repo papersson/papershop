@@ -39,6 +39,7 @@ from .direction import (
 )
 
 if TYPE_CHECKING:
+    from .cast import Drawing
     from .figure import Figure
     from .screens import Screen
 
@@ -242,6 +243,7 @@ class Refusal(ValueError):
         self.items: tuple[Refusal, ...] = (self,)
         self.text: str = ""
         self.repeated: str = ""
+        self.drawing: Drawing | None = None
 
     @classmethod
     def combine(cls, refusals: list[Refusal]) -> Refusal:
