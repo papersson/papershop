@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import fcntl
 import hashlib
+import io
 import json
 import math
 import multiprocessing as mp
@@ -22,12 +23,13 @@ import stat
 import subprocess
 import tempfile
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
-from multiprocessing.connection import wait
+from multiprocessing.connection import Connection, wait
 from pathlib import Path
+from typing import TypedDict
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -57,6 +59,19 @@ X264 = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-threads", "2"
 TOOL_NAMES = ("ffmpeg", "film-raster", "ffprobe")
 
 
+type FrameFn = Callable[[Timeline, dict[str, cast.Drawing], int], str]
+type _HashItem = tuple[int, int, int]
+type _HashResult = tuple[int, str, tuple[int, int], bool]
+type _HashJob = tuple[Timeline, dict[str, cast.Drawing], FrameFn, Path, str, frozenset[str]]
+type _EncodeItem = tuple[str, int, int]
+type _EncodeJob = tuple[Timeline, dict[str, cast.Drawing], FrameFn, Path, str, str]
+
+
+class PieceMeta(TypedDict):
+    bytes: int
+    frames: int
+
+
 @dataclass(frozen=True)
 class Tool:
     """One resolved external binary: its absolute path, cheap stable identity, and pinned stat."""
@@ -83,7 +98,7 @@ def _resolve_tool(name: str) -> Tool:
     """Resolve `name` honouring PATH order to an absolute path and cheap stable identity.
     Never invokes the binary; caches non-Nix digests by (path, dev, ino, size, mtime_ns)."""
     found = shutil.which(name)
-    if not found:
+    if found is None or not found:
         return Tool(name, None, f"missing:{name}")
     resolved = Path(found).resolve()
     path = str(resolved)
@@ -108,7 +123,7 @@ def verify_pinned_tools() -> None:
     """Compare each pinned tool's current stat (dev, inode, size, mtime_ns) against what was pinned;
     on any difference, fail with a single clear line so nothing further is published."""
     pinned = _PINNED_TOOLS.get()
-    if not pinned:
+    if pinned is None or not pinned:
         return
     for tool in pinned.values():
         if tool.path is None or tool.stat is None:
@@ -126,7 +141,7 @@ def verify_pinned_tools() -> None:
 
 
 @contextmanager
-def pin_tools(tools: dict[str, Tool] | None = None):
+def pin_tools(tools: dict[str, Tool] | None = None) -> Generator[dict[str, Tool] | None]:
     """Pin resolved external tool paths and identities for the duration of one build."""
     token = _PINNED_TOOLS.set(resolve_tools() if tools is None else dict(tools))
     try:
@@ -240,12 +255,12 @@ def _concat_h264(paths: list[Path], out: Path) -> None:
             dst.write(data)
 
 
-def _pack_batches(items: list, size_fn, max_workers: int) -> list[list]:
+def _pack_batches[T](items: list[T], size_fn: Callable[[T], int], max_workers: int) -> list[list[T]]:
     """Pack `items` into up to `max_workers` balanced batches (LPT scheduling)."""
     if not items:
         return []
     n_buckets = min(max_workers, len(items))
-    buckets: list[list] = [[] for _ in range(n_buckets)]
+    buckets: list[list[T]] = [[] for _ in range(n_buckets)]
     loads = [0] * n_buckets
     for item in sorted(items, key=size_fn, reverse=True):
         best = min(range(n_buckets), key=loads.__getitem__)
@@ -291,7 +306,7 @@ def render_pieces(
     drawings: dict[str, cast.Drawing],
     cache_dir: Path,
     env_key: str,
-    frame=stage.frame,
+    frame: FrameFn = stage.frame,
     *,
     referenced: frozenset[str] | set[str] | None = None,
 ) -> tuple[list[str], list[tuple[int, int]]]:
@@ -311,17 +326,20 @@ def render_pieces(
         items.append(tail)
 
     # Pass 1: hash all pieces in parallel across balanced worker batches and identify unique cache misses.
-    indexed = [(idx, lo, hi) for idx, (lo, hi) in enumerate(items)]
+    indexed: list[_HashItem] = [(idx, lo, hi) for idx, (lo, hi) in enumerate(items)]
     hash_batches = _pack_batches(indexed, lambda x: x[2] - x[1], WORKERS)
     batch_results = _run_fork(hash_batches, _hash_batch_worker, (timeline, drawings, frame, cache_dir, env_key, ref_keys))
     hashed_by_idx: dict[int, tuple[str, tuple[int, int], bool]] = {}
     for batch_res in batch_results:
-        for idx, key, enc_range, is_cached in batch_res:
-            hashed_by_idx[idx] = (key, enc_range, is_cached)
+        if not isinstance(batch_res, list):
+            raise RuntimeError("frames: unexpected hash worker result")
+        for row in batch_res:
+            idx, key, enc_range, is_cached = row
+            hashed_by_idx[int(idx)] = (str(key), (int(enc_range[0]), int(enc_range[1])), bool(is_cached))
 
     piece_keys: list[str] = []
     seen_miss: set[str] = set()
-    todo: list[tuple[str, int, int]] = []
+    todo: list[_EncodeItem] = []
     for idx in range(len(items)):
         key, enc_range, is_cached = hashed_by_idx[idx]
         piece_keys.append(key)
@@ -343,7 +361,7 @@ def render(
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
     out: Path,
-    frame=stage.frame,
+    frame: FrameFn = stage.frame,
     *,
     piece_cache: Path | None = None,
     piece_env: str = "",
@@ -371,7 +389,7 @@ def render(
 
 
 def still(timeline: Timeline, drawings: dict[str, cast.Drawing], seconds: float, out: Path,
-          frame=stage.frame) -> None:
+          frame: FrameFn = stage.frame) -> None:
     """One frame as a PNG, for anyone who needs to look."""
     _png(frame(timeline, drawings, min(max(round(seconds * FPS), 0), frame_count(timeline) - 1)), out)
 
@@ -522,7 +540,8 @@ def audio_cuts(sentences: tuple[tuple[float, float], ...], keys: tuple[float, ..
 
 def _parse_adts(data: bytes) -> list[bytes]:
     """Split a raw ADTS byte stream into individual AAC packets."""
-    packets, at = [], 0
+    packets: list[bytes] = []
+    at = 0
     while at < len(data):
         if at + 7 > len(data):
             raise ValueError("truncated ADTS header")
@@ -560,7 +579,7 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
     otherwise writes an `.m4a` container."""
     ffmpeg_bin = tool_path("ffmpeg")
     if out.suffix == ".aac":
-        pieces = cuts if cuts else [(0, len(samples))]
+        pieces = cuts if cuts is not None and cuts else [(0, len(samples))]
         if len(pieces) <= 1:
             a, b = pieces[0] if pieces else (0, 0)
             adts = _encode_adts_chunk(samples[a:b], ffmpeg_bin=ffmpeg_bin)
@@ -635,15 +654,19 @@ def join(
         _replace_if_changed(work / "film.mp4", out)
 
 
-def _run_fork(items: list, worker_fn, job: tuple) -> list:
+def _run_fork[T: tuple[object, ...], J](
+    items: list[list[T]],
+    worker_fn: Callable[[list[T], J, Connection[object, object]], None],
+    job: J,
+) -> list[object]:
     """Run `worker_fn(item, job, report)` across `items`, WORKERS at a time, forked so workers
     inherit the timeline, drawings, and frame function without pickling them. Not a Pool or an
     executor: a Pool waits forever for a worker the kernel killed, and an executor's forked workers
     run the parent's exit hooks, which hang on a lock another render's thread held at the fork."""
     fork = mp.get_context("fork")
     todo = list(enumerate(items))
-    running = {}
-    results: list = [None] * len(items)
+    running: dict[int, tuple[mp.process.BaseProcess, Connection[object, object], int, list[T]]] = {}
+    results: list[object] = [None] * len(items)
     try:
         while todo or running:
             while todo and len(running) < WORKERS:
@@ -654,17 +677,19 @@ def _run_fork(items: list, worker_fn, job: tuple) -> list:
                 write.close()
                 running[p.sentinel] = (p, read, idx, item)
             for done in wait(list(running)):
+                if not isinstance(done, int):
+                    continue
                 p, read, idx, item = running.pop(done)
-                res = read.recv() if read.poll() else None
+                res: object = read.recv() if read.poll() else None
                 read.close()
                 p.join()
-                if p.exitcode:
+                if p.exitcode is not None and p.exitcode != 0:
                     if isinstance(res, tuple) and len(res) == 2 and res[0] == "ToolChangedError":
-                        raise ToolChangedError(res[1])
+                        raise ToolChangedError(str(res[1]))
                     why = res if isinstance(res, str) else f"its process ended with {p.exitcode}"
-                    first = item[0] if isinstance(item, list) and item else item
+                    first = item[0]
                     lo, hi = (first[1], first[2]) if len(first) == 3 else (first[0], first[1])
-                    raise RuntimeError(f"frames {lo}-{hi - 1}: {why}")
+                    raise RuntimeError(f"frames {lo}-{int(hi) - 1 if isinstance(hi, int) else hi}: {why}")
                 results[idx] = res
     finally:
         for p, read, _, _ in running.values():
@@ -674,12 +699,12 @@ def _run_fork(items: list, worker_fn, job: tuple) -> list:
     return results
 
 
-def piece_meta(cache_dir: Path, key: str, *, expected_frames: int | None = None) -> dict | None:
+def piece_meta(cache_dir: Path, key: str, *, expected_frames: int | None = None) -> PieceMeta | None:
     """Validate a published piece `<key>.h264` against its sidecar `<key>.json` (positive byte
     length and frame count). Returns the parsed sidecar dict iff valid, else None."""
     meta_path = cache_dir / f"{key}.json"
     try:
-        data = json.loads(meta_path.read_text())
+        data: object = json.loads(meta_path.read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict):
@@ -700,7 +725,7 @@ def piece_meta(cache_dir: Path, key: str, *, expected_frames: int | None = None)
         return None
     if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size != n_bytes:
         return None
-    return data
+    return {"bytes": n_bytes, "frames": n_frames}
 
 
 def piece_valid(cache_dir: Path, key: str, *, expected_frames: int | None = None) -> bool:
@@ -708,7 +733,7 @@ def piece_valid(cache_dir: Path, key: str, *, expected_frames: int | None = None
 
 
 @contextmanager
-def _locked_temp_file(path: Path):
+def _locked_temp_file(path: Path) -> Generator[Path]:
     """Create/open `path` and hold an exclusive flock on it while a worker writes and publishes it,
     so Folder.tidy never removes a live worker's temp file regardless of age."""
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o666)
@@ -755,10 +780,10 @@ def _publish_piece(tmp: Path, target: Path, n_frames: int) -> None:
 FRAME_BYTES = WIDTH * HEIGHT * 3 // 2  # yuv420p bytes per 1920x1080 frame
 
 
-def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) -> None:
+def _hash_batch_worker(batch: list[_HashItem], job: _HashJob, report: Connection[object, object]) -> None:
     timeline, drawings, frame, cache_dir, env_key, referenced = job
     try:
-        out = []
+        out: list[_HashResult] = []
         for idx, lo, hi in batch:
             svgs = [frame(timeline, drawings, i) for i in range(lo, hi)]
             key = _piece_key(env_key, svgs)
@@ -783,10 +808,10 @@ def _hash_batch_worker(batch: list[tuple[int, int, int]], job: tuple, report) ->
 
 
 def _draw_batch(
-    batch: list[tuple[str, int, int]],
+    batch: list[_EncodeItem],
     timeline: Timeline,
     drawings: dict[str, cast.Drawing],
-    frame,
+    frame: FrameFn,
     cache_dir: Path,
     raster_bin: str,
     ffmpeg_bin: str,
@@ -815,6 +840,11 @@ def _draw_batch(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+    r_stdin, r_stdout, r_stderr = raster.stdin, raster.stdout, raster.stderr
+    if r_stdin is None or r_stdout is None or r_stderr is None:
+        raster.kill()
+        raster.wait()
+        raise RuntimeError("frames: film-raster missing stdio pipes")
     feed_err: list[BaseException] = []
 
     def feed() -> None:
@@ -822,14 +852,14 @@ def _draw_batch(
             for _, lo, hi in batch:
                 for i in range(lo, hi):
                     b = frame(timeline, drawings, i).encode()
-                    raster.stdin.write(len(b).to_bytes(4, "little") + b)
+                    r_stdin.write(len(b).to_bytes(4, "little") + b)
         except BrokenPipeError:
             pass
         except BaseException as exc:
             feed_err.append(exc)
         finally:
             try:
-                raster.stdin.close()
+                r_stdin.close()
             except BrokenPipeError:
                 pass
 
@@ -847,22 +877,34 @@ def _draw_batch(
                     stdin=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
+                ff_stdin, ff_stderr = ffmpeg.stdin, ffmpeg.stderr
+                if ff_stdin is None or ff_stderr is None:
+                    ffmpeg.kill()
+                    ffmpeg.wait()
+                    raise RuntimeError("frames: ffmpeg missing stdio pipes")
                 need = (hi - lo) * FRAME_BYTES
                 try:
                     while need > 0:
-                        n_read = raster.stdout.readinto(mv[:min(need, len(buf))])
-                        if not n_read:
-                            raise RuntimeError("frames: film-raster ended early")
-                        ffmpeg.stdin.write(mv[:n_read])
-                        need -= n_read
+                        if isinstance(r_stdout, io.BufferedIOBase):
+                            n_read = r_stdout.readinto(mv[:min(need, len(buf))])
+                            if not n_read:
+                                raise RuntimeError("frames: film-raster ended early")
+                            ff_stdin.write(mv[:n_read])
+                            need -= n_read
+                        else:
+                            chunk = r_stdout.read(min(need, len(buf)))
+                            if not chunk:
+                                raise RuntimeError("frames: film-raster ended early")
+                            ff_stdin.write(chunk)
+                            need -= len(chunk)
                 except BrokenPipeError:
                     pass
                 finally:
                     try:
-                        ffmpeg.stdin.close()
+                        ff_stdin.close()
                     except BrokenPipeError:
                         pass
-                    ff_err = ffmpeg.stderr.read().decode().strip()
+                    ff_err = ff_stderr.read().decode().strip()
                     ff_code = ffmpeg.wait()
                 if ff_code != 0:
                     raise RuntimeError(f"frames: {ff_err or f'ffmpeg exited with {ff_code}'}")
@@ -876,11 +918,11 @@ def _draw_batch(
         raise
     finally:
         try:
-            raster.stdout.close()
+            r_stdout.close()
         except OSError:
             pass
         feeder.join(timeout=5)
-        r_err = raster.stderr.read().decode().strip()
+        r_err = r_stderr.read().decode().strip()
         r_code = raster.wait()
     if feed_err:
         raise feed_err[0]
@@ -888,7 +930,7 @@ def _draw_batch(
         raise RuntimeError(f"frames: {r_err or f'film-raster exited with {r_code}'}")
 
 
-def _encode_batch_worker(batch: list[tuple[str, int, int]], job: tuple, report) -> None:
+def _encode_batch_worker(batch: list[_EncodeItem], job: _EncodeJob, report: Connection[object, object]) -> None:
     timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin = job
     try:
         _draw_batch(batch, timeline, drawings, frame, cache_dir, raster_bin, ffmpeg_bin)
@@ -911,30 +953,49 @@ def _encode_batch_worker(batch: list[tuple[str, int, int]], job: tuple, report) 
     os._exit(0)  # skips the exit hooks inherited from the parent; see _run_fork
 
 
-def _draw(svgs, flags: list[str], encode: list, *, raster_bin: str | None = None, ffmpeg_bin: str | None = None) -> None:
+def _draw(
+    svgs: Iterable[str],
+    flags: Sequence[str],
+    encode: Sequence[str | Path],
+    *,
+    raster_bin: str | None = None,
+    ffmpeg_bin: str | None = None,
+) -> None:
     """SVG documents through film-raster into one ffmpeg."""
     raster = subprocess.Popen([raster_bin or tool_path("film-raster"), str(FONTS), *flags], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE)
-    ffmpeg = subprocess.Popen([*_ffmpeg_cmd(ffmpeg_bin), *map(str, encode)], stdin=raster.stdout, stderr=subprocess.PIPE)
-    raster.stdout.close()
+    r_stdin, r_stdout, r_stderr = raster.stdin, raster.stdout, raster.stderr
+    if r_stdin is None or r_stdout is None or r_stderr is None:
+        raster.kill()
+        raster.wait()
+        raise RuntimeError("frames: film-raster missing stdio pipes")
+    ffmpeg = subprocess.Popen([*_ffmpeg_cmd(ffmpeg_bin), *map(str, encode)], stdin=r_stdout, stderr=subprocess.PIPE)
+    ff_stderr = ffmpeg.stderr
+    if ff_stderr is None:
+        ffmpeg.kill()
+        ffmpeg.wait()
+        raster.kill()
+        raster.wait()
+        raise RuntimeError("frames: ffmpeg missing stderr pipe")
+    r_stdout.close()
     try:
         for svg in svgs:
             b = svg.encode()
-            raster.stdin.write(len(b).to_bytes(4, "little") + b)
+            r_stdin.write(len(b).to_bytes(4, "little") + b)
     except BrokenPipeError:
         pass  # one of them failed; its own message is read below
     finally:  # however the frames ended, both children finish and are waited for, or they stay as zombies
         try:
-            raster.stdin.close()
+            r_stdin.close()
         except BrokenPipeError:
             pass
-        errors = [p.stderr.read().decode().strip() for p in (raster, ffmpeg)]
+        errors = [err.read().decode().strip() for err in (r_stderr, ff_stderr)]
         codes = [raster.wait(), ffmpeg.wait()]
     if codes != [0, 0]:
         raise RuntimeError("frames: " + " | ".join(e for e in errors if e))
 
 
-def _ffmpeg(*args, cwd=None, ffmpeg_bin: str | None = None) -> None:
+def _ffmpeg(*args: str | Path, cwd: Path | str | None = None, ffmpeg_bin: str | None = None) -> None:
     subprocess.run([*_ffmpeg_cmd(ffmpeg_bin), *map(str, args)], check=True, cwd=cwd)
 
 
@@ -966,7 +1027,7 @@ def _replace_if_changed(src: Path, dst: Path) -> None:
 
 
 @contextmanager
-def _work(out: Path):
+def _work(out: Path) -> Generator[Path]:
     """A work folder beside `out`, this call's alone so two calls for one file cannot mix, and removed
     however the call ends. Beside it, so the finished file reaches `out` by a rename."""
     work = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
@@ -986,7 +1047,8 @@ def _adts(m4a: Path) -> list[bytes]:
     """The file's AAC packets in order, each with its ADTS header, priming packet first."""
     data = subprocess.run([*_ffmpeg_cmd(), "-i", str(m4a), "-map", "0:a", "-c", "copy", "-f", "adts", "-"],
                           capture_output=True, check=True).stdout
-    packets, at = [], 0
+    packets: list[bytes] = []
+    at = 0
     while at < len(data):
         size = ((data[at + 3] & 3) << 11) | (data[at + 4] << 3) | (data[at + 5] >> 5)
         packets.append(data[at:at + size])

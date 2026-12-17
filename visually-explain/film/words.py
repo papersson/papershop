@@ -34,10 +34,10 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import IO, TYPE_CHECKING, BinaryIO, Protocol, overload, override
 
 import numpy as np
 
@@ -108,8 +108,12 @@ FALL = 10 ** (-35 / 20)
 HOP = RATE // 100  # 10 ms windows for that level
 
 
+type Token = tuple[str, float, float]
+
+
 class VoiceError(RuntimeError):
     """A plain one-line refusal from the voice layer (missing key, bad voice.txt, alignment mismatch, HTTP/TLS)."""
+    code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -237,7 +241,8 @@ class Spoken:
     _size: int = field(default=-1, repr=False, compare=False)
     _mtime_ns: int = field(default=-1, repr=False, compare=False)
 
-    def __getattribute__(self, name: str):
+    @override
+    def __getattribute__(self, name: str) -> object:
         val = object.__getattribute__(self, name)
         if name == "samples" and val is None:
             path = object.__getattribute__(self, "_path")
@@ -265,20 +270,26 @@ class Spoken:
 
     @property
     def seconds(self) -> float:
-        raw = object.__getattribute__(self, "samples")
-        if raw is not None:
+        raw: object = object.__getattribute__(self, "samples")
+        if isinstance(raw, np.ndarray):
             return len(raw) / RATE
-        return object.__getattribute__(self, "_n_samples") / RATE
+        n_samples: object = object.__getattribute__(self, "_n_samples")
+        if not isinstance(n_samples, int):
+            raise TypeError(f"expected int _n_samples, got {type(n_samples).__name__}")
+        return n_samples / RATE
 
 
-def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict:
+def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict[str, object]:
     """The ElevenLabs request body: model_id, voice_settings (never speed), text, and previous_text when given."""
-    body = {"text": text, "model_id": voice.model,
-            "voice_settings": {"stability": voice.stability, "similarity_boost": voice.similarity_boost}}
-    return body | ({"previous_text": previous_text} if previous_text else {})
+    body: dict[str, object] = {
+        "text": text,
+        "model_id": voice.model,
+        "voice_settings": {"stability": voice.stability, "similarity_boost": voice.similarity_boost},
+    }
+    return body | ({"previous_text": previous_text} if previous_text is not None and previous_text else {})
 
 
-def eleven_cache_key(voice_id: str, body: dict) -> str:
+def eleven_cache_key(voice_id: str, body: Mapping[str, object]) -> str:
     """16 hex chars of sha256(json.dumps([voice_id, body], sort_keys=True)): matches paid cache entries."""
     return hashlib.sha256(json.dumps([voice_id, body], sort_keys=True).encode()).hexdigest()[:16]
 
@@ -290,7 +301,8 @@ def secrets_file() -> Path:
 
 def eleven_key() -> str | None:
     """The ElevenLabs API key from ELEVENLABS_API_KEY or decrypted from secrets/secrets.json; never printed."""
-    if raw := os.environ.get("ELEVENLABS_API_KEY"):
+    raw = os.environ.get("ELEVENLABS_API_KEY")
+    if raw is not None and raw:
         return raw
     f = secrets_file()
     sops = shutil.which("sops") or str(f.parents[1] / ".cache" / "tools" / "secrets" / "bin" / "sops")
@@ -313,7 +325,7 @@ def eleven_key() -> str | None:
 
 
 def _validate_key(key: str | None) -> str:
-    if not key:
+    if key is None or not key:
         raise VoiceError(NO_KEY)
     if not re.fullmatch(r"[\x21-\x7e]+", key):
         raise VoiceError("ElevenLabs API key has a line break or character an HTTP header cannot hold")
@@ -322,8 +334,11 @@ def _validate_key(key: str | None) -> str:
 
 def _ssl_context() -> ssl.SSLContext:
     """TLS context inside the Nix shell without SSL_CERT_FILE set: env var, system bundles, default."""
-    ca = next((p for p in (os.environ.get("SSL_CERT_FILE"), *CA_BUNDLES) if p and os.path.isfile(p)), None)
-    return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    ca = next(
+        (p for p in (os.environ.get("SSL_CERT_FILE"), *CA_BUNDLES) if p is not None and p != "" and os.path.isfile(p)),
+        None,
+    )
+    return ssl.create_default_context(cafile=ca) if ca is not None else ssl.create_default_context()
 
 
 _ELEVEN_GATE = threading.Semaphore(ELEVEN_CONCURRENCY)
@@ -334,12 +349,12 @@ _CACHE_LOCKS: dict[Path, threading.Lock] = {}
 _RETRY_409 = object()
 
 
-def _lock_for(table: dict, key) -> threading.Lock:
+def _lock_for[K](table: dict[K, threading.Lock], key: K) -> threading.Lock:
     with _ELEVEN_META_LOCK:
         return table.setdefault(key, threading.Lock())
 
 
-def _eleven_post(url: str, key: str, body: dict) -> dict:
+def _eleven_post(url: str, key: str, body: Mapping[str, object]) -> dict[str, object]:
     """One POST to ElevenLabs using stdlib urllib; never passes through the key, server body, or raw exception text."""
     key = _validate_key(key)
     try:
@@ -360,21 +375,28 @@ def _eleven_post(url: str, key: str, body: dict) -> dict:
             raise VoiceError("request to api.elevenlabs.io timed out") from None
         raise VoiceError("could not reach api.elevenlabs.io" if isinstance(e, urllib.error.URLError) else "ElevenLabs request failed") from None
     try:
-        data = json.loads(raw)
+        data: object = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
         raise VoiceError("ElevenLabs returned a response that is not JSON") from None
     if not isinstance(data, dict):
         raise VoiceError("ElevenLabs returned a response that is not a JSON object")
-    return data
+    return {str(k): v for k, v in data.items()}
 
 
-def _stopped(stop) -> None:
-    if stop is not None and (err := stop()):
+def _stopped(stop: Callable[[], Exception | None] | None) -> None:
+    if stop is not None and (err := stop()) is not None:
         raise err
 
 
+class StopSignal(Protocol):
+    def __call__(self, err: Exception | None = None) -> Exception | None: ...
+
+
 @contextlib.contextmanager
-def _guarded_acquire(lock, stop=None):
+def _guarded_acquire(
+    lock: threading.Lock | threading.Semaphore,
+    stop: Callable[[], Exception | None] | None = None,
+) -> Generator[None]:
     if stop is None:
         with lock:
             yield
@@ -390,7 +412,7 @@ def _guarded_acquire(lock, stop=None):
         lock.release()
 
 
-def _acquire_flock(lf, cache_dir: Path, stop=None) -> None:
+def _acquire_flock(lf: IO[str] | IO[bytes] | int, cache_dir: Path, stop: Callable[[], Exception | None] | None = None) -> None:
     deadline = time.monotonic() + ELEVEN_LOCK_TIMEOUT
     while True:
         _stopped(stop)
@@ -407,7 +429,33 @@ def _acquire_flock(lf, cache_dir: Path, stop=None) -> None:
             raise VoiceError(f"cannot write voice cache {cache_dir}: {e.strerror or 'lock failed'}") from None
 
 
-def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None, consume=None):
+@overload
+def _eleven_request(
+    voice: VoiceConfig,
+    body: Mapping[str, object],
+    key_fn: Callable[[], str | None] | None = None,
+    stop: StopSignal | None = None,
+    consume: None = None,
+) -> dict[str, object]: ...
+
+
+@overload
+def _eleven_request[T](
+    voice: VoiceConfig,
+    body: Mapping[str, object],
+    key_fn: Callable[[], str | None] | None = None,
+    stop: StopSignal | None = None,
+    consume: Callable[[dict[str, object]], T] = ...,
+) -> T: ...
+
+
+def _eleven_request[T](
+    voice: VoiceConfig,
+    body: Mapping[str, object],
+    key_fn: Callable[[], str | None] | None = None,
+    stop: StopSignal | None = None,
+    consume: Callable[[dict[str, object]], T] | None = None,
+) -> dict[str, object] | T:
     """Fetch one sentence: at most ELEVEN_CONCURRENCY in flight, first call for a voice alone, one 409 retry.
     When `consume` is given, it runs while the gate of two is still held so no new request starts after a
     validation or cache-write failure."""
@@ -421,33 +469,35 @@ def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None, cons
         raise err from None
     url = f"{ELEVEN_API}/text-to-speech/{voice.voice_id}/with-timestamps?output_format=pcm_24000"
 
-    def call_once():
+    def call_once() -> dict[str, object] | T:
         for attempt in range(2):
             _stopped(stop)
             with _guarded_acquire(_ELEVEN_GATE, stop):
+                raw_resp: object
                 try:
-                    resp = _eleven_post(url, key, body)
+                    raw_resp = _eleven_post(url, key, body)
                 except VoiceError as e:
-                    if getattr(e, "code", None) != 409 or attempt:
+                    if e.code != 409 or attempt:
                         if stop is not None:
                             stop(e)
                         raise
-                    resp = _RETRY_409
+                    raw_resp = _RETRY_409
                 except Exception as e:
                     err = VoiceError(f"ElevenLabs voice failed ({type(e).__name__})")
                     if stop is not None:
                         stop(err)
                     raise err from None
-                if resp is not _RETRY_409:
-                    if not isinstance(resp, dict):
+                if raw_resp is not _RETRY_409:
+                    if not isinstance(raw_resp, dict):
                         err = VoiceError("ElevenLabs returned a response that is not a JSON object")
                         if stop is not None:
                             stop(err)
                         raise err
+                    checked_resp: dict[str, object] = {str(k): v for k, v in raw_resp.items()}
                     if consume is None:
-                        return resp
+                        return checked_resp
                     try:
-                        return _voice_boundary(lambda: consume(resp))
+                        return _voice_boundary(lambda: consume(checked_resp))
                     except Exception as e:
                         if stop is not None:
                             stop(e)
@@ -465,7 +515,7 @@ def _eleven_request(voice: VoiceConfig, body: dict, key_fn=None, stop=None, cons
     return call_once()
 
 
-def _voice_boundary(fn):
+def _voice_boundary[T](fn: Callable[[], T]) -> T:
     """Turn any unexpected non-VoiceError exception from ElevenLabs handling into a one-line VoiceError with class name only."""
     try:
         return fn()
@@ -475,12 +525,15 @@ def _voice_boundary(fn):
         raise VoiceError(f"ElevenLabs voice failed ({type(e).__name__})") from None
 
 
-def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
+def _decode_eleven(text: str, resp: Mapping[str, object]) -> tuple[np.ndarray, list[Token]]:
     """Validate and decode ElevenLabs' JSON answer (24 kHz 16-bit PCM + character alignment) into (audio, tokens)."""
-    def run() -> tuple[np.ndarray, list]:
-        if not isinstance(resp, dict) or not isinstance(resp.get("audio_base64"), str) or not isinstance(resp.get("alignment"), dict):
+    def run() -> tuple[np.ndarray, list[Token]]:
+        if not isinstance(resp, dict):
             raise VoiceError("ElevenLabs returned a response without valid audio_base64 and alignment")
-        al = resp["alignment"]
+        audio_b64 = resp.get("audio_base64")
+        al = resp.get("alignment")
+        if not isinstance(audio_b64, str) or not isinstance(al, dict):
+            raise VoiceError("ElevenLabs returned a response without valid audio_base64 and alignment")
         chars, starts, ends = al.get("characters"), al.get("character_start_times_seconds"), al.get("character_end_times_seconds")
         if not isinstance(chars, list) or not all(isinstance(c, str) and len(c) == 1 for c in chars):
             raise VoiceError("ElevenLabs alignment characters must be single characters")
@@ -492,15 +545,16 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
         if not isinstance(starts, list) or not isinstance(ends, list) or len(starts) != len(chars) or len(ends) != len(chars):
             raise VoiceError("ElevenLabs alignment timestamps do not match its characters")
         try:
-            pcm = base64.b64decode(resp["audio_base64"], validate=True)
+            pcm = base64.b64decode(audio_b64, validate=True)
             if not pcm or len(pcm) % 2:
                 raise ValueError
             audio = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768.0
         except Exception:
             raise VoiceError("ElevenLabs returned empty or unreadable PCM audio") from None
         dur = len(audio) / RATE
-        prev_s = prev_e = None
-        cs, ce = [], []
+        prev: tuple[float, float] | None = None
+        cs: list[float] = []
+        ce: list[float] = []
         for s, e in zip(starts, ends):
             if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (s, e)):
                 raise VoiceError("ElevenLabs alignment contains a non-numeric or non-finite timestamp")
@@ -510,13 +564,14 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
                 or ef < sf
                 or sf > dur + ELEVEN_END_SLACK
                 or ef > dur + ELEVEN_END_SLACK
-                or (prev_s is not None and (sf < prev_s - 1e-6 or ef < prev_e - 1e-6))
+                or (prev is not None and (sf < prev[0] - 1e-6 or ef < prev[1] - 1e-6))
             ):
                 raise VoiceError("ElevenLabs alignment timestamps are reversed, out of order, or outside the audio")
-            prev_s, prev_e = sf, ef
+            prev = (sf, ef)
             cs.append(min(sf, dur))
             ce.append(min(ef, dur))
-        toks, i = [], 0
+        toks: list[Token] = []
+        i = 0
         while i < len(chars):
             if chars[i].isalnum():
                 j = i
@@ -531,7 +586,7 @@ def _decode_eleven(text: str, resp: dict) -> tuple[np.ndarray, list]:
     return _voice_boundary(run)
 
 
-def _write_cache(path: Path, write_fn) -> os.stat_result:
+def _write_cache(path: Path, write_fn: Callable[[BinaryIO], object]) -> os.stat_result:
     """Write a cache entry atomically and return the written temp file's stat before rename;
     any OS error becomes a plain one-line VoiceError."""
     tmp = None
@@ -560,8 +615,8 @@ def _write_cache(path: Path, write_fn) -> os.stat_result:
         raise
 
 
-def _read_eleven_cache(text: str, cf: Path) -> tuple[np.ndarray, list]:
-    def run() -> tuple[np.ndarray, list]:
+def _read_eleven_cache(text: str, cf: Path) -> tuple[np.ndarray, list[Token]]:
+    def run() -> tuple[np.ndarray, list[Token]]:
         try:
             data = json.loads(cf.read_text())
         except (OSError, ValueError):
@@ -571,7 +626,7 @@ def _read_eleven_cache(text: str, cf: Path) -> tuple[np.ndarray, list]:
     return _voice_boundary(run)
 
 
-def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
+def _load_voice_cache(path: Path) -> tuple[np.ndarray, list[Token]] | None:
     """Read and validate a processed `.cache/voice/*.npz` entry; discard and return None if unusable."""
     if not os.path.lexists(path):
         return None
@@ -588,7 +643,7 @@ def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
         ):
             raise ValueError("invalid cached audio or tokens")
         dur = len(audio) / RATE
-        tokens = []
+        tokens: list[Token] = []
         for item in raw_tokens:
             if not isinstance(item, (list, tuple)) or len(item) != 3:
                 raise ValueError("invalid cached token shape")
@@ -608,9 +663,16 @@ def _load_voice_cache(path: Path) -> tuple[np.ndarray, list] | None:
         return None
 
 
-def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_dir: Path,
-                on_paid=None, key_fn=None, stop=None,
-                voice_cache_path: Path | None = None) -> tuple[np.ndarray, list, os.stat_result | None]:
+def _ask_eleven(
+    text: str,
+    voice: VoiceConfig,
+    previous_text: str | None,
+    cache_dir: Path,
+    on_paid: Callable[[int], object] | None = None,
+    key_fn: Callable[[], str | None] | None = None,
+    stop: StopSignal | None = None,
+    voice_cache_path: Path | None = None,
+) -> tuple[np.ndarray, list[Token], os.stat_result | None]:
     """One sentence spoken by ElevenLabs, locked per key across processes and cached as raw JSON.
     Returns (audio, tokens, wrote_voice_stat)."""
     body = eleven_body(voice, text, previous_text)
@@ -631,7 +693,7 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
                 audio, tokens = _read_eleven_cache(text, cf)
                 return audio, tokens, None
 
-            def consume(resp: dict) -> tuple[np.ndarray, list, os.stat_result | None]:
+            def consume(resp: dict[str, object]) -> tuple[np.ndarray, list[Token], os.stat_result | None]:
                 audio, tokens = _decode_eleven(text, resp)
                 _write_cache(cf, lambda f: f.write(json.dumps(resp).encode()))
                 wrote_stat = None
@@ -645,7 +707,7 @@ def _ask_eleven(text: str, voice: VoiceConfig, previous_text: str | None, cache_
 
 
 @functools.cache
-def _source_digest(*objs) -> str:
+def _source_digest(*objs: Callable[..., object] | type[object]) -> str:
     h = hashlib.sha256()
     for obj in objs:
         h.update(inspect.getsource(obj).encode())
@@ -716,25 +778,37 @@ def stage_speech_code() -> str:
 
 def spoken_audio_digest(spoken: Spoken) -> str:
     """SHA-256 of a Spoken sentence's mono float32 samples (for sound cache keys)."""
-    raw = object.__getattribute__(spoken, "samples")
-    cached_d = object.__getattribute__(spoken, "_audio_digest")
-    if raw is None and cached_d:
+    raw: object = object.__getattribute__(spoken, "samples")
+    cached_d: object = object.__getattribute__(spoken, "_audio_digest")
+    if raw is None and isinstance(cached_d, str) and cached_d:
         return cached_d
-    pcm = np.ascontiguousarray(spoken.samples, dtype="<f4").tobytes()
+    samples = spoken.samples
+    if samples is None:
+        raise ValueError("spoken sentence has no audio samples")
+    pcm = np.ascontiguousarray(samples, dtype="<f4").tobytes()
     return hashlib.sha256(pcm).hexdigest()
 
 
-def spoken_digest(spoken: Spoken) -> list:
+def spoken_digest(spoken: Spoken) -> list[float | list[float]]:
     """Content digest of a processed Spoken sentence for stage/picture keys: effective duration and word times."""
     return [float(spoken.seconds), list(spoken.starts), list(spoken.ends)]
 
 
+@dataclass(frozen=True)
+class _VoiceIndexEntry:
+    size: int
+    mtime_ns: int
+    n_samples: int
+    audio_digest: str
+    tokens: list[Token]
+
+
 _VOICE_INDEX_LOCK = threading.Lock()
-_VOICE_INDEX_MEM: dict[Path, tuple[int, int, dict[str, dict]]] = {}
+_VOICE_INDEX_MEM: dict[Path, tuple[int, int, dict[str, dict[str, object]]]] = {}
 
 
 @functools.lru_cache(maxsize=8)
-def _finish_src_digest(fn) -> str:
+def _finish_src_digest(fn: Callable[..., object]) -> str:
     try:
         return _source_digest(fn)
     except (OSError, TypeError):
@@ -753,7 +827,7 @@ def _voice_index_path(keep: Path) -> Path | None:
     return keep.parent / "index.json" if keep.name == "voice" and keep.parent.name == ".cache" else None
 
 
-def _read_voice_index(keep: Path) -> dict[str, dict]:
+def _read_voice_index(keep: Path) -> dict[str, dict[str, object]]:
     """Read `.cache/index.json` (cached in-memory by mtime_ns and size)."""
     idx = _voice_index_path(keep)
     if idx is None:
@@ -768,18 +842,23 @@ def _read_voice_index(keep: Path) -> dict[str, dict]:
         if hit is not None and (hit[0], hit[1]) == sig:
             return hit[2]
     try:
-        data = json.loads(idx.read_text())
+        data: object = json.loads(idx.read_text())
     except (OSError, ValueError):
         return {}
-    entries = data.get("voice") if isinstance(data, dict) else None
-    if not isinstance(entries, dict):
+    raw_entries = data.get("voice") if isinstance(data, dict) else None
+    if not isinstance(raw_entries, dict):
         return {}
+    entries: dict[str, dict[str, object]] = {
+        str(k): {str(ek): ev for ek, ev in v.items()}
+        for k, v in raw_entries.items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
     with _VOICE_INDEX_LOCK:
         _VOICE_INDEX_MEM[idx] = (sig[0], sig[1], entries)
     return entries
 
 
-def _lookup_voice_index(keep: Path, path: Path) -> dict | None:
+def _lookup_voice_index(keep: Path, path: Path) -> _VoiceIndexEntry | None:
     """Validate and return the metadata index entry for `path`, or None on any mismatch."""
     try:
         st = path.stat()
@@ -788,25 +867,45 @@ def _lookup_voice_index(keep: Path, path: Path) -> dict | None:
     entry = _read_voice_index(keep).get(path.name)
     if not isinstance(entry, dict):
         return None
+    size = entry.get("size")
+    mtime_ns = entry.get("mtime_ns")
     if (
-        entry.get("size") != st.st_size
-        or entry.get("mtime_ns") != st.st_mtime_ns
+        isinstance(size, bool) or not isinstance(size, int) or size != st.st_size
+        or isinstance(mtime_ns, bool) or not isinstance(mtime_ns, int) or mtime_ns != st.st_mtime_ns
         or entry.get("code") != _voice_index_code()
     ):
         return None
     n_samples = entry.get("n_samples")
     audio_digest = entry.get("audio_digest")
-    tokens = entry.get("tokens")
+    raw_tokens = entry.get("tokens")
     if (
-        not isinstance(n_samples, int) or n_samples <= 0
+        isinstance(n_samples, bool) or not isinstance(n_samples, int) or n_samples <= 0
         or not isinstance(audio_digest, str) or len(audio_digest) != 64
-        or not isinstance(tokens, list)
+        or not isinstance(raw_tokens, list)
     ):
         return None
-    return entry
+    tokens: list[Token] = []
+    for item in raw_tokens:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            return None
+        tok, s, e = item
+        if (
+            not isinstance(tok, str)
+            or isinstance(s, bool) or not isinstance(s, (int, float))
+            or isinstance(e, bool) or not isinstance(e, (int, float))
+        ):
+            return None
+        tokens.append((tok, float(s), float(e)))
+    return _VoiceIndexEntry(
+        size=size,
+        mtime_ns=mtime_ns,
+        n_samples=n_samples,
+        audio_digest=audio_digest,
+        tokens=tokens,
+    )
 
 
-def _record_voice_index(keep: Path, path: Path, samples: np.ndarray, tokens: list,
+def _record_voice_index(keep: Path, path: Path, samples: np.ndarray, tokens: Sequence[Token],
                         stat_result: os.stat_result | None = None) -> str:
     """Record processed voice metadata for a newly-written `.npz` in `.cache/index.json`
     using the stat of the file descriptor written before rename (never re-stating the pathname)."""
@@ -814,7 +913,7 @@ def _record_voice_index(keep: Path, path: Path, samples: np.ndarray, tokens: lis
     idx = _voice_index_path(keep)
     if idx is None or stat_result is None:
         return audio_digest
-    rec = {
+    rec: dict[str, object] = {
         "code": _voice_index_code(),
         "size": stat_result.st_size,
         "mtime_ns": stat_result.st_mtime_ns,
@@ -844,7 +943,7 @@ def _record_voice_index(keep: Path, path: Path, samples: np.ndarray, tokens: lis
     return audio_digest
 
 
-def _read_voice_cache_readonly(path: Path) -> tuple[np.ndarray, list] | None:
+def _read_voice_cache_readonly(path: Path) -> tuple[np.ndarray, list[Token]] | None:
     """Read and validate a `.cache/voice/*.npz` entry without ever writing or unlinking."""
     if not path.is_file():
         return None
@@ -1367,10 +1466,23 @@ def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
     return Spoken(samples, starts, ends)
 
 
-def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig | None = None,
-          previous_text: str | None = None, eleven_cache: Path | None = None, local_cache: Path | None = None,
-          position: Position | None = None, keep_speech: bool = False, on_paid=None, key_fn=None,
-          stop=None, on_miss=None, use_index: bool = True) -> Spoken:
+def speak(
+    text: str,
+    words: tuple[str, ...],
+    keep: Path,
+    *,
+    voice: VoiceConfig | None = None,
+    previous_text: str | None = None,
+    eleven_cache: Path | None = None,
+    local_cache: Path | None = None,
+    position: Position | None = None,
+    keep_speech: bool = False,
+    on_paid: Callable[[int], object] | None = None,
+    key_fn: Callable[[], str | None] | None = None,
+    stop: StopSignal | None = None,
+    on_miss: Callable[[], object] | None = None,
+    use_index: bool = True,
+) -> Spoken:
     """Speak one sentence and say when each of `words` (story.Sentence.words) starts and ends.
     The same text gives the same Spoken: for the local voice, kept speech in `kokoro_cache/` is read
     first (before `.cache/voice` and before the pool), and with `keep_speech=True` spoken sentences
@@ -1412,16 +1524,16 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
             indexed = _lookup_voice_index(keep, path)
             if indexed is not None:
                 try:
-                    starts, ends = align(text, words, indexed["tokens"])
+                    starts, ends = align(text, words, indexed.tokens)
                     return Spoken(
                         None,
                         starts,
                         ends,
-                        _n_samples=indexed["n_samples"],
-                        _audio_digest=indexed["audio_digest"],
+                        _n_samples=indexed.n_samples,
+                        _audio_digest=indexed.audio_digest,
                         _path=path,
-                        _size=indexed["size"],
-                        _mtime_ns=indexed["mtime_ns"],
+                        _size=indexed.size,
+                        _mtime_ns=indexed.mtime_ns,
                     )
                 except Exception:
                     pass
@@ -1438,7 +1550,7 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
                     pass
         if on_miss is not None:
             on_miss()
-        if is_local:
+        if voice is None or voice.is_local:
             audio, tokens = _ask(spoken_text)
             wrote_stat = None
         else:
@@ -1459,13 +1571,13 @@ def speak(text: str, words: tuple[str, ...], keep: Path, *, voice: VoiceConfig |
     return _voice_boundary(run_speak)
 
 
-def finish(audio: np.ndarray, tokens: list) -> tuple[np.ndarray, list]:
+def finish(audio: np.ndarray, tokens: Sequence[Token]) -> tuple[np.ndarray, list[Token]]:
     """Cut the silence the voice leaves at both edges, and true the token times to the sound."""
     loud = np.flatnonzero(np.abs(audio) > QUIET)
     a, b = (int(loud[0]), int(loud[-1]) + 1) if len(loud) else (0, len(audio))
     level = np.sqrt(np.mean(np.pad(audio, (0, -len(audio) % HOP)).reshape(-1, HOP) ** 2, axis=1))
     sounding = level > FALL * level.max(initial=0)
-    out = []
+    out: list[Token] = []
     for t, s, e in tokens:
         s = s - LAG
         k = min(int(e * RATE) // HOP, len(level))
@@ -1478,10 +1590,11 @@ def finish(audio: np.ndarray, tokens: list) -> tuple[np.ndarray, list]:
     return audio[a:b].copy(), out
 
 
-def spans(text: str, pieces) -> list:
+def spans(text: str, pieces: Sequence[str]) -> list[tuple[int, int] | None]:
     """Where each piece sits in text, in order, as (start, end) character offsets or None. A piece
     matches by its letters and digits alone, so "SYN-ACK" finds "synack" and "*term*" finds "term"."""
-    out, at, low = [], 0, text.lower()
+    out: list[tuple[int, int] | None] = []
+    at, low = 0, text.lower()
     for p in pieces:
         key = re.sub(r"[\W_]", "", p.lower()) or p.strip()
         m = re.compile(r"[\W_]*?".join(map(re.escape, key))).search(low, at) if key else None
@@ -1490,13 +1603,15 @@ def spans(text: str, pieces) -> list:
     return out
 
 
-def align(text: str, words, tokens) -> tuple[tuple[float, ...], tuple[float, ...]]:
+def align(text: str, words: Sequence[str], tokens: Sequence[Token]) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Each of the story's words timed by the voice's tokens it overlaps in the text. The two splits
     differ ("hash("cat")" is one word and three tokens; "$4.99" is two tokens), so they meet on
     character offsets. A word the voice says nothing for ("=" read as part of a neighbour) takes the
     moment between its neighbours."""
     tok = [(sp, s, e) for sp, (_, s, e) in zip(spans(text, [t[0] for t in tokens]), tokens) if sp]
-    starts, ends, last = [], [], 0.0
+    starts: list[float] = []
+    ends: list[float] = []
+    last = 0.0
     for sp in spans(text, words):
         hit = [(s, e) for (a, b), s, e in tok if sp and a < sp[1] and sp[0] < b]
         if hit:
@@ -1513,26 +1628,28 @@ def align(text: str, words, tokens) -> tuple[tuple[float, ...], tuple[float, ...
 # --- the voice, inside a worker -----------------------------------------------------------------------
 
 class Voice:
-    def __init__(self, threads: int = THREADS):
+    def __init__(self, threads: int = THREADS) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from misaki import en, espeak
         self.g2p = en.G2P(trf=False, british=False, fallback=espeak.EspeakFallback(british=False), unk="")
         get = hf_hub_download
-        self.vocab = json.loads(Path(get(KOKORO_REPO, "config.json", revision=KOKORO_REV)).read_text())["vocab"]
+        self.vocab: dict[str, int] = json.loads(Path(get(KOKORO_REPO, "config.json", revision=KOKORO_REV)).read_text())["vocab"]
         self.styles = np.fromfile(get(ONNX_REPO, f"voices/{VOICE}.bin", revision=ONNX_REV), np.float32).reshape(-1, 1, 256)
-        so = ort.SessionOptions()
+        session_options_cls = getattr(ort, "SessionOptions")
+        exec_mode = getattr(ort, "ExecutionMode")
+        so = session_options_cls()
         so.intra_op_num_threads, so.inter_op_num_threads = threads, 1
-        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        so.execution_mode = exec_mode.ORT_SEQUENTIAL
         self.sess = ort.InferenceSession(get(ONNX_REPO, "onnx/model.onnx", revision=ONNX_REV), so,
                                          providers=["CPUExecutionProvider"])
 
-    def __call__(self, text: str) -> tuple[np.ndarray, list]:
+    def __call__(self, text: str) -> tuple[np.ndarray, list[Token]]:
         """The raw audio, and each spoken token as (text, start s, end s): the boundaries of its own
         sounds in the durations the audio was made from (KPipeline's join_timestamps starts a word
         half way through the space before it instead)."""
         _, tokens = self.g2p(text)
-        chars = []  # (phoneme, index of its token; -1 for a space)
+        chars: list[tuple[str, int]] = []  # (phoneme, index of its token; -1 for a space)
         for k, t in enumerate(tokens):
             chars += [(p, k) for p in t.phonemes or ""]
             chars += [(" ", -1)] if t.whitespace else []
@@ -1541,17 +1658,24 @@ class Voice:
         while chars and chars[0][0] == " ":
             chars.pop(0)
         assert chars, f"nothing to say: {text!r}"
-        parts, kept, starts, ends = [], [], [], []
+        parts: list[np.ndarray] = []
+        kept: list[tuple[str, int]] = []
+        starts: list[float] = []
+        ends: list[float] = []
         while chars:  # the model takes 510 sounds at most; a long run of spelled-out letters goes in pieces
             cut = len(chars) if len(chars) <= 510 else max((j for j in range(1, 510) if chars[j][0] == " "), default=510)
             piece = [c for c in chars[:cut] if c[0] in self.vocab]
             ids = [0, *(self.vocab[p] for p, _ in piece), 0]  # the style follows the unfiltered length, as KPipeline's
             audio, dur = self.sess.run(None, {"input_ids": np.array([ids], np.int64), "style": self.styles[cut - 1],
                                               "speed": np.array([SPEED], np.float32)})
+            if not isinstance(audio, np.ndarray) or not isinstance(dur, np.ndarray):
+                raise RuntimeError("unexpected non-array output from Kokoro ONNX session")
             edge = np.cumsum(np.round(dur[0]).astype(int)) * STEP / RATE + sum(map(len, parts)) / RATE
-            kept, starts, ends = kept + piece, [*starts, *edge[:len(piece)]], [*ends, *edge[1:len(piece) + 1]]
+            kept = kept + piece
+            starts.extend(float(x) for x in edge[:len(piece)])
+            ends.extend(float(x) for x in edge[1:len(piece) + 1])
             parts, chars = parts + [audio[0].astype(np.float32)], chars[cut:]
-        out = []
+        out: list[Token] = []
         for k, t in enumerate(tokens):
             at = [j for j, (p, i) in enumerate(kept) if i == k and p not in ';:,.!?—…"()“”']
             if at:
@@ -1561,10 +1685,10 @@ class Voice:
 
 # --- the pool: a server on a Unix socket, and the client side of it ---------------------------------
 
-_voice = None
+_voice: Voice | Exception | None = None
 
 
-def _warm():
+def _warm() -> None:
     global _voice
     try:
         _voice = Voice()
@@ -1573,9 +1697,11 @@ def _warm():
         _voice = e
 
 
-def _say(text):
+def _say(text: str) -> tuple[bytes, list[Token] | str]:
     if isinstance(_voice, Exception):
         return b"", f"the voice could not start: {_voice!r}"
+    if _voice is None:
+        return b"", "the voice could not start: worker not initialized"
     try:
         audio, tokens = _voice(text)
         return audio.tobytes(), tokens
@@ -1583,7 +1709,7 @@ def _say(text):
         return b"", f"the voice could not speak {text!r}: {e!r}"
 
 
-def serve():
+def serve() -> None:
     """Run the pool until nobody has asked for anything in IDLE seconds, or its socket is removed."""
     import multiprocessing
     import socketserver
@@ -1591,7 +1717,8 @@ def serve():
     seen = [time.monotonic()]
 
     class Handler(socketserver.StreamRequestHandler):
-        def handle(self):
+        @override
+        def handle(self) -> None:
             seen[0] = time.monotonic()
             audio, tokens = pool.apply(_say, (json.loads(self.rfile.readline()),))
             head = json.dumps(tokens).encode()
@@ -1641,12 +1768,12 @@ def start() -> None:
     _connect().close()
 
 
-def _ask(text: str) -> tuple[np.ndarray, list]:
+def _ask(text: str) -> tuple[np.ndarray, list[Token]]:
     with _connect() as s, s.makefile("rwb") as f:
         f.write(json.dumps(text).encode() + b"\n")
         f.flush()
 
-        def read(n):  # a reply cut short must never be taken, and cached, as a shorter sentence
+        def read(n: int) -> bytes:  # a reply cut short must never be taken, and cached, as a shorter sentence
             if len(b := f.read(n)) < n:
                 raise RuntimeError(f"the voice pool stopped mid-reply; see {HOME / 'pool.log'}")
             return b
@@ -1654,7 +1781,7 @@ def _ask(text: str) -> tuple[np.ndarray, list]:
         tokens = json.loads(read(n))
         if isinstance(tokens, str):
             raise RuntimeError(tokens)
-        return np.frombuffer(read(m), np.float32).copy(), [tuple(t) for t in tokens]
+        return np.frombuffer(read(m), np.float32).copy(), [(str(t[0]), float(t[1]), float(t[2])) for t in tokens]
 
 
 _LOCAL_ASK = _ask
@@ -1663,26 +1790,27 @@ _LOCAL_ASK = _ask
 def _connect() -> socket.socket:
     """A connection to the pool, starting it first when it is not running. One process starts it;
     the others wait on the lock and then find it running."""
-    def attempt():
+    def attempt() -> socket.socket | None:
         s = socket.socket(socket.AF_UNIX)
         try:
             s.connect(str(SOCKET))
             return s
         except OSError:
             s.close()
+            return None
 
-    if s := attempt():
+    if (s := attempt()) is not None:
         return s
     HOME.mkdir(parents=True, exist_ok=True)
     with open(HOME / "start.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if s := attempt():
+        if (s := attempt()) is not None:
             return s
         with open(HOME / "pool.log", "ab") as log:
             subprocess.Popen([sys.executable, "-m", "film.words"], cwd=Path(__file__).parents[1],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         deadline = time.monotonic() + 120  # a cold pool answers in 15 s; a busy machine is slower
-        while not (s := attempt()):
+        while (s := attempt()) is None:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"the voice pool did not start in 120 s; see {HOME / 'pool.log'}")
             time.sleep(0.05)
@@ -1690,5 +1818,6 @@ def _connect() -> socket.socket:
 
 
 if __name__ == "__main__":
-    from film.words import serve as run  # the workers must find these functions under the module's name
-    run()
+    import importlib
+    run_serve = getattr(importlib.import_module("film.words"), "serve")  # the workers must find these functions under the module's name
+    run_serve()

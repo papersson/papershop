@@ -13,12 +13,16 @@ import dataclasses
 import functools
 import math
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn, NotRequired, TypedDict
 from xml.sax.saxutils import escape, unescape
 
 from . import story
+
+if TYPE_CHECKING:
+    from . import cast
 
 APPS = ("windows", "browser", "excel")
 # A writer's other names for an application this module draws. Only browsers: the browser's chrome is no one
@@ -47,23 +51,55 @@ MOST_LINES = 40     # notation lines a screen may have: more is no longer one wi
 LEADING = 8         # between the lines of a value set on more than one line
 LONGEST = W - 2 * PAD  # the widest a value may be: one line across the widest window, inside its margins
 
+class ScreenPalette(TypedDict):
+    desk: str
+    frame: str
+    bar: str
+    bar_text: str
+    menu: str
+    tool: str
+    body: str
+    text: str
+    head: str
+    rule: str
+    input: str
+    edge: str
+    readonly: str
+    tab: str
+    grid_head: str
+    pick: str
+    muted: str
+    side: str
+    side_text: str
+    accent: str
+    icons: tuple[str, ...]
+    banner: NotRequired[str]
+    warn: NotRequired[str]
+
+
 # Each application in its own colours, close to what a person sees on their own screen.
-PALETTES = {
-    "windows": dict(desk="#C9D5E1", frame="#7F95AC", bar="#FFFFFF", bar_text="#2B2B2B", menu="#F3F6F9",
-                    tool="#EEF3F8", body="#FBFDFF", text="#1B1B1B", head="#1B3D63", rule="#C3CFDB",
-                    input="#FFFFFF", edge="#A9B9CA", readonly="#ECF1F6", tab="#E6EDF4", grid_head="#DCE6F0",
-                    pick="#FBF6C4", muted="#6F7F90", side="#2F3B47", side_text="#D3DCE4", accent="#3C7FC8",
-                    icons=("#E9C25A", "#9FB6CC", "#4D79A8", "#D47A6A", "#7FB07A")),
-    "browser": dict(desk="#DADFE5", frame="#B9C1CA", bar="#DFE3E8", bar_text="#3A4651", menu="#FFFFFF",
-                    tool="#FFFFFF", body="#FFFFFF", text="#2C3E50", head="#1F2D3A", rule="#E3E7EB",
-                    input="#FFFFFF", edge="#D3D9DF", readonly="#F4F6F8", tab="#FFFFFF", grid_head="#F1F4F6",
-                    pick="#E8F7F4", muted="#7A8794", side="#2F3B47", side_text="#CFD8E0", accent="#18A38F",
-                    icons=("#9AA6B2",)),
-    "excel": dict(desk="#E1E1E1", frame="#B5B5B5", bar="#F3F3F3", bar_text="#262626", menu="#F3F3F3",
-                  tool="#FFFFFF", body="#C6E7F2", text="#222222", head="#111111", rule="#B9D7E2",
-                  input="#FFFFFF", edge="#9CC3D0", readonly="#E6E6E6", tab="#F3F3F3", grid_head="#EFEFEF",
-                  pick="#FDE9A0", muted="#5F6B70", side="#107C41", side_text="#FFFFFF", accent="#107C41",
-                  banner="#FFF4CE", warn="#D11A1A", icons=("#107C41",)),
+PALETTES: dict[str, ScreenPalette] = {
+    "windows": {
+        "desk": "#C9D5E1", "frame": "#7F95AC", "bar": "#FFFFFF", "bar_text": "#2B2B2B", "menu": "#F3F6F9",
+        "tool": "#EEF3F8", "body": "#FBFDFF", "text": "#1B1B1B", "head": "#1B3D63", "rule": "#C3CFDB",
+        "input": "#FFFFFF", "edge": "#A9B9CA", "readonly": "#ECF1F6", "tab": "#E6EDF4", "grid_head": "#DCE6F0",
+        "pick": "#FBF6C4", "muted": "#6F7F90", "side": "#2F3B47", "side_text": "#D3DCE4", "accent": "#3C7FC8",
+        "icons": ("#E9C25A", "#9FB6CC", "#4D79A8", "#D47A6A", "#7FB07A"),
+    },
+    "browser": {
+        "desk": "#DADFE5", "frame": "#B9C1CA", "bar": "#DFE3E8", "bar_text": "#3A4651", "menu": "#FFFFFF",
+        "tool": "#FFFFFF", "body": "#FFFFFF", "text": "#2C3E50", "head": "#1F2D3A", "rule": "#E3E7EB",
+        "input": "#FFFFFF", "edge": "#D3D9DF", "readonly": "#F4F6F8", "tab": "#FFFFFF", "grid_head": "#F1F4F6",
+        "pick": "#E8F7F4", "muted": "#7A8794", "side": "#2F3B47", "side_text": "#CFD8E0", "accent": "#18A38F",
+        "icons": ("#9AA6B2",),
+    },
+    "excel": {
+        "desk": "#E1E1E1", "frame": "#B5B5B5", "bar": "#F3F3F3", "bar_text": "#262626", "menu": "#F3F3F3",
+        "tool": "#FFFFFF", "body": "#C6E7F2", "text": "#222222", "head": "#111111", "rule": "#B9D7E2",
+        "input": "#FFFFFF", "edge": "#9CC3D0", "readonly": "#E6E6E6", "tab": "#F3F3F3", "grid_head": "#EFEFEF",
+        "pick": "#FDE9A0", "muted": "#5F6B70", "side": "#107C41", "side_text": "#FFFFFF", "accent": "#107C41",
+        "banner": "#FFF4CE", "warn": "#D11A1A", "icons": ("#107C41",),
+    },
 }
 
 
@@ -134,13 +170,25 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
         raise story.Refusal(k, f"screen {sid} has no lines; indent each by one space", "empty_declaration")
     if len(lines) > MOST_LINES:
         raise story.Refusal(k, f"screen {sid} has {len(lines)} lines; at most {MOST_LINES}: keep the fields the film names and their neighbours", "overfull")
-    s: dict = {"columns": []}
-    seen = set()
+    title = ""
+    url = ""
+    menu: tuple[str, ...] = ()
+    sidebar: tuple[str, ...] = ()
+    buttons: tuple[str, ...] = ()
+    select: tuple[str, str] | None = None
+    banner = ""
+    heading = ""
+    line = ""
+    note = ""
+    tabs: tuple[str, ...] = ()
+    sheets: tuple[str, ...] = ()
+    columns: list[tuple[str, list[Item]]] = []
+    seen: set[str] = set()
 
-    def column():
-        if not s["columns"]:
-            s["columns"].append(["", []])
-        return s["columns"][-1][1]
+    def column() -> list[Item]:
+        if not columns:
+            columns.append(("", []))
+        return columns[-1][1]
 
     for n, raw in enumerate(lines, k + 1):
         word, _, rest = raw.strip().partition(" ")
@@ -158,18 +206,34 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
         if (n_ := fits(value, size, room)) < len(value):
             fail("value_too_long", f"the value {value!r} is {len(value)} characters, longer than one line across the window holds: "
                  f"the first {n_} of them fit; write a shorter form of it")
-        if word in ("title", "url", "banner", "heading", "line", "note"):
-            s[word] = rest
-        elif word in ("menu", "sidebar", "buttons", "sheets"):
-            s[word] = commas()
+        if word == "title":
+            title = rest
+        elif word == "url":
+            url = rest
+        elif word == "banner":
+            banner = rest
+        elif word == "heading":
+            heading = rest
+        elif word == "line":
+            line = rest
+        elif word == "note":
+            note = rest
+        elif word == "menu":
+            menu = commas()
+        elif word == "sidebar":
+            sidebar = commas()
+        elif word == "buttons":
+            buttons = commas()
+        elif word == "sheets":
+            sheets = commas()
         elif word == "tabs":
-            s[word] = tuple(x.strip() for x in re.split(r"[|,]", rest) if x.strip())
+            tabs = tuple(p.strip() for part in rest.split("|") for p in part.split(",") if p.strip())
         elif word == "select":
             if len(f) != 2:
                 fail("no_form", "select is: select id | the value it shows")
-            s["select"] = (f[0], f[1])
+            select = (f[0], f[1])
         elif word == "column":
-            s["columns"].append([rest, []])
+            columns.append((rest, []))
         elif word == "section":
             column().append(Item("section", label=rest))
         else:
@@ -197,8 +261,25 @@ def parse(sid: str, app: str, lines: list[str], k: int = 0) -> Screen:
                 column().append(Item("message", pid, f[1], extra=tuple(x.strip() for x in "|".join(f[2:]).split(" / "))))
             else:
                 column().append(Item("prop", pid, f[1], f[2]))
-    cols = tuple((t, tuple(items)) for t, items in s.pop("columns"))
-    screen = Screen(sid, app, columns=cols, source=tuple(lines), **{k_: v for k_, v in s.items()})
+    cols = tuple((t, tuple(items)) for t, items in columns)
+    screen = Screen(
+        sid,
+        app,
+        title=title,
+        url=url,
+        menu=menu,
+        sidebar=sidebar,
+        buttons=buttons,
+        select=select,
+        banner=banner,
+        heading=heading,
+        line=line,
+        note=note,
+        tabs=tabs,
+        columns=cols,
+        sheets=sheets,
+        source=tuple(lines),
+    )
     names = (["url"] if screen.address else []) + ([screen.select[0]] if screen.select else [])
     for b in screen.buttons:
         if slug(b) in names or slug(b) in seen:
@@ -230,7 +311,8 @@ def _advances(name: str = "Geist-SemiBold.otf") -> dict[int, float]:
         raise ValueError(f"screens: {path} has no Unicode cmap of format 4 with its head, hhea and hmtx tables: "
                          "a screen's text cannot be measured; put the Geist font back")
     upm, n = u16(at[b"head"] + 18), u16(at[b"hhea"] + 34)
-    seg, out = u16(s + 6) // 2, {}
+    seg = u16(s + 6) // 2
+    out: dict[int, float] = {}
     for i in range(seg):
         end, start, delta, ro = (u16(s + 14 + 2 * seg * j + (2 if j else 0) + 2 * i) for j in range(4))
         for ch in range(start, min(end, 0xFFFE) + 1):
@@ -252,7 +334,7 @@ def advance(text: str, size: float, font: str = "Geist", weight: int | None = No
     a weight, Geist's advances at the nearest weight the frames have, instead of SemiBold's."""
     if font != "Geist":
         return len(text) * MONO * size
-    table = _advances(WEIGHTS[min(WEIGHTS, key=lambda w: abs(w - weight))]) if weight else _advances()
+    table = _advances(WEIGHTS[min(WEIGHTS, key=lambda w: abs(w - weight))]) if weight is not None and weight != 0 else _advances()
     plain = ARROW.sub("", text)
     return (sum(table.get(ord(ch), 1.0) for ch in plain) + MONO * (len(text) - len(plain))) * size
 
@@ -317,12 +399,12 @@ class Layout:
     width: int = W
     need: float = 0.0  # the width everything it draws needs, measured as it is laid out
     boxes: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
-    base: list = field(default_factory=list)  # (part or "", svg) back to front; "" draws with the window
-    slots: dict[str, tuple] = field(default_factory=dict)  # part -> (x, y, width, size, colour): where a value is set
-    spans: list = field(default_factory=list)  # (x, top, bottom) of each column's title and items: what a line meets
+    base: list[tuple[str, str]] = field(default_factory=list)  # (part or "", svg) back to front; "" draws with the window
+    slots: dict[str, tuple[float, float, float, float, str]] = field(default_factory=dict)  # part -> (x, y, width, size, colour): where a value is set
+    spans: list[tuple[float, float, float]] = field(default_factory=list)  # (x, top, bottom) of each column's title and items: what a line meets
 
 
-def _want(items) -> float:
+def _want(items: Sequence[Item]) -> float:
     """A column's natural width: what its widest kind of item needs."""
     w = 300.0
     for i in items:
@@ -446,10 +528,11 @@ def _layout(s: Screen, width: int) -> Layout:
     # The columns: widths from what each holds, scaled to the room there is. A window may have none: a browser
     # whose parts are its address and buttons, a form whose parts are its buttons.
     room = width - x0 - PAD
-    held = dict(s.holds)
-    if held:  # a held field may run along its line up to whatever the columns to its right have beside it
+    held_raw = dict(s.holds)
+    held: dict[str, tuple[str, float]] = {}
+    if held_raw:  # a held field may run along its line up to whatever the columns to its right have beside it
         plain = _layout(dataclasses.replace(s, holds=()), width)
-        for part, v in held.items():
+        for part, v in held_raw.items():
             fx, fy, _, fh = plain.boxes[part]
             held[part] = (v, min([x - 40 for x, a, b in plain.spans if x > fx + 1 and a < fy + fh and b > fy], default=width - PAD))
     wants = [_want(items) for _, items in s.columns]
@@ -499,7 +582,19 @@ def _layout(s: Screen, width: int) -> Layout:
     return out
 
 
-def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "", reach: float = 0.0) -> float:
+def _item(
+    out: Layout,
+    p: ScreenPalette,
+    app: str,
+    i: Item,
+    x: float,
+    y: float,
+    w: float,
+    label_w: float,
+    need: Callable[[float], object],
+    held: str = "",
+    reach: float = 0.0,
+) -> float:
     """An item laid out from (x, y) in a column w wide, saying through `need` how far right what it draws reaches;
     a value has the room of SCREEN_VALUE characters as wide as capitals are on average: ordinary text that long
     fits whole, and anything wider is cut by its true measure. A value a sentence is about (`held`, see grown)
@@ -578,13 +673,17 @@ def _item(out: Layout, p, app, i: Item, x, y, w, label_w, need, held: str = "", 
 
 def _wrap(text: str, width: float, size: float, font: str = "Geist") -> list[str]:
     """Lines of at most `width`, broken between words, and inside a word wider than that."""
-    out, cur = [], ""
+    out: list[str] = []
+    cur = ""
     for w_ in (piece for word in text.split() for piece in _pieces(word, width, size, font)):
         if cur and advance(f"{cur} {w_}", size, font) > width:
-            out, cur = out + [cur], w_
+            out.append(cur)
+            cur = w_
         else:
             cur = f"{cur} {w_}".strip()
-    return out + [cur] if cur else out
+    if cur:
+        out.append(cur)
+    return out
 
 
 def _pieces(word: str, width: float, size: float, font: str = "Geist") -> list[str]:
@@ -596,25 +695,51 @@ def _pieces(word: str, width: float, size: float, font: str = "Geist") -> list[s
     return out
 
 
-def _rect(x, y, w, h, fill, stroke=None, sw=1.0, rx=0) -> str:
-    s = f' stroke="{stroke}" stroke-width="{sw}"' if stroke else ""
+def _rect(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    fill: str,
+    stroke: str | None = None,
+    sw: float = 1.0,
+    rx: float = 0,
+) -> str:
+    s = f' stroke="{stroke}" stroke-width="{sw}"' if stroke is not None and stroke != "" else ""
     return f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx}" fill="{fill}"{s}/>'
 
 
-def _circle(x, y, r, stroke) -> str:
+def _circle(x: float, y: float, r: float, stroke: str) -> str:
     return f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="none" stroke="{stroke}" stroke-width="2"/>'
 
 
-def _hline(x, y, w, colour) -> str:
+def _hline(x: float, y: float, w: float, colour: str) -> str:
     return f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{x + w:.1f}" y2="{y:.1f}" stroke="{colour}" stroke-width="1.2"/>'
 
 
-def _text(x, y, t, size, colour, weight=400, anchor="start", family="Geist") -> str:
+def _text(
+    x: float,
+    y: float,
+    t: str,
+    size: float,
+    colour: str,
+    weight: int = 400,
+    anchor: str = "start",
+    family: str = "Geist",
+) -> str:
     return (f'<text x="{x:.1f}" y="{y:.1f}" font-family="{family}" font-size="{size}" font-weight="{weight}" '
             f'fill="{colour}" text-anchor="{anchor}">{escape(t)}</text>')
 
 
-def _row_of(words, x, y, size, colour, gap, need) -> str:
+def _row_of(
+    words: Sequence[str],
+    x: float,
+    y: float,
+    size: float,
+    colour: str,
+    gap: float,
+    need: Callable[[float], object],
+) -> str:
     out = ""
     for w_ in words:
         out += _text(x, y, w_, size, colour)
@@ -623,12 +748,12 @@ def _row_of(words, x, y, size, colour, gap, need) -> str:
     return out
 
 
-def _caret(x, y, colour) -> str:
+def _caret(x: float, y: float, colour: str) -> str:
     """A dropdown's arrow, drawn: Geist has no triangle."""
     return f'<path d="M{x - 6:.1f} {y - 4:.1f} l6 7 l6 -7" fill="none" stroke="{colour}" stroke-width="1.8"/>'
 
 
-def _window_buttons(w, y, colour) -> str:
+def _window_buttons(w: float, y: float, colour: str) -> str:
     x = w - WINDOW_BUTTONS
     return (f'<g stroke="{colour}" stroke-width="1.8" fill="none"><line x1="{x}" y1="{y}" x2="{x + 14}" y2="{y}"/>'
             f'<rect x="{x + 42}" y="{y - 7}" width="14" height="14"/><path d="M{x + 84} {y - 7} l14 14 M{x + 98} {y - 7} l-14 14"/></g>')
@@ -657,7 +782,7 @@ def labels(s: Screen) -> tuple[str, ...]:
             if i.kind == "grid":
                 want += i.extra
     drawn = {unescape(t) for _, g in laid(s).base for t in re.findall(r"<text [^>]*>([^<]*)</text>", g)}
-    out = []
+    out: list[str] = []
     for t in want:
         t = t.strip()
         if t and t in drawn and t not in out and re.search(r"[A-Za-z0-9]", t) and len(t) <= LABEL_CHARS \
@@ -683,7 +808,7 @@ def texts(s: Screen, values: dict[str, str] = {}) -> list[tuple[float, float, fl
     return out
 
 
-_LAID: dict = {}
+_LAID: dict[Screen, Layout] = {}
 
 
 def laid(s: Screen) -> Layout:
@@ -692,7 +817,7 @@ def laid(s: Screen) -> Layout:
     return _LAID[s]
 
 
-def drawing(s: Screen):
+def drawing(s: Screen) -> cast.Drawing:
     """The screen as a cast.Drawing: one invisible box a part, so the stage can measure, point at and
     put things into its parts; `svg` draws it."""
     from . import cast
@@ -723,8 +848,14 @@ def words_at(s: Screen, values: dict[str, tuple[str, float]], part: str) -> tupl
     return (x, y, advance(shown, size, family(shown), 500 if part in values else 400), size) if shown else None
 
 
-def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, ...] | None = None, rest: float = 1.0,
-        veil: tuple[str, float, float] | None = None, patch: tuple = ()) -> str:
+def svg(
+    s: Screen,
+    values: dict[str, tuple[str, float]],
+    lit: str | tuple[str, ...] | None = None,
+    rest: float = 1.0,
+    veil: tuple[str, float, float] | None = None,
+    patch: tuple[tuple[float, float, float, float, float], ...] = (),
+) -> str:
     """The window at its own size. values: part -> (text, how much of it is typed, 0..1); lit: the part
     or parts pointed at, drawn at full strength while the rest of the window is at `rest`. With `veil`
     (colour, over the rest, over it all), nothing is faded: the window is drawn whole, the rest under a
@@ -748,7 +879,7 @@ def svg(s: Screen, values: dict[str, tuple[str, float]], lit: str | tuple[str, .
             if shown := line[:max(0, n)]:
                 words.append((part, _text(x, y + r * (size + LEADING), shown, size, colour, 500 if part in values else 400, family=font)))
             n -= len(line)
-    def layer(which) -> str:
+    def layer(which: Callable[[str], bool]) -> str:
         return "".join(g for part, g in lay.base if which(part)) + "".join(g for part, g in words if which(part))
     if veil:
         colour, over_rest, over_lit = veil

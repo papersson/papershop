@@ -12,8 +12,10 @@ import hashlib
 import math
 import random
 import re
+from collections.abc import Callable
 from dataclasses import astuple, dataclass, field, replace
 from functools import lru_cache
+from typing import NotRequired, TypedDict
 
 import numpy as np
 
@@ -97,7 +99,60 @@ def _num(v: str, n: int) -> float:
 
 # The notation -------------------------------------------------------------------------------------
 
-def _arc(p0, rx, ry, phi, large, sweep, p1) -> np.ndarray:
+type _Polyline = tuple[np.ndarray, bool]
+type _SampleData = tuple[str, str | None, np.ndarray, np.ndarray]
+
+
+@dataclass(frozen=True)
+class _PartEntry:
+    pid: str
+
+
+@dataclass(frozen=True)
+class _ShapeEntry:
+    svg: str
+    sample: _SampleData
+    mat: np.ndarray
+
+
+type _DrawItem = _PartEntry | _ShapeEntry
+
+
+class _RawShift(TypedDict, total=False):
+    x: float
+    y: float
+    r: float
+    s: float
+    o: float
+    fill: str
+
+
+class DirectionSpec(TypedDict, total=False):
+    colours: dict[str, str]
+    stroke: float
+    fill: str
+    corner: float
+    manner: str
+    quiet: float
+
+
+class DirectionPreset(TypedDict):
+    colours: dict[str, str]
+    stroke: float
+    fill: str
+    corner: float
+    manner: str
+    quiet: NotRequired[float]
+
+
+class VarySpec(TypedDict):
+    ground: tuple[float, float]
+    chroma: tuple[float, float] | None
+    light: tuple[float, float]
+    accents: tuple[int, ...]
+
+
+def _arc(p0: np.ndarray, rx: float, ry: float, phi: float, large: float, sweep: float, p1: np.ndarray) -> np.ndarray:
     """Points along an SVG arc, found from its centre (SVG 1.1, appendix F.6.5)."""
     c, s = math.cos(math.radians(phi)), math.sin(math.radians(phi))
     x, y = np.array([[c, s], [-s, c]]) @ ((p0 - p1) / 2)
@@ -111,12 +166,15 @@ def _arc(p0, rx, ry, phi, large, sweep, p1) -> np.ndarray:
     return np.c_[cx + rx * np.cos(t), cy + ry * np.sin(t)] @ np.array([[c, s], [-s, c]]) + (p0 + p1) / 2
 
 
-def _path(d: str, n: int):
+def _path(d: str, n: int) -> tuple[str, list[_Polyline]] | None:
     """Path data read and written again, with polylines along the curves and arcs it draws; None if it is not path data."""
     toks = PATH.findall(d)
     if PATH.sub("", d).strip(" ,") or not toks or toks[0] not in "Mm":
         return None
-    out, lines, pts, cur, start, ctrl, prev = [], [], [], np.zeros(2), np.zeros(2), np.zeros(2), ""
+    out: list[str] = []
+    lines: list[_Polyline] = []
+    pts: list[np.ndarray] = []
+    cur, start, ctrl, prev = np.zeros(2), np.zeros(2), np.zeros(2), ""
     bezier = lambda c, t=np.linspace(0, 1, 13)[1:, None]: sum(  # Bernstein form, 12 points past the start
         math.comb(len(c) - 1, i) * (1 - t) ** (len(c) - 1 - i) * t ** i * q for i, q in enumerate(c))
     for i, j in zip(heads := [i for i, t in enumerate(toks) if t.isalpha()], heads[1:] + [len(toks)]):
@@ -147,7 +205,7 @@ def _path(d: str, n: int):
     return (" ".join(out), lines) if lines else None
 
 
-def _catmull(p, closed):
+def _catmull(p: np.ndarray, closed: bool) -> str:
     n, d = len(p), f"M{_f(p[0][0])} {_f(p[0][1])}"
     at = (lambda i: p[i % n]) if closed else (lambda i: p[max(0, min(n - 1, i))])
     for i in range(n if closed else n - 1):
@@ -157,12 +215,13 @@ def _catmull(p, closed):
     return d + (" Z" if closed else "")
 
 
-def _shape(kind: str, args: str, n: int) -> tuple[str, list] | None:
+def _shape(kind: str, args: str, n: int) -> tuple[str, list[_Polyline]] | None:
     """Notation line n to (its element, polylines), or None when it does not parse."""
     words = args.split()
     nums = [_num(w, n) for w in words if NUM.fullmatch(w)]
     if len(nums) < {"rect": 4, "circle": 3, "ellipse": 4, "arc": 5}.get(kind, 0):
         return None
+    lines: list[_Polyline]
     if kind == "rect":
         x, y, w, h = nums[:4]
         r = next((min(_num(v[1:], n), w / 2, h / 2) for v in words if re.fullmatch("r" + NUM.pattern, v)), 0)
@@ -180,8 +239,14 @@ def _shape(kind: str, args: str, n: int) -> tuple[str, list] | None:
         closed = kind in ("poly", "blob")
         el = (f'<path d="{_catmull(p, closed)}"' if kind in ("curve", "blob") else
               f'<{"polygon" if closed else "polyline"} points="' + " ".join(f"{_f(a)},{_f(b)}" for a, b in p) + '"')
-        lines = _path(_catmull(p, closed), n)[1] if kind in ("curve", "blob") else [(p, closed)]
-    elif kind == "path" and (got := _path(" ".join(w for w in words if not STYLE.fullmatch(w)), n)):
+        if kind in ("curve", "blob"):
+            parsed = _path(_catmull(p, closed), n)
+            if parsed is None:
+                return None
+            lines = parsed[1]
+        else:
+            lines = [(p, closed)]
+    elif kind == "path" and (got := _path(" ".join(w for w in words if not STYLE.fullmatch(w)), n)) is not None:
         el, lines = f'<path d="{got[0]}"', got[1]
     elif kind == "arc":
         cx, cy, r, a0, a1 = nums[:5]
@@ -194,15 +259,18 @@ def _shape(kind: str, args: str, n: int) -> tuple[str, list] | None:
     for w in words:  # style: tokens only; anything else a drawer wrote is repaired or dropped
         k, _, v = w.partition("=")
         name = {"f": "fill", "fill": "fill", "s": "stroke", "stroke": "stroke"}.get(k)
-        el += (f' {name}="{v if v in DRAWN or v == "none" else ("muted" if name == "fill" else "ink")}"' if name else
+        el += (f' {name}="{v if v in DRAWN or v == "none" else ("muted" if name == "fill" else "ink")}"' if name is not None else
                {"thin": ' class="thin"', "thick": ' class="thick"', "dash": ' stroke-dasharray="6 6"'}.get(w, ""))
     return el, lines
 
 
-def _samples(el: str, lines: list) -> tuple:
+def _samples(el: str, lines: list[_Polyline]) -> _SampleData:
     """A shape as its fill's token, its stroke's, points inside it (its outline among them) and points
     along its line: what a pose shows and how far it reaches. Copies of a shape share them."""
-    f, s = (re.search(r'fill="(\w+)"', el) or [0, "none"])[1], (re.search(r'stroke="(\w+)"', el) or [0, None])[1]
+    m_fill = re.search(r'fill="(\w+)"', el)
+    m_stroke = re.search(r'stroke="(\w+)"', el)
+    f = m_fill[1] if m_fill is not None else "none"
+    s = m_stroke[1] if m_stroke is not None else None
     edge = np.vstack([a + (b - a) * np.linspace(0, 1, max(2, min(400, int(np.hypot(*(b - a)) / 1.5))))[:, None]
                       for p in (np.vstack([p, p[:1]]) if c else p for p, c in lines) for a, b in zip(p, p[1:])])
     if f != "none":
@@ -213,15 +281,18 @@ def _samples(el: str, lines: list) -> tuple:
         for p, _ in lines:  # even-odd over every outline, an open one closed as SVG fills it
             for (x0, y0), (x1, y1) in zip(p, np.roll(p, -1, 0)):
                 inside ^= ((y0 > g[:, 1]) != (y1 > g[:, 1])) & (g[:, 0] < x0 + (g[:, 1] - y0) * (x1 - x0) / ((y1 - y0) or 1e-9))
-    return f, s, (np.vstack([g[inside], edge]) if f != "none" else edge[:0]), edge
+        filled = np.vstack([g[inside], edge])
+    else:
+        filled = edge[:0]
+    return f, s, filled, edge
 
 
 def _recolour(f: str, s: str | None, fill: str | None) -> tuple[str, str | None]:
     """A pose's colour on one shape: a mass takes it as its fill, a bare line as its stroke; paper stays."""
-    return (f, s) if not fill else (fill, s) if f not in ("none", "paper") else (f, fill if f == "none" and s != "paper" else s)
+    return (f, s) if fill is None or fill == "" else (fill, s) if f not in ("none", "paper") else (f, fill if f == "none" and s != "paper" else s)
 
 
-def _matrix(s: Shift, pivot) -> np.ndarray:
+def _matrix(s: Shift, pivot: tuple[float, float]) -> np.ndarray:
     (px, py), a = pivot, math.radians(s.turn)
     c, n = math.cos(a) * s.scale, math.sin(a) * s.scale
     return np.array([[c, -n, s.x + px - c * px + n * py], [n, c, s.y + py - n * px - c * py], [0, 0, 1]])
@@ -231,8 +302,14 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     """A drawer's answer for this member, with what code enforces applied, or a story.Refusal; one for a pose
     that changes too little carries the compiled drawing as `.drawing`, for when a second answer still does it."""
     W, H = CANVAS.get(member.size, CANVAS["medium"])
-    items, pivots, nesting, hidden, raw, stack, dense = {"": []}, {"": (W / 2, H / 2)}, {}, set(), {}, [""], 0
-    label = None
+    items: dict[str, list[_DrawItem]] = {"": []}
+    pivots: dict[str, tuple[float, float]] = {"": (W / 2, H / 2)}
+    nesting: dict[str, str] = {}
+    hidden: set[str] = set()
+    raw: dict[str, dict[str, _RawShift]] = {}
+    stack: list[str] = [""]
+    dense = 0
+    label: tuple[str, float, float, float, float] | None = None
     for n, line in enumerate(text.splitlines(), 1):
         head, _, args = (line := line.strip()).partition(" ")
         if not line or line.startswith(("```", "#", "<")) or line.endswith(":") or head in DROP:
@@ -244,18 +321,29 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
                 for k, _, v in (kv.partition("=") for kv in kvs):
                     if k in ("f", "s") and v in DRAWN:  # a recolour, by fill or by stroke
                         change.setdefault(part, {})["fill"] = v
-                    elif k in ("x", "y", "r", "s", "o") and NUM.fullmatch(v):
-                        change.setdefault(part, {})[k] = _num(v, n)
+                    elif k == "x" and NUM.fullmatch(v):
+                        change.setdefault(part, {})["x"] = _num(v, n)
+                    elif k == "y" and NUM.fullmatch(v):
+                        change.setdefault(part, {})["y"] = _num(v, n)
+                    elif k == "r" and NUM.fullmatch(v):
+                        change.setdefault(part, {})["r"] = _num(v, n)
+                    elif k == "s" and NUM.fullmatch(v):
+                        change.setdefault(part, {})["s"] = _num(v, n)
+                    elif k == "o" and NUM.fullmatch(v):
+                        change.setdefault(part, {})["o"] = _num(v, n)
         elif head == "part":
             w = args.split()
             try:
-                pid, pivot = re.fullmatch(r"[\w-]+", w[0])[0], (_num(w[w.index("pivot") + 1], n), _num(w[w.index("pivot") + 2], n))
+                m_pid = re.fullmatch(r"[\w-]+", w[0])
+                if m_pid is None:
+                    raise ValueError("bad part id")
+                pid, pivot = m_pid[0], (_num(w[w.index("pivot") + 1], n), _num(w[w.index("pivot") + 2], n))
             except (IndexError, ValueError, TypeError):
                 raise story.Refusal(n, f"a part needs an id and a pivot: part ID pivot X Y; got {line!r}", "no_form")
             if len(items) > PARTS:
                 raise story.Refusal(n, f"more than {PARTS} parts: draw fewer", "overfull")
             if pid not in items:  # a part opened again goes on where it was left
-                items[stack[-1]].append(("part", pid))
+                items[stack[-1]].append(_PartEntry(pid))
                 items[pid], pivots[pid], nesting[pid] = [], pivot, stack[-1]
             hidden |= {pid} if "hidden" in w else set()
             stack.append(pid)
@@ -283,14 +371,17 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
             shape = _shape(head, args, n)
             if shape is None and re.search(r"\d", line):  # prose among the commands has no numbers: skipped
                 raise story.Refusal(n, f"cannot read {line!r}: see the drawing format", "no_form")
-            if shape and (dense := dense + len(copies) * sum(map(len, (smp := _samples(*shape))[2:]))) > DENSE:
-                raise story.Refusal(n, "the drawing is too dense by here: draw fewer or smaller shapes", "overfull")
-            for c in copies if shape else ():
-                t = "" if (c == np.eye(3)).all() else ' transform="matrix(%s)"' % " ".join(
-                    _f(v) for v in (c[0, 0], c[1, 0], c[0, 1], c[1, 1], c[0, 2], c[1, 2]))
-                items[stack[-1]].append((f"{shape[0]}{t}/>", smp, c))
-                if stack[-1] == "" and not (((e := smp[3] @ c[:2, :2].T + c[:2, 2]) >= 0) & (e <= (W, H))).all():  # no pose moves the root
-                    raise story.Refusal(n, f"{line!r} reaches outside the canvas {W}x{H}; keep it inside, or put it in a part", "outside_canvas")
+            if shape is not None:
+                smp = _samples(*shape)
+                dense += len(copies) * sum(map(len, smp[2:]))
+                if dense > DENSE:
+                    raise story.Refusal(n, "the drawing is too dense by here: draw fewer or smaller shapes", "overfull")
+                for c in copies:
+                    t = "" if (c == np.eye(3)).all() else ' transform="matrix(%s)"' % " ".join(
+                        _f(v) for v in (c[0, 0], c[1, 0], c[0, 1], c[1, 1], c[0, 2], c[1, 2]))
+                    items[stack[-1]].append(_ShapeEntry(f"{shape[0]}{t}/>", smp, c))
+                    if stack[-1] == "" and not (((e := smp[3] @ c[:2, :2].T + c[:2, 2]) >= 0) & (e <= (W, H))).all():  # no pose moves the root
+                        raise story.Refusal(n, f"{line!r} reaches outside the canvas {W}x{H}; keep it inside, or put it in a part", "outside_canvas")
     for what, have, how in (("parts", items, "part ID pivot X Y ... end"), ("poses", raw, "pose NAME | PART ...")):
         missing = [p for p in getattr(member, what) if p not in have]
         if missing:
@@ -303,7 +394,7 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         )
     for pid in [p for p in items if p and BEHIND.search(p)]:  # backgrounds, highlights, glows: behind
         holder = items[nesting[pid]]
-        holder.insert(0, holder.pop(holder.index(("part", pid))))
+        holder.insert(0, holder.pop(holder.index(_PartEntry(pid))))
     # The accent marks where the story lands: a part lit in it by several poses keeps it only in the last;
     # the earlier ones keep their movement and lose the colour (drawers lit every stamp and every check
     # in the look pass, so nothing stood out when the match came).
@@ -311,7 +402,8 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
         hot = [p for p in member.poses if raw.get(p, {}).get(part, {}).get("fill") == "accent"]
         for name in hot[:-1]:
             del raw[name][part]["fill"]
-    poses, grids = {}, {}
+    poses: dict[str, dict[str, Shift]] = {}
+    grids: dict[str, np.ndarray] = {}
     for name in member.poses:
         given = {p: c for p, c in raw[name].items() if p in items}
         poses[name] = {p: Shift(c.get("x", 0.0), c.get("y", 0.0), c.get("r", 0.0), c.get("s", 1.0),
@@ -326,8 +418,13 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     pts = np.vstack([_paint(items, pivots, mix(poses[a], poses[b], t), "", seen=1e-6)[0] for a in member.poses for b in member.poses
                      if a == b or a < b and turns(poses[a], poses[b]) for t in ((0,) if a == b else (0.25, 0.5, 0.75))])
     lo, hi = (pts.min(0), pts.max(0)) if len(pts) else (np.array([W / 2, H / 2]),) * 2
-    box = tuple(float(v) for v in (*(lo - PAD), *(np.maximum(hi - lo, 1) + 2 * PAD)))
-    frags = {p: "".join(f'<g data-part="{i[1]}"/>' if i[0] == "part" else i[0] for i in its) for p, its in items.items()}
+    lo_p = lo - PAD
+    sz = np.maximum(hi - lo, 1) + 2 * PAD
+    box: tuple[float, float, float, float] = (float(lo_p[0]), float(lo_p[1]), float(sz[0]), float(sz[1]))
+    frags = {
+        p: "".join(f'<g data-part="{i.pid}"/>' if isinstance(i, _PartEntry) else i.svg for i in its)
+        for p, its in items.items()
+    }
     mark = re.match(r"# drawn for: (\w+)", text)
     drawing = Drawing(member.id, box, frags, pivots, nesting, poses, label, manner=mark[1] if mark else "")
     weak = [f"{b} changes {np.mean(grids[a] != grids[b]):.1%} of the canvas from {a}"
@@ -339,26 +436,37 @@ def parse_drawing(text: str, member: story.Member) -> Drawing:
     return drawing
 
 
-def _paint(items, pivots, shifts, pid, m=np.eye(3), opacity=1.0, fill=None, seen=0.5):
+def _paint(
+    items: dict[str, list[_DrawItem]],
+    pivots: dict[str, tuple[float, float]],
+    shifts: dict[str, Shift],
+    pid: str,
+    m: np.ndarray = np.eye(3),
+    opacity: float = 1.0,
+    fill: str | None = None,
+    seen: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray]:
     """The samples of a part and what it holds under a pose, back to front, as (points, token numbers).
     A shape counts from opacity `seen`: half for what a pose shows, any for how far it reaches."""
     s = shifts.get(pid, Shift()) if pid else Shift()
     m, opacity, fill = m @ _matrix(s, pivots[pid]), opacity * s.opacity, s.fill or fill
     pts, toks = [np.zeros((0, 2))], [np.zeros(0, int)]
     for it in items[pid]:
-        if it[0] == "part":
-            p, t = _paint(items, pivots, shifts, it[1], m, opacity, fill, seen)
-            pts.append(p), toks.append(t)
+        if isinstance(it, _PartEntry):
+            p, t = _paint(items, pivots, shifts, it.pid, m, opacity, fill, seen)
+            pts.append(p)
+            toks.append(t)
         elif opacity >= seen:
-            (f, s, inner, edge), mc = it[1], m @ it[2]
-            f, s = _recolour(f, s, fill)
-            for p, tok in ((inner, f), (edge, s or "ink")):
+            (f, st, inner, edge), mc = it.sample, m @ it.mat
+            f, st = _recolour(f, st, fill)
+            for p, tok in ((inner, f), (edge, st or "ink")):
                 if tok != "none":
-                    pts.append(p @ mc[:2, :2].T + mc[:2, 2]), toks.append(np.full(len(p), TOKENS.index(tok) + 1))
+                    pts.append(p @ mc[:2, :2].T + mc[:2, 2])
+                    toks.append(np.full(len(p), TOKENS.index(tok) + 1))
     return np.vstack(pts), np.concatenate(toks)
 
 
-def _grid(pts, toks, W, H):
+def _grid(pts: np.ndarray, toks: np.ndarray, W: int, H: int) -> np.ndarray:
     g = np.zeros((H // CELL + 1, W // CELL + 1), int)
     ok = (pts[:, 0] >= 0) & (pts[:, 1] >= 0) & (pts[:, 0] <= W) & (pts[:, 1] <= H)
     iy, ix = (pts[ok, 1] // CELL).astype(int), (pts[ok, 0] // CELL).astype(int)
@@ -367,7 +475,14 @@ def _grid(pts, toks, W, H):
     return g
 
 
-def _clamp(shifts, items, pivots, nesting, W, H):
+def _clamp(
+    shifts: dict[str, Shift],
+    items: dict[str, list[_DrawItem]],
+    pivots: dict[str, tuple[float, float]],
+    nesting: dict[str, str],
+    W: int,
+    H: int,
+) -> None:
     """Each part, outermost first, moved or not, faint or not, nudged (and shrunk if it must) into the canvas.
     A nudge is in the part's own frame, so a part inside a turned one may take a second try."""
     for pid in [p for p in items if p]:
@@ -442,23 +557,31 @@ DIRECTION = "paper"  # the look of a plan that names none: every film made befor
 # warn is the one colour that means "wrong, danger, error": warm on every ground, never the accent of a varied
 # film, so a warning stays a warning in every look (a red arrow drawn in accent came out blue on night); it reads on
 # the paper and on a card (WARN_ON), and it is not `red` (SHADES): paper's is a burnt orange, cut's a pale coral.
-DIRECTIONS = {
+DIRECTIONS: dict[str, DirectionSpec] = {
     "words": {},  # steered by the plan's look words (the look of the first chapters)
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
     # accent2 is its raised panel (--bg3), so a mass reads as a body without a second colour.
     # muted lifted from #56606B so a quiet label reads on a card (accent2), as a figure's labels do in every look.
-    "night": dict(colours={"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#6B7681", "accent": "#8FD3FF",
-                           "accent2": "#1A222C", "warn": "#FF8A66"}, stroke=1.5, fill="solid", corner=1.3, manner="night"),
+    "night": {
+        "colours": {"paper": "#0F1318", "ink": "#D4DCE4", "muted": "#6B7681", "accent": "#8FD3FF",
+                    "accent2": "#1A222C", "warn": "#FF8A66"},
+        "stroke": 1.5, "fill": "solid", "corner": 1.3, "manner": "night",
+    },
     # A textbook figure: warm paper, ink line, a pale wash for bodies, one vermilion.
-    "paper": dict(colours={"paper": "#F2EEE6", "ink": "#23272E", "muted": "#77715F", "accent": "#D9482B",
-                           "accent2": "#E3DDD0", "warn": "#B7600F"}, stroke=1.9, fill="solid", corner=1.1, manner="paper",
-                  quiet=0.55),
+    "paper": {
+        "colours": {"paper": "#F2EEE6", "ink": "#23272E", "muted": "#77715F", "accent": "#D9482B",
+                    "accent2": "#E3DDD0", "warn": "#B7600F"},
+        "stroke": 1.9, "fill": "solid", "corner": 1.1, "manner": "paper", "quiet": 0.55,
+    },
     # Flat cut paper on deep indigo: no outlines, two tones of the ground's hue, cream type, saffron. With no outline
     # a body is seen only by its own tone: accent2 stands off the ground at 3.4:1 (BODY_SEEN), so a quiet label on a
     # card is written in ink here (muted on accent2 is 1.7:1). warn is a pale coral that reads on the card (3.1:1):
     # on a mid-toned card nothing of a deeper red does, and a wrong value on a card must be markable.
-    "cut": dict(colours={"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
-                         "accent2": "#5770A9", "warn": "#FDBEC1"}, stroke=2.4, fill="flat", corner=1.6, manner="cut"),
+    "cut": {
+        "colours": {"paper": "#161D35", "ink": "#F2EADB", "muted": "#3A4C7E", "accent": "#F5B53F",
+                    "accent2": "#5770A9", "warn": "#FDBEC1"},
+        "stroke": 2.4, "fill": "flat", "corner": 1.6, "manner": "cut",
+    },
 }
 # A body (accent2) against the ground, at the least: in a look that outlines every shape in ink (paper, night) the
 # outline carries the body and its fill is a shade off the ground; with no outlines (cut, and words, whose hand may
@@ -488,9 +611,11 @@ LOOKS = ("paper", "night", "cut", "words")  # the grounds a plan's look line nam
 # frozen test reads a frame, quiet or read; on the old paper it steps 25.6); night from a cool blue-black (hue 234) through indigo-black
 # (284), from a cool charcoal (0.004) to a blue-black (0.03). Films in one look differ by that tint, its lightness
 # and the accent; two may lie closer than a glance tells (four grounds and their tints are the variety).
-VARY = {"paper": dict(ground=(-20, 12), chroma=(0.006, 0.022), light=(0.025, 0.04), accents=(255, 150, 200, 320)),
-        "night": dict(ground=(-20, 30), chroma=(0.004, 0.03), light=(-0.03, 0.03), accents=(238, 185, 150, 295)),
-        "cut": dict(ground=(-75, 45), chroma=None, light=(0.0, 0.0), accents=(100, 160, 215))}  # a lavender was 0.12 from the pale coral warn
+VARY: dict[str, VarySpec] = {
+    "paper": {"ground": (-20, 12), "chroma": (0.006, 0.022), "light": (0.025, 0.04), "accents": (255, 150, 200, 320)},
+    "night": {"ground": (-20, 30), "chroma": (0.004, 0.03), "light": (-0.03, 0.03), "accents": (238, 185, 150, 295)},
+    "cut": {"ground": (-75, 45), "chroma": None, "light": (0.0, 0.0), "accents": (100, 160, 215)},
+}  # a lavender was 0.12 from the pale coral warn
 WORDS_WARN = "#FF8A5C"  # the words look's warn: its grounds are all dark (OKLCH lightness 0.19)
 ACCENT_APART = 60   # degrees between the accent's hue and the ground's: "this one" is another colour than the ground,
 GROUND_HUED = 0.018  # where the ground has a hue at all (OKLCH chroma from this)
@@ -526,7 +651,7 @@ MANNERS = {
 
 def named(line: str) -> str | None:
     """The look a plan's look line names by its first word, or None."""
-    words = re.findall(r"[a-z]+", line.lower())
+    words = [m.group(0) for m in re.finditer(r"[a-z]+", line.lower())]
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
@@ -541,7 +666,7 @@ FILLER = ("the", "a", "an", "look", "ground")  # words a writer may set before t
 def read_head(head: str) -> str | None:
     """The look the part of a look line before its bar names, read as a writer's slips write it: `**night**`,
     `night.`, `night:`, `the night`, `night-time`, `paper/night` (the first) all name one; None for none."""
-    words = [w for w in re.findall(r"[a-z]+", head.lower()) if w not in FILLER]
+    words = [m.group(0) for m in re.finditer(r"[a-z]+", head.lower()) if m.group(0) not in FILLER]
     return words[0] if words and words[0] in DIRECTIONS else None
 
 
@@ -571,24 +696,45 @@ def look_line(title: str, line: str, request: str | None = None) -> str:
     marks a plan written since looks were named, so a plan from before keeps exactly the look it was made in; a
     `night | ...` line from before keeps its ground varied by its title, as it was made."""
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    if not bar and (name := named(line)):  # a look named first, in the old form: kept in the new
+    if not bar and (name := named(line)) is not None:  # a look named first, in the old form: kept in the new
         head, rest = name, re.sub(rf"^\W*{name}\W*", "", line.strip(), flags=re.I)
     elif not bar:
         head, rest = "", line.strip()
     name = read_head(head)
     if request is not None and name not in asked(request):  # a new film's writer chose a look nobody asked for
         name = None
-    return f"{name if name and name != GROUND else ''} | {rest}".strip()
+    return f"{name if name is not None and name != GROUND else ''} | {rest}".strip()
 
 
 def unknown(line: str) -> str:
     """Why a look line in the bar form names a look that does not exist before its bar (for a plan.txt edited by
     hand: the polisher fixes the typo), or "" when it names one, nothing, or is not in that form."""
     head, bar, _ = (x.strip() for x in line.partition("|"))
-    if not bar or not re.search(r"[a-z]", head.lower()) or read_head(head):  # nothing before the bar: the title picks
+    if not bar or not re.search(r"[a-z]", head.lower()) or read_head(head) is not None:  # nothing before the bar: the title picks
         return ""
     return (f"the look line names {head!r} before its bar; name one of {', '.join(LOOKS)} there, as in "
             f"L paper | warm, calm, or nothing, and the film is on the one ground, {GROUND}")
+
+
+def _preset(name: str) -> DirectionPreset | None:
+    spec = DIRECTIONS[name]
+    colours = spec.get("colours")
+    stroke = spec.get("stroke")
+    fill = spec.get("fill")
+    corner = spec.get("corner")
+    manner = spec.get("manner")
+    if colours is None or stroke is None or fill is None or corner is None or manner is None:
+        return None
+    out: DirectionPreset = {
+        "colours": colours,
+        "stroke": stroke,
+        "fill": fill,
+        "corner": corner,
+        "manner": manner,
+    }
+    if "quiet" in spec:
+        out["quiet"] = spec["quiet"]
+    return out
 
 
 def look(plan: story.Plan, direction: str | None = None) -> Look:
@@ -601,20 +747,36 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
     the film's hue; the two accents and the hand are the film's own."""
     line = plan.look
     head, bar, rest = (x.strip() for x in line.partition("|"))
-    one = bool(bar) and not read_head(head)  # nothing named before the bar: the one ground, GROUND
+    one = bool(bar) and read_head(head) is None  # nothing named before the bar: the one ground, GROUND
     if bar:  # `**Night** | cool` is night, varied as it was made; `| calm` (or a name that is none) the one ground
         line = f"{read_head(head) or GROUND} | {rest}".strip()
-    words = re.findall(r"[a-z]+", line.lower())
+    words = [m.group(0) for m in re.finditer(r"[a-z]+", line.lower())]
     seed = int(hashlib.sha256(f"{plan.title}\n{line}".encode()).hexdigest()[:8], 16)
     chosen = named(line) if bar else None
     direction = direction or chosen or named(line) or DIRECTION
-    if DIRECTIONS[direction]:
-        given = dict(DIRECTIONS[direction])
+    preset = _preset(direction)
+    if preset is not None:
+        colours = dict(preset["colours"])
         if bar and chosen == direction:
             rnd = random.Random(f"vary\n{plan.title}")
-            given["colours"] = vary(direction, rnd.uniform(*VARY[direction]["ground"]), rnd.random(), rnd.random(),
-                                    rnd.random(), ground=not one)
-        return _readable(Look(seed=seed, ways=getattr(plan, "ways", ()), **given))
+            colours = vary(
+                direction,
+                rnd.uniform(*VARY[direction]["ground"]),
+                rnd.random(),
+                rnd.random(),
+                rnd.random(),
+                ground=not one,
+            )
+        return _readable(Look(
+            colours=colours,
+            stroke=preset["stroke"],
+            seed=seed,
+            fill=preset["fill"],
+            corner=preset["corner"],
+            manner=preset["manner"],
+            quiet=preset.get("quiet", 0.38),
+            ways=getattr(plan, "ways", ()),
+        ))
     rnd = random.Random(seed)
     has = lambda stems: any(w.startswith(stems) for w in words)
     first = lambda table, other: next((v for w in words for stems, v in table if w.startswith(stems)), other)
@@ -640,7 +802,7 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
 
 def _contrast(a: str, b: str) -> float:
     """WCAG contrast ratio of two hex colours."""
-    def lum(h):
+    def lum(h: str) -> float:
         c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
         return sum(w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4) for w, v in zip((0.2126, 0.7152, 0.0722), c))
     hi, lo = sorted((lum(a), lum(b)), reverse=True)
@@ -670,12 +832,16 @@ def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float =
     warn, at the old accent's chroma and lightness, that lightness moved away from the paper until the accent keeps
     VARIED_SEEN on the paper and on the code panel. Ink and warn stay. With `ground` False the ground, accent2 and
     muted stay the look's own (the one ground, GROUND) and only the accent moves."""
-    base, v = DIRECTIONS[name]["colours"], VARY[name]
+    preset = _preset(name)
+    if preset is None:
+        raise KeyError(name)
+    base, v = preset["colours"], VARY[name]
     out, dark = dict(base), _lch(base["paper"])[0] < 0.5
     l, c, h = _lch(base["paper"])
     grown = 1.0
-    if v["chroma"]:
-        c2 = v["chroma"][0] + tint * (v["chroma"][1] - v["chroma"][0])
+    chroma = v["chroma"]
+    if chroma is not None:
+        c2 = chroma[0] + tint * (chroma[1] - chroma[0])
         grown, c = c2 / c, c2
     l += v["light"][0] + light * (v["light"][1] - v["light"][0])
     out["paper"] = _oklch(l, c, h + turn) if ground else base["paper"]
@@ -685,9 +851,9 @@ def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float =
         body = BODY_SEEN[name] if k == "accent2" else 1.0
         out[k] = _nudge(l, min(c * grown, 0.06), h + turn,
                         lambda x: _contrast(x, base["ink"]) >= least and _contrast(x, out["paper"]) >= body, -1 if dark else 1)
-    l, c, ground = _lch(out["paper"])
+    l, c, ground_hue = _lch(out["paper"])
     warn = _lch(base["warn"])[2]
-    hues = [h for h in v["accents"] if (c < GROUND_HUED or _apart(h, ground) >= ACCENT_APART) and _apart(h, warn) >= WARN_APART]
+    hues = [h for h in v["accents"] if (c < GROUND_HUED or _apart(h, ground_hue) >= ACCENT_APART) and _apart(h, warn) >= WARN_APART]
     hue, (l, c, _) = hues[min(int(which * len(hues)), len(hues) - 1)], _lch(base["accent"])
     panel, least = _mix(out["paper"], out["ink"], 0.05), max(VARIED_SEEN, min(4.5, _contrast(base["accent"], base["paper"])))
     out["accent"] = _nudge(l, c, hue, lambda x: _contrast(x, panel) >= VARIED_SEEN and _contrast(x, out["paper"]) >= least,
@@ -695,7 +861,7 @@ def vary(name: str, turn: float, which: float, tint: float = 0.5, light: float =
     return out
 
 
-def _nudge(l: float, c: float, h: float, ok, step: int) -> str:
+def _nudge(l: float, c: float, h: float, ok: Callable[[str], bool], step: int) -> str:
     """The colour at (l, c, h), its lightness moved a hundredth at a time in `step`'s direction until `ok`."""
     x = _oklch(l, c, h)
     while not ok(x) and 0.02 < l < 0.98:
@@ -759,7 +925,8 @@ def _hues(colours: dict[str, str]) -> dict[str, str]:
     """SHADES in this look: each its true shade, its lightness moved away from the paper, at most HUE_SHIFT, until it
     keeps RING_SEEN on the paper; where that is not reached it stays at the last step, still its hue, and a text in
     it on the paper is refused by the figure's parser with the way out."""
-    out, toward = {}, 1 if _lch(colours["paper"])[0] < 0.5 else -1
+    out: dict[str, str] = {}
+    toward = 1 if _lch(colours["paper"])[0] < 0.5 else -1
     for name, (l, c, h) in SHADES.items():
         x, k = _oklch(l, c, h), 0
         while _contrast(x, colours["paper"]) < RING_SEEN and k < round(HUE_SHIFT / 0.01):
@@ -771,7 +938,7 @@ def _hues(colours: dict[str, str]) -> dict[str, str]:
 
 # Drawing it ---------------------------------------------------------------------------------------
 
-_HANDED: dict = {}
+_HANDED: dict[object, str] = {}
 
 
 def _hand(
@@ -810,7 +977,7 @@ def _hand(
                     at["x"], at["y"], at["width"], at["height"] = _f(ov_x), _f(ov_y), _f(ov_w), _f(ov_h)
                     break
         f, s = _recolour(at.get("fill", "none"), at.get("stroke"), fill)
-        if fill and look.fill == "solid" and look.manner and at.get("fill") == "accent2":
+        if fill is not None and fill != "" and look.fill == "solid" and look.manner and at.get("fill") == "accent2":
             f, s = "accent2", fill  # a body keeps its quiet panel; a pose's colour goes to its outline
         mass = f not in ("none", "paper")
         if look.fill == "flat" and mass and s is None:
@@ -818,7 +985,7 @@ def _hand(
         elif look.fill == "line" and mass:
             at["fill-opacity"], s = _f(look.tint), s or f
         at["fill"], cls = col.get(f, "none"), at.pop("class", "")
-        at.update({"stroke": col.get(s, "none")} if s else {})
+        at.update({"stroke": col.get(s, "none")} if s is not None and s != "" else {})
         width = look.stroke * {"thin": THIN, "thick": 1.6}.get(cls, 1.0) * (1 + look.wobble * rnd.uniform(-0.3, 0.3))
         at.update({"stroke-width": _f(width)} if cls or look.wobble else {})
         if tag == "rect":
@@ -1086,7 +1253,7 @@ def _label_bg(
     return bg
 
 
-def _words(label, name: str, value: str, u: float, look: Look, on: str | None = None) -> str:
+def _words(label: tuple[str, float, float, float, float], name: str, value: str, u: float, look: Look, on: str | None = None) -> str:
     """The name, and a value beside or under it, set as large as the label holds. The name eases between
     where it sits alone and where it sits with the value, so a value coming or going never makes it jump."""
     _, x, y, w, h = label

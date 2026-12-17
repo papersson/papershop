@@ -32,7 +32,10 @@ def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, n
     n = round(timeline.seconds * RATE)
     voice, fx = np.zeros(n), np.zeros(n)
     for (start, _), s in zip(timeline.sentences, spoken):
-        lay(voice, s.samples, start)
+        samples = s.samples
+        if samples is None:
+            raise ValueError("spoken sentence has no audio samples")
+        lay(voice, samples, start)
     keys = [load_key(path) for path in KEY_FILES]
     sequence = key_sequence(len(timeline.keys))
     for t, (index, gain) in zip(timeline.keys, sequence):
@@ -121,20 +124,24 @@ def lufs(x: np.ndarray) -> float:
     return float(loud(p[-0.691 + 10 * np.log10(p + 1e-20) > loud(p) - 10]))
 
 
-def _biquad_power(f, b, a):
+def _biquad_power(
+    f: np.ndarray,
+    b: tuple[float, float, float],
+    a: tuple[float, float, float],
+) -> np.ndarray:
     z = np.exp(-1j * 2 * np.pi * f / RATE)
     return np.abs((b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)) ** 2
 
 
 # BS.1770's two filters at any rate, from their analogue prototypes as libebur128 derives them.
-def _shelf(f):  # the head's lift: +4 dB above about 1.7 kHz
+def _shelf(f: np.ndarray) -> np.ndarray:  # the head's lift: +4 dB above about 1.7 kHz
     k, q, vh = np.tan(np.pi * 1681.974450955533 / RATE), 0.7071752369554196, 10 ** (3.999843853973347 / 20)
     vb = vh ** 0.4996667741545416
     return _biquad_power(f, (vh + vb * k / q + k * k, 2 * (k * k - vh), vh - vb * k / q + k * k),
                          (1 + k / q + k * k, 2 * (k * k - 1), 1 - k / q + k * k))
 
 
-def _highpass(f):  # nothing under 38 Hz counts
+def _highpass(f: np.ndarray) -> np.ndarray:  # nothing under 38 Hz counts
     k, q = np.tan(np.pi * 38.13547087602444 / RATE), 0.5003270373238773
     a0 = 1 + k / q + k * k
     return _biquad_power(f, (1, -2, 1), (1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0))

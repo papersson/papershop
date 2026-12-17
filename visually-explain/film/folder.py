@@ -26,10 +26,10 @@ import tempfile
 import threading
 import time
 import wave
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import IO, Literal, TypedDict, TypeGuard, overload, override
 
 import numpy as np
 
@@ -89,13 +89,18 @@ def fonts_digest(names: tuple[str, ...] | None = None) -> str:
     return h.hexdigest()[:16]
 
 
-def tool_id(name: str) -> str:
+class _ToolIdLookup:
     """Cheap stable identity of an external binary (film-raster, ffmpeg), pinned once per build
     to the same resolved absolute path that frames executes."""
-    return frames.tool_id(name)
+
+    def __call__(self, name: str) -> str:
+        return frames.tool_id(name)
+
+    def cache_clear(self) -> None:
+        frames.clear_tool_cache()
 
 
-tool_id.cache_clear = frames.clear_tool_cache
+tool_id = _ToolIdLookup()
 
 
 @functools.cache
@@ -136,7 +141,7 @@ def put(path: Path, data: bytes | str) -> Path:
     return path
 
 
-def _accepts_kw(fn, name: str) -> bool:
+def _accepts_kw(fn: Callable[..., object], name: str) -> bool:
     try:
         return name in inspect.signature(fn).parameters
     except (TypeError, ValueError):
@@ -166,23 +171,37 @@ def _entry_paths(e: Path | ChapterRef) -> tuple[Path, Path, Path, Path]:
     return e / "meta.json", e / "pic.mp4", audio, e / "fx.npy"
 
 
-def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict], dict[str, float]]:
+def _read_frames_index(frames_dir: Path) -> tuple[dict[str, dict[str, object]], dict[str, float]]:
     """Read `.cache/frames/index.json`, returning (entries_by_key, touched_by_key).
     Legacy keys such as `sentences` are ignored."""
     idx = frames_dir / "index.json"
     if not idx.is_file():
         return {}, {}
     try:
-        data = json.loads(idx.read_text())
+        data: object = json.loads(idx.read_text())
     except (OSError, ValueError):
         return {}, {}
     if not isinstance(data, dict):
         return {}, {}
-    entries = data.get("entries")
-    touched = data.get("touched")
-    if not isinstance(entries, dict):
+    raw_entries = data.get("entries")
+    raw_touched = data.get("touched")
+    if not isinstance(raw_entries, dict):
         return {}, {}
-    return entries, touched if isinstance(touched, dict) else {}
+    entries: dict[str, dict[str, object]] = {
+        str(k): {str(ek): ev for ek, ev in v.items()}
+        for k, v in raw_entries.items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+    touched: dict[str, float] = (
+        {
+            str(k): float(v)
+            for k, v in raw_touched.items()
+            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+        if isinstance(raw_touched, dict)
+        else {}
+    )
+    return entries, touched
 
 
 def _referenced_segments(frames_root: Path) -> set[str]:
@@ -202,7 +221,7 @@ def _referenced_segments(frames_root: Path) -> set[str]:
             used_segments.update(pk for pk in pieces if isinstance(pk, str))
     idx_entries, _ = _read_frames_index(frames_root)
     for meta in idx_entries.values():
-        pieces = meta.get("pieces") if isinstance(meta, dict) else None
+        pieces = meta.get("pieces")
         if isinstance(pieces, list):
             used_segments.update(pk for pk in pieces if isinstance(pk, str))
     return used_segments
@@ -216,53 +235,133 @@ def _entry_meta_bytes(e: Path | ChapterRef) -> bytes:
     if isinstance(e, ChapterRef):
         entries, _ = _read_frames_index(e.pic.parent)
         meta = entries.get(e.pic.name)
-        if isinstance(meta, dict):
+        if meta is not None:
             return json.dumps(meta, sort_keys=True).encode()
     raise FileNotFoundError(f"missing chapter metadata for {e}")
 
 
-def _is_num(v) -> bool:
+def _is_num(v: object) -> TypeGuard[int | float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
-def _is_int(v) -> bool:
+def _is_int(v: object) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def _valid_frames_meta(meta: object) -> bool:
+class SentenceMeta(TypedDict):
+    text: str
+    start: float
+    end: float
+    introduces: list[object]
+
+
+class FramesMeta(dict[str, object]):
+    """Validated frames cache metadata: a real dict[str, object] with typed accessors for known keys."""
+
+    @overload
+    def __getitem__(self, key: Literal["frames"]) -> int: ...
+    @overload
+    def __getitem__(self, key: Literal["keys"]) -> list[float]: ...
+    @overload
+    def __getitem__(self, key: Literal["sentences"]) -> list[SentenceMeta]: ...
+    @overload
+    def __getitem__(self, key: Literal["seconds"]) -> float: ...
+    @overload
+    def __getitem__(self, key: Literal["chapter"]) -> int: ...
+    @overload
+    def __getitem__(self, key: Literal["pieces"]) -> list[str]: ...
+    @overload
+    def __getitem__(self, key: Literal["screens"]) -> list[object]: ...
+    @overload
+    def __getitem__(self, key: Literal["inputs"]) -> dict[str, object]: ...
+    @overload
+    def __getitem__(self, key: str) -> object: ...
+
+    @override
+    def __getitem__(self, key: str) -> object:
+        return super().__getitem__(key)
+
+    @overload
+    def get(self, key: Literal["seconds"], /) -> float | None: ...
+    @overload
+    def get(self, key: Literal["seconds"], default: float, /) -> float: ...
+    @overload
+    def get(self, key: Literal["pieces"], /) -> list[str] | None: ...
+    @overload
+    def get[T](self, key: Literal["pieces"], default: T, /) -> list[str] | T: ...
+    @overload
+    def get(self, key: Literal["inputs"], /) -> dict[str, object] | None: ...
+    @overload
+    def get(self, key: object, default: object = None, /) -> object: ...
+
+    @override
+    def get(self, key: object, default: object = None, /) -> object:
+        return super().get(key, default)
+
+
+def _parse_frames_meta(meta: object) -> FramesMeta | None:
     if not isinstance(meta, dict):
-        return False
-    if not (_is_int(meta.get("frames")) and meta["frames"] >= 1):
-        return False
-    if "seconds" in meta and not (_is_num(meta["seconds"]) and meta["seconds"] > 0):
-        return False
-    keys = meta.get("keys")
-    if not isinstance(keys, list) or not all(_is_num(k) for k in keys):
-        return False
-    sents = meta.get("sentences")
-    if not isinstance(sents, list):
-        return False
-    for s in sents:
+        return None
+    n_frames = meta.get("frames")
+    if not (_is_int(n_frames) and n_frames >= 1):
+        return None
+    keys_raw = meta.get("keys")
+    if not isinstance(keys_raw, list) or not all(_is_num(k) for k in keys_raw):
+        return None
+    keys_list = [float(k) for k in keys_raw]
+    sents_raw = meta.get("sentences")
+    if not isinstance(sents_raw, list):
+        return None
+    sents: list[SentenceMeta] = []
+    for s in sents_raw:
         if not isinstance(s, dict):
-            return False
-        if not isinstance(s.get("text"), str) or not _is_num(s.get("start")) or not _is_num(s.get("end")):
-            return False
-        if not isinstance(s.get("introduces"), list):
-            return False
-    if "screens" in meta and not isinstance(meta["screens"], list):
-        return False
+            return None
+        s_text = s.get("text")
+        s_start = s.get("start")
+        s_end = s.get("end")
+        s_intro = s.get("introduces")
+        if not isinstance(s_text, str) or not _is_num(s_start) or not _is_num(s_end) or not isinstance(s_intro, list):
+            return None
+        sents.append({"text": s_text, "start": float(s_start), "end": float(s_end), "introduces": list(s_intro)})
+    out = FramesMeta({"frames": n_frames, "keys": keys_list, "sentences": sents})
+    if "seconds" in meta:
+        secs = meta["seconds"]
+        if not (_is_num(secs) and secs > 0):
+            return None
+        out["seconds"] = float(secs)
+    if "chapter" in meta:
+        ch = meta["chapter"]
+        if _is_int(ch):
+            out["chapter"] = ch
+    if "screens" in meta:
+        scr = meta["screens"]
+        if not isinstance(scr, list):
+            return None
+        out["screens"] = list(scr)
     if "pieces" in meta:
         pieces = meta["pieces"]
         if not isinstance(pieces, list) or not pieces or not all(isinstance(p, str) and p for p in pieces):
-            return False
-    return True
+            return None
+        out["pieces"] = [p for p in pieces if isinstance(p, str)]
+    if "inputs" in meta:
+        inp = meta["inputs"]
+        if isinstance(inp, dict):
+            out["inputs"] = {str(k): v for k, v in inp.items()}
+    if "shortfalls" in meta:
+        out["shortfalls"] = meta["shortfalls"]
+    return out
+
+
+def _valid_frames_meta(meta: object) -> bool:
+    return _parse_frames_meta(meta) is not None
 
 
 def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
     """Return (valid, needs_fx) for a sound cache entry's metadata."""
     if not isinstance(meta, dict):
         return False, False
-    if not (_is_int(meta.get("samples")) and meta["samples"] >= 0):
+    samples = meta.get("samples")
+    if not (_is_int(samples) and samples >= 0):
         return False, False
     keys = meta.get("keys")
     if _is_int(keys) and keys >= 0:
@@ -496,13 +595,13 @@ class ChapterSnapshot:
 
 
 class Folder:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.cache = self.root / ".cache"
         self.t0 = time.monotonic()
         self.compiled_drawings: set[str] = set()
-        self._work_locks: dict[Path, object] = {}
+        self._work_locks: dict[Path, IO[bytes]] = {}
         self._work_lock_guard = threading.Lock()
         self._attempts_lock = threading.Lock()
         self._attempts_warned = False
@@ -514,7 +613,7 @@ class Folder:
         return put(self.root / name, text)
 
     @contextlib.contextmanager
-    def publish_lock(self):
+    def publish_lock(self) -> Generator[None]:
         """Serialize chapter and film publication transactions on this film folder via flock in .cache/."""
         self.cache.mkdir(parents=True, exist_ok=True)
         with open(self.cache / ".publish.lock", "a+b") as lf:
@@ -584,7 +683,7 @@ class Folder:
                         if p.is_file() and p.name not in expected and p.name not in keep_cast:
                             p.unlink(missing_ok=True)
 
-    def time(self, step: str, start: float, end: float, after: list[str], **extra) -> None:
+    def time(self, step: str, start: float, end: float, after: list[str], **extra: object) -> None:
         """One line of times.jsonl: seconds since the film began, dependencies, and optional work metadata."""
         rec = {
             "step": step,
@@ -670,13 +769,15 @@ class Folder:
         k = self.drawing_key(text, member)
         path = self.cache / "drawings" / f"{k}.pickle"
         try:
-            return pickle.loads(path.read_bytes())
+            loaded: object = pickle.loads(path.read_bytes())
+            if isinstance(loaded, cast.Drawing):
+                return loaded
         except (OSError, pickle.UnpicklingError, EOFError):
             pass
         try:
             d = cast.parse_drawing(text, member)
         except story.Refusal as r:
-            if not hasattr(r, "drawing"):
+            if r.drawing is None:
                 raise
             if on_refusal is not None:
                 on_refusal(r)
@@ -708,11 +809,11 @@ class Folder:
                 return None
         return self.cache / "chapters" / name
 
-    def film_made(self, record: dict | None) -> None:
+    def film_made(self, record: Mapping[str, object] | None) -> None:
         """Record what film.mp4, film.json and sfx.wav were made from; None while replacing them."""
-        put(self.cache / "film.from", json.dumps(record, sort_keys=True) if record else "")
+        put(self.cache / "film.from", json.dumps(record, sort_keys=True) if record is not None and record else "")
 
-    def film_made_from(self) -> dict | None:
+    def film_made_from(self) -> dict[str, object] | None:
         """The record film.mp4 and film.json were last made from, if all expected outputs exist."""
         p = self.cache / "film.from"
         if not (p.exists() and (self.root / "film.mp4").exists() and (self.root / "film.json").exists()):
@@ -721,7 +822,7 @@ class Folder:
         if not raw:
             return None
         try:
-            data = json.loads(raw)
+            data: object = json.loads(raw)
         except ValueError:
             return None
         if not isinstance(data, dict):
@@ -730,33 +831,34 @@ class Folder:
             return None
         if not data.get("has_sfx") and (self.root / "sfx.wav").exists():
             return None
-        return data
+        return {str(k): v for k, v in data.items()}
 
     def segment_path(self, k: str) -> Path:
         return self.cache / "segments" / f"{k}.h264"
 
-    def frames_meta(self, entry: Path | ChapterRef) -> dict | None:
+    def frames_meta(self, entry: Path | ChapterRef) -> FramesMeta | None:
         """Read-only lookup of a frames cache entry's metadata (from legacy dir or `index.json`)."""
         pic = entry.pic if isinstance(entry, ChapterRef) else entry
         meta_p = pic / "meta.json"
         if meta_p.is_file():
             try:
-                data = json.loads(meta_p.read_text())
-                return data if isinstance(data, dict) else None
+                data: object = json.loads(meta_p.read_text())
+                return _parse_frames_meta(data)
             except (OSError, ValueError):
                 return None
         entries, _ = _read_frames_index(self.cache / "frames")
-        meta = entries.get(pic.name)
-        return meta if isinstance(meta, dict) else None
+        return _parse_frames_meta(entries.get(pic.name))
 
-    def _pieces_present(self, meta: dict) -> bool:
+    def _pieces_present(self, meta: Mapping[str, object]) -> bool:
         pieces = meta.get("pieces")
-        if not pieces:
+        if not isinstance(pieces, list) or not pieces:
             return False
         seg_dir = self.cache / "segments"
         checked: dict[str, int] = {}
         total_frames = 0
         for pk in pieces:
+            if not isinstance(pk, str):
+                return False
             if pk not in checked:
                 pm = frames.piece_meta(seg_dir, pk)
                 if pm is None:
@@ -792,9 +894,12 @@ class Folder:
             if ch_mp4.is_file() and self.made_from(n) == entry:
                 return [ch_mp4]
         meta = self.frames_meta(entry)
-        if not meta or "pieces" not in meta:
+        if meta is None or "pieces" not in meta:
             raise FileNotFoundError(f"missing piece metadata for {entry}")
-        return [self.segment_path(pk) for pk in meta["pieces"]]
+        pieces = meta["pieces"]
+        if not isinstance(pieces, list):
+            raise FileNotFoundError(f"missing piece metadata for {entry}")
+        return [self.segment_path(str(pk)) for pk in pieces]
 
     def _entry_complete(self, entry: Path, bucket: str) -> bool:
         if not entry.is_dir():
@@ -865,7 +970,7 @@ class Folder:
         shutil.rmtree(work, ignore_errors=True)
         self._release_work_lock(work)
 
-    def _commit_entry(self, bucket: str, work: Path, k: str, meta: dict) -> Path:
+    def _commit_entry(self, bucket: str, work: Path, k: str, meta: Mapping[str, object]) -> Path:
         try:
             frames.verify_pinned_tools()
             put(work / "meta.json", json.dumps(meta))
@@ -901,10 +1006,10 @@ class Folder:
     def begin_frames(self, k: str) -> Path:
         return self._begin_entry("frames", k)
 
-    def commit_frames(self, work: Path, k: str, meta: dict) -> Path:
+    def commit_frames(self, work: Path, k: str, meta: Mapping[str, object]) -> Path:
         return self._commit_entry("frames", work, k, meta)
 
-    def commit_frames_pieces(self, k: str, meta: dict) -> Path:
+    def commit_frames_pieces(self, k: str, meta: Mapping[str, object]) -> Path:
         """Record a piece-backed frames entry in `.cache/frames/index.json` without creating a
         per-key directory under `.cache/frames/` (all media lives in `.cache/segments/`)."""
         frames.verify_pinned_tools()
@@ -912,12 +1017,13 @@ class Folder:
             raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
         frames_dir = self.cache / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
+        meta_dict = dict(meta)
         with self.publish_lock():
-            if not self._pieces_present(meta):
+            if not self._pieces_present(meta_dict):
                 raise ValueError(f"cannot commit incomplete piece-backed frames entry {k}")
             entries, touched = _read_frames_index(frames_dir)
-            if entries.get(k) != meta:
-                entries[k] = meta
+            if entries.get(k) != meta_dict:
+                entries[k] = meta_dict
                 touched[k] = time.time()
                 put(frames_dir / "index.json", json.dumps({"entries": entries, "touched": touched}, sort_keys=True))
         return frames_dir / k
@@ -928,7 +1034,7 @@ class Folder:
     def begin_sound(self, k: str) -> Path:
         return self._begin_entry("sound", k)
 
-    def commit_sound(self, work: Path, k: str, meta: dict) -> Path:
+    def commit_sound(self, work: Path, k: str, meta: Mapping[str, object]) -> Path:
         return self._commit_entry("sound", work, k, meta)
 
     def tidy(self, chapters: int, keep: int = 3, old: float = 600) -> None:
@@ -946,7 +1052,7 @@ class Folder:
             elif ref is not None:
                 used.add(ref)
 
-        def seen(p):  # (when last touched, its chapter), or None for a folder gone meanwhile
+        def seen(p: Path) -> tuple[float, object] | None:  # (when last touched, its chapter), or None for a folder gone meanwhile
             try:
                 when = p.stat().st_mtime
             except OSError:
@@ -996,7 +1102,7 @@ class Folder:
                         ((k, float(touched.get(k, 0.0)), m.get("chapter")) for k, m in entries.items() if k not in used_keys),
                         key=lambda e: -e[1],
                     )
-                    count_idx: dict = {}
+                    count_idx: dict[object, int] = {}
                     drop: list[str] = []
                     for k, when, ch_n in spare_idx:
                         count_idx[ch_n] = count_idx.get(ch_n, 0) + 1
@@ -1022,7 +1128,13 @@ class Folder:
                             p.unlink(missing_ok=True)
 
 
-def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> dict:
+class FilmInputs(TypedDict):
+    media: str
+    manifest: str
+    has_sfx: bool
+
+
+def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> FilmInputs:
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
     meta_bytes = [_entry_meta_bytes(e) for e in entries]
     metas = [json.loads(b) for b in meta_bytes]
@@ -1097,74 +1209,117 @@ MOST_FRAME = 0.75  # of the frame, at most, the windows shown at once cover toge
 INSET = 8  # px a whole window's box keeps inside its view (verifier/INTERFACE.md)
 
 
-def whole(s: dict) -> bool:
+def _box4(val: object) -> tuple[float, float, float, float]:
+    if not isinstance(val, (list, tuple)) or len(val) != 4:
+        raise TypeError(f"expected 4-number box, got {val!r}")
+    a, b, c, d = val
+    if not (_is_num(a) and _is_num(b) and _is_num(c) and _is_num(d)):
+        raise TypeError(f"expected 4-number box, got {val!r}")
+    return (float(a), float(b), float(c), float(d))
+
+
+def _num_field(s: Mapping[str, object], name: str) -> float:
+    v = s[name]
+    if not _is_num(v):
+        raise TypeError(f"expected numeric field {name!r}, got {v!r}")
+    return float(v)
+
+
+def _labels_field(s: Mapping[str, object]) -> Sequence[object]:
+    v = s["labels"]
+    if not isinstance(v, (list, tuple)):
+        raise TypeError(f"expected sequence field 'labels', got {v!r}")
+    return v
+
+
+def whole(s: Mapping[str, object]) -> bool:
     """A `screens` entry with no `to` whose box lies inside its view (the whole frame unless it says) by INSET;
     else it is loose: a close shot, a window on the move, coming in, going or quiet, its box running anywhere."""
-    (x, y, w, h), (vx, vy, vw, vh) = s["box"], s.get("view", (0, 0, 1920, 1080))
+    x, y, w, h = _box4(s["box"])
+    vx, vy, vw, vh = _box4(s.get("view", (0, 0, 1920, 1080)))
     return "to" not in s and x >= vx + INSET and y >= vy + INSET and x + w <= vx + vw - INSET and y + h <= vy + vh - INSET
 
 
-def _meet(p, q) -> bool:
+def _meet(p: tuple[float, float, float, float], q: tuple[float, float, float, float]) -> bool:
     return max(p[0], q[0]) < min(p[0] + p[2], q[0] + q[2]) and max(p[1], q[1]) < min(p[1] + p[3], q[1] + q[3])
 
 
-def windows(shown: list[dict]) -> list[dict]:
+def windows(shown: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
     """The manifest's `screens` (stage.standing), whole and loose, with its labels, `window`, a split's or a loose
     entry's `view` and a moving one's `to`, kept within what the test accepts (the close-shot interface): a window
     with no label it can take is not declared, nor a loose entry of a window never declared whole. A whole entry
     is left out when, with the whole ones already declared at that time, they would overlap, cover more than
     MOST_FRAME of the frame or hold more than screens.MOST_LABELS labels; a loose one when its view would meet
     another loose entry's view or a whole entry's box at that time. Leaving a window out only asks more of the film."""
-    out, order = [], lambda s: (s["start"], s["box"])
-    for s in sorted((s for s in shown if s["labels"] and whole(s)), key=order):  # the whole ones, as change 5 has them
-        with_ = [o for o in out if o["start"] < s["end"] and s["start"] < o["end"]]
-        x, y, w, h = s["box"]
-        if not any(_meet(s["box"], o["box"]) for o in with_) and w * h + sum(o["box"][2] * o["box"][3] for o in with_) \
-                <= MOST_FRAME * 1920 * 1080 and len(s["labels"]) + sum(len(o["labels"]) for o in with_) <= screens.MOST_LABELS:
-            out.append(s)
+    out: list[dict[str, object]] = []
+    order: Callable[[Mapping[str, object]], tuple[float, tuple[float, float, float, float]]] = (
+        lambda s: (_num_field(s, "start"), _box4(s["box"]))
+    )
+    for s in sorted((s for s in shown if _labels_field(s) and whole(s)), key=order):  # the whole ones, as change 5 has them
+        s_start, s_end, s_box = _num_field(s, "start"), _num_field(s, "end"), _box4(s["box"])
+        with_ = [o for o in out if _num_field(o, "start") < s_end and s_start < _num_field(o, "end")]
+        _, _, w, h = s_box
+        if (
+            not any(_meet(s_box, _box4(o["box"])) for o in with_)
+            and w * h + sum(_box4(o["box"])[2] * _box4(o["box"])[3] for o in with_) <= MOST_FRAME * 1920 * 1080
+            and len(_labels_field(s)) + sum(len(_labels_field(o)) for o in with_) <= screens.MOST_LABELS
+        ):
+            out.append(dict(s))
     shown_whole = {o.get("window") for o in out}  # a loose entry needs its window declared whole somewhere
-    out += [s for s in shown if s["labels"] and not whole(s) and s.get("window") in shown_whole]
+    out += [dict(s) for s in shown if _labels_field(s) and not whole(s) and s.get("window") in shown_whole]
     return sorted(_apart(out), key=order)
 
 
-def occupied(s: dict, t: float) -> tuple:
+def occupied(s: Mapping[str, object], t: float) -> tuple[float, float, float, float]:
     """What an entry's window occupies at t: its box then (from `box` at start to `to` at end, in a straight line),
     clipped to its view."""
-    u = (t - s["start"]) / (s["end"] - s["start"])
-    x, y, w, h = [p + (q - p) * u for p, q in zip(s["box"], s.get("to", s["box"]))]
-    vx, vy, vw, vh = s.get("view", (0, 0, 1920, 1080))
+    start, end = _num_field(s, "start"), _num_field(s, "end")
+    u = (t - start) / (end - start)
+    box = _box4(s["box"])
+    to_box = _box4(s.get("to", box))
+    x, y, w, h = (p + (q - p) * u for p, q in zip(box, to_box))
+    vx, vy, vw, vh = _box4(s.get("view", (0, 0, 1920, 1080)))
     x0, y0, x1, y1 = max(x, vx), max(y, vy), min(x + w, vx + vw), min(y + h, vy + vh)
     return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 
 
-def _apart(entries: list[dict]) -> list[dict]:
+def _apart(entries: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
     """The entries cut so that at no frame do two windows' occupied boxes overlap: where two would, neither is
     declared for that frame (the close-shot interface, revised twice)."""
     fps = frames.FPS
-    bad = [set() for _ in entries]
+    bad: list[set[int]] = [set() for _ in entries]
     for i, s in enumerate(entries):
+        s_start, s_end = _num_field(s, "start"), _num_field(s, "end")
         for j in range(i + 1, len(entries)):
             o = entries[j]
-            if o["start"] >= s["end"] or s["start"] >= o["end"] or o.get("window") == s.get("window") and "window" in s:
+            o_start, o_end = _num_field(o, "start"), _num_field(o, "end")
+            if o_start >= s_end or s_start >= o_end or o.get("window") == s.get("window") and "window" in s:
                 continue
-            for f in range(round(max(s["start"], o["start"]) * fps), round(min(s["end"], o["end"]) * fps)):
+            for f in range(round(max(s_start, o_start) * fps), round(min(s_end, o_end) * fps)):
                 if _meet(occupied(s, f / fps), occupied(o, f / fps)):
-                    bad[i].add(f), bad[j].add(f)
-    out = []
+                    bad[i].add(f)
+                    bad[j].add(f)
+    out: list[dict[str, object]] = []
     for s, gone in zip(entries, bad):
-        f0, f1 = round(s["start"] * fps), round(s["end"] * fps)
+        s_start, s_end = _num_field(s, "start"), _num_field(s, "end")
+        s_box = _box4(s["box"])
+        s_to = _box4(s.get("to", s_box))
+        f0, f1 = round(s_start * fps), round(s_end * fps)
         keep = [f for f in range(f0, f1) if f not in gone]
         if len(keep) == f1 - f0:  # on whole frames, so that one entry ends exactly where the next begins
             out.append({**s, "start": _second(f0), "end": _second(f1)})
             continue
-        runs = [[keep[0]]] if keep else []
+        runs: list[list[int]] = [[keep[0]]] if keep else []
         for f in keep[1:]:
-            runs[-1].append(f) if f == runs[-1][-1] + 1 else runs.append([f])
+            if f == runs[-1][-1] + 1:
+                runs[-1].append(f)
+            else:
+                runs.append([f])
         for r in runs:
             a, b = r[0] / fps, (r[-1] + 1) / fps
-            at = lambda t: [round(v, 1) for v in (p + (q - p) * (t - s["start"]) / (s["end"] - s["start"])
-                                                  for p, q in zip(s["box"], s.get("to", s["box"])))]
-            piece = {**s, "start": _second(r[0]), "end": _second(r[-1] + 1), "box": at(a)}
+            at = lambda t: [round(v, 1) for v in (p + (q - p) * (t - s_start) / (s_end - s_start)
+                                                  for p, q in zip(s_box, s_to))]
+            piece: dict[str, object] = {**s, "start": _second(r[0]), "end": _second(r[-1] + 1), "box": at(a)}
             if "to" in s:
                 piece["to"] = at(b)
             out.append(piece)

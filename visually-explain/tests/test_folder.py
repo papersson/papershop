@@ -27,10 +27,11 @@ def test_a_key_follows_every_text_and_the_code():
 
 def test_a_drawing_is_compiled_once_per_film(monkeypatch, film, tmp_path):
     calls = []
-    monkeypatch.setattr(cast, "parse_drawing", lambda text, m: calls.append(text) or ("compiled", text))
-    assert film.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
-    assert film.drawing("circle 1 2 3", MEMBER) == ("compiled", "circle 1 2 3")
-    assert film.drawing("circle 1 2 4", MEMBER) == ("compiled", "circle 1 2 4")
+    fake = lambda text, m: cast.Drawing(m.id, (0.0, 0.0, 1.0, 1.0), {"": text}, {"": (0.0, 0.0)}, {}, {})
+    monkeypatch.setattr(cast, "parse_drawing", lambda text, m: calls.append(text) or fake(text, m))
+    assert film.drawing("circle 1 2 3", MEMBER) == fake("circle 1 2 3", MEMBER)
+    assert film.drawing("circle 1 2 3", MEMBER) == fake("circle 1 2 3", MEMBER)
+    assert film.drawing("circle 1 2 4", MEMBER) == fake("circle 1 2 4", MEMBER)
     assert calls == ["circle 1 2 3", "circle 1 2 4"]
     assert all(p.is_relative_to(film.root / ".cache") for p in tmp_path.rglob("*.pickle"))
     folder.Folder(tmp_path / "next").drawing("circle 1 2 3", MEMBER)

@@ -536,10 +536,7 @@ class _QCSession:
         def _pump() -> None:
             try:
                 for raw_line in stdout:
-                    if isinstance(raw_line, bytes):
-                        self._lines.put(raw_line)
-                    elif isinstance(raw_line, str):
-                        self._lines.put(raw_line.encode("utf-8"))
+                    self._lines.put(raw_line)
             except (OSError, ValueError):
                 pass
             finally:
