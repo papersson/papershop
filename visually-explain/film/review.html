@@ -6,6 +6,7 @@
 button,select {min-height:44px;background:transparent;color:inherit;border:1px solid #44483e;
  border-radius:6px;padding:8px 12px;cursor:pointer} button:hover {background:#292c26}
 button:disabled {opacity:.4;cursor:default} :focus-visible {outline:2px solid #bbc9a4}
+button[aria-pressed="true"] {background:#2d3428;border-color:#bbc9a4}
 header {display:flex;align-items:center;gap:12px;padding:12px 20px}
 h1 {font-size:16px;font-weight:500;flex:1;margin:0} h2 {font-size:17px;font-weight:500}
 main {display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:28px;padding:0 20px}
@@ -32,6 +33,10 @@ summary {cursor:pointer;min-height:44px;padding:12px 0}
 .note p {margin:6px 0;white-space:pre-wrap} #connection {padding:0 20px;font-size:13px}
 #composer>* {margin-bottom:10px} [hidden] {display:none!important}
 #saveState {font-size:14px} #round {border-top:1px solid #34382f;margin-top:18px;padding-top:12px}
+#abVote {margin-top:12px} #abLabel {margin:0 0 6px;font-size:14px}
+#audit {border-top:1px solid #34382f;margin-top:16px;padding-top:12px}
+.audit-item {border-bottom:1px solid #34382f;padding:10px 0}
+.audit-item p {margin:0 0 8px;font-size:14px;line-height:1.45;overflow-wrap:anywhere}
 @media(max-width:760px) {header {padding:8px 12px} main {display:block;padding:0 12px}
  #rail {padding:8px 0 24px} #frame {margin:0 -12px} #sentence {font-size:15px}
  #transport {font-size:14px;gap:4px} #ab:disabled {display:none}
@@ -76,9 +81,17 @@ summary {cursor:pointer;min-height:44px;padding:12px 0}
  <section id="notes"><h2 id="roundTitle">Round</h2><div id="list"></div>
  <div id="round"><h2>Whole-film verdict</h2><div class="row">
  <button data-verdict="I would send it">I would send it</button>
- <button data-verdict="I would not send it">I would not send it</button></div></div></section>
+ <button data-verdict="I would not send it">I would not send it</button></div>
+ <div id="abVote" hidden><p id="abLabel" class="muted"></p><div class="row">
+ <button data-ab="Better" aria-pressed="false">Better</button>
+ <button data-ab="Same" aria-pressed="false">Same</button>
+ <button data-ab="Worse" aria-pressed="false">Worse</button></div></div></div></section>
  <section id="summary" hidden><h2>Round closed</h2><p id="counts"></p>
- <p id="candidates"></p><button id="reopen">Start another round</button></section>
+ <p id="candidates"></p>
+ <div id="audit" data-director-audit="0" hidden><h2>Director check</h2>
+ <p class="muted">Unmatched director notes — tap to calibrate:</p>
+ <div id="auditList"></div></div>
+ <button id="reopen">Start another round</button></section>
 </aside>
 </main>
 <!-- GLOSSARY_FRAMES -->
@@ -89,7 +102,7 @@ const $ = id => document.getElementById(id);
 const video = $('video'), records = new Map(), pending = new Map(), busy = new Set();
 let timeline, glossary, assets, cut, db = null, writable = true, unsubscribe;
 let draft = null, active = null, round = 1, closed = false, hold;
-let draftKey = '', reverseTimer, switching = false, demoHandle;
+let draftKey = '', reverseTimer, switching = false, demoHandle, auditItems = [];
 const demoRoot = $('demo').attachShadow({mode:'open'});
 const demoStyle = $('glossary-styles');
 if (demoStyle) demoRoot.append(demoStyle.content.cloneNode(true));
@@ -277,12 +290,63 @@ function placement(n) {
  if (!found.length || (a.part_id && !found.some(s=>s.parts.some(p=>p.id===a.part_id)))) return null;
  return {start:found[0].start};
 }
+function renderAudit() {
+ const host = $('audit'), list = $('auditList');
+ list.replaceChildren();
+ if (!closed || !auditItems.length) { host.hidden = true; return; }
+ const fixes = [...records.values()].filter(n => n.type !== 'round' && (n.intent || 'fix') === 'fix');
+ const unmatched = auditItems.filter(item => {
+  if (typeof item.start !== 'number') return true;
+  return !fixes.some(f => {
+   const a = f.anchor || {};
+   if (typeof a.start !== 'number') return false;
+   const aEnd = typeof a.end === 'number' ? a.end : a.start;
+   return (a.start - 2) <= item.start && item.start <= (aEnd + 2);
+  });
+ }).slice(0, 5);
+ if (!unmatched.length) { host.hidden = true; return; }
+ host.hidden = false;
+ for (const item of unmatched) {
+  const card = document.createElement('article'); card.className = 'audit-item';
+  const p = document.createElement('p');
+  p.textContent = [item.time, item.text].filter(Boolean).join(' · ');
+  card.append(p);
+  const row = document.createElement('div'); row.className = 'row';
+  const docId = 'audit-' + item.id;
+  const chosen = records.get(docId)?.text || '';
+  for (const label of ['Real catch', 'Minor nit', 'False alarm']) {
+   const b = button(label, () => {
+    if (!writable) return;
+    const t = typeof item.start === 'number' ? item.start : 0;
+    saveNote({
+     schema: 1, id: docId, type: 'note', round, status: 'open',
+     intent: 'director_audit', scope: 'film', text: label, term_ids: [],
+     created_at: records.get(docId)?.created_at || new Date().toISOString(),
+     anchor: {
+      cut: timeline.current, sentence_id: null, sentence_ids: [],
+      quote: item.text || '', prefix: '', suffix: '', start: t, end: t, part_id: null
+     }
+    });
+   });
+   b.dataset.auditVerdict = label;
+   b.setAttribute('aria-pressed', String(chosen === label));
+   row.append(b);
+  }
+  card.append(row);
+  list.append(card);
+ }
+}
 function renderNotes() {
  $('retry').hidden=!draft || !pending.has(draft.id);
  $('retry').disabled=!!draft && busy.has(draft.id);
  $('list').replaceChildren();
- const notes = [...records.values()].filter(n => n.type !== 'round').sort(
-  (a,b)=>Number(a.intent==='verdict')-Number(b.intent==='verdict'));
+ const notes = [...records.values()].filter(
+  n => n.type !== 'round' && n.intent !== 'director_audit'
+ ).sort((a,b)=>Number(a.intent==='verdict'||a.intent==='ab')-Number(b.intent==='verdict'||b.intent==='ab'));
+ const abRec = records.get('ab-cut-' + timeline.current);
+ for (const b of document.querySelectorAll('[data-ab]')) {
+  b.setAttribute('aria-pressed', String(abRec?.text === b.dataset.ab));
+ }
  for (const n of notes) {
   const el = document.createElement('article'); el.className = 'note';
   const text = document.createElement('p');
@@ -324,6 +388,7 @@ function renderNotes() {
    .filter(w=>!known.has(w)&&!stop.has(w));
   $('candidates').textContent = 'Candidates: ' + (candidates.join(', ') || 'none');
  }
+ renderAudit();
 }
 function update() {
  if (!cut) return;
@@ -374,6 +439,11 @@ async function chooseCut(id, time=0) {
  video.onloadedmetadata=()=>{$('filmStatus').hidden=true;video.currentTime=Math.min(time,video.duration);switching=false;update();};
  $('ab').disabled=!timeline.cuts.some(c=>c.id<timeline.current);
  $('ab').textContent=id===timeline.current ? 'Previous cut' : 'Current cut';
+ const prevCut=timeline.cuts.filter(c=>c.id<timeline.current).at(-1);
+ $('abVote').hidden=timeline.cuts.length<2;
+ if (timeline.cuts.length>=2) {
+  $('abLabel').textContent='Compared to cut '+(prevCut ? prevCut.id : timeline.current-1)+':';
+ }
  update(); renderNotes();
 }
 function playPause() {clearInterval(reverseTimer); if(video.paused) video.play().catch(()=>{});
@@ -410,6 +480,17 @@ $('ab').onclick=()=>{
 for (const b of document.querySelectorAll('[data-verdict]')) b.onclick=()=>{
  openNote('film');if (!draft || draft.scope!=='film') return;
  draft.intent='verdict';$('words').value=b.dataset.verdict;commit();draft=null;mountComposer();
+};
+for (const b of document.querySelectorAll('[data-ab]')) b.onclick=()=>{
+ if (closed || !writable || !cut) return;
+ const docId = 'ab-cut-' + timeline.current;
+ saveNote({
+  schema:1, id:docId, type:'note', round, status:'open',
+  intent:'ab', scope:'film', text:b.dataset.ab, term_ids:[],
+  created_at:records.get(docId)?.created_at || new Date().toISOString(),
+  anchor:{cut:timeline.current, sentence_id:null, sentence_ids:[], quote:'',
+   prefix:'', suffix:'', start:0, end:cut.duration, part_id:null}
+ });
 };
 $('done').onclick=()=>{
  if (closed || !writable) return;
@@ -472,6 +553,12 @@ async function init() {
  try {
   [timeline,glossary,assets]=await Promise.all(['timeline.json','glossary.json','cuts.json'].map(
    async file=>{const r=await fetch(file);if(!r.ok)throw Error(file);return r.json();}));
+  if ($('audit')?.dataset.directorAudit === '1') {
+   try {
+    const ar = await fetch('director-audit.json');
+    if (ar.ok) { const ad = await ar.json(); auditItems = Array.isArray(ad?.notes) ? ad.notes : []; }
+   } catch (_) {}
+  }
   draftKey='film-review-draft:'+location.pathname;
   await chooseCut(timeline.current);await jumpHash();
   try {const saved=JSON.parse(localStorage.getItem(draftKey)||'null');

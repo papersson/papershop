@@ -1,0 +1,2 @@
+request = "How does a B-tree keep a database index shallow?"
+audience = "A frontend developer who writes React and SQL queries, knows binary search in an array, and has never studied disk pages or storage engines."

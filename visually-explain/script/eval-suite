@@ -1,0 +1,710 @@
+#!/usr/bin/env python3
+"""Run a fixed dev topic suite (default: evals/dev6) serially and diff against a baseline.
+
+Always runs `verifier/run check` (NEVER `claim` or `time`), keeping
+`~/.local/state/visually-explain/verifier/used.jsonl` completely clean.
+
+Outputs inside `--out`:
+  - `runs.jsonl`: append-only JSONL record per (topic, attempt)
+  - `eval-report.md`: Markdown summary + optional `--baseline` side-by-side diff table
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import tomllib
+
+PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SUITE = PACKAGE_ROOT / "evals" / "dev6"
+DEFAULT_MAKER = PACKAGE_ROOT / "bin" / "film"
+DEFAULT_VERIFIER = PACKAGE_ROOT / "verifier" / "run"
+DEFAULT_TIMEOUT = 30 * 60
+
+_CHECK_LINE_RE = re.compile(r"^\s{2}(pass|FAIL|no verdict)\s{2,}(\S.*?)\s*$")
+_VERDICT_LINE_RE = re.compile(r"^verdict:\s*(.+)$", re.I)
+
+
+@dataclass(frozen=True)
+class TopicSpec:
+    name: str
+    path: Path
+    request: str
+    typing: bool
+    source: Path | None
+    audience: str | None
+
+
+@dataclass(frozen=True)
+class VerifierSummary:
+    exit_code: int
+    passed: bool
+    passed_checks: int
+    total_checks: int
+    failed_checks: tuple[str, ...]
+    verdict_line: str
+    seconds: float
+
+
+@dataclass(frozen=True)
+class AttemptRecord:
+    run_id: str
+    timestamp: str
+    git_sha: str
+    topic: str
+    attempt: int
+    minutes: float
+    audience: str
+    film_dir: str
+    make_ok: bool
+    make_seconds: float
+    verifier_ok: bool
+    verifier_seconds: float
+    verifier_passed_checks: int
+    verifier_total_checks: int
+    verifier_failed_checks: tuple[str, ...]
+    verifier_verdict: str
+    score_ok: bool
+    score_hard_total: int | None
+    score_dimensions: dict[str, int]
+    attempts_total: int
+    attempts_retries: int
+    refusals: dict[str, int]
+    qc_ran: bool
+    qc_ok: bool | None
+    qc_faults_sure: int | None
+    overall_pass: bool
+
+
+def load_topics(suite_dir: Path, only: Sequence[str] = ()) -> list[TopicSpec]:
+    if not suite_dir.is_dir():
+        raise ValueError(f"suite directory does not exist: {suite_dir}")
+    selected = {name.strip() for name in only if name.strip()}
+    specs: list[TopicSpec] = []
+    for path in sorted(suite_dir.glob("*.toml")):
+        if selected and path.stem not in selected:
+            continue
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        req = str(data.get("request", "")).strip()
+        if not req:
+            raise ValueError(f"{path} is missing a non-empty request")
+        src_val = data.get("source")
+        source = (path.parent / str(src_val)).resolve() if src_val else None
+        if source is not None and not source.is_file():
+            raise ValueError(f"{path} references missing source {source}")
+        aud_raw = data.get("audience")
+        audience = " ".join(str(aud_raw).split()) if isinstance(aud_raw, str) and aud_raw.strip() else None
+        specs.append(TopicSpec(
+            name=path.stem,
+            path=path.resolve(),
+            request=req,
+            typing=bool(data.get("typing", False)),
+            source=source,
+            audience=audience,
+        ))
+    if selected:
+        found = {s.name for s in specs}
+        missing = sorted(selected - found)
+        if missing:
+            raise ValueError(f"unknown topic(s) in {suite_dir}: {', '.join(missing)}")
+    if not specs:
+        raise ValueError(f"no .toml topic files found in {suite_dir}")
+    return specs
+
+
+def parse_verifier_output(stdout: str, exit_code: int, seconds: float) -> VerifierSummary:
+    passed_checks = 0
+    total_checks = 0
+    failed_checks: list[str] = []
+    verdict_line = ""
+    for line in stdout.splitlines():
+        cm = _CHECK_LINE_RE.match(line)
+        if cm is not None:
+            status = cm.group(1)
+            name = cm.group(2).strip()
+            total_checks += 1
+            if status == "pass":
+                passed_checks += 1
+            else:
+                failed_checks.append(name)
+            continue
+        vm = _VERDICT_LINE_RE.match(line.strip())
+        if vm is not None:
+            verdict_line = vm.group(1).strip()
+    ok = exit_code == 0 and not failed_checks
+    return VerifierSummary(
+        exit_code=exit_code,
+        passed=ok,
+        passed_checks=passed_checks,
+        total_checks=total_checks,
+        failed_checks=tuple(failed_checks),
+        verdict_line=verdict_line,
+        seconds=round(seconds, 3),
+    )
+
+
+def parse_score_json(stdout: str) -> tuple[bool, int | None, dict[str, int]]:
+    if not stdout.strip():
+        return False, None, {}
+    try:
+        raw: object = json.loads(stdout)
+    except json.JSONDecodeError:
+        return False, None, {}
+    if not isinstance(raw, dict):
+        return False, None, {}
+    dims_raw = raw.get("dimensions")
+    if not isinstance(dims_raw, dict):
+        return False, None, {}
+    dims: dict[str, int] = {}
+    hard_total = 0
+    for name, body in dims_raw.items():
+        if isinstance(body, dict) and isinstance(body.get("hard"), int) and not isinstance(body.get("hard"), bool):
+            hard = int(body["hard"])
+            dims[str(name)] = hard
+            hard_total += hard
+    return True, hard_total, dims
+
+
+def read_attempts_summary(film_dir: Path) -> tuple[int, int, dict[str, int]]:
+    path = film_dir / "attempts.jsonl"
+    if not path.is_file():
+        return 0, 0, {}
+    total = 0
+    retries = 0
+    refusals: Counter[str] = Counter()
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            row: object = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        total += 1
+        attempt_n = row.get("attempt")
+        if (isinstance(attempt_n, int) and not isinstance(attempt_n, bool) and attempt_n > 1) or row.get("repair") is True:
+            retries += 1
+        refs = row.get("refusals")
+        if isinstance(refs, list):
+            for ref in refs:
+                if isinstance(ref, dict) and isinstance(ref.get("id"), str) and ref["id"].strip():
+                    refusals[ref["id"].strip()] += 1
+    return total, retries, dict(refusals)
+
+
+def read_qc_sure_count(film_dir: Path) -> int | None:
+    path = film_dir / "qc.jsonl"
+    if not path.is_file():
+        return None
+    sure = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            row: object = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        faults = row.get("faults")
+        if isinstance(faults, list):
+            for f in faults:
+                if isinstance(f, dict) and f.get("sure") is True:
+                    sure += 1
+    return sure
+
+
+def pass_at_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass@k = 1 - C(n - c, k) / C(n, k) (at least 1 pass in k trials)."""
+    if n <= 0 or k <= 0:
+        return 0.0
+    k_eff = min(k, n)
+    if n - c < k_eff:
+        return 1.0
+    return 1.0 - (math.comb(n - c, k_eff) / math.comb(n, k_eff))
+
+
+def pass_pow_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass^k = C(c, k) / C(n, k) (all k trials pass; tau-bench)."""
+    if n <= 0 or k <= 0:
+        return 0.0
+    k_eff = min(k, n)
+    if c < k_eff:
+        return 0.0
+    return math.comb(c, k_eff) / math.comb(n, k_eff)
+
+
+def _git_sha(repo_dir: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def _run_cmd(argv: Sequence[str], timeout: int, *, log_path: Path | None = None) -> tuple[int, str, str, float]:
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            list(argv),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        elapsed = time.monotonic() - t0
+        code, out, err = int(proc.returncode), proc.stdout, proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        elapsed = time.monotonic() - t0
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout or "")
+        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr or "")
+        err = (err + f"\n[eval-suite] timed out after {timeout} s").strip()
+        code = 124
+    except OSError as exc:
+        elapsed = time.monotonic() - t0
+        code, out, err = 127, "", str(exc)
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(f"$ {' '.join(argv)}\nexit={code} ({elapsed:.2f}s)\n\n--- stdout ---\n{out}\n--- stderr ---\n{err}\n", encoding="utf-8")
+    return code, out, err, elapsed
+
+
+def run_topic_attempt(
+    topic: TopicSpec,
+    attempt: int,
+    *,
+    run_id: str,
+    git_sha: str,
+    out_dir: Path,
+    minutes: float,
+    maker_cmd: Path,
+    verifier_cmd: Path,
+    score_cmd: Path,
+    no_judges: bool,
+    with_qc: bool,
+    existing_dir: Path | None,
+    timeout: int,
+) -> AttemptRecord:
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    attempt_dir = out_dir / "topics" / topic.name / f"attempt-{attempt}"
+    logs_dir = attempt_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
+    if existing_dir is not None:
+        candidate = existing_dir / topic.name
+        if (candidate / f"attempt-{attempt}" / "film").is_dir():
+            film_dir = candidate / f"attempt-{attempt}" / "film"
+        elif (candidate / "film").is_dir():
+            film_dir = candidate / "film"
+        else:
+            film_dir = candidate
+        make_ok = (film_dir / "film.mp4").is_file() and (film_dir / "film.json").is_file()
+        make_seconds = 0.0
+    else:
+        film_dir = attempt_dir / "film"
+        film_dir.mkdir(parents=True, exist_ok=True)
+        make_argv = [
+            str(maker_cmd), "make",
+            "--request", topic.request,
+            "--minutes", f"{minutes:g}",
+            "--out", str(film_dir),
+        ]
+        if topic.source is not None:
+            make_argv.extend(["--source", str(topic.source)])
+        if topic.audience is not None:
+            make_argv.extend(["--audience", topic.audience])
+        m_code, _, _, make_seconds = _run_cmd(make_argv, timeout, log_path=logs_dir / "make.log")
+        make_ok = m_code == 0 and (film_dir / "film.mp4").is_file() and (film_dir / "film.json").is_file()
+
+    # Always call `verifier/run check` — NEVER `claim` or `time`, keeping used.jsonl clean.
+    ver_argv = [
+        str(verifier_cmd), "check", str(film_dir),
+        "--topic", str(topic.path),
+        "--minutes", f"{minutes:g}",
+    ]
+    if no_judges:
+        ver_argv.append("--no-judges")
+    if make_ok:
+        v_code, v_out, _, v_sec = _run_cmd(ver_argv, timeout, log_path=logs_dir / "verifier.log")
+        v_sum = parse_verifier_output(v_out, v_code, v_sec)
+    else:
+        v_sum = VerifierSummary(
+            exit_code=1, passed=False, passed_checks=0, total_checks=0,
+            failed_checks=("make_failed",), verdict_line="skipped: make failed", seconds=0.0,
+        )
+
+    # Deterministic scorecard via `film score --json`
+    score_ok = False
+    score_hard_total: int | None = None
+    score_dims: dict[str, int] = {}
+    if make_ok:
+        s_argv = [str(score_cmd), "score", str(film_dir), "--json"]
+        s_code, s_out, _, _ = _run_cmd(s_argv, timeout, log_path=logs_dir / "score.log")
+        parsed_ok, hard_total, dims = parse_score_json(s_out)
+        score_ok = s_code == 0 and parsed_ok
+        score_hard_total = hard_total
+        score_dims = dims
+
+    # Optional QC listen pass
+    qc_ok: bool | None = None
+    qc_sure: int | None = None
+    if with_qc and make_ok:
+        q_argv = [str(maker_cmd), "qc", "--listen", str(film_dir)]
+        q_code, _, _, _ = _run_cmd(q_argv, timeout, log_path=logs_dir / "qc.log")
+        qc_ok = q_code == 0
+        qc_sure = read_qc_sure_count(film_dir)
+
+    attempts_total, attempts_retries, refusals = read_attempts_summary(film_dir)
+    overall_pass = make_ok and v_sum.passed and score_ok and (score_hard_total == 0)
+
+    return AttemptRecord(
+        run_id=run_id,
+        timestamp=stamp,
+        git_sha=git_sha,
+        topic=topic.name,
+        attempt=attempt,
+        minutes=minutes,
+        audience=topic.audience or "",
+        film_dir=str(film_dir),
+        make_ok=make_ok,
+        make_seconds=round(make_seconds, 3),
+        verifier_ok=v_sum.passed,
+        verifier_seconds=v_sum.seconds,
+        verifier_passed_checks=v_sum.passed_checks,
+        verifier_total_checks=v_sum.total_checks,
+        verifier_failed_checks=v_sum.failed_checks,
+        verifier_verdict=v_sum.verdict_line,
+        score_ok=score_ok,
+        score_hard_total=score_hard_total,
+        score_dimensions=score_dims,
+        attempts_total=attempts_total,
+        attempts_retries=attempts_retries,
+        refusals=refusals,
+        qc_ran=with_qc,
+        qc_ok=qc_ok,
+        qc_faults_sure=qc_sure,
+        overall_pass=overall_pass,
+    )
+
+
+def _record_from_dict(raw: dict[str, object]) -> AttemptRecord | None:
+    topic = raw.get("topic")
+    if not isinstance(topic, str) or not topic:
+        return None
+    dims_raw = raw.get("score_dimensions")
+    dims: dict[str, int] = {}
+    if isinstance(dims_raw, dict):
+        for k, v in dims_raw.items():
+            if isinstance(v, int) and not isinstance(v, bool):
+                dims[str(k)] = v
+    refs_raw = raw.get("refusals")
+    refs: dict[str, int] = {}
+    if isinstance(refs_raw, dict):
+        for k, v in refs_raw.items():
+            if isinstance(v, int) and not isinstance(v, bool):
+                refs[str(k)] = v
+    failed_raw = raw.get("verifier_failed_checks")
+    failed = tuple(str(x) for x in failed_raw) if isinstance(failed_raw, list) else ()
+    hard_raw = raw.get("score_hard_total")
+    hard_total = int(hard_raw) if isinstance(hard_raw, int) and not isinstance(hard_raw, bool) else None
+    qc_sure_raw = raw.get("qc_faults_sure")
+    qc_sure = int(qc_sure_raw) if isinstance(qc_sure_raw, int) and not isinstance(qc_sure_raw, bool) else None
+    qc_ok_raw = raw.get("qc_ok")
+    qc_ok = bool(qc_ok_raw) if isinstance(qc_ok_raw, bool) else None
+    return AttemptRecord(
+        run_id=str(raw.get("run_id", "")),
+        timestamp=str(raw.get("timestamp", "")),
+        git_sha=str(raw.get("git_sha", "")),
+        topic=topic,
+        attempt=int(raw["attempt"]) if isinstance(raw.get("attempt"), int) else 1,
+        minutes=float(raw["minutes"]) if isinstance(raw.get("minutes"), (int, float)) else 1.0,
+        audience=str(raw.get("audience", "")),
+        film_dir=str(raw.get("film_dir", "")),
+        make_ok=bool(raw.get("make_ok", False)),
+        make_seconds=float(raw["make_seconds"]) if isinstance(raw.get("make_seconds"), (int, float)) else 0.0,
+        verifier_ok=bool(raw.get("verifier_ok", False)),
+        verifier_seconds=float(raw["verifier_seconds"]) if isinstance(raw.get("verifier_seconds"), (int, float)) else 0.0,
+        verifier_passed_checks=int(raw["verifier_passed_checks"]) if isinstance(raw.get("verifier_passed_checks"), int) else 0,
+        verifier_total_checks=int(raw["verifier_total_checks"]) if isinstance(raw.get("verifier_total_checks"), int) else 0,
+        verifier_failed_checks=failed,
+        verifier_verdict=str(raw.get("verifier_verdict", "")),
+        score_ok=bool(raw.get("score_ok", False)),
+        score_hard_total=hard_total,
+        score_dimensions=dims,
+        attempts_total=int(raw["attempts_total"]) if isinstance(raw.get("attempts_total"), int) else 0,
+        attempts_retries=int(raw["attempts_retries"]) if isinstance(raw.get("attempts_retries"), int) else 0,
+        refusals=refs,
+        qc_ran=bool(raw.get("qc_ran", False)),
+        qc_ok=qc_ok,
+        qc_faults_sure=qc_sure,
+        overall_pass=bool(raw.get("overall_pass", False)),
+    )
+
+
+def load_runs_jsonl(path: Path) -> list[AttemptRecord]:
+    target = path / "runs.jsonl" if path.is_dir() else path
+    if not target.is_file():
+        raise ValueError(f"baseline runs.jsonl not found at {target}")
+    rows: list[AttemptRecord] = []
+    for line in target.read_text(encoding="utf-8", errors="replace").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parsed: object = json.loads(stripped)
+        if isinstance(parsed, dict):
+            rec = _record_from_dict({str(k): v for k, v in parsed.items()})
+            if rec is not None:
+                rows.append(rec)
+    if not rows:
+        raise ValueError(f"baseline {target} contains no valid attempt records")
+    # Keep only the latest run_id if multiple runs were appended to the same runs.jsonl
+    last_run_id = rows[-1].run_id
+    return [r for r in rows if r.run_id == last_run_id]
+
+
+def _group_by_topic(records: Sequence[AttemptRecord]) -> dict[str, list[AttemptRecord]]:
+    grouped: dict[str, list[AttemptRecord]] = {}
+    for rec in records:
+        grouped.setdefault(rec.topic, []).append(rec)
+    return grouped
+
+
+def _fmt_delta(curr: float | None, base: float | None, *, lower_is_better: bool = False, unit: str = "") -> str:
+    if curr is None or base is None:
+        return "n/a"
+    diff = curr - base
+    if abs(diff) < 1e-9:
+        return f"0{unit}"
+    sign = "+" if diff > 0 else ""
+    if isinstance(curr, int) and isinstance(base, int):
+        val = f"{sign}{int(diff)}{unit}"
+    else:
+        val = f"{sign}{diff:.1f}{unit}"
+    improved = (diff < 0) if lower_is_better else (diff > 0)
+    marker = " (better)" if improved else " (worse)"
+    return f"{val}{marker}"
+
+
+def render_suite_report(
+    suite_dir: Path,
+    run_id: str,
+    git_sha: str,
+    records: Sequence[AttemptRecord],
+    repeat: int,
+    *,
+    baseline: Sequence[AttemptRecord] | None = None,
+    baseline_label: str = "",
+) -> str:
+    grouped = _group_by_topic(records)
+    topics = sorted(grouped.keys())
+    k = max(1, repeat)
+
+    p1_vals: list[float] = []
+    pk_vals: list[float] = []
+    ppk_vals: list[float] = []
+    for t in topics:
+        rs = grouped[t]
+        n = len(rs)
+        c = sum(1 for r in rs if r.overall_pass)
+        p1_vals.append(pass_at_k(n, c, 1))
+        pk_vals.append(pass_at_k(n, c, k))
+        ppk_vals.append(pass_pow_k(n, c, k))
+
+    mean_p1 = sum(p1_vals) / len(p1_vals) if p1_vals else 0.0
+    mean_pk = sum(pk_vals) / len(pk_vals) if pk_vals else 0.0
+    mean_ppk = sum(ppk_vals) / len(ppk_vals) if ppk_vals else 0.0
+    total_sec = sum(r.make_seconds + r.verifier_seconds for r in records)
+    total_retries = sum(r.attempts_retries for r in records)
+
+    lines: list[str] = [
+        f"# Eval Suite Report: `{suite_dir.name}`",
+        "",
+        f"- **Run ID:** `{run_id}` | **Git SHA:** `{git_sha}` | **Topics:** {len(topics)} | **Repeat (`k`):** {k}",
+        f"- **Aggregate:** `pass@1` = **{mean_p1 * 100:.1f}%**, `pass@{k}` = **{mean_pk * 100:.1f}%**, `pass^{k}` = **{mean_ppk * 100:.1f}%**",
+        f"- **Total latency:** {total_sec:.1f} s | **Total retries:** {total_retries}",
+        "",
+        "## Per-Topic Results",
+        "",
+        f"| Topic | Audience | Verifier | Score hard | Retries | Latency | `pass@1` | `pass^{k}` | Status |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for t in topics:
+        rs = grouped[t]
+        n = len(rs)
+        c = sum(1 for r in rs if r.overall_pass)
+        last = rs[-1]
+        aud_mark = "yes" if last.audience else "no"
+        ver_str = f"{last.verifier_passed_checks}/{last.verifier_total_checks}"
+        hard_str = str(last.score_hard_total) if last.score_hard_total is not None else "err"
+        retries = sum(r.attempts_retries for r in rs)
+        avg_lat = sum(r.make_seconds + r.verifier_seconds for r in rs) / n
+        p1 = pass_at_k(n, c, 1)
+        ppk = pass_pow_k(n, c, k)
+        status = "PASS" if c == n else (f"FLAKY ({c}/{n})" if c > 0 else "FAIL")
+        lines.append(
+            f"| `{t}` | {aud_mark} | {ver_str} | {hard_str} | {retries} | {avg_lat:.1f}s "
+            f"| {p1 * 100:.0f}% | {ppk * 100:.0f}% | **{status}** |"
+        )
+    lines.append("")
+
+    # Show 8-dimension scorecard hard-finding breakdown
+    all_dims = sorted({d for r in records for d in r.score_dimensions})
+    if all_dims:
+        lines.append("## Deterministic Scorecard (Hard Findings by Dimension)")
+        lines.append("")
+        lines.append("| Topic | " + " | ".join(all_dims) + " |")
+        lines.append("|---|" + "|".join("---:" for _ in all_dims) + "|")
+        for t in topics:
+            last = grouped[t][-1]
+            vals = [str(last.score_dimensions.get(d, "-")) for d in all_dims]
+            lines.append(f"| `{t}` | " + " | ".join(vals) + " |")
+        lines.append("")
+
+    # Optional baseline side-by-side diff table
+    if baseline is not None:
+        base_grouped = _group_by_topic(baseline)
+        base_sha = baseline[0].git_sha if baseline else "unknown"
+        diff_topics = sorted(set(grouped.keys()) | set(base_grouped.keys()))
+        lines.append(f"## Baseline Diff (`{baseline_label or base_sha}` -> `{git_sha}`)")
+        lines.append("")
+        lines.append("| Topic | Baseline | Current | Verifier delta | Score hard delta | Retries delta | Latency delta |")
+        lines.append("|---|---|---|---|---|---|---|")
+        for t in diff_topics:
+            b_rs = base_grouped.get(t, [])
+            c_rs = grouped.get(t, [])
+            b_pass = f"{sum(1 for r in b_rs if r.overall_pass)}/{len(b_rs)}" if b_rs else "missing"
+            c_pass = f"{sum(1 for r in c_rs if r.overall_pass)}/{len(c_rs)}" if c_rs else "missing"
+            if b_rs and c_rs:
+                b_last, c_last = b_rs[-1], c_rs[-1]
+                v_delta = _fmt_delta(c_last.verifier_passed_checks, b_last.verifier_passed_checks)
+                h_delta = _fmt_delta(c_last.score_hard_total, b_last.score_hard_total, lower_is_better=True)
+                b_ret = sum(r.attempts_retries for r in b_rs)
+                c_ret = sum(r.attempts_retries for r in c_rs)
+                r_delta = _fmt_delta(c_ret, b_ret, lower_is_better=True)
+                b_lat = sum(r.make_seconds + r.verifier_seconds for r in b_rs) / len(b_rs)
+                c_lat = sum(r.make_seconds + r.verifier_seconds for r in c_rs) / len(c_rs)
+                l_delta = _fmt_delta(c_lat, b_lat, lower_is_better=True, unit="s")
+            else:
+                v_delta = h_delta = r_delta = l_delta = "n/a"
+            lines.append(f"| `{t}` | {b_pass} | {c_pass} | {v_delta} | {h_delta} | {r_delta} | {l_delta} |")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def append_runs_jsonl(path: Path, records: Sequence[AttemptRecord]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        for rec in records:
+            payload = asdict(rec)
+            payload["verifier_failed_checks"] = list(rec.verifier_failed_checks)
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="eval-suite",
+        description="Run the fixed dev topic suite serially via verifier/run check and diff against a baseline.",
+    )
+    parser.add_argument("--suite", type=Path, default=DEFAULT_SUITE, help="Directory of .toml topic files")
+    parser.add_argument("--out", type=Path, required=True, help="Output directory for artifacts, runs.jsonl, and eval-report.md")
+    parser.add_argument("--baseline", type=Path, help="Prior run dir or runs.jsonl for side-by-side Markdown diff")
+    parser.add_argument("--minutes", type=float, default=1.0, help="Target film length in minutes (default: 1.0)")
+    parser.add_argument("--repeat", type=int, default=1, help="Attempts per topic for pass@1 / pass^k (default: 1)")
+    parser.add_argument("--topics", default="", help="Optional comma-separated topic stems to run")
+    parser.add_argument("--no-judges", action="store_true", help="Pass --no-judges to verifier/run check")
+    parser.add_argument("--with-qc", action="store_true", help="Also run `film qc --listen` on each film")
+    parser.add_argument("--existing-dir", type=Path, help="Skip `film make` and check/score pre-built films under DIR/<topic>")
+    parser.add_argument("--maker-cmd", type=Path, default=DEFAULT_MAKER, help="Path to film CLI executable")
+    parser.add_argument("--verifier-cmd", type=Path, default=DEFAULT_VERIFIER, help="Path to verifier/run executable")
+    parser.add_argument("--score-cmd", type=Path, default=None, help="Path to score CLI (default: --maker-cmd)")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="Per-step timeout in seconds")
+    args = parser.parse_args(argv)
+
+    if args.repeat < 1:
+        print("eval-suite: --repeat must be >= 1", file=sys.stderr)
+        return 2
+
+    only = [t.strip() for t in args.topics.split(",") if t.strip()]
+    try:
+        topics = load_topics(args.suite, only=only)
+        baseline_records = load_runs_jsonl(args.baseline) if args.baseline is not None else None
+    except ValueError as exc:
+        print(f"eval-suite: {exc}", file=sys.stderr)
+        return 2
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    git_sha = _git_sha(PACKAGE_ROOT)
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + f"-{git_sha}"
+    score_cmd = args.score_cmd if args.score_cmd is not None else args.maker_cmd
+
+    records: list[AttemptRecord] = []
+    for topic in topics:
+        for attempt in range(1, args.repeat + 1):
+            print(f"[eval-suite] {topic.name} (attempt {attempt}/{args.repeat})...", flush=True)
+            rec = run_topic_attempt(
+                topic,
+                attempt,
+                run_id=run_id,
+                git_sha=git_sha,
+                out_dir=out_dir,
+                minutes=args.minutes,
+                maker_cmd=args.maker_cmd,
+                verifier_cmd=args.verifier_cmd,
+                score_cmd=score_cmd,
+                no_judges=args.no_judges,
+                with_qc=args.with_qc,
+                existing_dir=args.existing_dir,
+                timeout=args.timeout,
+            )
+            records.append(rec)
+            append_runs_jsonl(out_dir / "runs.jsonl", [rec])
+            status = "PASS" if rec.overall_pass else "FAIL"
+            print(
+                f"[eval-suite] {topic.name} #{attempt}: {status} "
+                f"(verifier {rec.verifier_passed_checks}/{rec.verifier_total_checks}, "
+                f"score hard={rec.score_hard_total}, retries={rec.attempts_retries}, "
+                f"{rec.make_seconds + rec.verifier_seconds:.1f}s)",
+                flush=True,
+            )
+
+    report = render_suite_report(
+        args.suite,
+        run_id,
+        git_sha,
+        records,
+        args.repeat,
+        baseline=baseline_records,
+        baseline_label=str(args.baseline.name) if args.baseline is not None else "",
+    )
+    report_path = out_dir / "eval-report.md"
+    tmp = report_path.with_suffix(".md.tmp")
+    tmp.write_text(report, encoding="utf-8")
+    tmp.replace(report_path)
+    print(f"[eval-suite] report written to {report_path}", flush=True)
+    return 0 if all(r.overall_pass for r in records) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

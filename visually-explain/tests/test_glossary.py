@@ -94,7 +94,9 @@ ALLOW_NOTATION_TOKENS: dict[str, dict[str, str]] = {
     "detail": {
         r"^Length:": "premise card field 'Length:' included via {premise} in detail.md, parsed by film/final.py (read_premise)",
     },
-    "teachback": {},
+    "teachback": {
+        r"`GAP:": "grounded retelling prefix 'GAP:' parsed by film/final.py (parse_teachback)",
+    },
 }
 
 # Exact ordinary-English phrases where a retired word appears in an unrelated sense,

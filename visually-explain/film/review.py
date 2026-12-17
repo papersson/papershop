@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timezone
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -19,7 +21,7 @@ import tomllib
 from typing import cast
 
 from . import figure as notation, lint, share
-from .final_io import append_his_note, read_final_cut
+from .final_io import append_his_note, numbered_notes, read_final_cut
 from .pictures import figure as runtime, stage
 
 from .review_types import (
@@ -28,6 +30,11 @@ from .review_types import (
 
 ROOT = Path(__file__).resolve().parent.parent
 LIMIT = 18 * 1024 * 1024
+DEFAULT_LEDGER = Path.home() / ".local" / "state" / "visually-explain" / "eval-verdicts.jsonl"
+MAX_DIRECTOR_AUDIT_NOTES = 5
+_AUDIT_ROUND_RE = re.compile(r"^round([1-9]\d{0,5})$")
+_AUDIT_STAMP_RE = re.compile(r"(\d{1,4}):([0-5]\d(?:\.\d+)?)")
+_AUDIT_CITE_RE = re.compile(r"\[\s*(TASTE\s+[^\]\s]+|GLOSSARY\s+[^\]\s]+|Premise|His\s+note)\s*\]", re.I)
 
 
 def normalized(text: str) -> str:
@@ -204,17 +211,105 @@ def source_folder(folder: Path) -> Path:
     return folder
 
 
-def write_page(out: Path, title: str = "Film review") -> None:
+def write_page(out: Path, title: str = "Film review", *, director_audit: bool = False) -> None:
     """Inline the existing glossary frames; the published page needs no script dependencies."""
     page = Path(__file__).with_name("review.html").read_text()
     title = "Review: " + title
     title = title if len(title) <= 40 else title[:39].rstrip() + "…"
     page = re.sub(r"<title>.*?</title>", lambda _: f"<title>{html.escape(title)}</title>", page)
+    if director_audit:
+        page = page.replace('data-director-audit="0"', 'data-director-audit="1"', 1)
     frames = Path(__file__).with_name("review_frames.html").read_text()
     (out / "index.html").write_text(page.replace("<!-- GLOSSARY_FRAMES -->", frames))
 
 
-def build(folder: Path, cut: int | None = None) -> Path:
+def _existing_fix_spans(folder: Path) -> list[tuple[float, float]]:
+    """Read `(start, end)` timestamp spans of prior human `fix` notes in `final/his-notes.json`."""
+    path = folder / "final" / "his-notes.json"
+    if not path.is_file():
+        return []
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, dict):
+        return []
+    notes_raw = raw.get("notes")
+    if not isinstance(notes_raw, list):
+        return []
+    spans: list[tuple[float, float]] = []
+    for entry in notes_raw:
+        if not isinstance(entry, dict) or entry.get("type") == "round":
+            continue
+        intent = entry.get("intent", "fix")
+        if intent != "fix":
+            continue
+        anchor = entry.get("placement") or entry.get("anchor")
+        if not isinstance(anchor, dict):
+            continue
+        start = anchor.get("start")
+        end = anchor.get("end", start)
+        if isinstance(start, (int, float)) and not isinstance(start, bool):
+            end_f = float(end) if isinstance(end, (int, float)) and not isinstance(end, bool) else float(start)
+            spans.append((float(start), max(float(start), end_f)))
+    return spans
+
+
+def director_audit_items(folder: Path, cut_id: int) -> list[dict[str, object]]:
+    """Extract up to 5 unmatched director notes for opt-in post-watch calibration."""
+    candidates: list[tuple[int, Path]] = []
+    final_dir = folder / "final"
+    if final_dir.is_dir():
+        for child in final_dir.iterdir():
+            m = _AUDIT_ROUND_RE.match(child.name)
+            if m is not None and child.is_dir() and (child / "notes.md").is_file():
+                candidates.append((int(m.group(1)), child / "notes.md"))
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    if not candidates and (folder / "notes.md").is_file():
+        candidates.append((0, folder / "notes.md"))
+
+    raw_items: list[tuple[int, int, str]] = []
+    for round_num, path in candidates:
+        safe_path(folder, path)
+        try:
+            text = path.read_text(encoding="utf-8")
+            parsed = numbered_notes(text)
+        except (OSError, ValueError):
+            continue
+        if parsed:
+            raw_items = [(round_num, idx, item) for idx, item in enumerate(parsed, start=1)]
+            break
+
+    if not raw_items:
+        return []
+
+    fix_spans = _existing_fix_spans(folder)
+    out: list[dict[str, object]] = []
+    for round_num, idx, item in raw_items:
+        sm = _AUDIT_STAMP_RE.search(item)
+        start_sec: float | None = None
+        time_label = ""
+        if sm is not None:
+            start_sec = 60 * int(sm.group(1)) + float(sm.group(2))
+            time_label = f"{sm.group(1)}:{sm.group(2)}"
+            if any((a - 2.0) <= start_sec <= (b + 2.0) for a, b in fix_spans):
+                continue
+        cm = _AUDIT_CITE_RE.search(item)
+        citation = " ".join(cm.group(1).split()) if cm is not None else ""
+        out.append({
+            "id": f"c{cut_id}-r{round_num}-{idx}",
+            "round": round_num,
+            "citation": citation,
+            "time": time_label,
+            "start": start_sec,
+            "text": item,
+        })
+        if len(out) >= MAX_DIRECTOR_AUDIT_NOTES:
+            break
+    return out
+
+
+def build(folder: Path, cut: int | None = None, *, with_director_audit: bool = False) -> Path:
     """Prepare a publish directory, preserving older cuts for A/B."""
     check_tree(folder, folder)
     source = source_folder(folder)
@@ -236,7 +331,15 @@ def build(folder: Path, cut: int | None = None) -> Path:
     write_json(out / f"encoding-{number}.json", encoding)
     if not (out / "cuts.json").exists():
         write_json(out / "cuts.json", {"cuts": {}})
-    write_page(out, current["title"])
+    audit_path = out / "director-audit.json"
+    audit_enabled = False
+    if with_director_audit:
+        audit_notes = director_audit_items(folder, number)
+        write_json(audit_path, {"schema": 1, "cut": number, "notes": audit_notes})
+        audit_enabled = True
+    elif audit_path.exists():
+        audit_path.unlink()
+    write_page(out, current["title"], director_audit=audit_enabled)
     return out
 
 
@@ -311,7 +414,142 @@ def documents(payload: object) -> list[Note]:
     return rows
 
 
-def import_notes(folder: Path, path: Path) -> Path:
+def default_ledger() -> Path:
+    """Return the global append-only `eval-verdicts.jsonl` path."""
+    override = os.environ.get("VISUALLY_EXPLAIN_EVAL_LEDGER", "").strip()
+    return Path(override) if override else DEFAULT_LEDGER
+
+
+def _git_sha(repo_dir: Path = ROOT) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def _norm_send_verdict(text: str) -> str | None:
+    low = normalized(text)
+    if low in ("send", "i would send it"):
+        return "send"
+    if low in ("no_send", "no-send", "i would not send it"):
+        return "no_send"
+    return None
+
+
+def _norm_ab_vote(text: str) -> str | None:
+    low = normalized(text)
+    if low in ("better", "same", "worse"):
+        return low
+    return None
+
+
+def _norm_audit_verdict(text: str) -> str | None:
+    low = normalized(text)
+    if low in ("real catch", "real_catch", "real"):
+        return "real_catch"
+    if low in ("minor nit", "minor_nit", "nit"):
+        return "minor_nit"
+    if low in ("false alarm", "false_alarm", "false"):
+        return "false_alarm"
+    return None
+
+
+def verdict_ledger_row(
+    folder: Path,
+    cut_id: int,
+    notes: Sequence[Note],
+    *,
+    git_sha: str | None = None,
+    timestamp: str | None = None,
+) -> dict[str, object]:
+    """Summarize imported review notes into one `eval-verdicts.jsonl` row."""
+    send_verdict: str | None = None
+    ab_vs_prev: str | None = None
+    fix_count = 0
+    term_set: set[str] = set()
+    director_audit: list[dict[str, str | float | None]] = []
+
+    for item in notes:
+        if item.get("type") == "round":
+            continue
+        intent = item.get("intent", "fix")
+        text = item.get("text", "")
+        if intent == "verdict":
+            parsed_v = _norm_send_verdict(text)
+            if parsed_v is not None:
+                send_verdict = parsed_v
+        elif intent == "ab":
+            parsed_ab = _norm_ab_vote(text)
+            if parsed_ab is not None:
+                ab_vs_prev = parsed_ab
+        elif intent == "director_audit":
+            parsed_au = _norm_audit_verdict(text)
+            if parsed_au is not None:
+                anchor = item.get("anchor", {})
+                start_val = anchor.get("start")
+                director_audit.append({
+                    "id": item.get("id", ""),
+                    "verdict": parsed_au,
+                    "quote": anchor.get("quote", ""),
+                    "start": float(start_val) if isinstance(start_val, (int, float)) else None,
+                })
+        else:
+            if intent == "fix":
+                fix_count += 1
+            for tid in item.get("term_ids", []):
+                if tid:
+                    term_set.add(tid)
+
+    return {
+        "film": folder.resolve().name,
+        "cut": cut_id,
+        "git_sha": git_sha if git_sha is not None else _git_sha(),
+        "send_verdict": send_verdict,
+        "ab_vs_prev": ab_vs_prev,
+        "fix_count": fix_count,
+        "term_ids": sorted(term_set),
+        "director_audit": director_audit,
+        "timestamp": timestamp if timestamp is not None else datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _ledger_fingerprint(row: dict[str, object]) -> str:
+    stable = {k: row.get(k) for k in ("film", "cut", "send_verdict", "ab_vs_prev", "fix_count", "term_ids", "director_audit")}
+    return json.dumps(stable, sort_keys=True, ensure_ascii=False)
+
+
+def append_verdict_ledger(ledger_path: Path, row: dict[str, object]) -> bool:
+    """Append `row` to `eval-verdicts.jsonl` unless the latest entry for this film+cut is identical."""
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    new_fp = _ledger_fingerprint(row)
+    if ledger_path.is_file():
+        last_for_key: dict[str, object] | None = None
+        for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                parsed: object = json.loads(stripped)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("film") == row["film"] and parsed.get("cut") == row["cut"]:
+                last_for_key = {str(k): v for k, v in parsed.items()}
+        if last_for_key is not None and _ledger_fingerprint(last_for_key) == new_fp:
+            return False
+    with ledger_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return True
+
+
+def import_notes(folder: Path, path: Path, *, ledger: Path | None = None) -> Path:
     """Idempotent record and prose append; markers recover a crash between the two files."""
     check_tree(folder, folder)
     timeline = cast(Timeline, json.loads((folder / "review" / "timeline.json").read_text()))
@@ -364,7 +602,7 @@ def import_notes(folder: Path, path: Path) -> Path:
             source = next((c for c in timeline["cuts"]
                            if c["id"] == note.get("anchor", {}).get("cut")), None)
             note["placement"] = reanchor(note, cut, source)
-        if note.get("type") == "round":
+        if note.get("type") == "round" or note.get("intent") in ("ab", "director_audit"):
             continue
         content = {key: note.get(key) for key in ("text", "term_ids", "scope", "intent", "anchor")}
         digest = hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:12]
@@ -388,7 +626,13 @@ def import_notes(folder: Path, path: Path) -> Path:
             text = "Changed note (replaces the earlier note with the same mark):\n" + text
         text += "\n" + marker
         append_his_note(folder, text, datetime.now(timezone.utc).date().isoformat())
-    write_json(target, {"schema": 1, "notes": list(notes.values())})
+    all_notes = list(notes.values())
+    write_json(target, {"schema": 1, "notes": all_notes})
+    effective_ledger = ledger
+    if effective_ledger is None and os.environ.get("VISUALLY_EXPLAIN_EVAL_LEDGER", "").strip():
+        effective_ledger = default_ledger()
+    if effective_ledger is not None:
+        append_verdict_ledger(effective_ledger, verdict_ledger_row(folder, cut["id"], all_notes))
     return target
 
 
@@ -399,15 +643,28 @@ def main(argv: list[str] | None = None) -> None:
     review = commands.add_parser("review")
     review.add_argument("folder", type=Path)
     review.add_argument("--cut", type=int)
+    review.add_argument(
+        "--with-director-audit",
+        action="store_true",
+        help="Include up to 5 unmatched director notes revealed only after 'Done for now'.",
+    )
     notes = commands.add_parser("notes").add_subparsers(dest="action", required=True)
     imp = notes.add_parser("import")
     imp.add_argument("folder", type=Path)
     imp.add_argument("json", type=Path)
+    imp.add_argument(
+        "--ledger",
+        type=Path,
+        default=None,
+        help="Append-only eval-verdicts.jsonl path (default: ~/.local/state/visually-explain/eval-verdicts.jsonl).",
+    )
     args = parser.parse_args(argv)
     try:
-        result = build(args.folder, args.cut) if args.command == "review" else import_notes(
-            args.folder, args.json
-        )
+        if args.command == "review":
+            result = build(args.folder, args.cut, with_director_audit=args.with_director_audit)
+        else:
+            ledger_path = args.ledger if args.ledger is not None else default_ledger()
+            result = import_notes(args.folder, args.json, ledger=ledger_path)
     except (ValueError, OSError) as exc:
         raise SystemExit(str(exc)) from None
     print(result)
