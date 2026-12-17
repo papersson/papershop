@@ -48,7 +48,7 @@ FRAMES_CODE = (
     "pictures/continuity.py",
     "pictures/frames.py",
     "pictures/raster.c",
-    "pictures/stage.py",
+    *(p.relative_to(_CODE).as_posix() for p in sorted((_CODE / "pictures/stage").glob("*.py"))),
     "screens.py",
     "story.py",
 )
