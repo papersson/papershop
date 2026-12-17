@@ -20,9 +20,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import Literal, Protocol, TypedDict, overload
 
 from . import cast, figure, story, taste
 
@@ -45,14 +45,13 @@ _empty_lock = threading.Lock()
 def _empty_dir() -> str:
     """An empty temporary directory for claude subprocesses, created lazily on first real use."""
     global _empty
-    if _empty is None:
-        with _empty_lock:
-            if _empty is None:
-                _empty = tempfile.mkdtemp(prefix="writers-")  # nothing in the writer's directory to read
-    return _empty
+    with _empty_lock:
+        if _empty is None:
+            _empty = tempfile.mkdtemp(prefix="writers-")  # nothing in the writer's directory to read
+        return _empty
 
 
-def start(model: str) -> subprocess.Popen:
+def start(model: str) -> subprocess.Popen[bytes]:
     """A lean claude process waiting on stdin for its prompt."""
     return subprocess.Popen(
         ["claude", "-p", "--model", model, "--input-format", "stream-json", "--output-format", "stream-json",
@@ -60,19 +59,31 @@ def start(model: str) -> subprocess.Popen:
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
-_pool: dict[str, list] = {}
-_owned: list = []  # every process started, the pool's and the ones taken, so the exit hook ends them all
+_pool: dict[str, list[subprocess.Popen[bytes]]] = {}
+_owned: list[subprocess.Popen[bytes]] = []  # every process started, the pool's and the ones taken, so the exit hook ends them all
 _lock = threading.Lock()
 
 
-def warm(model: str = MODEL, take: bool = False):
+@overload
+def warm(model: str = MODEL, take: Literal[True] = ...) -> subprocess.Popen[bytes]: ...
+
+
+@overload
+def warm(model: str = MODEL, take: Literal[False] = False) -> None: ...
+
+
+@overload
+def warm(model: str = MODEL, take: bool = False) -> subprocess.Popen[bytes] | None: ...
+
+
+def warm(model: str = MODEL, take: bool = False) -> subprocess.Popen[bytes] | None:
     """Keep AHEAD processes started for this model; with take, hand one over first."""
     with _lock:
         ready = _pool.setdefault(model, [])
         ready[:] = [p for p in ready if p.poll() is None]
         proc = ready.pop(0) if take and ready else start(model) if take else None
         ready.extend(start(model) for _ in range(AHEAD - len(ready)))
-        _owned[:] = [p for p in _owned if p.poll() is None] + [p for p in [proc, *ready] if p and p not in _owned]
+        _owned[:] = [p for p in _owned if p.poll() is None] + [p for p in [proc, *ready] if p is not None and p not in _owned]
     return proc
 
 
@@ -127,7 +138,7 @@ def _track_record(
 
 
 @atexit.register
-def _close():
+def _close() -> None:
     global _empty
     drain_records()
     for p in _owned:
@@ -164,33 +175,55 @@ class AttemptRecordFn(Protocol):
 class Writer:
     """One process, one conversation: a prompt, and perhaps one repair."""
 
-    def __init__(self, model: str):
-        self.proc, self.lines = warm(model, take=True), queue.Queue()
-        threading.Thread(target=lambda: [self.lines.put(x) for x in self.proc.stdout] + [self.lines.put(b"")],
+    def __init__(self, model: str) -> None:
+        self.proc: subprocess.Popen[bytes] = warm(model, take=True)
+        self.lines: queue.Queue[bytes] = queue.Queue()
+        stdout = self.proc.stdout
+        if stdout is None:
+            raise RuntimeError("claude subprocess has no stdout pipe")
+        threading.Thread(target=lambda: [self.lines.put(x) for x in stdout] + [self.lines.put(b"")],
                          daemon=True).start()
 
     def say(self, text: str, on_line: Callable[[str], object] | None = None) -> tuple[str, Timing]:
-        t0, first, first_line, parts, line = time.monotonic(), None, None, [], ""
-        self.proc.stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
-        self.proc.stdin.flush()
+        t0 = time.monotonic()
+        first: float | None = None
+        first_line: float | None = None
+        parts: list[str] = []
+        line = ""
+        stdin = self.proc.stdin
+        if stdin is None:
+            raise RuntimeError("claude subprocess has no stdin pipe")
+        stdin.write((json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n").encode())
+        stdin.flush()
         while raw := self._next():
             if not raw.strip():
                 continue
             m = json.loads(raw)
             if m["type"] == "stream_event" and m["event"].get("delta", {}).get("type") == "text_delta":
-                first = first or time.monotonic() - t0
+                if first is None:
+                    first = time.monotonic() - t0
                 parts.append(m["event"]["delta"]["text"])
                 *done, line = (line + parts[-1]).split("\n")
-                first_line = first_line or (done and time.monotonic() - t0) or None
-                for d in done if on_line else ():
-                    on_line(d)
+                if first_line is None and done:
+                    first_line = time.monotonic() - t0
+                if on_line is not None:
+                    for d in done:
+                        on_line(d)
             elif m["type"] == "result":
                 if m.get("is_error"):
                     raise RuntimeError(f"claude: {m.get('result')}")
-                if line and on_line:
+                if line and on_line is not None:
                     on_line(line)
-                return "".join(parts), {"first_text": first, "first_line": first_line, "done": time.monotonic() - t0,
-                                        "tokens": m.get("usage", {}).get("output_tokens")}
+                usage = m.get("usage")
+                raw_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+                tokens = raw_tokens if isinstance(raw_tokens, int) and not isinstance(raw_tokens, bool) else None
+                timing: Timing = {
+                    "first_text": first,
+                    "first_line": first_line,
+                    "done": time.monotonic() - t0,
+                    "tokens": tokens,
+                }
+                return "".join(parts), timing
         raise RuntimeError(f"claude exited before answering (code {self.proc.wait()})")
 
     def _next(self) -> bytes:
@@ -199,12 +232,24 @@ class Writer:
         except queue.Empty:
             raise RuntimeError(f"claude wrote nothing for {SILENT:.0f} s") from None
 
-    def close(self):
+    def close(self) -> None:
         self.proc.kill()  # a used process has nothing more to say; its exit flush takes 0.7 s
         self.proc.wait()  # reaped, not left a zombie
 
 
-_last_timing = threading.local()
+class _TimingState(threading.local):
+    value: Timing | None = None
+
+    def set(self, timing: Timing | None) -> None:
+        self.value = timing
+
+    def take(self) -> Timing | None:
+        timing = self.value
+        self.value = None
+        return timing
+
+
+_last_timing = _TimingState()
 
 
 def ask(prompt: str, model: str = MODEL, on_line: Callable[[str], object] | None = None) -> str:
@@ -212,7 +257,7 @@ def ask(prompt: str, model: str = MODEL, on_line: Callable[[str], object] | None
     w = Writer(model)
     try:
         text, timing = w.say(prompt, on_line)
-        _last_timing.value = timing
+        _last_timing.set(timing)
         return text
     finally:
         w.close()
@@ -224,11 +269,10 @@ def ask_timed(
     on_line: Callable[[str], object] | None = None,
 ) -> tuple[str, Timing]:
     """Call `ask` and return `(text, timing)`, preserving `Writer.say` timing without changing `ask`'s return value."""
-    _last_timing.value = None
+    _last_timing.set(None)
     t0 = time.monotonic()
     text = ask(prompt, model) if on_line is None else ask(prompt, model, on_line)
-    timing: Timing | None = getattr(_last_timing, "value", None)
-    _last_timing.value = None
+    timing = _last_timing.take()
     if timing is None:
         return text, {"first_text": None, "first_line": None, "done": time.monotonic() - t0, "tokens": None}
     return text, timing
@@ -242,7 +286,7 @@ _clock_hooks = _ClockState()
 
 
 @contextlib.contextmanager
-def pause_deadline() -> Iterator[None]:
+def pause_deadline() -> Generator[None]:
     """Pause the enclosing `write` model-only deadline clock while waiting on non-model work
     (such as drawings, speech, or staging inside a validation callback)."""
     hooks = _clock_hooks.hooks
@@ -646,15 +690,16 @@ def _expect(tokens: int) -> float:
 
 def audience_of(text: str | None) -> str | None:
     """An audience as given, trimmed; one with no letter or digit in it is no audience."""
-    return text.strip() if text and any(ch.isalnum() for ch in text) else None
+    return text.strip() if text is not None and text != "" and any(ch.isalnum() for ch in text) else None
 
 
 def watching(audience: str | None, before: str = "") -> str:
     """The film's audience as a writer is told it; nothing at all without one."""
-    if not (audience := audience_of(audience)):
+    cleaned = audience_of(audience)
+    if cleaned is None:
         return ""
-    end = "" if audience[-1] in ".!?" else "."
-    return (f"{before}Who will watch: {audience}{end} Use the words they use for their own work, without "
+    end = "" if cleaned[-1] in ".!?" else "."
+    return (f"{before}Who will watch: {cleaned}{end} Use the words they use for their own work, without "
             "explaining the ones they already know, and explain only what is new to them.")
 
 
@@ -675,7 +720,7 @@ def plan(
 ) -> tuple[story.Plan, str]:
     """The plan for a film, and its text. source is the text the request came with (code, a page). warn: one
     sentence naming what an earlier writer was refused for (make.once_more), added at the end."""
-    src = f"\nThe request came with this source:\n{source}\n" if source else ""
+    src = f"\nThe request came with this source:\n{source}\n" if source is not None and source != "" else ""
     prompt = taste.fill_prompt((PROMPTS / "plan.md").read_text(), "plan").replace("{audience}", AUDIENCE).replace(
         "{minutes}", str(minutes)).replace("{chapters}", str(minutes)).replace("{request}", request).replace(
         "{source}", src).replace(AUDIENCE, watching(audience, "\n")) + (f"\n{warn}\n" if warn else "")
@@ -834,7 +879,7 @@ def chapter(
         if others:
             prompt += (f"The diagram does not draw {', '.join(others)}: each is a member of its own, on screen in beats "
                        "of its own, and the chapter uses each of them.\n")
-        if previous:
+        if previous is not None and previous != "":
             prompt += f"\nThe last version of this chapter, which the note is on; keep what the note does not ask to revise:\n{previous.strip()}\n"
     if warn:  # a fresh writer: what the one before it was refused for (make.once_more)
         prompt += f"\n{warn}\n"
@@ -889,7 +934,7 @@ def chapter(
     return write(prompt, check, _expect(900), f"ch{n}", log, on_line)
 
 
-def figure_lines(f) -> str:
+def figure_lines(f: figure.Figure) -> str:
     """A figure as a chapter's writer is told it: its verbs, and each part by its name with what it is."""
     v = (f"{f.id}.show a, b; {f.id}.hide a; {f.id}.quiet a; {f.id}.look a, b (at most {figure.LOOK_MOST}); "
          f"{f.id}.draw line; {f.id}.move part -> place (or -> home; comma-separated mappings move rows together); {f.id}.tint part accent; {f.id}.write text (new text)")
@@ -929,7 +974,7 @@ class Declined(Exception):
 def asides(text: str) -> tuple[str, dict[str, list[str]]]:
     """A writer's answer as its chapter and its lines to the caller (CANNOT, LEFT), each kind in order; one that
     says nothing after its word is dropped."""
-    said = {k: [] for k in ASIDES}
+    said: dict[str, list[str]] = {k: [] for k in ASIDES}
     body = []
     for line in text.splitlines():
         k = line.split(" ", 1)[0]
@@ -983,7 +1028,7 @@ def growing(
     return ch
 
 
-def stand_ins(plan: story.Plan, new: dict, text_min: int | None = None) -> story.Plan:
+def stand_ins(plan: story.Plan, new: Mapping[str, dict[str, str]], text_min: int | None = None) -> story.Plan:
     """The plan with each figure that is to grow given stand-ins for its new parts (figure.stubbed)."""
     look = cast.look(plan) if new else None
     return dataclasses.replace(plan, figures={**plan.figures, **{
