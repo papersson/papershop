@@ -4,13 +4,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import inspect
 import json
 import math
 import numpy as np
 import pickle
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_futures
 from pathlib import Path
 from typing import Literal, assert_never, overload
@@ -247,6 +248,8 @@ def _chapter_inputs(
         list(ch.figures),
         [list(c) for c in ch.cards],
     ]
+    if ch.continues:
+        chapter_spec.append(list(ch.continues))
     return (
         chapter_spec,
         effective_look(look, ch, used_cast, plan),
@@ -262,6 +265,14 @@ def _chapter_inputs(
         [words.spoken_digest(s) for s in spoken],
     )
 
+def _accepts_own_kw(fn: Callable[..., object], name: str) -> bool:
+    """Check whether `fn` itself (without unwrapping `@functools.wraps`) accepts keyword `name`."""
+    try:
+        return name in inspect.signature(fn, follow_wrapped=False).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def _stage_call(
     ch: story.Chapter,
     plan: story.Plan,
@@ -272,10 +283,40 @@ def _stage_call(
     text_min: int = stage.TEXT_MIN,
     *,
     allow_shortfall: bool = False,
+    figure_states: Mapping[str, figure.State] | None = None,
 ) -> stage.Timeline:
     use_every = bool(every) and (_accepts_kw(stage.stage, "film") or _accepts_kw(stage.stage, "every"))
     pass_min = text_min != stage.TEXT_MIN and _accepts_kw(stage.stage, "text_min")
     pass_sf = allow_shortfall and _accepts_kw(stage.stage, "allow_shortfall")
+    pass_fig = (
+        figure_states is not None
+        and len(figure_states) > 0
+        and (_accepts_own_kw(stage.stage, "figure_states") or _accepts_kw(stage.stage, "figure_states"))
+    )
+    if pass_fig:
+        if pass_min and pass_sf:
+            return (
+                stage.stage(ch, plan, drawings, spoken, look, every, text_min=text_min, allow_shortfall=True, figure_states=figure_states)
+                if use_every
+                else stage.stage(ch, plan, drawings, spoken, look, text_min=text_min, allow_shortfall=True, figure_states=figure_states)
+            )
+        if pass_min:
+            return (
+                stage.stage(ch, plan, drawings, spoken, look, every, text_min=text_min, figure_states=figure_states)
+                if use_every
+                else stage.stage(ch, plan, drawings, spoken, look, text_min=text_min, figure_states=figure_states)
+            )
+        if pass_sf:
+            return (
+                stage.stage(ch, plan, drawings, spoken, look, every, allow_shortfall=True, figure_states=figure_states)
+                if use_every
+                else stage.stage(ch, plan, drawings, spoken, look, allow_shortfall=True, figure_states=figure_states)
+            )
+        return (
+            stage.stage(ch, plan, drawings, spoken, look, every, figure_states=figure_states)
+            if use_every
+            else stage.stage(ch, plan, drawings, spoken, look, figure_states=figure_states)
+        )
     if pass_min and pass_sf:
         return (
             stage.stage(ch, plan, drawings, spoken, look, every, text_min=text_min, allow_shortfall=True)
@@ -653,6 +694,8 @@ def _pic_input_digests(
     look: cast.Look,
     sizes: dict[str, dict[str, object]],
     text_min: int = stage.TEXT_MIN,
+    *,
+    figure_states: Mapping[str, figure.State] | None = None,
 ) -> tuple[list[object], dict[str, str]]:
     """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
     code_h = folder.code_for(*folder.FRAMES_CODE)
@@ -692,6 +735,20 @@ def _pic_input_digests(
         "spoken": _hash_part(spoken_digests),
     }
     payload: list[object] = [code_h, speech_code_h, fonts_h, raster_id, ffmpeg_id, *parts]
+    if figure_sources:
+        icons_h = folder.code_for("icons.py")
+        digests["icons"] = icons_h
+        payload.append(["icons", icons_h])
+        if figure_states is not None:
+            used_figs = {spec[0] for spec in figure_sources}
+            carried_payload: list[object] = [
+                [fid, figure.state_payload(figure_states[fid])]
+                for fid in sorted(figure_states)
+                if fid in used_figs
+            ]
+            if carried_payload:
+                digests["carried_figures"] = _hash_part(carried_payload)
+                payload.append(["carried_figures", carried_payload])
     if text_min != stage.TEXT_MIN and (drawing_digests or code_blocks or figure_sources):
         digests["text_min"] = _hash_part(text_min)
         payload.append(text_min)
@@ -843,6 +900,7 @@ async def _produce_chapter(
     sizes: dict[str, dict[str, object]],
     *,
     record_steps: bool = True,
+    figure_states: Mapping[str, figure.State] | None = None,
 ) -> folder.ChapterRef:
     """Build or reuse chapter `n`'s separate picture and sound entries and deliverable chN.mp4."""
     assert film.plan is not None and film.look is not None
@@ -864,7 +922,9 @@ async def _produce_chapter(
     t_audio: asyncio.Future[Path] | asyncio.Future[None] | None = None
 
     while True:
-        pic_key_parts, pic_inputs = _pic_input_digests(plan, n, ch, got, spoken, look, sizes, film.text_min)
+        pic_key_parts, pic_inputs = _pic_input_digests(
+            plan, n, ch, got, spoken, look, sizes, film.text_min, figure_states=figure_states,
+        )
         k_pic = folder.key(*pic_key_parts)
         pic_entry = film.f.cached_frames(k_pic)
         if pic_entry is not None:
@@ -925,6 +985,7 @@ async def _produce_chapter(
                     film.every if (film.every and plan.screens) else (),
                     film.text_min,
                     allow_shortfall=True,
+                    figure_states=figure_states,
                 )
 
             if record_steps:
@@ -1271,6 +1332,8 @@ async def chapter(
     n: int,
     write: Callable[[], tuple[story.Chapter, str]],
     fresh: bool = True,
+    *,
+    figure_states: Mapping[str, figure.State] | None = None,
 ) -> tuple[story.Chapter, folder.ChapterRef]:
     """Chapter n from its writing to its own playable file. write() -> (Chapter, text), in a thread."""
     t_write = film.start_step(
@@ -1318,7 +1381,7 @@ async def chapter(
     spoken, got = await asyncio.gather(t_speak, t_cast)
     film.chapter_ready[n] = (got, spoken, t_speak, t_cast)
     sizes = film.window_sizes if film.window_sizes is not None else window_sizes(plan, _every({n: (ch, text)}))
-    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes)
+    ref = await _produce_chapter(film, n, ch, got, spoken, t_speak, t_cast, sizes, figure_states=figure_states)
     if fresh:
         film.f.write(f"ch{n}.txt", text)
     return ch, ref
@@ -1400,13 +1463,17 @@ async def _load_chapters_into_film(film: Film) -> list[tuple[story.Chapter, fold
     all_chapters = from_disk(film.f, text_min=film.text_min)[1]
     film.every = _every(all_chapters)  # then every chapter laid out for the whole film, as render does
     film.window_sizes = window_sizes(plan, film.every)
+    carried = figure.carried_states(plan, {k: c for k, (c, _) in all_chapters.items()}) if plan.figures else {}
 
     def kept(k: int) -> Callable[[], tuple[story.Chapter, str]]:
         pair_k = all_chapters[k]
         return lambda: pair_k
 
     return list(
-        await asyncio.gather(*(chapter(film, k, kept(k), fresh=False) for k in range(1, len(plan.heads) + 1)))
+        await asyncio.gather(*(
+            chapter(film, k, kept(k), fresh=False, figure_states=carried.get(k))
+            for k in range(1, len(plan.heads) + 1)
+        ))
     )
 
 async def render(root: Path, only: int | None = None, voice: str | None = None, keep_speech: bool = False) -> None:
@@ -1429,12 +1496,17 @@ async def render(root: Path, only: int | None = None, voice: str | None = None, 
         film = Film(root, voice_, f=f, text_min=floor, keep_speech=keep_speech)
         try:
             film.plan, film.look = plan, cast.look(plan)
-            film.every = _every(from_disk(film.f, text_min=floor)[1] if only is not None else chapters)
+            all_chapters = from_disk(film.f, text_min=floor)[1] if only is not None else chapters
+            film.every = _every(all_chapters)
             film.window_sizes = window_sizes(plan, film.every)
+            carried = figure.carried_states(plan, {k: c for k, (c, _) in all_chapters.items()}) if plan.figures else {}
             for i in sorted({m for ch, _ in chapters.values() for m in story.named(ch)} & set(plan.cast)):
                 film.draw(plan.cast[i], plan, drawn.get(i))
             try:
-                done = await asyncio.gather(*(chapter(film, n, lambda c=c: c, fresh=False) for n, c in chapters.items()))
+                done = await asyncio.gather(*(
+                    chapter(film, n, lambda c=c: c, fresh=False, figure_states=carried.get(n))
+                    for n, c in chapters.items()
+                ))
             except story.Refusal as r:
                 raise refused(str(r)) from None
             if voice is not None and only is None:
@@ -1472,6 +1544,7 @@ def staged(
     floor = folder_floor(root)
     plan, chapters, drawn = from_disk(f, text_min=floor)
     look, every = cast.look(plan), _every(chapters)
+    carried = figure.carried_states(plan, {k: c for k, (c, _) in chapters.items()}) if plan.figures else {}
     with speaker.pool() as submit:
         spoken = {n: [submit(t, p) for t, p in speaker.pairs(ch)] for n, (ch, _) in chapters.items()}
         if not speaker.voice.is_local:
@@ -1487,7 +1560,10 @@ def staged(
                     tl: stage.Timeline = _placeholder_card_timeline(ch.cards[0][1], look, floor)
                 else:
                     try:
-                        tl = _stage_call(ch, plan, d, said, look, every if (every and plan.screens) else (), floor, allow_shortfall=True)
+                        tl = _stage_call(
+                            ch, plan, d, said, look, every if (every and plan.screens) else (), floor,
+                            allow_shortfall=True, figure_states=carried.get(n),
+                        )
                     except story.Refusal as r:
                         raise refused(f"{f / f'ch{n}.txt'} {r}") from None
                 out_v.append((ch, tl, d, said))
@@ -1501,7 +1577,10 @@ def staged(
                 tl_plain: stage.Timeline = _placeholder_card_timeline(ch.cards[0][1], look, floor)
             else:
                 try:
-                    tl_plain = _stage_call(ch, plan, d, said, look, every if (every and plan.screens) else (), floor, allow_shortfall=True)
+                    tl_plain = _stage_call(
+                        ch, plan, d, said, look, every if (every and plan.screens) else (), floor,
+                        allow_shortfall=True, figure_states=carried.get(n),
+                    )
                 except story.Refusal as r:
                     raise refused(f"{f / f'ch{n}.txt'} {r}") from None
             out.append((ch, tl_plain, d))
@@ -1597,13 +1676,14 @@ def inspect_film(root: Path, only: int | None = None) -> None:
     voice = folder_voice(root)
     floor = folder_floor(root)
     plan, chapters, drawn = from_disk(f, only, compile_drawings=False, text_min=floor)
-    if only is not None and plan.screens:
+    if only is not None and (plan.screens or plan.figures):
         all_chapters = from_disk(f, None, compile_drawings=False, text_min=floor)[1]
     else:
         all_chapters = chapters
     look = cast.look(plan)
     every = _every(all_chapters) if plan.screens else ()
     sizes = window_sizes(plan, every) if plan.screens else {}
+    carried = figure.carried_states(plan, {k: c for k, (c, _) in all_chapters.items()}) if plan.figures else {}
     speaker = Speaker(f, voice)
 
     out_chapters, refs = [], []
@@ -1632,7 +1712,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
         if ref is None:
             raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
 
-        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes, floor)
+        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes, floor, figure_states=carried.get(n))
         pic_meta = f.frames_meta(ref.pic)
         if pic_meta is None:
             raise refused(f"chapter {n} is missing cached metadata; run: film render {root}")
@@ -1647,7 +1727,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
             if (not ch.sentences and ch.cards)
             else _stage_call(
                 ch, plan, stage_drawings, said, look, every if (every and plan.screens) else (), floor,
-                allow_shortfall=True,
+                allow_shortfall=True, figure_states=carried.get(n),
             )
         )
         snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, said)

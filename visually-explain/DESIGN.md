@@ -754,6 +754,10 @@ tracks, which `frame` draws over it. Whoever stages a chapter (`stage.stage`) an
 (`stage.frame`, so `frames.render` and `frames.still`) gets figures without knowing of them.
 `pictures/__init__.py` imports the stage first, so the seam is in place before either module is used.
 
+**Cross-chapter figure state.** A chapter after chapter 1 may start with `F <id> continue` (before its first `B` or `T` line) to inherit the closing state of figure `<id>` from earlier chapters — visibility (`shown`/`hidden`), dimming (`quiet`), drawn lines (`drawn`), tints (`tint`), moved positions and draw order (`at`), and written text (`text`), with transient `look` highlights cleared — eliminating duplicate `arch2.svg` copies. `figure.carried_states` folds chapters in order, `pictures.figure.tracks` and `Timeline` seed carried initial state so every consumer (`draw`, `still`, `sync`, `score`, `lint`) sees it uniformly, and `make.build._pic_input_digests` hashes the canonical carried state payload (`figure.state_payload`) into `carried_figures` so upstream closing-state edits invalidate downstream chapters while preserving early cutoff and leaving untouched earlier chapters cached.
+
+**Curated technical icons (`film/icons.py`).** Figures may place any of 15 built-in geometric vector icons (`database`, `server`, `browser`, `queue`, `lock`, `cloud`, `cache`, `file`, `terminal`, `user`, `key`, `network`, `clock`, `gear`, `mail`) on a 48×48 optical grid using semantic roles (`accent2`, `ink`, `paper`) via `<g id="..." data-icon="<name>" data-x="..." data-y="..." data-size="..."/>`. `figure.parse` expands `data-icon` into standard allowed SVG primitives at parse time before validation, so hit-testing, dimming, tinting, 48 px legibility checks, and `film-raster` work with zero special cases.
+
 ## The parts
 
 The package is `film`, and its modules are named for what a film is made of. Each has one job;

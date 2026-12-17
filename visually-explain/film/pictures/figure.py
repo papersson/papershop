@@ -15,7 +15,7 @@ import difflib
 import functools
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, assert_never, override
@@ -189,6 +189,7 @@ class Timeline(stage.Timeline):
     events: tuple[Event, ...] = ()  # Event, in time order
     figures: tuple[tuple[str, notation.Figure], ...] = ()  # (id, notation.Figure) of the figures it shows
     tracks_of: tuple[tuple[str, Tracks], ...] = ()  # (id, Tracks)
+    initial_states: tuple[tuple[str, notation.State], ...] = ()  # carried incoming state per figure id
 
     @override
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
@@ -199,6 +200,7 @@ class Timeline(stage.Timeline):
         overlays = tuple(dataclasses.replace(o, t1=o.t1 if o.t1 < stop - 1e-6 else math.inf)
                          for o in self.overlays if o.t0 < stop - 1e-6)
         quiet = self.look.quiet
+        init_map = dict(self.initial_states)
         return Timeline(
             seconds=base.seconds,
             sentences=base.sentences,
@@ -213,7 +215,8 @@ class Timeline(stage.Timeline):
             overlays=overlays,
             events=events,
             figures=self.figures,
-            tracks_of=tuple((f, tracks(fig, events, quiet)) for f, fig in self.figures),
+            tracks_of=tuple((f, tracks(fig, events, quiet, initial=init_map.get(f))) for f, fig in self.figures),
+            initial_states=self.initial_states,
         )
 
 
@@ -287,7 +290,9 @@ def _events(
     spoken: list[words.Spoken],
     figures: dict[str, notation.Figure] | None = None,
     look: cast.Look | None = None,
-    *, combined: bool = False,
+    *,
+    combined: bool = False,
+    initial_states: Mapping[str, notation.State] | None = None,
 ) -> tuple[Event, ...]:
     out: list[Event] = []
     for k, s in enumerate(chapter.sentences):
@@ -333,13 +338,15 @@ def _events(
                 case _ as never:
                     assert_never(never)
     if figures is not None:
+        init_map = dict(initial_states) if initial_states is not None else {}
         revised: list[Event] = []
         move_ends: dict[tuple[str, str], float] = {}
         for e in out:
             fig = figures[e.direction.diagram]
+            fig_init = init_map.get(fig.id)
             match e.direction:
                 case Show(parts=parts) if len(parts) > 1:
-                    prior = tracks(fig, tuple(revised), 1.0)
+                    prior = tracks(fig, tuple(revised), 1.0, initial=fig_init)
                     current = notation.matrices(fig, _moves(fig, prior.tracks, e.t0))
                     boxes = {p: notation.box_of(fig, list(fig.parts[p].walk()), current) for p in parts}
                     ordered = sorted(parts, key=lambda p: (boxes[p][1], boxes[p][0]))
@@ -349,7 +356,7 @@ def _events(
                                                        direction=dataclasses.replace(e.direction, parts=(p,)))
                                    for j, p in enumerate(ordered))
                 case MoveInDiagram(part=p, to=to, slow=slow):
-                    prior = tracks(fig, tuple(revised), 1.0)
+                    prior = tracks(fig, tuple(revised), 1.0, initial=fig_init)
                     previous_end = move_ends.get((fig.id, p), 0.0)
                     matrices = notation.matrices(fig, _moves(fig, prior.tracks, max(e.t0, previous_end)))
                     x, y, w, h = notation.box_of(fig, list(fig.parts[p].walk()), matrices)
@@ -378,9 +385,10 @@ def _events(
             match e.direction:
                 case Show(parts=parts):
                     fig = figures[e.direction.diagram]
-                    prior = tracks(fig, tuple(paced), 1.0)
+                    fig_init = init_map.get(fig.id)
+                    prior = tracks(fig, tuple(paced), 1.0, initial=fig_init)
                     before = draw(fig, prior, palette, e.t0, carry=False)
-                    following = tracks(fig, (*paced, e), 1.0)
+                    following = tracks(fig, (*paced, e), 1.0, initial=fig_init)
                     after = draw(fig, following, palette, e.t1, carry=False)
                     matched = continuity.candidates(before, after, frozenset(f"{fig.id}-{p}" for p in parts))
                     lengths = [math.hypot(b.x - a.x, b.y - a.y) for a, b in matched]
@@ -397,7 +405,7 @@ def _events(
         # check in plan_flights. Standalone drawings need a local decision.
         for fid in {e.direction.diagram for e in paced if e.fade_end is not None and not combined}:
             fig = figures[fid]
-            trial = tracks(fig, tuple(paced), palette.quiet)
+            trial = tracks(fig, tuple(paced), palette.quiet, initial=init_map.get(fid))
             clear = _show_plan(fig, trial, palette)
             paced = [_reveal(e, clear) if e.direction.diagram == fid else e for e in paced]
         out = paced
@@ -425,6 +433,7 @@ class Tracks:
     looks: tuple[tuple[float, float, tuple[PartName, ...]], ...]  # (t0, t1, parts)
     written: frozenset[str]  # the texts some sentence writes: set letter by letter all chapter long
     reveal_only: frozenset[tuple[float, str]] = frozenset()
+    initial: notation.State | None = None
 
 
 def _settled(entries: Sequence[TrackEntry], init: str | None, t: float) -> str | None:
@@ -503,11 +512,23 @@ def _moves(fig: notation.Figure, T: dict[tuple[str, str], tuple[TrackEntry, ...]
     return moves
 
 
-def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tracks:
-    init = notation.initial(fig)
+def tracks(
+    fig: notation.Figure,
+    events: tuple[Event, ...],
+    quiet: float,
+    *,
+    initial: notation.State | None = None,
+) -> Tracks:
+    init = initial if initial is not None else notation.initial(fig)
     out: dict[tuple[str, str], list[TrackEntry]] = {
-        ("level", p): [(-1e9, -1e9, quiet, quiet)] for p in fig.quiet
-    }  # drawn quiet (data-quiet)
+        ("level", p): [(-1e9, -1e9, quiet, quiet)] for p in init.quiet
+    }  # drawn quiet (data-quiet) or carried dimmed from an earlier chapter
+    for p, colour in init.tint.items():
+        out[("tint", p)] = [(-1e9, -1e9, colour, colour)]
+    for idx, (p, place) in enumerate(init.at.items()):
+        if place:
+            t_seed = -1e9 + idx
+            out[("at", p)] = [(t_seed, t_seed, place, place)]
 
     def add_num(key: tuple[str, str], t0: float, t1: float, to: float, start: float) -> None:
         entries = out.setdefault(key, [])
@@ -520,7 +541,10 @@ def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tra
         entries.append((t0, t1, frm, to))
 
     looks: list[tuple[float, float, tuple[PartName, ...]]] = []
-    written: set[str] = set()
+    written: set[str] = {
+        p for p, val in init.text.items()
+        if p in fig.parts and fig.parts[p].tag == "text" and val != notation.content(fig.parts[p])
+    }
     for e in events:
         if e.direction.diagram != fig.id:
             continue
@@ -539,7 +563,7 @@ def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tra
             case Draw(parts=parts):
                 for p in parts:
                     add_num(("shown", p), e.t0, e.t1, 1.0, init.shown[p])
-                    add_num(("drawn", p), e.t0, e.t1, 1.0, 0.0)
+                    add_num(("drawn", p), e.t0, e.t1, 1.0, init.drawn[p])
             case MoveInDiagram(part=p, to=to):  # by the place's name: where it is is worked out at each moment (_moves)
                 match to:
                     case Home():
@@ -548,9 +572,9 @@ def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tra
                         dest = to
                     case _ as never:
                         assert_never(never)
-                add_val(("at", p), e.t0, e.t1, dest, "home")
+                add_val(("at", p), e.t0, e.t1, dest, init.at.get(p) or "home")
             case Tint(part=p, colour=colour):
-                add_val(("tint", p), e.t0, e.t1, colour, None)
+                add_val(("tint", p), e.t0, e.t1, colour, init.tint.get(p))
             case Write(part=p, text=text):
                 add_val(("text", p), e.t0, e.t1, text, init.text[p])
                 written.add(p)
@@ -560,7 +584,7 @@ def tracks(fig: notation.Figure, events: tuple[Event, ...], quiet: float) -> Tra
                 assert_never(never)
     declined = frozenset((e.t0, p) for e in events if e.reveal_only and e.direction.diagram == fig.id
                          for p in event_parts(e.direction))
-    return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written), declined)
+    return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written), declined, initial=initial)
 
 
 def _discrete_opt(entries: Sequence[TrackEntry], init: str | None, t: float) -> tuple[str | None, str | None, float]:
@@ -597,10 +621,10 @@ class Moment:
 
 
 def moment(fig: notation.Figure, tr: Tracks, t: float) -> Moment:
-    init, T = notation.initial(fig), tr.tracks
+    init, T = (tr.initial if tr.initial is not None else notation.initial(fig)), tr.tracks
     shown = {p: _fold(T.get(("shown", p), ()), init.shown[p], t, _lerp) for p in fig.parts}
     level = {p: _fold(T.get(("level", p), ()), 1.0, t, _lerp) for p in fig.parts}
-    drawn = {p: _fold(T.get(("drawn", p), ()), 0.0, t, _lerp) for p in fig.drawn}
+    drawn = {p: _fold(T.get(("drawn", p), ()), init.drawn[p], t, _lerp) for p in fig.drawn}
     tint = {p: _discrete_opt(e, None, t) for (prop, p), e in T.items() if prop == "tint" and t >= e[0][0] - stage.EPS}
     text = {p: _discrete_str(T.get(("text", p), ()), init.text[p], t) for p in tr.written}
     lit: tuple[PartName, ...] = ()
@@ -931,6 +955,22 @@ class _StageFn(Protocol):
     ) -> stage.Timeline: ...
 
 
+class _SeamStageFn(Protocol):
+    def __call__(
+        self,
+        chapter: story.Chapter,
+        plan: story.Plan,
+        drawings: dict[str, cast.Drawing],
+        spoken: list[words.Spoken],
+        look: cast.Look,
+        film: Sequence[Direction] = (),
+        *,
+        text_min: int = stage.TEXT_MIN,
+        allow_shortfall: bool = False,
+        figure_states: Mapping[str, notation.State] | None = None,
+    ) -> stage.Timeline: ...
+
+
 class _BaseFrameFn(Protocol):
     def __call__(self, timeline: stage.Timeline, drawings: dict[str, cast.Drawing], i: int, *, keyed: bool = False) -> str: ...
 
@@ -947,7 +987,7 @@ def seam(
     stage_fn: _StageFn,
     frame_fn: _BaseFrameFn,
     standing_fn: _StandingFn,
-) -> tuple[_StageFn, _FrameFn, _StandingFn]:
+) -> tuple[_SeamStageFn, _FrameFn, _StandingFn]:
     """The stage's `stage`, `frame` and `standing`, taught figures and cards. A chapter with neither is the stage's
     alone."""
 
@@ -962,6 +1002,7 @@ def seam(
         *,
         text_min: int = stage.TEXT_MIN,
         allow_shortfall: bool = False,
+        figure_states: Mapping[str, notation.State] | None = None,
     ) -> stage.Timeline:
         if not chapter.figures and not chapter.cards:
             return stage_fn(
@@ -975,7 +1016,7 @@ def seam(
             plain, plan, drawings, _said(plain, where, spoken), look, film,
             text_min=text_min, allow_shortfall=allow_shortfall,
         )
-        return _timeline(base, chapter, plan, plain, kinds, where, spoken, look)
+        return _timeline(base, chapter, plan, plain, kinds, where, spoken, look, figure_states=figure_states)
 
     def canvas(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, boxes: list[stage.Box] | None = None,
                plan: Sequence[continuity.Flight] = ()) -> str:
@@ -1082,7 +1123,8 @@ def seam(
             events = tuple(_reveal(e, flights) for e in timeline.events)
             if events == timeline.events:
                 return _Plan(flights, timeline)
-            revised = tuple((name, tracks(fig, events, look.quiet)) for name, fig in figs.items())
+            init_map = dict(timeline.initial_states)
+            revised = tuple((name, tracks(fig, events, look.quiet, initial=init_map.get(name))) for name, fig in figs.items())
             timeline = dataclasses.replace(timeline, events=events, tracks_of=revised)
 
     @functools.wraps(frame_fn)
@@ -1136,12 +1178,15 @@ def _timeline(
     where: list[int],
     spoken: list[words.Spoken],
     look: cast.Look,
+    *,
+    figure_states: Mapping[str, notation.State] | None = None,
 ) -> Timeline:
     spans = tuple(base.sentences[j] for j in where)  # the chapter's own sentences; a card's silence is not one
-    events = _events(chapter, spans, spoken, plan.figures, look, combined=True)
     used = sorted({f for f in (chapter.figures or ()) if f})
+    init_map = {f: figure_states[f] for f in used if figure_states is not None and f in figure_states}
+    events = _events(chapter, spans, spoken, plan.figures, look, combined=True, initial_states=init_map)
     figs = tuple((f, plan.figures[f]) for f in used)
-    trs = tuple((f, tracks(plan.figures[f], events, look.quiet)) for f in used)
+    trs = tuple((f, tracks(plan.figures[f], events, look.quiet, initial=init_map.get(f))) for f in used)
     rests: list[stage.Rest] = []  # each sentence's, as the stills read them (stage.still), with its figure's changes in them
     cues_list: list[tuple[float, ...]] = []
     for k, j in enumerate(where):
@@ -1184,6 +1229,7 @@ def _timeline(
         events=events,
         figures=figs,
         tracks_of=trs,
+        initial_states=tuple((f, init_map[f]) for f in used if f in init_map),
     )
 
 
@@ -1202,7 +1248,8 @@ def _guess(s: story.Sentence) -> words.Spoken:
 
 def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken] | None = None,
              look: cast.Look | None = None, step: float = 0.1,
-             *, text_min: int | None = None) -> list[tuple[int, float, str]]:
+             *, text_min: int | None = None,
+             figure_states: Mapping[str, notation.State] | None = None) -> list[tuple[int, float, str]]:
     """(sentence, second into the chapter, what) for each thing a figure gets wrong only for a moment: two texts
     crossing while both are read, a shape passing over words, words out of the frame or under the floor on the
     way somewhere, a part arriving while another leaves. What is wrong at the end of a sentence is the parser's,
@@ -1214,7 +1261,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
     plain, kinds, where = _plain(chapter)
     raw, _, seconds = stage._times(plain, _said(plain, where, spoken))
     spans = tuple(raw[j] for j in where)
-    events = _events(chapter, spans, spoken, plan.figures, look)
+    events = _events(chapter, spans, spoken, plan.figures, look, initial_states=figure_states)
     sentence_at = lambda t: max([k for k, (s, _) in enumerate(spans) if s <= t + 1e-9] or [0])
     out: list[tuple[int, float, str]] = []
     seen: set[tuple[int, str]] = set()
@@ -1246,7 +1293,7 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
         if o.kind != "figure":
             continue
         fig = plan.figures[o.what]
-        tr = tracks(fig, events, look.quiet)
+        tr = tracks(fig, events, look.quiet, initial=figure_states.get(fig.id) if figure_states is not None else None)
         t = o.t0
         while t < min(o.t1, seconds):
             if o.alpha(t) >= 0.999:
