@@ -227,6 +227,7 @@ class Timeline:
     text_min: int = dataclasses.field(default=TEXT_MIN, repr=False)
     shortfalls: tuple[Shortfall, ...] = dataclasses.field(default=(), repr=False, compare=False)
     cues: tuple[tuple[float, ...], ...] = dataclasses.field(default=(), repr=False, compare=False)
+    hold_spans: tuple[tuple[float, float], ...] = dataclasses.field(default=(), repr=False, compare=False)  # `hold` sentences (nothing held back)
 
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
@@ -267,6 +268,8 @@ class Actor:
     row_outside: frozenset[str] = dataclasses.field(default=frozenset(), repr=False, compare=False)
     is_screen: bool = dataclasses.field(default=False, repr=False, compare=False)
     grow_slack: tuple[float, float, float, float] | None = dataclasses.field(default=None, repr=False, compare=False)
+    code_cols: int | None = dataclasses.field(default=None, repr=False, compare=False)  # code: wrap column width when wrapped
+    value_ends: tuple[tuple[float, float], ...] = dataclasses.field(default=(), repr=False, compare=False)  # (value start, writing sentence end + FADE)
 
 
 @dataclass
@@ -278,6 +281,7 @@ class _Track:
     typed: tuple[tuple[int, ...], ...] | None = None
     marks: list[Mark] = dataclasses.field(default_factory=list)
     fills: list[tuple[float, str, str]] = dataclasses.field(default_factory=list)
+    value_ends: list[tuple[float, float]] = dataclasses.field(default_factory=list)
 
 
 def _thin(value: str) -> str:
@@ -2570,9 +2574,135 @@ def _least(
     return k * d.box[2]
 
 
-def _code_size(code: story.Code, w: float, h: float, *, text_min: int = TEXT_MIN) -> tuple[float, float]:
+@dataclass(frozen=True)
+class _CodeRow:
+    """One visual row of a code panel (unwrapped or auto-wrapped)."""
+    line: int    # 0-based logical line index in Actor.lines
+    start: int   # start char offset in Actor.lines[line] (inclusive)
+    end: int     # end char offset in Actor.lines[line] (exclusive)
+    indent: int  # synthetic continuation spaces prepended before Actor.lines[line][start:end]
+    first: bool  # True on the first visual row of a logical line (shows line number)
+
+
+_CODE_DELIMS = frozenset(",([{:;./=+-*")
+
+
+def _code_max_cols(w: float, text_min: int) -> int:
+    """Maximum characters per visual code row that fit inside width `w` at `text_min` px."""
+    return max(1, math.floor((w / text_min - 2 * CODE_PAD) / MONO - CODE_GUTTER))
+
+
+def _wrap_code_line(line_idx: int, text: str, max_cols: int) -> list[_CodeRow]:
+    """Wrap one logical code line to at most `max_cols` columns with hanging continuation indent.
+
+    Prefers whitespace boundaries, then code delimiter boundaries, and falls back to hard character
+    breaks for unbreakable tokens. Lines already within `max_cols` return a single unchanged row.
+    """
+    if len(text) <= max_cols:
+        return [_CodeRow(line_idx, 0, len(text), 0, True)]
+    lead = len(text) - len(text.lstrip(" "))
+    cont = min(lead + 2, max(0, max_cols - 8)) if max_cols > 8 else 0
+    rows: list[_CodeRow] = []
+    pos = 0
+    first = True
+    n = len(text)
+    while pos < n:
+        indent = 0 if first else cont
+        avail = max(1, max_cols - indent)
+        if n - pos <= avail:
+            rows.append(_CodeRow(line_idx, pos, n, indent, first))
+            break
+        limit = pos + avail
+        min_break = (lead + 1) if first and lead < limit else pos + 1
+        pref_min = max(min_break, pos + max(1, avail // 3))
+        end: int | None = None
+        next_pos: int | None = None
+        # 1. Prefer whitespace boundary (rightmost space in preferred window, then anywhere after min_break).
+        for floor in (pref_min, min_break):
+            for k in range(min(n - 1, limit), floor - 1, -1):
+                if text[k] == " ":
+                    end = k
+                    nxt = k + 1
+                    while nxt < n and text[nxt] == " ":
+                        nxt += 1
+                    next_pos = nxt
+                    break
+            if end is not None:
+                break
+        # 2. Fall back to breaking after a code delimiter.
+        if end is None:
+            for floor in (pref_min, min_break):
+                for k in range(limit - 1, floor - 2, -1):
+                    if k >= pos and text[k] in _CODE_DELIMS and k + 1 > pos:
+                        end = k + 1
+                        nxt = end
+                        while nxt < n and text[nxt] == " ":
+                            nxt += 1
+                        next_pos = nxt
+                        break
+                if end is not None:
+                    break
+        # 3. Hard character break for unbreakable tokens.
+        if end is None or end <= pos:
+            end = limit
+            next_pos = limit
+        assert next_pos is not None
+        rows.append(_CodeRow(line_idx, pos, end, indent, first))
+        pos = next_pos
+        first = False
+    return rows or [_CodeRow(line_idx, 0, 0, 0, True)]
+
+
+def _code_rows(lines: Sequence[str], max_cols: int | None = None) -> tuple[_CodeRow, ...]:
+    """Visual rows for a code block's logical lines at `max_cols` (None = unwrapped)."""
+    if max_cols is None:
+        return tuple(_CodeRow(r, 0, len(line), 0, True) for r, line in enumerate(lines))
+    return tuple(row for r, line in enumerate(lines) for row in _wrap_code_line(r, line, max_cols))
+
+
+def _code_metrics(lines: Sequence[str], max_cols: int | None = None) -> tuple[int, int]:
+    """(max visual row width in chars, visual row count) for `lines` wrapped to `max_cols`."""
+    rows = _code_rows(lines, max_cols)
+    max_w = max((r.indent + (r.end - r.start) for r in rows), default=1)
+    return max(1, max_w), len(rows)
+
+
+def _choose_code_cols(
+    code: story.Code,
+    *,
+    shares_beat: bool,
+    max_codes: int,
+    text_min: int,
+) -> int | None:
+    """Pick one wrap column width for a code block in a `text_min` > `TEXT_MIN` film, or None if unwrapped."""
+    if text_min <= TEXT_MIN:
+        return None
+    max_len = max((len(line) for line in code.lines), default=0)
+    full_cols = _code_max_cols(WIDTH * SAFE[0], text_min)
+    if not shares_beat:
+        return full_cols if max_len > full_cols else None
+    side_cols = _code_max_cols(WIDTH * SAFE[0] * CODE_SHARE, text_min)
+    if max_len <= side_cols:
+        return None
+    max_rows = max(1, math.floor((HEIGHT * SAFE[1] / text_min / max(1, max_codes) - 2 * CODE_PAD) / CODE_LINE))
+    cap = min(max_len, full_cols)
+    for cols in range(side_cols, cap + 1):
+        if len(_code_rows(code.lines, cols)) <= max_rows:
+            return None if cols >= max_len else cols
+    return full_cols if max_len > full_cols else None
+
+
+def _code_size(
+    code: story.Code,
+    w: float,
+    h: float,
+    *,
+    text_min: int = TEXT_MIN,
+    max_cols: int | None = None,
+) -> tuple[float, float]:
     """A code panel as large as the room w x h lets its type be, and never set under text_min."""
-    ew, eh = (max((len(l) for l in code.lines), default=1) + CODE_GUTTER) * MONO + 2 * CODE_PAD, len(code.lines) * CODE_LINE + 2 * CODE_PAD
+    max_w, n_rows = _code_metrics(code.lines, max_cols)
+    ew, eh = (max_w + CODE_GUTTER) * MONO + 2 * CODE_PAD, n_rows * CODE_LINE + 2 * CODE_PAD
     fs = max(text_min, min(w / ew, h / eh))
     return ew * fs, eh * fs
 
@@ -2883,6 +3013,7 @@ def _layout(
     code_min: int | None = None,
     use_tight: bool | None = None,
     extra_vroom: dict[str, float] | None = None,
+    code_wrap: dict[str, int | None] | None = None,
 ) -> dict[str, Box] | None:
     """Places for actors that share the stage. Code takes the right half; wide members a band under or
     beside a row of the rest in order of arrival, whichever lets the group be larger. The arrangement is
@@ -2918,7 +3049,8 @@ def _layout(
     cx_code: float | None = None
     if code:  # one code block takes the side; a second goes under it
         share = 1.0 if len(code) == len(group) else CODE_SHARE
-        sizes = [_code_size(plan.code[a], W * share, H / len(code), text_min=eff_code_min) for a in code]
+        cw_map = code_wrap or {}
+        sizes = [_code_size(plan.code[a], W * share, H / len(code), text_min=eff_code_min, max_cols=cw_map.get(a)) for a in code]
         cw, y = max(w for w, _ in sizes), (HEIGHT - sum(h for _, h in sizes)) / 2
         cx = x0 + W - cw if len(code) < len(group) else (WIDTH - cw) / 2
         cx_code = cx
@@ -4041,13 +4173,16 @@ def _check_48px_layout(tl: Timeline, drawings: dict[str, cast.Drawing]) -> None:
                 if a.kind != "link":
                     vis_members.append((a, box, _docked_to(a, t)))
                 if a.kind == "code":
-                    fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
+                    rows = _code_rows(a.lines, a.code_cols)
+                    fs = box[3] / (len(rows) * CODE_LINE + 2 * CODE_PAD)
                     lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
-                    for r, frames_of in enumerate(a.typed):
+                    for v_idx, row in enumerate(rows):
+                        frames_of = a.typed[row.line]
                         n_ch = bisect.bisect_right(frames_of, i)
-                        if n_ch:
-                            base = y + pad + r * lh + lh * 0.7
-                            lw = (CODE_GUTTER + n_ch) * MONO * fs
+                        seg_n = max(0, min(n_ch, row.end) - row.start)
+                        if seg_n or (row.first and n_ch > 0):
+                            base = y + pad + v_idx * lh + lh * 0.7
+                            lw = (CODE_GUTTER + row.indent + seg_n) * MONO * fs
                             add_text("code", a.id, box, (x + pad, base - 0.72 * fs, lw, 0.8 * fs), fs)
                     continue
                 if a.kind != "drawing":
@@ -4685,6 +4820,24 @@ def _stage_base(
         b_idx: {a for sen in chapter.sentences if sen.beat == b_idx for chg in sen.changes for a in _named(chg)}
         for b_idx in range(len(chapter.beats))
     }
+    code_wrap: dict[str, int | None] = {}
+    if text_min > TEXT_MIN and any(a in plan.code for a in actors):
+        beat_here_list: list[list[str]] = []
+        for b_idx in range(len(chapter.beats)):
+            b_s = min((spans[k][0] for k, sen in enumerate(chapter.sentences) if sen.beat == b_idx), default=0.0)
+            b_e = beat_out[b_idx]
+            beat_here_list.append([
+                a for a in actors
+                if enter[a] < b_e and leave[a] > b_s and chapter.sentences[first_said[a]].beat <= b_idx
+            ])
+        for a in actors:
+            if a in plan.code:
+                a_beats = [bh for bh in beat_here_list if a in bh]
+                shares_beat = any(any(o not in plan.code for o in bh) for bh in a_beats)
+                max_codes = max((sum(1 for o in bh if o in plan.code) for bh in a_beats), default=1)
+                code_wrap[a] = _choose_code_cols(
+                    plan.code[a], shares_beat=shares_beat, max_codes=max_codes, text_min=text_min,
+                )
 
     def _guests_of(host_id: str) -> set[str]:
         found: set[str] = set()
@@ -5243,7 +5396,7 @@ def _stage_base(
         check_until = beat_out[b]
         for _ in range(2):
             crowded: list[bool] = []
-            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances, text_min=text_min, extra_vroom=extra_v)) is None:
+            while (solved := _layout(here, plan, drawings, needs(beat_out[b], focus), w, home_time, valued, crowded, instances, text_min=text_min, extra_vroom=extra_v, code_wrap=code_wrap)) is None:
                 w.pop(next(iter(w)))  # the first that cannot wait above its destination gets a cell of its own
             places = solved
             if text_min > TEXT_MIN:
@@ -5300,6 +5453,7 @@ def _stage_base(
                         solved_boost := _layout(
                             here, plan, drawings, boost_need, w_boost, home_time, valued, c_boost,
                             instances, text_min=text_min, code_min=text_min, use_tight=True, extra_vroom=extra_v,
+                            code_wrap=code_wrap,
                         )
                     ) is None:
                         if not w_boost:
@@ -5352,6 +5506,7 @@ def _stage_base(
                         solved_eff := _layout(
                             here, plan, drawings, cand_need, w_try, home_time, valued, c_flag,
                             instances, text_min=text_min, code_min=eff, use_tight=True, extra_vroom=extra_v,
+                            code_wrap=code_wrap,
                         )
                     ) is None:
                         if not w_try:
@@ -5362,7 +5517,8 @@ def _stage_base(
                         return None
                     for a in here:
                         if a in plan.code:
-                            fs_c = solved_eff[a][3] / (len(plan.code[a].lines) * CODE_LINE + 2 * CODE_PAD)
+                            n_rows_c = len(_code_rows(plan.code[a].lines, code_wrap.get(a)))
+                            fs_c = solved_eff[a][3] / (n_rows_c * CODE_LINE + 2 * CODE_PAD)
                             if fs_c < TEXT_MIN - 0.25:
                                 return None
                         elif drawings[instances[a].member].screen is None:
@@ -5442,7 +5598,7 @@ def _stage_base(
                             sub_crowded: list[bool] = []
                             sub_places = _layout(
                                 sub, plan, drawings, needs(beat_out[b], focus), sub_w, home_time,
-                                valued, sub_crowded, instances, text_min=text_min,
+                                valued, sub_crowded, instances, text_min=text_min, code_wrap=code_wrap,
                             )
                             if sub_places is not None and not sub_crowded and _fit_problem(sub, sub_places, hneeds_hard) is None:
                                 fit_count = m_cnt
@@ -5496,7 +5652,8 @@ def _stage_base(
                 if a not in places:
                     continue
                 if a in plan.code:
-                    fs_a = places[a][3] / (len(plan.code[a].lines) * CODE_LINE + 2 * CODE_PAD)
+                    n_rows_a = len(_code_rows(plan.code[a].lines, code_wrap.get(a)))
+                    fs_a = places[a][3] / (n_rows_a * CODE_LINE + 2 * CODE_PAD)
                     if fs_a < text_min - 0.5:
                         sz = max(TEXT_MIN, round(fs_a))
                         _record_shortfall(
@@ -5648,6 +5805,7 @@ def _stage_base(
     news = [k for k, s in enumerate(chapter.sentences) if k == 0 or s.beat != chapter.sentences[k - 1].beat
             or any(first_said.get(a) == k for c in s.changes for a in _named(c) if a in tr) or k - 1 in docks
             or shown[k] and shown[k] != shown[k - 1]]
+    hold_spans: list[tuple[float, float]] = []
     for k, s in enumerate(chapter.sentences):
         if k in news:
             later = [j for j in news if j > k and chapter.sentences[j].beat == s.beat]
@@ -5694,8 +5852,11 @@ def _stage_base(
                         vs = me.values
                         if vs and vs[-1][1] > t0:
                             vs[-1] = (vs[-1][0], t0, vs[-1][2])
-                        if wait(value, t0) < beat_end:
-                            vs.append((wait(value, t0), beat_end, _thin(value)))
+                        v_start = wait(value, t0)
+                        if v_start < beat_end:
+                            vs.append((v_start, beat_end, _thin(value)))
+                            v_sent_end = next((s1 for s0, s1 in spans if s0 - EPS <= v_start <= s1 + EPS), spans[k][1])
+                            me.value_ends.append((v_start, v_sent_end + FADE))
                     done = t1 + POSE
                     val = value
                     label = f"{who_id}.{pose}" + (f" ({value})" if value else "")
@@ -5706,10 +5867,13 @@ def _stage_base(
                     val_typeset = typeset
                     if typeset and value:  # typed into the field, and it stays there
                         me.fills.append((wait(value, t0), str(part), value))
-                    early = bool(value) and not typeset and wait(value, t0) > t0
+                    v_start = wait(value, t0) if value else t0
+                    early = bool(value) and not typeset and v_start > t0
                     me.points.append((t0, spans[k][1] + FADE, str(part), "" if typeset or early else _thin(value)))
                     if early:  # the words alone, later: a point that never lights
-                        me.points.append((wait(value, t0), -math.inf, str(part), _thin(value)))
+                        me.points.append((v_start, -math.inf, str(part), _thin(value)))
+                        v_sent_end = next((s1 for s0, s1 in spans if s0 - EPS <= v_start <= s1 + EPS), spans[k][1])
+                        me.value_ends.append((v_start, v_sent_end + FADE))
                     done = t1 + FADE
                     val = value
                     label = f"{who_id}.{part}" + (f" ({value})" if value else "")
@@ -5897,6 +6061,7 @@ def _stage_base(
             reframe(s.beat, spans[k][1], beat_out[s.beat], t0, t0 + MOVE, set(), settle_named, settle=True)
             landed[k], started[k] = max(landed[k], t0 + MOVE), max(started[k], t0)
         if not now and "strong" in look.ways:  # a sentence that singles nothing out (a hold, a summing-up) holds
+            hold_spans.append((spans[k][0], spans[k + 1][0] if k + 1 < len(spans) else seconds))
             for a, ev in lights.items():  # nothing back: the whole picture, at full strength
                 if (ev[-1][1] if ev else 1.0) != 1.0:
                     ev.append((spans[k][0], 1.0))
@@ -5961,7 +6126,8 @@ def _stage_base(
             typed = tuple(f if f else (0,) * len(lines[r])  # lines nobody types are there from the start
                           for r, f in enumerate(typed_rows))
             out.append(Actor(a, member, "code", first_home[a], enter[a], leave[a], tuple(me.moves), light=tuple(lights[a]),
-                             typed=typed, marks=tuple(me.marks), lines=lines, away=tuple(away[a]), name=inst.name))
+                             typed=typed, marks=tuple(me.marks), lines=lines, away=tuple(away[a]), name=inst.name,
+                             code_cols=code_wrap.get(a)))
         else:
             first = plan.cast[member].poses[0]
             d_a = drawings[member]
@@ -5977,7 +6143,8 @@ def _stage_base(
             out.append(Actor(a, member, "drawing", first_home[a], enter[a], leave[a], moves_a,
                              poses_a, tuple(me.values),
                              points_a, tuple(lights[a]), fills=tuple(me.fills), away=tuple(away[a]),
-                             name=_actor_name(inst, plan), row_outside=row_out, is_screen=is_sc))
+                             name=_actor_name(inst, plan), row_outside=row_out, is_screen=is_sc,
+                             value_ends=tuple(me.value_ends)))
     out += [Actor(lid, lid, "link", (0, 0, 0, 0), t0, t1, light=tuple(lights[lid]), ends=ends)
             for lid, (t0, t1, ends) in links.items()]
     if text_min > TEXT_MIN:
@@ -6005,6 +6172,7 @@ def _stage_base(
         text_min=text_min,
         shortfalls=tuple(sorted(shortfalls_by_key.values())),
         cues=tuple(tuple(cs) for cs in cues_by_sent),
+        hold_spans=tuple(hold_spans),
     )
     if text_min > TEXT_MIN:
         _check_48px_layout(tl, drawings)
@@ -7052,6 +7220,7 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
         poses=tuple(p for p in a.poses if on(p[0])) or a.poses[:1],
         values=tuple((s, never(e), v) for s, e, v in a.values if on(s)),
         points=tuple((s, math.inf if e > b else e, p, v) for s, e, p, v in a.points if on(s)),
+        value_ends=tuple((s, math.inf if e > b else e) for s, e in a.value_ends if on(s)),
         light=tuple(x for x in a.light if x[0] <= b and on(x[0] - FOCUS)),
         marks=tuple(x if len(x) == 2 else (x[0], x[1], math.inf if x[2] > b else x[2]) for x in a.marks if on(x[0])),
         typed=tuple(tuple(x if x < f else 10 ** 9 for x in r) for r in a.typed),
@@ -7106,11 +7275,13 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *
         taken: list[Box] = []  # values: over everything, so what comes to rest in a member never covers its words;
         value_font = _value_font(timeline.text_min)
         number_font = _number_font(timeline.text_min)
+        is_hold = any(hs - EPS <= t <= he + EPS for hs, he in timeline.hold_spans)
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             first = len(top)
             svg = (_code(a, t, i, box, op, look.colours, look, text_min=timeline.text_min) if a.kind == "code" else
                    _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
-                           value_font=value_font, number_font=number_font, text_min=timeline.text_min))
+                           value_font=value_font, number_font=number_font, text_min=timeline.text_min,
+                           is_hold=is_hold))
             if keyed:
                 # The seam needs stable identities even when a sibling enters earlier in paint order.
                 prefix = f"@stage/{j}/{escape(a.id)}"
@@ -7171,6 +7342,7 @@ def _member(
     value_font: int = VALUE_FONT,
     number_font: int = NUMBER_FONT,
     text_min: int = TEXT_MIN,
+    is_hold: bool = False,
 ) -> str:
     """A drawing placed in its box at the film's one line width, with what it points at, its numbered
     parts, its words in its label, its parts' words inside their boxes or beside them, and a value under a member with no label."""
@@ -7188,9 +7360,34 @@ def _member(
     words, taken = _label_words(a, t, d, text_min=text_min) if d.label else None, [] if taken is None else taken
     numbered = _numbered_parts(d)
     numbered_set = frozenset(numbered)
+    shown = presence(a, t)
+    strong = "strong" in look.ways
+    val_end_map = dict(a.value_ends) if strong else {}
+    mem_g = rest / shown if shown > 0 else 1.0
+
+    def _part_active(part_name: str) -> float:
+        if is_hold:
+            return 1.0
+        best = 0.0
+        for s_p, e_p, p_p, _ in a.points:
+            if p_p != part_name:
+                continue
+            eff_e = e_p if e_p > 0 else val_end_map.get(s_p, math.inf)
+            if s_p - FADE < t < eff_e + FADE:
+                best = max(best, _window(t, s_p, eff_e))
+        return best
+
     placements = _part_value_placements(a, t, d, box, text_min, sh)
     part_texts: dict[str, tuple[float, float, float, float, str, float, str]] = {
-        pl.part: (pl.box.box[0], pl.box.box[1], pl.box.box[2], pl.box.box[3], pl.text, pl.u, pl.box.fill)
+        pl.part: (
+            pl.box.box[0],
+            pl.box.box[1],
+            pl.box.box[2],
+            pl.box.box[3],
+            pl.text,
+            pl.u * (_strong_val_scale(_part_active(pl.part), mem_g, look) if strong else 1.0),
+            pl.box.fill,
+        )
         for pl in placements
         if pl.inside and pl.box is not None
     }
@@ -7212,7 +7409,7 @@ def _member(
     def _draw_svg(
         drw: cast.Drawing,
         lk: cast.Look,
-        w_arg: tuple[str, str, float] | None = None,
+        w_arg: tuple[str, str, float] | tuple[str, str, float, float, float] | None = None,
         pt_arg: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
         hs_arg: dict[str, frozenset[int]] | None = None,
         bo_arg: dict[str, tuple[tuple[int, Box], ...]] | None = None,
@@ -7226,8 +7423,16 @@ def _member(
         return cast.svg(drw, sh, lk)
 
     cut = ""
-    shown = presence(a, t)
     held = lambda svg, o: _held(svg, o / shown if shown > 0 else 1.0, look)
+    base_words: tuple[str, str, float] | tuple[str, str, float, float, float] | None = (
+        words if words and words[0] else None
+    )
+    if base_words is not None and strong and not is_hold and d.label is not None:
+        if a.name is not None and bool(base_words[1]):
+            act_lbl = _label_value_active(a, t, d, val_end_map, text_min=text_min)
+            scale_lbl = _strong_val_scale(act_lbl, mem_g, look)
+            if scale_lbl < 0.999:
+                base_words = (base_words[0], base_words[1], base_words[2], 1.0, scale_lbl)
     out: list[str] = []
     is_docked = bool(docked(a, t)) or _docked_to(a, t) is not None
     if text_min > TEXT_MIN and is_docked:
@@ -7244,7 +7449,7 @@ def _member(
     elif look.fill == "flat" and docked(a, t):  # flat shapes on flat shapes merge: a gap of ground cuts it out
         ground = dataclasses.replace(look, stroke=CUT / k, colours={c: look.colours["paper"] for c in look.colours})
         cut = _draw_svg(d, ground, hs_arg=hide_shapes or None, bo_arg=box_overrides or None).replace('stroke="none"', f'stroke="{look.colours["paper"]}"')
-    out.append(f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, words if words and words[0] else None, part_texts or None, hide_shapes or None, box_overrides or None), rest)}</g>')
+    out.append(f'<g opacity="{rest:.3f}" transform="{at}">{held(cut + _draw_svg(d, look, base_words, part_texts or None, hide_shapes or None, box_overrides or None), rest)}</g>')
     col, under = look.colours, "underline" in look.ways
     if point:
         part, u = point
@@ -7290,8 +7495,12 @@ def _member(
         taken.append((box[0] + (x - d.box[0]) * k, box[1] + (y - d.box[1]) * k, w * k, h * k))
         cx, cy = box[0] + (x + w / 2 - d.box[0]) * k, box[1] + (y - d.box[1]) * k
         pu = max((_window(t, s, e) for s, e, p, _ in a.points if p == part and s - FADE < t < e + FADE), default=0.0)
-        o = rest if "strong" in look.ways and point and pu <= 0 else op  # words of a part not pointed at: held back
+        o = rest if strong and point and pu <= 0 else op  # words of a part not pointed at: held back
         pill = held(_pill(cx, cy, text, o * u, col, value_font=value_font), o) if o * u > 0 else ""
+        if pill and strong and not is_hold:
+            scale_p = _strong_val_scale(_part_active(part), o / shown if shown > 0 else 1.0, look)
+            if scale_p < 0.999:
+                pill = HELD.sub(lambda m: f'<g opacity="{scale_p:.3f}">{m[0]}</g>', pill)
         if under and pu > 0:  # the value said of a part pointed at: underlined
             tw = len(text) * MONO * value_font
             pill += _underline(cx - tw / 2, cy + value_font * 1.25, tw, LINE_MIN * 2, _seen_accent(look), op * pu,
@@ -7312,7 +7521,16 @@ def _member(
         if s - FADE < t < e + FADE:
             w = op * _window(t, s, e)
             if w > 0:
-                out.append(_pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, w, col, value_font=value_font))
+                pill_v = _pill(box[0] + box[2] / 2, box[1] + box[3] + 14, text, w, col, value_font=value_font)
+                if strong:
+                    pill_v = held(pill_v, op)
+                    if not is_hold:
+                        sent_e = val_end_map.get(s, e)
+                        act_v = _window(t, s, sent_e) if s - FADE < t < sent_e + FADE else 0.0
+                        scale_v = _strong_val_scale(act_v, op / shown if shown > 0 else 1.0, look)
+                        if scale_v < 0.999:
+                            pill_v = HELD.sub(lambda m: f'<g opacity="{scale_v:.3f}">{m[0]}</g>', pill_v)
+                out.append(pill_v)
     return "".join(out)
 
 
@@ -7347,6 +7565,47 @@ def _held(svg: str, g: float, look: cast.Look) -> str:
     b = min(1.0, (1 - g) / (1 - _pointed(look)))  # how far it is held back
     m = (1 - b * (1 - STRONG_TEXT)) / g
     return HELD.sub(lambda x: f'<g opacity="{min(1.0, m):.3f}">{x[0]}</g>', svg)
+
+
+def _strong_val_scale(act: float, member_g: float, look: cast.Look) -> float:
+    """Extra text-opacity multiplier for a value written by an earlier sentence under `strong`, without
+    double-dimming a member already held back by `member_g`."""
+    if "strong" not in look.ways or act >= 0.999:
+        return 1.0
+    b_mem = min(1.0, max(0.0, (1.0 - member_g) / (1.0 - _pointed(look))))
+    eff_mem = 1.0 - b_mem * (1.0 - STRONG_TEXT)
+    desired = STRONG_TEXT + (1.0 - STRONG_TEXT) * max(0.0, act)
+    return min(1.0, desired / max(eff_mem, 1e-6))
+
+
+def _label_value_active(
+    a: Actor,
+    t: float,
+    d: cast.Drawing,
+    val_end_map: dict[float, float],
+    *,
+    text_min: int = TEXT_MIN,
+) -> float:
+    """Active factor (0..1) of the latest value shown on `a`'s label at time `t`."""
+    s, v, end_s = 0.0, "", -math.inf
+    name = a.name if a.name is not None else ""
+    entries = sorted(
+        [(sv, val_end_map.get(sv, ev), vv) for sv, ev, vv in a.values]
+        + [
+            (sp, ep if ep > 0 else val_end_map.get(sp, math.inf), vp)
+            for sp, ep, pp, vp in a.points
+            if vp and _in_label_value(d, pp, text_min)
+        ],
+        key=lambda item: (item[0], item[2]),
+    )
+    for s1, e1, v1 in entries:
+        if s1 <= t + EPS and not (name != "" and story.redundant_value(v1, name)) and not set(v1.split()) <= set(v.split()):
+            s, end_s, v = s1, e1, v1
+    act = _window(t, s, end_s) if v and s - FADE < t < end_s + FADE else 0.0
+    for sp, ep, pp, _ in a.points:
+        if _in_label_value(d, pp, text_min) and ep > 0 and sp - FADE < t < ep + FADE:
+            act = max(act, _window(t, sp, ep))
+    return act
 
 
 def _drawn(points: Sequence[tuple[float, float, str, str]], part: str, t: float) -> float:
@@ -7430,6 +7689,16 @@ def _screen(a: Actor, t: float, box: Box, op: float, d: cast.Drawing, look: cast
         patch = tuple((x - PATCH, y - PATCH, w + 2 * PATCH, h + 2 * PATCH, u) for p, u in points.items()
                       if u > 0 for x, y, w, h in [_extent(d, p)]) if "strong" in look.ways else ()
         window = screens.svg(sc, values, tuple(points), veil=(cast.veil(look.colours["paper"]), over_rest, over_all), patch=patch)
+    elif "strong" in look.ways:  # light ground under `strong`: hold non-lit window words down to STRONG_TEXT, body at rest/op
+        shown_s = presence(a, t)
+        g_all = op / shown_s if shown_s > 0 else 1.0
+        if points and rest < 0.999:
+            g_rest = g_all * rest
+            window = screens.svg(sc, values, tuple(points), rest, hold_rest=lambda s_: _held(s_, g_rest, look))
+        else:
+            window = screens.svg(sc, values, tuple(points), rest)
+            if g_all < 0.999:
+                window = _held(window, g_all, look)
     else:
         window = screens.svg(sc, values, tuple(points), rest)
     out = [f'<g opacity="{op:.3f}" transform="{at}">{window}</g>']
@@ -7623,7 +7892,8 @@ def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], 
     its colour would not be seen on the panel. A film's ways: `strong` holds the other lines back while a line is
     marked. Legacy films without `underline` retain the panel-wide band."""
     ways = look.ways if look else ()
-    fs = box[3] / (len(a.lines) * CODE_LINE + 2 * CODE_PAD)
+    rows = _code_rows(a.lines, a.code_cols)
+    fs = box[3] / (len(rows) * CODE_LINE + 2 * CODE_PAD)
     lh, (x, y), pad = fs * CODE_LINE, box[:2], CODE_PAD * fs
     panel = cast._mix(col["paper"], col["ink"], 0.05)
     seen = {k: v if cast._contrast(v, panel) >= CODE_SEEN else col["ink"] for k, v in col.items()}
@@ -7636,29 +7906,57 @@ def _code(a: Actor, t: float, i: int, box: Box, op: float, col: dict[str, str], 
         if marked[1] <= 0.001 and end:  # its sentence is over: nothing of it is drawn
             marked = None
             continue
-        text = a.lines[r][:bisect.bisect_right(a.typed[r], i)] if a.typed else a.lines[r]
+        n_r = bisect.bisect_right(a.typed[r], i) if a.typed else len(a.lines[r])
+        text = a.lines[r][:n_r]
+        r_rows = [(v_idx, row) for v_idx, row in enumerate(rows) if row.line == r]
         if look is not None and (text_min >= FLOOR or "underline" in ways) and text.strip():
-            lead = len(text) - len(text.lstrip())
-            out.append(_underline(x + pad + (CODE_GUTTER + lead) * MONO * fs, y + pad + (r + 1) * lh - 0.12 * lh,
-                                  len(text.strip()) * MONO * fs, LINE_MIN * 2, _seen_accent(look), gone, ease((t - s) / UNDERLINE),
-                                  f"{a.id}.{r + 1}"))
+            for v_idx, row in r_rows:
+                seg = a.lines[r][row.start:min(n_r, row.end)]
+                if seg.strip():
+                    lead = row.indent + (len(seg) - len(seg.lstrip()))
+                    out.append(_underline(x + pad + (CODE_GUTTER + lead) * MONO * fs, y + pad + (v_idx + 1) * lh - 0.12 * lh,
+                                          len(seg.strip()) * MONO * fs, LINE_MIN * 2, _seen_accent(look), gone, ease((t - s) / UNDERLINE),
+                                          f"{a.id}.{r + 1}"))
             continue
-        out.append(f'<rect x="{x + 10:.1f}" y="{y + pad + r * lh:.1f}" width="{box[2] - 20:.1f}" height="{lh:.1f}" '
-                   f'rx="8" fill="{col["accent"]}" opacity="{MARK * marked[1]:.3f}"/>')
+        if r_rows:
+            v0, v1 = r_rows[0][0], r_rows[-1][0]
+            out.append(f'<rect x="{x + 10:.1f}" y="{y + pad + v0 * lh:.1f}" width="{box[2] - 20:.1f}" height="{(v1 - v0 + 1) * lh:.1f}" '
+                       f'rx="8" fill="{col["accent"]}" opacity="{MARK * marked[1]:.3f}"/>')
+    line_tokens: dict[int, tuple[int, list[tuple[int, int, str]]]] = {}
     for r, frames_of in enumerate(a.typed):
         n = bisect.bisect_right(frames_of, i)
-        if not n:
-            continue
-        spans = []
-        for m in TOKEN.finditer(a.lines[r][:n]):
-            c = (seen["muted"] if m[1] else seen["accent2"] if m[2] or m[3] else
+        if n:
+            toks = [
+                (m.start(), m.end(),
+                 seen["muted"] if m[1] else seen["accent2"] if m[2] or m[3] else
                  seen["accent"] if m[4] in KEYWORDS else col["ink"])
-            spans.append(f'<tspan fill="{c}">{escape(m[0])}</tspan>')
-        base = y + pad + r * lh + lh * 0.7
-        line = (f'<text x="{x + pad:.1f}" y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" '
-                f'fill="{seen["muted"]}">{r + 1}</text><text x="{x + pad + CODE_GUTTER * MONO * fs:.1f}" '
+                for m in TOKEN.finditer(a.lines[r][:n])
+            ]
+            line_tokens[r] = (n, toks)
+    for v_idx, row in enumerate(rows):
+        tok_entry = line_tokens.get(row.line)
+        if tok_entry is None:
+            continue
+        n, toks = tok_entry
+        seg_end = min(n, row.end)
+        if not row.first and seg_end <= row.start:
+            continue
+        spans: list[str] = []
+        if row.indent:
+            spans.append(f'<tspan fill="{col["ink"]}">{" " * row.indent}</tspan>')
+        for ts, te, c in toks:
+            os_, oe = max(ts, row.start), min(te, seg_end)
+            if os_ < oe:
+                spans.append(f'<tspan fill="{c}">{escape(a.lines[row.line][os_:oe])}</tspan>')
+        base = y + pad + v_idx * lh + lh * 0.7
+        gutter = (
+            f'<text x="{x + pad:.1f}" y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" '
+            f'fill="{seen["muted"]}">{row.line + 1}</text>'
+            if row.first else ""
+        )
+        line = (f'{gutter}<text x="{x + pad + CODE_GUTTER * MONO * fs:.1f}" '
                 f'y="{base:.1f}" font-family="Geist Mono" font-size="{fs:.1f}" xml:space="preserve">{"".join(spans)}</text>')
-        if "strong" in ways and marked and marked[0] != r:  # the lines around the marked one, held back
+        if "strong" in ways and marked and marked[0] != row.line:  # the lines around the marked one, held back
             line = f'<g opacity="{1 - marked[1] * (1 - STRONG_TEXT):.3f}">{line}</g>'
         out.append(line)
     if "strong" in ways and look:  # a quiet panel: its words on down to STRONG_TEXT, the panel as without the way

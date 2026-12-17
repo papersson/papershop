@@ -2031,3 +2031,57 @@ def test_figure_redo_lints_answer_uses_same_previous_text_keys(monkeypatch, tmp_
             film.close()
 
     asyncio.run(run_check())
+
+
+def test_estimate_spoken_uses_voice_wpm_punctuation_and_reuses_elevenlabs_cache_offline(monkeypatch, tmp_path):
+    """`_estimate_spoken` scales with `voice.wpm`, word length, and punctuation pauses for uncached
+    sentences, and reuses exact timings from `elevenlabs_cache/` at zero API cost when present."""
+    spuds = words.parse_voice("elevenlabs:spuds")  # 123 wpm
+    jon = words.parse_voice("elevenlabs:jon")      # 144 wpm
+    s1 = story.Sentence(
+        "First, a short sentence.",
+        story.split_words("First, a short sentence."),
+        (), (), 0,
+    )
+    s2 = story.Sentence(
+        "Extraordinary configurations take noticeably longer to pronounce.",
+        story.split_words("Extraordinary configurations take noticeably longer to pronounce."),
+        (), (), 0,
+    )
+    ch = story.Chapter(1, ("b1",), (s1, s2))
+
+    # 1. Slower preset (spuds=123 wpm) yields longer duration than faster preset (jon=144 wpm);
+    #    longer words take longer than short words, and punctuation inserts a pause.
+    est_spuds = make._estimate_spoken(ch, voice=spuds)
+    est_jon = make._estimate_spoken(ch, voice=jon)
+    assert est_spuds[1].seconds > est_jon[1].seconds
+    assert (est_spuds[1].ends[0] - est_spuds[1].starts[0]) > (est_spuds[0].ends[1] - est_spuds[0].starts[1])
+    # Comma after "First," creates a pause before "a"
+    assert est_spuds[0].starts[1] - est_spuds[0].ends[0] >= 0.15
+
+    # 2. Cached sentence in `elevenlabs_cache/` (without `.cache/voice/*.npz`) is reused verbatim
+    #    with zero network requests, while uncached sentences still fall back to estimation.
+    film_dir = tmp_path / "el_est"
+    ecache = film_dir / "elevenlabs_cache"
+    ecache.mkdir(parents=True)
+    body = words.eleven_body(spuds, s1.text, None)
+    cf = ecache / f"{words.eleven_cache_key(spuds.voice_id, body)}.json"
+    reply = eleven_reply(s1.text)
+    cf.write_text(json.dumps(reply))
+
+    monkeypatch.setattr(words, "_eleven_post", lambda *a, **k: pytest.fail("must not call ElevenLabs API"))
+
+    async def check_cached():
+        film = make.Film(film_dir, spuds)
+        try:
+            mixed = make._estimate_spoken(ch, voice=spuds, speaker=film.speaker)
+            assert mixed[0].samples is not None  # came from elevenlabs_cache/
+            assert mixed[0].seconds == pytest.approx(max(0.4, 0.04 * len(s1.text)), abs=0.1)
+            assert mixed[1].samples is None      # uncached -> estimated without API call
+            assert mixed[1].seconds == pytest.approx(est_spuds[1].seconds, abs=1e-6)
+            assert film.speaker.paid == 0
+        finally:
+            film.close()
+
+    asyncio.run(check_cached())
+

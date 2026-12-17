@@ -848,6 +848,31 @@ def words_at(s: Screen, values: dict[str, tuple[str, float]], part: str) -> tupl
     return (x, y, advance(shown, size, family(shown), 500 if part in values else 400), size) if shown else None
 
 
+def slot_lines(s: Screen, values: dict[str, tuple[str, float]]) -> dict[str, list[str]]:
+    """The visible text lines `svg` draws in each slot of `s` at `values` (part -> (text, progress 0..1)),
+    after `_wrap()` / `fit()` ellipsis clipping and typing progress `u`. Shared by `svg` and `sync`."""
+    lay = laid(s)
+    defaults, held = _defaults(s), dict(s.holds)
+    said = {i.id: " ".join(i.extra) for _, items in s.columns for i in items if i.kind == "message"}
+    out: dict[str, list[str]] = {}
+    for part, (_, _, w, size, _) in lay.slots.items():
+        text, u = values.get(part, (defaults.get(part, ""), 1.0))
+        if part in said and text and text in said[part]:
+            continue  # a message already saying it: pointing at it is enough, the words are not written twice
+        font = family(text)
+        lines = _wrap(text, w, size, font) if part in held and fits(text, size, w) < len(text) else \
+            [fit(text, w, size, font)] if text else []
+        n = math.ceil(sum(map(len, lines)) * u)  # typed as it is said, line after line
+        shown_lines: list[str] = []
+        for line in lines:
+            if shown := line[:max(0, n)]:
+                shown_lines.append(shown)
+            n -= len(line)
+        if shown_lines:
+            out[part] = shown_lines
+    return out
+
+
 def svg(
     s: Screen,
     values: dict[str, tuple[str, float]],
@@ -855,6 +880,7 @@ def svg(
     rest: float = 1.0,
     veil: tuple[str, float, float] | None = None,
     patch: tuple[tuple[float, float, float, float, float], ...] = (),
+    hold_rest: Callable[[str], str] | None = None,
 ) -> str:
     """The window at its own size. values: part -> (text, how much of it is typed, 0..1); lit: the part
     or parts pointed at, drawn at full strength while the rest of the window is at `rest`. With `veil`
@@ -864,21 +890,15 @@ def svg(
     lit = (lit,) if isinstance(lit, str) else tuple(lit or ())
     lay = laid(s)
     p = PALETTES[s.app]
-    defaults, held = _defaults(s), dict(s.holds)
+    defaults = _defaults(s)
+    rendered = slot_lines(s, values)
     words = []
-    said = {i.id: " ".join(i.extra) for _, items in s.columns for i in items if i.kind == "message"}
-    for part, (x, y, w, size, colour) in lay.slots.items():
-        text, u = values.get(part, (defaults.get(part, ""), 1.0))
-        if part in said and text and text in said[part]:
-            continue  # a message already saying it: pointing at it is enough, the words are not written twice
+    for part, shown_lines in rendered.items():
+        x, y, _, size, colour = lay.slots[part]
+        text = values[part][0] if part in values else defaults.get(part, "")
         font = family(text)
-        lines = _wrap(text, w, size, font) if part in held and fits(text, size, w) < len(text) else \
-            [fit(text, w, size, font)] if text else []
-        n = math.ceil(sum(map(len, lines)) * u)  # typed as it is said, line after line
-        for r, line in enumerate(lines):
-            if shown := line[:max(0, n)]:
-                words.append((part, _text(x, y + r * (size + LEADING), shown, size, colour, 500 if part in values else 400, family=font)))
-            n -= len(line)
+        for r, shown in enumerate(shown_lines):
+            words.append((part, _text(x, y + r * (size + LEADING), shown, size, colour, 500 if part in values else 400, family=font)))
     def layer(which: Callable[[str], bool]) -> str:
         return "".join(g for part, g in lay.base if which(part)) + "".join(g for part, g in words if which(part))
     if veil:
@@ -892,4 +912,7 @@ def svg(
         return layer(lambda part: part not in lit) + cover(over_rest) + clear + layer(lambda part: part in lit) + cover(over_lit)
     if not lit or rest >= 0.999:
         return layer(lambda part: True)
-    return (f'<g opacity="{rest:.3f}">{layer(lambda part: part not in lit)}</g>' + layer(lambda part: part in lit))
+    rest_layer = layer(lambda part: part not in lit)
+    if hold_rest is not None:
+        rest_layer = hold_rest(rest_layer)
+    return (f'<g opacity="{rest:.3f}">{rest_layer}</g>' + layer(lambda part: part in lit))

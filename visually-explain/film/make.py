@@ -144,6 +144,7 @@ class Speaker:
         return words.load_cached_speech(
             text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
             previous_text=context if isinstance(context, str) else None,
+            eleven_cache=None if self.voice.is_local else self.f.root / "elevenlabs_cache",
             position=context if isinstance(context, tuple) else None,
         )
 
@@ -1117,19 +1118,65 @@ def _parse_meta_shortfalls(raw: object) -> tuple[stage.Shortfall, ...]:
     return tuple(out)
 
 
-def _estimate_spoken(ch: story.Chapter) -> list[words.Spoken]:
-    """Synthetic word timings for validating a candidate chapter before paying an external voice."""
+def _estimate_sentence(text: str, ws: Sequence[str], wpm: int) -> words.Spoken:
+    """Estimate word start/end times for one uncached sentence from `wpm`, word lengths, and punctuation pauses.
+
+    Calibrated against 59 cached ElevenLabs sentences (717 words): reduces median duration bias from -1.10 s
+    to -0.14 s and word-start MAE from 0.56 s to 0.37 s compared with fixed 0.35 s/word.
+    """
+    if not ws:
+        return words.Spoken(None, (), (), _n_samples=int(round(1.0 * words.RATE)))
+    base_step = 60.0 / max(60, wpm)
+    scale = base_step * 0.85
+    starts: list[float] = []
+    ends: list[float] = []
+    t_cur = 0.0
+    pos = 0
+    last_idx = len(ws) - 1
+    for idx, word in enumerate(ws):
+        at = text.find(word, pos)
+        if at == -1:
+            at = pos
+        end_at = at + len(word)
+        pos = end_at
+        after = text[end_at:end_at + 2]
+        weight = max(0.45, 0.35 + 0.13 * len(word))
+        pause = 0.0
+        if idx < last_idx:
+            if any(ch in after for ch in ".?!"):
+                pause = 0.35
+            elif any(ch in after for ch in ",;:—–"):
+                pause = 0.18
+        starts.append(t_cur)
+        t_cur += scale * weight
+        ends.append(t_cur)
+        t_cur += pause
+    dur = max(1.0, t_cur)
+    return words.Spoken(None, tuple(starts), tuple(ends), _n_samples=int(round(dur * words.RATE)))
+
+
+def _estimate_spoken(
+    ch: story.Chapter,
+    *,
+    voice: words.VoiceConfig | None = None,
+    speaker: Speaker | None = None,
+) -> list[words.Spoken]:
+    """Word timings for validating a candidate chapter without paying an external voice.
+
+    Reuses already-cached speech from `.cache/voice/` or `elevenlabs_cache/` at zero API cost when
+    `speaker` is provided, and estimates uncached sentences from the voice's measured WPM, word
+    lengths, and punctuation pauses.
+    """
+    eff_voice = voice if voice is not None else (speaker.voice if speaker is not None else words.LOCAL)
+    pairs = speaker.pairs(ch) if speaker is not None else [(s.text, None) for s in ch.sentences]
     out: list[words.Spoken] = []
-    for s in ch.sentences:
-        w = len(s.words)
-        step = 0.35
-        dur = max(1.0, w * step)
-        out.append(words.Spoken(
-            None,
-            tuple(i * step for i in range(w)),
-            tuple((i + 1) * step for i in range(w)),
-            _n_samples=int(round(dur * words.RATE)),
-        ))
+    for s, (text, ctx) in zip(ch.sentences, pairs):
+        if speaker is not None:
+            hit = speaker.cached(text, ctx)
+            if hit is not None:
+                out.append(hit)
+                continue
+        out.append(_estimate_sentence(s.text, s.words, eff_voice.wpm))
     return out
 
 
@@ -1210,7 +1257,7 @@ def _stage_prev_chapter(film: Film, plan: story.Plan, n: int) -> lint.Seen | Non
                 )
             else:
                 return None
-        prev_spoken_l = _estimate_spoken(prev_ch)
+        prev_spoken_l = _estimate_spoken(prev_ch, voice=film.voice, speaker=film.speaker)
         prev_tl = _stage_call(
             prev_ch, plan, prev_drawings_d, prev_spoken_l, cast.look(plan),
             text_min=film.text_min, allow_shortfall=True,
@@ -1311,7 +1358,7 @@ def _validate_candidate(
                     )
             spoken = [fut.result() for fut in say_futs]
         else:
-            spoken = _estimate_spoken(ch)
+            spoken = _estimate_spoken(ch, voice=film.voice, speaker=film.speaker)
         return drawings, spoken
 
     gather_fut = asyncio.run_coroutine_threadsafe(_gather(), loop)
@@ -1982,7 +2029,7 @@ async def _build_refused_chapter(
         drawings = {i: d for i, (_, d) in got.items()}
         if not film.voice.is_local:
             try:
-                est_spoken = _estimate_spoken(cand_ch)
+                est_spoken = _estimate_spoken(cand_ch, voice=film.voice, speaker=film.speaker)
                 await asyncio.to_thread(
                     _stage_call,
                     cand_ch, plan, dict(drawings), est_spoken, look, (), film.text_min,

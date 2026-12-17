@@ -1284,6 +1284,92 @@ def test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code() ->
     assert texts and all(x[5] >= 48.0 - 0.5 for x in texts)
 
 
+def test_stage_auto_wraps_long_code_lines_at_48_px_preserving_marks_tokens_and_overflow_refusal() -> None:
+    """Taste 8.3: long code lines auto-wrap at >= 48 px with hanging indent, gutter numbers only on first
+    visual rows, syntax colours preserved across wrapped strings/comments, underlines on every wrapped
+    row of a marked line, hard-wrap fallback for unbreakable tokens, and refusal on vertical overflow."""
+    # 1. Long indented lines with string literal + unbreakable token wrap cleanly at >= 48 px alone.
+    long_lines = (
+        'def summarize_entry(bucket_entries, target_key):',
+        '    label = "a long string literal that crosses the fifty-one column wrap boundary cleanly"',
+        '    return hash_token_' + 'x' * 55,
+    )
+    plan = story.Plan(
+        "t", "r", "x 1", "night",
+        {},
+        {"prog": story.Code("prog", "python", long_lines)},
+        (story.Head(1, "p", (), "o", "c"),),
+    )
+    ch = story.Chapter(1, ("one",), (
+        _sent("Type the wrapped code lines into the editor panel slowly and clearly now.", 0,
+              direction.Type(_inst("prog"), 1, 3, "1-3", cue=0)),
+        _sent("Mark the wrapped string line.", 0, direction.Mark(_inst("prog"), 2, "2", cue=0)),
+    ))
+    look = cast.look(plan)
+    tl = stage.stage(ch, plan, {}, [_speak(s) for s in ch.sentences], look, text_min=stage.FLOOR)
+    actor = next(a for a in tl.tracks if a.id == "prog")
+    assert actor.code_cols is not None
+    rows = stage._code_rows(actor.lines, actor.code_cols)
+    assert len(rows) > len(long_lines)
+    assert all(r.indent + (r.end - r.start) <= actor.code_cols for r in rows)
+    # Continuation rows of indented line 2 carry hanging indent > original 4-space indent
+    l2_rows = [r for r in rows if r.line == 1]
+    assert len(l2_rows) >= 2 and l2_rows[0].first and all(not r.first and r.indent > 4 for r in l2_rows[1:])
+    # Rendered still of mark sentence (all typed lines settled): all text >= 48 px, line numbers only 1/2/3,
+    # multiple underlines for line 2, and string colour preserved across wrapped rows.
+    st_tl, st_i = stage.still(tl, 1)
+    svg = stage.frame(st_tl, {}, st_i)
+    texts = lint.read(svg)[0]
+    assert texts and all(x[5] >= 48.0 - 0.5 for x in texts)
+    gutter_nums = [x[0] for x in texts if x[0].isdigit()]
+    assert gutter_nums == ["1", "2", "3"]
+    assert svg.count('data-mark="prog.2"') == len(l2_rows)
+    # Syntax colour of string literal (accent2) survives onto continuation row of line 2
+    import re as _re
+    panel = cast._mix(look.colours["paper"], look.colours["ink"], 0.05)
+    want_str_col = look.colours["accent2"] if cast._contrast(look.colours["accent2"], panel) >= stage.CODE_SEEN else look.colours["ink"]
+    assert 'boundary cleanly"' in svg
+    assert _re.search(rf'<tspan fill="{_re.escape(want_str_col)}">[^<]*boundary cleanly"</tspan>', svg)
+
+    # 2. Code beside a drawing wraps to fit its side share at 48 px instead of crowding the drawing.
+    plan_side = story.Plan(
+        "t", "r", "x 1", "paper",
+        {"card": story.Member("card", 'a card "key"', ("text",), ("plain",), "small")},
+        {"prog": story.Code("prog", "python", (
+            "def lookup_value(table, key):",
+            "    return table[hash(key) % 8]",
+        ))},
+        (story.Head(1, "p", (), "o", "c"),),
+    )
+    drawings_side = {"card": cast.parse_drawing(CARD_DRAWING, plan_side.cast["card"])}
+    ch_side = story.Chapter(1, ("one",), (
+        _sent("Show the card and code.", 0,
+              Pose(_inst("card"), PoseName("plain"), cue=0),
+              direction.Type(_inst("prog"), 1, 2, "1-2", cue=1)),
+    ))
+    tl_side = stage.stage(ch_side, plan_side, drawings_side, [_speak(ch_side.sentences[0])], LOOK, text_min=stage.FLOOR)
+    _assert_48px_sampled_frames(tl_side, drawings_side, "auto_wrap_code_beside_drawing")
+
+    # 3. Wrapping that still exceeds vertical height at 48 px refuses with unreadable_text.
+    too_tall = tuple(f"result_{i} = compute_long_expression_value(alpha_{i}, beta_{i})" for i in range(7))
+    plan_tall = story.Plan(
+        "t", "r", "x 1", "paper",
+        {},
+        {"prog": story.Code("prog", "python", too_tall)},
+        (story.Head(1, "p", (), "o", "c"),),
+    )
+    ch_tall = story.Chapter(1, ("one",), (
+        _sent("Type too many wrapped rows.", 0, direction.Type(_inst("prog"), 1, 7, "1-7", cue=0)),
+    ))
+    with pytest.raises(story.Refusal) as exc_tall:
+        stage.stage(ch_tall, plan_tall, {}, [_speak(ch_tall.sentences[0])], LOOK, text_min=stage.FLOOR)
+    assert exc_tall.value.id == "unreadable_text"
+
+    # 4. Legacy 34 px floor does not auto-wrap.
+    tl_legacy = stage.stage(ch, plan, {}, [_speak(s) for s in ch.sentences], look, text_min=stage.TEXT_MIN)
+    assert next(a for a in tl_legacy.tracks if a.id == "prog").code_cols is None
+
+
 def test_windows_keep_18_px_rule_even_in_48_px_film() -> None:
     plan_text = """\
 T Library loan
@@ -3743,8 +3829,8 @@ S Plum took two comparisons in one slot, and the other seven slots never saw it.
     for j, glyph in enumerate(glyphs):
         assert all(not _box_hits(glyph[1:5], other[1:5]) for other in glyphs[j + 1:]), near_texts
 
-    # gave-up-4 ch2 writer 1 repair (line 10): slot_4/slot_6 no longer collide; refused only for real
-    # overlap between table.slot_6 and lookup_code when both sit side by side in Beat 4
+    # gave-up-4 ch2 writer 1 repair (line 10): with code auto-wrapping, `lookup_code` wraps to fit
+    # its half beside `table` at 48 px, so `table.slot_6` and `lookup_code` no longer collide either.
     ch2_gu4_10_txt = """\
 B Slot four was easy.
 S Kiwi had slot four to itself, found in one jump.
@@ -3792,11 +3878,15 @@ S Plum sat behind fig in slot six, and the lookup found its 9 after two comparis
 """
     ch2_gu4_10 = story.parse_chapter(ch2_gu4_10_txt, plan_gu4, 2, text_min=stage.FLOOR)
     sp2_gu4_10 = [_speak(s) for s in ch2_gu4_10.sentences]
-    with pytest.raises(story.Refusal) as exc_gu10:
-        stage.stage(ch2_gu4_10, plan_gu4, drawings_gu4, sp2_gu4_10, lk_gu4, text_min=stage.FLOOR, allow_shortfall=True)
-    assert exc_gu10.value.id == "unreadable_text"
-    assert "table.slot_4" not in exc_gu10.value.reason
-    assert "`table.slot_6` and `lookup_code` overlap at 48 px" in exc_gu10.value.reason
+    tl2_gu4_10 = stage.stage(ch2_gu4_10, plan_gu4, drawings_gu4, sp2_gu4_10, lk_gu4, text_min=stage.FLOOR)
+    stage.check_timeline(tl2_gu4_10, ch2_gu4_10, plan_gu4, drawings_gu4, sp2_gu4_10, text=ch2_gu4_10_txt)
+    t_b4 = tl2_gu4_10.sentences[-1][1] - 0.05
+    b4_texts = lint.read(stage.frame(tl2_gu4_10, drawings_gu4, round(t_b4 * stage.FPS)))[0]
+    assert b4_texts and all(x[5] >= stage.FLOOR - 0.5 for x in b4_texts)
+    assert any(x[0] == "fig 2, plum 9" for x in b4_texts)
+    for idx_a, ta in enumerate(b4_texts):
+        for tb in b4_texts[idx_a + 1:]:
+            assert not _box_hits(ta[1:5], tb[1:5]), (ta, tb)
 
     # 3. Alternation across 3 wide values along the row: above -> below -> above
     ch_alt = story.Chapter(1, ("Three wide values alternate.",), (

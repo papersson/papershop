@@ -1253,7 +1253,16 @@ def _label_bg(
     return bg
 
 
-def _words(label: tuple[str, float, float, float, float], name: str, value: str, u: float, look: Look, on: str | None = None) -> str:
+def _words(
+    label: tuple[str, float, float, float, float],
+    name: str,
+    value: str,
+    u: float,
+    look: Look,
+    on: str | None = None,
+    name_scale: float = 1.0,
+    val_scale: float = 1.0,
+) -> str:
     """The name, and a value beside or under it, set as large as the label holds. The name eases between
     where it sits alone and where it sits with the value, so a value coming or going never makes it jump."""
     _, x, y, w, h = label
@@ -1281,7 +1290,7 @@ def _words(label: tuple[str, float, float, float, float], name: str, value: str,
         + f'>{text.replace("&", "&amp;").replace("<", "&lt;")}</text>')
     bg = on if on is not None and on.startswith("#") else _paint_bg(look.colours["paper"], on if on is not None and on != "" else "paper", look)
     ink, hot = _word_colours(bg, look)
-    return t(nx, ny, nf, name, ink) + (t(*b, value, hot, u) if b and u > 0 else "")  # on a recoloured mass: knocked out
+    return t(nx, ny, nf, name, ink, name_scale) + (t(*b, value, hot, u * val_scale) if b and u > 0 else "")  # on a recoloured mass: knocked out
 
 
 def _box_words(
@@ -1312,7 +1321,7 @@ def svg(
     drawing: Drawing,
     shifts: dict[str, Shift],
     look: Look,
-    words: tuple[str, str, float] | None = None,
+    words: tuple[str, str, float] | tuple[str, str, float, float, float] | None = None,
     part_texts: dict[str, tuple[float, float, float, float, str, float, str]] | None = None,
     hide_shapes: dict[str, frozenset[int]] | None = None,
     box_overrides: dict[str, tuple[tuple[int, tuple[float, float, float, float]], ...]] | None = None,
@@ -1327,7 +1336,9 @@ def svg(
         ov = box_overrides.get(pid, ()) if box_overrides is not None else ()
         body = PLACE.sub(lambda m: part(m[1], fill), _hand(drawing, pid, look, fill, skip, ov))
         if words and drawing.label and drawing.label[0] == pid:
-            body += _words(drawing.label, *words, look, _label_bg(drawing, shifts, look, hide_shapes))
+            w_name, w_val, w_u = words[0], words[1], words[2]
+            w_ns, w_vs = (words[3], words[4]) if len(words) == 5 else (1.0, 1.0)
+            body += _words(drawing.label, w_name, w_val, w_u, look, _label_bg(drawing, shifts, look, hide_shapes), w_ns, w_vs)
         if part_texts is not None and pid in part_texts:
             bx, by, bw, bh, ptext, pop, bfill = part_texts[pid]
             body += _box_words((bx, by, bw, bh), ptext, pop, look, bfill, fill)

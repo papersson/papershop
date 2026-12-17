@@ -1442,6 +1442,7 @@ def local_text(text: str, keep: Path, local_cache: Path | None = None, *, positi
 
 def cached_tokens(text: str, keep: Path, *, voice: VoiceConfig | None = None,
                   previous_text: str | None = None, local_cache: Path | None = None,
+                  eleven_cache: Path | None = None,
                   position: Position | None = None) -> tuple[np.ndarray, list[tuple[str, float, float]]] | None:
     """Finished sentence audio and individual token times, before alignment to story cues."""
     local = voice is None or voice.is_local
@@ -1450,15 +1451,24 @@ def cached_tokens(text: str, keep: Path, *, voice: VoiceConfig | None = None,
     if cached is None:
         key = raw_key(spoken, voice=voice, previous_text=previous_text)
         cached = _read_voice_cache_readonly(keep / f"{key[:40]}.npz")
+    if cached is None and voice is not None and not voice.is_local:
+        cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
+        cf = cache_dir / f"{eleven_cache_key(voice.voice_id, eleven_body(voice, text, previous_text))}.json"
+        if cf.is_file():
+            try:
+                cached = _read_eleven_cache(text, cf)
+            except VoiceError:
+                cached = None
     return finish(*cached) if cached is not None else None
 
 
 def load_cached_speech(text: str, words: tuple[str, ...], keep: Path, *,
                        voice: VoiceConfig | None = None, previous_text: str | None = None,
-                       local_cache: Path | None = None, position: Position | None = None) -> Spoken | None:
+                       local_cache: Path | None = None, eleven_cache: Path | None = None,
+                       position: Position | None = None) -> Spoken | None:
     """Read-only lookup of a cached Spoken sentence: speaks nothing, writes nothing, deletes nothing."""
     cached = cached_tokens(text, keep, voice=voice, previous_text=previous_text,
-                           local_cache=local_cache, position=position)
+                           local_cache=local_cache, eleven_cache=eleven_cache, position=position)
     if cached is None:
         return None
     samples, tokens = cached
