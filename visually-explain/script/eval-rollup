@@ -1,0 +1,1608 @@
+#!/usr/bin/env python3
+"""Roll up visually-explain film telemetry and calibrate LLM judges against human notes.
+
+Stdlib-only CLI that scans film run directories (or trees of film folders) and reads
+existing on-disk artifacts:
+  - attempts.jsonl, polish.jsonl, qc.jsonl, faults.txt
+  - final/rounds.md (or rounds.md), pick.md / final/pick.md, prediction.md
+  - final/teach-back.md (or teach-back.md), final/his-notes.json (or his-notes.json)
+  - final/roundN/notes.md (or roundN/notes.md / notes.md)
+  - verifier result.json
+  - eval-verdicts.jsonl (discovered in roots or passed via --ledger)
+
+Outputs a compact Markdown report and optional per-film JSONL + calibration JSONL.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
+import json
+import math
+import os
+from pathlib import Path
+import random
+import re
+import sys
+
+PROMOTION_FILM_THRESHOLD = 3
+OVERLAP_WINDOW_SECONDS = 2.0
+DEFAULT_BOOTSTRAP_DRAWS = 1000
+DEFAULT_BOOTSTRAP_SEED = 20261217
+
+RUN_MARKERS: frozenset[str] = frozenset({
+    "attempts.jsonl",
+    "polish.jsonl",
+    "qc.jsonl",
+    "faults.txt",
+    "result.json",
+    "pick.md",
+    "prediction.md",
+    "his-notes.json",
+    "rounds.md",
+    "teach-back.md",
+})
+
+_ROUND_DIR_RE = re.compile(r"^round([1-9]\d{0,5})$")
+_STAMP_RE = re.compile(r"(\d{1,4}):([0-5]\d(?:\.\d+)?)(?:\s*[-–—]\s*(\d{1,4}):([0-5]\d(?:\.\d+)?))?")
+_CITATION_RE = re.compile(r"\[\s*(TASTE\s+[^\]\s]+|GLOSSARY\s+[^\]\s]+|Premise|His\s+note)\s*\]", re.I)
+_SEVERITY_RE = re.compile(r"\[\s*(blocker|minor)\s*\]", re.I)
+_FAULT_LINE_RE = re.compile(
+    r"^ch(\d+)\s+s(\d+)\s+(\d+(?:\.\d+)?)s\s+(\S+)\s+(sure|likely)\s*:(.*)$",
+    re.I,
+)
+_ROUND_ROW_RE = re.compile(r"^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$")
+
+
+@dataclass(frozen=True)
+class BootstrapCI:
+    low: float | None
+    high: float | None
+    valid_draws: int
+    total_draws: int
+
+
+@dataclass(frozen=True)
+class CalibrationMetrics:
+    judge: str
+    n_pairs: int
+    tp: int  # human=Pass, judge=Pass
+    fn: int  # human=Pass, judge=Fail (false alarm)
+    tn: int  # human=Fail, judge=Fail (caught defect)
+    fp: int  # human=Fail, judge=Pass (missed defect)
+    raw_pass_rate: float | None
+    tpr: float | None  # P(judge=Pass | human=Pass)
+    tnr: float | None  # P(judge=Fail | human=Fail) = defect recall
+    rogan_gladen: float | None
+    rogan_gladen_note: str
+    kappa: float | None
+    kappa_note: str
+    tpr_ci: BootstrapCI
+    tnr_ci: BootstrapCI
+    rogan_gladen_ci: BootstrapCI
+    kappa_ci: BootstrapCI
+    small_sample_warning: bool
+
+
+@dataclass(frozen=True)
+class OverlapMatch:
+    film: str
+    judge: str
+    human_fixes: int
+    matched_fixes: int
+    recall: float | None
+    judge_flags: int
+    matched_judge_flags: int
+    unmatched_judge_flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class JudgeFlag:
+    source: str  # "director" or "qc"
+    chapter: int | None
+    sentence: int | None
+    start: float | None
+    end: float | None
+    tag: str
+    sure: bool
+    text: str
+
+
+@dataclass(frozen=True)
+class HumanFix:
+    note_id: str
+    sentence_ids: tuple[str, ...]
+    start: float | None
+    end: float | None
+    term_ids: tuple[str, ...]
+    text: str
+
+
+@dataclass(frozen=True)
+class DirectorAuditTap:
+    note_id: str
+    verdict: str  # "real_catch" | "minor_nit" | "false_alarm"
+    quote: str
+    start: float | None
+
+
+@dataclass(frozen=True)
+class VerdictRecord:
+    film: str
+    cut: int
+    git_sha: str
+    send_verdict: str  # "send" | "no_send" | ""
+    ab_vs_prev: str  # "better" | "same" | "worse" | ""
+    fix_count: int
+    term_ids: tuple[str, ...]
+    director_audit: tuple[tuple[str, str], ...] = ()
+    timestamp: str = ""
+
+
+@dataclass
+class FilmTelemetry:
+    film_id: str
+    path: str
+    attempts_total: int = 0
+    attempts_accepted: int = 0
+    attempts_retries: int = 0
+    refusal_counts: dict[str, int] = field(default_factory=dict)
+    polish_total: int = 0
+    polish_kept: int = 0
+    qc_rounds: int = 0
+    qc_kept: int = 0
+    qc_faults_total: int = 0
+    qc_faults_sure: int = 0
+    qc_categories: dict[str, int] = field(default_factory=dict)
+    director_rounds_total: int = 0
+    director_rounds_kept: int = 0
+    director_rounds_rejected: int = 0
+    director_rounds_failed: int = 0
+    patrik_rounds_total: int = 0
+    director_notes_total: int = 0
+    director_blockers: int = 0
+    director_minors: int = 0
+    director_untagged: int = 0
+    citations: dict[str, int] = field(default_factory=dict)
+    glossary_citations: dict[str, int] = field(default_factory=dict)
+    taste_citations: dict[str, int] = field(default_factory=dict)
+    picks_total: int = 0
+    picks_predicted: int = 0
+    picks_matched: int = 0
+    prediction_judge: str = ""
+    teachback_present: bool = False
+    teachback_status: str = ""  # "pass" | "gap" | "legacy" | ""
+    teachback_gaps: int = 0
+    verifier_present: bool = False
+    verifier_passed: bool = False
+    verifier_judged: bool = False
+    verifier_time_to_film: float | None = None
+    verifier_failed_checks: list[str] = field(default_factory=list)
+    his_notes_present: bool = False
+    cut_id: int = 1
+    send_verdict: str = ""  # "send" | "no_send" | ""
+    ab_vs_prev: str = ""  # "better" | "same" | "worse" | ""
+    human_fix_count: int = 0
+    human_term_ids: list[str] = field(default_factory=list)
+    malformed_lines: int = 0
+    # Internal fields excluded from JSONL summary
+    human_fixes: list[HumanFix] = field(default_factory=list, repr=False)
+    director_flags: list[JudgeFlag] = field(default_factory=list, repr=False)
+    qc_flags: list[JudgeFlag] = field(default_factory=list, repr=False)
+    qc_clean_units: list[tuple[int, int]] = field(default_factory=list, repr=False)
+    timeline_sentences: list[tuple[str, int, float, float]] = field(default_factory=list, repr=False)
+    director_audits: list[DirectorAuditTap] = field(default_factory=list, repr=False)
+
+    def to_summary_dict(self) -> dict[str, object]:
+        return {
+            "film_id": self.film_id,
+            "path": self.path,
+            "attempts_total": self.attempts_total,
+            "attempts_accepted": self.attempts_accepted,
+            "attempts_retries": self.attempts_retries,
+            "refusal_counts": dict(self.refusal_counts),
+            "polish_total": self.polish_total,
+            "polish_kept": self.polish_kept,
+            "qc_rounds": self.qc_rounds,
+            "qc_kept": self.qc_kept,
+            "qc_faults_total": self.qc_faults_total,
+            "qc_faults_sure": self.qc_faults_sure,
+            "qc_categories": dict(self.qc_categories),
+            "director_rounds_total": self.director_rounds_total,
+            "director_rounds_kept": self.director_rounds_kept,
+            "director_rounds_rejected": self.director_rounds_rejected,
+            "director_rounds_failed": self.director_rounds_failed,
+            "patrik_rounds_total": self.patrik_rounds_total,
+            "director_notes_total": self.director_notes_total,
+            "director_blockers": self.director_blockers,
+            "director_minors": self.director_minors,
+            "director_untagged": self.director_untagged,
+            "citations": dict(self.citations),
+            "picks_total": self.picks_total,
+            "picks_predicted": self.picks_predicted,
+            "picks_matched": self.picks_matched,
+            "prediction_judge": self.prediction_judge,
+            "teachback_present": self.teachback_present,
+            "teachback_status": self.teachback_status,
+            "teachback_gaps": self.teachback_gaps,
+            "verifier_present": self.verifier_present,
+            "verifier_passed": self.verifier_passed,
+            "verifier_judged": self.verifier_judged,
+            "verifier_time_to_film": self.verifier_time_to_film,
+            "verifier_failed_checks": list(self.verifier_failed_checks),
+            "his_notes_present": self.his_notes_present,
+            "send_verdict": self.send_verdict,
+            "ab_vs_prev": self.ab_vs_prev,
+            "human_fix_count": self.human_fix_count,
+            "human_term_ids": list(self.human_term_ids),
+            "malformed_lines": self.malformed_lines,
+        }
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _read_jsonl(path: Path) -> tuple[list[dict[str, object]], int]:
+    rows: list[dict[str, object]] = []
+    malformed = 0
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return rows, 0
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            parsed: object = json.loads(stripped)
+        except json.JSONDecodeError:
+            malformed += 1
+            continue
+        if isinstance(parsed, dict):
+            rows.append({str(k): v for k, v in parsed.items()})
+        else:
+            malformed += 1
+    return rows, malformed
+
+
+def _as_float(val: object) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+        return float(val)
+    return None
+
+
+def _as_int(val: object) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return val
+    return None
+
+
+def _as_str(val: object) -> str:
+    return val if isinstance(val, str) else ""
+
+
+def _as_dict(val: object) -> dict[str, object]:
+    if isinstance(val, dict):
+        return {str(k): v for k, v in val.items()}
+    return {}
+
+
+def _as_list(val: object) -> list[object]:
+    return list(val) if isinstance(val, list) else []
+
+
+def _parse_notes_items(text: str) -> list[str]:
+    """Tolerantly extract numbered note items from a director notes.md file."""
+    lines = text.splitlines()
+    if not lines:
+        return []
+    items: list[str] = []
+    in_notes = False
+    head = re.fullmatch(r"Notes:\s*(\d+)\s*", lines[0].strip())
+    if head is not None:
+        if int(head.group(1)) == 0:
+            return []
+        in_notes = True
+        body_lines = lines[1:]
+    else:
+        body_lines = lines
+    for line in body_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = re.match(r"^\d+\.\s+(.+)$", stripped)
+        if m is not None:
+            items.append(m.group(1).strip())
+            in_notes = True
+        elif in_notes and items and line[:1] in (" ", "\t"):
+            items[-1] += " " + stripped
+    return items
+
+
+def _parse_timestamp_span(text: str) -> tuple[float | None, float | None]:
+    m = _STAMP_RE.search(text)
+    if m is None:
+        return None, None
+    start = 60 * int(m.group(1)) + float(m.group(2))
+    if m.group(3) is not None and m.group(4) is not None:
+        end = 60 * int(m.group(3)) + float(m.group(4))
+        return start, max(start, end)
+    return start, start
+
+
+def _normalize_send_verdict(text: str) -> str:
+    low = " ".join(text.lower().split())
+    if low in ("send", "i would send it"):
+        return "send"
+    if low in ("no_send", "no-send", "i would not send it"):
+        return "no_send"
+    return ""
+
+
+def _normalize_ab(text: str) -> str:
+    low = " ".join(text.lower().split())
+    if low in ("better", "same", "worse"):
+        return low
+    for token in ("better", "same", "worse"):
+        if low.endswith(token):
+            return token
+    return ""
+
+
+def _normalize_audit_verdict(text: str) -> str:
+    low = " ".join(text.lower().split())
+    if low in ("real catch", "real_catch", "real"):
+        return "real_catch"
+    if low in ("minor nit", "minor_nit", "nit"):
+        return "minor_nit"
+    if low in ("false alarm", "false_alarm", "false"):
+        return "false_alarm"
+    return ""
+
+
+def _is_director_loop_root(directory: Path) -> bool:
+    final_dir = directory / "final"
+    if not final_dir.is_dir():
+        return False
+    for name in ("rounds.md", "final.txt", "teach-back.md", "his-notes.json", "pick.md"):
+        if (final_dir / name).is_file():
+            return True
+    try:
+        for child in final_dir.iterdir():
+            if child.is_dir() and _ROUND_DIR_RE.match(child.name):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+SKIP_DIRS: frozenset[str] = frozenset({
+    ".git",
+    ".venv",
+    ".cache",
+    ".pytest_cache",
+    ".failed",
+    ".keep",
+    "__pycache__",
+    "node_modules",
+    "reference",
+    "kokoro_cache",
+    "elevenlabs_cache",
+    "frames",
+    "stills",
+    "shots",
+    "thumbs",
+    "work",
+    "target",
+})
+
+
+def discover_run_dirs(
+    roots: Sequence[Path],
+    *,
+    follow_symlinks: bool = False,
+) -> tuple[list[Path], list[Path]]:
+    """Return `(film_run_dirs, verdict_ledger_paths)` without double-counting nested `final/`."""
+    run_dirs: list[Path] = []
+    ledgers: list[Path] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    seen_ledgers: set[Path] = set()
+
+    def walk(current: Path) -> None:
+        try:
+            st = os.stat(current)
+        except OSError:
+            return
+        inode = (st.st_dev, st.st_ino)
+        if inode in seen_inodes:
+            return
+        seen_inodes.add(inode)
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+
+        file_names: set[str] = set()
+        subdirs: list[os.DirEntry[str]] = []
+        for entry in entries:
+            name = entry.name
+            if name == "eval-verdicts.jsonl":
+                try:
+                    if entry.is_file():
+                        lreal = Path(entry.path).resolve()
+                        if lreal not in seen_ledgers:
+                            seen_ledgers.add(lreal)
+                            ledgers.append(Path(entry.path))
+                except OSError:
+                    pass
+            try:
+                is_dir = entry.is_dir(follow_symlinks=follow_symlinks)
+            except OSError:
+                continue
+            if is_dir:
+                subdirs.append(entry)
+            else:
+                file_names.add(name)
+
+        if _is_director_loop_root(current):
+            run_dirs.append(current)
+            return
+
+        is_verifier_run = "result.json" in file_names
+        has_marker = bool(file_names & RUN_MARKERS)
+        if has_marker:
+            run_dirs.append(current)
+            if is_verifier_run:
+                return
+
+        for entry in subdirs:
+            name = entry.name
+            if name in SKIP_DIRS:
+                continue
+            if has_marker and name in ("final", "out", "review", "teach-back", "previous", "judging"):
+                continue
+            if has_marker and (_ROUND_DIR_RE.match(name) or name.startswith(("copy-", "first-", "sketch-"))):
+                continue
+            walk(Path(entry.path))
+
+    for root in roots:
+        if root.is_file() and root.name == "eval-verdicts.jsonl":
+            lreal = root.resolve()
+            if lreal not in seen_ledgers:
+                seen_ledgers.add(lreal)
+                ledgers.append(root)
+        elif root.is_dir():
+            walk(root)
+    return run_dirs, ledgers
+
+
+def _load_timeline_sentences(run_dir: Path) -> list[tuple[str, int, float, float]]:
+    """Return `(sentence_id, 1-based number, start, end)` from review/timeline.json or film.json."""
+    tl_path = run_dir / "review" / "timeline.json"
+    if tl_path.is_file():
+        try:
+            raw = json.loads(_read_text(tl_path))
+            if isinstance(raw, dict):
+                cuts = _as_list(raw.get("cuts"))
+                current_id = _as_int(raw.get("current"))
+                chosen = None
+                for c in cuts:
+                    cd = _as_dict(c)
+                    if _as_int(cd.get("id")) == current_id:
+                        chosen = cd
+                        break
+                if chosen is None and cuts:
+                    chosen = _as_dict(cuts[-1])
+                if chosen is not None:
+                    out: list[tuple[str, int, float, float]] = []
+                    for idx, s in enumerate(_as_list(chosen.get("sentences")), start=1):
+                        sd = _as_dict(s)
+                        start = _as_float(sd.get("start"))
+                        end = _as_float(sd.get("end"))
+                        sid = _as_str(sd.get("id")) or f"s{idx}"
+                        num = _as_int(sd.get("number")) or idx
+                        if start is not None and end is not None:
+                            out.append((sid, num, start, end))
+                    if out:
+                        return out
+        except json.JSONDecodeError:
+            pass
+    for candidate in (run_dir / "film.json", run_dir / "out" / "film.json"):
+        if candidate.is_file():
+            try:
+                raw = json.loads(_read_text(candidate))
+                if isinstance(raw, dict):
+                    out = []
+                    for idx, s in enumerate(_as_list(raw.get("sentences")), start=1):
+                        sd = _as_dict(s)
+                        start = _as_float(sd.get("start"))
+                        end = _as_float(sd.get("end"))
+                        if start is not None and end is not None:
+                            out.append((f"s{idx}", idx, start, end))
+                    if out:
+                        return out
+            except json.JSONDecodeError:
+                pass
+    return []
+
+
+def _parse_attempts(path: Path, tel: FilmTelemetry) -> None:
+    rows, bad = _read_jsonl(path)
+    tel.malformed_lines += bad
+    for row in rows:
+        tel.attempts_total += 1
+        if row.get("accepted") is True:
+            tel.attempts_accepted += 1
+        attempt_num = _as_int(row.get("attempt"))
+        if (attempt_num is not None and attempt_num > 1) or row.get("repair") is True:
+            tel.attempts_retries += 1
+        for ref in _as_list(row.get("refusals")):
+            rd = _as_dict(ref)
+            rid = _as_str(rd.get("id")).strip()
+            if rid:
+                tel.refusal_counts[rid] = tel.refusal_counts.get(rid, 0) + 1
+
+
+def _parse_polish(path: Path, tel: FilmTelemetry) -> None:
+    rows, bad = _read_jsonl(path)
+    tel.malformed_lines += bad
+    for row in rows:
+        tel.polish_total += 1
+        if row.get("kept") is True:
+            tel.polish_kept += 1
+        for ref in _as_list(row.get("refusals")):
+            rd = _as_dict(ref)
+            rid = _as_str(rd.get("id")).strip()
+            if rid:
+                tel.refusal_counts[rid] = tel.refusal_counts.get(rid, 0) + 1
+
+
+def _parse_qc(path: Path, tel: FilmTelemetry) -> None:
+    rows, bad = _read_jsonl(path)
+    tel.malformed_lines += bad
+    for row in rows:
+        tel.qc_rounds += 1
+        if row.get("kept") is True:
+            tel.qc_kept += 1
+        chapter = _as_int(row.get("chapter"))
+        for clean_s in _as_list(row.get("clean")):
+            cs = _as_int(clean_s)
+            if chapter is not None and cs is not None:
+                tel.qc_clean_units.append((chapter, cs))
+        for fault in _as_list(row.get("faults")):
+            fd = _as_dict(fault)
+            tel.qc_faults_total += 1
+            sure = fd.get("sure") is True
+            if sure:
+                tel.qc_faults_sure += 1
+            cat = _as_str(fd.get("category")).strip()
+            if cat:
+                tel.qc_categories[cat] = tel.qc_categories.get(cat, 0) + 1
+            f_ch = _as_int(fd.get("chapter")) or chapter
+            f_s = _as_int(fd.get("sentence"))
+            f_t = _as_float(fd.get("time"))
+            f_what = _as_str(fd.get("what")) or _as_str(fd.get("note"))
+            tel.qc_flags.append(JudgeFlag(
+                source="qc",
+                chapter=f_ch,
+                sentence=f_s,
+                start=f_t,
+                end=f_t,
+                tag=cat or "unknown",
+                sure=sure,
+                text=f_what,
+            ))
+
+
+def _parse_faults_txt(path: Path, tel: FilmTelemetry) -> None:
+    if tel.qc_flags:
+        return  # qc.jsonl already carries the structured superset
+    for line in _read_text(path).splitlines():
+        m = _FAULT_LINE_RE.match(line.strip())
+        if m is None:
+            continue
+        ch = int(m.group(1))
+        sent = int(m.group(2))
+        t = float(m.group(3))
+        cat = m.group(4).strip()
+        sure = m.group(5).lower() == "sure"
+        what = m.group(6).strip()
+        tel.qc_faults_total += 1
+        if sure:
+            tel.qc_faults_sure += 1
+        tel.qc_categories[cat] = tel.qc_categories.get(cat, 0) + 1
+        tel.qc_flags.append(JudgeFlag(
+            source="qc", chapter=ch, sentence=sent, start=t, end=t, tag=cat, sure=sure, text=what,
+        ))
+
+
+def _parse_rounds_md(path: Path, tel: FilmTelemetry) -> None:
+    for line in _read_text(path).splitlines():
+        m = _ROUND_ROW_RE.match(line.strip())
+        if m is None:
+            continue
+        whose = m.group(2).strip().lower()
+        outcome = m.group(4).strip().lower()
+        if whose == "patrik":
+            tel.patrik_rounds_total += 1
+        elif whose == "director":
+            tel.director_rounds_total += 1
+            if "not better" in outcome:
+                tel.director_rounds_rejected += 1
+            elif "failed" in outcome or "no sheet" in outcome:
+                tel.director_rounds_failed += 1
+            else:
+                tel.director_rounds_kept += 1
+
+
+def _parse_pick_md(path: Path, tel: FilmTelemetry) -> None:
+    cur_pick = ""
+    cur_pred = ""
+    cur_matched = ""
+
+    def flush() -> None:
+        nonlocal cur_pick, cur_pred, cur_matched
+        if not cur_pick:
+            return
+        tel.picks_total += 1
+        if cur_pred and cur_pred != "none":
+            tel.picks_predicted += 1
+            if cur_matched == "yes" or cur_pred == cur_pick:
+                tel.picks_matched += 1
+        cur_pick = ""
+        cur_pred = ""
+        cur_matched = ""
+
+    for line in _read_text(path).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            flush()
+            continue
+        pm = re.match(r"^Pick:\s*([abc])\b", stripped, re.I)
+        if pm is not None:
+            flush()
+            cur_pick = pm.group(1).lower()
+            continue
+        pr = re.match(r"^Predicted:\s*(\S+)", stripped, re.I)
+        if pr is not None:
+            cur_pred = pr.group(1).lower()
+            continue
+        mm = re.match(r"^Matched:\s*(\S+)", stripped, re.I)
+        if mm is not None:
+            cur_matched = mm.group(1).lower()
+    flush()
+
+
+def _parse_prediction_md(path: Path, tel: FilmTelemetry) -> None:
+    for line in _read_text(path).splitlines():
+        m = re.match(r"^Judge:\s*(\S+)", line.strip(), re.I)
+        if m is not None:
+            tel.prediction_judge = m.group(1).lower()
+            break
+
+
+def _parse_teachback_md(path: Path, tel: FilmTelemetry) -> None:
+    text = _read_text(path)
+    if not text.strip():
+        return
+    tel.teachback_present = True
+    status_m = re.search(r"(?im)^Status:\s*(pass|gap)\b", text)
+    gaps = re.findall(r"(?im)^GAP:\s*\S+", text)
+    tel.teachback_gaps = len(gaps)
+    if status_m is not None:
+        tel.teachback_status = status_m.group(1).lower()
+    elif gaps:
+        tel.teachback_status = "gap"
+    else:
+        tel.teachback_status = "legacy"
+
+
+def _parse_director_notes(path: Path, tel: FilmTelemetry) -> None:
+    items = _parse_notes_items(_read_text(path))
+    for item in items:
+        tel.director_notes_total += 1
+        sev = _SEVERITY_RE.search(item)
+        if sev is not None:
+            if sev.group(1).lower() == "blocker":
+                tel.director_blockers += 1
+            else:
+                tel.director_minors += 1
+        else:
+            tel.director_untagged += 1
+        cited_tag = ""
+        for cm in _CITATION_RE.finditer(item):
+            raw_cite = " ".join(cm.group(1).split())
+            low = raw_cite.lower()
+            if low.startswith("taste "):
+                tid = raw_cite.split(None, 1)[1]
+                tel.citations["[TASTE]"] = tel.citations.get("[TASTE]", 0) + 1
+                tel.taste_citations[tid] = tel.taste_citations.get(tid, 0) + 1
+                if not cited_tag:
+                    cited_tag = f"TASTE {tid}"
+            elif low.startswith("glossary "):
+                gid = raw_cite.split(None, 1)[1].lower()
+                tel.citations["[GLOSSARY]"] = tel.citations.get("[GLOSSARY]", 0) + 1
+                tel.glossary_citations[gid] = tel.glossary_citations.get(gid, 0) + 1
+                if not cited_tag:
+                    cited_tag = gid
+            elif low == "premise":
+                tel.citations["[Premise]"] = tel.citations.get("[Premise]", 0) + 1
+                if not cited_tag:
+                    cited_tag = "Premise"
+            elif low == "his note":
+                tel.citations["[His note]"] = tel.citations.get("[His note]", 0) + 1
+                if not cited_tag:
+                    cited_tag = "His note"
+        start, end = _parse_timestamp_span(item)
+        tel.director_flags.append(JudgeFlag(
+            source="director",
+            chapter=None,
+            sentence=None,
+            start=start,
+            end=end,
+            tag=cited_tag or "director",
+            sure=True,
+            text=item,
+        ))
+
+
+def _parse_his_notes_json(path: Path, tel: FilmTelemetry) -> None:
+    try:
+        raw: object = json.loads(_read_text(path))
+    except json.JSONDecodeError:
+        tel.malformed_lines += 1
+        return
+    if not isinstance(raw, dict):
+        return
+    tel.his_notes_present = True
+    notes = _as_list(raw.get("notes"))
+    for entry in notes:
+        nd = _as_dict(entry)
+        if _as_str(nd.get("type")) == "round":
+            continue
+        anchor_top = _as_dict(nd.get("anchor"))
+        cut_val = _as_int(anchor_top.get("cut"))
+        if cut_val is not None and cut_val > 0:
+            tel.cut_id = cut_val
+        intent = _as_str(nd.get("intent")).lower()
+        text = _as_str(nd.get("text"))
+        term_ids = tuple(_as_str(t) for t in _as_list(nd.get("term_ids")) if _as_str(t))
+        if intent == "verdict":
+            v = _normalize_send_verdict(text)
+            if v:
+                tel.send_verdict = v
+            continue
+        if intent == "ab":
+            ab = _normalize_ab(text)
+            if ab:
+                tel.ab_vs_prev = ab
+            continue
+        if intent == "director_audit":
+            av = _normalize_audit_verdict(text)
+            anchor = _as_dict(nd.get("anchor"))
+            if av:
+                tel.director_audits.append(DirectorAuditTap(
+                    note_id=_as_str(nd.get("id")),
+                    verdict=av,
+                    quote=_as_str(anchor.get("quote")),
+                    start=_as_float(anchor.get("start")),
+                ))
+            continue
+        if intent == "fix":
+            tel.human_fix_count += 1
+            tel.human_term_ids.extend(term_ids)
+            placement = _as_dict(nd.get("placement"))
+            anchor = _as_dict(nd.get("anchor"))
+            sids_raw = placement.get("sentence_ids") or anchor.get("sentence_ids")
+            sids_list = [_as_str(x) for x in _as_list(sids_raw) if _as_str(x)]
+            if not sids_list:
+                single = _as_str(anchor.get("sentence_id"))
+                if single:
+                    sids_list = [single]
+            start = _as_float(placement.get("start"))
+            if start is None:
+                start = _as_float(anchor.get("start"))
+            end = _as_float(placement.get("end"))
+            if end is None:
+                end = _as_float(anchor.get("end"))
+            tel.human_fixes.append(HumanFix(
+                note_id=_as_str(nd.get("id")),
+                sentence_ids=tuple(sids_list),
+                start=start,
+                end=end if end is not None else start,
+                term_ids=term_ids,
+                text=text,
+            ))
+
+
+def _parse_verifier_result(path: Path, tel: FilmTelemetry) -> None:
+    try:
+        raw: object = json.loads(_read_text(path))
+    except json.JSONDecodeError:
+        tel.malformed_lines += 1
+        return
+    if not isinstance(raw, dict):
+        return
+    tel.verifier_present = True
+    tel.verifier_judged = raw.get("judged") is True
+    tel.verifier_time_to_film = _as_float(raw.get("time_to_film"))
+    failure = raw.get("failure")
+    checks = _as_list(raw.get("checks"))
+    judges = _as_list(raw.get("judges"))
+    all_results = [*checks, *judges]
+    failed_names: list[str] = []
+    for item in all_results:
+        item_d = _as_dict(item)
+        if item_d.get("passed") is not True:
+            name = _as_str(item_d.get("check")) or _as_str(item_d.get("name")) or "unknown"
+            failed_names.append(name)
+    tel.verifier_failed_checks = failed_names
+    tel.verifier_passed = failure is None and bool(all_results) and not failed_names
+
+
+def collect_film(run_dir: Path, base_root: Path) -> FilmTelemetry:
+    try:
+        rel = str(run_dir.resolve().relative_to(base_root.resolve()))
+    except ValueError:
+        rel = run_dir.name
+    film_id = rel if rel and rel != "." else run_dir.name
+    tel = FilmTelemetry(film_id=film_id, path=str(run_dir))
+    tel.timeline_sentences = _load_timeline_sentences(run_dir)
+
+    # Attempts / polish / qc / faults (at root or inside out/ for verifier runs)
+    for sub in (run_dir, run_dir / "out"):
+        if (sub / "attempts.jsonl").is_file():
+            _parse_attempts(sub / "attempts.jsonl", tel)
+        if (sub / "polish.jsonl").is_file():
+            _parse_polish(sub / "polish.jsonl", tel)
+        if (sub / "qc.jsonl").is_file():
+            _parse_qc(sub / "qc.jsonl", tel)
+        if (sub / "faults.txt").is_file():
+            _parse_faults_txt(sub / "faults.txt", tel)
+
+    if (run_dir / "result.json").is_file():
+        _parse_verifier_result(run_dir / "result.json", tel)
+
+    for candidate in (run_dir / "final" / "rounds.md", run_dir / "rounds.md"):
+        if candidate.is_file():
+            _parse_rounds_md(candidate, tel)
+            break
+
+    for candidate in (run_dir / "final" / "pick.md", run_dir / "pick.md"):
+        if candidate.is_file():
+            _parse_pick_md(candidate, tel)
+            break
+
+    for candidate in (run_dir / "prediction.md", run_dir / "final" / "prediction.md"):
+        if candidate.is_file():
+            _parse_prediction_md(candidate, tel)
+            break
+
+    for candidate in (run_dir / "final" / "teach-back.md", run_dir / "teach-back.md"):
+        if candidate.is_file():
+            _parse_teachback_md(candidate, tel)
+            break
+
+    for candidate in (run_dir / "final" / "his-notes.json", run_dir / "his-notes.json"):
+        if candidate.is_file():
+            _parse_his_notes_json(candidate, tel)
+            break
+
+    # Director notes across roundN/notes.md (and fallback top-level notes.md)
+    notes_files: list[Path] = []
+    final_dir = run_dir / "final"
+    if final_dir.is_dir():
+        round_dirs: list[tuple[int, Path]] = []
+        for child in final_dir.iterdir():
+            m = _ROUND_DIR_RE.match(child.name)
+            if m is not None and child.is_dir():
+                round_dirs.append((int(m.group(1)), child))
+        for _, rdir in sorted(round_dirs):
+            if (rdir / "notes.md").is_file():
+                notes_files.append(rdir / "notes.md")
+            if (rdir / "film" / "attempts.jsonl").is_file():
+                _parse_attempts(rdir / "film" / "attempts.jsonl", tel)
+    if not notes_files and (run_dir / "notes.md").is_file():
+        notes_files.append(run_dir / "notes.md")
+    for nf in notes_files:
+        _parse_director_notes(nf, tel)
+
+    return tel
+
+
+def load_verdict_ledgers(paths: Sequence[Path]) -> tuple[list[VerdictRecord], int]:
+    records: list[VerdictRecord] = []
+    malformed = 0
+    for path in paths:
+        rows, bad = _read_jsonl(path)
+        malformed += bad
+        for row in rows:
+            film = _as_str(row.get("film"))
+            cut = _as_int(row.get("cut")) or 1
+            git_sha = _as_str(row.get("git_sha"))
+            sv = _normalize_send_verdict(_as_str(row.get("send_verdict")))
+            ab = _normalize_ab(_as_str(row.get("ab_vs_prev")))
+            fc = _as_int(row.get("fix_count")) or 0
+            tids = tuple(_as_str(x) for x in _as_list(row.get("term_ids")) if _as_str(x))
+            audit_list: list[tuple[str, str]] = []
+            raw_audit = row.get("director_audit")
+            if isinstance(raw_audit, list):
+                for item in raw_audit:
+                    ad = _as_dict(item)
+                    av = _normalize_audit_verdict(_as_str(ad.get("verdict")))
+                    nid = _as_str(ad.get("id")) or _as_str(ad.get("quote"))
+                    if av:
+                        audit_list.append((nid, av))
+            elif isinstance(raw_audit, dict):
+                for k, v in raw_audit.items():
+                    av = _normalize_audit_verdict(_as_str(v))
+                    if av:
+                        audit_list.append((str(k), av))
+            if film:
+                records.append(VerdictRecord(
+                    film=film,
+                    cut=cut,
+                    git_sha=git_sha,
+                    send_verdict=sv,
+                    ab_vs_prev=ab,
+                    fix_count=fc,
+                    term_ids=tids,
+                    director_audit=tuple(audit_list),
+                    timestamp=_as_str(row.get("timestamp")),
+                ))
+    return records, malformed
+
+
+def _spans_overlap(
+    a_start: float | None,
+    a_end: float | None,
+    b_start: float | None,
+    b_end: float | None,
+    window: float = OVERLAP_WINDOW_SECONDS,
+) -> bool:
+    if a_start is None or b_start is None:
+        return False
+    a1 = a_end if a_end is not None else a_start
+    b1 = b_end if b_end is not None else b_start
+    return (a_start - window) <= b1 and (b_start - window) <= a1
+
+
+def _fix_matches_flag(
+    fix: HumanFix,
+    flag: JudgeFlag,
+    sentence_num_by_id: dict[str, int],
+    window: float = OVERLAP_WINDOW_SECONDS,
+) -> bool:
+    if flag.sentence is not None and fix.sentence_ids:
+        fix_nums = {sentence_num_by_id[sid] for sid in fix.sentence_ids if sid in sentence_num_by_id}
+        if flag.sentence in fix_nums:
+            return True
+    return _spans_overlap(fix.start, fix.end, flag.start, flag.end, window=window)
+
+
+def compute_film_overlap(
+    tel: FilmTelemetry,
+    judge: str,
+    *,
+    qc_sure_only: bool = True,
+    window: float = OVERLAP_WINDOW_SECONDS,
+) -> tuple[OverlapMatch | None, list[tuple[bool, bool]]]:
+    """Compute overlap recall and paired `(human_pass, judge_pass)` outcomes for one film."""
+    if not tel.his_notes_present:
+        return None, []
+    flags = (
+        tel.director_flags
+        if judge == "director"
+        else [f for f in tel.qc_flags if (f.sure or not qc_sure_only)]
+    )
+    if not flags and not tel.director_audits and not (judge == "qc" and tel.qc_clean_units):
+        return None, []
+
+    sent_num_by_id = {sid: num for sid, num, _, _ in tel.timeline_sentences}
+    matched_fix_indices: set[int] = set()
+    matched_flag_indices: set[int] = set()
+    for fi, fix in enumerate(tel.human_fixes):
+        for gi, flag in enumerate(flags):
+            if _fix_matches_flag(fix, flag, sent_num_by_id, window=window):
+                matched_fix_indices.add(fi)
+                matched_flag_indices.add(gi)
+
+    unmatched = tuple(
+        f"[{f.tag}] {f.start:.1f}s: {f.text[:100]}" if f.start is not None else f"[{f.tag}] {f.text[:100]}"
+        for gi, f in enumerate(flags)
+        if gi not in matched_flag_indices
+    )
+    recall = (
+        len(matched_fix_indices) / len(tel.human_fixes)
+        if tel.human_fixes
+        else None
+    )
+    overlap = OverlapMatch(
+        film=tel.film_id,
+        judge=judge,
+        human_fixes=len(tel.human_fixes),
+        matched_fixes=len(matched_fix_indices),
+        recall=recall,
+        judge_flags=len(flags),
+        matched_judge_flags=len(matched_flag_indices),
+        unmatched_judge_flags=unmatched,
+    )
+
+    # Paired (human_pass, judge_pass) units for TPR, TNR, Rogan-Gladen, Cohen's kappa.
+    pairs: list[tuple[bool, bool]] = []
+    if tel.timeline_sentences:
+        for sid, num, s_start, s_end in tel.timeline_sentences:
+            human_fail = any(
+                (sid in fix.sentence_ids)
+                or _spans_overlap(fix.start, fix.end, s_start, s_end, window=0.25)
+                for fix in tel.human_fixes
+            )
+            judge_fail = any(
+                (flag.sentence is not None and flag.sentence == num)
+                or _spans_overlap(flag.start, flag.end, s_start, s_end, window=window)
+                for flag in flags
+            )
+            pairs.append((not human_fail, not judge_fail))
+    elif judge == "qc" and (tel.qc_clean_units or flags):
+        # Use QC sentence units (clean + faulted) when no timeline is present.
+        seen_units: set[tuple[int, int]] = set()
+        for ch, s_num in tel.qc_clean_units:
+            if (ch, s_num) in seen_units:
+                continue
+            seen_units.add((ch, s_num))
+            pairs.append((True, True))
+        for gi, flag in enumerate(flags):
+            human_fail = gi in matched_flag_indices
+            pairs.append((not human_fail, False))
+        for fi in range(len(tel.human_fixes)):
+            if fi not in matched_fix_indices:
+                pairs.append((False, True))
+    else:
+        # Fallback to note-level overlap + explicit director audit taps.
+        for gi in range(len(flags)):
+            if gi in matched_flag_indices:
+                pairs.append((False, False))
+            elif judge == "director" and tel.director_audits:
+                continue  # Audited explicitly below
+            else:
+                pairs.append((True, False))
+        for fi in range(len(tel.human_fixes)):
+            if fi not in matched_fix_indices:
+                pairs.append((False, True))
+        if judge == "director":
+            for tap in tel.director_audits:
+                if tap.verdict == "real_catch":
+                    pairs.append((False, False))
+                elif tap.verdict == "false_alarm":
+                    pairs.append((True, False))
+
+    return overlap, pairs
+
+
+def _confusion(pairs: Sequence[tuple[bool, bool]]) -> tuple[int, int, int, int]:
+    """Return `(tp, fn, tn, fp)` where True = Pass (clean) and False = Fail (defect)."""
+    tp = fn = tn = fp = 0
+    for human_pass, judge_pass in pairs:
+        if human_pass and judge_pass:
+            tp += 1
+        elif human_pass and not judge_pass:
+            fn += 1
+        elif not human_pass and not judge_pass:
+            tn += 1
+        else:
+            fp += 1
+    return tp, fn, tn, fp
+
+
+def _rates_from_confusion(
+    tp: int, fn: int, tn: int, fp: int,
+) -> tuple[float | None, float | None, float | None, float | None, str, float | None, str]:
+    n = tp + fn + tn + fp
+    if n == 0:
+        return None, None, None, None, "no observations", None, "no observations"
+    raw_q = (tp + fp) / n
+    tpr = tp / (tp + fn) if (tp + fn) > 0 else None
+    tnr = tn / (tn + fp) if (tn + fp) > 0 else None
+
+    rg: float | None = None
+    rg_note = "ok"
+    if tpr is None or tnr is None:
+        rg_note = "undefined (needs both human pass and human fail observations)"
+    elif (tpr + tnr) <= 1.0:
+        rg_note = f"degenerate (TPR + TNR = {tpr + tnr:.3f} <= 1.0)"
+    else:
+        raw_rg = (raw_q + tnr - 1.0) / (tpr + tnr - 1.0)
+        rg = max(0.0, min(1.0, raw_rg))
+        if raw_rg < 0.0 or raw_rg > 1.0:
+            rg_note = f"clamped from {raw_rg:.3f} to [0, 1]"
+
+    po = (tp + tn) / n
+    pe = (((tp + fp) * (tp + fn)) + ((fn + tn) * (fp + tn))) / (n * n)
+    if abs(1.0 - pe) < 1e-12:
+        kappa: float | None = 1.0 if abs(po - 1.0) < 1e-12 else 0.0
+        kappa_note = "zero-variance class (p_e = 1.0)"
+    else:
+        kappa = (po - pe) / (1.0 - pe)
+        kappa_note = "ok"
+    return raw_q, tpr, tnr, rg, rg_note, kappa, kappa_note
+
+
+def _percentile(sorted_vals: Sequence[float], p: float) -> float:
+    if not sorted_vals:
+        raise ValueError("empty sample")
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = p * (len(sorted_vals) - 1)
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    if lo == hi:
+        return sorted_vals[lo]
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _ci(values: list[float], total_draws: int) -> BootstrapCI:
+    if not values:
+        return BootstrapCI(None, None, 0, total_draws)
+    values.sort()
+    return BootstrapCI(
+        low=_percentile(values, 0.025),
+        high=_percentile(values, 0.975),
+        valid_draws=len(values),
+        total_draws=total_draws,
+    )
+
+
+def calibrate_judge(
+    judge: str,
+    pairs: Sequence[tuple[bool, bool]],
+    *,
+    draws: int = DEFAULT_BOOTSTRAP_DRAWS,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+) -> CalibrationMetrics:
+    """Compute TPR, TNR, Rogan-Gladen true pass rate, Cohen's kappa, and 95% bootstrap CIs."""
+    tp, fn, tn, fp = _confusion(pairs)
+    raw_q, tpr, tnr, rg, rg_note, kappa, kappa_note = _rates_from_confusion(tp, fn, tn, fp)
+
+    tpr_draws: list[float] = []
+    tnr_draws: list[float] = []
+    rg_draws: list[float] = []
+    kappa_draws: list[float] = []
+
+    n = len(pairs)
+    if n > 0 and draws > 0:
+        rng = random.Random(seed)
+        for _ in range(draws):
+            sample = [pairs[rng.randrange(n)] for _ in range(n)]
+            b_tp, b_fn, b_tn, b_fp = _confusion(sample)
+            _, b_tpr, b_tnr, b_rg, _, b_kappa, _ = _rates_from_confusion(b_tp, b_fn, b_tn, b_fp)
+            if b_tpr is not None:
+                tpr_draws.append(b_tpr)
+            if b_tnr is not None:
+                tnr_draws.append(b_tnr)
+            if b_rg is not None:
+                rg_draws.append(b_rg)
+            if b_kappa is not None:
+                kappa_draws.append(b_kappa)
+
+    return CalibrationMetrics(
+        judge=judge,
+        n_pairs=n,
+        tp=tp,
+        fn=fn,
+        tn=tn,
+        fp=fp,
+        raw_pass_rate=raw_q,
+        tpr=tpr,
+        tnr=tnr,
+        rogan_gladen=rg,
+        rogan_gladen_note=rg_note,
+        kappa=kappa,
+        kappa_note=kappa_note,
+        tpr_ci=_ci(tpr_draws, draws),
+        tnr_ci=_ci(tnr_draws, draws),
+        rogan_gladen_ci=_ci(rg_draws, draws),
+        kappa_ci=_ci(kappa_draws, draws),
+        small_sample_warning=0 < n < 30,
+    )
+
+
+def _fmt_pct(val: float | None) -> str:
+    return "n/a" if val is None else f"{val * 100:.1f}%"
+
+
+def _fmt_num(val: float | None, digits: int = 3) -> str:
+    return "n/a" if val is None else f"{val:.{digits}f}"
+
+
+def _fmt_ci(ci: BootstrapCI, *, as_pct: bool = True) -> str:
+    if ci.low is None or ci.high is None:
+        return "n/a"
+    if as_pct:
+        return f"[{ci.low * 100:.1f}%, {ci.high * 100:.1f}%] ({ci.valid_draws}/{ci.total_draws} valid)"
+    return f"[{ci.low:.3f}, {ci.high:.3f}] ({ci.valid_draws}/{ci.total_draws} valid)"
+
+
+def render_report(
+    roots: Sequence[Path],
+    films: Sequence[FilmTelemetry],
+    verdict_records: Sequence[VerdictRecord],
+    *,
+    draws: int = DEFAULT_BOOTSTRAP_DRAWS,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    extra_malformed: int = 0,
+) -> tuple[str, list[dict[str, object]]]:
+    """Render the Markdown summary report and return `(markdown, calibration_rows)`."""
+    lines: list[str] = [
+        "# `visually-explain` Telemetry Rollup & Judge Calibration",
+        "",
+        f"Scanned roots: {', '.join(f'`{r}`' for r in roots)}",
+        f"Discovered film runs: **{len(films)}** | External ledger rows: **{len(verdict_records)}**",
+    ]
+    total_malformed = sum(f.malformed_lines for f in films) + extra_malformed
+    if total_malformed:
+        lines.append(f"Malformed JSON/JSONL lines skipped: **{total_malformed}**")
+    lines.append("")
+
+    # 1. North-star "I would send it" & Cut A/B
+    merged_verdicts: dict[tuple[str, int], VerdictRecord] = {}
+    for f in films:
+        if f.send_verdict or f.ab_vs_prev or f.his_notes_present:
+            merged_verdicts[(f.film_id, f.cut_id)] = VerdictRecord(
+                film=f.film_id,
+                cut=f.cut_id,
+                git_sha="",
+                send_verdict=f.send_verdict,
+                ab_vs_prev=f.ab_vs_prev,
+                fix_count=f.human_fix_count,
+                term_ids=tuple(f.human_term_ids),
+                director_audit=tuple((t.note_id, t.verdict) for t in f.director_audits),
+            )
+    for rec in verdict_records:
+        merged_verdicts[(rec.film, rec.cut)] = rec
+
+    verdict_list = list(merged_verdicts.values())
+    send_labeled = [r for r in verdict_list if r.send_verdict in ("send", "no_send")]
+    send_yes = sum(1 for r in send_labeled if r.send_verdict == "send")
+    ab_labeled = [r for r in verdict_list if r.ab_vs_prev in ("better", "same", "worse")]
+    ab_counts = Counter(r.ab_vs_prev for r in ab_labeled)
+
+    lines.append("## 1. North-Star Human Verdicts")
+    lines.append("")
+    if send_labeled:
+        lines.append(
+            f'- **"I would send it" rate:** **{send_yes}/{len(send_labeled)}** '
+            f"({_fmt_pct(send_yes / len(send_labeled))})"
+        )
+    else:
+        lines.append('- **"I would send it" rate:** no human send verdicts recorded yet (0 reviewed cuts).')
+    if ab_labeled:
+        lines.append(
+            f"- **Cut A/B vs previous cut (N={len(ab_labeled)}):** "
+            f"Better {ab_counts['better']} ({_fmt_pct(ab_counts['better'] / len(ab_labeled))}), "
+            f"Same {ab_counts['same']} ({_fmt_pct(ab_counts['same'] / len(ab_labeled))}), "
+            f"Worse {ab_counts['worse']} ({_fmt_pct(ab_counts['worse'] / len(ab_labeled))})"
+        )
+    else:
+        lines.append("- **Cut A/B vs previous cut:** none recorded yet.")
+    lines.append("")
+
+    # 2. Refusal Pareto & 3-Film Promotion Rule
+    refusal_occ: Counter[str] = Counter()
+    refusal_films: Counter[str] = Counter()
+    for f in films:
+        for rid, cnt in f.refusal_counts.items():
+            refusal_occ[rid] += cnt
+            refusal_films[rid] += 1
+
+    # Also track failure tags across human notes, QC categories, and director glossary citations
+    tag_films: dict[str, set[str]] = {}
+    tag_occ: Counter[str] = Counter()
+    for f in films:
+        for rid, cnt in f.refusal_counts.items():
+            tag_films.setdefault(f"refusal:{rid}", set()).add(f.film_id)
+            tag_occ[f"refusal:{rid}"] += cnt
+        for cat, cnt in f.qc_categories.items():
+            tag_films.setdefault(f"qc:{cat}", set()).add(f.film_id)
+            tag_occ[f"qc:{cat}"] += cnt
+        for gid, cnt in f.glossary_citations.items():
+            tag_films.setdefault(f"director:{gid}", set()).add(f.film_id)
+            tag_occ[f"director:{gid}"] += cnt
+        for tid in f.human_term_ids:
+            tag_films.setdefault(f"human:{tid}", set()).add(f.film_id)
+            tag_occ[f"human:{tid}"] += 1
+    for rec in verdict_records:
+        for tid in rec.term_ids:
+            tag_films.setdefault(f"human:{tid}", set()).add(rec.film)
+            tag_occ[f"human:{tid}"] += 1
+
+    attempts_films = sum(1 for f in films if f.attempts_total > 0)
+    total_attempts = sum(f.attempts_total for f in films)
+    total_accepted = sum(f.attempts_accepted for f in films)
+    total_retries = sum(f.attempts_retries for f in films)
+
+    lines.append("## 2. Refusal Pareto & 3-Film Promotion Rule")
+    lines.append("")
+    lines.append(
+        f"Across **{attempts_films}** film(s) with `attempts.jsonl`: "
+        f"**{total_attempts}** attempts, **{total_accepted}** accepted "
+        f"({_fmt_pct(total_accepted / total_attempts if total_attempts else None)}), "
+        f"**{total_retries}** retries."
+    )
+    lines.append("")
+    if refusal_occ:
+        lines.append("| Refusal ID | Occurrences | Distinct films | Action |")
+        lines.append("|---|---:|---:|---|")
+        ranked = sorted(refusal_occ.keys(), key=lambda k: (-refusal_films[k], -refusal_occ[k], k))
+        for rid in ranked[:25]:
+            n_films = refusal_films[rid]
+            action = "**PROMOTE -> lint.py**" if n_films >= PROMOTION_FILM_THRESHOLD else "watch"
+            lines.append(f"| `{rid}` | {refusal_occ[rid]} | {n_films} | {action} |")
+        if len(ranked) > 25:
+            lines.append(f"| *(+{len(ranked) - 25} more)* | | | |")
+    else:
+        lines.append("No refusals found in `attempts.jsonl` / `polish.jsonl`.")
+    lines.append("")
+
+    promoted_tags = sorted(
+        ((tag, len(fset), tag_occ[tag]) for tag, fset in tag_films.items() if len(fset) >= PROMOTION_FILM_THRESHOLD),
+        key=lambda x: (-x[1], -x[2], x[0]),
+    )
+    if promoted_tags:
+        lines.append(f"### Failure Tags Reaching >= {PROMOTION_FILM_THRESHOLD} Distinct Films (3-Film Promotion Rule)")
+        lines.append("")
+        lines.append("| Source:Tag | Distinct films | Occurrences |")
+        lines.append("|---|---:|---:|")
+        for tag, nf, occ in promoted_tags[:20]:
+            lines.append(f"| `{tag}` | {nf} | {occ} |")
+        lines.append("")
+
+    # 3. Director, Polish & QC Yield + Citation Frequencies
+    polish_total = sum(f.polish_total for f in films)
+    polish_kept = sum(f.polish_kept for f in films)
+    dir_total = sum(f.director_rounds_total for f in films)
+    dir_kept = sum(f.director_rounds_kept for f in films)
+    dir_rej = sum(f.director_rounds_rejected for f in films)
+    dir_fail = sum(f.director_rounds_failed for f in films)
+    qc_rounds = sum(f.qc_rounds for f in films)
+    qc_kept = sum(f.qc_kept for f in films)
+    qc_faults = sum(f.qc_faults_total for f in films)
+    qc_sure = sum(f.qc_faults_sure for f in films)
+    cite_totals: Counter[str] = Counter()
+    for f in films:
+        cite_totals.update(f.citations)
+    notes_total = sum(f.director_notes_total for f in films)
+    notes_blockers = sum(f.director_blockers for f in films)
+    notes_minors = sum(f.director_minors for f in films)
+    notes_untagged = sum(f.director_untagged for f in films)
+
+    lines.append("## 3. Director, Polish & QC Yield")
+    lines.append("")
+    lines.append(
+        f"- **Polish (`polish.jsonl`):** {polish_kept}/{polish_total} kept "
+        f"({_fmt_pct(polish_kept / polish_total if polish_total else None)})"
+    )
+    lines.append(
+        f"- **Director rounds (`rounds.md`):** {dir_kept}/{dir_total} kept "
+        f"({_fmt_pct(dir_kept / dir_total if dir_total else None)}), "
+        f"{dir_rej} rejected (`not better`), {dir_fail} failed"
+    )
+    lines.append(
+        f"- **QC (`qc.jsonl` / `faults.txt`):** {qc_kept}/{qc_rounds} rounds kept "
+        f"({_fmt_pct(qc_kept / qc_rounds if qc_rounds else None)}), "
+        f"{qc_faults} total faults ({qc_sure} sure)"
+    )
+    lines.append(
+        f"- **Director notes severity (`roundN/notes.md`):** {notes_total} notes "
+        f"({notes_blockers} `[blocker]`, {notes_minors} `[minor]`, {notes_untagged} untagged)"
+    )
+    lines.append("")
+    lines.append("| Citation family | Count | Share of director notes |")
+    lines.append("|---|---:|---:|")
+    for fam in ("[TASTE]", "[GLOSSARY]", "[Premise]", "[His note]"):
+        c = cite_totals.get(fam, 0)
+        share = c / notes_total if notes_total else None
+        lines.append(f"| `{fam}` | {c} | {_fmt_pct(share)} |")
+    lines.append("")
+
+    # 4. Sketch Prediction Accuracy, Teach-Back & Verifier
+    picks_total = sum(f.picks_total for f in films)
+    picks_pred = sum(f.picks_predicted for f in films)
+    picks_match = sum(f.picks_matched for f in films)
+    picks_none = picks_total - picks_pred
+    pred_judges = Counter(f.prediction_judge for f in films if f.prediction_judge)
+
+    tb_total = sum(1 for f in films if f.teachback_present)
+    tb_pass = sum(1 for f in films if f.teachback_status == "pass")
+    tb_gap = sum(1 for f in films if f.teachback_status == "gap")
+    tb_legacy = sum(1 for f in films if f.teachback_status == "legacy")
+    tb_gaps = sum(f.teachback_gaps for f in films)
+
+    v_total = sum(1 for f in films if f.verifier_present)
+    v_pass = sum(1 for f in films if f.verifier_passed)
+    v_judged = sum(1 for f in films if f.verifier_judged)
+    v_times = [f.verifier_time_to_film for f in films if f.verifier_time_to_film is not None]
+
+    lines.append("## 4. Sketch Prediction, Teach-Back & Verifier")
+    lines.append("")
+    lines.append(
+        f"- **Sketch prediction accuracy (`pick.md`):** "
+        f"{picks_match}/{picks_pred} matched ({_fmt_pct(picks_match / picks_pred if picks_pred else None)}) "
+        f"across {picks_total} picks ({picks_none} had `Predicted: none`)"
+    )
+    if pred_judges:
+        j_str = ", ".join(f"{k}: {v}" for k, v in sorted(pred_judges.items()))
+        lines.append(f"- **Prediction judge families (`prediction.md`):** {j_str}")
+    lines.append(
+        f"- **Teach-back (`teach-back.md`):** {tb_total} total "
+        f"({tb_pass} pass, {tb_gap} gap, {tb_legacy} legacy; {tb_gaps} `GAP:` lines)"
+    )
+    if v_total:
+        avg_t = sum(v_times) / len(v_times) if v_times else None
+        lines.append(
+            f"- **Verifier (`result.json`):** {v_pass}/{v_total} passed "
+            f"({_fmt_pct(v_pass / v_total)}), {v_judged} judged, "
+            f"mean time-to-film {f'{avg_t:.1f} s' if avg_t is not None else 'n/a'}"
+        )
+    else:
+        lines.append("- **Verifier (`result.json`):** none found.")
+    lines.append("")
+
+    # 5. Overlap-Recall & Judge Calibration
+    lines.append("## 5. Overlap-Recall & Judge Calibration")
+    lines.append("")
+    calibration_rows: list[dict[str, object]] = []
+    for judge_name in ("director", "qc"):
+        overlaps: list[OverlapMatch] = []
+        all_pairs: list[tuple[bool, bool]] = []
+        for f in films:
+            ov, pairs = compute_film_overlap(f, judge_name)
+            if ov is not None:
+                overlaps.append(ov)
+                calibration_rows.append({
+                    "film": ov.film,
+                    "judge": ov.judge,
+                    "human_fixes": ov.human_fixes,
+                    "matched_fixes": ov.matched_fixes,
+                    "recall": ov.recall,
+                    "judge_flags": ov.judge_flags,
+                    "matched_judge_flags": ov.matched_judge_flags,
+                    "unmatched_judge_flags": list(ov.unmatched_judge_flags),
+                })
+            all_pairs.extend(pairs)
+        # Include ledger director audit taps for films without local his-notes.json
+        if judge_name == "director":
+            seen_film_ids = {f.film_id for f in films if f.his_notes_present}
+            for rec in verdict_records:
+                if rec.film not in seen_film_ids:
+                    for _, av in rec.director_audit:
+                        if av == "real_catch":
+                            all_pairs.append((False, False))
+                        elif av == "false_alarm":
+                            all_pairs.append((True, False))
+
+        cal = calibrate_judge(judge_name, all_pairs, draws=draws, seed=seed)
+        tot_h = sum(o.human_fixes for o in overlaps)
+        tot_m = sum(o.matched_fixes for o in overlaps)
+        ov_recall = tot_m / tot_h if tot_h else None
+
+        lines.append(f"### Judge: `{judge_name}`")
+        lines.append("")
+        if not overlaps and cal.n_pairs == 0:
+            lines.append("No `his-notes.json` overlap found yet (0 films).")
+            lines.append("")
+            continue
+        lines.append(
+            f"- **Overlap-Recall (human fixes caught within ±{OVERLAP_WINDOW_SECONDS:g}s / sentence match):** "
+            f"**{tot_m}/{tot_h}** ({_fmt_pct(ov_recall)}) across {len(overlaps)} film(s)"
+        )
+        lines.append(
+            f"- **Confusion matrix (Pass=clean, Fail=defect; N={cal.n_pairs}):** "
+            f"TP={cal.tp}, FN(false alarm)={cal.fn}, TN(caught defect)={cal.tn}, FP(missed defect)={cal.fp}"
+        )
+        lines.append(
+            f"- **TPR (Pass sensitivity):** {_fmt_pct(cal.tpr)} | 95% CI {_fmt_ci(cal.tpr_ci)}"
+        )
+        lines.append(
+            f"- **TNR (Defect recall):** {_fmt_pct(cal.tnr)} | 95% CI {_fmt_ci(cal.tnr_ci)}"
+        )
+        lines.append(
+            f"- **Raw judge pass rate (`q`):** {_fmt_pct(cal.raw_pass_rate)}"
+        )
+        rg_str = _fmt_pct(cal.rogan_gladen)
+        if cal.rogan_gladen_note != "ok":
+            rg_str += f" ({cal.rogan_gladen_note})"
+        lines.append(
+            f"- **Rogan–Gladen calibrated true pass rate (`p_true`):** {rg_str} | "
+            f"95% CI {_fmt_ci(cal.rogan_gladen_ci)}"
+        )
+        k_str = _fmt_num(cal.kappa)
+        if cal.kappa_note != "ok":
+            k_str += f" ({cal.kappa_note})"
+        lines.append(
+            f"- **Cohen's kappa (`κ`):** {k_str} | 95% CI {_fmt_ci(cal.kappa_ci, as_pct=False)}"
+        )
+        if cal.small_sample_warning:
+            lines.append(
+                f"- *Small-sample note:* N={cal.n_pairs} < 30; treat intervals as directional until >= 30 labeled units accumulate."
+            )
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n", calibration_rows
+
+
+def _write_jsonl(path: Path, rows: Sequence[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="eval-rollup",
+        description="Roll up visually-explain film telemetry and compute calibrated judge metrics.",
+    )
+    parser.add_argument("roots", nargs="+", type=Path, help="Film directory or tree of film runs to scan")
+    parser.add_argument("--out-md", "--md", dest="out_md", type=Path, help="Write Markdown report to PATH")
+    parser.add_argument("--out-jsonl", "--jsonl", dest="out_jsonl", type=Path, help="Write per-film JSONL summary to PATH")
+    parser.add_argument("--calibration-jsonl", type=Path, help="Write overlap calibration rows to PATH")
+    parser.add_argument("--ledger", action="append", type=Path, default=[], help="Extra eval-verdicts.jsonl file(s)")
+    parser.add_argument("--bootstrap", type=int, default=DEFAULT_BOOTSTRAP_DRAWS, help="Bootstrap draws (default: 1000)")
+    parser.add_argument("--seed", type=int, default=DEFAULT_BOOTSTRAP_SEED, help="Deterministic RNG seed")
+    parser.add_argument("--follow-symlinks", action="store_true", help="Follow directory symlinks while scanning")
+    args = parser.parse_args(argv)
+
+    missing = [r for r in args.roots if not r.exists()]
+    if missing:
+        print(f"eval-rollup: path does not exist: {', '.join(str(m) for m in missing)}", file=sys.stderr)
+        return 2
+
+    run_dirs, discovered_ledgers = discover_run_dirs(args.roots, follow_symlinks=args.follow_symlinks)
+    films: list[FilmTelemetry] = []
+    for rdir in run_dirs:
+        base = next((r for r in args.roots if r.is_dir() and rdir.resolve().is_relative_to(r.resolve())), rdir.parent)
+        films.append(collect_film(rdir, base))
+
+    all_ledgers = list(dict.fromkeys([*discovered_ledgers, *args.ledger]))
+    verdict_records, ledger_bad = load_verdict_ledgers([p for p in all_ledgers if p.is_file()])
+
+    report_md, cal_rows = render_report(
+        args.roots,
+        films,
+        verdict_records,
+        draws=args.bootstrap,
+        seed=args.seed,
+        extra_malformed=ledger_bad,
+    )
+
+    if args.out_md is not None:
+        _write_text(args.out_md, report_md)
+    else:
+        print(report_md, end="")
+
+    if args.out_jsonl is not None:
+        _write_jsonl(args.out_jsonl, [f.to_summary_dict() for f in films])
+
+    if args.calibration_jsonl is not None:
+        _write_jsonl(args.calibration_jsonl, cal_rows)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

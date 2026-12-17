@@ -1,0 +1,3 @@
+request = "Show me how binary search finds a number in a sorted list, with the code."
+typing = true
+source = "sources/binary_search.py"
