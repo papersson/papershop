@@ -22,9 +22,11 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Where:* Stage pushes unlit words to a sixth (`stage._held`, `stage.STRONG_TEXT = 0.17`, `stage._code`) and veils dark windows (`stage.veils`, `stage.STRONG_FILL = 0.33`) while drawings stay at `cast.Look.quiet` only when `strong` is in `cast.Look.ways`; without `strong`, words and drawings dim equally to `cast.Look.quiet`. Tests: `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`, `test_ways.py::test_a_pointed_field_on_a_dark_ground_is_at_full_strength_and_the_rest_of_its_window_held_back`.
 - **1.8** *(stage, covers all)* — Motion that leads the eye happens once, quickly, where the thing is.
   - *Where:* `stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.ease`, `stage.light`, `stage._drawn`; single in-place transition with no looping or sliding pointer. Test: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere` (no test directly pins the 0.35 s cap).
-- **1.9** *(plan, also chapter — for now)* — Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts")
+- **1.9** *(stage, covers part, also plan, chapter, figure — for now)* — Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts")
+  - *Where:* Stage refuses early diagram term labels (`figure.check_chapter`), flags unintroduced dimmed diagram parts (`lint.early_quiet`), and lints early stage values (`sync.shown_unnamed`, lint-only); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`, `test_sync.py::test_shown_unnamed_cross_chapter_member_and_allowances`.
   - *Say (`plan`):* Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed.
-  - *Say (`chapter`):* Bring each member or diagram part into view only when the narration reaches it, never earlier even dimmed: open on only what the first sentence is about, while what was already said may stay dimmed.
+  - *Say (`chapter`):* Reveal nothing before the narration reaches it, not even dimmed: keep each upcoming fact, label, checkmark or answer hidden until its own sentence, leave choices neutral until selected, and attach a cue (@word, or @word#2 on a repeated word) whenever a reveal lands mid-sentence rather than at the start.
+  - *Say (`figure`):* Keep every upcoming part, sub-label, mark and answer hidden with data-hidden="" (never dimmed before it is introduced), and draw competing choices neutral rather than pre-tinted in accent or warn.
 
 ## 2. Words and picture stay in sync
 
@@ -122,8 +124,9 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Say:* Put the concept before the detail, carried by one small, true worked example whose every step does visible work, so details land inside an idea the viewer already grasps.
 - **6.4** *(plan)* — The whole before its parts.
   - *Say:* Show the whole before its parts so the viewer sees where each piece belongs before zooming in.
-- **6.5** *(plan)* — A cost is felt at its true size: sit through the slow way long enough to want the fast one.
-  - *Say:* Let a cost be felt at its true size: where the mechanism speeds work up, let the slow way run long enough for the viewer to want the fast one.
+- **6.5** *(plan, also chapter)* — A cost is felt at its true size: sit through the slow way long enough to want the fast one.
+  - *Say (`plan`):* Let a cost be felt at its true size: when the mechanism speeds up a slow search or scan, give the unindexed or brute-force path its own beat on the actual source data rather than only a big number beside the fast result.
+  - *Say (`chapter`):* When the film contrasts a fast mechanism with a slow scan, spend a beat stepping through several concrete misses on the raw source before reaching the target — showing why the scan cannot stop early — instead of flashing a whole batch at once or relying on a large count label alone.
 - **6.6** *(plan)* — A general claim shows its real, named instances.
   - *Say:* Back every general claim with real, named instances so the idea stays concrete.
 - **6.7** *(none)* — A real product appears with its real mascot or icon.

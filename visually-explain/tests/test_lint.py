@@ -193,3 +193,171 @@ def test_a_one_minute_film_is_linted_in_under_five_seconds(tmp_path, voice, caps
     t = time.monotonic()
     lint_cli([film], capsys)
     assert time.monotonic() - t < 5.0
+
+
+def test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover():
+    """TASTE 1.9: `lint.early_quiet` flags diagram parts that start dimmed (`data-quiet`) before
+    narration reaches them (including on the film's opening sentence or carrying unspoken text),
+    while allowing parts carried over dimmed from an earlier diagram or earlier spoken text, and
+    ignoring `data-quiet` parts nested inside a `data-hidden` ancestor."""
+    from film import cast, story
+    from film.pictures import stage
+    from test_legible import speak
+
+    # 1. Opening diagram with `data-quiet` parts (shapes and unspoken text) -> flagged;
+    #    nested `data-quiet` inside a `data-hidden` ancestor -> ignored.
+    svg_open = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <g id="query">\n'
+        '    <rect x="100" y="100" width="460" height="140" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="330" y="186" font-family="Geist Mono" font-size="48" text-anchor="middle" fill="ink">find kim</text>\n'
+        '  </g>\n'
+        '  <g id="future_tree" data-quiet="">\n'
+        '    <rect x="700" y="100" width="420" height="140" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '  </g>\n'
+        '  <g id="future_row" data-quiet="">\n'
+        '    <rect x="700" y="340" width="520" height="140" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="960" y="426" font-family="Geist" font-size="48" text-anchor="middle" fill="ink">row 812 Oslo</text>\n'
+        '  </g>\n'
+        '  <g id="later_group" data-hidden="">\n'
+        '    <g id="nested_quiet" data-quiet="">\n'
+        '      <rect x="700" y="560" width="320" height="120" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    </g>\n'
+        '  </g>\n'
+        '</svg>\n'
+    )
+    plan_text = (
+        "T Index lookup\n"
+        "R An index finds a row without scanning the whole table.\n"
+        "X row 812 Oslo\n"
+        "L night | crisp, technical\n"
+        "F btree | an index tree\n"
+        "F summary | closing summary\n"
+        "H 1 A query opens alone before the tree appears. | | opens: query | closes: summary\n"
+    )
+    svg_summary = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <g id="done">\n'
+        '    <rect x="660" y="440" width="600" height="180" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="960" y="546" font-family="Geist" font-size="52" text-anchor="middle" fill="ink">Four reads</text>\n'
+        '  </g>\n'
+        '</svg>\n'
+    )
+    ch1_text = (
+        "B Open on the query.\n"
+        "S Suppose we search for one user.\n"
+        "> btree.look query\n"
+        "B Follow the path.\n"
+        "S Later we land on row 812 in Oslo.\n"
+        "> btree.show future_tree, future_row @812\n"
+        "B Close cleanly.\n"
+        "S Four reads finish the lookup.\n"
+        "> summary.look done\n"
+    )
+    plan = story.parse_plan(plan_text, 1, {"btree": svg_open, "summary": svg_summary})
+    ch1 = story.parse_chapter(ch1_text, plan, 1, on_disk=True)
+    look = cast.look(plan)
+    spoken1 = [speak(s) for s in ch1.sentences]
+    tl1 = stage.stage(ch1, plan, {}, spoken1, look, text_min=stage.FLOOR)
+    seens1 = [lint.Seen(plan, ch1, tl1, {}, spoken=spoken1, text_min=stage.FLOOR)]
+
+    found = lint.early_quiet(seens1)
+    assert len(found) == 1
+    assert found[0]["rule"] == "figure" and found[0]["who"] == "btree" and found[0]["sentence"] == 1
+    assert "future_tree" in found[0]["says"] and "future_row" in found[0]["says"]
+    assert "nested_quiet" not in found[0]["says"]
+    assert any(f["who"] == "btree" and "data-quiet" in f["says"] for f in lint.findings(seens1))
+
+    # 2. Two-chapter film: ch2's diagram carries over `gift` (already shown in ch1 and spoken in ch1)
+    #    with `data-quiet=""` -> allowed; a second `data-quiet=""` part with unspoken text ("Oslo")
+    #    or brand-new geometry (`unseen_box`) -> still flagged.
+    svg_ch1 = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <g id="gift">\n'
+        '    <rect x="100" y="100" width="320" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="260" y="196" font-family="Geist" font-size="52" text-anchor="middle" fill="ink">Gift</text>\n'
+        '  </g>\n'
+        '  <g id="slot_shape">\n'
+        '    <rect x="520" y="100" width="320" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '  </g>\n'
+        '</svg>\n'
+    )
+    svg_ch2_ok = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">\n'
+        '  <g id="gift" data-quiet="">\n'
+        '    <rect x="100" y="100" width="320" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="260" y="196" font-family="Geist" font-size="52" text-anchor="middle" fill="ink">Gift</text>\n'
+        '  </g>\n'
+        '  <g id="slot_shape" data-quiet="">\n'
+        '    <rect x="520" y="100" width="320" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '  </g>\n'
+        '  <g id="trace_box">\n'
+        '    <rect x="940" y="100" width="360" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="1120" y="196" font-family="Geist" font-size="52" text-anchor="middle" fill="ink">Trace</text>\n'
+        '  </g>\n'
+        '</svg>\n'
+    )
+    svg_ch2_bad = svg_ch2_ok.replace(
+        "</svg>",
+        '  <g id="unseen_box" data-quiet="">\n'
+        '    <rect x="940" y="340" width="360" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '  </g>\n'
+        '  <g id="future_note" data-quiet="">\n'
+        '    <rect x="940" y="560" width="360" height="160" rx="12" fill="accent2" stroke="ink" stroke-width="4"/>\n'
+        '    <text x="1120" y="656" font-family="Geist" font-size="52" text-anchor="middle" fill="ink">Oslo</text>\n'
+        '  </g>\n'
+        "</svg>",
+    )
+    plan2_text = (
+        "T Carryover test\n"
+        "R Already introduced parts may stay dimmed across diagrams.\n"
+        "X 1 Gift, 1 Trace, 1 Oslo\n"
+        "L night | crisp, technical\n"
+        "F scan | chapter one diagram\n"
+        "F trace | chapter two diagram\n"
+        "H 1 Introduce Gift on scan. | | opens: scan | closes: scan\n"
+        "H 2 Continue with Trace while Gift waits dimmed. | | opens: trace | closes: trace\n"
+    )
+    c1_txt = (
+        "B Introduce Gift.\n"
+        "S We allocate Gift in memory.\n"
+        "> scan.look gift\n"
+        "B Check the slot.\n"
+        "S The slot beside it stays open.\n"
+        "> scan.look slot_shape\n"
+        "B Wait for space.\n"
+        "S Gift waits while the collector runs.\n"
+        "> scan.quiet gift\n"
+    )
+    c2_txt = (
+        "B Trace next.\n"
+        "S The collector starts Trace.\n"
+        "> trace.look trace_box\n"
+        "B Reach Oslo.\n"
+        "S Later it reaches Oslo.\n"
+        "> trace.show gift @reaches\n"
+        "B Finish up.\n"
+        "S Both objects settle.\n"
+        "> trace.look gift, trace_box\n"
+    )
+
+    def stage_pair(second_svg: str) -> list[lint.Seen]:
+        p = story.parse_plan(plan2_text, 2, {"scan": svg_ch1, "trace": second_svg})
+        lk = cast.look(p)
+        ch_a = story.parse_chapter(c1_txt, p, 1, on_disk=True)
+        ch_b = story.parse_chapter(c2_txt, p, 2, on_disk=True)
+        sp_a = [speak(s) for s in ch_a.sentences]
+        sp_b = [speak(s) for s in ch_b.sentences]
+        tl_a = stage.stage(ch_a, p, {}, sp_a, lk, text_min=stage.FLOOR)
+        tl_b = stage.stage(ch_b, p, {}, sp_b, lk, text_min=stage.FLOOR)
+        return [
+            lint.Seen(p, ch_a, tl_a, {}, start=0.0, spoken=sp_a, text_min=stage.FLOOR),
+            lint.Seen(p, ch_b, tl_b, {}, start=tl_a.seconds, spoken=sp_b, text_min=stage.FLOOR),
+        ]
+
+    assert lint.early_quiet(stage_pair(svg_ch2_ok)) == []
+    bad_found = lint.early_quiet(stage_pair(svg_ch2_bad))
+    assert len(bad_found) == 1
+    assert bad_found[0]["chapter"] == 2 and bad_found[0]["who"] == "trace"
+    assert "unseen_box" in bad_found[0]["says"] and "future_note" in bad_found[0]["says"]
+    assert "gift" not in bad_found[0]["says"] and "slot_shape" not in bad_found[0]["says"]

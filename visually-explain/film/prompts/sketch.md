@@ -24,6 +24,14 @@ not count.
   recaps that repeat what the viewer already saw.
 - **The eye knows where to look:** one thing lit at full strength, everything else dimmed; keep the
   subject large and legible on a phone display.
+- **Reveal only on cue:** nothing appears on screen before the narration reaches it, not even
+  dimmed. Put `data-hidden=""` on every upcoming part, sub-label, checkmark, or answer inside a
+  group, draw competing choices neutral until selected, and attach `@word` (or `@word#2` on a
+  repeated word) whenever a reveal lands mid-sentence.
+- **Feel the slow cost at scale:** when a mechanism replaces a slow scan or brute-force search,
+  spend a beat stepping visibly through several misses on the raw source — showing why the scan
+  cannot stop early — rather than flashing a whole batch at once or relying on a large count label
+  alone.
 - **Sound like a person talking to you:** direct, concrete, varied sentence rhythm, and a warm
   ending.
 
@@ -70,8 +78,9 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
 - **No bare spoken "a":** never narrate a bare "a" as a letter or variable (the local voice says
   bare "a" as "uh"); name it another term or rephrase naturally.
 - **Terms and pacing:** mark each term on its `H` line once with `*term*` in the sentence that
-  introduces it; keep its label `data-hidden=""` until that sentence. Use at most 2 directions per
-  sentence on the stage and at most 3 directions per sentence in a diagram beat, at most 3 parts
-  in `.look`, and hide or `.quiet` finished parts so frames never crowd.
+  introduces it; keep its label and every upcoming part `data-hidden=""` until its sentence (never
+  start upcoming parts dimmed). Use at most 2 directions per sentence on the stage and at most 3
+  directions per sentence in a diagram beat, at most 3 parts in `.look`, and hide or `.quiet`
+  finished parts so frames never crowd.
 
 Do not run any shell commands. Write only inside `{folder}`.

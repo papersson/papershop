@@ -123,7 +123,6 @@ ALLOW_ORDINARY_ENGLISH: dict[str, dict[str, str]] = {
         r"\bstanding words\b": "member's standing-name words in plan.md",
         r"\bstrong blue\b": "ordinary colour adjective in plan.md ('no strong blue, red or green')",
         r"\bthe way a lecturer\b": "ordinary noun in taste.toml 5.7 (plan)",
-        r"\bthe slow way\b": "ordinary noun in taste.toml 6.5",
         r"\bown words\b": "ordinary noun in plan.md ('asker's / source's own words')",
         r"\bshows words\b": "ordinary noun in plan.md",
         r"\bthose words\b": "ordinary noun in plan.md and taste.toml 5.7 (plan)",

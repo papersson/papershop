@@ -971,6 +971,115 @@ def seen(root: Path, only: int | None = None) -> list[Seen]:
     return seens
 
 
+def early_quiet(seens: Sequence[Seen], only: int | None = None) -> list[FindingDict]:
+    """Flag diagram parts that start dimmed (`data-quiet`) before the narration reaches them.
+
+    Parts carried over from an earlier beat or chapter (already shown in an earlier diagram, or
+    whose spoken texts were all already spoken in earlier sentences) are allowed under TASTE 1.1;
+    unintroduced parts that start dimmed violate TASTE 1.9 and must use `data-hidden=""`.
+    """
+    if not seens:
+        return []
+    from . import figure as notation
+    from . import sync
+
+    sent_words: list[frozenset[str]] = [
+        frozenset(sync._words_of(sen.text))
+        for s in seens
+        for sen in s.ch.sentences
+    ]
+    sent_nums = [
+        sync._spoken_num_seq(sen.text)
+        for s in seens
+        for sen in s.ch.sentences
+    ]
+
+    out: list[FindingDict] = []
+    seen_figs: set[str] = set()
+    prior_shown: set[str] = set()
+    g = 0
+    for ch_n, s in enumerate(seens, 1):
+        for k, sen in enumerate(s.ch.sentences):
+            fid = s.ch.figures[sen.beat] if s.ch.figures and sen.beat < len(s.ch.figures) else ""
+            if fid:
+                fig = s.plan.figures.get(fid)
+                if fig is not None:
+                    first_visit = fid not in seen_figs
+                    if first_visit:
+                        seen_figs.add(fid)
+                        init_st = notation.initial(fig)
+                        if fig.quiet:
+                            early_parts: list[str] = []
+                            for p in fig.quiet:
+                                node = fig.parts.get(p)
+                                if node is None or notation.visible(fig, node, init_st.shown) <= 0.05:
+                                    continue
+                                if g == 0:
+                                    carryover = False
+                                else:
+                                    p_texts = [
+                                        notation.content(n).strip()
+                                        for n in node.walk()
+                                        if n.tag == "text" and notation.content(n).strip()
+                                    ]
+                                    spoken_idxs = [
+                                        idx
+                                        for txt in p_texts
+                                        if (idx := sync._first_spoken_index(txt, sent_words, sent_nums)) is not None
+                                    ]
+                                    if spoken_idxs:
+                                        carryover = all(idx < g for idx in spoken_idxs)
+                                    else:
+                                        carryover = p in prior_shown
+                                if not carryover:
+                                    early_parts.append(p)
+                            if early_parts and (only is None or ch_n == only):
+                                t0 = s.start + (s.tl.sentences[k][0] if k < len(s.tl.sentences) else 0.0)
+                                out.append({
+                                    "sentence": g + 1,
+                                    "seconds": round(t0, 2),
+                                    "chapter": ch_n,
+                                    "rule": "figure",
+                                    "who": fid,
+                                    "says": (
+                                        f"figure {fid}: {', '.join(early_parts)} start dimmed (data-quiet) "
+                                        "before the narration reaches them"
+                                    ),
+                                    "fix": 'mark upcoming parts data-hidden="" and show each on the sentence that reaches it',
+                                })
+                        for p, node in fig.parts.items():
+                            if p not in fig.quiet and notation.visible(fig, node, init_st.shown) > 0.05:
+                                prior_shown.add(p)
+                    for c in sen.changes:
+                        match c:
+                            case Show(diagram=d_id, parts=parts) | Draw(diagram=d_id, parts=parts):
+                                if str(d_id) == fid:
+                                    prior_shown.update(str(p) for p in parts)
+                            case Write(diagram=d_id, part=part):
+                                if str(d_id) == fid:
+                                    prior_shown.add(str(part))
+                            case (
+                                Pose()
+                                | Light()
+                                | Move()
+                                | Link()
+                                | Exit()
+                                | Type()
+                                | Mark()
+                                | Hold()
+                                | Hide()
+                                | Dim()
+                                | LightInDiagram()
+                                | MoveInDiagram()
+                                | Tint()
+                            ):
+                                pass
+                            case _ as never:
+                                assert_never(never)
+            g += 1
+    return out
+
+
 def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     """`lint` on chapters already staged."""
     out: list[FindingDict] = []
@@ -988,6 +1097,7 @@ def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
                     "fix": f.fix,
                 })
         first += len(s.ch.sentences)
+    out += early_quiet(seens, only)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]

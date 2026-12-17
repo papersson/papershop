@@ -76,12 +76,15 @@ where = "`stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.e
 id = "1.9"
 principle = "Lead the eye"
 rule = "Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: \"i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts\")"
-home = "plan"
-also = ["chapter"]
+home = "stage"
+covers = "part"
+also = ["plan", "chapter", "figure"]
 status = "for now"
+where = "Stage refuses early diagram term labels (`figure.check_chapter`), flags unintroduced dimmed diagram parts (`lint.early_quiet`), and lints early stage values (`sync.shown_unnamed`, lint-only); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`, `test_sync.py::test_shown_unnamed_cross_chapter_member_and_allowances`."
 [rule.say]
 plan = "Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed."
-chapter = "Bring each member or diagram part into view only when the narration reaches it, never earlier even dimmed: open on only what the first sentence is about, while what was already said may stay dimmed."
+chapter = "Reveal nothing before the narration reaches it, not even dimmed: keep each upcoming fact, label, checkmark or answer hidden until its own sentence, leave choices neutral until selected, and attach a cue (@word, or @word#2 on a repeated word) whenever a reveal lands mid-sentence rather than at the start."
+figure = "Keep every upcoming part, sub-label, mark and answer hidden with data-hidden=\"\" (never dimmed before it is introduced), and draw competing choices neutral rather than pre-tinted in accent or warn."
 
 # 2. Words and picture stay in sync
 
@@ -398,7 +401,10 @@ id = "6.5"
 principle = "Real and concrete, in the order a mind needs"
 rule = "A cost is felt at its true size: sit through the slow way long enough to want the fast one."
 home = "plan"
-say = "Let a cost be felt at its true size: where the mechanism speeds work up, let the slow way run long enough for the viewer to want the fast one."
+also = ["chapter"]
+[rule.say]
+plan = "Let a cost be felt at its true size: when the mechanism speeds up a slow search or scan, give the unindexed or brute-force path its own beat on the actual source data rather than only a big number beside the fast result."
+chapter = "When the film contrasts a fast mechanism with a slow scan, spend a beat stepping through several concrete misses on the raw source before reaching the target — showing why the scan cannot stop early — instead of flashing a whole batch at once or relying on a large count label alone."
 
 [[rule]]
 id = "6.6"
