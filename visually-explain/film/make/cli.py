@@ -10,12 +10,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NoReturn
 
-from .. import judge, lint, story, words
+from .. import basis, judge, lint, status, story, words
 from ..pictures import frames
 
 from .build import ValidationTimeout, inspect_film, render, sheet, still
 from .polish import qc
-from .session import _leave, _live_eleven, log
+from .session import _leave, _live_eleven, folder_of, log, with_basis
 from .workflows import make, redo
 
 
@@ -27,6 +27,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     m.add_argument("--minutes", type=float, required=True)
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--source", type=Path)
+    m.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
     m.add_argument("--audience", help="who watches and what they already know, in one sentence")
     m.add_argument("--ways", help=f"how the film leads the eye, of: {', '.join(story.WAYS)} (\"strong, underline\")")
     m.add_argument("--voice", help="narration voice: local (default), elevenlabs (spuds), elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
@@ -44,6 +45,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("--words-only", action="store_true",
                    help="the note is about the narration alone; the directions stay as they are")
     r.add_argument("--note")
+    r.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
     r.add_argument("--qc", action=argparse.BooleanOptionalAction, default=True,
                    help="run QC on the rendered chapter (default: on; --no-qc to skip)")
     r.add_argument("--qc-rounds", type=int, default=0,
@@ -55,15 +57,18 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("--voice", help="write or change voice.txt and render with this voice: local, elevenlabs, elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
     r.add_argument("--keep-speech", action="store_true",
                    help="keep the local voice's spoken sentences in kokoro_cache/ so every machine renders from the same samples")
+    r.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
     r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
     r.add_argument("film", type=Path)
     r.add_argument("--out", type=Path)
+    r.add_argument("--basis", type=Path, help="override shared series basis folder read-only for this run")
     r = sub.add_parser("still", help="one frame at full size")
     r.add_argument("film", type=Path)
     which = r.add_mutually_exclusive_group(required=True)
     which.add_argument("--sentence", type=int)
     which.add_argument("--at", type=float)
     r.add_argument("--out", type=Path)
+    r.add_argument("--basis", type=Path, help="override shared series basis folder read-only for this run")
     r = sub.add_parser("lint", help="what a viewer would see wrong in motion, sentence by sentence; exit 1 with findings")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
@@ -73,6 +78,12 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r = sub.add_parser("inspect", help="read-only per-frame SVG hashes and sound sample digests as JSON")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
+    r.add_argument("--basis", type=Path, help="override shared series basis folder read-only for this run")
+    r = sub.add_parser("status", help="inspect on-disk state of one or more film folders")
+    r.add_argument("roots", nargs="*", type=Path, help="film folder(s) or parent directories to scan (default: current directory)")
+    r.add_argument("--json", action="store_true", dest="as_json", help="emit structured JSON to stdout")
+    r.add_argument("--html", type=Path, dest="html_out", help="write a zero-server mobile-friendly HTML dashboard to OUT")
+    r.add_argument("--state", choices=status.ALL_STATES, help="filter output to a single state")
     r = sub.add_parser("qc", help="run QC on each rendered chapter and list standing faults")
     r.add_argument("film", type=Path)
     r.add_argument("--chapter", type=int)
@@ -138,25 +149,44 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
         (_leave if _live_eleven() else sys.exit)(code)
     if a.command == "judge":  # no model call: blind sets, scores, verdicts and picks (judge.py)
         sys.exit(judge.main(a))
+    if a.command == "status":
+        sys.exit(
+            status.run_status(
+                a.roots,
+                as_json=bool(a.as_json),
+                html_out=a.html_out,
+                state_filter=status.parse_state_filter(a.state),
+            )
+        )
 
     async def run() -> None:
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(96))  # sentences, calls, drawings
         if a.command == "make":
             if not a.qc and a.qc_rounds > 0:
                 raise SystemExit("film: --no-qc cannot be combined with --qc-rounds")
+            if a.basis is not None:
+                basis.attach_basis(a.out, a.basis)
             source = a.source.read_text(errors="replace") if a.source else None
-            await make(
-                a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
-                qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
-            )
+            with with_basis(a.basis):
+                await make(
+                    a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
+                    qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
+                )
         elif a.command == "render":
-            await render(a.film, a.chapter, a.voice, a.keep_speech)
+            if a.basis is not None:
+                folder_of(a.film)
+                basis.attach_basis(a.film, a.basis)
+            with with_basis(a.basis):
+                await render(a.film, a.chapter, a.voice, a.keep_speech)
         elif a.command == "sheet":
-            await asyncio.to_thread(sheet, a.film, a.out)
+            with with_basis(a.basis):
+                await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":
-            await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
+            with with_basis(a.basis):
+                await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)
         elif a.command == "inspect":
-            await asyncio.to_thread(inspect_film, a.film, a.chapter)
+            with with_basis(a.basis):
+                await asyncio.to_thread(inspect_film, a.film, a.chapter)
         elif a.command == "qc":
             if a.rounds != 0:
                 await asyncio.to_thread(qc, a.film, a.chapter, a.listen, a.rounds)
@@ -165,26 +195,30 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
         else:
             if not a.qc and a.qc_rounds > 0:
                 raise SystemExit("film: --no-qc cannot be combined with --qc-rounds")
-            if a.sentence is not None or a.film_sentence is not None:
-                if a.words_only:
-                    await redo(
-                        a.film, a.chapter, a.note,
-                        qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
-                        sentence=a.sentence, film_sentence=a.film_sentence,
-                        words_only=True,
-                    )
+            if a.basis is not None:
+                folder_of(a.film)
+                basis.attach_basis(a.film, a.basis)
+            with with_basis(a.basis):
+                if a.sentence is not None or a.film_sentence is not None:
+                    if a.words_only:
+                        await redo(
+                            a.film, a.chapter, a.note,
+                            qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
+                            sentence=a.sentence, film_sentence=a.film_sentence,
+                            words_only=True,
+                        )
+                    else:
+                        await redo(
+                            a.film, a.chapter, a.note,
+                            qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
+                            sentence=a.sentence, film_sentence=a.film_sentence,
+                        )
                 else:
-                    await redo(
-                        a.film, a.chapter, a.note,
-                        qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
-                        sentence=a.sentence, film_sentence=a.film_sentence,
-                    )
-            else:
-                if a.words_only:
-                    raise SystemExit("film: --words-only requires --sentence or --film-sentence")
-                if a.chapter is None:
-                    raise SystemExit("film: redo requires --chapter unless --film-sentence is given")
-                await redo(a.film, a.chapter, a.note, qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen)
+                    if a.words_only:
+                        raise SystemExit("film: --words-only requires --sentence or --film-sentence")
+                    if a.chapter is None:
+                        raise SystemExit("film: redo requires --chapter unless --film-sentence is given")
+                    await redo(a.film, a.chapter, a.note, qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen)
 
     code, loop = 0, asyncio.new_event_loop()
     try:  # not asyncio.run: on leaving it would wait for every thread, a late second attempt among them
@@ -193,7 +227,7 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
         if isinstance(e.code, str):
             log(e.code)
         code = e.code if isinstance(e.code, int) else 1
-    except (words.VoiceError, frames.ToolChangedError, ValidationTimeout) as e:  # plain one-line refusal (voice layer, replaced tool, or validation deadline)
+    except (basis.BasisError, words.VoiceError, frames.ToolChangedError, ValidationTimeout) as e:  # plain one-line refusal (basis, voice layer, replaced tool, or validation deadline)
         log(f"film: {e}")
         code = 1
     except Exception as e:

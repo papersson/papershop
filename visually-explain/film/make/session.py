@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import contextvars
 import dataclasses
 import inspect
 import json
@@ -16,12 +17,45 @@ import time
 from collections.abc import Awaitable, Callable, Generator, Iterable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import NoReturn, TypedDict
+from typing import NoReturn, TypedDict, override
 
-from .. import cast, folder, screens, story, taste, words, writers
+from .. import basis, cast, folder, screens, story, taste, words, writers
 from ..direction import Direction
 from ..folder import Folder
 from ..pictures import frames, stage
+
+
+_EXPLICIT_BASIS: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_EXPLICIT_BASIS", default=None)
+
+
+@contextlib.contextmanager
+def with_basis(basis_dir: Path | None) -> Generator[None]:
+    """Scope an explicit CLI `--basis DIR` for downstream `from_disk`, `Speaker`, and `Film` calls."""
+    token = _EXPLICIT_BASIS.set(basis_dir)
+    try:
+        yield
+    finally:
+        _EXPLICIT_BASIS.reset(token)
+
+
+class _BasisFolder(Folder):
+    """Folder whose `plan()` overlays basis `cast/*.svg` figures underneath local `cast/*.svg`."""
+
+    def __init__(self, root: Path, resolved_basis: basis.ResolvedBasis) -> None:
+        super().__init__(root)
+        self._resolved_basis = resolved_basis
+
+    @override
+    def plan(self, *, text_min: int | None = None) -> story.Plan:
+        text = (self.root / "plan.txt").read_text()
+        merged = {stem: svg for stem, (svg, _) in basis.effective_cast_figures(self.root, self._resolved_basis).items()}
+        return story.parse_plan(
+            text,
+            sum(line.startswith("H ") for line in text.splitlines()),
+            merged,
+            text_min=text_min,
+            on_disk=True,
+        )
 
 
 DRAWER, STANDBY = "opus", "sonnet"  # opus draws best; sonnet is the second attempt for a late drawing
@@ -71,8 +105,20 @@ class _LocalOptions(TypedDict, total=False):
 class Speaker:
     """One speaking adapter per film: engine, caches, previous_text, lazy key, paid count, and drain on error."""
 
-    def __init__(self, f: Folder, voice: words.VoiceConfig = words.LOCAL, keep_speech: bool = False) -> None:
+    def __init__(
+        self,
+        f: Folder,
+        voice: words.VoiceConfig = words.LOCAL,
+        keep_speech: bool = False,
+        *,
+        resolved_basis: basis.ResolvedBasis | None = None,
+    ) -> None:
         self.f, self.voice, self.paid, self.keep_speech = f, voice, 0, keep_speech
+        self.basis: basis.ResolvedBasis | None = (
+            resolved_basis
+            if resolved_basis is not None
+            else basis.load_for_film(f.root, _EXPLICIT_BASIS.get(), refresh_snapshot=False)
+        )
         self._lock = threading.Lock()
         self._key_lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
@@ -80,6 +126,8 @@ class Speaker:
         self._error: Exception | None = None
         self._key_box: list[str | None] = []
         self._drain_deadline: float | None = None
+        self._basis_pron_entries: dict[words.Occurrence, str] = {}
+        self._basis_pron_cache: Path | None = None
 
     def _on_paid(self, chars: int) -> None:
         with self._lock:
@@ -100,14 +148,38 @@ class Speaker:
     def pairs(self, ch: story.Chapter) -> list[tuple[str, SpeechContext]]:
         if not self.voice.is_local:
             return [(s.text, ch.sentences[i - 1].text if i else None) for i, s in enumerate(ch.sentences)]
-        corrected = {(k.chapter, k.sentence, k.text) for k in words.read_pronunciations(self.f.root)}
+        if self.basis is not None:
+            ch_eff = self.basis.pronunciations.resolve_for_chapter(ch)
+            corrected = {(k.chapter, k.sentence, k.text) for k in ch_eff}
+            needs_overlay = (
+                not self.basis.basis_pronunciations.is_empty()
+                or bool(self.basis.pronunciations.word_readings)
+            )
+            if ch_eff and needs_overlay:
+                with self._lock:
+                    merged = {**self._basis_pron_entries, **ch_eff}
+                    if merged != self._basis_pron_entries or self._basis_pron_cache is None:
+                        self._basis_pron_entries = merged
+                        env_dir = self.f.cache / "basis_pronunciations"
+                        folder.put(env_dir / words.PRONUNCIATIONS, words.format_pronunciations(merged))
+                        self._basis_pron_cache = env_dir / words.LOCAL_CACHE
+        else:
+            corrected = {(k.chapter, k.sentence, k.text) for k in words.read_pronunciations(self.f.root)}
         return [(s.text, (ch.n, i) if (ch.n, i, s.text) in corrected else None)
                 for i, s in enumerate(ch.sentences, 1)]
 
+    def _effective_local_cache(self, context: SpeechContext) -> Path | None:
+        if not isinstance(context, tuple) or self.keep_speech or (self.f.root / words.LOCAL_CACHE).is_dir():
+            return None
+        with self._lock:
+            return self._basis_pron_cache
+
     def cached(self, text: str, context: SpeechContext) -> words.Spoken | None:
+        local_cache = self._effective_local_cache(context) if self.voice.is_local else None
         return words.load_cached_speech(
             text, story.split_words(text), self.f.cache / "voice", voice=self.voice,
             previous_text=context if isinstance(context, str) else None,
+            local_cache=local_cache,
             eleven_cache=None if self.voice.is_local else self.f.root / "elevenlabs_cache",
             position=context if isinstance(context, tuple) else None,
         )
@@ -130,6 +202,8 @@ class Speaker:
                 options["position"] = context
             if self.keep_speech:
                 options.update(local_cache=self.f.root / words.LOCAL_CACHE, keep_speech=True)
+            elif (basis_cache := self._effective_local_cache(context)) is not None and _accepts_kw(words.speak, "local_cache"):
+                options["local_cache"] = basis_cache
             if pass_miss:
                 options["on_miss"] = on_miss
             if pass_idx:
@@ -207,14 +281,28 @@ class Film:
         command: folder.Command | None = None,
         text_min: int = stage.TEXT_MIN,
         keep_speech: bool = False,
+        *,
+        basis_dir: Path | None = None,
     ) -> None:
-        self.f = f if f is not None else Folder(root)
+        explicit = basis_dir if basis_dir is not None else _EXPLICIT_BASIS.get()
+        self.basis: basis.ResolvedBasis | None = basis.load_for_film(
+            root, explicit, refresh_snapshot=True,
+        )
+        if self.basis is not None and self.basis.warning is not None:
+            log(f"film: warning: {self.basis.warning}")
+        if f is not None:
+            self.f = f
+        elif self.basis is not None and self.basis.cast_figures:
+            self.f = _BasisFolder(root, self.basis)
+        else:
+            self.f = Folder(root)
         self.steps: dict[str, tuple[float, float, list[str], bool]] = {}
         self.drawings: dict[tuple[story.Member, str], asyncio.Task[tuple[str, cast.Drawing]]] = {}
+        self._basis_drawings: set[str] = set()
         self._step_names: dict[object, str] = {}
         self.command: folder.Command | None = command
         self.text_min: int = text_min
-        self.speaker, self.voice = Speaker(self.f, voice, keep_speech=keep_speech), voice
+        self.speaker, self.voice = Speaker(self.f, voice, keep_speech=keep_speech, resolved_basis=self.basis), voice
         self.plan: story.Plan | None = None
         self.look: cast.Look | None = None
         self.plan_step: asyncio.Task[tuple[story.Plan, str]] | None = None
@@ -343,7 +431,14 @@ class Film:
             text = story.unmarked(line[2:].strip())
             # Drafts can restart. Wait for pairs() to supply the sentence number
             # when this line could have a position-specific reading.
-            if not any(k.chapter == n and k.text == text for k in words.read_pronunciations(self.f.root)):
+            if self.basis is not None:
+                has_match = (
+                    any(w in text for w, _ in self.basis.pronunciations.word_readings)
+                    or any(k.chapter == n and k.text == text for k, _ in self.basis.pronunciations.occurrence_readings)
+                )
+            else:
+                has_match = any(k.chapter == n and k.text == text for k in words.read_pronunciations(self.f.root))
+            if not has_match:
                 self.say(n, text)
 
     async def _voice(self) -> None:
@@ -376,18 +471,37 @@ class Film:
                 work: Awaitable[tuple[str, cast.Drawing]] = asyncio.to_thread(lambda: ("\n".join(sc.source) + "\n", screens.drawing(sc)))
                 meta = {"cached": True, "reason": "screen typeset from plan"}
             elif text is None:
-                pass_cmd = self.command is not None and _accepts_kw(drawing, "command")
-                pass_floor = self.text_min != stage.TEXT_MIN and _accepts_kw(drawing, "text_min")
-                if pass_cmd and pass_floor:
-                    work = drawing(self.f, member, plan, command=self.command, text_min=self.text_min)
-                elif pass_cmd:
-                    work = drawing(self.f, member, plan, command=self.command)
-                elif pass_floor:
-                    work = drawing(self.f, member, plan, text_min=self.text_min)
+                effective_drawn = basis.effective_cast_drawing(self.f.root, member.id, self.basis)
+                if effective_drawn is not None:
+                    btext, origin = effective_drawn
+                    if origin != "local":
+                        self._basis_drawings.add(member.id)
+                    k = self.f.drawing_key(btext, member)
+                    work = asyncio.to_thread(lambda btext=btext: (btext, self.f.drawing(btext, member)))
+                    meta = lambda k=k, origin=origin: (
+                        {"cached": False, "reason": f"{origin} drawing changed"}
+                        if k in self.f.compiled_drawings
+                        else {"cached": True, "reason": f"{origin} cached"}
+                    )
                 else:
-                    work = drawing(self.f, member, plan)
-                meta = {"cached": False, "reason": "drawn by model"}
+                    pass_cmd = self.command is not None and _accepts_kw(drawing, "command")
+                    pass_floor = self.text_min != stage.TEXT_MIN and _accepts_kw(drawing, "text_min")
+                    if pass_cmd and pass_floor:
+                        work = drawing(self.f, member, plan, command=self.command, text_min=self.text_min)
+                    elif pass_cmd:
+                        work = drawing(self.f, member, plan, command=self.command)
+                    elif pass_floor:
+                        work = drawing(self.f, member, plan, text_min=self.text_min)
+                    else:
+                        work = drawing(self.f, member, plan)
+                    meta = {"cached": False, "reason": "drawn by model"}
             else:
+                if (
+                    self.basis is not None
+                    and not (self.f / f"cast/{member.id}.txt").is_file()
+                    and member.id in self.basis.drawing_map()
+                ):
+                    self._basis_drawings.add(member.id)
                 k = self.f.drawing_key(text, member)
                 work = asyncio.to_thread(lambda: (text, self.f.drawing(text, member)))
                 meta = lambda k=k: (
@@ -404,7 +518,9 @@ class Film:
             zip(ids, await asyncio.gather(*(self.drawings[plan.cast[i], plan.look] for i in ids)))
         )
         for i, (text, _) in got.items():
-            self.f.write(f"cast/{i}.txt", text)
+            # Leave basis-provided drawings in the basis / .basis_snapshot rather than copying into local cast/.
+            if i not in self._basis_drawings:
+                self.f.write(f"cast/{i}.txt", text)
         return got
 
 async def drawing(
@@ -528,10 +644,10 @@ def _ready_drawings(film: Film, plan: story.Plan) -> dict[str, cast.Drawing]:
                     continue
             except (asyncio.InvalidStateError, asyncio.CancelledError):
                 pass
-        drawn_path = film.f / f"cast/{cid}.txt"
-        if drawn_path.is_file():
+        effective_drawn = basis.effective_cast_drawing(film.f.root, cid, film.basis)
+        if effective_drawn is not None:
             try:
-                d_mem = _drawing_in_memory(film.f, drawn_path.read_text(), m)
+                d_mem = _drawing_in_memory(film.f, effective_drawn[0], m)
                 out[cid] = d_mem
             except (OSError, story.Refusal):
                 continue
@@ -602,13 +718,13 @@ def stop(root: Path, what: str, files: Sequence[str]) -> SystemExit:
                       f"{' and '.join(str(root / f) for f in files)}, then run: film render {root}")
 
 def _draw_cast_from_disk(film: Film) -> None:
-    """Start compiling every cast member's drawing from `cast/<id>.txt` not already started on `film`."""
+    """Start compiling every cast member's drawing from local or basis `cast/<id>.txt` not already started."""
     assert film.plan is not None
     cur_plan = film.plan
     for m in cur_plan.cast.values():
         if (m, cur_plan.look) not in film.drawings:
-            drawn = film.f / f"cast/{m.id}.txt"
-            film.draw(m, cur_plan, drawn.read_text() if drawn.exists() else None)
+            effective = basis.effective_cast_drawing(film.f.root, m.id, film.basis)
+            film.draw(m, cur_plan, effective[0] if effective is not None else None)
 
 def _append_polish_log(f: Folder, record: dict[str, object]) -> None:
     """Append one JSON line for a scoped redo or QC round to `<film folder>/polish.jsonl`."""
@@ -666,7 +782,32 @@ def from_disk(
                 raise at("plan.txt", "\n".join(plans), k, idle[0]) from None
             raise at(name, text, r.line, str(r).split(": ", 1)[1]) from None
 
-    figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}  # as Folder.plan reads them
+    try:
+        resolved_basis = basis.load_for_film(f.root, _EXPLICIT_BASIS.get(), refresh_snapshot=False)
+    except basis.BasisError as exc:
+        raise refused(str(exc)) from None
+    if resolved_basis is not None and resolved_basis.warning is not None:
+        log(f"film: warning: {resolved_basis.warning}")
+    basis_drawings = resolved_basis.drawing_map() if resolved_basis is not None else {}
+    basis_figures = resolved_basis.figure_map() if resolved_basis is not None else {}
+
+    def read_cast_drawing(member_id: str) -> str:
+        rel = f"cast/{member_id}.txt"
+        if (f / rel).exists() or member_id not in basis_drawings:
+            return read(rel)
+        return basis_drawings[member_id]
+
+    def parsed_cast_drawing(member_id: str, parse: Callable[[str], object]) -> str:
+        rel = f"cast/{member_id}.txt"
+        text = read_cast_drawing(member_id)
+        try:
+            parse(text)
+            return text
+        except story.Refusal as r:
+            raise at(rel, text, r.line, str(r).split(": ", 1)[1]) from None
+
+    local_figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}
+    figures = {**basis_figures, **local_figures}  # local film cast/*.svg always wins over basis
     plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures, text_min=floor, on_disk=True))
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
@@ -708,9 +849,9 @@ def from_disk(
                 log(f"film: note: {r.reason}")
     used = {m for ch, _ in chapters.values() for m in story.named(ch)} & set(plan.cast)
     if compile_drawings:
-        drawn = {i: parsed(f"cast/{i}.txt", lambda t, i=i: f.drawing(t, plan.cast[i]))[1] for i in sorted(used - set(plan.screens))}
+        drawn = {i: parsed_cast_drawing(i, lambda t, i=i: f.drawing(t, plan.cast[i])) for i in sorted(used - set(plan.screens))}
     else:
-        drawn = {i: read(f"cast/{i}.txt") for i in sorted(used - set(plan.screens))}
+        drawn = {i: read_cast_drawing(i) for i in sorted(used - set(plan.screens))}
     return plan, chapters, drawn
 
 def _every(chapters: dict[int, tuple[story.Chapter, str]]) -> tuple[Direction, ...]:
