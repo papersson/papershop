@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import string
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NoReturn, assert_never
 
@@ -40,7 +40,7 @@ from .direction import (
 
 if TYPE_CHECKING:
     from .cast import Drawing
-    from .figure import Figure
+    from .figure import Figure, State as FigureState
     from .screens import Screen
 
 
@@ -137,6 +137,7 @@ class Chapter:
     sentences: tuple[Sentence, ...]
     figures: tuple[str, ...] = ()  # per beat, the figure it shows, "" for the stage; () when none does
     cards: tuple[tuple[int, str], ...] = ()  # (the beat it comes before, len(beats) for the end; its line of type)
+    continues: tuple[str, ...] = ()  # figure ids continuing their closing state from the previous chapter
 
 
 REFUSAL_IDS: dict[str, str] = {
@@ -197,6 +198,7 @@ REFUSAL_IDS: dict[str, str] = {
     "unknown_colour": "A diagram element or tint direction names an unknown colour.",
     "unknown_flag": "A window field or row uses an unknown flag.",
     "unknown_font": "A diagram text names a font family other than Geist or Geist Mono.",
+    "unknown_icon": "A diagram element references a data-icon name not in the curated icon pack.",
     "unknown_look": "The plan's look line names an unknown look.",
     "unknown_member": "A direction names a member or diagram not declared in the plan.",
     "unknown_part": "A direction names a part the member or diagram does not have.",
@@ -804,7 +806,8 @@ class _Pending:
 def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool = True,
                   excuse: frozenset[str] = frozenset(), pace: float = 1.0, on_disk: bool = False,
                   *, text_min: int | None = None, lenient: bool = False,
-                  check_word_count: bool = True) -> Chapter:
+                  check_word_count: bool = True,
+                  figure_states: Mapping[str, FigureState] | None = None) -> Chapter:
     """Chapter n checked against its plan, or a Refusal naming every line refused, for one repair. With the
     request, a one-chapter film must name it (check_request); a longer film is checked once all are in. A
     one-chapter film uses every member (check_cast); `idle=False` leaves that to the writer's caller, which
@@ -831,6 +834,8 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
     skip = False  # that sentence was refused, so its changes are not read
     figs: list[str] = []  # per beat its figure
     cards: list[tuple[int, str, int]] = []  # (beat, text, line)
+    continues: list[str] = []  # figure ids continued from earlier chapters via `F <id> continue`
+    continue_lines: dict[str, int] = {}
     carded = False
     said_at: list[list[int]] = []  # per sentence its lines
     lines = text.splitlines()
@@ -893,9 +898,24 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             raise Refusal(k, why, id)
 
         try:
-            if line[1:2] != " " or tag not in "BS>T" or not body:
-                fail("no_form", "every line is B, S, > or T then a space and its content")
-            if tag == "T":
+            if line[1:2] != " " or tag not in "BS>TF" or not body:
+                fail("no_form", "every line is B, S, >, T or F then a space and its content")
+            if tag == "F":
+                if beats or cards or pending:
+                    fail("misplaced_line", "F <id> continue comes at the top of a chapter, before any beat or card")
+                m_cont = re.fullmatch(rf"({NAME})\s+continue", body)
+                if not m_cont:
+                    fail("no_form", "a chapter figure continuity line is: F <id> continue")
+                fid_cont = m_cont[1]
+                if fid_cont not in plan.figures:
+                    fail("unknown_member", f"{fid_cont!r} is not a figure in the plan; the figures are {', '.join(plan.figures) or 'none'}")
+                if n == 1:
+                    fail("misplaced_line", f"chapter 1 has no previous chapter to continue figure {fid_cont!r} from")
+                if fid_cont in continues:
+                    fail("duplicate_declaration", f"figure {fid_cont!r} is already continued in this chapter")
+                continues.append(fid_cont)
+                continue_lines[fid_cont] = k
+            elif tag == "T":
                 close()
                 pending, skip, carded = None, False, True
                 if beats and (not sentences or sentences[-1].beat != len(beats) - 1):
@@ -1007,6 +1027,7 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             tuple(sentences),
             beat_figs_lenient if any(beat_figs_lenient) else (),
             tuple((b, t) for b, t, _ in cards),
+            tuple(continues),
         )
     if not BEATS[0] <= len(beats) <= BEATS[1]:
         refusals.append(Refusal(1, f"{len(beats)} beats; a chapter has {BEATS[0]} to {BEATS[1]}, each one idea "
@@ -1028,12 +1049,25 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
             if _uses(text_, t):
                 refusals.append(Refusal(k, f"the card shows {t!r} before the sentence that introduces it; say it "
                                            "another way, or put the card after that sentence's beat", "early_term"))
+    for fid_cont in continues:
+        if fid_cont not in beat_figs:
+            refusals.append(Refusal(
+                continue_lines[fid_cont],
+                f"figure {fid_cont!r} is continued in this chapter but no beat uses it",
+                "unused_member",
+            ))
     if any(beat_figs) and not refusals:
         from . import figure
-        refusals += [r for r in figure.check_chapter(plan, beat_figs, sentences, said_at, beat_lines, intro_at, set(later), text_min=text_min)
-                     if not any(re.search(rf"\b{re.escape(x)}\b", r.reason) for x in excuse)]
+        skip_figs = frozenset(continues) if (on_disk and figure_states is None and continues) else frozenset()
+        refusals += [
+            r for r in figure.check_chapter(
+                plan, beat_figs, sentences, said_at, beat_lines, intro_at, set(later),
+                text_min=text_min, initial_states=figure_states, skip_figures=skip_figs,
+            )
+            if not any(re.search(rf"\b{re.escape(x)}\b", r.reason) for x in excuse)
+        ]
     chapter = Chapter(n, tuple(beats), tuple(sentences), beat_figs if any(beat_figs) else (),
-                      tuple((b, t) for b, t, _ in cards))
+                      tuple((b, t) for b, t, _ in cards), tuple(continues))
     if len(plan.heads) == 1:  # with more chapters, the film is checked once all are in (check_cast)
         try:
             if idle:

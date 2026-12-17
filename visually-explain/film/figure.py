@@ -16,12 +16,12 @@ from __future__ import annotations
 import difflib
 import math
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import NoReturn, assert_never, overload
 from xml.parsers import expat
 
-from . import cast, direction, screens, story
+from . import cast, direction, icons, screens, story
 from .direction import (
     Colour,
     DiagramId,
@@ -400,7 +400,7 @@ def _attrs(fid: str, n: Node, app: str | None, holds_text: bool) -> None:
             refuse(fid, n.line, "disallowed_svg", f"dominant-baseline is not measured: drop it and set y=\"{y:.0f}\", where its baseline is")
         if k not in allowed:
             why = "it is a script" if k.startswith("on") else "it brings something from outside" if k.endswith("href") \
-                else "the drawing's marks are data-hidden, data-draw, data-place and data-app" if k.startswith("data-") \
+                else "the drawing's marks are data-hidden, data-quiet, data-draw, data-place, data-app and data-icon" if k.startswith("data-") \
                 else WHY.get(k, "drop it")
             refuse(fid, n.line, "disallowed_svg", f"{k} on <{n.tag}> is not measured, so it is not drawn here: {why}")
         if k in ("fill", "stroke", "stop-color"):
@@ -431,6 +431,50 @@ def _attrs(fid: str, n: Node, app: str | None, holds_text: bool) -> None:
             refuse(fid, n.line, "disallowed_svg", f"{k}={v!r}: only url(#id), a reference inside the drawing")
 
 
+def _expand_icons(root: Node, fid: str, faults: list[story.Refusal]) -> None:
+    """Expand declarative `<g data-icon="..."/>` elements into standard allowed SVG geometry at parse time.
+
+    After this pass, no `data-icon`, `data-x`, `data-y`, or `data-size` attribute remains on valid
+    icon groups, so `_node`, hit-testing, dimming, tinting, and `film-raster` need zero special cases.
+    """
+    nodes = list(root.walk())
+    total = len(nodes)
+    for n in nodes:
+        if "data-icon" not in n.attrs:
+            continue
+        try:
+            if any(a.tag in DEFS for a in [n, *n.ancestors()]):
+                refuse(fid, n.line, "disallowed_svg", "data-icon is drawn in the picture, not inside <defs>")
+            if n.tag != "g":
+                refuse(fid, n.line, "wrong_element_kind", f"data-icon goes on a <g>, not <{n.tag}>")
+            icon_name = n.attrs["data-icon"].strip()
+            spec = icons.get(icon_name)
+            if spec is None:
+                refuse(fid, n.line, "unknown_icon",
+                       f"unknown icon {icon_name!r}; available icons are {', '.join(icons.NAMES)}")
+            x = _num(fid, n, "data-x", 0.0)
+            y = _num(fid, n, "data-y", 0.0)
+            size = _num(fid, n, "data-size", icons.DEFAULT_SIZE)
+            if size <= 0:
+                refuse(fid, n.line, "malformed_number", f"data-size={n.attrs['data-size']!r}: must be a positive number of pixels")
+            added = 1 + len(spec.shapes)
+            depth_here = sum(1 for _ in n.ancestors()) + 1
+            if total + added > MOST_ELEMENTS or depth_here + 2 > MOST_DEPTH:
+                refuse(fid, n.line, "overfull",
+                       f"more than {MOST_ELEMENTS} elements or {MOST_DEPTH} levels deep after expanding icon {icon_name!r}")
+            total += added
+            for k in ("data-icon", "data-x", "data-y", "data-size"):
+                n.attrs.pop(k, None)
+            scale = size / icons.VIEWBOX
+            tf = f"translate({x:g} {y:g}) scale({scale:.6g})"
+            wrapper = Node("g", {"transform": tf}, n.line, parent=n)
+            for shape in spec.shapes:
+                wrapper.children.append(Node(shape.tag, dict(shape.attrs), n.line, parent=wrapper))
+            n.children.insert(0, wrapper)
+        except story.Refusal as r:
+            faults.append(r)
+
+
 def parse(
     fid: str,
     stands_for: str,
@@ -447,6 +491,8 @@ def parse(
     size = (root.get("width", "").removesuffix("px"), root.get("height", "").removesuffix("px"))
     if root.tag != "svg" or vb not in ("", "0 0 1920 1080") or not vb and size != ("1920", "1080"):
         refuse(fid, root.line, "wrong_canvas_size", f'a figure is the whole frame: <svg viewBox="0 0 {W} {H}" width="{W}" height="{H}">')
+    _expand_icons(root, fid, faults)
+    _fail(faults)
     holds: dict[Node, bool] = {}  # node -> it is a text or holds one
     for n in reversed(list(root.walk())):
         holds[n] = n.tag == "text" or any(holds[c] for c in n.children)
@@ -1282,6 +1328,74 @@ def check_added(fig: Figure, new: dict[str, str], got: Figure, added: str = "") 
             refuse(fig.id, got.parts[p].line, "early_new_part", f"{p} would be seen before its sentence: mark it data-hidden=\"\"")
 
 
+def _diagram_of(d: Direction) -> str | None:
+    """The diagram id a direction targets, or None for stage directions."""
+    match d:
+        case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
+              | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+            return diagram
+        case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
+            return None
+        case _ as never:
+            assert_never(never)
+
+
+def closing_state(fig: Figure, chapter: story.Chapter, initial_state: State | None = None) -> State:
+    """The figure's state after all directions targeting it in `chapter` (with transient `lit` cleared)."""
+    st = initial_state if initial_state is not None else initial(fig)
+    for s in chapter.sentences:
+        changed = False
+        for c in s.changes:
+            if _diagram_of(c) == fig.id:
+                st = apply(fig, st, c)
+                changed = True
+        if changed and st.lit:
+            st = replace(st, lit=())
+    return replace(st, lit=())
+
+
+def carried_states(
+    plan: story.Plan,
+    chapters: Mapping[int, story.Chapter],
+) -> dict[int, dict[str, State]]:
+    """Map each chapter number `n` to the incoming `{figure_id: State}` it continues from earlier chapters.
+
+    A chapter receives carried state for `fid` only when `fid in chapter.continues` and an earlier chapter
+    has already used `fid`. Chapters that continue no figures map to `{}`.
+    """
+    latest: dict[str, State] = {}
+    incoming: dict[int, dict[str, State]] = {}
+    for n in sorted(chapters):
+        ch = chapters[n]
+        ch_in: dict[str, State] = {}
+        for fid in ch.continues:
+            if fid in latest:
+                ch_in[fid] = latest[fid]
+        incoming[n] = ch_in
+        used_figs = {fid for fid in ch.figures if fid and fid in plan.figures}
+        for fid in sorted(used_figs):
+            fig = plan.figures[fid]
+            latest[fid] = closing_state(fig, ch, ch_in.get(fid))
+    return incoming
+
+
+def state_payload(st: State) -> dict[str, object]:
+    """Canonical JSON-serializable representation of a figure `State` for content-addressed cache keys.
+
+    `shown`, `quiet`, `drawn`, `tint`, and `text` are sorted for order independence; `at` preserves
+    move insertion order (which determines draw z-order in `ranked`) while omitting returned-home entries.
+    """
+    return {
+        "shown": sorted((k, round(float(v), 6)) for k, v in st.shown.items()),
+        "quiet": sorted(st.quiet),
+        "at": [[k, v] for k, v in st.at.items() if v],
+        "drawn": sorted((k, round(float(v), 6)) for k, v in st.drawn.items()),
+        "tint": sorted(st.tint.items()),
+        "text": sorted(st.text.items()),
+    }
+
+
 def _in_diagram(d: Direction) -> bool:
     """Whether a direction acts inside a diagram."""
     match d:
@@ -1316,12 +1430,14 @@ def check_chapter(
     look: cast.Look | None = None,
     *,
     text_min: int | None = None,
+    initial_states: Mapping[str, State] | None = None,
+    skip_figures: frozenset[str] = frozenset(),
 ) -> list[story.Refusal]:
     """Each figure beat's state at its start, after each change and after each sentence: what is wrong there,
     refused at the line that made it so. `lines`: sentence index -> its '>' lines' numbers (or its S line's);
     `intro_at`: this chapter's term -> the sentence that introduces it; `later`: terms of later chapters."""
     out: list[story.Refusal] = []
-    states: dict[str, State] = {}
+    states: dict[str, State] = dict(initial_states) if initial_states is not None else {}
     said: set[str] = set()
     active_look = look or cast.look(plan)
 
@@ -1336,7 +1452,7 @@ def check_chapter(
                          "mark it data-hidden and show it on that sentence")
 
     for b, fid in enumerate(beats_fig):
-        if not fid:
+        if not fid or fid in skip_figures:
             continue
         fig = plan.figures[fid]
         st = states.get(fid) or initial(fig)
