@@ -3785,3 +3785,47 @@ class TestRoundInputs:
         cut = picked / "final/round1/film"
         assert words.read_pronunciations(cut) == {_LIVE_KEY: "lˈɪv"}
         make.from_disk(make.folder_of(cut), compile_drawings=False)
+
+
+def test_ensure_premise_and_spines_respect_families_and_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--families gemini` never calls Claude for premise/spines; multi-family runs fall back on FamilyFailed."""
+    calls: list[tuple[str, str]] = []
+
+    def fake_write(family: final.Family, prompt: str, folder: Path, *, video: Path | None = None) -> None:
+        del prompt, video
+        calls.append((family.name, folder.name))
+        if family.name == "claude":
+            raise final.FamilyFailed("claude", "quota exceeded")
+        if folder.name == "premise-work":
+            (folder / "takeaway.txt").write_text("One crisp takeaway.\n", encoding="utf-8")
+        elif folder.name == "spines-work":
+            (folder / "spines.md").write_text(
+                "## Chosen\n\na: First spine.\nb: Second spine.\nc: Third spine.\n",
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr(final, "write", fake_write)
+
+    # 1. Single family (`gemini`): Claude is never called.
+    dir_gem = tmp_path / "gem"
+    dir_gem.mkdir()
+    card = final.ensure_premise(dir_gem, "MVCC visibility", "engineers", 2.0, families=("gemini",))
+    assert card.takeaway == "One crisp takeaway."
+    spines = final.ensure_spines(dir_gem, "Subject: MVCC", families=("gemini",))
+    assert set(spines) == {"a", "b", "c"}
+    assert calls == [("gemini", "premise-work"), ("gemini", "spines-work")]
+
+    # 2. Multi-family with Claude failing: falls back cleanly to Gemini.
+    calls.clear()
+    dir_fb = tmp_path / "fallback"
+    dir_fb.mkdir()
+    card2 = final.ensure_premise(dir_fb, "MVCC visibility", "engineers", 2.0, families=("gemini", "claude", "gpt"))
+    assert card2.takeaway == "One crisp takeaway."
+    spines2 = final.ensure_spines(dir_fb, "Subject: MVCC", families=("gemini", "claude", "gpt"))
+    assert set(spines2) == {"a", "b", "c"}
+    assert calls == [
+        ("claude", "premise-work"),
+        ("gemini", "premise-work"),
+        ("claude", "spines-work"),
+        ("gemini", "spines-work"),
+    ]

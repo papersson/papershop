@@ -953,19 +953,19 @@ def lint(root: Path, only: int | None = None) -> list[FindingDict]:
     return sorted(out, key=lambda f: (f["sentence"], f["seconds"], f["rule"]))
 
 
-def seen(root: Path, only: int | None = None) -> list[Seen]:
+def seen(root: Path, only: int | None = None, *, strict_craft: bool = True) -> list[Seen]:
     """Every chapter of the film staged as its folder's text stands now, each at its start in the film."""
     from . import make
     if not (root / "plan.txt").is_file():
         raise SystemExit(f"film: {root / 'plan.txt'} is missing")
     voice = make.folder_voice(root)
     floor = make.folder_floor(root)
-    plan, _, _ = make.from_disk(make.Folder(root), text_min=floor)
+    plan, _, _ = make.from_disk(make.Folder(root), text_min=floor, strict_craft=strict_craft)
     if only is not None and not 1 <= only <= len(plan.heads):
         raise SystemExit(f"film: the film has chapters 1 to {len(plan.heads)}, not {only}")
     seens: list[Seen] = []
     start = 0.0
-    for ch, tl, d, spoken in make.staged(root, voices=True):
+    for ch, tl, d, spoken in make.staged(root, voices=True, strict_craft=strict_craft):
         seens.append(Seen(plan, ch, tl, d, start, spoken, voice, text_min=floor))
         start += tl.seconds
     return seens
@@ -1164,6 +1164,21 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
                                         "derive nested corner radius as inner_rx = max(2, outer_rx - padding)",
                                     ))
                                     break
+
+                        # 4. Left-edge accent strips & middot/em-dash UI separators (reached when
+                        #    scoring pre-0.5.0 folders with strict_craft=False)
+                        for strip in notation.left_accent_strips(fig):
+                            pid = fig.part_of(strip) or f"line {strip.line}"
+                            issues.append((
+                                f"figure {fid}: {pid} has a narrow vertical accent strip along a card's left edge",
+                                'remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring',
+                            ))
+                        for tn in notation.slop_separator_texts(fig):
+                            txt = notation.content(tn)
+                            issues.append((
+                                f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator",
+                                "separate labels with whitespace, column alignment, or commas instead",
+                            ))
 
                         for says, fix in issues:
                             out.append({

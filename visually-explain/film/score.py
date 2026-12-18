@@ -432,7 +432,7 @@ def card(
 ) -> Card:
     """The film's card; with `added`, also the ADDED numbers counted without what it names (`"without added"`, which
     the comparison reads; `had`, the ids of the film before any addition, are never left out)."""
-    seens = lint.seen(root, only)
+    seens = lint.seen(root, only, strict_craft=False)
     found = lint.findings(seens, only)
     unplaced = sorted({str(f["rule"]) for f in found} - set(RULES))
     if unplaced:

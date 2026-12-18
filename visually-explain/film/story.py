@@ -400,6 +400,7 @@ def parse_plan(
     *,
     text_min: int | None = None,
     on_disk: bool = False,
+    strict_craft: bool = True,
 ) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
     (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused.
@@ -548,7 +549,9 @@ def parse_plan(
                 raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder", "missing_diagram_file")
             from . import cast as cast_  # the film's look, when the plan has said it, so colours are read in it
             look = cast_.look(Plan(one["T"], "", "", one["L"], {}, {}, ())) if "T" in one and "L" in one else None
-            figures[f[0]] = figure.parse(f[0], f[1], drawing_map[f[0]], look, text_min=text_min)
+            figures[f[0]] = figure.parse(
+                f[0], f[1], drawing_map[f[0]], look, text_min=text_min, strict_craft=strict_craft,
+            )
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m is not None else []

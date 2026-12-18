@@ -1575,14 +1575,16 @@ async def render(
             film.close()
 
 @overload
-def staged(root: Path, voices: Literal[False] = False) -> list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing]]]: ...
+def staged(root: Path, voices: Literal[False] = False, *, strict_craft: bool = True) -> list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing]]]: ...
 
 @overload
-def staged(root: Path, voices: Literal[True]) -> list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing], list[words.Spoken]]]: ...
+def staged(root: Path, voices: Literal[True], *, strict_craft: bool = True) -> list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing], list[words.Spoken]]]: ...
 
 def staged(
     root: Path,
     voices: bool = False,
+    *,
+    strict_craft: bool = True,
 ) -> (
     list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing]]]
     | list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing], list[words.Spoken]]]
@@ -1593,7 +1595,7 @@ def staged(
     f = folder_of(root)
     speaker = Speaker(f, folder_voice(root))
     floor = folder_floor(root)
-    plan, chapters, drawn = from_disk(f, text_min=floor)
+    plan, chapters, drawn = from_disk(f, text_min=floor, strict_craft=strict_craft)
     look, every = cast.look(plan), _every(chapters)
     carried = figure.carried_states(plan, {k: c for k, (c, _) in chapters.items()}) if plan.figures else {}
     with speaker.pool() as submit:

@@ -500,6 +500,7 @@ def parse(
     look: cast.Look | None = None,
     *,
     text_min: int | None = None,
+    strict_craft: bool = True,
 ) -> Figure:
     """A figure's drawing, read and checked, or a story.Refusal naming every line at fault at once."""
     from .pictures import stage
@@ -527,7 +528,10 @@ def parse(
     for n in root.walk():
         matrix[n] = matrix[n.parent] if n.parent is not None else I
         try:
-            _node(fid, n, root, holds, matrix, ids, parts, places, drawn, hidden, texts, painted, local, rings)
+            _node(
+                fid, n, root, holds, matrix, ids, parts, places, drawn, hidden, texts, painted, local, rings,
+                strict_craft=strict_craft,
+            )
         except story.Refusal as r:
             faults.append(r)  # its fault is noted; what it holds is still read
     _fail(faults)
@@ -551,13 +555,14 @@ def parse(
     faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}", rid)
                for rid, p in _type_problems(fig, cm, words, seen, look, text_min=floor) if not any(f.line == 0 for f in faults)]
     faults += [story.Refusal(0, f"cast/{fid}.svg: {why}", "clashing_colour") for why in (confused(names(fig), look) if look else [])]
-    _check_left_accent_strips(fig, fid, faults)
+    if strict_craft:
+        _check_left_accent_strips(fig, fid, faults)
     _fail(faults)
     return fig
 
 
-def _check_left_accent_strips(fig: Figure, fid: str, faults: list[story.Refusal]) -> None:
-    """Refuse narrow vertical saturated accent strips aligned to the left edge of a card rect."""
+def left_accent_strips(fig: Figure) -> list[Node]:
+    """Return narrow vertical saturated rects aligned to the left edge of a card rect."""
     rects: list[tuple[Node, Box, str]] = []
     for n in fig.painted:
         if n.tag != "rect" or n not in fig.local:
@@ -565,6 +570,7 @@ def _check_left_accent_strips(fig: Figure, fid: str, faults: list[story.Refusal]
         box = box_of(fig, [n], fig.matrix)
         fill = n.inherited("fill", "ink")
         rects.append((n, box, fill))
+    hits: list[Node] = []
     for strip, (sx, sy, sw, sh), sfill in rects:
         if sfill not in _SATURATED_TOKENS:
             continue
@@ -574,13 +580,25 @@ def _check_left_accent_strips(fig: Figure, fid: str, faults: list[story.Refusal]
             if card is strip or cw < 80.0 or ch < 40.0:
                 continue
             if abs(sx - cx) <= 6.0 and sy >= cy - 4.0 and sy + sh <= cy + ch + 4.0:
-                faults.append(story.Refusal(
-                    strip.line,
-                    f"cast/{fid}.svg: narrow vertical accent strip on line {strip.line} along a card's left edge; "
-                    f"remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring",
-                    "disallowed_svg",
-                ))
+                hits.append(strip)
                 break
+    return hits
+
+
+def slop_separator_texts(fig: Figure) -> list[Node]:
+    """Return text nodes using a spaced middot (` · `) or em-dash (`—`) UI separator."""
+    return [n for n in fig.texts if _SLOP_SEPARATOR_RE.search(content(n)) is not None]
+
+
+def _check_left_accent_strips(fig: Figure, fid: str, faults: list[story.Refusal]) -> None:
+    """Refuse narrow vertical saturated accent strips aligned to the left edge of a card rect."""
+    for strip in left_accent_strips(fig):
+        faults.append(story.Refusal(
+            strip.line,
+            f"cast/{fid}.svg: narrow vertical accent strip on line {strip.line} along a card's left edge; "
+            f"remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring",
+            "disallowed_svg",
+        ))
 
 
 def _fail(faults: list[story.Refusal]) -> None:
@@ -604,6 +622,8 @@ def _node(
     painted: list[Node],
     local: dict[Node, list[Point]],
     rings: dict[Node, list[Ring]],
+    *,
+    strict_craft: bool = True,
 ) -> Node:
     """One element of a drawing read into what the figure keeps, or a Refusal naming its line."""
     if n.tag not in ALLOWED or n.tag == "svg" and n is not root:
@@ -633,7 +653,7 @@ def _node(
             _num(fid, n, k, 0.0)
         if not content(n):
             refuse(fid, n.line, "empty_text", "an empty text: write its words, or leave it out")
-        if _SLOP_SEPARATOR_RE.search(content(n)) is not None:
+        if strict_craft and _SLOP_SEPARATOR_RE.search(content(n)) is not None:
             refuse(fid, n.line, "disallowed_svg",
                    f"{content(n)[:40]!r} uses a middot or em-dash UI separator; "
                    f"separate labels with whitespace, column alignment, or commas instead")

@@ -319,3 +319,47 @@ def test_grayscale_sheet_renders_luminance_png(tmp_path: Path) -> None:
         text=True,
     ).strip()
     assert pix_fmt == "gray"
+
+
+def test_strict_craft_false_allows_scoring_legacy_middots_and_left_strips() -> None:
+    """`strict_craft=False` lets `film score` load pre-0.5.0 folders and report craft tells as `figure` findings."""
+    look = _night_look()
+    legacy_svg = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="220" rx="12" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<rect x="120" y="140" width="4" height="220" rx="2" fill="accent"/>'
+        '<text x="160" y="260" font-family="Geist" font-size="48" fill="ink">Tx 12 \u00b7 Active</text>'
+        '</g>'
+    )
+    # Default strict parsing still refuses both.
+    with pytest.raises(story.Refusal):
+        figure.parse("board", "ledger", legacy_svg, look, text_min=stage.FLOOR)
+
+    # Non-strict parsing succeeds and `lint.figure_craft` reports both tells under `figure`.
+    fig = figure.parse("board", "ledger", legacy_svg, look, text_min=stage.FLOOR, strict_craft=False)
+    from film.direction import Show
+    plan = story.Plan(
+        "Snapshot visibility",
+        "One sentence.",
+        "Account 2 starts at $500 and tx 13 writes $400.",
+        f"night | {look.colours['paper']} | {look.colours['ink']} | {look.colours['accent']} | {look.colours['accent2']} | {look.colours['muted']}",
+        {},
+        {},
+        (story.Head(1, "Show the ledger", (), "blank", "ledger"),),
+        figures={"board": fig},
+    )
+    sent = story.Sentence(
+        "Transaction twelve reads account two.",
+        ("Transaction", "twelve", "reads", "account", "two"),
+        (),
+        (Show("board", ("card",), cue=2),),
+        0,
+    )
+    ch = story.Chapter(1, ("Show the ledger",), (sent,), figures=("board",))
+    sp = [words.Spoken(np.zeros(words.RATE, np.float32), (0.0, 0.2, 0.4, 0.6, 0.8), (0.18, 0.38, 0.58, 0.78, 0.98))]
+    tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+    seen = lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+    findings = lint.figure_craft([seen])
+    msgs = [f["says"] for f in findings]
+    assert any("narrow vertical accent strip" in m for m in msgs)
+    assert any("middot or em-dash" in m for m in msgs)

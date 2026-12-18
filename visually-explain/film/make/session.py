@@ -752,6 +752,7 @@ def from_disk(
     held: bool = False,
     compile_drawings: bool = True,
     text_min: int | None = None,
+    strict_craft: bool = True,
 ) -> tuple[story.Plan, dict[int, tuple[story.Chapter, str]], dict[str, str]]:
     """The plan, the chapters (all, or only that one) and the drawings they use, as the folder holds them
     now: (plan, {n: (chapter, text)}, {id: drawing text}). A text that no longer parses is refused here,
@@ -816,7 +817,13 @@ def from_disk(
 
     local_figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}
     figures = {**basis_figures, **local_figures}  # local film cast/*.svg always wins over basis
-    plan, plan_text = parsed("plan.txt", lambda t: story.parse_plan(t, sum(x.startswith("H ") for x in t.splitlines()), figures, text_min=floor, on_disk=True))
+    plan, plan_text = parsed(
+        "plan.txt",
+        lambda t: story.parse_plan(
+            t, sum(x.startswith("H ") for x in t.splitlines()), figures,
+            text_min=floor, on_disk=True, strict_craft=strict_craft,
+        ),
+    )
     plans = plan_text.splitlines()
     if only is not None and not 1 <= only <= len(plan.heads):
         raise refused(f"the film has chapters 1 to {len(plan.heads)}, not {only}")

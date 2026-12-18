@@ -297,8 +297,22 @@ def _example_paths(subject: str) -> list[Path]:
     return kept
 
 
-def ensure_premise(out_dir: Path, request: str, audience: str, minutes: float) -> PremiseCard:
-    """Keep `premise.md`, or ask Claude in fresh `premise-work/` and move the result to `DIR`."""
+def _prep_order(families: Sequence[str]) -> list[str]:
+    """Order `families` for premise/spines: prefer `claude` when chosen, then remaining families."""
+    chosen = list(dict.fromkeys(families))
+    if "claude" in chosen:
+        return ["claude", *[name for name in chosen if name != "claude"]]
+    return chosen
+
+
+def ensure_premise(
+    out_dir: Path,
+    request: str,
+    audience: str,
+    minutes: float,
+    families: Sequence[str] = ("claude",),
+) -> PremiseCard:
+    """Keep `premise.md`, or ask the first working family in `families` (preferring Claude) and move to `DIR`."""
     path = out_dir / "premise.md"
     if is_real_file(path):
         say("sketch: premise card kept")
@@ -309,9 +323,27 @@ def ensure_premise(out_dir: Path, request: str, audience: str, minutes: float) -
     length = f"{minutes:g} minute" if minutes == 1.0 else f"{minutes:g} minutes"
     tk = work / "takeaway.txt"
     msg = _prompt("premise", subject=request, audience=audience, length=length, output=tk.name)
-    write(_family("claude"), msg, work)
-    takeaway = " ".join(tk.read_text(encoding="utf-8").split()) if is_real_file(tk) else ""
+    order = _prep_order(families)
+    last_exc: FamilyFailed | None = None
+    takeaway = ""
+    for idx, fam_name in enumerate(order):
+        remove_path(tk)
+        try:
+            write(_family(fam_name), msg, work)
+        except FamilyFailed as exc:
+            last_exc = exc
+            if idx + 1 < len(order):
+                say(f"sketch: premise {fam_name} failed ({exc.why}); falling back to {order[idx + 1]}")
+                continue
+            raise
+        takeaway = " ".join(tk.read_text(encoding="utf-8").split()) if is_real_file(tk) else ""
+        if takeaway:
+            break
+        if idx + 1 < len(order):
+            say(f"sketch: premise {fam_name} wrote no takeaway; falling back to {order[idx + 1]}")
     if not takeaway:
+        if last_exc is not None:
+            raise last_exc
         raise SystemExit("sketch: language model did not write a takeaway for the premise card")
     card = PremiseCard(request.strip(), audience.strip(), takeaway, length, "nothing", "none")
     staged = work / "premise.md"
@@ -322,8 +354,12 @@ def ensure_premise(out_dir: Path, request: str, audience: str, minutes: float) -
     return card
 
 
-def ensure_spines(out_dir: Path, premise_text: str) -> dict[str, str]:
-    """Keep `spines.md`, or ask Claude in fresh `spines-work/` (with `premise.md`) and move it."""
+def ensure_spines(
+    out_dir: Path,
+    premise_text: str,
+    families: Sequence[str] = ("claude",),
+) -> dict[str, str]:
+    """Keep `spines.md`, or ask the first working family in `families` (preferring Claude) and move to `DIR`."""
     path = out_dir / "spines.md"
     if is_real_file(path):
         try:
@@ -339,28 +375,41 @@ def ensure_spines(out_dir: Path, premise_text: str) -> dict[str, str]:
         (work / "premise.md").write_text(premise_text + "\n", encoding="utf-8")
     work_spines = work / "spines.md"
     base = _prompt("spines", premise=premise_text, output=work_spines.name)
+    order = _prep_order(families)
     last_err = "spines.md was not written"
-    for attempt in range(2):
-        if attempt == 0:
-            msg = base
-        else:
-            msg = (
-                f"{base}\n\nYour previous `{work_spines.name}` did not parse ({last_err}). "
-                "Rewrite it with `## Chosen` followed by `a: ...`, `b: ...`, `c: ...`."
-            )
-        write(_family("claude"), msg, work)
-        if is_real_file(work_spines):
+    for idx, fam_name in enumerate(order):
+        fam = _family(fam_name)
+        failed_family = False
+        for attempt in range(2):
+            if attempt == 0:
+                msg = base
+            else:
+                msg = (
+                    f"{base}\n\nYour previous `{work_spines.name}` did not parse ({last_err}). "
+                    "Rewrite it with `## Chosen` followed by `a: ...`, `b: ...`, `c: ...`."
+                )
             try:
-                spines = parse_spines(work_spines.read_text(encoding="utf-8"))
-                remove_path(path)
-                shutil.move(str(work_spines), str(path))
-                say("sketch: spines chosen")
-                return spines
-            except ValueError as err:
-                last_err = str(err)
-        elif work_spines.is_symlink():
-            work_spines.unlink()
-            last_err = "spines.md was a symlink"
+                write(fam, msg, work)
+            except FamilyFailed as exc:
+                if idx + 1 < len(order):
+                    say(f"sketch: spines {fam_name} failed ({exc.why}); falling back to {order[idx + 1]}")
+                    failed_family = True
+                    break
+                raise
+            if is_real_file(work_spines):
+                try:
+                    spines = parse_spines(work_spines.read_text(encoding="utf-8"))
+                    remove_path(path)
+                    shutil.move(str(work_spines), str(path))
+                    say("sketch: spines chosen")
+                    return spines
+                except ValueError as err:
+                    last_err = str(err)
+            elif work_spines.is_symlink():
+                work_spines.unlink()
+                last_err = "spines.md was a symlink"
+        if not failed_family and idx + 1 < len(order):
+            say(f"sketch: spines {fam_name} did not parse ({last_err}); falling back to {order[idx + 1]}")
     raise SystemExit(f"sketch: {path} did not parse after repair: {last_err}")
 
 
@@ -532,7 +581,10 @@ def _record_prediction_judge(text: str, family_name: str) -> str:
 
 
 def _run_judge(
-    out_dir: Path, premise_text: str, rendered: Sequence[SketchResult]
+    out_dir: Path,
+    premise_text: str,
+    rendered: Sequence[SketchResult],
+    families: Sequence[str] | None = None,
 ) -> tuple[bool, str]:
     """Run the blind judge in fresh `DIR/judging/` with fallback and move `prediction.md` to `DIR`."""
     jdir = out_dir / "judging"
@@ -550,20 +602,25 @@ def _run_judge(
     )
     pred_src = jdir / "prediction.md"
     errors: list[str] = []
-    for idx, fam_name in enumerate(JUDGE_FAMILIES):
+    judge_order = (
+        tuple(f for f in JUDGE_FAMILIES if f in families) or JUDGE_FAMILIES
+        if families is not None
+        else JUDGE_FAMILIES
+    )
+    for idx, fam_name in enumerate(judge_order):
         remove_path(pred_src)
         try:
             write(_family(fam_name), msg, jdir)
         except FamilyFailed as exc:
             errors.append(str(exc))
-            if idx + 1 < len(JUDGE_FAMILIES):
-                say(f"sketch: judge {fam_name} failed ({exc.why}); falling back to {JUDGE_FAMILIES[idx + 1]}")
+            if idx + 1 < len(judge_order):
+                say(f"sketch: judge {fam_name} failed ({exc.why}); falling back to {judge_order[idx + 1]}")
             continue
         raw = pred_src.read_text(encoding="utf-8").strip() if is_real_file(pred_src) else ""
         if not raw:
             errors.append(f"{fam_name}: judge did not write prediction.md")
-            if idx + 1 < len(JUDGE_FAMILIES):
-                say(f"sketch: judge {fam_name} wrote no prediction.md; falling back to {JUDGE_FAMILIES[idx + 1]}")
+            if idx + 1 < len(judge_order):
+                say(f"sketch: judge {fam_name} wrote no prediction.md; falling back to {judge_order[idx + 1]}")
             continue
         pred_dst = out_dir / "prediction.md"
         clear_or_archive(out_dir, pred_dst, "prediction")
@@ -586,9 +643,9 @@ def sketch(
         raise SystemExit(f"film: unknown family {bad} (valid: {', '.join(FAMILIES)})")
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    card = ensure_premise(out_dir, request, audience, minutes)
+    card = ensure_premise(out_dir, request, audience, minutes, families=chosen)
     premise_text = read_utf8(out_dir / "premise.md").strip()
-    spines = ensure_spines(out_dir, premise_text)
+    spines = ensure_spines(out_dir, premise_text, families=chosen)
     examples = _example_paths(card.subject)
     say("sketch: writing sketches a, b, c in parallel")
     with ThreadPoolExecutor(max_workers=len(SLOTS)) as pool:
@@ -612,7 +669,7 @@ def sketch(
     if rendered and not missing_sheets:
         say("sketch: frame sheets written")
     if rendered:
-        pred_ok, pred_err = _run_judge(out_dir, premise_text, rendered)
+        pred_ok, pred_err = _run_judge(out_dir, premise_text, rendered, families=chosen)
     else:
         pred_ok = False
         pred_err = "no rendered sketches to judge"
