@@ -1,21 +1,20 @@
-"""Tests for word-picture agreement refusals and lint checks (`film/sync.py`), widened `lit_empty_label`,
+"""Tests for word-picture agreement refusals and lint checks (`film/sync/`), widened `lit_empty_label`,
 and `film lint` (`--only`, `--texts`, `(lint only)`).
 
 Covers:
 1. `story.REFUSAL_IDS` registration for every check id.
-2. Number normaliser, value-vs-count classifier, and refusal-class classifier (`is_refusal_value`).
-3. Each refusal (`unshown_value`, `named_offscreen`, widened `lit_empty_label`):
+2. Number normaliser and refusal-class classifier (`is_refusal_value`, `refusal_values`),
+   including spaced subtraction (`0.64 - 0.36` vs `minus 0.36`) and pluralized decimals (`the two 0.48s`).
+3. Each refusal (`unshown_value`, widened `lit_empty_label`, `wordless_label`, `lost_value`):
    - refused on first answer in `make` (and `redo`) with the required message;
    - repaired answer accepted and rendered;
-   - stated non-findings not refused (copy names `k22`, number words/single digits, standing name
-     written on a visible part, lit container given words, non-container shapes);
+   - stated non-findings not refused (copy names `k22`, non-quantity spans, lit container given words,
+     non-container shapes);
    - `film lint` reports the same findings on a folder.
-4. Lint-only checks (`shown_unnamed` including `hash` s2 copy-attribution regression, shape-only
-   `wordless_part`, number-word `unshown_value`): marked `"(lint only)"`, no `trial:` prefix,
-   exit 0 when alone, never refused.
-5. Offline Part 4 fixture (`tests/fixtures/sync/part4/`): refusal-class `unshown_value`,
-   `named_offscreen`, widened `lit_empty_label` on `query.word_flat` and `doc_b.word_flat`,
-   plus lint-only `wordless_part` and `shown_unnamed`.
+4. Lint-only checks (`small_subject`, ambiguous conversions, partial `wordless_label`): marked
+   `"(lint only)"`, no `trial:` prefix, exit 0 when alone, never refused.
+5. Offline Part 4 fixture (`tests/fixtures/sync/part4/`): refusal-class `unshown_value` and
+   widened `lit_empty_label` on `query.word_flat` and `doc_b.word_flat`.
 6. `film lint <folder> --texts` and `sync.sentence_texts`.
 """
 from __future__ import annotations
@@ -336,7 +335,6 @@ def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
         ("negative 0.8", [Decimal("-0.8")]),
         ("-0.8", [Decimal("-0.8")]),
         ("−0.8", [Decimal("-0.8")]),
-        ("Zero.", [Decimal("0")]),
         ("point six", [Decimal("0.6")]),
         ("point zero six", [Decimal("0.06")]),
         ("zero point eight", [Decimal("0.8")]),
@@ -348,12 +346,9 @@ def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
         ("16%", [Decimal("16")]),
         ("90°", [Decimal("90")]),
         ("1,000", [Decimal("1000")]),
-        ("one thousand and one", [Decimal("1001")]),
-        ("one hundred twelve", [Decimal("112")]),
-        ("twenty", [Decimal("20")]),
-        ("twenty-one", [Decimal("21")]),
         ("0.6, minus 0.8", [Decimal("0.6"), Decimal("-0.8")]),
         ("0.8 minus 0.6 gives 0.2", [Decimal("0.8"), Decimal("0.6"), Decimal("0.2")]),
+        ("Add the two 0.48s, and we land on 0.96.", [Decimal("0.48"), Decimal("0.96")]),
         ("half the vectors", []),
         ("hundreds of dimensions", []),
         ("a few examples", []),
@@ -369,12 +364,19 @@ def test_all_sync_and_lit_empty_label_ids_are_in_refusal_ids() -> None:
         ("3 point 5", [Decimal("3.5")]),
         ("minus 3 point 5", [Decimal("-3.5")]),
         ("version 2 dot 1", [Decimal("2")]),
-        ("two dot one", [Decimal("2")]),
     ],
 )
 def test_spoken_number_normaliser(text: str, expected: list[Decimal]) -> None:
     got = [sn.value for sn in sync.parse_spoken_numbers(text)]
     assert got == expected
+
+
+def test_plural_decimal_s_is_unitless_not_seconds() -> None:
+    parsed = sync.parse_spoken_numbers("Add the two 0.48s, and we land on 0.96.")
+    assert [(sn.value, sn.unit) for sn in parsed] == [(Decimal("0.48"), ""), (Decimal("0.96"), "")]
+    # True seconds remain time quantities.
+    sec = sync.parse_spoken_numbers("Wait 0.5s then 5s.")
+    assert [(sn.value, sn.unit) for sn in sec] == [(Decimal("0.5"), "s"), (Decimal("5"), "s")]
 
 
 @pytest.mark.parametrize(
@@ -420,56 +422,35 @@ def test_screen_number_normaliser(text: str, expected: list[Decimal]) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sentence", "film_data", "expected_all", "expected_refusal"),
+    ("sentence", "expected_refusal"),
     [
-        # Counts, ordinals, vague words, pronouns, years, ordering labels -> neither lint nor refusal
-        ("We draw two dimensions and one axis here.", frozenset({Decimal("1")}), [], []),
-        ("Three documents arrive in step 2.", frozenset(), [], []),
-        ("In 2024 models use hundreds of dimensions.", frozenset(), [], []),
-        ("The closest one wins, cutting the work in half.", frozenset({Decimal("1")}), [], []),
-        ("We draw two here, though real models use hundreds.", frozenset({Decimal("1")}), [], []),
-        ("On 12 picks the judge agrees.", frozenset({Decimal("12")}), [], []),
-        # Number words and single unsigned unitless non-decimal digits -> lint-only, NEVER refusal
-        ("Every vector here has length one, so multiply.", frozenset({Decimal("1")}), [Decimal("1")], []),
-        ("Zero.", frozenset({Decimal("0")}), [Decimal("0")], []),
-        ("Bucket three holds 5.", frozenset({Decimal("3"), Decimal("5")}), [Decimal("3"), Decimal("5")], []),
-        ("Bucket three holds 5.", frozenset({Decimal("5")}), [Decimal("5")], []),
-        # Written figures (decimal, sign, unit, 2+ digits), spelled-out decimals, and dotted numbers -> refusal class
-        (
-            "0.8 times 0.6 gives 0.48.",
-            frozenset(),
-            [Decimal("0.8"), Decimal("0.6"), Decimal("0.48")],
-            [Decimal("0.8"), Decimal("0.6"), Decimal("0.48")],
-        ),
-        (
-            "It sits at minus 0.8 and 9 degrees.",
-            frozenset(),
-            [Decimal("-0.8"), Decimal("9")],
-            [Decimal("-0.8"), Decimal("9")],
-        ),
-        (
-            "A gain of 16 percent reaches 1,000.",
-            frozenset(),
-            [Decimal("16"), Decimal("1000")],
-            [Decimal("16"), Decimal("1000")],
-        ),
-        ("The hash lands on 42.", frozenset(), [Decimal("42")], [Decimal("42")]),
-        ("Point six equals zero point four eight.", frozenset(), [Decimal("0.6"), Decimal("0.48")], [Decimal("0.6"), Decimal("0.48")]),
-        ("It drops to -5 now.", frozenset(), [Decimal("-5")], [Decimal("-5")]),
-        ("It answers: 192 dot 0 dot 2 dot 7.", frozenset(), [Decimal("192")], [Decimal("192")]),
-        ("Use version 2 dot 1 now.", frozenset(), [], []),
-        ("Address 2 dot 1 arrives.", frozenset(), [Decimal("2")], [Decimal("2")]),
-        ("It weighs 3 point 5 kilograms.", frozenset(), [Decimal("3.5")], [Decimal("3.5")]),
+        # Counts, ordinals, vague words, pronouns, years, ordering labels, number words, single digits -> skipped
+        ("We draw two dimensions and one axis here.", []),
+        ("Three documents arrive in step 2.", []),
+        ("In 2024 models use hundreds of dimensions.", []),
+        ("The closest one wins, cutting the work in half.", []),
+        ("We draw two here, though real models use hundreds.", []),
+        ("Every vector here has length one, so multiply.", []),
+        ("Zero.", []),
+        ("Bucket three holds 5.", []),
+        # Written figures (decimal, sign, unit, 2+ digits), spelled-out decimals, and dotted digit runs -> refusal class
+        ("0.8 times 0.6 gives 0.48.", [Decimal("0.8"), Decimal("0.6"), Decimal("0.48")]),
+        ("It sits at minus 0.8 and 9 degrees.", [Decimal("-0.8"), Decimal("9")]),
+        ("A gain of 16 percent reaches 1,000.", [Decimal("16"), Decimal("1000")]),
+        ("The hash lands on 42.", [Decimal("42")]),
+        ("Point six equals zero point four eight.", [Decimal("0.6"), Decimal("0.48")]),
+        ("It drops to -5 now.", [Decimal("-5")]),
+        ("It answers: 192 dot 0 dot 2 dot 7.", [Decimal("192")]),
+        ("Use version 2 dot 1 now.", []),
+        ("Address 2 dot 1 arrives.", [Decimal("2")]),
+        ("It weighs 3 point 5 kilograms.", [Decimal("3.5")]),
     ],
 )
-def test_value_vs_count_and_refusal_classifier(
+def test_refusal_value_classifier(
     sentence: str,
-    film_data: frozenset[Decimal],
-    expected_all: list[Decimal],
     expected_refusal: list[Decimal],
 ) -> None:
-    assert [sn.value for sn in sync.spoken_values(sentence, film_data)] == expected_all
-    assert [sn.value for sn in sync.refusal_values(sentence, film_data)] == expected_refusal
+    assert [sn.value for sn in sync.refusal_values(sentence)] == expected_refusal
 
 
 # 2. Check 1: unshown_value ----------------------------------------------------------------------
@@ -513,7 +494,7 @@ def test_unshown_value_flags_missing_figures_rejects_copy_name_digits_and_marks_
                 0,
                 Pose(_inst("meter"), PoseName("active"), value="0.48"),
             ),
-            # Lint-only finding: number word "one" (not refused!).
+            # Non-finding: number words ("one") are skipped.
             _sent(
                 "Every vector here has length one.",
                 0,
@@ -525,7 +506,7 @@ def test_unshown_value_flags_missing_figures_rejects_copy_name_digits_and_marks_
                 0,
                 Light(_inst("meter"), PartName("readout"), value="[0.8, 0.6]"),
             ),
-            # Non-finding: cross-form matches ("Zero." vs "0.00", "minus 0.8" vs "−0.8", "90 degrees" vs "90°", "16 percent" vs "16%").
+            # Non-finding: cross-form matches ("minus 0.8" vs "−0.8", "90 degrees" vs "90°", "16 percent" vs "16%").
             _sent(
                 "Zero and minus 0.8 at 90 degrees and 16 percent.",
                 0,
@@ -549,6 +530,18 @@ def test_unshown_value_flags_missing_figures_rejects_copy_name_digits_and_marks_
                 0,
                 Pose(_inst("meter"), PoseName("idle")),
             ),
+            # Non-finding: spaced subtraction on screen ("0.64 - 0.36") matches "minus 0.36".
+            _sent(
+                "Its products are 0.64 and minus 0.36.",
+                0,
+                Light(_inst("meter"), PartName("readout"), value="0.64 - 0.36"),
+            ),
+            # Non-finding: pluralized decimal ("the two 0.48s") matches "0.48 + 0.48 = 0.96".
+            _sent(
+                "Add the two 0.48s, and we land on 0.96.",
+                0,
+                Light(_inst("meter"), PartName("readout"), value="0.48 + 0.48 = 0.96"),
+            ),
         ),
     )
     seens = _stage_film(plan, [ch], drawings)
@@ -556,14 +549,12 @@ def test_unshown_value_flags_missing_figures_rejects_copy_name_digits_and_marks_
     assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == [
         (1, 1, "0.8", False),
         (1, 1, "0.6", False),
-        (1, 2, "one", True),
         (1, 5, "22", False),
     ]
     assert "(lint only)" not in found[0].says
     assert "0.8 times 0.6 gives 0.48." in found[0].says
-    assert "(lint only)" in found[2].says
 
-    # Single-chapter refusal check refuses only the written figures, never the number word.
+    # Single-chapter refusal check refuses only the missing written figures.
     refs = sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken)
     assert [(r.id, r.line) for r in refs] == [
         ("unshown_value", 1),
@@ -635,7 +626,7 @@ def test_unshown_value_dotted_and_joined_numbers_and_figure_fixture() -> None:
 def test_chain_fixture_copy_names_and_unshown_values() -> None:
     """In `tests/fixtures/chain`, `key_card` declares a `label`, so the renderer (`stage._label_words`
     + `cast._words`) literally draws `k22` and `k8` on the cards; however, `k22`/`k8` are copy
-    identifiers rather than standalone numbers, so 12, 22 and 8 are reported as unshown."""
+    identifiers rather than standalone numbers, so multi-digit 12 and 22 are refused as unshown."""
     _, _, drawings, seens = _stage_folder(FIXTURES / "chain")
     # Confirm against the actual rendered SVG frame at s17 that `k22` and `k8` are drawn by the renderer.
     s17_mid = sum(seens[0].tl.sentences[16]) / 2.0
@@ -654,10 +645,8 @@ def test_chain_fixture_copy_names_and_unshown_values() -> None:
     got = {(f.sentence, f.who, f.lint_only) for f in found}
     assert (7, "22", False) in got
     assert (9, "12", False) in got
-    assert (14, "8", True) in got
     assert (17, "12", False) in got
     assert (17, "22", False) in got
-    assert (17, "8", True) in got
 
 
 def test_copy_without_label_renders_no_copy_name_in_frame_or_texts() -> None:
@@ -740,173 +729,12 @@ def test_unshown_value_example_uses_digits_end_cue_and_visible_member_part() -> 
     assert "`> doc_tube.score (192.0.2.7) @7`" in by_who[(3, "192 dot 0 dot 2 dot 7")].fix
 
 
-# 3. Check 2: named_offscreen --------------------------------------------------------------------
+# 3. Widened lit_empty_label (empty text-container shapes) ---------------------------------------
 
-def test_named_offscreen_true_finding_widened_on_screen_name_and_non_findings() -> None:
-    plan = story.Plan(
-        "Offscreen names",
-        "Named members or their name text stay visible when named.",
-        "score 0.5",
-        "paper",
-        {
-            "doc_a": story.Member("doc_a", 'document A "bike puncture"', ("face",), ("plain", "lit"), "small"),
-            "doc_b": story.Member("doc_b", 'document B "flat white"', ("face",), ("plain", "lit"), "small"),
-            "space": story.Member("space", "the space", ("origin", "query_arrow", "coffee_arrow"), ("empty", "filled"), "wide"),
-        },
-        {},
-        (story.Head(1, "Names.", (), "doc_a", "space"),),
-    )
-    drawings = {
-        "doc_a": cast.parse_drawing(CARD_DRAWING, plan.cast["doc_a"]),
-        "doc_b": cast.parse_drawing(CARD_DRAWING, plan.cast["doc_b"]),
-        "space": cast.parse_drawing(SPACE_RECT_DRAWING, plan.cast["space"]),
-    }
-    ch = story.Chapter(
-        1,
-        ("one", "two"),
-        (
-            # Non-finding: doc_a is visible.
-            _sent("Bike puncture arrives first.", 0, Pose(_inst("doc_a"), PoseName("plain"))),
-            # Non-finding: doc_b enters and is visible.
-            _sent("Flat white arrives beside it.", 0, Pose(_inst("doc_b"), PoseName("plain"))),
-            # Non-finding: doc_b exits during this sentence (visible for part of the sentence).
-            _sent("Flat white steps off stage now.", 0, Exit(_inst("doc_b"), cue=2)),
-            # True finding: doc_b is off screen and "flat white" is nowhere on screen.
-            _sent("Flat white goes through the model.", 0, Pose(_inst("space"), PoseName("filled"))),
-            # Non-finding (widened rule!): doc_b is still off screen, but "flat white" appears on a visible part!
-            _sent(
-                "Flat white points along the lower arrow.",
-                0,
-                Light(_inst("space"), PartName("coffee_arrow"), value="flat white"),
-            ),
-            # Non-finding: sentence explicitly says flat white is absent/gone.
-            _sent("Flat white is gone from the screen.", 1, Pose(_inst("doc_a"), PoseName("plain"))),
-            # Non-finding: sentence says missed.
-            _sent("Keyword search missed flat white completely.", 1, Pose(_inst("doc_a"), PoseName("lit"))),
-            # Non-finding: whole-word guard (does not match substring).
-            _sent("We inflate the vector here.", 1, Light(_inst("doc_a"), PartName("face"))),
-        ),
-    )
-    seens = _stage_film(plan, [ch], drawings)
-    found = sync.named_offscreen(seens)
-    assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == [(1, 4, "doc_b", False)]
-    assert "Flat white goes through the model." in found[0].says
-    assert "doc_b.exit" in found[0].fix
-    assert "flat white" in found[0].fix
-    assert "drop" in found[0].fix
-
-
-# 4. Check 3: shown_unnamed (lint-only + hash s2 regression) -------------------------------------
-
-def test_shown_unnamed_cross_chapter_member_and_allowances() -> None:
-    plan = story.Plan(
-        "Intro order",
-        "Introduce members and values before showing them.",
-        "value 1001, value 99",
-        "paper",
-        {
-            "lead": story.Member("lead", 'opening card "alpha card"', ("face",), ("plain", "lit"), "small"),
-            "late": story.Member("late", 'later card "beta card"', ("face",), ("plain", "lit"), "small"),
-            "backdrop": story.Member("backdrop", 'a quiet box "silent engine"', ("face",), ("plain", "lit"), "small"),
-        },
-        {},
-        (
-            story.Head(1, "Part one.", (), "lead", "late"),
-            story.Head(2, "Part two.", (), "late", "late"),
-        ),
-    )
-    drawings = {
-        "lead": cast.parse_drawing(CARD_DRAWING, plan.cast["lead"]),
-        "late": cast.parse_drawing(CARD_DRAWING, plan.cast["late"]),
-        "backdrop": cast.parse_drawing(CARD_DRAWING, plan.cast["backdrop"]),
-    }
-    ch1 = story.Chapter(
-        1,
-        ("opening", "middle"),
-        (
-            # Opening-sentence allowance: `lead` visible at film s1 (g=0), named in s2 of the same beat.
-            _sent("First we set up the picture.", 0, Pose(_inst("lead"), PoseName("plain"))),
-            # `backdrop` never named anywhere -> backdrop allowance (not a finding).
-            _sent("The alpha card sits beside a box.", 0, Pose(_inst("backdrop"), PoseName("plain"))),
-            # Cross-chapter lint-only finding: `late` ("beta card") and value 99 shown in ch1 beat 1, named in ch2.
-            _sent("Another card joins with a preview.", 1, Pose(_inst("late"), PoseName("plain"), value="99")),
-            # 1-sentence same-beat value lead allowance: value 1001 shown in s4 and spoken in s5.
-            _sent("An answer waits on the card.", 1, Light(_inst("lead"), PartName("face"), value="1001")),
-            _sent("The answer is 1001.", 1, Pose(_inst("lead"), PoseName("lit"))),
-        ),
-    )
-    ch2 = story.Chapter(
-        2,
-        ("payoff",),
-        (
-            _sent("Now beta card finally speaks with 99.", 0, Pose(_inst("late"), PoseName("lit"))),
-        ),
-    )
-    seens = _stage_film(plan, [ch1, ch2], drawings)
-    found = sync.shown_unnamed(seens)
-    got = {(f.chapter, f.sentence, f.who) for f in found}
-    assert (1, 3, "late") in got
-    assert all(f.lint_only and "(lint only)" in f.says for f in found)
-    assert not any(f.who == "lead" for f in found)
-    assert not any(f.who == "backdrop" for f in found)
-    assert not any("1001" in f.says for f in found)
-    # Never a refusal in check_chapter.
-    assert not any(r.id == "shown_unnamed" for r in sync.chapter_refusals(seens[0].tl, ch1, plan, drawings, seens[0].spoken))
-
-
-def test_shown_unnamed_hidden_value_part_revealed_naked() -> None:
-    plan = story.Plan(
-        "Arrows",
-        "Reveal each arrow when named.",
-        "(0.6, 0.8), (0.8, 0.6)",
-        "paper",
-        {
-            "space": story.Member("space", "the plane", ("origin", "arrow_a", "arrow_b"), ("empty", "filled"), "wide"),
-        },
-        {},
-        (story.Head(1, "Arrows.", (), "space", "space"),),
-    )
-    drawings = {"space": cast.parse_drawing(ARROWS_DRAWING, plan.cast["space"])}
-    ch = story.Chapter(
-        1,
-        ("plane", "second"),
-        (
-            _sent("Here is an empty plane.", 0, Pose(_inst("space"), PoseName("empty"))),
-            # `filled` reveals BOTH arrow_a and arrow_b, but only arrow_a (0.6, 0.8) is named here;
-            # arrow_b carries (0.8, 0.6) (different order!) and is not named until s3 in the next beat.
-            _sent(
-                "First arrow lands at 0.6, 0.8.",
-                0,
-                Pose(_inst("space"), PoseName("filled")),
-                Light(_inst("space"), PartName("arrow_a"), value="0.6, 0.8"),
-            ),
-            _sent(
-                "Second arrow lands at 0.8, 0.6.",
-                1,
-                Light(_inst("space"), PartName("arrow_b"), value="0.8, 0.6"),
-            ),
-        ),
-    )
-    seens = _stage_film(plan, [ch], drawings)
-    found = sync.shown_unnamed(seens)
-    assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == [(1, 2, "space.arrow_b", True)]
-    assert "(lint only)" in found[0].says
-
-
-def test_shown_unnamed_hash_fixture_does_not_misattribute_copy_values_at_s2() -> None:
-    """In `tests/fixtures/hash`, `table.bucket_3` shows `3` at s2 while `card:ant` enters at s8:
-    `shown_unnamed` must not blame `card` for `3` or `ant 3` at s2."""
-    _, _, _, seens = _stage_folder(FIXTURES / "hash")
-    found = sync.shown_unnamed(seens)
-    assert not any(f.sentence == 2 and f.who.startswith("card") for f in found), found
-
-
-# 5. Check 4: widened lit_empty_label & shape-only wordless_part ---------------------------------
-
-def test_wordless_part_shape_only_catches_containers_and_ignores_name_only_objects() -> None:
+def test_lit_empty_container_catches_containers_and_ignores_name_only_objects() -> None:
     plan = story.Plan(
         "Containers",
-        "Every visible word container holds words.",
+        "Every lit word container holds words.",
         "value 10",
         "paper",
         {
@@ -940,22 +768,16 @@ def test_wordless_part_shape_only_catches_containers_and_ignores_name_only_objec
         1,
         ("a", "b"),
         (
-            # pill_empty shows word_tag with no value (unlit) -> lint-only wordless_part, NOT lit_empty_label.
             _sent("Alpha shows a pill.", 0, Pose(_inst("pill_empty"), PoseName("tagged"))),
-            # pill_full lights word_tag WITH a value -> NON-FINDING for both wordless_part and lit_empty_label.
             _sent(
                 "Beta fills its pill with ok.",
                 0,
                 Pose(_inst("pill_full"), PoseName("tagged")),
                 Light(_inst("pill_full"), PartName("word_tag"), value="ok"),
             ),
-            # pill_hidden stays in `plain` where word_tag is hidden -> NON-FINDING.
             _sent("Gamma keeps its pill hidden.", 0, Pose(_inst("pill_hidden"), PoseName("plain"))),
-            # bracket_empty lights note_mark with NO value -> BOTH wordless_part (lint only) AND lit_empty_label (refusal)!
             _sent("Delta lights an empty bracket.", 1, Light(_inst("bracket_empty"), PartName("note_mark"))),
-            # tag_empty shows an empty pointed tag -> lint-only wordless_part.
             _sent("Omega shows an empty tag.", 1, Pose(_inst("tag_empty"), PoseName("plain"))),
-            # non_cont lights flag_tag (3-vertex pennant), reason_tag (rect with X), ballot_box, plain_bar -> ALL NON-FINDINGS!
             _sent(
                 "Props light their non-container shapes.",
                 1,
@@ -968,7 +790,6 @@ def test_wordless_part_shape_only_catches_containers_and_ignores_name_only_objec
                 Light(_inst("non_cont"), PartName("reason_tag")),
                 Light(_inst("non_cont"), PartName("ballot_box")),
             ),
-            # host.input_slot is a docking target for Move -> NON-FINDING.
             _sent(
                 "Encoder receives gamma in its slot.",
                 1,
@@ -978,13 +799,6 @@ def test_wordless_part_shape_only_catches_containers_and_ignores_name_only_objec
         ),
     )
     seens = _stage_film(plan, [ch], drawings)
-    found = sync.wordless_part(seens)
-    assert {(f.chapter, f.sentence, f.who) for f in found} == {
-        (1, 1, "pill_empty.word_tag"),
-        (1, 4, "bracket_empty.note_mark"),
-        (1, 5, "tag_empty.price_tag"),
-    }
-    assert all(f.lint_only and "(lint only)" in f.says for f in found)
 
     # Widened lit_empty_label refuses ONLY the lit empty bracket, NOT unlit pills/tags and NOT non-containers!
     lit_faults = sync.lit_empty_container_faults(seens[0].tl, ch, plan, drawings, seens[0].spoken)
@@ -997,52 +811,7 @@ def test_wordless_part_shape_only_catches_containers_and_ignores_name_only_objec
     assert [(f.sentence, f.who) for f in lint_lit] == [(3, "bracket_empty.note_mark")]
 
 
-def test_wordless_part_figure_svg_empty_vs_filled_pill() -> None:
-    empty_svg = """\
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
-  <g id="card">
-    <rect x="200" y="300" width="500" height="300" rx="16" fill="accent2" stroke="ink" stroke-width="4"/>
-    <text id="card_title" x="450" y="460" font-family="Geist" font-size="48" text-anchor="middle" fill="ink">demo</text>
-  </g>
-  <rect id="empty_pill" x="1000" y="400" width="320" height="80" rx="20" fill="accent2" stroke="ink" stroke-width="4"/>
-</svg>
-"""
-    filled_svg = """\
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">
-  <g id="card">
-    <rect x="200" y="300" width="500" height="300" rx="16" fill="accent2" stroke="ink" stroke-width="4"/>
-    <text id="card_title" x="450" y="460" font-family="Geist" font-size="48" text-anchor="middle" fill="ink">demo</text>
-  </g>
-  <g id="full_pill">
-    <rect x="1000" y="400" width="320" height="80" rx="20" fill="accent2" stroke="ink" stroke-width="4"/>
-    <text x="1160" y="454" font-family="Geist" font-size="48" text-anchor="middle" fill="ink">ready</text>
-  </g>
-</svg>
-"""
-    plan_txt = """\
-T Figure container check
-R Every pill drawn in a figure holds words.
-X demo score 10
-L paper
-C dummy | a card | face | plain, lit | small
-F demo | a diagram with a pill
-H 1 Show the diagram. | | opens: demo | closes: demo
-"""
-    for svg_src, expect in ((empty_svg, [(1, 1, "demo.empty_pill", True)]), (filled_svg, [])):
-        plan = story.parse_plan(plan_txt, 1, {"demo": svg_src})
-        drawings = {"dummy": cast.parse_drawing(CARD_DRAWING, plan.cast["dummy"])}
-        ch = story.Chapter(
-            1,
-            ("show",),
-            (_sent("Look at the diagram here.", 0, LightInDiagram(DiagramId("demo"), (PartName("card"),))),),
-            figures=("demo",),
-        )
-        seens = _stage_film(plan, [ch], drawings)
-        found = sync.wordless_part(seens)
-        assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == expect
-
-
-# 6. End-to-end make & redo refusal + repair tests -----------------------------------------------
+# 4. End-to-end make & redo refusal + repair tests -----------------------------------------------
 
 _MAKE_PLAN = """\
 T Vector search matches meaning
@@ -1124,36 +893,6 @@ def test_make_and_redo_refuse_unshown_value_and_accept_repaired_answer(
     assert redo_rows[1]["accepted"] is True and redo_rows[1]["repair"] is True
 
 
-def test_make_refuses_named_offscreen_and_accepts_name_written_on_visible_part(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    bad_ch = _MAKE_BASE_CH.replace(
-        "S Comparing the two arrows gives a clear score right beside the coordinate space on the stage.\n"
-        "> space.query_arrow (0.48) @score\n",
-        "S Flat white points along the lower arrow right beside the coordinate space on the stage.\n"
-        "> space.coffee_arrow @arrow\n",
-    )
-    good_ch = bad_ch.replace("> space.coffee_arrow @arrow\n", "> space.coffee_arrow (flat white) @white\n")
-    drawings_by_id = {"query": CARD_DRAWING, "doc_b": PILL_CARD_DRAWING, "space": SPACE_RECT_DRAWING}
-
-    out = tmp_path / "make_offscreen"
-    _patch_make_runtime(monkeypatch, _MAKE_PLAN, drawings_by_id, [[bad_ch, good_ch]])
-    asyncio.run(make.make("Vector search", 1, out))
-    assert (out / "film.mp4").is_file()
-    rows = [
-        json.loads(ln)
-        for ln in (out / "attempts.jsonl").read_text().splitlines()
-        if json.loads(ln)["for"] == "chapter"
-    ]
-    assert len(rows) == 2
-    assert rows[0]["accepted"] is False and rows[0]["refusals"][0]["id"] == "named_offscreen"
-    reason = rows[0]["refusals"][0]["reason"]
-    assert "Flat white points along the lower arrow" in reason
-    assert "flat white" in reason and "doc_b.exit" in reason and "drop" in reason
-    assert rows[1]["accepted"] is True and rows[1]["repair"] is True
-
-
 def test_make_refuses_lit_empty_container_under_lit_empty_label_and_accepts_words(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1189,17 +928,14 @@ def test_part4_fixture_refusals_and_lint_only_checks() -> None:
     ch1, ch1_text = chapters_with_text[0]
     ch2, ch2_text = chapters_with_text[1]
 
-    # Chapter 1 refusals: `lit_empty_label` on query.word_flat (s2) and doc_b.word_flat (s3),
-    # and `named_offscreen` on "Flat white goes through the very same model." (s8).
+    # Chapter 1 refusals: `lit_empty_label` on query.word_flat (s2) and doc_b.word_flat (s3).
     ch1_refs = sync.chapter_refusals(seens[0].tl, ch1, plan, drawings, seens[0].spoken, text=ch1_text)
     ch1_lit = [r for r in ch1_refs if r.id == "lit_empty_label"]
     assert any("query.word_flat" in r.reason and "bracket" in r.reason for r in ch1_lit), ch1_lit
     assert any("doc_b.word_flat" in r.reason and "pill" in r.reason for r in ch1_lit), ch1_lit
-    ch1_off = [r for r in ch1_refs if r.id == "named_offscreen"]
-    assert any("Flat white goes through the very same model" in r.reason for r in ch1_off), ch1_off
 
     # Chapter 2 refusals: `unshown_value` on "0.8 times 0.6 gives 0.48" and "Then 0.6 times 0.8 adds another 0.48",
-    # and NOT on "length one" (lint-only).
+    # and NOT on "length one".
     ch2_refs = sync.chapter_refusals(seens[1].tl, ch2, plan, drawings, seens[1].spoken, text=ch2_text)
     ch2_unshown = [r for r in ch2_refs if r.id == "unshown_value"]
     assert any("0.8 times 0.6 gives 0.48" in r.reason for r in ch2_unshown), ch2_unshown
@@ -1211,45 +947,16 @@ def test_part4_fixture_refusals_and_lint_only_checks() -> None:
     assert (2, "query.word_flat") in part4_hard_lit
     assert (3, "doc_b.word_flat") in part4_hard_lit
 
-    # Check 4 (lint-only): empty bracket on query.word_flat (ch1 s1) and empty pill on doc_b.word_flat (ch1 s3).
-    wordless = sync.wordless_part(seens)
-    assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in wordless] == [
-        (1, 1, "query.word_flat", True),
-        (1, 3, "doc_b.word_flat", True),
-    ]
-
-    # Check 1 (whole film): `one` at s19 is lint-only; `0.8`/`0.6` at s20 and `0.6`/`0.8` at s21 are refusal-class.
+    # Whole film: `0.8`/`0.6` at s20 and `0.6`/`0.8` at s21 are refusal-class.
     unshown = sync.unshown_value(seens)
     unshown_triples = {(f.chapter, f.sentence, f.who, f.lint_only) for f in unshown}
     assert {
-        (2, 19, "one", True),
         (2, 20, "0.8", False),
         (2, 20, "0.6", False),
         (2, 21, "0.6", False),
         (2, 21, "0.8", False),
     } <= unshown_triples
-    assert not any(f.sentence in (9, 10, 11, 12, 18, 22, 23, 24, 25, 26) for f in unshown)
-
-    # Check 2 (whole film): named_offscreen catches doc_b after early exit (ch1 s8) and off-screen names.
-    offscreen = sync.named_offscreen(seens)
-    offscreen_pairs = {(f.chapter, f.sentence, f.who, f.lint_only) for f in offscreen}
-    assert {
-        (1, 8, "doc_b", False),
-        (1, 10, "doc_a", False),
-        (1, 11, "doc_b", False),
-        (1, 13, "doc_a", False),
-        (1, 15, "doc_b", False),
-    } <= offscreen_pairs
-
-    # Check 3 (lint-only): shown_unnamed catches coffee_arrow and query_arrow drawn at ch1 s10.
-    early = sync.shown_unnamed(seens)
-    early_pairs = {(f.chapter, f.sentence, f.who, f.lint_only) for f in early}
-    assert {
-        (1, 10, "space.coffee_arrow", True),
-        (1, 10, "space.query_arrow", True),
-    } <= early_pairs
-    assert not any(f.who == "encoder" for f in early)
-    assert not any(f.who == "space.puncture_arrow" for f in early)
+    assert not any(f.sentence in (9, 10, 11, 12, 18, 19, 22, 23, 24, 25, 26) for f in unshown)
 
 
 # 8. CLI: no `trial:` prefix, `(lint only)`, exit codes, `--only`, and `--texts` -----------------
@@ -1262,31 +969,27 @@ def test_cli_lint_refusal_vs_lint_only_and_texts(
     film = tmp_path / "part4"
     shutil.copytree(PART4, film, ignore=shutil.ignore_patterns(".cache"))
 
-    # `--only wordless_part` is lint-only -> exits 0, carries `(lint only)`, no `trial:` prefix.
-    code, out, err = _lint_cli([film, "--only", "wordless_part"], capsys)
+    # `--only small_subject` is lint-only -> exits 0, carries `(lint only)`, no `trial:` prefix.
+    code, out, err = _lint_cli([film, "--only", "small_subject"], capsys)
     assert code == 0 and err == ""
     lines = out.splitlines()
-    assert len(lines) == 2
-    line_re = re.compile(r"^wordless_part ch1 s[13] \d+\.\ds: .+\(lint only\)")
+    assert lines
+    line_re = re.compile(r"^small_subject ch\d+ s\d+ \d+\.\ds: .+\(lint only\)")
     assert all(line_re.match(ln) for ln in lines)
-    assert "query.word_flat" in lines[0]
-    assert "doc_b.word_flat" in lines[1]
 
-    # `--only unshown_value,named_offscreen,lit_empty_label --json` has refusal-class findings -> exits 1.
-    code, out, err = _lint_cli([film, "--only", "unshown_value,named_offscreen,lit_empty_label", "--json"], capsys)
+    # `--only unshown_value,lit_empty_label --json` has refusal-class findings -> exits 1.
+    code, out, err = _lint_cli([film, "--only", "unshown_value,lit_empty_label", "--json"], capsys)
     assert code == 1 and err == ""
     items = json.loads(out)
-    assert {x["rule"] for x in items} == {"unshown_value", "named_offscreen", "lit_empty_label"}
+    assert {x["rule"] for x in items} == {"unshown_value", "lit_empty_label"}
 
     # Plain `film lint` prints no `trial:` prefix; lint-only items carry `(lint only)`.
     code, plain_out, _ = _lint_cli([film], capsys)
     assert code == 1
     plain_lines = plain_out.splitlines()
     assert not any(ln.startswith("trial:") for ln in plain_lines)
-    assert any(ln.startswith("wordless_part ch1 s1 ") and "(lint only)" in ln for ln in plain_lines)
+    assert any(ln.startswith("small_subject ch") and "(lint only)" in ln for ln in plain_lines)
     assert any(ln.startswith("unshown_value ch2 s20 ") and "(lint only)" not in ln for ln in plain_lines)
-    assert any(ln.startswith("named_offscreen ch1 s8 ") and "(lint only)" not in ln for ln in plain_lines)
-    assert any(ln.startswith("shown_unnamed ch1 s10 ") and "(lint only)" in ln for ln in plain_lines)
 
     # `--texts` prints every visible text on screen with its source per sentence and exits 0 (plain and JSON).
     code, texts_out, err = _lint_cli([film, "--texts", "--chapter", "2"], capsys)
@@ -1313,21 +1016,14 @@ def test_cli_film_with_only_lint_only_findings_exits_0(
     voice: object,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A clean film with an added empty pill still exits 0 in `film lint` with `(lint only)` and no `trial:`."""
+    """A clean film whose only findings are lint-only (`small_subject`) still exits 0 with `(lint only)` and no `trial:`."""
     film = tmp_path / "tcp"
     shutil.copytree(FIXTURES / "tcp", film, ignore=shutil.ignore_patterns(".cache"))
-    client_path = film / "cast" / "client.txt"
-    src = client_path.read_text()
-    pill = " part extra_pill pivot 100 187\n  rect 70 182 60 10 r4\n end\n"
-    idx = src.rfind("\nend\n")
-    assert idx != -1
-    client_path.write_text(src[:idx] + "\n" + pill + src[idx + 1:])
 
     code, out, err = _lint_cli([film], capsys)
     assert code == 0 and err == ""
     lines = out.splitlines()
-    assert lines and all("(lint only)" in ln and not ln.startswith("trial:") for ln in lines)
-    assert any("wordless_part" in ln and "client.extra_pill" in ln for ln in lines)
+    assert all("(lint only)" in ln and not ln.startswith("trial:") for ln in lines)
 
 
 # 9. Review A5 regression tests (each accepted finding's trigger) --------------------------------
@@ -1394,44 +1090,15 @@ def test_review1_non_quantity_spans_not_refused_and_x_line_lint_only() -> None:
     assert sync.unshown_value(seens) == []
     assert sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken) == []
 
-    # When the number IS in the plan's X line, it may be reported lint-only, never refused.
-    plan_x = story.Plan(
-        "X-line spans",
-        "Non-quantity spans in X line are lint-only.",
-        "HTTP 404; base 10; 1899",
-        "paper",
-        {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
-        {},
-        (story.Head(1, "Spans.", (), "meter", "meter"),),
-    )
-    ch_x = story.Chapter(
-        1,
-        ("x",),
-        (
-            _sent("HTTP 404 means failure.", 0, Pose(_inst("meter"), PoseName("idle"))),
-            _sent("Use base 10.", 0, Pose(_inst("meter"), PoseName("active"))),
-            _sent("In 1899 it began.", 0, Pose(_inst("meter"), PoseName("idle"))),
-        ),
-    )
-    seens_x = _stage_film(plan_x, [ch_x], drawings)
-    found_x = sync.unshown_value(seens_x)
-    assert [(f.sentence, f.who, f.lint_only) for f in found_x] == [
-        (1, "404", True),
-        (2, "10", True),
-        (3, "1899", True),
-    ]
-    assert all("(lint only)" in f.says for f in found_x)
-    assert sync.chapter_refusals(seens_x[0].tl, ch_x, plan_x, drawings, seens_x[0].spoken) == []
-
 
 def test_review2_equivalent_quantities_and_approximate_rounding() -> None:
     """Finding 2: screen and speech meet as quantities (scale suffixes, fractions, vulgar fractions,
-    percent/ratio, scientific notation, unit aliases, number words on screen, and rounding under
+    percent/ratio, scientific notation, unit conversions, spaced subtraction, and rounding under
     explicit approximation); ambiguous conversions stay lint-only; exact mismatches still refuse."""
     plan = story.Plan(
         "Quantities",
         "Equivalent quantities satisfy each other.",
-        "count 1000; 1,000; 0.5; 50%; 0.001; 5ms; 12; 1024 bytes",
+        "count 1000; 1,000; 0.5; 50%; 0.001; 5ms; 1024 bytes",
         "paper",
         {"meter": story.Member("meter", "the meter", ("readout",), ("idle", "active"), "medium")},
         {},
@@ -1451,9 +1118,8 @@ def test_review2_equivalent_quantities_and_approximate_rounding() -> None:
             _sent("The chance is 50%.", 0, Pose(_inst("meter"), PoseName("idle"), value="half")),
             _sent("The step is 0.001.", 0, Pose(_inst("meter"), PoseName("active"), value="1e-3")),
             _sent("The step is 1e-3.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.001")),
-            _sent("It takes 5ms.", 0, Pose(_inst("meter"), PoseName("active"), value="five milliseconds")),
-            _sent("It takes 5 ms.", 0, Pose(_inst("meter"), PoseName("idle"), value="five milliseconds")),
-            _sent("The count is 12.", 0, Pose(_inst("meter"), PoseName("active"), value="twelve")),
+            _sent("It takes 5ms.", 0, Pose(_inst("meter"), PoseName("active"), value="0.005 s")),
+            _sent("It takes 5 ms.", 0, Pose(_inst("meter"), PoseName("idle"), value="5 milliseconds")),
             _sent("The score is about 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.48")),
             _sent("The score is roughly 0.5.", 0, Pose(_inst("meter"), PoseName("active"), value="0.48")),
             _sent("The score is close to 0.5.", 0, Pose(_inst("meter"), PoseName("idle"), value="0.48")),
@@ -1482,148 +1148,6 @@ def test_review2_equivalent_quantities_and_approximate_rounding() -> None:
     ]
     refs_bad = sync.chapter_refusals(seens_bad[0].tl, ch_bad, plan, drawings, seens_bad[0].spoken)
     assert [(r.id, r.line) for r in refs_bad] == [("unshown_value", 1), ("unshown_value", 2)]
-
-
-def test_review3_named_offscreen_longest_first_common_words_and_inflections() -> None:
-    """Finding 3: longest declared name wins; common one-word names ('flat'), words of another
-    member's name or X-line quoted phrase, and lower-case words inside another quoted phrase are
-    lint-only (never refused); possessives and plurals resolve after that."""
-    # 1. Review trigger: absent member with common one-word standing name "flat" -> lint-only, never refused.
-    plan_flat = story.Plan(
-        "Coffee order",
-        "Common words are not hard-refused.",
-        "score 10",
-        "paper",
-        {
-            "flat_card": story.Member("flat_card", 'a label "flat"', ("face",), ("plain", "lit"), "small"),
-            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
-        },
-        {},
-        (story.Head(1, "Order.", (), "coffee", "coffee"),),
-    )
-    draw_flat = {
-        "flat_card": cast.parse_drawing(CARD_DRAWING, plan_flat.cast["flat_card"]),
-        "coffee": cast.parse_drawing(CARD_DRAWING.replace("  label 28 60 144 80\n", ""), plan_flat.cast["coffee"]),
-    }
-    ch_flat = story.Chapter(
-        1,
-        ("order",),
-        (
-            _sent("We order a flat white.", 0, Pose(_inst("coffee"), PoseName("plain"))),
-            _sent("Fix a flat tyre.", 0, Pose(_inst("coffee"), PoseName("lit"))),
-            _sent("Two flats arrive.", 0, Pose(_inst("coffee"), PoseName("plain"))),
-        ),
-    )
-    seens_flat = _stage_film(plan_flat, [ch_flat], draw_flat)
-    found_flat = sync.named_offscreen(seens_flat)
-    assert [(f.sentence, f.who, f.lint_only) for f in found_flat] == [
-        (1, "flat_card", True),
-        (2, "flat_card", True),
-        (3, "flat_card", True),
-    ]
-    assert all("(lint only)" in f.says for f in found_flat)
-    assert sync.chapter_refusals(seens_flat[0].tl, ch_flat, plan_flat, draw_flat, seens_flat[0].spoken) == []
-
-    # 2. Longest declared name claims tokens first: "flat white" visible suppresses "flat" inside "flat white".
-    plan_long = story.Plan(
-        "Longest first",
-        "Longest declared standing name resolves first.",
-        "score 10",
-        "paper",
-        {
-            "flat_card": story.Member("flat_card", 'a label "flat"', ("face",), ("plain", "lit"), "small"),
-            "doc_b": story.Member("doc_b", 'document B "flat white"', ("face",), ("plain", "lit"), "small"),
-        },
-        {},
-        (story.Head(1, "Order.", (), "doc_b", "doc_b"),),
-    )
-    draw_long = {
-        "flat_card": cast.parse_drawing(CARD_DRAWING, plan_long.cast["flat_card"]),
-        "doc_b": cast.parse_drawing(CARD_DRAWING, plan_long.cast["doc_b"]),
-    }
-    ch_long = story.Chapter(
-        1,
-        ("order",),
-        (_sent("We order a flat white.", 0, Pose(_inst("doc_b"), PoseName("plain"))),),
-    )
-    seens_long = _stage_film(plan_long, [ch_long], draw_long)
-    assert sync.named_offscreen(seens_long) == []
-
-    # 3. Non-common one-word name inside another quoted phrase is lint-only; outside quotes, possessives & plurals refuse.
-    plan_inf = story.Plan(
-        "Inflections",
-        "Possessives and plurals match unambiguous names.",
-        "score 10",
-        "paper",
-        {
-            "quux": story.Member("quux", 'card "quux"', ("face",), ("plain", "lit"), "small"),
-            "alpha": story.Member("alpha", 'card "Alpha"', ("face",), ("plain", "lit"), "small"),
-            "doc_b": story.Member("doc_b", 'document "flat white"', ("face",), ("plain", "lit"), "small"),
-            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
-        },
-        {},
-        (story.Head(1, "Refs.", (), "coffee", "coffee"),),
-    )
-    draw_inf = {
-        mid: cast.parse_drawing(
-            CARD_DRAWING.replace("  label 28 60 144 80\n", "") if mid == "coffee" else CARD_DRAWING,
-            m,
-        )
-        for mid, m in plan_inf.cast.items()
-    }
-    ch_inf = story.Chapter(
-        1,
-        ("refs",),
-        (
-            _sent('We read "big quux" now.', 0, Pose(_inst("coffee"), PoseName("plain"))),
-            _sent("We read quux now.", 0, Pose(_inst("coffee"), PoseName("lit"))),
-            _sent("Alpha's answer arrives.", 0, Pose(_inst("coffee"), PoseName("plain"))),
-            _sent("Two Alphas arrive.", 0, Pose(_inst("coffee"), PoseName("lit"))),
-            _sent("Two flat whites arrive.", 0, Pose(_inst("coffee"), PoseName("plain"))),
-        ),
-    )
-    seens_inf = _stage_film(plan_inf, [ch_inf], draw_inf)
-    found_inf = sync.named_offscreen(seens_inf)
-    assert [(f.sentence, f.who, f.lint_only) for f in found_inf] == [
-        (1, "quux", True),
-        (2, "quux", False),
-        (3, "alpha", False),
-        (4, "alpha", False),
-        (5, "doc_b", False),
-    ]
-    refs_inf = sync.chapter_refusals(seens_inf[0].tl, ch_inf, plan_inf, draw_inf, seens_inf[0].spoken)
-    assert [(r.id, r.line) for r in refs_inf] == [
-        ("named_offscreen", 2),
-        ("named_offscreen", 3),
-        ("named_offscreen", 4),
-        ("named_offscreen", 5),
-    ]
-
-    # 4. One-word name that is a word of a quoted phrase in the plan's X line is lint-only, never refused.
-    plan_xq = story.Plan(
-        "X-quoted",
-        "Words of X-line quoted phrases stay lint-only.",
-        'example "big quux" = 10',
-        "paper",
-        {
-            "quux": story.Member("quux", 'card "quux"', ("face",), ("plain", "lit"), "small"),
-            "coffee": story.Member("coffee", "a coffee cup", ("face",), ("plain", "lit"), "small"),
-        },
-        {},
-        (story.Head(1, "Refs.", (), "coffee", "coffee"),),
-    )
-    draw_xq = {
-        mid: cast.parse_drawing(
-            CARD_DRAWING.replace("  label 28 60 144 80\n", "") if mid == "coffee" else CARD_DRAWING,
-            m,
-        )
-        for mid, m in plan_xq.cast.items()
-    }
-    ch_xq = story.Chapter(1, ("xq",), (_sent("We read quux now.", 0, Pose(_inst("coffee"), PoseName("plain"))),))
-    seens_xq = _stage_film(plan_xq, [ch_xq], draw_xq)
-    found_xq = sync.named_offscreen(seens_xq)
-    assert [(f.sentence, f.who, f.lint_only) for f in found_xq] == [(1, "quux", True)]
-    assert sync.chapter_refusals(seens_xq[0].tl, ch_xq, plan_xq, draw_xq, seens_xq[0].spoken) == []
 
 
 def test_review4_hidden_numbered_part_matches_renderer() -> None:
@@ -1788,49 +1312,6 @@ H 1 Crowded cards explain meaning clearly. | | opens: m0 | closes: space
     assert vis_rows[1]["accepted"] is True
 
 
-def test_review8_absence_word_exempts_only_governed_member() -> None:
-    """Finding 8: an absence word exempts only the member it governs in the same clause, not every
-    absent member named elsewhere in the sentence."""
-    plan = story.Plan(
-        "Clause absence",
-        "Absence words govern only their own member.",
-        "score 10",
-        "paper",
-        {
-            "alpha": story.Member("alpha", 'card "Alpha"', ("face",), ("plain", "lit"), "small"),
-            "beta": story.Member("beta", 'card "Beta"', ("face",), ("plain", "lit"), "small"),
-            "gauge": story.Member("gauge", "the score gauge", ("readout",), ("idle", "active"), "medium"),
-        },
-        {},
-        (story.Head(1, "Absence.", (), "gauge", "gauge"),),
-    )
-    drawings = {
-        "alpha": cast.parse_drawing(CARD_DRAWING, plan.cast["alpha"]),
-        "beta": cast.parse_drawing(CARD_DRAWING, plan.cast["beta"]),
-        "gauge": cast.parse_drawing(METER_DRAWING.replace("  label 38 68 124 64\n", ""), plan.cast["gauge"]),
-    }
-    ch = story.Chapter(
-        1,
-        ("absence",),
-        (
-            _sent("Alpha is gone, while Beta supplies the answer.", 0, Pose(_inst("gauge"), PoseName("idle"))),
-            _sent("Alpha is gone and Beta supplies the answer.", 0, Pose(_inst("gauge"), PoseName("active"))),
-            _sent("Alpha and Beta are gone.", 0, Pose(_inst("gauge"), PoseName("idle"))),
-        ),
-    )
-    seens = _stage_film(plan, [ch], drawings)
-    found = sync.named_offscreen(seens)
-    assert [(f.chapter, f.sentence, f.who, f.lint_only) for f in found] == [
-        (1, 1, "beta", False),
-        (1, 2, "beta", False),
-    ]
-    refs = sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken)
-    assert [(r.id, r.line) for r in refs] == [
-        ("named_offscreen", 1),
-        ("named_offscreen", 2),
-    ]
-
-
 def test_review9_separated_units_and_leading_plus_and_scientific_notation() -> None:
     """Finding 9: separated units (`5 ms`, `5 milliseconds`), leading `+` (`+5`), and scientific
     notation (`1e-3`) are recognized uniformly and refused when not shown on screen."""
@@ -1930,12 +1411,11 @@ def test_vector_search_score_inside_pill_and_nothing_under_card() -> None:
     card_view_box = lint.view(s2.tl, t_hold, actor_box)
     assert ty + th <= card_view_box[1] + card_view_box[3] + 1.0
 
-    # Sync checks see 0.96 inside score_tag and report no empty-container / wordless_part fault.
+    # Sync checks see 0.96 inside score_tag and report no empty-container fault.
     assert not any(
         who == "doc_a.score_tag"
         for _, _, _, who, _ in sync.lit_empty_container_faults(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)
     )
-    assert not any(f.who == "doc_a.score_tag" for f in sync.wordless_part(seens))
     rows = sync.sentence_texts([s2])
     assert "0.96" in rows[6]["texts"]
     assert "0.96" in rows[11]["texts"]
@@ -1978,7 +1458,6 @@ def test_hash_table_chain_entries_hold_their_words() -> None:
         assert len(inside_hits) == 1, f"expected {word!r} inside {part_name} box {inner_view}, got {texts}"
         assert inside_hits[0][5] >= stage.FLOOR - 0.5
 
-    assert not any(f.who.startswith("chain.") for f in sync.wordless_part(seens))
     assert not any(
         who.startswith("chain.")
         for _, _, _, who, _ in sync.lit_empty_container_faults(s2.tl, s2.ch, s2.plan, s2.drawings, s2.spoken)

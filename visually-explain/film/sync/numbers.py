@@ -1,4 +1,4 @@
-"""Spoken number parsing, screen quantity extraction, and numeric matching."""
+"""Spoken figure parsing, screen quantity extraction, and numeric matching."""
 from __future__ import annotations
 
 import math
@@ -6,38 +6,14 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Literal, TYPE_CHECKING, assert_never
-
-from .. import figure as notation, story
-from ..direction import (
-    Dim,
-    Direction,
-    Draw,
-    Exit,
-    Hide,
-    Hold,
-    Light,
-    LightInDiagram,
-    Link,
-    Mark,
-    Move,
-    MoveInDiagram,
-    Pose,
-    Show,
-    Tint,
-    Type,
-    Write,
-)
-
-if TYPE_CHECKING:
-    from ..lint import Seen
+from typing import Literal
 
 
-# Number normalisation and value-vs-count classification -----------------------------------------
+# Number normalisation and refusal classification ------------------------------------------------
 
 @dataclass(frozen=True)
 class SpokenNumber:
-    """One concrete number parsed from narration text."""
+    """One concrete figure, spelled-out decimal, or dotted number parsed from narration text."""
     value: Decimal
     raw: str
     start: int
@@ -56,44 +32,6 @@ class Quantity:
     unit: str = ""
     approx_frac: bool = False  # True for non-terminating fractions like 1/3, 2/3
 
-_UNITS: dict[str, int] = {
-    "zero": 0,
-    "nought": 0,
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-    "nine": 9,
-}
-
-_TEENS: dict[str, int] = {
-    "ten": 10,
-    "eleven": 11,
-    "twelve": 12,
-    "thirteen": 13,
-    "fourteen": 14,
-    "fifteen": 15,
-    "sixteen": 16,
-    "seventeen": 17,
-    "eighteen": 18,
-    "nineteen": 19,
-}
-
-_TENS: dict[str, int] = {
-    "twenty": 20,
-    "thirty": 30,
-    "forty": 40,
-    "fifty": 50,
-    "sixty": 60,
-    "seventy": 70,
-    "eighty": 80,
-    "ninety": 90,
-}
-
 _DIGIT_WORD: dict[str, str] = {
     "zero": "0",
     "oh": "0",
@@ -109,60 +47,25 @@ _DIGIT_WORD: dict[str, str] = {
     "nine": "9",
 }
 
-_SCALES: dict[str, int] = {
-    "hundred": 100,
-    "thousand": 1000,
-    "million": 1_000_000,
-}
-
 _SIGN_WORDS: frozenset[str] = frozenset({"minus", "negative"})
 
-# Ordering labels where a following small integer orders structure rather than stating subject data.
-_ORDER_LABELS: frozenset[str] = frozenset({
-    "step",
-    "chapter",
-    "part",
-    "beat",
-    "stage",
-    "phase",
-    "round",
-    "pass",
-    "attempt",
-    "case",
-    "level",
-    "tier",
-    "layer",
-    "version",
-    "example",
-    "option",
-    "figure",
-    "diagram",
-    "section",
-    "rule",
-    "check",
-    "turn",
-    "line",
-    "row",
-    "column",
+# Plural quantifiers/determiners before `<num>s` (e.g. "the two 0.48s", "both 0.48s")
+# where trailing lowercase `s` is an English plural rather than seconds.
+_PLURAL_BEFORE_S: frozenset[str] = frozenset({
+    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "both", "several", "many", "those", "these", "all",
 })
 
 # Prefix words after which an immediately following unitless number is a label/identifier/rank
-# (never refused; may still be reported lint-only when in the plan's X line).
-_NON_QUANTITY_PREFIX_WORDS: frozenset[str] = _ORDER_LABELS | frozenset({
-    "base",
-    "port",
-    "http",
-    "https",
-    "error",
-    "code",
-    "status",
-    "page",
-    "top",
-    "ver",
-    "release",
+# rather than a quantitative data value (never refused).
+_NON_QUANTITY_PREFIX_WORDS: frozenset[str] = frozenset({
+    "step", "chapter", "part", "beat", "stage", "phase", "round", "pass", "attempt",
+    "case", "level", "tier", "layer", "version", "example", "option", "figure", "diagram",
+    "section", "rule", "check", "turn", "line", "row", "column",
+    "base", "port", "http", "https", "error", "code", "status", "page", "top", "ver", "release",
 })
 
-# Unified unit table for attached and separated units, including full-word aliases:
+# Unified unit table for attached and separated units:
 # alias (casefolded) -> (canonical_unit, dimension, scale_to_base).
 _UNIT_SPECS: dict[str, tuple[str, str, Decimal]] = {
     "%": ("percent", "percent", Decimal("1")),
@@ -296,8 +199,6 @@ _UNIT_SPECS: dict[str, tuple[str, str, Decimal]] = {
     "pounds": ("pound", "pound", Decimal("1")),
 }
 
-_UNIT_WORDS: frozenset[str] = frozenset(_UNIT_SPECS) | frozenset({"cent"})
-
 _BINARY_BYTE_SCALES: dict[str, Decimal] = {
     "byte": Decimal("1"),
     "kb": Decimal("1024"),
@@ -331,303 +232,6 @@ _VULGAR_FRACTIONS: dict[str, tuple[Decimal, bool]] = {
     "⅚": (Decimal(5) / Decimal(6), True),
 }
 
-# Words that never follow a counted noun (verbs, prepositions, conjunctions, adverbs, operators).
-_NON_NOUN_AFTER: frozenset[str] = frozenset({
-    "and",
-    "or",
-    "nor",
-    "but",
-    "so",
-    "yet",
-    "for",
-    "if",
-    "then",
-    "than",
-    "as",
-    "at",
-    "by",
-    "from",
-    "in",
-    "into",
-    "of",
-    "off",
-    "on",
-    "onto",
-    "out",
-    "over",
-    "per",
-    "through",
-    "to",
-    "under",
-    "up",
-    "vs",
-    "versus",
-    "with",
-    "without",
-    "is",
-    "are",
-    "was",
-    "were",
-    "be",
-    "been",
-    "being",
-    "has",
-    "have",
-    "had",
-    "does",
-    "do",
-    "did",
-    "can",
-    "could",
-    "will",
-    "would",
-    "shall",
-    "should",
-    "may",
-    "might",
-    "must",
-    "holds",
-    "hold",
-    "held",
-    "contains",
-    "contain",
-    "includes",
-    "include",
-    "receives",
-    "receive",
-    "produces",
-    "produce",
-    "represents",
-    "represent",
-    "compares",
-    "compare",
-    "computes",
-    "compute",
-    "calculates",
-    "calculate",
-    "multiplies",
-    "multiply",
-    "divides",
-    "divide",
-    "subtracts",
-    "subtract",
-    "yields",
-    "yield",
-    "keeps",
-    "keep",
-    "takes",
-    "take",
-    "carries",
-    "carry",
-    "sits",
-    "sit",
-    "waits",
-    "wait",
-    "stays",
-    "stay",
-    "enters",
-    "enter",
-    "arrives",
-    "arrive",
-    "departs",
-    "depart",
-    "vanishes",
-    "vanish",
-    "disappears",
-    "disappear",
-    "appears",
-    "appear",
-    "happens",
-    "happen",
-    "seems",
-    "seem",
-    "belongs",
-    "belong",
-    "depends",
-    "depend",
-    "differs",
-    "differ",
-    "agrees",
-    "agree",
-    "disagrees",
-    "disagree",
-    "survives",
-    "survive",
-    "exists",
-    "exist",
-    "remains",
-    "remain",
-    "continues",
-    "continue",
-    "finishes",
-    "finish",
-    "begins",
-    "begin",
-    "follows",
-    "follow",
-    "replaces",
-    "replace",
-    "overwrites",
-    "overwrite",
-    "grows",
-    "grow",
-    "shrinks",
-    "shrink",
-    "fades",
-    "fade",
-    "opens",
-    "open",
-    "closes",
-    "close",
-    "shuts",
-    "shut",
-    "exceeds",
-    "exceed",
-    "hangs",
-    "hang",
-    "wants",
-    "want",
-    "fails",
-    "fail",
-    "sends",
-    "send",
-    "gives",
-    "give",
-    "gave",
-    "adds",
-    "add",
-    "added",
-    "becomes",
-    "become",
-    "equals",
-    "equal",
-    "means",
-    "mean",
-    "comes",
-    "come",
-    "goes",
-    "go",
-    "gets",
-    "get",
-    "makes",
-    "make",
-    "shows",
-    "show",
-    "lands",
-    "land",
-    "points",
-    "point",
-    "plus",
-    "minus",
-    "times",
-    "multiplied",
-    "divided",
-    "modulo",
-    "mod",
-    "here",
-    "there",
-    "now",
-    "still",
-    "only",
-    "just",
-    "already",
-    "again",
-    "away",
-    "back",
-    "down",
-    "apart",
-    "above",
-    "below",
-    "instead",
-    "though",
-    "while",
-    "when",
-    "where",
-    "because",
-    "since",
-    "which",
-    "that",
-    "who",
-    "not",
-    "never",
-    "always",
-    "both",
-    "all",
-    "each",
-    "every",
-    "too",
-    "also",
-    "either",
-    "neither",
-})
-
-# Pronominal triggers right before "one" ("this one", "that one", "each one", "the closest one").
-_PRONOUN_ONE_BEFORE: frozenset[str] = frozenset({
-    "this",
-    "that",
-    "each",
-    "every",
-    "any",
-    "no",
-    "another",
-    "other",
-    "which",
-    "either",
-    "neither",
-    "such",
-    "some",
-    "next",
-    "last",
-    "first",
-    "second",
-    "third",
-    "only",
-    "same",
-    "new",
-    "old",
-    "right",
-    "wrong",
-    "good",
-    "bad",
-    "best",
-    "worst",
-    "closest",
-    "nearest",
-    "farthest",
-    "highest",
-    "lowest",
-    "largest",
-    "smallest",
-    "big",
-    "bigger",
-    "biggest",
-    "small",
-    "smaller",
-    "real",
-    "main",
-    "single",
-    "whole",
-    "extra",
-    "missing",
-    "remaining",
-    "correct",
-    "winning",
-    "losing",
-    "left",
-    "top",
-    "bottom",
-})
-
-_PRONOUN_ONE_AFTER: frozenset[str] = frozenset({
-    "of",
-    "another",
-    "more",
-    "less",
-    "else",
-    "too",
-    "again",
-})
-
 def _build_attached_unit_pattern() -> str:
     """Build a longest-first regex alternation for every unit in `_UNIT_SPECS`.
 
@@ -653,11 +257,6 @@ def _build_attached_unit_pattern() -> str:
 
 _ATTACHED_UNIT_PAT: str = _build_attached_unit_pattern()
 
-# Tokens scanned left-to-right for spoken number parsing.
-# Digits inside a word or glued to letters ("UTF-8", "1.23abc", "v2", "S2", "k22", "H2O", "1st",
-# "1990s", "1.2.3") are consumed whole as non-figure tokens; a figure must be bounded by whitespace
-# or punctuation on both sides, allowing scientific notation (`1e-3`), leading `+`/`-`/`−`, scale
-# suffixes (`k`/`K`/`M`/`B`), and any attached unit from `_UNIT_SPECS`.
 _SPOKEN_TOKEN_RE = re.compile(
     r"(?P<decade>(?:19|20)\d0s)(?![A-Za-z0-9_])"
     r"|(?P<hyphen_ident>[A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]*\d(?:\.\d+)?[A-Za-z0-9_]*)+)(?![A-Za-z0-9_])"
@@ -670,11 +269,6 @@ _SPOKEN_TOKEN_RE = re.compile(
     r"|(?P<punct>[,;:.!?()\[\]])"
 )
 
-# Screen number extraction (whole runs of digits & decimals for `extract_screen_numbers`):
-# - multi-dot sequences like "192.0.2.7" or "1.2.3" (each dot-separated run of digits is extracted);
-# - single integers, decimals, or scientific notation with optional sign, thousands commas, and
-#   optional trailing unit, matching whole runs in "11 of 12", "12:30", "12/15", "0.6, 0.8",
-#   "[0.6, 0.8]" while rejecting alphanumeric identifiers like slot2, k22, 1st, UTF-8, 1.23abc.
 _SCREEN_NUM_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?<!\d\.)(?P<dotted>\d+(?:\.\d+){2,})(?![A-Za-z0-9_]|\.\d)"
     rf"|(?<![A-Za-z0-9_])(?<![A-Za-z][+\-−])(?<!\d\.)(?P<num>[+\-−]?(?:(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?)"
@@ -682,13 +276,14 @@ _SCREEN_NUM_RE = re.compile(
     rf"(?:(?=(?:{_ATTACHED_UNIT_PAT})(?![A-Za-z0-9_]))|(?P<scale>[kKMB])(?=$|[^A-Za-z0-9_])|(?=$|[^A-Za-z0-9_]))"
 )
 
-# Screen quantity extraction (fractions, vulgar fractions, scale suffixes, scientific notation, and units).
 _SCREEN_QUANT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?<!\d\.)(?P<dotted>\d+(?:\.\d+){2,})(?![A-Za-z0-9_]|\.\d)"
     rf"|(?<![A-Za-z0-9_])(?P<vsign>[+\-−])?(?:(?P<vwhole>\d+)\s*)?(?P<vfrac>[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞])(?:\s*(?P<vunit>{_ATTACHED_UNIT_PAT})(?![A-Za-z0-9_]))?"
     rf"|(?<![A-Za-z0-9_./])(?P<fnum>[+\-−]?\d+)\s*/\s*(?P<fden>\d+)(?![A-Za-z0-9_./])(?:\s*(?P<funit>{_ATTACHED_UNIT_PAT})(?![A-Za-z0-9_]))?"
     rf"|(?<![A-Za-z0-9_])(?<![A-Za-z][+\-−])(?<!\d\.)(?P<num>[+\-−]?(?:(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?)(?:(?P<attached_unit>{_ATTACHED_UNIT_PAT})|(?P<scale>[kKMB]))?(?![A-Za-z0-9_]|\.\d)"
 )
+
+_SPACED_MINUS_BEFORE_RE = re.compile(r"(?:^|\s)[-−]\s+$")
 
 _SEP_UNIT_AFTER_RE = re.compile(
     rf"^\s+(?:(?P<per_cent>(?i:per\s+cent))|(?P<deg_cf>(?i:degrees?\s+(?:celsius|fahrenheit))|°\s*[CFcf])|(?P<unit>{_ATTACHED_UNIT_PAT}))(?![A-Za-z0-9_])"
@@ -740,7 +335,6 @@ def _unit_after(tokens: Sequence[_SpokenTok], idx: int) -> tuple[str, int]:
         return "", idx
     low = tok.casefold()
     if tok == "°":
-        # Consume optional C/F right after ° (e.g., "20 °C").
         if idx + 1 < len(tokens) and tokens[idx + 1][0] in ("C", "F", "c", "f") and tokens[idx + 1][1] == end:
             return "degrees", idx + 2
         return "degrees", idx + 1
@@ -759,64 +353,8 @@ def _unit_after(tokens: Sequence[_SpokenTok], idx: int) -> tuple[str, int]:
         return unit, idx + 1
     return "", idx
 
-def _parse_word_int(tokens: Sequence[_SpokenTok], idx: int) -> tuple[int, int] | None:
-    """Parse an English integer word phrase starting at `idx`, returning (value, next_idx)."""
-    n = len(tokens)
-    if idx >= n or tokens[idx][3] != "word":
-        return None
-    first = tokens[idx][0].casefold()
-    if first not in _UNITS and first not in _TEENS and first not in _TENS:
-        return None
-
-    total = 0
-    current = 0
-    i = idx
-    consumed_any = False
-
-    while i < n and tokens[i][3] == "word":
-        w = tokens[i][0].casefold()
-        if w in _UNITS:
-            if consumed_any and not (current % 10 == 0 and (current == 0 or current >= 20)):
-                break
-            current += _UNITS[w]
-            consumed_any = True
-            i += 1
-        elif w in _TEENS:
-            if consumed_any and current % 100 != 0:
-                break
-            current += _TEENS[w]
-            consumed_any = True
-            i += 1
-        elif w in _TENS:
-            if consumed_any and current % 100 != 0:
-                break
-            current += _TENS[w]
-            consumed_any = True
-            i += 1
-        elif w == "hundred" and consumed_any and 0 < current < 100:
-            current *= 100
-            i += 1
-        elif w in ("thousand", "million") and consumed_any and current > 0:
-            scale = _SCALES[w]
-            total += current * scale
-            current = 0
-            i += 1
-        elif w == "and" and consumed_any and (total > 0 or (current >= 100 and current % 100 == 0)):
-            if i + 1 < n and tokens[i + 1][3] == "word":
-                nxt = tokens[i + 1][0].casefold()
-                if nxt in _UNITS or nxt in _TEENS or nxt in _TENS:
-                    i += 1
-                    continue
-            break
-        else:
-            break
-
-    if not consumed_any:
-        return None
-    return total + current, i
-
 def _parse_point_frac(tokens: Sequence[_SpokenTok], idx: int) -> tuple[str, int] | None:
-    """Parse digit words after `point` (e.g. `point six` -> `'6'`, `point zero six` -> `'06'`)."""
+    """Parse digit words or digits after `point` (e.g. `point six` -> `'6'`, `point zero six` -> `'06'`)."""
     digits: list[str] = []
     i = idx
     while i < len(tokens):
@@ -835,7 +373,7 @@ def _parse_point_frac(tokens: Sequence[_SpokenTok], idx: int) -> tuple[str, int]
     return "".join(digits), i
 
 def _parse_dot_rest(tokens: Sequence[_SpokenTok], idx: int) -> tuple[list[str], int] | None:
-    """Parse one or more `dot <integer>` segments starting at `idx`, returning `(segments, next_idx)`."""
+    """Parse one or more `dot <digits>` segments starting at `idx`, returning `(segments, next_idx)`."""
     segs: list[str] = []
     i = idx
     n = len(tokens)
@@ -844,12 +382,6 @@ def _parse_dot_rest(tokens: Sequence[_SpokenTok], idx: int) -> tuple[list[str], 
         if nxt_kind == "num" and not nxt_att and not nxt_scale and nxt_tok.isdigit():
             segs.append(nxt_tok)
             i += 2
-        elif nxt_kind == "word":
-            w_int = _parse_word_int(tokens, i + 1)
-            if w_int is None:
-                break
-            segs.append(str(w_int[0]))
-            i = w_int[1]
         else:
             break
     if not segs:
@@ -857,16 +389,9 @@ def _parse_dot_rest(tokens: Sequence[_SpokenTok], idx: int) -> tuple[list[str], 
     return segs, i
 
 def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
-    """Extract every concrete number spoken in `text` (digits, scientific notation, dotted numbers, or number words)."""
-    # Replace hyphen inside compound number words like "twenty-one" with space (keep offset length 1:1).
-    scan = re.sub(
-        r"\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(one|two|three|four|five|six|seven|eight|nine)\b",
-        r"\1 \2",
-        text,
-        flags=re.IGNORECASE,
-    )
+    """Extract written figures, dotted digit runs (`192 dot 0 dot 2 dot 7`), and spelled-out decimals (`point six`, `zero point eight`)."""
     tokens: list[_SpokenTok] = []
-    for m in _SPOKEN_TOKEN_RE.finditer(scan):
+    for m in _SPOKEN_TOKEN_RE.finditer(text):
         raw_num: object = m.group("num")
         if isinstance(raw_num, str):
             raw_unit: object = m.group("attached_unit")
@@ -882,10 +407,10 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
     i = 0
 
     while i < n:
-        tok, start, end, kind, _, _ = tokens[i]
+        tok, start, _, kind, _, _ = tokens[i]
         low = tok.casefold()
 
-        # Check for unary sign word: "minus" or "negative".
+        # Unary sign word: "minus" or "negative".
         # "minus" directly following a number with no separating punctuation is binary subtraction ("0.8 minus 0.6").
         sign_neg = False
         sign_start = start
@@ -896,23 +421,26 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
             if not binary_minus:
                 nxt_tok, _, _, nxt_kind, _, _ = tokens[i + 1]
                 nxt_low = nxt_tok.casefold()
-                if (
-                    (nxt_kind == "num" and not nxt_tok.startswith(("+", "-", "−")))
-                    or (
-                        nxt_kind == "word"
-                        and (
-                            nxt_low in _UNITS
-                            or nxt_low in _TEENS
-                            or nxt_low in _TENS
-                            or (
-                                nxt_low == "point"
-                                and i + 2 < n
-                                and tokens[i + 2][3] == "word"
-                                and tokens[i + 2][0].casefold() in _DIGIT_WORD
-                            )
+                is_spelled_dec_after = (
+                    nxt_kind == "word"
+                    and (
+                        (
+                            nxt_low == "point"
+                            and i + 2 < n
+                            and tokens[i + 2][3] == "word"
+                            and tokens[i + 2][0].casefold() in _DIGIT_WORD
+                        )
+                        or (
+                            nxt_low in _DIGIT_WORD
+                            and i + 3 < n
+                            and tokens[i + 2][3] == "word"
+                            and tokens[i + 2][0].casefold() == "point"
+                            and tokens[i + 3][3] == "word"
+                            and tokens[i + 3][0].casefold() in _DIGIT_WORD
                         )
                     )
-                ):
+                )
+                if (nxt_kind == "num" and not nxt_tok.startswith(("+", "-", "−"))) or is_spelled_dec_after:
                     sign_neg = True
                     sign_start = start
                     j = i + 1
@@ -920,13 +448,12 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
         cur_tok, cur_start, cur_end, cur_kind, cur_attached, cur_scale = tokens[j]
         cur_low = cur_tok.casefold()
 
-        # Case 1: digit token (e.g., "0.8", "-0.8", "−0.8", "+5", "1,000", "1k", "1e-3", "16%", "5ms"),
-        # plus spoken dotted numbers ("192 dot 0 dot 2 dot 7", "version 2 dot 1") and "3 point 5".
+        # Case 1: digit token (including "192 dot 0 dot 2 dot 7", "3 point 5", scale suffixes, units).
         if cur_kind == "num":
             parsed = _parse_digit_token(cur_tok)
             if parsed is not None:
                 val, is_dec, tok_sign = parsed
-                # 1a: "N dot N (dot N)..." (e.g. "192 dot 0 dot 2 dot 7", "2 dot 1").
+                # 1a: "N dot N (dot N)..."
                 if not sign_neg and not tok_sign and not is_dec and not cur_attached and not cur_scale and cur_tok.isdigit():
                     dot_rest = _parse_dot_rest(tokens, j + 1)
                     if dot_rest is not None:
@@ -946,7 +473,7 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
                         ))
                         i = after_dot
                         continue
-                # 1b: "<digits> point <digits/words>" (e.g. "3 point 5", "minus 3 point 5").
+                # 1b: "<digits> point <digits/words>"
                 if (
                     not is_dec
                     and not cur_attached
@@ -986,7 +513,13 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
                     val = _canon(-val)
                 has_sign = sign_neg or tok_sign
                 if cur_attached:
-                    unit = _lookup_unit(cur_attached, attached=True)
+                    # Treat pluralized figures after a plural quantifier ("the two 0.48s", "both 0.48s")
+                    # as unitless figures rather than seconds.
+                    prev_word = tokens[j - 1][0].casefold() if j > 0 and tokens[j - 1][3] == "word" else ""
+                    if cur_attached == "s" and prev_word in _PLURAL_BEFORE_S:
+                        unit = ""
+                    else:
+                        unit = _lookup_unit(cur_attached, attached=True)
                     nxt_i = j + 1
                     span_end = cur_end
                 else:
@@ -1007,7 +540,7 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
                 i = nxt_i
                 continue
 
-        # Case 2: leading "point <digits>" (e.g., "point six", "minus point zero six").
+        # Case 2: leading "point <digits>" (e.g., "point six", "negative point eight").
         if cur_kind == "word" and cur_low == "point" and j + 1 < n:
             frac = _parse_point_frac(tokens, j + 1)
             if frac is not None:
@@ -1029,54 +562,33 @@ def parse_spoken_numbers(text: str) -> list[SpokenNumber]:
                 i = nxt_i
                 continue
 
-        # Case 3: English number words (with optional "dot <int>..." or "point <digits>").
-        word_int = _parse_word_int(tokens, j)
-        if word_int is not None:
-            int_val, after_int = word_int
-            if not sign_neg:
-                dot_rest = _parse_dot_rest(tokens, after_int)
-                if dot_rest is not None:
-                    rest_segs, after_dot = dot_rest
-                    dotted_str = ".".join([str(int_val), *rest_segs])
-                    span_end = tokens[after_dot - 1][2]
-                    out.append(SpokenNumber(
-                        value=_canon(Decimal(int_val)),
-                        raw=text[cur_start:span_end],
-                        start=cur_start,
-                        end=span_end,
-                        is_digit=False,
-                        is_decimal=False,
-                        has_sign=False,
-                        unit="",
-                        dotted=dotted_str,
-                    ))
-                    i = after_dot
-                    continue
-            is_dec = False
-            val_str = str(int_val)
-            end_tok = after_int
-            if after_int < n and tokens[after_int][3] == "word" and tokens[after_int][0].casefold() == "point":
-                frac = _parse_point_frac(tokens, after_int + 1)
-                if frac is not None:
-                    frac_s, end_tok = frac
-                    val_str = f"{int_val}.{frac_s}"
-                    is_dec = True
-            val = _canon(Decimal(("-" if sign_neg else "") + val_str))
-            unit, nxt_i = _unit_after(tokens, end_tok)
-            span_start = sign_start if sign_neg else cur_start
-            span_end = tokens[nxt_i - 1][2]
-            out.append(SpokenNumber(
-                value=val,
-                raw=text[span_start:span_end],
-                start=span_start,
-                end=span_end,
-                is_digit=False,
-                is_decimal=is_dec,
-                has_sign=sign_neg,
-                unit=unit,
-            ))
-            i = nxt_i
-            continue
+        # Case 3: single-digit word decimal "<digit_word> point <digits>" (e.g., "zero point eight", "minus zero point eight").
+        if (
+            cur_kind == "word"
+            and cur_low in _DIGIT_WORD
+            and j + 2 < n
+            and tokens[j + 1][3] == "word"
+            and tokens[j + 1][0].casefold() == "point"
+        ):
+            frac = _parse_point_frac(tokens, j + 2)
+            if frac is not None:
+                frac_s, after_frac = frac
+                val = _canon(Decimal(f"{'-' if sign_neg else ''}{_DIGIT_WORD[cur_low]}.{frac_s}"))
+                unit, nxt_i = _unit_after(tokens, after_frac)
+                span_start = sign_start if sign_neg else cur_start
+                span_end = tokens[nxt_i - 1][2]
+                out.append(SpokenNumber(
+                    value=val,
+                    raw=text[span_start:span_end],
+                    start=span_start,
+                    end=span_end,
+                    is_digit=False,
+                    is_decimal=True,
+                    has_sign=sign_neg,
+                    unit=unit,
+                ))
+                i = nxt_i
+                continue
 
         i += 1
 
@@ -1130,7 +642,7 @@ def _peek_sep_unit(text: str, pos: int) -> str:
 
 def extract_screen_quantities(text: str) -> list[Quantity]:
     """Extract every numeric quantity shown on screen (digits, scale suffixes, scientific notation,
-    fractions, vulgar fractions, fraction words, and number words) with canonical units."""
+    fractions, vulgar fractions, and fraction words) with canonical units."""
     out: list[Quantity] = []
     for m in _SCREEN_QUANT_RE.finditer(text):
         raw_dotted: object = m.group("dotted")
@@ -1173,7 +685,7 @@ def extract_screen_quantities(text: str) -> list[Quantity]:
         if isinstance(raw_num, str):
             parsed = _parse_digit_token(raw_num)
             if parsed is not None:
-                val = parsed[0]
+                val, _, has_sign = parsed
                 raw_scale: object = m.group("scale")
                 if isinstance(raw_scale, str):
                     val = _canon(val * _SCALE_SUFFIXES[raw_scale])
@@ -1183,13 +695,13 @@ def extract_screen_quantities(text: str) -> list[Quantity]:
                 else:
                     unit = _peek_sep_unit(text, m.end())
                 out.append(Quantity(val, unit))
+                # Spaced subtraction on screen ("0.64 - 0.36") satisfies both positive `0.36` and signed `-0.36`.
+                if not has_sign and val > 0 and _SPACED_MINUS_BEFORE_RE.search(text[:m.start()]) is not None:
+                    out.append(Quantity(_canon(-val), unit))
 
     # Fraction words on screen ("half", "a quarter", "three quarters", "one third", "two thirds").
-    word_frac_spans: list[tuple[int, int]] = []
     for fm in _SCREEN_WORD_FRAC_RE.finditer(text):
-        word_frac_spans.append((fm.start(), fm.end()))
         after_pos = fm.end()
-        # Allow optional "a" / "an" before a unit ("half a second").
         a_m = re.match(r"\s+(?:a|an)\b", text[after_pos:], re.IGNORECASE)
         unit_pos = after_pos + a_m.end() if a_m is not None else after_pos
         unit_w = _peek_sep_unit(text, unit_pos)
@@ -1204,14 +716,9 @@ def extract_screen_quantities(text: str) -> list[Quantity]:
         elif fm.group("two_t") is not None:
             out.append(Quantity(Decimal(2) / Decimal(3), unit_w, approx_frac=True))
 
-    # Number words on screen ("five milliseconds", "twelve", "fifty percent", "one thousand", "zero").
-    for sn in parse_spoken_numbers(text):
-        if not sn.is_digit and not sn.dotted and not _overlaps_any(sn.start, sn.end, word_frac_spans):
-            out.append(Quantity(sn.value, sn.unit))
-
     return out
 
-# Non-refusal spans (Finding 1) & approximate narration / quantity matching (Finding 2) ---------
+# Non-refusal spans & approximate narration / quantity matching ----------------------------------
 
 _APPROX_INTRO_RE = re.compile(
     r"\b(?:about|around|roughly|nearly|almost|close\s+to|some|approximately|approx\.?)\s+$",
@@ -1231,7 +738,7 @@ _SLASHED_SPAN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+/\d+(?:/\d+)*(?![A-Za-z0-9_]
 
 _VERSION_SPAN_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:[vV]\d+(?:\.\d+)*|\d+(?:\.\d+){2,})(?![A-Za-z0-9_])"
-    r"|(?i:\b(?:version|ver\.?|release)\s+#?(?:\d+(?:\.\d+)*(?:\s+dot\s+\d+)*|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+dot\s+(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|\d+))+))(?![A-Za-z0-9_])"
+    r"|(?i:\b(?:version|ver\.?|release)\s+#?\d+(?:\.\d+)*(?:\s+dot\s+\d+)*)(?![A-Za-z0-9_])"
 )
 
 _PHONE_SPAN_RE = re.compile(
@@ -1264,12 +771,7 @@ def _non_refusal_spans(
     text: str,
     extra_terms: Sequence[str] = (),
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    """Return `(hard_spans, odds_spans)` in `text` whose numbers must not be refused.
-
-    - `hard_spans`: quoted text, `*terms*`, introduced terms (`extra_terms`), clock times (`12:30`),
-      slashed forms (`24/7`, `12/15`), versions (`version 2.1`, `v2.1`, `2.1.3`), and phone-like strings.
-    - `odds_spans`: `"one in 100"` / `"N in M"` odds (applied to unitless numbers so `"in 100 ms"` is untouched).
-    """
+    """Return `(hard_spans, odds_spans)` in `text` whose numbers must not be refused."""
     hard: list[tuple[int, int]] = []
     for pat in (_QUOTE_OR_TERM_SPAN_RE, _CLOCK_SPAN_RE, _SLASHED_SPAN_RE, _VERSION_SPAN_RE, _PHONE_SPAN_RE):
         for m in pat.finditer(text):
@@ -1317,7 +819,7 @@ def _is_set_aside(
     hard_spans: Sequence[tuple[int, int]],
     odds_spans: Sequence[tuple[int, int]],
 ) -> bool:
-    """Whether `sn` falls inside a non-quantity span that must never trigger a hard refusal."""
+    """Whether `sn` falls inside a non-quantity span that must never trigger a refusal."""
     if _overlaps_any(sn.start, sn.end, hard_spans):
         return True
     if not sn.unit and _overlaps_any(sn.start, sn.end, odds_spans):
@@ -1458,118 +960,13 @@ def _screen_shows_spoken(
         quants.extend(extract_screen_quantities(txt))
     return _match_spoken_to_screen(sn, vis_texts, quants) == "match"
 
-def _prev_word(text: str, pos: int) -> str:
-    """The word immediately preceding character offset `pos` (only if separated by whitespace/hyphens)."""
-    before = text[:pos]
-    m = re.search(r"([A-Za-z]+(?:'[A-Za-z]+)?)\s*$", before)
-    return str(m.group(1)).casefold() if m is not None else ""
-
-def _next_word(text: str, pos: int) -> str:
-    """The word immediately following character offset `pos` (only if separated by whitespace/hyphens)."""
-    after = text[pos:]
-    m = re.match(r"\s*[-–]?\s*([A-Za-z]+)", after)
-    return str(m.group(1)).casefold() if m is not None else ""
-
-def _is_pronoun_one(text: str, sn: SpokenNumber) -> bool:
-    """Whether a word token `one` is acting as an English pronoun (`the closest one`, `one of`)."""
-    if sn.is_digit or sn.is_decimal or sn.has_sign or sn.unit or sn.dotted or sn.value != 1:
-        return False
-    if sn.raw.casefold() != "one":
-        return False
-    prev = _prev_word(text, sn.start)
-    nxt = _next_word(text, sn.end)
-    if prev in _PRONOUN_ONE_BEFORE or nxt in _PRONOUN_ONE_AFTER:
-        return True
-    # "the <word> one" (e.g. "the closest one", "the other one")
-    if re.search(r"\bthe\s+[A-Za-z]+\s+$", text[:sn.start], re.IGNORECASE) is not None:
-        return True
-    # "one by one"
-    if re.match(r"\s+by\s+one\b", text[sn.end:], re.IGNORECASE) is not None:
-        return True
-    if re.search(r"\bone\s+by\s+$", text[:sn.start], re.IGNORECASE) is not None:
-        return True
-    return False
-
-def _is_ordering_label(text: str, sn: SpokenNumber) -> bool:
-    """Whether `sn` is a structural ordering integer like `step 2`, `chapter 1`, `part 4`."""
-    if sn.is_decimal or sn.has_sign or sn.unit or sn.dotted or sn.is_scaled:
-        return False
-    if sn.value < 0 or sn.value > 99:
-        return False
-    return _prev_word(text, sn.start) in _ORDER_LABELS
-
-def _counts_following_noun(text: str, sn: SpokenNumber) -> bool:
-    """Whether a small non-decimal, unsigned, unitless number counts an immediately following noun."""
-    if sn.is_decimal or sn.has_sign or sn.unit or sn.dotted or sn.is_scaled:
-        return False
-    if sn.value < 1 or sn.value > 20:
-        return False
-    # Only when separated from the following word by spaces or a hyphen (not comma/colon/period).
-    after = text[sn.end:]
-    m = re.match(r"(?:\s+|-)([A-Za-z]+)", after)
-    if m is None:
-        return False
-    nxt = str(m.group(1)).casefold()
-    if nxt in _NON_NOUN_AFTER or nxt in _UNIT_WORDS:
-        return False
-    # "one" counts a singular noun ("one dimension", "one axis"); 2..20 count a plural noun
-    # or compound modifier ("two dimensions", "three-way handshake", "two shared words").
-    if sn.value == 1:
-        return not sn.is_digit
-    if after.startswith("-"):
-        return True
-    if nxt.endswith("s") and not nxt.endswith("ss"):
-        return True
-    # "<count> <adj> <plural-noun>" e.g. "two shared words", "two matching vectors"
-    m2 = re.match(r"\s+[A-Za-z]+\s+([A-Za-z]+)", after)
-    if m2 is not None:
-        w2 = str(m2.group(1)).casefold()
-        if w2 not in _NON_NOUN_AFTER and w2 not in _UNIT_WORDS and w2.endswith("s") and not w2.endswith("ss"):
-            return True
-    return False
-
 def _digit_count(raw: str) -> int:
     return sum(1 for ch in raw if ch.isdigit())
-
-def is_spoken_value(
-    text: str,
-    sn: SpokenNumber,
-    film_data_numbers: frozenset[Decimal],
-    *,
-    x_line_numbers: frozenset[Decimal] | None = None,
-    extra_terms: Sequence[str] = (),
-) -> bool:
-    """Decide whether `sn` in `text` is a data value to check on screen, vs a count, ordinal, or non-quantity.
-
-    Non-quantity spans (quoted text, `*terms*`, clock times, slashed forms, versions, numbers after
-    all-capitals or identifier/rank words like `HTTP 404`/`base 10`/`port 8080`/`top 10`, phone-like
-    strings, bare 4-digit years 1000..2100, and `"N in M"` odds) are never refused, and are only
-    reported lint-only when the number appears in the plan's X line (`x_line_numbers`).
-    """
-    if _is_pronoun_one(text, sn):
-        return False
-    if _is_ordering_label(text, sn):
-        return False
-    hard_spans, odds_spans = _non_refusal_spans(text, extra_terms)
-    if _is_set_aside(text, sn, hard_spans, odds_spans):
-        x_nums = film_data_numbers if x_line_numbers is None else x_line_numbers
-        return sn.value in x_nums
-    if sn.is_decimal or sn.has_sign or bool(sn.unit) or bool(sn.dotted) or sn.is_scaled:
-        return True
-    if _counts_following_noun(text, sn):
-        return False
-    if sn.value in film_data_numbers:
-        return True
-    if sn.is_digit and _digit_count(sn.raw) >= 2:
-        return True
-    return False
 
 def is_refusal_value(
     text: str,
     sn: SpokenNumber,
-    film_data_numbers: frozenset[Decimal],
     *,
-    x_line_numbers: frozenset[Decimal] | None = None,
     extra_terms: Sequence[str] = (),
 ) -> bool:
     """Whether `sn` belongs to the refusal class of `unshown_value`.
@@ -1578,17 +975,11 @@ def is_refusal_value(
       - any written figure (`is_digit`) with a decimal point, scientific notation, scale suffix,
         sign (`+`/`-`/`−`), unit (attached or separated, from `_UNIT_SPECS`), or two or more digits;
       - any spelled-out decimal (`point six`, `zero point four eight`, `3 point 5`) or non-version
-        dotted number (`192 dot 0 dot 2 dot 7`).
-    Number words and single unsigned unitless non-decimal digits stay lint-only.
+        dotted digit run (`192 dot 0 dot 2 dot 7`).
+    Single unsigned unitless non-decimal digits are skipped.
     """
-    if _is_pronoun_one(text, sn) or _is_ordering_label(text, sn):
-        return False
     hard_spans, odds_spans = _non_refusal_spans(text, extra_terms)
     if _is_set_aside(text, sn, hard_spans, odds_spans):
-        return False
-    if not is_spoken_value(
-        text, sn, film_data_numbers, x_line_numbers=x_line_numbers, extra_terms=extra_terms
-    ):
         return False
     if sn.is_decimal or bool(sn.dotted):
         return True
@@ -1596,99 +987,14 @@ def is_refusal_value(
         return sn.has_sign or bool(sn.unit) or sn.is_scaled or _digit_count(sn.raw) >= 2
     return False
 
-def spoken_values(
-    text: str,
-    film_data_numbers: frozenset[Decimal],
-    *,
-    x_line_numbers: frozenset[Decimal] | None = None,
-    extra_terms: Sequence[str] = (),
-) -> list[SpokenNumber]:
-    """Every concrete data value spoken in `text`, filtered by the value-vs-count rule."""
-    return [
-        sn
-        for sn in parse_spoken_numbers(text)
-        if is_spoken_value(
-            text, sn, film_data_numbers, x_line_numbers=x_line_numbers, extra_terms=extra_terms
-        )
-    ]
-
 def refusal_values(
     text: str,
-    film_data_numbers: frozenset[Decimal],
     *,
-    x_line_numbers: frozenset[Decimal] | None = None,
     extra_terms: Sequence[str] = (),
 ) -> list[SpokenNumber]:
-    """Every refusal-class spoken figure or spelled-out decimal in `text`."""
+    """Every refusal-class spoken figure, dotted digit run, or spelled-out decimal in `text`."""
     return [
         sn
         for sn in parse_spoken_numbers(text)
-        if is_refusal_value(
-            text, sn, film_data_numbers, x_line_numbers=x_line_numbers, extra_terms=extra_terms
-        )
+        if is_refusal_value(text, sn, extra_terms=extra_terms)
     ]
-
-def _direction_texts(d: Direction) -> list[str]:
-    """All value/write strings attached to a single direction."""
-    match d:
-        case Pose(value=value) | Light(value=value):
-            return [value] if value else []
-        case Write(text=text):
-            return [text] if text else []
-        case (
-            Move()
-            | Link()
-            | Exit()
-            | Type()
-            | Mark()
-            | Hold()
-            | Show()
-            | Hide()
-            | Dim()
-            | LightInDiagram()
-            | Draw()
-            | MoveInDiagram()
-            | Tint()
-        ):
-            return []
-        case _ as never:
-            assert_never(never)
-
-def plan_x_numbers(plan: story.Plan) -> frozenset[Decimal]:
-    """Concrete numbers appearing in the plan's X line (`plan.example`), skipping small counts and ordering labels."""
-    nums: set[Decimal] = set()
-    ex = plan.example
-    for sn in parse_spoken_numbers(ex):
-        if _is_pronoun_one(ex, sn) or _is_ordering_label(ex, sn):
-            continue
-        if not (sn.is_decimal or sn.has_sign or bool(sn.unit) or sn.is_scaled) and _counts_following_noun(ex, sn):
-            continue
-        nums.add(sn.value)
-    return frozenset(nums)
-
-def film_data_values(seens: Sequence[Seen]) -> frozenset[Decimal]:
-    """Concrete subject data numbers from the plan's X line and every direction value in the film."""
-    if not seens:
-        return frozenset()
-    plan = seens[0].plan
-    nums: set[Decimal] = set(plan_x_numbers(plan))
-
-    # From every direction value / write across all chapters.
-    for s in seens:
-        for sen in s.ch.sentences:
-            for c in sen.changes:
-                for txt in _direction_texts(c):
-                    nums.update(extract_screen_numbers(txt))
-
-    # From figure texts and screen initial values/fills.
-    for fig in plan.figures.values():
-        for tn in fig.texts:
-            nums.update(extract_screen_numbers(notation.content(tn)))
-    for sc in plan.screens.values():
-        for _, items in sc.columns:
-            for it in items:
-                nums.update(extract_screen_numbers(it.value))
-                for ex_s in it.extra:
-                    nums.update(extract_screen_numbers(ex_s))
-
-    return frozenset(nums)

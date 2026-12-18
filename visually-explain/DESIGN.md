@@ -295,21 +295,20 @@ using the renderer's own functions (`presence`, `shifts`, `_label_words`, `_piec
 as a single source of truth shared with `film lint`: lighting a hidden or absent part
 (`lit_hidden_part`), moving to a hidden or absent target or linking to an absent member
 (`hidden_target`), and lighting a label part that has no words at that moment (`lit_empty_label`).
-Inside the same validation callback in `make` and `redo`, `sync.chapter_refusals` enforces three
+Inside the same validation callback in `make` and `redo`, `sync.chapter_refusals` enforces four
 word-picture agreement refusals from the same staged timeline: speaking a written figure outside
 non-quantity spans (a decimal, scientific notation, scale suffix, sign including leading `+`, any
 attached or separated unit from the unified unit table, or two or more digits), a spelled-out
-decimal, or a non-version spoken dotted number that does not appear visibly on screen as an
-equivalent quantity during that sentence (`unshown_value`), unambiguously naming a member's standing
-name (not governed by an absence word in the same clause) while neither the member nor its name
-appears visibly on screen during that sentence (`named_offscreen`), and lighting a visible drawing
+decimal, or a non-version spoken dotted digit run that does not appear visibly on screen as an
+equivalent quantity during that sentence (`unshown_value`), lighting a visible drawing
 part shaped as an empty text container — bracket, pill, rounded box, or tag — with no words yet
-(extending `lit_empty_label`), and leaving a drawing member's declared `label` visible in a chapter
+(extending `lit_empty_label`), leaving a drawing member's declared `label` visible in a chapter
 with no words in any sentence in which the member is visible (`wordless_label`, refused only for a
 member whose C line quotes words or declares a words-holding part — the same test `unquoted_words`
 uses; for every other member, and for a label empty for some sentences before receiving words later
 in the chapter, the finding stays lint only, and its example names the member's words-holding part
-or declared label part, never a pose). Lint-only sync checks (`shown_unnamed`, `wordless_part`)
+or declared label part, never a pose), and dropping a drawing part's held value across a chapter
+boundary (`lost_value`). Lint-only sync checks (`small_subject`)
 are kept in `sync.LINT_ONLY_SYNC_IDS` rather than `story.REFUSAL_IDS`. When the first answer is refused for a recoverable 48 px layout size
 shortfall (`unreadable_text`), validation stages once more with `allow_shortfall=True` and reports
 any visibility (`stage.check_timeline`) and sync (`sync.chapter_refusals`) refusals in the same
@@ -776,7 +775,7 @@ nothing else reaches into it.
 | `folder` | the film's folder, the cache, the manifest, the join | chapters → `film.mp4`, `film.json` |
 | `make` | the order of work: plan, fan out, assemble, announce | request → `first`, `film` |
 | `lint` | what a viewer would see wrong in motion, as rules over a staged chapter | timeline → findings |
-| `sync` | word-picture agreement checks over the staged film (`unshown_value`, `named_offscreen`, `shown_unnamed`, `wordless_part`) | timelines → refusals and lint findings |
+| `sync` | word-picture agreement checks over the staged film (`unshown_value`, `wordless_label`, `lost_value`, `small_subject`, plus empty-container `lit_empty_label`) | timelines → refusals and lint findings |
 | `qc` | a language model inspects each chapter's frames (and video with `--listen`) for faults of fact, legibility and timing | `Chapter`, timeline, drawings → `QcReport`, `qc.jsonl`, `faults.txt` |
 
 The command is `bin/film make --request … --minutes N --out DIR [--audience TEXT] [--ways WAYS] [--voice VOICE] [--qc | --no-qc] [--qc-rounds N] [--listen]` and `bin/film redo --film DIR --chapter N [--note TEXT] [--qc | --no-qc] [--qc-rounds N] [--listen]`, as `verifier/INTERFACE.md` fixes them, alongside `bin/film qc DIR [--chapter N] [--listen]`. `--audience` is one sentence on who watches and what they already know; it reaches the plan and chapter writers through the `{audience}` place in their prompts, which is empty without one, so their prompts are then exactly as before.
@@ -839,11 +838,11 @@ which calls a writer or a drawer:
 - `bin/film lint DIR [--chapter N] [--json] [--only IDS] [--texts]` says what a viewer would see wrong in motion, which no
   still shows: one line a finding, `sentence N (S s): what is wrong; what would fix it`, numbered as
   `sheet` numbers sentences. Exit 0 with none (or with `"(lint only)"` notes alone), 1 with hard or
-  refusal-class findings (the two refusal sync ids — `unshown_value` refusal class and
-  `named_offscreen` — plus `lit_empty_label` count as findings like the visibility rules do;
+  refusal-class findings (the refusal sync ids — `unshown_value`, `wordless_label`, and
+  `lost_value` — plus `lit_empty_label` count as findings like the visibility rules do;
   `"(lint only)"` findings are printed and do **not** change the exit status so no existing fixture's
   lint status changes), 2 when the folder cannot be staged or `--only` names an unknown rule. With `--only
-  unshown_value,named_offscreen,…`, only the named rules run and each finding prints as
+  unshown_value,wordless_label,…`, only the named rules run and each finding prints as
   `<id> ch<N> s<N> <start>s: <message>`. With `--texts`, prints every text visibly on screen during each
   sentence (as plain text or JSON with `--json`) and exits 0.
   Its rules (`lint.py`, each written once; the tests run them too): every part a sentence points at
@@ -867,95 +866,54 @@ which calls a writer or a drawer:
   lint keeps. And, on the stage or a figure, a change the text wrote (typing, a value, a
   move, a figure's write) that the film finishes only after the next sentence has begun, which the
   sentence's still shows finished.
-- **Word-picture agreement checks (`film/sync.py`).** Four cross-chapter checks decided from the staged
+- **Word-picture agreement checks (`film/sync/`).** Deterministic checks decided from the staged
   timelines using the renderer's own visibility and text helpers (`stage.presence`,
   `stage._rendered_opacity`, `stage._label_words`, `stage._part_words`, `pictures.figure.moment`) live
-  in `film/sync.py` (outside `stage.py`, which is part of `folder.FRAMES_CODE` and invalidates render
-  caches). All four ids (and `lit_empty_label`) are registered in `story.REFUSAL_IDS`, and findings
-  use `SyncFinding` / `SYNC_IDS`. Refusal-class checks run inside the writer's validation callback in
-  `make` and `redo` (`sync.chapter_refusals`) and exit 1 in `film lint`; when in doubt a finding is
-  lint-only, never a refusal. Lint-only findings carry `"(lint only)"` in their message, print without
-  any `trial:` prefix, and never trigger a refusal or change `film lint`'s exit status. Numbered parts'
-  digits count as text on screen whenever the actor is visible, matching `stage._member` as drawn
-  without checking individual part opacity. Window fills (`screens.slot_lines`) are read after
-  `screens.fit()` / `_wrap()` ellipsis clipping and `stage.TYPE_FIELD` typing progress (replacements
-  count whole immediately, matching `stage._screen`), and figure writes (`pictures.figure`) count
-  outgoing text only while `1 - ease(u / (1 - GONE)) > VIS_FLOOR` and incoming text only once
+  in `film/sync/` (outside `film/pictures/stage/`, which is part of `folder.FRAMES_CODE` and invalidates render
+  caches). All refusal sync ids (`unshown_value`, `wordless_label`, `lost_value`, and `lit_empty_label`)
+  are registered in `story.REFUSAL_IDS`, and findings use `SyncFinding` / `SYNC_IDS`. Refusal-class checks
+  run inside the writer's validation callback in `make` and `redo` (`sync.chapter_refusals`) and exit 1
+  in `film lint`; when in doubt a finding is lint-only, never a refusal. Lint-only findings carry
+  `"(lint only)"` in their message, print without any `trial:` prefix, and never trigger a refusal or
+  change `film lint`'s exit status. Numbered parts' digits count as text on screen whenever the actor is
+  visible, matching `stage._member` as drawn without checking individual part opacity. Window fills
+  (`screens.slot_lines`) are read after `screens.fit()` / `_wrap()` ellipsis clipping and
+  `stage.TYPE_FIELD` typing progress (replacements count whole immediately, matching `stage._screen`),
+  and figure writes (`pictures.figure`) count outgoing text only while
+  `1 - ease(u / (1 - GONE)) > VIS_FLOOR` and incoming text only once
   `ease((u - GONE) / (1 - GONE)) > VIS_FLOOR`, matching `pictures/figure.py`'s `_written`:
   - `unshown_value`: screen and speech meet as quantities (`Quantity`: `Decimal` value plus canonical
     unit from one unified unit table covering attached and separated units and full-word aliases such as
     `%`/`percent`/`per cent`, `°`/`°C`/`°F`/`degree(s)`, `ms`/`millisecond(s)`, `s`/`second(s)`,
     `px`/`pixel(s)`, `Hz`/`kHz`, `bytes`/`KB`, `m`/`km`, `g`/`kg`). Equivalent displays satisfy each
     other: `1000`, `1,000`, and `1k`; `0.5`, `1/2`, `½`, and `"half"` on screen; `50%`, `0.5`, `1/2`,
-    and `"half"` on screen; `1e-3` and `0.001`; `5 ms`, `5ms`, `0.005 s`, and `"five milliseconds"`;
-    number words on screen for spoken digits (`"twelve"` for `12`); and leading `+`/`-`/`−` signs
-    (`+5`, `minus 0.8`). A spoken figure introduced by `about`, `around`, `roughly`, `nearly`, `almost`,
+    and `"half"` on screen; `1e-3` and `0.001`; `5 ms`, `5ms`, and `0.005 s`; spaced subtraction terms
+    (`0.64 - 0.36` satisfies both `0.36` and `minus 0.36`); and leading `+`/`-`/`−` signs
+    (`+5`, `minus 0.8`). Pluralized figures after a plural quantifier (`the two 0.48s`) stay unitless
+    rather than seconds. A spoken figure introduced by `about`, `around`, `roughly`, `nearly`, `almost`,
     `close to`, or `some` is satisfied by a screen value that rounds to it at the spoken precision
     (`0.48` for `"about 0.5"`), while exact claims require exact equivalence. Ambiguous conversions
     (such as binary `1024 bytes` vs decimal `1 KB`) stay lint-only. Copy identifiers like `k22` and
-    `k8` are not standalone numbers on screen. **Non-quantity spans set aside before refusal:** quoted
+    `k8` are not standalone numbers on screen. **Non-quantity spans set aside:** quoted
     text and `*terms*` (including unmarked introduced terms), clock times (`12:30`), slashed forms
     (`24/7`, `12/15`), versions (`version 2.1`, `v2.1`, `2.1.3`), a unitless number directly after an
     all-capitals word (`HTTP 404`) or a label/rank word (`base`, `port`, `HTTP`, `error`, `code`,
     `step`, `chapter`, `page`, `line`, `version`, `top`), phone-like strings (`555-0199`,
     `(555) 123-4567`), any bare four-digit integer from `1000` to `2100` with no unit (a year), and
-    `"one in 100"` / `"N in M"` odds; nothing inside them is refused, and they are only reported
-    lint-only when the number appears in the plan's X line. **Refusal class (refused in `make` and
-    `redo`):** written figures outside set-aside spans (a decimal, scientific notation, scale suffix,
-    sign including leading `+`, any attached or separated unit, or two or more digits), spelled-out
-    decimals (`point six`, `zero point four eight`, `3 point 5`), and non-version spoken dotted numbers
-    (`192 dot 0 dot 2 dot 7`). **Lint-only (`"(lint only)"`):** number words other than spelled-out
-    decimals (`length one`, `three`, `two`), single unsigned unitless non-decimal digits (`5`, `1`) in
-    the film's data values, set-aside span numbers present in the plan's X line, and ambiguous quantity
-    conversions. **Excluded altogether:** pronoun `"one"`, ordinals (`"first"`, `"2nd"`), structural
-    ordering integers (`"step 2"`, `"chapter 1"`), decade nouns (`"1990s"`), vague plurals
-    (`"hundreds"`), spoken `"half"`, and small counting words/digits immediately counting a following
-    non-unit noun (`"two dimensions"`, `"one axis"`, `"three documents"`, `"12 picks"`).
-  - `named_offscreen` (**refusal** in `make` and `redo` for unambiguous references; **lint-only** for
-    ambiguous one-word names): resolves the longest declared `story.standing_name` first on unclaimed
-    tokens, applying possessive (`Alpha's`) and plural (`Alphas`, `flat whites`) matching only after
-    exact longest-first resolution. Flags a sentence speaking a member's standing name while neither any
-    actor of that member is visible nor its standing name's words appear visibly anywhere on screen
-    during the sentence (e.g. `> space.coffee_arrow (flat white) @white`). Refuses only unambiguous
-    references: a standing name of two or more words (not shared by two distinct members), or a one-word
-    name that is not a common English word (`"flat"`), not a word of any other member's standing name or
-    multi-word quoted phrase in the plan's X line, and not a lower-case dictionary-like word used inside
-    another quoted phrase in that sentence; ambiguous one-word matches are reported `"(lint only)"` and
-    never refused. An absence or departure word (`"absent"`, `"gone"`, `"missed"`, `"leaves"`,
-    `"never shows up"`, etc.) exempts only the member it governs — the resolved name nearest before or
-    after the absence word in the same clause (plus a coordinated `"and"`/`"or"` partner immediately
-    before it, such as `"Alpha and Beta are gone"`), not every name in the sentence.
+    `"one in 100"` / `"N in M"` odds. **Refusal class (refused in `make` and `redo`):** written figures
+    outside set-aside spans (a decimal, scientific notation, scale suffix, sign including leading `+`,
+    any attached or separated unit, or two or more digits), spelled-out decimals (`point six`,
+    `zero point four eight`, `3 point 5`), and non-version spoken dotted digit runs (`192 dot 0 dot 2 dot 7`).
   - `lit_empty_label` (widened **refusal** in `make` and `redo`, and hard finding in `lint.hidden_or_empty`):
     in addition to `stage.timeline_faults` refusing a `Light` on a drawing's `label` part while empty,
     `sync.lit_empty_container_faults` refuses lighting any visible non-label drawing part shaped as an empty
     text container (pill, unfilled rounded box, concentric framed text box, orthogonal U/C-bracket, or
     empty tag) that has no words on it at that moment, telling the writer to give it words or light the
     member itself.
-  - `shown_unnamed` (**lint-only**, `"(lint only)"`, never a refusal): a cross-chapter timeline check on the
-    writer's reveal order for (1) standing-named members, (2) hidden drawing parts carrying a single
-    distinct value across the film, and (3) values displayed by `Pose`/`Light`/`Write`, matched strictly on
-    the specific instance or part that displays the value (preserving `:name` on copies such as `card:ant`).
-    **Why lint-only:** the check cannot reliably distinguish an unwanted spoiler from a legitimate
-    pre-narration label — for example `raft`'s term badges shown on servers before the narration speaks the
-    term number, `five-chapter-screen`'s map file names visible in a directory overview, or `tcp2`'s
-    sequence number carried across three parts — so refusing it would force false rewrites.
-    **Allowances:** backdrops never spoken anywhere are ignored; anything visible from `s1` and named in the
-    same beat is allowed; a displayed value may lead its first mention within the same beat by at most
-    `VALUE_BEAT_LEAD = 1` sentence (zero lead for a hidden value-carrying part revealed naked).
-  - `wordless_part` (**lint-only**, `"(lint only)"`, never a refusal): catches any visible drawing
-    (`cast/*.txt`) or figure (`cast/*.svg`) part shaped to hold words that never holds words or a value
-    anywhere in the film, even when never lit. Classified by **shape only** (no name-suffix fallback, so
-    objects like `segment.flag_tag` and `gate.reason_tag` are not flagged): a leaf part (not a wrapper with
-    nested parts, not a numbered sibling series, not a `Move` docking target or figure `data-place` holder,
-    and holding/overlapping no `<text>` in a figure) that is a `label` part, a capsule/pill (`rx >= 0.25 * h`),
-    a single unfilled rounded outline box, a concentric 2-rect framed text box, an orthogonal 3-sided
-    U/C-bracket `<polyline>` with optional perpendicular stem, or an empty tag (5-vertex pointed tag or
-    pill/outline rect with optional eyelet/string and no interior marks).
-  - Stated-step checks (`sync.STATED_IDS`, controlled by `sync.STATED_REFUSALS`): all nine
-    (`bare_sentence`, `exit_only`, `unchanged_picture`, `held_picture`, `unshown_arithmetic`,
-    `absent_member`, `step_without_motion`, `loose_step_word`, and `unlit_numbered_part`) are
-    **lint-only** (`"(lint only)"`) and none refuses. False hits were found on 9 Dec; the
-    constant `sync.STATED_REFUSALS` turns one on.
+  - `wordless_label`: flags a drawing member declaring a `label` whose label shows no words across the
+    chapter (refused for words-bearing members) or before a value arrives (lint-only).
+  - `lost_value`: flags a drawing part that held a value at the end of chapter N-1 and is empty when
+    chapter N first shows that member while writing another part of it.
   - `small_subject` (**lint-only**, `"(lint only)"`, never a refusal; measurement in `film/share.py`
     and `script/measure-share`): measures the lit subject's share of the 1920x1080 frame at each
     sentence's end — for a stage beat, the lit members (or their actively lit parts / window fields)
@@ -963,12 +921,6 @@ which calls a writer or a drawer:
     visible painted elements). Fires one finding per run of consecutive sentences in a chapter where
     the lit subject is narrower than `share.WIDTH_FLOOR` (`0.40`) **and** lower than
     `share.HEIGHT_FLOOR` (`0.40`), so wide horizontal bars and tall columns do not false-hit.
-  - `spoken_letter` (**lint-only**, `"(lint only)"`, never a refusal; in `film/sync.py`):
-    conservatively flags narrated standalone single letters when they sit in a comma/`and`/`or`
-    letter list (`p, a, and y`) or follow `letter`/`letters`/`spelled`/`spell` (`the letters k, i, w, i`),
-    advising the writer to write the letter's number or name the whole word instead. Does not flag
-    `a` as an article, `I` as a pronoun, space-separated codons (`A U G`), or single capital labels
-    after a noun (`slot A`).
 
 ## The scorecard
 
@@ -1282,8 +1234,8 @@ Every numbered rule of the eight principles in the owner's taste lives in `visua
 | 1.6 | The light goes on the thing itself, or on a thin line attached to it: an underline for words, a close ring hugging a drawn part; nothing loose is added round or behind it. | the stage (part) | Stage draws a close ring on parts and window fields (`stage._member`, `stage._screen`, `stage.RING`, `stage.SCREEN_RING`) and underlines words under `underline` (`stage._underline`, `stage._label_line`), and marks typed code with an underline by default at floors of 48 px or more (`stage._code`). Blank lines and lower floors without `underline` keep the band. Tests: `test_ways.py::test_current_films_mark_code_under_the_typed_words_by_default`, `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere`, `test_ways.py::test_every_point_is_marked_text_by_its_underline_and_the_rest_by_the_stage_ring`. |
 | 1.7 | Words the sentence is not about are pushed far back; drawn things keep their strength. | the stage (part) | Stage pushes unlit words to a sixth (`stage._held`, `stage.STRONG_TEXT = 0.17`, `stage._code`) and veils dark windows (`stage.veils`, `stage.STRONG_FILL = 0.33`) while drawings stay at `cast.Look.quiet` only when `strong` is in `cast.Look.ways`; without `strong`, words and drawings dim equally to `cast.Look.quiet`. Tests: `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`, `test_ways.py::test_a_pointed_field_on_a_dark_ground_is_at_full_strength_and_the_rest_of_its_window_held_back`. |
 | 1.8 | Motion that leads the eye happens once, quickly, where the thing is. | the stage | `stage.FOCUS`, `stage.FADE`, `stage.UNDERLINE` (all `0.35` s), `stage.ease`, `stage.light`, `stage._drawn`; single in-place transition with no looping or sliding pointer. Test: `test_ways.py::test_underline_draws_under_the_marked_code_line_and_no_ring_anywhere` (no test directly pins the 0.35 s cap). |
-| 1.9 | Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts") | the stage (part) | Stage refuses early diagram term labels (`figure.check_chapter`), flags unintroduced dimmed diagram parts (`lint.early_quiet`), and lints early stage values (`sync.shown_unnamed`, lint-only); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`, `test_sync.py::test_shown_unnamed_cross_chapter_member_and_allowances`. Also: `plan.md`, `chapter.md`, `figure.md`. (for now) |
-| 2.1 | The picture lives exactly as long as its sentence: nothing stays on screen after the narration has moved on. | the stage (part) | Stage ends points (and code marks under `cast.Look.ways`) at sentence end (`stage._stage_base`, `stage.FADE`), syncs cues to `@word`, drops members at beat end, and checks sync (`sync.unshown_value`, `sync.named_offscreen`, `lint.late`, `checked.late`), but members stay across a beat's sentences until `.exit` or beat end and code marks stay without `cast.Look.ways`. Tests: `test_stage.py::test_nothing_outlives_the_beat_that_last_names_it`, `test_stage.py::test_a_point_lights_its_member_until_its_sentence_ends`, `test_stage.py::test_each_change_lands_on_its_word`, `test_sync.py::test_make_and_redo_refuse_unshown_value_and_accept_repaired_answer`, `test_sync.py::test_make_refuses_named_offscreen_and_accepts_name_written_on_visible_part`. Also: `chapter.md`. |
+| 1.9 | Nothing is on screen before the narration reaches it, not even dimmed; the film opens on only what the first sentence is about. What was already said may stay dimmed (1.1), never what is still to come. (10 Dec 2026: "i dont like the start anymore. i liked how the previous thing just showed the query and the search box, great staging. now it has bunch of other context, sure it's dimmed out, but i dont like how it starts") | the stage (part) | Stage refuses early diagram term labels (`figure.check_chapter`) and flags unintroduced dimmed diagram parts (`lint.early_quiet`); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`. Also: `plan.md`, `chapter.md`, `figure.md`. (for now) |
+| 2.1 | The picture lives exactly as long as its sentence: nothing stays on screen after the narration has moved on. | the stage (part) | Stage ends points (and code marks under `cast.Look.ways`) at sentence end (`stage._stage_base`, `stage.FADE`), syncs cues to `@word`, drops members at beat end, and checks sync (`sync.unshown_value`, `lint.late`, `checked.late`), but members stay across a beat's sentences until `.exit` or beat end and code marks stay without `cast.Look.ways`. Tests: `test_stage.py::test_nothing_outlives_the_beat_that_last_names_it`, `test_stage.py::test_a_point_lights_its_member_until_its_sentence_ends`, `test_stage.py::test_each_change_lands_on_its_word`, `test_sync.py::test_make_and_redo_refuse_unshown_value_and_accept_repaired_answer`. Also: `chapter.md`. |
 | 2.2 | A number or a name is written on the thing it belongs to. | the stage (part) | Stage sets labels, boxed part values and window fields on their things (`stage._member`, `stage._label_words`, `stage._part_value_placements`, `stage._part_box`, `stage._part_pill_box`, `stage._said`, `cast.svg`, `screens.svg`), but falls back to a pill beside unlabelled members and leaves diagram text placement to the diagram writer. Tests: `test_stage.py::test_a_labelled_member_shows_its_value_in_its_label_never_on_a_pill`, `test_legible.py::test_a_labelled_member_shows_its_name_inside_itself_large_enough_to_read`, `test_sync.py::test_vector_search_score_inside_pill_and_nothing_under_card`. Also: `figure.md`. |
 | 2.3 | No narration printed on screen, no burned-in subtitles. | the stage | `stage._frame_base` and `pictures/figure.py` never render narration or subtitles; `story.MOST_VALUE = 14` caps drawn values. Test: no test (`test_story.py::test_refuses_a_value_over_14_characters` covers the 14-character value cap). |
 | 2.4 | Sound follows what is seen: key sounds on typed code, no whoosh on an abstraction. | the stage | `stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key_sequence` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`. |

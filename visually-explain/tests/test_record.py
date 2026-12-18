@@ -92,13 +92,12 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                         used_ids.add(branch.value)
                 else:
                     # Pass-through from another Refusal (.id), helper parameter (`id`), figure._type_problems (`rid`),
-                    # sync.chapter_refusals stated loop (`rid`), or make._read_chapter_attempts_from_disk (`r_id`)
+                    # or make._read_chapter_attempts_from_disk (`r_id`)
                     rel_path = path.relative_to(FILM_DIR).as_posix()
                     ok = (
                         (isinstance(id_arg, ast.Attribute) and id_arg.attr == "id")
                         or (isinstance(id_arg, ast.Name) and id_arg.id == "id")
                         or (rel_path == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
-                        or (rel_path == "sync/__init__.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
                         or (rel_path == "make/build.py" and isinstance(id_arg, ast.Name) and id_arg.id == "r_id")
                     )
                     assert ok, f"{path}:{node.lineno}: non-literal Refusal id {ast.dump(id_arg)}"
@@ -124,10 +123,6 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                     assert isinstance(arg, ast.Name) and arg.id == "rid", (
                         f"{path}:{node.lineno}: report() must take string literal id or rid from problem_details"
                     )
-        if path.relative_to(FILM_DIR).as_posix() == "sync.py":
-            for rid in sync.STATED_REFUSALS:
-                assert rid in story.REFUSAL_IDS, f"sync.STATED_REFUSALS: {rid!r}"
-                used_ids.add(rid)
         if path.relative_to(FILM_DIR).as_posix() == "figure.py":
             tp_fn = next(
                 (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_type_problems"),

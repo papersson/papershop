@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from .. import figure as notation, screens
 from ..pictures import figure as runtime, stage
 
-from .types import SentenceTextsDict, TextSourceDict, VIS_FLOOR
+from .types import SentenceTextsDict, SyncFinding, TextSourceDict, VIS_FLOOR
 
 if TYPE_CHECKING:
     from ..lint import Seen
@@ -306,3 +306,27 @@ def _member_exited_before(s: Seen, member_id: str, t0: float) -> bool:
         a.kind != "link" and a.member == member_id and a.leave <= t0 + stage.EPS
         for a in s.tl.tracks
     )
+
+def small_subject(seens: Sequence[Seen]) -> list[SyncFinding]:
+    """Flag consecutive runs of sentences where the lit subject is narrower than `share.WIDTH_FLOOR`
+    and lower than `share.HEIGHT_FLOOR` (lint only). Never a refusal."""
+    from .. import share
+
+    rows = share.measure_film(seens)
+    runs = share.small_subject_runs(rows)
+    return [
+        SyncFinding(
+            chapter=run.chapter,
+            sentence=run.start_sentence,
+            seconds=run.seconds,
+            rule="small_subject",
+            who=run.who(),
+            says=run.says(),
+            fix=(
+                "frame the lit subject larger (at least 40% of the frame's width or height) "
+                "by widening the part, lighting a larger group, or moving closer"
+            ),
+            lint_only=True,
+        )
+        for run in runs
+    ]

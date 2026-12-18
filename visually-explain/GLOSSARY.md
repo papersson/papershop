@@ -247,7 +247,6 @@ Each fault below reports repeated wording, early terms, an unseen window, insuff
 - **rushed** — A fifteen-word run is spoken above the permitted pace, counting each intervening pause only up to a quarter second. *Replaces: stretch (fault id).*
 - **wrong_length** — A film's duration or spoken word count falls below the minimum for its requested number of minutes. *Replaces: length (fault id).*
 - **wrong_word_count** — A chapter's spoken word count falls outside its target range. *Replaces: words (fault id).*
-- **spoken_letter** — A sentence narrates standalone single letters in a letter list or after letter, letters, spelled, or spell rather than writing the letter's number or naming the whole word (lint only).
 
 ## Faults: picture, layout and look
 
@@ -271,22 +270,10 @@ Each fault below reports a hidden or empty target on stage, or a mismatch betwee
 - **lit_hidden_part** — A direction lights a drawing part that is hidden or absent at that moment on the staged timeline.
 - **hidden_target** — A direction moves or links to a drawing part or member that is hidden or absent at that moment on the staged timeline.
 - **lit_empty_label** — A direction lights a member's label part or an empty text container (bracket, pill, rounded box or tag) that holds no words at that moment.
-- **unshown_value** — A sentence speaks a figure or spelled-out decimal that does not appear visibly on screen as an equivalent quantity during that sentence (refusal for written figures and spelled-out decimals; lint only for number words and single digits).
-- **named_offscreen** — A sentence speaks a member's standing name while neither that member nor its name appears visibly on screen during that sentence.
-- **shown_unnamed** — A standing-named member, a value-carrying hidden part, or a displayed value appears on screen before the narration first names it (lint only).
-- **wordless_part** — A visible drawing or diagram part shaped to hold words never holds words or a value anywhere in the film (lint only).
-- **wordless_label** — A drawing member whose drawing declares a label is visible for a whole sentence while its label shows no words (currently lint only).
+- **unshown_value** — A sentence speaks a written figure, spelled-out decimal, or dotted digit run that does not appear visibly on screen as an equivalent quantity during that sentence (refused; ambiguous conversions stay lint only).
+- **wordless_label** — A drawing member whose drawing declares a label is visible while its label shows no words (refused when empty all chapter on a words-bearing member; lint only when empty before a value arrives).
 - **lost_value** — In a later chapter, a drawing member's part that held a value when the previous chapter ended is empty when the member first appears while the chapter writes a value to at least one other part of it (controlled by LOST_VALUE_LINT_ONLY).
-- **bare_sentence** — A sentence states a concrete number, quoted phrase, or action while holding the picture, reverting a visible member to its resting pose with no value, or repeating the previous sentence's pose or lit part with no value (lint only).
-- **exit_only** — A sentence's only direction is an exit while the narration does not describe leaving, clearing, stepping aside, or a single-clause negated action over another visible member (controlled by STATED_REFUSALS).
-- **unchanged_picture** — A sentence of six or more words after sentence 1 authors a non-hold direction whose staged frame state stays identical from start to end (controlled by STATED_REFUSALS).
-- **unshown_arithmetic** — A sentence states an arithmetic calculation (requiring binary minus/plus and excluding ratio idioms like N times in M) with two or more numbers while missing a spoken number on screen, or shows only bare operands with no operator symbol or computed result (lint only; controlled by STATED_REFUSALS).
-- **absent_member** — A sentence after chapter 1 sentence 1 refers to a declared cast member by a distinctive short standing-name token, unique cast id, numbered-part stem, or definite role phrase while neither that member nor its bare noun or standing words appear visibly on screen (lint only; controlled by STATED_REFUSALS).
-- **step_without_motion** — A sentence uses an explicit one-at-a-time sequential-iteration phrase (such as one at a time, one by one, step by step, in turn, one behind the other, one after another, same steps, or for each X) while making fewer than two distinct substantive visual changes (controlled by STATED_REFUSALS).
-- **unlit_numbered_part** — A sentence names a declared numbered part such as a slot or bucket number while no direction on that sentence targets it, targets a child part nested inside it, or sets a pose whose drawing uniquely accents or lifts it (lint only after false hits found on 9 Dec; sync.STATED_REFUSALS turns one on).
 - **unchanged_answer** — A scoped note answer repeats the same narration words and directions as before once cue words are ignored, changing nothing on screen.
-- **held_picture** — A sentence of six or more words keeps the exact same staged frame state from its start to its end while holding the picture or opening a chapter (lint only).
-- **loose_step_word** — A sentence uses a loose sequence word (then, first, next, step) or static each-noun phrase while making fewer than two distinct substantive visual changes (lint only).
 
 ## Faults: QC categories
 

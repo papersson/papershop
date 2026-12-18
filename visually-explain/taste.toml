@@ -80,7 +80,7 @@ home = "stage"
 covers = "part"
 also = ["plan", "chapter", "figure"]
 status = "for now"
-where = "Stage refuses early diagram term labels (`figure.check_chapter`), flags unintroduced dimmed diagram parts (`lint.early_quiet`), and lints early stage values (`sync.shown_unnamed`, lint-only); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`, `test_sync.py::test_shown_unnamed_cross_chapter_member_and_allowances`."
+where = "Stage refuses early diagram term labels (`figure.check_chapter`) and flags unintroduced dimmed diagram parts (`lint.early_quiet`); bundled sub-labels, pre-tinted choices and cue placement remain with the writer. Tests: `test_figure.py::test_refuses_a_term_written_in_the_figure_before_the_sentence_that_introduces_it`, `test_lint.py::test_early_quiet_flags_unintroduced_dimmed_parts_and_allows_carryover`."
 [rule.say]
 plan = "Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed."
 chapter = "Reveal nothing before the narration reaches it, not even dimmed: keep each upcoming fact, label, checkmark or answer hidden until its own sentence, leave choices neutral until selected, and attach a cue (@word, or @word#2 on a repeated word) whenever a reveal lands mid-sentence rather than at the start."
@@ -95,7 +95,7 @@ rule = "The picture lives exactly as long as its sentence: nothing stays on scre
 home = "stage"
 covers = "part"
 also = ["chapter"]
-where = "Stage ends points (and code marks under `cast.Look.ways`) at sentence end (`stage._stage_base`, `stage.FADE`), syncs cues to `@word`, drops members at beat end, and checks sync (`sync.unshown_value`, `sync.named_offscreen`, `lint.late`, `checked.late`), but members stay across a beat's sentences until `.exit` or beat end and code marks stay without `cast.Look.ways`. Tests: `test_stage.py::test_nothing_outlives_the_beat_that_last_names_it`, `test_stage.py::test_a_point_lights_its_member_until_its_sentence_ends`, `test_stage.py::test_each_change_lands_on_its_word`, `test_sync.py::test_make_and_redo_refuse_unshown_value_and_accept_repaired_answer`, `test_sync.py::test_make_refuses_named_offscreen_and_accepts_name_written_on_visible_part`."
+where = "Stage ends points (and code marks under `cast.Look.ways`) at sentence end (`stage._stage_base`, `stage.FADE`), syncs cues to `@word`, drops members at beat end, and checks sync (`sync.unshown_value`, `lint.late`, `checked.late`), but members stay across a beat's sentences until `.exit` or beat end and code marks stay without `cast.Look.ways`. Tests: `test_stage.py::test_nothing_outlives_the_beat_that_last_names_it`, `test_stage.py::test_a_point_lights_its_member_until_its_sentence_ends`, `test_stage.py::test_each_change_lands_on_its_word`, `test_sync.py::test_make_and_redo_refuse_unshown_value_and_accept_repaired_answer`."
 say = "Use .exit or a new beat once a member is done so nothing lingers."
 
 [[rule]]

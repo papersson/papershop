@@ -1,4 +1,4 @@
-"""Word-picture checks 4-6: lit empty containers, wordless_part, wordless_label, lost_value."""
+"""Word-picture checks: lit empty containers, wordless_label, lost_value."""
 from __future__ import annotations
 
 import re
@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, assert_never
 
-from .. import cast, figure as notation, story
+from .. import cast, story
 from ..direction import (
     Dim,
     Draw,
@@ -27,9 +27,9 @@ from ..direction import (
     Type,
     Write,
 )
-from ..pictures import figure as runtime, stage
+from ..pictures import stage
 
-from .screen import _SentRef, _film_sentences, _part_visible_at, _sentence_samples
+from .screen import _SentRef, _film_sentences, _sentence_samples
 from .types import LOST_VALUE_LINT_ONLY, SyncFinding, VIS_FLOOR, _NUMBERED_PART_RE
 
 if TYPE_CHECKING:
@@ -293,102 +293,6 @@ def _drawing_part_container_kind(d: cast.Drawing, part: str) -> str:
 
     return ""
 
-def _figure_part_container_kind(fig: notation.Figure, pid: str) -> str:
-    """Describe why a figure part (`cast/*.svg`) looks like an empty text container by shape, or `''`."""
-    node = fig.parts[pid]
-    if node.tag == "text" or pid in fig.drawn or pid in fig.places or "data-place" in node.attrs:
-        return ""
-    # Skip groups that hold any text or any nested named part.
-    for desc in node.walk():
-        if desc is node:
-            continue
-        if desc.tag == "text":
-            return ""
-        did = desc.get("id")
-        if did is not None and did in fig.parts:
-            return ""
-
-    shapes = [n for n in node.walk() if n.tag in notation.SHAPES]
-    if not shapes:
-        return ""
-
-    def _px(val: str) -> float:
-        return float(val.removesuffix("px") or "0")
-
-    # 1. Pill, unfilled rounded outline box, or concentric double text box.
-    if all(n.tag == "rect" for n in shapes) and len(shapes) <= 2:
-        rects: list[_RectInfo] = [
-            (
-                _px(n.get("x", "0")),
-                _px(n.get("y", "0")),
-                _px(n.get("width", "0")),
-                _px(n.get("height", "0")),
-                _px(n.get("rx", "0")),
-                n.get("fill", "").strip().casefold(),
-            )
-            for n in shapes
-        ]
-        kind = _rect_container_kind(rects, min_w=40.0, min_h=16.0, min_aspect=1.2)
-        if kind:
-            return kind
-
-    # 2. Orthogonal U/C-bracket + optional stem.
-    if all(n.tag in ("polyline", "line") for n in shapes) and len(shapes) <= 2:
-        pts_list: list[list[tuple[float, float]]] = []
-        for n in shapes:
-            if n.tag == "polyline":
-                pts_list.append(_parse_points(n.get("points", "")))
-            else:
-                pts_list.append([
-                    (_px(n.get("x1", "0")), _px(n.get("y1", "0"))),
-                    (_px(n.get("x2", "0")), _px(n.get("y2", "0"))),
-                ])
-        brackets = [pts for pts in pts_list if _is_u_bracket(pts)]
-        others = [pts for pts in pts_list if not _is_u_bracket(pts)]
-        if len(brackets) == 1 and all(_is_axis_stem(pts) for pts in others):
-            return "bracket"
-
-    # 3. Empty tag.
-    if len(shapes) <= 3:
-        t_rects: list[_RectInfo] = []
-        t_polys: list[list[tuple[float, float]]] = []
-        t_eyelets: list[float] = []
-        t_strings: list[list[tuple[float, float]]] = []
-        t_other = 0
-        for n in shapes:
-            if n.tag == "rect":
-                t_rects.append((
-                    _px(n.get("x", "0")),
-                    _px(n.get("y", "0")),
-                    _px(n.get("width", "0")),
-                    _px(n.get("height", "0")),
-                    _px(n.get("rx", "0")),
-                    n.get("fill", "").strip().casefold(),
-                ))
-            elif n.tag == "polygon":
-                t_polys.append(_parse_points(n.get("points", "")))
-            elif n.tag == "circle":
-                t_eyelets.append(_px(n.get("r", "0")))
-            elif n.tag == "ellipse":
-                t_eyelets.append(max(_px(n.get("rx", "0")), _px(n.get("ry", "0"))))
-            elif n.tag == "polyline":
-                t_strings.append(_parse_points(n.get("points", "")))
-            elif n.tag == "line":
-                t_strings.append([
-                    (_px(n.get("x1", "0")), _px(n.get("y1", "0"))),
-                    (_px(n.get("x2", "0")), _px(n.get("y2", "0"))),
-                ])
-            else:
-                t_other += 1
-        tag_kind = _tag_container_kind(
-            t_rects, t_polys, t_eyelets, t_strings, t_other,
-            min_w=40.0, min_h=16.0, max_eyelet_r=14.0,
-        )
-        if tag_kind:
-            return tag_kind
-
-    return ""
-
 def _docking_targets_of(sentences: Iterable[story.Sentence]) -> set[tuple[str, str]]:
     """Every `(member_id, part)` targeted by a `Move` direction in `sentences`."""
     targets: set[tuple[str, str]] = set()
@@ -425,10 +329,6 @@ def _docking_targets_of(sentences: Iterable[story.Sentence]) -> set[tuple[str, s
                 case _ as never:
                     assert_never(never)
     return targets
-
-def _docking_targets(seens: Sequence[Seen]) -> set[tuple[str, str]]:
-    """Every `(member_id, part)` targeted by a `Move` direction anywhere in the film."""
-    return _docking_targets_of(sen for s in seens for sen in s.ch.sentences)
 
 def lit_empty_container_faults(
     timeline: stage.Timeline,
@@ -529,185 +429,7 @@ def lit_empty_container_faults(
 
     return faults
 
-def _drawing_part_ever_holds_words(
-    seens: Sequence[Seen],
-    refs: Sequence[_SentRef],
-    all_samples: Sequence[Sequence[float]],
-    member_id: str,
-    part: str,
-) -> bool:
-    """Whether `member_id.part` ever carries visible words or a value at any point in the film."""
-    for g, ref in enumerate(refs):
-        d = ref.seen.drawings.get(member_id)
-        if d is None or d.screen is not None:
-            continue
-        is_lbl = stage._in_label_value(d, part, ref.seen.text_min)
-        for t in all_samples[g]:
-            if ref.seen.covered(t):
-                continue
-            for a in ref.seen.tl.tracks:
-                if a.kind != "drawing" or a.member != member_id or stage.presence(a, t) <= VIS_FLOOR:
-                    continue
-                if is_lbl:
-                    lbl_name, lbl_val, _ = stage._label_words(a, t, d, text_min=ref.seen.text_min)
-                    if lbl_name or lbl_val:
-                        return True
-                else:
-                    for pl in stage._part_value_placements(a, t, d, stage.place(a, t), ref.seen.text_min):
-                        if pl.part == part and pl.text and pl.u > 0.0:
-                            if pl.inside and stage._rendered_opacity(a, t, d, part) <= VIS_FLOOR:
-                                continue
-                            return True
-    # Also respect a `Light(who, part, value)` with non-empty value on that part.
-    for s in seens:
-        for sen in s.ch.sentences:
-            for c in sen.changes:
-                match c:
-                    case Light(who=who, part=p, value=value):
-                        if str(who.member) == member_id and str(p) == part and value:
-                            return True
-                    case (
-                        Pose()
-                        | Move()
-                        | Link()
-                        | Exit()
-                        | Type()
-                        | Mark()
-                        | Hold()
-                        | Show()
-                        | Hide()
-                        | Dim()
-                        | LightInDiagram()
-                        | Draw()
-                        | MoveInDiagram()
-                        | Tint()
-                        | Write()
-                    ):
-                        pass
-                    case _ as never:
-                        assert_never(never)
-    return False
-
-def wordless_part(seens: Sequence[Seen]) -> list[SyncFinding]:
-    """Flag each visible drawing or figure part shaped to hold words that never holds words or a value (lint only)."""
-    if not seens:
-        return []
-    plan = seens[0].plan
-    refs = _film_sentences(seens)
-    if not refs:
-        return []
-    all_samples: list[list[float]] = [_sentence_samples(ref) for ref in refs]
-    docked = _docking_targets(seens)
-    out: list[SyncFinding] = []
-
-    # 1. Stage drawings (`cast/*.txt`).
-    drawings_all: dict[str, cast.Drawing] = {}
-    for s in seens:
-        for mid, drw in s.drawings.items():
-            drawings_all.setdefault(mid, drw)
-
-    for mid, d in drawings_all.items():
-        if d.screen is not None:
-            continue
-        all_part_names = [p for p in d.parts if p]
-        for part in all_part_names:
-            if (mid, part) in docked:
-                continue
-            if _is_numbered_sibling(part, all_part_names):
-                continue
-            kind = _drawing_part_container_kind(d, part)
-            if not kind:
-                continue
-            # Find the first sentence where this part is actually visible on screen.
-            first_vis = next(
-                (g for g, ref in enumerate(refs) if any(_part_visible_at(ref.seen, mid, part, t) for t in all_samples[g])),
-                None,
-            )
-            if first_vis is None:
-                continue
-            if _drawing_part_ever_holds_words(seens, refs, all_samples, mid, part):
-                continue
-            ref = refs[first_vis]
-            out.append(SyncFinding(
-                chapter=ref.chapter_n,
-                sentence=ref.global_idx + 1,
-                seconds=ref.film_t0,
-                rule="wordless_part",
-                who=f"{mid}.{part}",
-                says=(
-                    f"`{mid}.{part}` is drawn as a {kind} and becomes visible here, "
-                    f"but never holds words or a value anywhere in the film (lint only)"
-                ),
-                fix=(
-                    f"give `{mid}.{part}` a value (`> {mid}.{part} (text)`), declare a `label` for it, "
-                    f"or remove the empty {kind} from `cast/{mid}.txt`"
-                ),
-                lint_only=True,
-            ))
-
-    # 2. Writer-drawn figures (`cast/*.svg`).
-    for fid, fig in plan.figures.items():
-        all_fig_parts = list(fig.parts.keys())
-        place_boxes = [
-            notation.box_of(fig, [pl], fig.matrix) for pl in fig.places.values()
-        ]
-        text_boxes = [
-            notation.text_box(tn, fig.matrix[tn], notation.content(tn))[0] for tn in fig.texts
-        ]
-        for pid in all_fig_parts:
-            if _is_numbered_sibling(pid, all_fig_parts):
-                continue
-            kind = _figure_part_container_kind(fig, pid)
-            if not kind:
-                continue
-            pbox = notation.box_of(fig, list(fig.parts[pid].walk()), fig.matrix)
-            # Skip slots/containers that hold a move destination (`data-place`) or have a sibling `<text>` over them.
-            if any(notation.overlap(pbox, pb, slack=0.0) for pb in place_boxes):
-                continue
-            if any(notation.overlap(pbox, tb, slack=0.0) for tb in text_boxes):
-                continue
-            # Check if `pid` is ever visible in any figure beat of the film.
-            fig_first_vis: int | None = None
-            for g, ref in enumerate(refs):
-                tl = ref.seen.tl
-                if not isinstance(tl, runtime.Timeline):
-                    continue
-                figs = dict(tl.figures)
-                trs = dict(tl.tracks_of)
-                if fid not in figs or fid not in trs:
-                    continue
-                fig_obj = figs[fid]
-                tr_obj = trs[fid]
-                for t in all_samples[g]:
-                    if not any(ov.kind == "figure" and ov.what == fid and ov.alpha(t) > VIS_FLOOR for ov in tl.overlays):
-                        continue
-                    mo = runtime.moment(fig_obj, tr_obj, t)
-                    shown_map = {p: mo.shown[p] * mo.level[p] for p in fig_obj.parts}
-                    if notation.visible(fig_obj, fig_obj.parts[pid], shown_map) > VIS_FLOOR:
-                        fig_first_vis = g
-                        break
-                if fig_first_vis is not None:
-                    break
-            if fig_first_vis is None:
-                continue
-            ref = refs[fig_first_vis]
-            out.append(SyncFinding(
-                chapter=ref.chapter_n,
-                sentence=ref.global_idx + 1,
-                seconds=ref.film_t0,
-                rule="wordless_part",
-                who=f"{fid}.{pid}",
-                says=(
-                    f"`{fid}.{pid}` is drawn as a {kind} in `cast/{fid}.svg` and becomes visible here, "
-                    f"but holds no `<text>` element anywhere in the film (lint only)"
-                ),
-                fix=f"add a `<text>` element inside `{pid}` or remove the empty {kind} from `cast/{fid}.svg`",
-                lint_only=True,
-            ))
-
-    return out
-
-# Check 5: wordless_label ------------------------------------------------------------------------
+# Check: wordless_label --------------------------------------------------------------------------
 
 def _first_label_value_in(s: Seen, member_id: str, actor_id: str) -> str:
     """Earliest non-empty label words shown on `actor_id` (or any actor of `member_id`) in `s`, or `''`."""

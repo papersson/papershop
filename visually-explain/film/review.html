@@ -225,10 +225,10 @@ function rankTerms(query) {
  const preferred = draft.intent === 'keep'
   ? ['signaling','focus plus context','temporal contiguity','staging','object constancy','segmenting']
   : draft.scope === 'part'
-   ? ['unread','small','crowded','unreadable_text','wordless_part','lit_hidden_part']
+   ? ['unread','small','crowded','unreadable_text','wordless_label','lit_hidden_part']
    : draft.scope === 'film'
     ? ['wrong_length','too_fast','unpaused','dead_air','rushed','crowded']
-    : ['crowded','late','unshown_value','named_offscreen','early_term','rushed'];
+    : ['crowded','late','unshown_value','lost_value','early_term','rushed'];
  const q = norm(query), tokens = q.split(' ').filter(Boolean);
  return glossary.entries.map(e => {
   const corpus = norm([plain(e.term),...e.retires,e.is].join(' '));

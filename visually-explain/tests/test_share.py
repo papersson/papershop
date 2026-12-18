@@ -1,4 +1,4 @@
-"""Tests for `film/share.py`, `script/measure-share`, `sync.small_subject`, and `sync.spoken_letter`."""
+"""Tests for `film/share.py`, `script/measure-share`, and `sync.small_subject`."""
 from __future__ import annotations
 
 import importlib.machinery
@@ -167,13 +167,12 @@ def _load_measure_share() -> ModuleType:
 
 # 1. Registration & lint-only contract -----------------------------------------------------------
 
-def test_small_subject_and_spoken_letter_are_lint_only() -> None:
-    for rid in ("small_subject", "spoken_letter"):
-        assert rid in sync.SYNC_IDS
-        assert rid in sync.LINT_ONLY_SYNC_IDS
-        assert sync.LINT_ONLY_SYNC_IDS[rid].endswith(".")
-        assert rid not in story.REFUSAL_IDS
-        assert rid not in sync.STATED_IDS
+def test_small_subject_is_lint_only() -> None:
+    rid = "small_subject"
+    assert rid in sync.SYNC_IDS
+    assert rid in sync.LINT_ONLY_SYNC_IDS
+    assert sync.LINT_ONLY_SYNC_IDS[rid].endswith(".")
+    assert rid not in story.REFUSAL_IDS
     assert share.WIDTH_FLOOR == pytest.approx(0.40)
     assert share.HEIGHT_FLOOR == pytest.approx(0.40)
     assert share.CANDIDATE_THRESHOLDS == (0.25, 0.33, 0.40, 0.50)
@@ -394,91 +393,7 @@ S Now every part of the diagram is dimmed.
     assert found[0].who == "board.group"
 
 
-# 5. `spoken_letter` hits and non-hits -----------------------------------------------------------
-
-def test_spoken_letter_hits_and_non_hits() -> None:
-    plan = story.Plan(
-        title="Spoken letters check",
-        rule="Name a bare 'a' another way so the local voice does not say 'uh'.",
-        example="p, a, and y uses a bare letter a",
-        look="paper",
-        cast={
-            "card": story.Member("card", "a key card", ("body",), ("idle", "lit"), "small"),
-            "other": story.Member("other", "a second card", ("body",), ("idle", "lit"), "small"),
-        },
-        code={},
-        heads=(story.Head(1, "Check spoken bare a.", (), "card", "card"),),
-    )
-    drawings = {
-        "card": cast.parse_drawing(CARD_DRAWING, plan.cast["card"]),
-        "other": cast.parse_drawing(CARD_DRAWING, plan.cast["other"]),
-    }
-
-    cases: list[tuple[str, bool]] = [
-        # Hits: bare 'a' as a letter or variable
-        ("We hash p, a, and y into a slot.", True),
-        ("The key is spelled c, a, t.", True),
-        ("Start with the letter a.", True),
-        ("The letter a is first in the alphabet.", True),
-        ("The letter a represents area.", True),
-        ("The letter a follows z.", True),
-        ("It is spelled a in this notation.", True),
-        ("Let a be the input.", True),
-        ("Here a equals five.", True),
-        ("Suppose a is 3.", True),
-        ("Suppose a is five.", True),
-        ("Compute two times a.", True),
-        ("Take two times a plus one.", True),
-        ("We add b plus a.", True),
-        ("That gives the square of a.", True),
-        # Non-hits: article, I, x and y, other letters, labels, codons
-        ("Compare x and y on the grid.", False),
-        ("Kiwi is made of the letters k, i, w, i.", False),
-        ("We spell d, o, g one step at a time.", False),
-        ("The letter b represents base.", False),
-        ("The letter I was writing arrived.", False),
-        ("The letter I sent arrived late.", False),
-        ("We put a key in a bucket.", False),
-        ("I check the table and I read the value.", False),
-        ("Owl lands in slot A.", False),
-        ("Slot A is 3.", False),
-        ("In slot A, a key sits and I see a label.", False),
-        ("Compare A and B on the chart.", False),
-        ("I and a friend check a cat and a dog.", False),
-        ("The letters add up to fifty-two.", False),
-        ("It runs three times a second.", False),
-        ("Each packet carries data plus a header.", False),
-        ("The codon A U G starts translation.", False),
-        ("Look at the x-axis and the y-axis at 9 a.m.", False),
-        ("That gives the value of a key.", False),
-    ]
-
-    ch = story.Chapter(
-        n=1,
-        beats=("Spoken letter test sentences.",),
-        sentences=tuple(_sent(txt, 0, Pose(_inst("card"), PoseName("idle"))) for txt, _ in cases),
-    )
-    seens = _stage_film(plan, [ch], drawings)
-
-    found = sync.spoken_letter(seens)
-    by_sentence = {f.sentence: f for f in found}
-    expected_hits = {idx + 1 for idx, (_, want) in enumerate(cases) if want}
-    assert set(by_sentence) == expected_hits
-
-    for s_num in expected_hits:
-        f = by_sentence[s_num]
-        assert f.rule == "spoken_letter"
-        assert f.lint_only is True
-        assert f.who == "a"
-        assert "(lint only)" in f.says
-        assert f.fix == "the voice says a bare 'a' as 'uh': name it another way"
-
-    # Never a refusal.
-    refusals = sync.chapter_refusals(seens[0].tl, ch, plan, drawings, seens[0].spoken)
-    assert not any(r.id == "spoken_letter" for r in refusals)
-
-
-# 6. `script/measure-share` CLI and `film lint --only` -------------------------------------------
+# 5. `script/measure-share` CLI and `film lint --only` -------------------------------------------
 
 def test_measure_share_script_summary_and_lint_cli(
     tmp_path: Path,
@@ -487,17 +402,11 @@ def test_measure_share_script_summary_and_lint_cli(
 ) -> None:
     film_dir = tmp_path / "set" / "batch" / "tcp"
     shutil.copytree(FIXTURES / "tcp", film_dir, ignore=shutil.ignore_patterns(".cache"))
-    ch1 = film_dir / "ch1.txt"
-    before = ch1.read_text(encoding="utf-8")
-    # Inject one spoken-letter sentence to verify `film lint --only spoken_letter` exits 0.
-    after = before.replace("S Two jobs, one trip.", "S Two jobs, one trip, spelled p, a, and y.", 1)
-    assert after != before
-    ch1.write_text(after, encoding="utf-8")
 
-    code, out, err = _lint_cli([film_dir, "--only", "small_subject,spoken_letter"], capsys)
+    code, out, err = _lint_cli([film_dir, "--only", "small_subject"], capsys)
     assert code == 0 and err == ""
     cli_lines = out.splitlines()
-    assert any(ln.startswith("spoken_letter ch1 ") and "(lint only)" in ln for ln in cli_lines)
+    assert all(ln.startswith("small_subject ch") and "(lint only)" in ln for ln in cli_lines)
 
     # Two unstageable folders must be skipped with one notice to stderr each without stopping.
     missing_plan = tmp_path / "set" / "batch" / "no-plan"

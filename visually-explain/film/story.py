@@ -178,7 +178,6 @@ REFUSAL_IDS: dict[str, str] = {
     "missing_request_words": "The narration does not include enough words from the viewer's request.",
     "mixed_beat": "A beat mixes a diagram with stage members or another diagram.",
     "move_into_itself": "A move direction sends an instance or part into itself or a place it carries.",
-    "named_offscreen": "A sentence names a cast member while neither that member nor its name is visibly on screen.",
     "nested_term": "One declared term appears inside another declared term.",
     "new_finding": "A redo introduced a lint finding that the previous version did not have.",
     "no_form": "A line does not fit any valid form of the notation.",

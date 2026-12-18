@@ -844,12 +844,11 @@ def test_category_labels_are_not_inferred_to_be_shared_values():
 
 
 def test_multi_move_survives_cache_keys_reporting_and_target_accounting():
-    from film import make, score, sync
+    from film import make, score
     change = read("move box -> wide, other -> left")
     changed = read("move box -> wide, other -> home")
     assert make._direction_key(change) != make._direction_key(changed)
     assert "other -> left" in make.shown(change)
-    assert {("sample", "other"), ("sample", "left")} <= sync._targeted_parts((change,))
     assert {"sample.other", "sample.left"} <= set(score._shown_things(change))
     assert not score._only(change, {"box", "wide"})
 
