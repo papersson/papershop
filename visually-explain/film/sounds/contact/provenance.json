@@ -1,0 +1,37 @@
+{
+  "description": "Curated CC0 physical-contact sound kit (Enter key and restrained mechanical shutter click).",
+  "sample_rate": 24000,
+  "channels": 1,
+  "sample_width": 2,
+  "sounds": [
+    {
+      "file": "enter.wav",
+      "sha256": "38c0fee18e6ae5edf9b84ee2068aa51b70168d04ab3b10415447d711d6378c46",
+      "bytes": 8742,
+      "samples": 4349,
+      "seconds": 0.181208,
+      "peak_sample": 360,
+      "kind": "enter",
+      "source_file": "freesound-627647-bc86b5849da5.mp3",
+      "source_sha256": "bc86b5849da5b66aae8a4be128c39de4d74370fde9b233e210132dd2c4a9169d",
+      "source_bytes": 7008,
+      "homepage": "https://freesound.org/s/627647/",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    {
+      "file": "click.wav",
+      "sha256": "e7ff2e938b1738d3992f3efc5c8ffd7db0ed518085e5729518f333d38e757bdc",
+      "bytes": 4700,
+      "samples": 2328,
+      "seconds": 0.097,
+      "peak_sample": 288,
+      "kind": "click",
+      "source_file": "pixeliota-mouse-click-887a9259203c.wav",
+      "source_sha256": "887a9259203cafa24ad90274029d574ba29438bcdc87e6f384e4472f85736348",
+      "source_bytes": 70110,
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    }
+  ]
+}

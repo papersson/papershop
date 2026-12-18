@@ -64,7 +64,8 @@ class Drawing:
 
 
 DRAWN = ("ink", "paper", "accent", "accent2", "muted", "warn")  # the colours a drawer writes
-TOKENS = DRAWN + ("red", "orange", "yellow", "green", "blue", "violet")  # and a figure's (HUE_NAMES), the table it reads
+SURFACE_TOKENS = ("surface", "surface2", "surface3", "ring", "positive")  # flat stepped surfaces, 1px hairline ring, calm positive mark
+TOKENS = DRAWN + SURFACE_TOKENS + ("red", "orange", "yellow", "green", "blue", "violet")  # and a figure's (HUE_NAMES), the table it reads
 THIN = 0.8  # a thin line's share of the film's line: still a distinct weight, and never under the stage's least line
 QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read.
                  # A film whose E line says `strong` gives this up on its own choice: what is held back goes further
@@ -629,12 +630,14 @@ VEIL_QUIET = 0.35   # on a dark ground a quiet window keeps its light interior, 
 VEIL_POINTED = 0.2  # and the rest of a window while one of its fields is read: the field and its ring stand out
 MANNERS = {
     "": "Default is stroke ink, unfilled. Keep the main masses filled with a token; keep it to two or three colours.",
-    "night": "Drawing look: a precise technical illustration in thin line on a dark ground. Every shape is stroked in ink. "
-             "Keep only the one or two main masses filled with f=accent2 (a barely raised panel, so the subject reads as a "
-             "body); everything else is unfilled line. Never use accent, muted or ink for fills. Secondary lines (strings, "
-             "rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the idea lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. "
-             "Exact, rounded geometry; the silhouette and two telling features; "
-             "no texture, hatching or decoration.",
+    "night": "Drawing look: flat, crisp neutral dark surfaces on a dark ground, with zero glows or gradients. "
+             "Step raised panels cleanly with f=accent2 (or surface, surface2, surface3 in diagrams) and a single "
+             "1px s=ring (or s=muted on secondary lines); avoid heavy wireframe outlines or colored borders on panels. "
+             "Never use accent, muted or ink for container tones. accent is the film's one colour, and it marks the moment the idea lands: "
+             "use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; "
+             "never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. "
+             "Exact, rounded geometry with derived nested corners (inner radius smaller than outer); "
+             "no texture, hatching, pill badges, left-edge accent bars, or decoration.",
     "paper": "Drawing look: a calm, exact ink drawing, like a diagram in a good textbook. Every shape is outlined in ink. "
              "Keep the main masses filled with f=accent2, a pale wash a shade off the ground; leave everything else unfilled. "
              "Secondary lines (strings, rails, hinges) take s=muted. accent is the film's one colour, and it marks the moment the idea lands: use it in one pose only, the last one that needs it (found, matched, chosen), on the one detail that pose is about; never in the base drawing, and never in a pose leading up to it (stamped, checking), which changes by moving, turning or showing in ink. "
@@ -901,6 +904,29 @@ def _field(colours: dict[str, str]) -> str:
     return ring
 
 
+def _surfaces(colours: dict[str, str]) -> dict[str, str]:
+    """Neutral tonal surface steps (`surface`, `surface2`, `surface3`), 1px hairline `ring`, and
+    calm editorial `positive` green derived from the look's ground (`paper`)."""
+    paper = colours["paper"]
+    l, c, h = _lch(paper)
+    low_c = min(c, 0.008)
+    if dark(colours):
+        return {
+            "surface": _oklch(min(0.95, l + 0.035), low_c, h),
+            "surface2": _oklch(min(0.95, l + 0.065), low_c, h),
+            "surface3": _oklch(min(0.95, l + 0.105), low_c, h),
+            "ring": _mix(paper, "#FFFFFF", 0.12),
+            "positive": _nudge(0.74, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, 1),
+        }
+    return {
+        "surface": _oklch(max(0.05, l - 0.03), low_c, h),
+        "surface2": _oklch(max(0.05, l - 0.06), low_c, h),
+        "surface3": _oklch(max(0.05, l - 0.09), low_c, h),
+        "ring": _mix(paper, "#000000", 0.12),
+        "positive": _nudge(0.46, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, -1),
+    }
+
+
 def _readable(lk: Look) -> Look:
     """The look with its quiet raised, if it must be, until a quiet member's ink keeps QUIET_INK on the paper;
     and the colour of a ring on a window's field (`field`, not a token: no drawer or figure writes it)."""
@@ -908,7 +934,7 @@ def _readable(lk: Look) -> Look:
     while q < 1 and _contrast(_mix(paper, ink, q), paper) < QUIET_INK:
         q = round(q + 0.01, 2)
     colours = {**lk.colours, "warn": _warn(lk.colours)}
-    return replace(lk, quiet=q, colours={**colours, "field": _field(colours), **_hues(colours)})
+    return replace(lk, quiet=q, colours={**colours, "field": _field(colours), **_surfaces(colours), **_hues(colours)})
 
 
 def _warn(colours: dict[str, str]) -> str:

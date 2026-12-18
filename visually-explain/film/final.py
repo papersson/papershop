@@ -126,6 +126,8 @@ LINT_REPAIRS = 1
 DEFAULT_ROUNDS = 3  # 12 Dec: Patrik slightly preferred the round-3 cut to round 7 (taste pair p124)
 DEFAULT_DIRECTOR = "gpt"
 DEFAULT_WRITER = "gpt"
+DEFAULT_FINAL_FPS = 60  # finals render at 60 fps by default (~8 s/97 s on z840); sketches stay at 30 fps
+VALID_FPS: tuple[int, ...] = (30, 60)
 DEFAULT_FAMILIES: tuple[str, str, str] = ("gemini", "claude", "gpt")
 JUDGE_FAMILIES: tuple[str, ...] = ("gemini", "gpt")
 SEVERITY_GUIDANCE = (
@@ -362,17 +364,17 @@ def ensure_spines(out_dir: Path, premise_text: str) -> dict[str, str]:
     raise SystemExit(f"sketch: {path} did not parse after repair: {last_err}")
 
 
-def _check_and_render(film_dir: Path, card: PremiseCard) -> tuple[int, str, bool, str]:
+def _check_and_render(film_dir: Path, card: PremiseCard, *, fps: int = 30) -> tuple[int, str, bool, str]:
     """Run local-voice lint and (if stageable) render; return (lint_code, lint_text, ok, err)."""
     if not is_real_dir(film_dir):
         return 2, "", False, "film folder is missing or is a symlink"
-    prepare_film_dir(film_dir, card)
+    prepare_film_dir(film_dir, card, fps=fps)
     lint_code, lint_text = tool("lint", film_dir)
     if lint_code not in (0, 1):
         return lint_code, lint_text, False, lint_text or f"film lint exited with status {lint_code}"
     if not is_real_dir(film_dir):
         return 2, "", False, "film folder is missing or is a symlink"
-    prepare_film_dir(film_dir, card)
+    prepare_film_dir(film_dir, card, fps=fps)
     render_code, render_text = tool("render", film_dir)
     if render_code == 0 and readable_video(film_dir):
         return lint_code, lint_text, True, ""
@@ -403,7 +405,7 @@ def _lint_and_render(
     work_dir: Path, family: Family, card: PremiseCard, spine: str,
     *, keep_dir: Path | None = None, require_repair: bool = False,
     pronunciations: dict[speech.Occurrence, str] | None = None, cache_source: Path | None = None,
-    voice_only: bool = False,
+    voice_only: bool = False, fps: int = 30,
 ) -> tuple[Path | None, int, str]:
     """Lint and render `work_dir/film`, backing up film and treatment outside `work_dir`."""
     film_dir = work_dir / "film"
@@ -418,7 +420,7 @@ def _lint_and_render(
                 pronunciations.update(speech.read_pronunciations(film_dir))
             if pronunciations:
                 atomic_write_text(film_dir / speech.PRONUNCIATIONS, speech.format_pronunciations(pronunciations))
-        return _check_and_render(film_dir, card)
+        return _check_and_render(film_dir, card, fps=fps) if fps != 30 else _check_and_render(film_dir, card)
 
     repairs = 0
     lint_code, lint_text, ok, err = check()
@@ -794,6 +796,7 @@ def _run_round(
     docs_md: str, ex_md: str, other_spines: str, extra: str | None, label: str,
     *, whose: str, note_count: int, cap: int, now: str | None, note_id: str | None = None,
     source: Path, targets: dict[speech.Occurrence, str] | None = None,
+    fps: int = DEFAULT_FINAL_FPS,
 ) -> tuple[Path, Path | None]:
     """Writer and voice rounds share the same rendering, history and recovery markers."""
     final_dir = out_dir / "final"
@@ -811,7 +814,7 @@ def _run_round(
         video, repairs, err = _lint_and_render(
             rdir, writer, card, spine, keep_dir=keep_dir, require_repair=True,
             pronunciations=readings, cache_source=source,
-            voice_only=extra is None,
+            voice_only=extra is None, fps=fps,
         )
         if video is None or not readable_video(rdir / "film"):
             error = err.rstrip() or "missing output"
@@ -1161,6 +1164,7 @@ def _run_director_loop(
     card: PremiseCard, spine: str, writer: Family, examples: Sequence[Path],
     cap: int, label: str, *, director: Family, writer_rounds: int = 0, now: str | None = None,
     baseline: Baseline | None = None, saved: tuple[str, list[str]] | None = None,
+    fps: int = DEFAULT_FINAL_FPS,
 ) -> Path:
     """Compare each independent review with the full count answered by the last round."""
     round_num = start_round
@@ -1205,7 +1209,7 @@ def _run_director_loop(
             out_dir, rdir, round_num, card, spine, writer, docs_md, ex_md,
             "- (keep your spine; deepen it from the director notes)", extra, label,
             whose="director", note_count=note_count, cap=cap, now=now, note_id="his" if cited else None,
-            source=cur_film, targets=targets,
+            source=cur_film, targets=targets, fps=fps,
         )
         writer_rounds += 1
         round_num += 1
@@ -1361,12 +1365,15 @@ def _finish(
 def detail(
     out_dir: Path, pick: str, note: str | None = None, rounds: int = DEFAULT_ROUNDS,
     now: str | None = None, *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
+    fps: int = DEFAULT_FINAL_FPS,
 ) -> int:
     """Record a pick and note, run the director loop and write teach-back."""
     reviewer = _selected_family(director)
     author = _selected_family(writer)
     if pick not in SLOTS or rounds < 1:
         raise SystemExit(f"detail: invalid --pick {pick!r} or --rounds {rounds}")
+    if fps not in VALID_FPS:
+        raise SystemExit(f"detail: --fps must be 30 or 60, got {fps}")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
     _check_round_limit(0, rounds)
@@ -1396,7 +1403,7 @@ def detail(
         say(f"detail: sheet-{pick} could not be made")
     final_film = _run_director_loop(
         out_dir, 1, start_film, start_sheet, card, spine, author, examples, rounds, "detail",
-        director=reviewer, now=now,
+        director=reviewer, now=now, fps=fps,
     )
     return _finish(final_dir, final_film, card, reviewer, "detail")
 
@@ -1467,12 +1474,15 @@ def _check_legacy_note(final_dir: Path) -> None:
 def note(
     out_dir: Path, text: str, rounds: int = DEFAULT_ROUNDS, now: str | None = None,
     *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
+    fps: int = DEFAULT_FINAL_FPS,
 ) -> int:
     """Append Patrik's note, rewrite from the latest cut, and run the director loop."""
     reviewer = _selected_family(director)
     author = _selected_family(writer)
     if rounds < 1 or not text.strip():
         raise SystemExit("note: note text must be non-empty and --rounds must be at least 1")
+    if fps not in VALID_FPS:
+        raise SystemExit(f"note: --fps must be 30 or 60, got {fps}")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
     folders = check_run(out_dir)
@@ -1512,14 +1522,14 @@ def note(
     say(f"note: appended Patrik's note to {his_path}, writer {writer}, director {director}")
     return _apply_note(
         out_dir, request, max_round + 1, latest_film, latest_sheet, card, spine, author,
-        examples, rounds, "note", reviewer, now,
+        examples, rounds, "note", reviewer, now, fps=fps,
     )
 
 
 def _apply_note(
     out_dir: Path, request: PendingNote, round_num: int, latest_film: Path, latest_sheet: Path | None,
     card: PremiseCard, spine: str, author: Family, examples: Sequence[Path], rounds: int,
-    label: str, reviewer: Family, now: str | None,
+    label: str, reviewer: Family, now: str | None, *, fps: int = DEFAULT_FINAL_FPS,
 ) -> int:
     """Apply the already recorded note, including on a retry after a writer failure."""
     final_dir = out_dir / "final"
@@ -1538,11 +1548,12 @@ def _apply_note(
         out_dir, rdir, round_num, card, spine, author, docs_md, ex_md,
         "- (keep your spine; apply Patrik's note)", extra, label,
         whose="patrik", note_count=1, cap=rounds, now=now, note_id=request.token, source=latest_film,
+        fps=fps,
     )
     (final_dir / "pending-note.md").unlink()
     final_film = _run_director_loop(
         out_dir, round_num + 1, new_film, new_sheet, card, spine, author, examples, rounds, label,
-        director=reviewer, writer_rounds=1, now=now,
+        director=reviewer, writer_rounds=1, now=now, fps=fps,
     )
     return _finish(final_dir, final_film, card, reviewer, label)
 
@@ -1550,12 +1561,15 @@ def _apply_note(
 def resume(
     out_dir: Path, rounds: int | None = None, now: str | None = None,
     *, director: str = DEFAULT_DIRECTOR, writer: str = DEFAULT_WRITER,
+    fps: int = DEFAULT_FINAL_FPS,
 ) -> int:
     """Review the most recent complete cut, or finish its pending teach-back."""
     reviewer = _selected_family(director)
     author = _selected_family(writer)
     if rounds is not None and rounds < 1:
         raise SystemExit("resume: --rounds must be at least 1")
+    if fps not in VALID_FPS:
+        raise SystemExit(f"resume: --fps must be 30 or 60, got {fps}")
     out_dir = out_dir.resolve()
     final_dir = out_dir / "final"
     folders = check_run(out_dir)
@@ -1590,7 +1604,7 @@ def resume(
         return _apply_note(
             out_dir, request, number + 1, published, published_sheet, card,
             _pick_spine(out_dir, pick), author, _example_paths(card.subject),
-            rounds, "resume", reviewer, now,
+            rounds, "resume", reviewer, now, fps=fps,
         )
     if request is not None:
         pending.unlink()
@@ -1646,7 +1660,7 @@ def resume(
     final_film = _run_director_loop(
         out_dir, number + 1, film, start_sheet,
         card, spine, author, examples, rounds, "resume", director=reviewer, now=now,
-        writer_rounds=writer_rounds, baseline=baseline, saved=saved,
+        writer_rounds=writer_rounds, baseline=baseline, saved=saved, fps=fps,
     )
     return _finish(final_dir, final_film, card, reviewer, "resume")
 
@@ -1680,15 +1694,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                              help="writer family (default: %(default)s)")
         command.add_argument("--director", default=DEFAULT_DIRECTOR, metavar="NAME",
                              help="director and teach-back family (default: %(default)s)")
+        command.add_argument("--fps", type=int, choices=VALID_FPS, default=DEFAULT_FINAL_FPS,
+                             help="output frame rate for final rounds: 60 (default) or 30")
     args = parser.parse_args(argv)
     try:
         if args.command == "sketch":
             fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
             return sketch(args.request, args.audience, float(args.minutes), args.out, fams)
         if args.command == "note":
+            if args.fps != DEFAULT_FINAL_FPS:
+                return note(args.dir, args.text, args.rounds, director=args.director, writer=args.writer, fps=args.fps)
             return note(args.dir, args.text, args.rounds, director=args.director, writer=args.writer)
         if args.command == "resume":
+            if args.fps != DEFAULT_FINAL_FPS:
+                return resume(args.dir, args.rounds, director=args.director, writer=args.writer, fps=args.fps)
             return resume(args.dir, args.rounds, director=args.director, writer=args.writer)
+        if args.fps != DEFAULT_FINAL_FPS:
+            return detail(args.dir, args.pick, args.note, args.rounds, director=args.director, writer=args.writer, fps=args.fps)
         return detail(args.dir, args.pick, args.note, args.rounds, director=args.director, writer=args.writer)
     except SystemExit as exc:
         if isinstance(exc.code, str):

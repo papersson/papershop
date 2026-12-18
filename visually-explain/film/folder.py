@@ -54,8 +54,9 @@ FRAMES_CODE = (
 )
 SEGMENT_CODE = ("pictures/frames.py", "pictures/raster.c")
 SOUND_CODE = (
-    "pictures/frames.py", "sound.py", "sounds/keys/provenance.json",
+    "pictures/frames.py", "sound.py", "sounds/keys/provenance.json", "sounds/contact/provenance.json",
     *(p.relative_to(_CODE).as_posix() for p in sorted((_CODE / "sounds/keys").glob("key-*.wav"))),
+    *(p.relative_to(_CODE).as_posix() for p in sorted((_CODE / "sounds/contact").glob("*.wav"))),
 )
 JOIN_CODE = ("pictures/frames.py",)
 FILM_CODE = ("folder.py", "pictures/frames.py")
@@ -349,6 +350,11 @@ def _parse_frames_meta(meta: object) -> FramesMeta | None:
             out["inputs"] = {str(k): v for k, v in inp.items()}
     if "shortfalls" in meta:
         out["shortfalls"] = meta["shortfalls"]
+    if "fps" in meta:
+        fps_val = meta["fps"]
+        if not (_is_int(fps_val) and fps_val in (30, 60)):
+            return None
+        out["fps"] = fps_val
     return out
 
 
@@ -1158,24 +1164,28 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
     When `join_media` is False, updates only film.json/sfx.wav and leaves film.mp4 untouched."""
     parts = [_entry_paths(e) for e in entries]
     metas = [json.loads(_entry_meta_bytes(e)) for e in entries]
+    fps_vals = {int(m.get("fps", frames.FPS)) for m in metas}
+    if len(fps_vals) > 1:
+        raise ValueError(f"deliver: chapters have mixed frame rates: {sorted(fps_vals)}")
+    fps = next(iter(fps_vals), frames.FPS)
     chapters, sentences, sounds, shown, t = [], [], [], [], 0.0
     for n, (m, title) in enumerate(zip(metas, titles)):
-        chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / frames.FPS, 4)})
+        chapters.append({"title": title, "start": round(t, 4), "end": round(t + m["frames"] / fps, 4)})
         sentences += [{"text": s["text"], "start": round(t + s["start"], 4), "end": round(t + s["end"], 4),
                        "chapter": n, "introduces": s["introduces"]} for s in m["sentences"]]
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
         shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
         # them on whole frames
-        t += m["frames"] / frames.FPS
+        t += m["frames"] / fps
     if sounds:
         fx_parts = []
         for (_, _, _, fx_p), m in zip(parts, metas):
             if m["keys"]:
                 if not fx_p.is_file():
                     raise FileNotFoundError(f"missing key-click effects track {fx_p}")
-                fx_parts.append(_fit(np.load(fx_p), m["frames"]))
+                fx_parts.append(_fit(np.load(fx_p), m["frames"], fps=fps))
             else:
-                fx_parts.append(np.zeros(m["frames"] * frames.SAMPLES_PER_FRAME, np.float32))
+                fx_parts.append(np.zeros(m["frames"] * frames.samples_per_frame(fps), np.float32))
         fx = np.concatenate(fx_parts)
         pcm = (np.clip(fx, -1, 1) * 32767).round().astype("<i2").tobytes()
         buf = io.BytesIO()
@@ -1197,7 +1207,10 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         counts = [m["frames"] for m in metas]
         chapters_arg = [v[0] if len(v) == 1 else v for v in video_sources]
         if _accepts_kw(frames.join, "frame_counts"):
-            frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts)
+            if fps != frames.FPS and _accepts_kw(frames.join, "fps"):
+                frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts, fps=fps)
+            else:
+                frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts)
         else:
             frames.join(chapters_arg, auds, folder / "film.mp4")
     return folder / "film.mp4"
@@ -1332,6 +1345,6 @@ def _second(frame: int) -> float:
     return math.floor(frame / frames.FPS * 1e4) / 1e4
 
 
-def _fit(x: np.ndarray, n_frames: int) -> np.ndarray:
-    n = n_frames * frames.SAMPLES_PER_FRAME
+def _fit(x: np.ndarray, n_frames: int, *, fps: int = frames.FPS) -> np.ndarray:
+    n = n_frames * frames.samples_per_frame(fps)
     return np.pad(x[:n], (0, max(0, n - len(x))))

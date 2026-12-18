@@ -905,7 +905,7 @@ def test_a_wash_is_the_blend_it_is_and_a_gradient_or_an_edge_is_refused():
     drawing_refused(_with(wash.replace('fill-opacity="0.12"', 'fill-opacity="0.9"') + label),
                     r"cannot be read on the <rect> on line 63 \(w\) \(1.\d:1, at least 3.0\): on ink use paper")
     drawing_refused(_with('<defs><linearGradient id="gr"><stop offset="0" stop-color="paper"/></linearGradient></defs>'
-                          '<rect id="g" x="150" y="920" width="700" height="100" fill="url(#gr)"/>' + label), "lies on a gradient")
+                          '<rect id="g" x="150" y="920" width="700" height="100" fill="url(#gr)"/>' + label), "gradients and glows are disallowed")
     drawing_refused(_with('<polygon id="tri" points="150,1040 850,1040 850,900" fill="ink"/>' + label), "lies across the edge of the <polygon>")
     plan_of(HASH_PLAN, hashing=_with('<polygon id="tri" points="700,1040 1000,1040 1000,900" fill="ink"/>' + label))  # beside it, in its box
 

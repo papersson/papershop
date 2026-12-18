@@ -81,13 +81,13 @@ ALLOWED = {
     "ellipse": SHAPE | {"cx", "cy", "rx", "ry"}, "line": SHAPE | {"x1", "y1", "x2", "y2"},
     "polyline": SHAPE | {"points"}, "polygon": SHAPE | {"points"}, "path": SHAPE | {"d"},
     "marker": {"id", "viewBox", "refX", "refY", "markerWidth", "markerHeight", "orient", "markerUnits"},
-    "linearGradient": {"id", "x1", "y1", "x2", "y2", "gradientUnits", "spreadMethod"},
-    "radialGradient": {"id", "cx", "cy", "r", "fx", "fy", "gradientUnits", "spreadMethod"},
-    "stop": {"id", "offset", "stop-color", "stop-opacity"}, "clipPath": {"id", "clipPathUnits"},
+    "clipPath": {"id", "clipPathUnits"},
     "mask": {"id", "maskUnits", "maskContentUnits", "x", "y", "width", "height"},
 }
 SHAPES = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path"}
-DEFS = {"defs", "marker", "clipPath", "mask", "linearGradient", "radialGradient"}
+DEFS = {"defs", "marker", "clipPath", "mask"}
+_SATURATED_TOKENS = frozenset({"accent", "warn", "positive", *cast.HUE_NAMES})
+_SLOP_SEPARATOR_RE = re.compile(r"\s\u00b7|\u00b7\s|\u2014")
 TAG_WHY = {"image": "an <image> brings a file from outside the drawing; draw it",
            "script": "a script can make the same drawing give other frames",
            "style": "a style sheet can bring fonts and files from outside; write each attribute on its element",
@@ -95,6 +95,10 @@ TAG_WHY = {"image": "an <image> brings a file from outside the drawing; draw it"
            "tspan": "a <tspan> cannot be measured or written to; one <text> is one line of one style (Geist has the "
                     "Unicode subscripts and superscripts: H₂O, x²)",
            "svg": "an <svg> inside the drawing is clipped by rules the measure does not read; use a <g>",
+           "linearGradient": "gradients and glows are disallowed; use flat stepped surface tokens (surface, surface2, surface3) and a 1px ring stroke instead",
+           "radialGradient": "gradients and glows are disallowed; use flat stepped surface tokens (surface, surface2, surface3) and a 1px ring stroke instead",
+           "stop": "gradients and glows are disallowed; use flat stepped surface tokens (surface, surface2, surface3) and a 1px ring stroke instead",
+           "filter": "filters and glows are disallowed; use flat stepped surface tokens (surface, surface2, surface3) and a 1px ring stroke instead",
            **dict.fromkeys(("animate", "animateTransform", "animateMotion", "set"), "motion is the chapter's: say it with a '>' line")}
 WHY = {"style": "write each property as its own attribute (fill=\"ink\")", "class": "write each property as its own attribute",
        "letter-spacing": "set the words as they are; spaced letters are not measured",
@@ -357,12 +361,26 @@ def font_of(n: Node) -> tuple[str, float, int, str]:
 ANCHOR = {"start": 0.0, "middle": 0.5, "end": 1.0}
 
 
+def tracking_for(family: str, size: float) -> float:
+    """Size-graded negative tracking (px) for Geist display type; 0 for Geist Mono."""
+    if family != "Geist":
+        return 0.0
+    if size >= 44.0:
+        return round(-size * 0.028, 2)
+    if size >= 28.0:
+        return round(-size * 0.018, 2)
+    if size >= 22.0:
+        return round(-size * 0.010, 2)
+    return 0.0
+
+
 def text_box(n: Node, m: Matrix, text: str | None = None) -> tuple[Box, float]:
-    """A text's box in the frame under the matrix m, measured by Geist's own advances (screens.advance), and
-    its size there in px."""
+    """A text's box in the frame under the matrix m, measured by Geist's own advances (screens.advance)
+    with automatic display tracking (`tracking_for`), and its size there in px."""
     family, size, _, anchor = font_of(n)
     text = content(n) if text is None else text
-    w = screens.advance(text, size, family)
+    tr = tracking_for(family, size)
+    w = max(0.0, screens.advance(text, size, family) + max(0, len(text) - 1) * tr)
     x, y = float(n.get("x", "0").removesuffix("px")), float(n.get("y", "0").removesuffix("px"))
     x0 = x - ANCHOR.get(anchor, 0.0) * w
     corners = [at(m, cx, cy) for cx, cy in ((x0, y - ASCENT * size), (x0 + w, y - ASCENT * size),
@@ -533,8 +551,36 @@ def parse(
     faults += [story.Refusal(0, f"cast/{fid}.svg: as the figure is first seen, {p}", rid)
                for rid, p in _type_problems(fig, cm, words, seen, look, text_min=floor) if not any(f.line == 0 for f in faults)]
     faults += [story.Refusal(0, f"cast/{fid}.svg: {why}", "clashing_colour") for why in (confused(names(fig), look) if look else [])]
+    _check_left_accent_strips(fig, fid, faults)
     _fail(faults)
     return fig
+
+
+def _check_left_accent_strips(fig: Figure, fid: str, faults: list[story.Refusal]) -> None:
+    """Refuse narrow vertical saturated accent strips aligned to the left edge of a card rect."""
+    rects: list[tuple[Node, Box, str]] = []
+    for n in fig.painted:
+        if n.tag != "rect" or n not in fig.local:
+            continue
+        box = box_of(fig, [n], fig.matrix)
+        fill = n.inherited("fill", "ink")
+        rects.append((n, box, fill))
+    for strip, (sx, sy, sw, sh), sfill in rects:
+        if sfill not in _SATURATED_TOKENS:
+            continue
+        if sw > 8.0 or sh < 24.0 or sh < 4.0 * max(sw, 0.5):
+            continue
+        for card, (cx, cy, cw, ch), _ in rects:
+            if card is strip or cw < 80.0 or ch < 40.0:
+                continue
+            if abs(sx - cx) <= 6.0 and sy >= cy - 4.0 and sy + sh <= cy + ch + 4.0:
+                faults.append(story.Refusal(
+                    strip.line,
+                    f"cast/{fid}.svg: narrow vertical accent strip on line {strip.line} along a card's left edge; "
+                    f"remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring",
+                    "disallowed_svg",
+                ))
+                break
 
 
 def _fail(faults: list[story.Refusal]) -> None:
@@ -587,6 +633,10 @@ def _node(
             _num(fid, n, k, 0.0)
         if not content(n):
             refuse(fid, n.line, "empty_text", "an empty text: write its words, or leave it out")
+        if _SLOP_SEPARATOR_RE.search(content(n)) is not None:
+            refuse(fid, n.line, "disallowed_svg",
+                   f"{content(n)[:40]!r} uses a middot or em-dash UI separator; "
+                   f"separate labels with whitespace, column alignment, or commas instead")
         if gone := missing(content(n), fam):
             refuse(fid, n.line, "missing_glyph", f"{gone!r} is not in {fam}, so it would be drawn as a box: write it in letters")
     if defs:

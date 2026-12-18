@@ -45,6 +45,7 @@ TASTE_V7_RULE_IDS: tuple[str, ...] = (
 )
 
 MOTION_RULE_IDS = ("5.8", "5.9", "5.10", "5.11", "5.12", "5.13", "5.14", "5.15", "5.16", "5.17")
+FRONTIER_RULE_IDS = ("8.7", "8.8", "8.9", "8.10")
 
 SIMPLE_FIGURE_SVG: str = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
@@ -149,8 +150,8 @@ def test_every_rule_id_from_taste_v7_and_motion_picks_is_in_taste_toml_once() ->
     rules = taste.load(TASTE_TOML)
     ids = [r.id for r in rules]
     assert len(ids) == len(set(ids)), "duplicate rule ids in taste.toml"
-    assert set(ids) == set(TASTE_V7_RULE_IDS + MOTION_RULE_IDS)
-    assert len(ids) == len(TASTE_V7_RULE_IDS + MOTION_RULE_IDS)
+    assert set(ids) == set(TASTE_V7_RULE_IDS + MOTION_RULE_IDS + FRONTIER_RULE_IDS)
+    assert len(ids) == len(TASTE_V7_RULE_IDS + MOTION_RULE_IDS + FRONTIER_RULE_IDS)
 
 
 def test_each_prompt_sent_contains_its_rules_and_no_other(

@@ -24,6 +24,60 @@ HOLD = int(0.01 * RATE)  # the dip reaches 10 ms each side of a peak: smooth eno
 # Seeded variation takes another 0 to 2 dB off each recorded stroke.
 KEY_PEAK = 10 ** (-10 / 20)
 KEY_FILES = tuple(sorted((Path(__file__).parent / "sounds" / "keys").glob("key-*.wav")))
+# Curated CC0 physical-contact sound kit (TASTE 2.4: zero procedural oscillators, opt-in per timeline).
+CONTACT_DIR = Path(__file__).parent / "sounds" / "contact"
+ENTER_FILE = CONTACT_DIR / "enter.wav"
+CLICK_FILE = CONTACT_DIR / "click.wav"
+ENTER_PEAK = 10 ** (-12.5 / 20)
+CLICK_PEAK = 10 ** (-16.5 / 20)
+
+
+def highpass_and_carve_voice(
+    x: np.ndarray,
+    sr: int = RATE,
+    hp_hz: float = 85.0,
+    voice_dip_db: float = -3.0,
+) -> np.ndarray:
+    """High-pass sub-bass rumble and gently carve the 1.5-3.8 kHz speech presence band in FFT domain."""
+    n = len(x)
+    if n < 16:
+        return x.astype(np.float64, copy=True)
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    spec = np.fft.rfft(x.astype(np.float64))
+    hp = (freqs / hp_hz) ** 2 / (1.0 + (freqs / hp_hz) ** 2)
+    dip_lin = 10.0 ** (voice_dip_db / 20.0)
+    sigma = 950.0
+    bell = 1.0 - (1.0 - dip_lin) * np.exp(-0.5 * ((freqs - 2400.0) / sigma) ** 2)
+    return np.fft.irfft(spec * hp * bell, n)
+
+
+def load_contact(
+    path: Path,
+    *,
+    peak: float,
+    hp_hz: float = 85.0,
+    voice_dip_db: float = -3.0,
+) -> tuple[np.ndarray, int]:
+    """Load a bundled CC0 physical-contact WAV, voice-carved and scaled to `peak`, with its peak sample offset."""
+    raw = _decode_key(path.read_bytes())
+    shaped = highpass_and_carve_voice(raw, RATE, hp_hz=hp_hz, voice_dip_db=voice_dip_db)
+    mag = float(np.abs(shaped).max())
+    if mag <= 0.0:
+        raise ValueError(f"silent contact sound: {path}")
+    scaled = shaped / mag * peak
+    return scaled, int(np.argmax(np.abs(scaled)))
+
+
+def _duck_under_voice(fx: np.ndarray, voice: np.ndarray, dip_db: float = -3.5) -> np.ndarray:
+    """Gently duck contact FX under active speech without touching silent spans."""
+    if not voice.any() or not fx.any():
+        return fx
+    win = int(0.03 * RATE)
+    sm = int(0.04 * RATE)
+    v_env = np.sqrt(np.convolve(voice * voice, np.ones(win) / win, mode="same"))
+    duck = np.where(v_env > 0.02, 10.0 ** (dip_db / 20.0), 1.0)
+    duck = np.convolve(duck, np.ones(sm) / sm, mode="same")
+    return fx * duck
 
 
 def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, np.ndarray]:
@@ -41,6 +95,19 @@ def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, n
     for t, (index, gain) in zip(timeline.keys, sequence):
         lay(fx, keys[index] * gain, t)
     voice = limit(voice * 10 ** ((LOUDNESS - lufs(voice)) / 20)) if voice.any() else voice
+    enters = getattr(timeline, "enters", ())
+    clicks = getattr(timeline, "clicks", ())
+    if enters or clicks:
+        contact = np.zeros(n)
+        if enters:
+            ent, ent_pk = load_contact(ENTER_FILE, peak=ENTER_PEAK, hp_hz=85.0, voice_dip_db=-3.0)
+            for t in enters:
+                lay(contact, ent, max(0.0, t - ent_pk / RATE))
+        if clicks:
+            clk, clk_pk = load_contact(CLICK_FILE, peak=CLICK_PEAK, hp_hz=120.0, voice_dip_db=-4.0)
+            for t in clicks:
+                lay(contact, clk, max(0.0, t - clk_pk / RATE))
+        fx = fx + _duck_under_voice(contact, voice)
     mix = voice + fx
     over = true_peak(mix) / CEILING
     if over > 1:  # the peaks between samples the limit did not see: the whole track a little quieter

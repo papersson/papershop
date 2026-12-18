@@ -176,21 +176,48 @@ def _ffmpeg_cmd(ffmpeg_bin: str | None = None) -> list[str]:
     return [ffmpeg_bin or tool_path("ffmpeg"), "-v", "error", "-nostdin", "-y"]
 
 
+def fps_of(timeline: Timeline) -> int:
+    """Frame rate of `timeline` (30 or 60)."""
+    return timeline.fps
+
+
+def segment_frames(fps: int = FPS) -> int:
+    """Two-second segment size in frames (60 at 30 fps, 120 at 60 fps)."""
+    return 2 * fps
+
+
+def samples_per_frame(fps: int = FPS) -> int:
+    """Audio samples per video frame at `fps` (800 at 30 fps, 400 at 60 fps)."""
+    return SR // fps
+
+
+def align_frames(fps: int = FPS) -> int:
+    """Smallest whole frame count whose audio fills whole AAC packets (32 at 30 fps, 64 at 60 fps)."""
+    spf = samples_per_frame(fps)
+    return AAC // math.gcd(AAC, spf)
+
+
+def raw_args(fps: int = FPS) -> list[str]:
+    """Rawvideo input arguments for `ffmpeg` at `fps`."""
+    return ["-f", "rawvideo", "-s", f"{WIDTH}x{HEIGHT}", "-r", str(fps)]
+
+
 def frame_count(timeline: Timeline) -> int:
-    return round(timeline.seconds * FPS)
+    return round(timeline.seconds * fps_of(timeline))
 
 
-def piece_env_key(code_digest: str, fonts_digest: str) -> str:
+def piece_env_key(code_digest: str, fonts_digest: str, *, fps: int = FPS) -> str:
     """Environment digest for cached video pieces: frames/raster code, font bytes, film-raster and
     ffmpeg identities, and x264/rawvideo flags — never position or start time in the chapter."""
+    raw = RAW if fps == FPS else raw_args(fps)
     payload = [
         code_digest,
         fonts_digest,
         tool_id("film-raster"),
         tool_id("ffmpeg"),
         X264,
-        RAW,
-        FPS,
+        raw,
+        fps,
         WIDTH,
         HEIGHT,
     ]
@@ -212,27 +239,29 @@ def piece_ranges(timeline: Timeline) -> tuple[list[tuple[int, int]], tuple[int, 
     """Content-determined video piece boundaries for `timeline`: (body_pieces, tail).
 
     Boundaries fall only at sentence start frames (plus chapter lead-in before the first sentence
-    and the ALIGN padding tail after the last sentence's hold), and every SEGMENT (60) frames
-    counted from each sentence's start. When the timeline has no sentences, falls back to fixed
-    SEGMENT chunks."""
+    and the ALIGN padding tail after the last sentence's hold), and every two seconds (60 frames at
+    30 fps, 120 at 60 fps) counted from each sentence's start. When the timeline has no sentences,
+    falls back to fixed two-second chunks."""
+    fps = fps_of(timeline)
+    seg = SEGMENT if fps == FPS else segment_frames(fps)
     n = frame_count(timeline)
     if n < 1:
         raise ValueError(f"a chapter of {timeline.seconds} s has no frames")
     if not timeline.sentences:
-        return [(lo, min(lo + SEGMENT, n)) for lo in range(0, n, SEGMENT)], None
+        return [(lo, min(lo + seg, n)) for lo in range(0, n, seg)], None
 
     def cut(a: int, b: int) -> list[tuple[int, int]]:
-        return [(lo, min(lo + SEGMENT, b)) for lo in range(a, b, SEGMENT)] if b > a else []
+        return [(lo, min(lo + seg, b)) for lo in range(a, b, seg)] if b > a else []
 
-    starts = [max(0, min(n, round(a * FPS))) for a, _ in timeline.sentences]
+    starts = [max(0, min(n, round(a * fps))) for a, _ in timeline.sentences]
     body: list[tuple[int, int]] = []
     body.extend(cut(0, starts[0]))
     for k in range(len(starts) - 1):
         body.extend(cut(starts[k], starts[k + 1]))
     last_start = starts[-1]
-    hold_end = max(last_start, min(n, math.ceil((timeline.sentences[-1][1] + stage.HOLD) * FPS - stage.EPS)))
+    hold_end = max(last_start, min(n, math.ceil((timeline.sentences[-1][1] + stage.HOLD) * fps - stage.EPS)))
     body.extend(cut(last_start, hold_end))
-    if hold_end < n and (n - hold_end) <= SEGMENT:
+    if hold_end < n and (n - hold_end) <= seg:
         return body, (hold_end, n)
     body.extend(cut(hold_end, n))
     return body, None
@@ -380,7 +409,7 @@ def render(
         paths = [cache_dir / f"{k}.h264" for k in piece_keys]
         _concat_h264(paths, work / "video.h264")
         _ffmpeg(
-            "-r", str(FPS), "-f", "h264", "-i", work / "video.h264",
+            "-r", str(fps_of(timeline)), "-f", "h264", "-i", work / "video.h264",
             "-map", "0:v", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "chapter.mp4",
             ffmpeg_bin=ffmpeg_bin,
         )
@@ -391,7 +420,8 @@ def render(
 def still(timeline: Timeline, drawings: dict[str, cast.Drawing], seconds: float, out: Path,
           frame: FrameFn = stage.frame) -> None:
     """One frame as a PNG, for anyone who needs to look."""
-    _png(frame(timeline, drawings, min(max(round(seconds * FPS), 0), frame_count(timeline) - 1)), out)
+    fps = fps_of(timeline)
+    _png(frame(timeline, drawings, min(max(round(seconds * fps), 0), frame_count(timeline) - 1)), out)
 
 
 # A sheet is three rows of three stills, each a third of the frame: the size a phone shows a film at, which
@@ -400,7 +430,7 @@ ACROSS = 3
 SHEET = ACROSS * ACROSS
 
 
-def sheet(svgs: list[str], first: int, out: Path) -> None:
+def sheet(svgs: list[str], first: int, out: Path, *, grayscale: bool = False) -> None:
     """Up to SHEET frames as one PNG of a frame's size, in rows, each numbered from `first` in its corner."""
     w, h, tiles = WIDTH / ACROSS, HEIGHT / ACROSS, []
     for k, svg in enumerate(svgs):
@@ -410,8 +440,14 @@ def sheet(svgs: list[str], first: int, out: Path) -> None:
                      f'<rect x="{x:.1f}" y="{y:.1f}" width="64" height="44" fill="#000"/>'
                      f'<text x="{x + 32:.1f}" y="{y + 32:.1f}" font-size="30" font-weight="600" fill="#fff" '
                      f'text-anchor="middle">{first + k}</text>')
-    _png(f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">'
-         f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>{"".join(tiles)}</svg>', out)
+    doc = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}">'
+        f'<rect width="{WIDTH}" height="{HEIGHT}" fill="#fff"/>{"".join(tiles)}</svg>'
+    )
+    if grayscale:
+        _png(doc, out, grayscale=True)
+    else:
+        _png(doc, out)
 
 
 # A QC sheet holds at most six frames (3 by 2) on a 1920x1080 canvas: each frame is 640x360 px
@@ -502,9 +538,10 @@ def labelled_sheet(svgs: Sequence[str], labels: Sequence[str], out: Path) -> Non
     _png(labelled_sheet_svg(svgs, labels), out)
 
 
-def _png(svg: str, out: Path) -> None:
+def _png(svg: str, out: Path, *, grayscale: bool = False) -> None:
+    vf = ("-vf", "format=gray") if grayscale else ()
     with _work(out) as work:
-        _draw([svg], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", "-frames:v", "1",
+        _draw([svg], ["--rgba"], [*RAW, "-pix_fmt", "rgba", "-i", "-", *vf, "-frames:v", "1",
                                   "-c:v", "png", "-f", "image2", "-update", "1", work / "still"])
         _replace_if_changed(work / "still", out)
 
@@ -605,6 +642,8 @@ def join(
     audio: list[Path],
     out: Path,
     frame_counts: list[int] | None = None,
+    *,
+    fps: int = FPS,
 ) -> None:
     """The chapters end to end with their audio, as one mp4 with one video and one audio stream,
     nothing re-encoded. Each chapter entry may be a single video file or a list of closed-GOP pieces.
@@ -613,6 +652,8 @@ def join(
     packets. Kept `.aac` files are already priming-stripped ADTS; `.m4a` inputs have their priming
     packet dropped here. Each chapter but the last must be a whole number of ALIGN frames so every
     chapter's sound starts on the sample its picture does."""
+    align = align_frames(fps)
+    spf = samples_per_frame(fps)
     sources = [list(c) if isinstance(c, (list, tuple)) else [c] for c in chapters]
     if len(sources) != len(audio) or not sources or any(not v for v in sources):
         raise ValueError(f"join needs one audio file per chapter: {len(sources)} chapters, {len(audio)} audio")
@@ -622,20 +663,20 @@ def join(
     for k, (vids, sound) in enumerate(zip(sources, audio)):
         n_frames = frame_counts[k] if frame_counts is not None else sum(_frames_in(v) for v in vids)
         last = k == len(sources) - 1
-        if not last and n_frames % ALIGN:
+        if not last and n_frames % align:
             raise ValueError(f"{vids[0].name} is {n_frames} frames; every chapter but the last must be a multiple of "
-                             f"{ALIGN} frames, or its audio cannot join on the right sample")
-        need = math.ceil(n_frames * SAMPLES_PER_FRAME / AAC)
+                             f"{align} frames, or its audio cannot join on the right sample")
+        need = math.ceil(n_frames * spf / AAC)
         if sound.suffix == ".aac":
             raw = sound.read_bytes()
             have = _parse_adts(raw)
             if len(have) < need:
-                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / FPS:.2f} s of picture")
+                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / fps:.2f} s of picture")
             packets.append(raw if len(have) == need else b"".join(have[:need]))
         else:
             have = _adts(sound)[1:]
             if len(have) < need:
-                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / FPS:.2f} s of picture")
+                raise ValueError(f"{sound.name} holds {len(have) * AAC / SR:.2f} s of sound for {n_frames / fps:.2f} s of picture")
             packets.append(b"".join(have[:need]))
     all_vids = [v for vids in sources for v in vids]
     all_h264 = all(v.suffix == ".h264" for v in all_vids)
@@ -643,7 +684,7 @@ def join(
         (work / "audio.aac").write_bytes(b"".join(packets))
         if all_h264:
             _concat_h264(all_vids, work / "video.h264")
-            _ffmpeg("-r", str(FPS), "-f", "h264", "-i", work / "video.h264", "-f", "aac", "-i", work / "audio.aac",
+            _ffmpeg("-r", str(fps), "-f", "h264", "-i", work / "video.h264", "-f", "aac", "-i", work / "audio.aac",
                     "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
         else:
             # The concat list quotes each path; a quote inside one closes, escapes and reopens it.
@@ -818,6 +859,7 @@ def _draw_batch(
 ) -> None:
     """Raster and encode a batch of pieces using one persistent `film-raster` process and one
     closed-GOP `ffmpeg` per piece, publishing each piece atomically."""
+    raw = RAW if fps_of(timeline) == FPS else raw_args(fps_of(timeline))
     if len(batch) == 1:
         key, lo, hi = batch[0]
         target = cache_dir / f"{key}.h264"
@@ -826,7 +868,7 @@ def _draw_batch(
             _draw(
                 (frame(timeline, drawings, i) for i in range(lo, hi)),
                 [],
-                [*RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", tmp],
+                [*raw, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", tmp],
                 raster_bin=raster_bin,
                 ffmpeg_bin=ffmpeg_bin,
             )
@@ -873,7 +915,7 @@ def _draw_batch(
             tmp = cache_dir / f".seg.{key}.{os.getpid()}.tmp"
             with _locked_temp_file(tmp):
                 ffmpeg = subprocess.Popen(
-                    [*_ffmpeg_cmd(ffmpeg_bin), *RAW, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", str(tmp)],
+                    [*_ffmpeg_cmd(ffmpeg_bin), *raw, "-pix_fmt", "yuv420p", "-i", "-", *X264, "-f", "h264", str(tmp)],
                     stdin=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )

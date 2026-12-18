@@ -119,10 +119,10 @@ where = "`stage._frame_base` and `pictures/figure.py` never render narration or 
 [[rule]]
 id = "2.4"
 principle = "Words and picture stay in sync"
-rule = "Sound follows what is seen: key sounds on typed code, no whoosh on an abstraction."
+rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, restrained mechanical click) on real physical actions; zero procedural synth SFX, and abstractions stay silent."
 home = "stage"
 covers = "all"
-where = "`stage._type` records key timestamps only on typed characters; `sound.track` and `sound.key_sequence` stay silent everywhere else. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`."
+where = "`stage._type` records key timestamps only on typed characters; `sound.track`, `sound.key_sequence`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click}.wav`) with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`."
 
 [[rule]]
 id = "2.5"
@@ -345,10 +345,10 @@ where = "`stage._link`, `pictures/figure.py` `draw`: the stroke reveals along it
 [[rule]]
 id = "5.15"
 principle = "The picture is the explanation"
-rule = "Patrik currently leans toward settling directly, without overshoot or a spring, even for a small label (p59, p70)."
+rule = "Patrik currently leans toward settling directly, without overshoot or a spring, even for a small label (p59, p70); figures use `ease_out_expo` for enters/exits and `ease_in_out_cubic` for on-screen moves/morphs with subtle optical-center `scale(0.965)` entrances (18 Dec 2026)."
 home = "stage"
 covers = "all"
-where = "`stage.ease`, `stage.place`, `pictures/figure.py` `_arc`: progress is monotonic and clamped. Test: `test_motion.py::test_settling_has_no_spring_or_overshoot`."
+where = "`stage.ease`, `stage.ease_out_expo`, `stage.ease_in_out_cubic`, `stage.place`, `pictures/figure.py`: all curves are strictly monotonic with zero overshoot. Tests: `test_motion.py::test_settling_has_no_spring_or_overshoot`, `test_frontier_craft.py::test_emil_motion_curves_monotonic_and_distinct`."
 
 [[rule]]
 id = "5.16"
@@ -555,3 +555,39 @@ principle = "It looks made, and your films look like one set"
 rule = "Things hang from a left margin with small labels beside them, like a page, over the same things centred."
 home = "none"
 why_not = "Based on one still case of words and lost to the stage layout in a diagram clip; not built into `stage._layout`."
+
+[[rule]]
+id = "8.7"
+principle = "It looks made, and your films look like one set"
+rule = "Flat neutral dark surfaces, zero glows or gradients: separate raised dark panels with flat tonal steps (`surface`, `surface2`, `surface3`) and a single 1px `ring` border, never radial blobs, gradient fills, or saturated container strokes (18 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["figure"]
+where = "`cast._surfaces` supplies `surface`, `surface2`, `surface3`, `ring`, `positive`; `figure.ALLOWED` refuses `<linearGradient>`, `<radialGradient>`, `<stop>`, and `<filter>`; `lint.figure_craft` flags saturated strokes on large filled containers. Tests: `test_frontier_craft.py::test_surface_tokens_and_gradient_refusal`, `test_frontier_craft.py::test_figure_craft_lint_flags_saturated_container_stroke`."
+say = "Use flat stepped surface tokens (`surface`, `surface2`, `surface3`) with a 1px `stroke=\"ring\"`; never gradients, glows, or saturated container borders."
+
+[[rule]]
+id = "8.8"
+principle = "It looks made, and your films look like one set"
+rule = "No pill-badge-itis and always derive nested corner radii: use open sentence-case labels with a small filled or hollow dot instead of rounded status capsules, and set nested radii smaller than their container (`inner_rx = outer_rx - padding`) (18 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["figure"]
+where = "`lint.figure_craft` flags small high-radius pill rects enclosing short text and nested rounded rects whose `inner_rx >= outer_rx`. Test: `test_frontier_craft.py::test_figure_craft_lint_flags_pill_badges_and_nested_radii`."
+say = "Use open sentence-case labels with a small filled or hollow circle dot instead of rounded status pills, and derive nested corner radii (`inner_rx < outer_rx`)."
+
+[[rule]]
+id = "8.9"
+principle = "It looks made, and your films look like one set"
+rule = "No left-edge colored accent strips on cards or rows (18 Dec 2026)."
+home = "stage"
+covers = "all"
+where = "`figure._check_left_accent_strips` refuses narrow vertical saturated rects aligned to a card's left edge. Test: `test_frontier_craft.py::test_figure_refuses_left_edge_accent_strip`."
+
+[[rule]]
+id = "8.10"
+principle = "It looks made, and your films look like one set"
+rule = "No middot (` · `) or em-dash (`—`) UI separator tics in diagram labels; separate metadata with whitespace, column alignment, or commas (18 Dec 2026)."
+home = "stage"
+covers = "all"
+where = "`figure._node` refuses spaced ` · ` and `—` in SVG `<text>` nodes while keeping unspaced math dot products (`query·A`). Test: `test_frontier_craft.py::test_figure_refuses_slop_separators_and_allows_dot_product`."

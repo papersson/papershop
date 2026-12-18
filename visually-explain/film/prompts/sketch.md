@@ -69,9 +69,7 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
   most 400 elements, depth 24) must be at least `font-size="48"` in `Geist` or `Geist Mono`,
   wholly inside the frame, wholly on the ground or one solid shape (never across an edge or under
   another shape/arrow), with no overlapping text. Keep the subject large.
-- **Named colours only:** use ink, paper, accent, accent2, muted, warn or none (or
-  subject hue names `red`..`violet` only when colour is the subject). Never hex codes, `style`,
-  `class`, `tspan`, or `dominant-baseline`.
+- **Named colours & flat surfaces only:** use ink, paper, accent, accent2, muted, warn, positive, surface, surface2, surface3, ring, or none (or subject hue names `red`..`violet` only when colour is the subject). On dark ground, step raised panels with flat `surface`/`surface2`/`surface3` tones and a single `1px` `stroke="ring"` — never glows, gradients (`<linearGradient>`/`<radialGradient>`), saturated container borders, left-edge colored accent strips on panels, rounded status pill capsules (use open sentence-case labels with a small filled/hollow dot), or spaced ` · ` / `—` separator tics. Derive nested corners (`inner_rx < outer_rx`). Never hex codes, `style`, `class`, `tspan`, or `dominant-baseline`.
 - **Correct, visible numbers:** recompute every number you show or say so every value is exact,
   and show every spoken number visibly on screen during the sentence that says it. Values on drawn
   members take at most 14 characters (40 on windows); never narrate numbers of 7 digits or more.

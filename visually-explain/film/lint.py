@@ -1080,6 +1080,105 @@ def early_quiet(seens: Sequence[Seen], only: int | None = None) -> list[FindingD
     return out
 
 
+def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[FindingDict]:
+    """Flag figure-level visual craft tells (pill-badge-itis, non-derived nested radii, and
+    saturated borders on large dark containers) under the `figure` lint rule."""
+    if not seens:
+        return []
+    from . import cast as _cast
+    from . import figure as notation
+
+    saturated = frozenset({"accent", "warn", "positive", *_cast.HUE_NAMES})
+    container_fills = frozenset({"surface", "surface2", "surface3", "accent2", "paper"})
+    out: list[FindingDict] = []
+    checked_figs: set[str] = set()
+    g = 0
+    for ch_n, s in enumerate(seens, 1):
+        if s.text_min < stage.FLOOR:
+            g += len(s.ch.sentences)
+            continue
+        for k, sen in enumerate(s.ch.sentences):
+            fid = s.ch.figures[sen.beat] if s.ch.figures and sen.beat < len(s.ch.figures) else ""
+            if fid and fid not in checked_figs:
+                fig = s.plan.figures.get(fid)
+                if fig is not None:
+                    checked_figs.add(fid)
+                    if only is None or ch_n == only:
+                        t0 = s.start + (s.tl.sentences[k][0] if k < len(s.tl.sentences) else 0.0)
+                        rects: list[tuple[notation.Node, notation.Box, float, str, str]] = []
+                        for n in fig.painted:
+                            if n.tag != "rect" or n not in fig.local:
+                                continue
+                            box = notation.box_of(fig, [n], fig.matrix)
+                            rx = float((n.get("rx") or n.get("ry") or "0").removesuffix("px") or "0")
+                            fill = n.inherited("fill", "ink")
+                            stroke = n.inherited("stroke", "none")
+                            rects.append((n, box, rx, fill, stroke))
+
+                        text_boxes = [
+                            (tn, notation.text_box(tn, fig.matrix[tn])[0], notation.content(tn))
+                            for tn in fig.texts
+                        ]
+
+                        issues: list[tuple[str, str]] = []
+                        # 1. Saturated container border on large filled containers
+                        for n, (_, _, rw, rh), _, fill, stroke in rects:
+                            if rw >= 120.0 and rh >= 60.0 and fill in container_fills and stroke in saturated:
+                                pid = fig.part_of(n) or f"line {n.line}"
+                                issues.append((
+                                    f"figure {fid}: container {pid} uses saturated stroke={stroke!r}",
+                                    'use flat stepped surface fills (surface, surface2) with a subtle 1px stroke="ring"',
+                                ))
+
+                        # 2. Pill-badge-itis (small high-radius rect enclosing short status text)
+                        for n, (rx0, ry0, rw, rh), rx, _, _ in rects:
+                            if rw <= 280.0 and rh <= 64.0 and rh > 0.0 and rx >= rh / 3.0:
+                                for _, (tx, ty, tw, th), txt in text_boxes:
+                                    if (
+                                        len(txt) <= 24
+                                        and tx >= rx0 - 2.0
+                                        and ty >= ry0 - 2.0
+                                        and tx + tw <= rx0 + rw + 2.0
+                                        and ty + th <= ry0 + rh + 2.0
+                                    ):
+                                        pid = fig.part_of(n) or f"line {n.line}"
+                                        issues.append((
+                                            f"figure {fid}: {pid} wraps {txt!r} in a rounded pill badge",
+                                            "replace pill capsules with an open sentence-case label and a small filled or hollow circle dot",
+                                        ))
+                                        break
+
+                        # 3. Non-derived nested corner radii (inner_rx >= outer_rx)
+                        for inner, (ix, iy, iw, ih), irx, _, _ in rects:
+                            if irx <= 0.0:
+                                continue
+                            for outer, (ox, oy, ow, oh), orx, _, _ in rects:
+                                if outer is inner or orx < 4.0:
+                                    continue
+                                pad_l, pad_t = ix - ox, iy - oy
+                                pad_r, pad_b = (ox + ow) - (ix + iw), (oy + oh) - (iy + ih)
+                                if min(pad_l, pad_t, pad_r, pad_b) >= 4.0 and irx >= orx:
+                                    pid = fig.part_of(inner) or f"line {inner.line}"
+                                    issues.append((
+                                        f"figure {fid}: nested rect {pid} has rx={irx:g} >= outer rx={orx:g}",
+                                        "derive nested corner radius as inner_rx = max(2, outer_rx - padding)",
+                                    ))
+                                    break
+
+                        for says, fix in issues:
+                            out.append({
+                                "sentence": g + 1,
+                                "seconds": round(t0, 2),
+                                "chapter": ch_n,
+                                "rule": "figure",
+                                "who": fid,
+                                "says": says,
+                                "fix": fix,
+                            })
+            g += 1
+    return out
+
+
 def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     """`lint` on chapters already staged."""
     out: list[FindingDict] = []
@@ -1098,6 +1197,7 @@ def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
                 })
         first += len(s.ch.sentences)
     out += early_quiet(seens, only)
+    out += figure_craft(seens, only)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]

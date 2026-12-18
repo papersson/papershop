@@ -20,6 +20,7 @@ For the full flow, have all three CLIs on PATH and signed in.
 - `claude` writes the premise, teaching spines and one sketch. It also handles quick drafts and QC. Install Claude Code and sign in before starting if missing.
 - `codex` writes a sketch and handles detail, revisions and teach-back by default. Install or update to 0.177.1 or newer for `gpt-6.3-astra` and sign in. Without it, use `--writer gemini --director gemini` on detail, note and resume.
 - `agy` runs Gemini for one sketch and the blind prediction. Install it and sign in if missing. Without it, sketch can exit with an error even if all three films are ready. Check the summary and proceed if only the prediction is missing.
+- **Quota or single-provider fallback:** If one CLI hits a usage cap, stay inside this skill rather than building an ad-hoc script outside it. Pass `--families gemini` (or `--families claude,gemini`) to `film sketch`, and pass `--writer gemini --director gemini` (or `--writer claude --director gemini`) to `film detail`, `film note`, and `film resume`. If `film sketch` exits nonzero only because one slot or the prediction failed, check `DIR/sketches.md` and proceed with the rendered slots.
 - The local voice needs no key. If weights or build tools are missing, run `script/bootstrap` from the marketplace root. Use its Nix shell (`nix develop .#visually-explain`) if you need ffmpeg for clips.
 
 ## Show three ways to explain it
@@ -32,7 +33,14 @@ film sketch --request "SENTENCE" --audience "AUDIENCE" --minutes N --out DIR
 
 The premise card names the one thing to remember. Three teaching spines give different ways to get there. Gemini, Claude and GPT each write one sketch in parallel. If a family fails on a sketch, the next tries it. The run makes frame sheets, records a blind judge's prediction in `DIR/prediction.md` and lists the results in `DIR/sketches.md`.
 
-Read the summary and look at the sheets (`DIR/sheet-a.png` and likewise for b and c). For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
+Read the summary and look at the sheets (`DIR/sheet-a.png` and likewise for b and c). Before spending multi-round `film detail` compute, run the 2-second style-frame and grayscale luminance-hierarchy gate on the strongest sketch (and optionally compile the 44 ms interactive click-through check) to confirm hierarchy, flat stepped surfaces (`surface`, `surface2`, `surface3`, `ring`, `positive`), and legibility without colour:
+
+```sh
+film sheet DIR/sketch-X/film --grayscale
+"$SKILL_ROOT/../../script/film-walkthrough" DIR/sketch-X/film --out DIR/sketch-X/walkthrough.html
+```
+
+For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 
 Show **two clips per sketch**, about 10–30 seconds each. Never send three whole films. Run these commands for X = a, b and c, replacing OPEN_LENGTH, TURN_START and TURN_LENGTH with seconds for that sketch.
 
@@ -54,7 +62,7 @@ cat DIR/final/final.txt
 cat DIR/final/teach-back.md
 ```
 
-The pick supplies the spine. GPT directs and writes by default. A rewrite answering your note becomes the new baseline, including when the director cites a note in `his-notes.md` by starting a numbered item with `[His note]`. The director reviews each cut on its own. If a rewrite based on director feedback alone draws as many must-fix notes as it answered or more, the loop stops and keeps the earlier cut. The loop also stops at zero notes or after three writer rounds by default. Flag any unanswered notes at the cap. Choose roles independently with `--writer` and `--director`. Claude can write, but as director it sees only sheets and cannot do teach-back.
+The pick supplies the spine. Finals render at **60 fps** by default (pass `--fps 30` for quicker draft iterations; sketches stay at 30 fps). GPT directs and writes by default. A rewrite answering your note becomes the new baseline, including when the director cites a note in `his-notes.md` by starting a numbered item with `[His note]`. The director reviews each cut on its own. If a rewrite based on director feedback alone draws as many must-fix notes as it answered or more, the loop stops and keeps the earlier cut. The loop also stops at zero notes or after three writer rounds by default. Flag any unanswered notes at the cap. Choose roles independently with `--writer` and `--director`. Claude can write, but as director it sees only sheets and cannot do teach-back.
 
 Tell the person the film is ready and give them **the MP4 named in final.txt**. A fresh instance of the director model watches only the film and retells it in three sentences. Compare that retelling with the intended takeaway in the report. Say briefly what landed and what the viewer missed.
 

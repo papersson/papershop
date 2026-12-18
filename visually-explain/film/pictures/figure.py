@@ -61,6 +61,9 @@ SEEN = 0.3  # opacity from which two texts are both read, for findings
 STAGGER = 0.42  # seconds between peers, in top-to-bottom, left-to-right reading order
 
 
+ENTER_SCALE = 0.965  # optical-center entrance scale (TASTE 5.15: never scale(0), zero overshoot)
+
+
 @dataclass(frozen=True)
 class Overlay:
     kind: str  # "figure" or "card"
@@ -212,6 +215,9 @@ class Timeline(stage.Timeline):
             text_min=base.text_min,
             shortfalls=base.shortfalls,
             cues=self.cues,
+            fps=base.fps,
+            enters=base.enters,
+            clicks=base.clicks,
             overlays=overlays,
             events=events,
             figures=self.figures,
@@ -453,14 +459,26 @@ def _fold(
     init: float,
     t: float,
     mix: Callable[[float, float, float], float],
+    curve: Callable[[float], float] = stage.ease_in_out_cubic,
 ) -> float:
     v = init
     for t0, t1, frm, to in entries:
         if t < t0 - stage.EPS:
             break
         assert isinstance(frm, (int, float)) and isinstance(to, (int, float))
-        v = mix(float(frm), float(to), 1.0 if t >= t1 - stage.EPS else stage.ease((t - t0) / (t1 - t0)))
+        v = mix(float(frm), float(to), 1.0 if t >= t1 - stage.EPS else curve((t - t0) / (t1 - t0)))
     return v
+
+
+def _entering(entries: Sequence[TrackEntry], t: float) -> bool:
+    """True while `t` lies inside an active reveal (`frm < to`) of a `"shown"` track."""
+    active = False
+    for t0, t1, frm, to in entries:
+        if t < t0 - stage.EPS:
+            break
+        assert isinstance(frm, (int, float)) and isinstance(to, (int, float))
+        active = float(to) > float(frm) and t < t1 - stage.EPS
+    return active
 
 
 def _lerp(a: float, b: float, u: float) -> float:
@@ -483,7 +501,7 @@ def _home(fig: notation.Figure, part: str) -> stage.PosePoint:
 def _moves(fig: notation.Figure, T: dict[tuple[str, str], tuple[TrackEntry, ...]], t: float) -> dict[str, Matrix]:
     """Each moved part's absolute map at t, on its way between two places or resting in one, each place where its
     holder is at t: what has arrived goes with the place's holder until it is moved again."""
-    where = {p: _discrete_str(es, "home", t) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t + stage.EPS}
+    where = {p: _discrete_str(es, "home", t, stage.ease) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t + stage.EPS}
     moves: dict[str, Matrix] = {}
     for _ in range(2):  # holders first, then again with them
         m = notation.matrices(fig, moves)
@@ -530,9 +548,16 @@ def tracks(
             t_seed = -1e9 + idx
             out[("at", p)] = [(t_seed, t_seed, place, place)]
 
-    def add_num(key: tuple[str, str], t0: float, t1: float, to: float, start: float) -> None:
+    def add_num(
+        key: tuple[str, str],
+        t0: float,
+        t1: float,
+        to: float,
+        start: float,
+        curve: Callable[[float], float] = stage.ease_out_expo,
+    ) -> None:
         entries = out.setdefault(key, [])
-        frm = _fold(entries, start, t0, _lerp)
+        frm = _fold(entries, start, t0, _lerp, curve)
         entries.append((t0, t1, frm, to))
 
     def add_val(key: tuple[str, str], t0: float, t1: float, to: str | None, start: str | None) -> None:
@@ -563,7 +588,7 @@ def tracks(
             case Draw(parts=parts):
                 for p in parts:
                     add_num(("shown", p), e.t0, e.t1, 1.0, init.shown[p])
-                    add_num(("drawn", p), e.t0, e.t1, 1.0, init.drawn[p])
+                    add_num(("drawn", p), e.t0, e.t1, 1.0, init.drawn[p], stage.ease_in_out_cubic)
             case MoveInDiagram(part=p, to=to):  # by the place's name: where it is is worked out at each moment (_moves)
                 match to:
                     case Home():
@@ -587,7 +612,12 @@ def tracks(
     return Tracks({k: tuple(v) for k, v in out.items()}, tuple(looks), frozenset(written), declined, initial=initial)
 
 
-def _discrete_opt(entries: Sequence[TrackEntry], init: str | None, t: float) -> tuple[str | None, str | None, float]:
+def _discrete_opt(
+    entries: Sequence[TrackEntry],
+    init: str | None,
+    t: float,
+    curve: Callable[[float], float] = stage.ease_in_out_cubic,
+) -> tuple[str | None, str | None, float]:
     """(from, to, how far) of a colour's name at t."""
     frm: str | None = init
     to: str | None = init
@@ -596,13 +626,18 @@ def _discrete_opt(entries: Sequence[TrackEntry], init: str | None, t: float) -> 
         if t < t0 - stage.EPS:
             break
         assert (f is None or isinstance(f, str)) and (g is None or isinstance(g, str))
-        frm, to, u = f, g, 1.0 if t >= t1 - stage.EPS else stage.ease((t - t0) / (t1 - t0))
+        frm, to, u = f, g, 1.0 if t >= t1 - stage.EPS else curve((t - t0) / (t1 - t0))
     return frm, to, u
 
 
-def _discrete_str(entries: Sequence[TrackEntry], init: str, t: float) -> tuple[str, str, float]:
+def _discrete_str(
+    entries: Sequence[TrackEntry],
+    init: str,
+    t: float,
+    curve: Callable[[float], float] = stage.ease_in_out_cubic,
+) -> tuple[str, str, float]:
     """(from, to, how far) of a place name or text at t."""
-    frm, to, u = _discrete_opt(entries, init, t)
+    frm, to, u = _discrete_opt(entries, init, t, curve)
     assert frm is not None and to is not None
     return frm, to, u
 
@@ -618,24 +653,29 @@ class Moment:
     lit: tuple[PartName, ...]  # parts a look holds at full strength
     look: float  # how far that look is in
     order: list[str] = dataclasses.field(default_factory=list)  # the moved parts, the one moved last last
+    entering: frozenset[str] = dataclasses.field(default_factory=frozenset)  # parts mid-.show reveal
 
 
 def moment(fig: notation.Figure, tr: Tracks, t: float) -> Moment:
     init, T = (tr.initial if tr.initial is not None else notation.initial(fig)), tr.tracks
-    shown = {p: _fold(T.get(("shown", p), ()), init.shown[p], t, _lerp) for p in fig.parts}
-    level = {p: _fold(T.get(("level", p), ()), 1.0, t, _lerp) for p in fig.parts}
-    drawn = {p: _fold(T.get(("drawn", p), ()), init.drawn[p], t, _lerp) for p in fig.drawn}
+    shown = {p: _fold(T.get(("shown", p), ()), init.shown[p], t, _lerp, stage.ease_out_expo) for p in fig.parts}
+    level = {p: _fold(T.get(("level", p), ()), 1.0, t, _lerp, stage.ease_out_expo) for p in fig.parts}
+    drawn = {p: _fold(T.get(("drawn", p), ()), init.drawn[p], t, _lerp, stage.ease_in_out_cubic) for p in fig.drawn}
+    entering = frozenset(
+        p for p in fig.parts
+        if p not in fig.drawn and 0.002 < shown[p] < 0.999 and _entering(T.get(("shown", p), ()), t)
+    )
     tint = {p: _discrete_opt(e, None, t) for (prop, p), e in T.items() if prop == "tint" and t >= e[0][0] - stage.EPS}
     text = {p: _discrete_str(T.get(("text", p), ()), init.text[p], t) for p in tr.written}
     lit: tuple[PartName, ...] = ()
     look = 0.0
     for t0, t1, parts in tr.looks:
-        u = stage.ease((t - t0) / stage.FOCUS) * stage.ease((t1 - t) / stage.FOCUS) if t0 - stage.EPS <= t <= t1 + stage.EPS else 0.0
+        u = stage.ease_out_expo((t - t0) / stage.FOCUS) * stage.ease_out_expo((t1 - t) / stage.FOCUS) if t0 - stage.EPS <= t <= t1 + stage.EPS else 0.0
         if u > 0:
             lit, look = parts, u
     last = {p: max(e[0] for e in es if e[0] <= t + stage.EPS) for (prop, p), es in T.items() if prop == "at" and es[0][0] <= t + stage.EPS}
     at = {p: _discrete_str(T[("at", p)], "home", t)[1] for p in sorted(last, key=lambda p: (last[p], p))}
-    return Moment(shown, level, drawn, _moves(fig, T, t), tint, text, lit, look, notation.ranked(fig, at))
+    return Moment(shown, level, drawn, _moves(fig, T, t), tint, text, lit, look, notation.ranked(fig, at), entering)
 
 
 def colours(
@@ -727,6 +767,10 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
               if not k.startswith("data-") and k not in ("opacity", "transform", "fill", "stroke")}
         if n.tag == "text":  # each shape and text says its own colours: a group's are its children's
             at["fill"], at["stroke"] = ink[n], "none"
+            fam, sz, _, _ = notation.font_of(n)
+            tr_px = notation.tracking_for(fam, sz)
+            if abs(tr_px) > 0.05:
+                at["letter-spacing"] = _num(tr_px)
             if "id" not in at:
                 # The output path changes as siblings appear or the figure fades.
                 at = {"data-text-key": f"@{fig.id}/{fig.texts.index(n)}", **at}
@@ -743,6 +787,15 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
             parent = fig.matrix[n.parent] if n.parent is not None else notation.I
             local = notation.mul(notation.inverse(parent), notation.mul(mo.moves[pid], parent))
             tf = (_matrix(local) + " " + tf).strip()
+        if pid in mo.entering and n.tag != "text":
+            bx, by, bw, bh = notation.box_of(fig, list(n.walk()), m)
+            if bw > 0 and bh > 0:
+                s = ENTER_SCALE + (1.0 - ENTER_SCALE) * mo.shown[pid]
+                cx, cy = bx + bw / 2.0, by + bh / 2.0
+                scale_m: Matrix = (s, 0.0, 0.0, s, cx * (1.0 - s), cy * (1.0 - s))
+                parent_cur = m[n.parent] if n.parent is not None else notation.I
+                local_s = notation.mul(notation.inverse(parent_cur), notation.mul(scale_m, parent_cur))
+                tf = (_matrix(local_s) + " " + tf).strip()
         if tf:
             at["transform"] = tf
         if n.tag == "text" and mo.moves:
@@ -880,13 +933,13 @@ def _written(n: notation.Node, at: dict[str, str], text: tuple[str, str, float])
     if u >= 1 or frm == to:
         letters = [(ch, b[i], 1.0) for i, ch in enumerate(to)]
     else:
-        letters, slide = [], stage.ease((u - 0.3) / 0.7)
+        letters, slide = [], stage.ease_in_out_cubic((u - 0.3) / 0.7)
         for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, frm, to, autojunk=False).get_opcodes():
             if op == "equal":
                 letters += [(to[j1 + d], _lerp(a[i1 + d], b[j1 + d], slide), 1.0) for d in range(i2 - i1)]
             else:
-                letters += [(frm[i], a[i], 1 - stage.ease(u / (1 - GONE))) for i in range(i1, i2)]
-                letters += [(to[j], b[j], stage.ease((u - GONE) / (1 - GONE))) for j in range(j1, j2)]
+                letters += [(frm[i], a[i], 1 - stage.ease_out_expo(u / (1 - GONE))) for i in range(i1, i2)]
+                letters += [(to[j], b[j], stage.ease_out_expo((u - GONE) / (1 - GONE))) for j in range(j1, j2)]
     keep = {k: v for k, v in at.items() if k not in ("x", "y", "text-anchor", "id")} | {
         "font-family": family, "font-size": _num(size), "font-weight": str(weight), "text-anchor": "start"}
     if u >= 1 or frm == to or u <= 0:
@@ -900,9 +953,11 @@ def _written(n: notation.Node, at: dict[str, str], text: tuple[str, str, float])
 
 def _card(text: str, look: cast.Look) -> str:
     bg = f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"/>'
+    card_tr = notation.tracking_for("Geist", notation.CARD_FONT)
+    card_ls = f' letter-spacing="{_num(card_tr)}"' if abs(card_tr) > 0.05 else ""
     if "\n" not in text:
         return (f'{bg}<text x="{WIDTH / 2}" y="{_num(HEIGHT / 2 + 0.36 * notation.CARD_FONT)}" text-anchor="middle" '
-                f'font-family="Geist" font-weight="600" font-size="{notation.CARD_FONT}" fill="{look.colours["ink"]}">'
+                f'font-family="Geist" font-weight="600" font-size="{notation.CARD_FONT}"{card_ls} fill="{look.colours["ink"]}">'
                 f'{escape(text)}</text>')
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
@@ -914,9 +969,11 @@ def _card(text: str, look: cast.Look) -> str:
     parts = [bg]
     for line, sz in zip(lines, sizes):
         cy = y_cur + sz / 2.0
+        tr = notation.tracking_for("Geist", sz)
+        ls = f' letter-spacing="{_num(tr)}"' if abs(tr) > 0.05 else ""
         parts.append(
             f'<text x="{WIDTH / 2}" y="{_num(cy + 0.36 * sz)}" text-anchor="middle" '
-            f'font-family="Geist" font-weight="600" font-size="{sz}" fill="{look.colours["ink"]}">'
+            f'font-family="Geist" font-weight="600" font-size="{sz}"{ls} fill="{look.colours["ink"]}">'
             f'{escape(line)}</text>'
         )
         y_cur += sz + gap
@@ -1020,12 +1077,13 @@ def seam(
 
     def canvas(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, boxes: list[stage.Box] | None = None,
                plan: Sequence[continuity.Flight] = ()) -> str:
-        t, look = i / FPS, timeline.look
+        fps = timeline.fps
+        t, look = i / fps, timeline.look
         live = [(o, a) for o in timeline.overlays if (a := o.alpha(t)) > 0]
         veil = max((o.veil(t) for o in timeline.overlays), default=0.0)
-        held = next((round(o.hold * FPS) for o in timeline.overlays if o.hold - stage.EPS <= t < o.t0 - stage.EPS), i)  # still until covered
+        held = next((round(o.hold * fps) for o in timeline.overlays if o.hold - stage.EPS <= t < o.t0 - stage.EPS), i)  # still until covered
         if boxes is not None and veil < .999:
-            at = held / FPS
+            at = held / fps
             aim = stage.camera(timeline, at)
             views: tuple[stage.View, ...] = aim if len(aim) == 2 else (aim,)
             tall = HEIGHT / len(views)
@@ -1053,6 +1111,9 @@ def seam(
         return doc[:-len("</svg>")] + "".join(body) + "</svg>"
 
     def plan_flights(timeline: Timeline, drawings: dict[str, cast.Drawing]) -> _Plan:
+        orig_fps = timeline.fps
+        if orig_fps != FPS:
+            timeline = dataclasses.replace(timeline, fps=FPS)
         figs, trs, look = dict(timeline.figures), dict(timeline.tracks_of), timeline.look
         flights = [f for name, fig in figs.items() for f in _shows(fig, trs[name], look)]
         for j, incoming in enumerate(timeline.overlays):
@@ -1122,7 +1183,8 @@ def seam(
             flights = continuity.clear_flights(flights, picture)
             events = tuple(_reveal(e, flights) for e in timeline.events)
             if events == timeline.events:
-                return _Plan(flights, timeline)
+                display = dataclasses.replace(timeline, fps=orig_fps) if orig_fps != FPS else timeline
+                return _Plan(flights, display)
             init_map = dict(timeline.initial_states)
             revised = tuple((name, tracks(fig, events, look.quiet, initial=init_map.get(name))) for name, fig in figs.items())
             timeline = dataclasses.replace(timeline, events=events, tracks_of=revised)
@@ -1133,7 +1195,7 @@ def seam(
             return frame_fn(timeline, drawings, i)
         plan = _plan((timeline, *drawings.values()), lambda: plan_flights(timeline, drawings))
         doc = canvas(plan.display or timeline, drawings, i, plan=plan.flights)
-        painted = _paint(doc, plan.flights, timeline.look, i / FPS)
+        painted = _paint(doc, plan.flights, timeline.look, i / timeline.fps)
         # Keep the temporary keys out of the encoded SVG.
         return re.sub(r'<(text|g) data-text-key="[^"]*"', r'<\1', painted)
 
@@ -1225,6 +1287,9 @@ def _timeline(
         text_min=base.text_min,
         shortfalls=tuple(mapped_shortfalls),
         cues=tuple(cues_list),
+        fps=base.fps,
+        enters=base.enters,
+        clicks=base.clicks,
         overlays=_overlays(plain, kinds, base.sentences),
         events=events,
         figures=figs,

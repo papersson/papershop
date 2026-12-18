@@ -242,19 +242,22 @@ def still(timeline: Timeline, k: int) -> tuple[Timeline, int]:
     word or once its own changes have landed if that is later, with its rings still lit and nothing of a later
     sentence begun. Where the film gets there before the next sentence sets off, this is the film's own frame
     but for the rings; where it does not, the frame is drawn from the timeline stopped where the next begins."""
-    b, n = timeline.sentences[k][1], round(timeline.seconds * FPS)
+    fps = timeline.fps
+    b, n = timeline.sentences[k][1], round(timeline.seconds * fps)
     landed, _, started = timeline.rests[k][:3] if timeline.rests else (b, b, b)
     # A later sentence may set off before this one's last change does (its light, a newcomer's entrance, the
     # room made for it): its light is told apart by when it is reached, after these words; the rest by time.
     stop = max(min((r[1] for r in timeline.rests[k + 1:]), default=math.inf), started + 1e-3)
-    i = min(max(math.floor(b * FPS + EPS), math.ceil(landed * FPS - 1e-6)), n - 1)
+    i = min(max(math.floor(b * fps + EPS), math.ceil(landed * fps - 1e-6)), n - 1)
     return timeline.stopped(stop, b, i), i
 
 def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *,
                 matching: bool = True, keyed: bool = False) -> str:
     """Frame i as an SVG document of WIDTH x HEIGHT: the stage through the camera, or through its two
     views, one above the other, each drawing only what it shows."""
-    t, look = i / FPS, timeline.look
+    fps = timeline.fps
+    t, look = i / fps, timeline.look
+    i_30 = math.floor(t * FPS + EPS) if fps != FPS else i
     if matching:
         from .. import continuity
         active = [(a.id, s) for a in timeline.tracks for s in
@@ -294,7 +297,7 @@ def _frame_base(timeline: Timeline, drawings: dict[str, cast.Drawing], i: int, *
         is_hold = any(hs - EPS <= t <= he + EPS for hs, he in timeline.hold_spans)
         for a, box, op in here:  # taken: where parts' words already are, so others step round them
             first = len(top)
-            svg = (_code(a, t, i, box, op, look.colours, look, text_min=timeline.text_min) if a.kind == "code" else
+            svg = (_code(a, t, i_30, box, op, look.colours, look, text_min=timeline.text_min) if a.kind == "code" else
                    _member(a, t, box, op, drawings[a.member], look, boxes, top, sight, taken,
                            value_font=value_font, number_font=number_font, text_min=timeline.text_min,
                            is_hold=is_hold))

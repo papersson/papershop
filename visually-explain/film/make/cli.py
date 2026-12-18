@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from .. import basis, judge, lint, status, story, words
-from ..pictures import frames
+from ..pictures import frames, stage
 
 from .build import ValidationTimeout, inspect_film, render, sheet, still
 from .polish import qc
@@ -31,6 +31,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     m.add_argument("--audience", help="who watches and what they already know, in one sentence")
     m.add_argument("--ways", help=f"how the film leads the eye, of: {', '.join(story.WAYS)} (\"strong, underline\")")
     m.add_argument("--voice", help="narration voice: local (default), elevenlabs (spuds), elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
+    m.add_argument("--fps", type=int, choices=stage.VALID_FPS, default=stage.FPS,
+                   help="output frame rate: 30 (default for quick drafts) or 60")
     m.add_argument("--qc", action=argparse.BooleanOptionalAction, default=True,
                    help="run QC on each rendered chapter (default: on; --no-qc to skip)")
     m.add_argument("--qc-rounds", type=int, default=0,
@@ -57,10 +59,14 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     r.add_argument("--voice", help="write or change voice.txt and render with this voice: local, elevenlabs, elevenlabs:jon, elevenlabs:max, or elevenlabs:<voice id>")
     r.add_argument("--keep-speech", action="store_true",
                    help="keep the local voice's spoken sentences in kokoro_cache/ so every machine renders from the same samples")
+    r.add_argument("--fps", type=int, choices=stage.VALID_FPS,
+                   help="write or change fps.txt and render at 30 or 60 fps")
     r.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
     r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
     r.add_argument("film", type=Path)
     r.add_argument("--out", type=Path)
+    r.add_argument("--grayscale", action="store_true",
+                   help="also write a grayscale luminance-hierarchy sheet beside each colour sheet")
     r.add_argument("--basis", type=Path, help="override shared series basis folder read-only for this run")
     r = sub.add_parser("still", help="one frame at full size")
     r.add_argument("film", type=Path)
@@ -168,19 +174,31 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
                 basis.attach_basis(a.out, a.basis)
             source = a.source.read_text(errors="replace") if a.source else None
             with with_basis(a.basis):
-                await make(
-                    a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
-                    qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
-                )
+                if a.fps != stage.FPS:
+                    await make(
+                        a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
+                        qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen, fps=a.fps,
+                    )
+                else:
+                    await make(
+                        a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
+                        qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
+                    )
         elif a.command == "render":
             if a.basis is not None:
                 folder_of(a.film)
                 basis.attach_basis(a.film, a.basis)
             with with_basis(a.basis):
-                await render(a.film, a.chapter, a.voice, a.keep_speech)
+                if a.fps is not None:
+                    await render(a.film, a.chapter, a.voice, a.keep_speech, fps=a.fps)
+                else:
+                    await render(a.film, a.chapter, a.voice, a.keep_speech)
         elif a.command == "sheet":
             with with_basis(a.basis):
-                await asyncio.to_thread(sheet, a.film, a.out)
+                if a.grayscale:
+                    await asyncio.to_thread(sheet, a.film, a.out, grayscale=True)
+                else:
+                    await asyncio.to_thread(sheet, a.film, a.out)
         elif a.command == "still":
             with with_basis(a.basis):
                 await asyncio.to_thread(still, a.film, a.sentence, a.at, a.out)

@@ -4,7 +4,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +12,22 @@ from ... import cast, direction, screens, story, words
 
 
 FPS = 30
+VALID_FPS: tuple[int, ...] = (30, 60)
+FPS_FILE = "fps.txt"
+
+def read_fps(root: Path) -> int:
+    """The film folder's frame rate read from `fps.txt`, or FPS (30) when absent."""
+    path = root / FPS_FILE
+    if not path.is_file():
+        return FPS
+    raw = path.read_text(encoding="utf-8").strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        raise ValueError(f"{path}: expected 30 or 60 fps, got {raw!r}") from None
+    if val not in VALID_FPS:
+        raise ValueError(f"{path}: fps {val} is not supported (expected one of {VALID_FPS})")
+    return val
 
 WIDTH, HEIGHT = 1920, 1080
 
@@ -282,6 +298,9 @@ class Timeline:
     shortfalls: tuple[Shortfall, ...] = dataclasses.field(default=(), repr=False, compare=False)
     cues: tuple[tuple[float, ...], ...] = dataclasses.field(default=(), repr=False, compare=False)
     hold_spans: tuple[tuple[float, float], ...] = dataclasses.field(default=(), repr=False, compare=False)  # `hold` sentences (nothing held back)
+    fps: int = dataclasses.field(default=FPS, repr=False, compare=False)
+    enters: tuple[float, ...] = dataclasses.field(default=(), repr=False, compare=False)  # curated CC0 Enter key moments
+    clicks: tuple[float, ...] = dataclasses.field(default=(), repr=False, compare=False)  # curated CC0 mechanical click moments
 
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
@@ -349,6 +368,36 @@ def ease(u: float) -> float:
         return 1.0
     return u * u * u * (u * (6 * u - 15) + 10)
 
+def _cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Callable[[float], float]:
+    """Exact cubic-bezier(x1, y1, x2, y2) evaluator solved via Newton-Raphson (zero overshoot when y1,y2 in [0,1])."""
+    ax = 3.0 * x1 - 3.0 * x2 + 1.0
+    bx = 3.0 * x2 - 6.0 * x1
+    cx = 3.0 * x1
+    ay = 3.0 * y1 - 3.0 * y2 + 1.0
+    by = 3.0 * y2 - 6.0 * y1
+    cy = 3.0 * y1
+
+    def eval_curve(u: float) -> float:
+        if u <= EPS:
+            return 0.0
+        if u >= 1.0 - EPS:
+            return 1.0
+        s = u
+        for _ in range(6):
+            xs = ((ax * s + bx) * s + cx) * s - u
+            dx = (3.0 * ax * s + 2.0 * bx) * s + cx
+            if abs(dx) < 1e-6:
+                break
+            s = max(0.0, min(1.0, s - xs / dx))
+        return ((ay * s + by) * s + cy) * s
+
+    return eval_curve
+
+# Motion grammar curves (TASTE 5.15: responsive ease-out-expo for enters/exits, smooth ease-in-out-cubic for moves/morphs).
+ease_out_expo = _cubic_bezier(0.19, 1.0, 0.22, 1.0)
+ease_in_out_cubic = _cubic_bezier(0.645, 0.045, 0.355, 1.0)
+ease_drawer = _cubic_bezier(0.25, 1.0, 0.5, 1.0)
+
 def _window(t: float, t0: float, t1: float) -> float:
     """1 between t0 and t1, easing in and out over FADE at each end."""
     return ease((t - t0) / FADE) * ease((t1 - t) / FADE)
@@ -401,7 +450,8 @@ def _stopped(tl: Timeline, stop: float, b: float, i: int) -> Timeline:
     ends at `b` stay lit. Typing that runs past `stop` is the sentence's own, finished by frame `i`."""
     on = lambda t: t < stop - 1e-6
     never = lambda t: t if on(t) else math.inf
-    f = max(math.ceil(stop * FPS - 1e-6), i + 1) if stop < math.inf else math.inf
+    i_30 = math.floor(i * FPS / tl.fps + EPS) if tl.fps != FPS else i
+    f = max(math.ceil(stop * FPS - 1e-6), i_30 + 1) if stop < math.inf else math.inf
     tracks = tuple(dataclasses.replace(
         # A longer journey toward a later cue may start inside this sentence's
         # rest. Its arrival belongs to that later sentence, not this still.

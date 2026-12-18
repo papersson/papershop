@@ -47,6 +47,7 @@ from .session import (
     _first,
     _ready_drawings,
     folder_floor,
+    folder_fps,
     folder_of,
     folder_voice,
     given_up,
@@ -70,13 +71,17 @@ async def make(
     qc: bool = False,
     qc_rounds: int = 0,
     listen: bool = False,
+    *,
+    fps: int = stage.FPS,
 ) -> None:
     ways_ = ways_of(ways)  # before any writer is asked: a typo costs nothing
     voice_ = voice_of(voice)
+    if fps not in stage.VALID_FPS:
+        raise SystemExit(f"film: --fps must be one of {', '.join(map(str, stage.VALID_FPS))}, got {fps}")
     run_qc, agy_bin = _validate_qc_args(qc, qc_rounds, listen)
     warm(voice_)
     with frames.pin_tools():
-        film, loop = Film(out, voice_, command="make", text_min=stage.FLOOR), asyncio.get_running_loop()
+        film, loop = Film(out, voice_, command="make", text_min=stage.FLOOR, fps=fps), asyncio.get_running_loop()
         try:
             folder.clear_all_refused(film.f.root)
             # What was asked, kept as written: render holds the film to it, and a polisher checks facts against the source
@@ -129,6 +134,10 @@ async def make(
                 film.plan = dataclasses.replace(film.plan, ways=ways_)
             film.f.write("plan.txt", text)
             film.f.write(stage.FLOOR_FILE, f"{stage.FLOOR}\n")
+            if fps != stage.FPS:
+                film.f.write(stage.FPS_FILE, f"{fps}\n")
+            else:
+                (film.f / stage.FPS_FILE).unlink(missing_ok=True)
             for f in film.plan.figures.values():  # a figure's drawing is kept beside the cast's, as it was given
                 film.f.write(f"cast/{f.id}.svg", f.source)
             for m in film.plan.cast.values():
@@ -393,9 +402,10 @@ async def redo(
     folder_of(root)  # no folder: one line, before a writer is started
     voice_ = folder_voice(root)
     floor = folder_floor(root)
+    fps = folder_fps(root)
     warm(voice_)
     with frames.pin_tools():
-        film = Film(root, voice_, command="redo", text_min=floor)
+        film = Film(root, voice_, command="redo", text_min=floor, fps=fps)
         try:
             plan = film.plan = film.f.plan(text_min=floor)
             if not 1 <= n <= len(plan.heads):

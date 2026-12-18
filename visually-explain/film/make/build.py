@@ -54,6 +54,7 @@ from .session import (
     _first,
     _resolved,
     folder_floor,
+    folder_fps,
     folder_of,
     folder_voice,
     from_disk,
@@ -695,6 +696,7 @@ def _pic_input_digests(
     sizes: dict[str, dict[str, object]],
     text_min: int = stage.TEXT_MIN,
     *,
+    fps: int = stage.FPS,
     figure_states: Mapping[str, figure.State] | None = None,
 ) -> tuple[list[object], dict[str, str]]:
     """Return (ordered key payload, named input digests) for chapter picture caching and invalidation reasons."""
@@ -752,6 +754,9 @@ def _pic_input_digests(
     if text_min != stage.TEXT_MIN and (drawing_digests or code_blocks or figure_sources):
         digests["text_min"] = _hash_part(text_min)
         payload.append(text_min)
+    if fps != stage.FPS:
+        digests["fps"] = _hash_part(fps)
+        payload.append(["fps", fps])
     return payload, digests
 
 def _sound_input_digests(
@@ -822,6 +827,7 @@ async def _build_frames(
             "keys": list(tl.keys),
             "chapter": n,
             "inputs": pic_inputs,
+            **({"fps": tl.fps} if tl.fps != stage.FPS else {}),
             **({"pieces": piece_keys} if piece_keys is not None else {}),
             "sentences": [
                 {"text": s.text, "start": a, "end": b, "introduces": list(s.introduces)}
@@ -836,7 +842,11 @@ async def _build_frames(
         }
 
     if _accepts_kw(frames.render, "piece_cache"):
-        env_key = frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
+        env_key = (
+            frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest(), fps=tl.fps)
+            if tl.fps != stage.FPS
+            else frames.piece_env_key(folder.code_for(*folder.SEGMENT_CODE), folder.fonts_digest())
+        )
         async with film.cores:
             piece_keys, rendered_ranges = await asyncio.to_thread(
                 frames.render_pieces, tl, drawings, film.f.cache / "segments", env_key,
@@ -923,7 +933,8 @@ async def _produce_chapter(
 
     while True:
         pic_key_parts, pic_inputs = _pic_input_digests(
-            plan, n, ch, got, spoken, look, sizes, film.text_min, figure_states=figure_states,
+            plan, n, ch, got, spoken, look, sizes, film.text_min,
+            fps=film.fps, figure_states=figure_states,
         )
         k_pic = folder.key(*pic_key_parts)
         pic_entry = film.f.cached_frames(k_pic)
@@ -937,7 +948,9 @@ async def _produce_chapter(
                 "piece_keys": list(meta.get("pieces", ())) if isinstance(meta.get("pieces"), list) else [],
             }
             film.chapter_shortfalls[n] = _parse_meta_shortfalls(meta.get("shortfalls"))
-            seconds = meta.get("seconds", meta["frames"] / frames.FPS)
+            raw_meta_fps = meta.get("fps")
+            meta_fps = raw_meta_fps if isinstance(raw_meta_fps, int) and not isinstance(raw_meta_fps, bool) else frames.FPS
+            seconds = meta.get("seconds", meta["frames"] / meta_fps)
             sentences = tuple((s["start"], s["end"]) for s in meta["sentences"])
             keys = tuple(meta["keys"])
             k_snd = sound_key(seconds, sentences, keys, spoken)
@@ -975,18 +988,20 @@ async def _produce_chapter(
 
             def _run_stage() -> stage.Timeline:
                 if is_placeholder:
-                    return _placeholder_card_timeline(ch.cards[0][1], look, film.text_min)
-                return _stage_call(
-                    ch,
-                    plan,
-                    drawings,
-                    spoken,
-                    look,
-                    film.every if (film.every and plan.screens) else (),
-                    film.text_min,
-                    allow_shortfall=True,
-                    figure_states=figure_states,
-                )
+                    tl_out: stage.Timeline = _placeholder_card_timeline(ch.cards[0][1], look, film.text_min)
+                else:
+                    tl_out = _stage_call(
+                        ch,
+                        plan,
+                        drawings,
+                        spoken,
+                        look,
+                        film.every if (film.every and plan.screens) else (),
+                        film.text_min,
+                        allow_shortfall=True,
+                        figure_states=figure_states,
+                    )
+                return dataclasses.replace(tl_out, fps=film.fps) if film.fps != stage.FPS else tl_out
 
             if record_steps:
                 t_stage_run = film.start_step(
@@ -1067,10 +1082,17 @@ async def _produce_chapter(
             pic_meta = film.f.frames_meta(pic_entry)
             assert pic_meta is not None
             n_frames = pic_meta["frames"]
+            raw_fps = pic_meta.get("fps", frames.FPS)
+            pic_fps = raw_fps if isinstance(raw_fps, int) and not isinstance(raw_fps, bool) else frames.FPS
             vids = film.f.chapter_videos(ref, n=n, prefer_chapter_file=False)
-            join_kw = {"frame_counts": [n_frames]} if _accepts_kw(frames.join, "frame_counts") else {}
             chapter_arg: list[Path | list[Path]] = list(vids) if (len(vids) == 1 and (pic_entry / "pic.mp4").is_file()) else [vids]
-            frames.join(chapter_arg, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", **join_kw)
+            if _accepts_kw(frames.join, "frame_counts"):
+                if pic_fps != frames.FPS and _accepts_kw(frames.join, "fps"):
+                    frames.join(chapter_arg, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", frame_counts=[n_frames], fps=pic_fps)
+                else:
+                    frames.join(chapter_arg, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4", frame_counts=[n_frames])
+            else:
+                frames.join(chapter_arg, [sound_entry / "sound.aac"], film.f / f"ch{n}.mp4")
             frames.verify_pinned_tools()
             film.f.made(n, ref)
 
@@ -1480,7 +1502,14 @@ async def _load_chapters_into_film(film: Film) -> list[tuple[story.Chapter, fold
         ))
     )
 
-async def render(root: Path, only: int | None = None, voice: str | None = None, keep_speech: bool = False) -> None:
+async def render(
+    root: Path,
+    only: int | None = None,
+    voice: str | None = None,
+    keep_speech: bool = False,
+    *,
+    fps: int | None = None,
+) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
     not change keeps its voice, and a chapter that did not change its file. With `--voice`, writes or
     updates voice.txt for the film and renders with that voice. With `--keep-speech`, writes the local
@@ -1492,12 +1521,20 @@ async def render(root: Path, only: int | None = None, voice: str | None = None, 
             raise SystemExit("film: cannot change voice with --chapter; render the whole film without --chapter")
     else:
         voice_ = folder_voice(root)
+    if fps is not None:
+        if fps not in stage.VALID_FPS:
+            raise SystemExit(f"film: --fps must be one of {', '.join(map(str, stage.VALID_FPS))}, got {fps}")
+        if only is not None and fps != folder_fps(root):
+            raise SystemExit("film: cannot change fps with --chapter; render the whole film without --chapter")
+        fps_ = fps
+    else:
+        fps_ = folder_fps(root)
     if keep_speech and not voice_.is_local:
         raise SystemExit("film: --keep-speech is for the local voice; ElevenLabs speech is already kept in elevenlabs_cache/")
     floor = folder_floor(root)
     plan, chapters, drawn = from_disk(f, only, held=True, text_min=floor)
     with frames.pin_tools():
-        film = Film(root, voice_, f=f, text_min=floor, keep_speech=keep_speech)
+        film = Film(root, voice_, f=f, text_min=floor, keep_speech=keep_speech, fps=fps_)
         try:
             film.plan, film.look = plan, cast.look(plan)
             all_chapters = from_disk(film.f, text_min=floor)[1] if only is not None else chapters
@@ -1520,6 +1557,12 @@ async def render(root: Path, only: int | None = None, voice: str | None = None, 
             if voice is not None and only is None:
                 frames.verify_pinned_tools()
                 film.f.write("voice.txt", voice_.format() + "\n")
+            if fps is not None and only is None:
+                frames.verify_pinned_tools()
+                if fps_ != stage.FPS:
+                    film.f.write(stage.FPS_FILE, f"{fps_}\n")
+                else:
+                    (film.f / stage.FPS_FILE).unlink(missing_ok=True)
             if only is not None:
                 frames.verify_pinned_tools()
                 say(f"chapter {film.f / f'ch{only}.mp4'}")
@@ -1594,14 +1637,16 @@ def staged(
             out.append((ch, tl_plain, d))
         return out
 
-def sheet(root: Path, out: Path | None) -> None:
+def sheet(root: Path, out: Path | None, *, grayscale: bool = False) -> None:
     """One numbered still per sentence (stage.still), frames.SHEET to a sheet, as NAME-1.png, NAME-2.png…;
-    pages an earlier, longer film left under that name are taken away: only pages this command wrote, as it
+    with `grayscale=True`, also writes luminance-hierarchy sheets as NAME-gray-1.png… beside them.
+    Pages an earlier, longer film left under that name are taken away: only pages this command wrote, as it
     wrote them (the film's .cache/sheets.json keeps each page's path and digest)."""
     tiles = [(ch.n, tl, d, k, s) for ch, tl, d in staged(root) for k, s in enumerate(ch.sentences)]
     out = output(out or root / "sheet.png")
     pages = [tiles[i:i + frames.SHEET] for i in range(0, len(tiles), frames.SHEET)]
     page = lambda p: out.with_name(f"{out.stem}-{p}{out.suffix}")
+    gray_page = lambda p: out.with_name(f"{out.stem}-gray-{p}{out.suffix}")
     record = root / ".cache" / "sheets.json"
     try:
         wrote = json.loads(record.read_text())
@@ -1610,9 +1655,14 @@ def sheet(root: Path, out: Path | None) -> None:
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     for p, tiles_ in enumerate(pages):
         first = p * frames.SHEET + 1
-        frames.sheet([stage.frame(s, d, i) for _, tl, d, k, _ in tiles_ for s, i in [stage.still(tl, k)]], first, page(p + 1))
+        svgs = [stage.frame(s, d, i) for _, tl, d, k, _ in tiles_ for s, i in [stage.still(tl, k)]]
+        frames.sheet(svgs, first, page(p + 1))
         wrote[str(page(p + 1).resolve())] = digest(page(p + 1))
         say(f"sheet {page(p + 1)} sentences {first}-{first + len(tiles_) - 1}")
+        if grayscale:
+            frames.sheet(svgs, first, gray_page(p + 1), grayscale=True)
+            wrote[str(gray_page(p + 1).resolve())] = digest(gray_page(p + 1))
+            say(f"sheet {gray_page(p + 1)} sentences {first}-{first + len(tiles_) - 1} (grayscale)")
         for j, (n, _, _, k, s) in enumerate(tiles_):
             say(f"  {first + j} {f'(chapter {n} begins) ' if k == 0 else ''}{s.text}")
     p = len(pages) + 1
@@ -1621,6 +1671,11 @@ def sheet(root: Path, out: Path | None) -> None:
         if wrote.get(key) == digest(page(p)):
             page(p).unlink()
         wrote.pop(key, None)
+        if gray_page(p).is_file():
+            gkey = str(gray_page(p).resolve())
+            if wrote.get(gkey) == digest(gray_page(p)):
+                gray_page(p).unlink()
+            wrote.pop(gkey, None)
         p += 1
     folder.put(record, json.dumps(wrote, indent=1))
 
@@ -1683,6 +1738,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
     f = folder_of(root)
     voice = folder_voice(root)
     floor = folder_floor(root)
+    fps = folder_fps(root)
     plan, chapters, drawn = from_disk(f, only, compile_drawings=False, text_min=floor)
     if only is not None and (plan.screens or plan.figures):
         all_chapters = from_disk(f, None, compile_drawings=False, text_min=floor)[1]
@@ -1720,7 +1776,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
         if ref is None:
             raise refused(f"chapter {n} is not built (ch{n}.mp4 or cache entry missing); run: film render {root}")
 
-        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes, floor, figure_states=carried.get(n))
+        _, pic_inputs = _pic_input_digests(plan, n, ch, got, said, look, sizes, floor, fps=fps, figure_states=carried.get(n))
         pic_meta = f.frames_meta(ref.pic)
         if pic_meta is None:
             raise refused(f"chapter {n} is missing cached metadata; run: film render {root}")
@@ -1738,6 +1794,8 @@ def inspect_film(root: Path, only: int | None = None) -> None:
                 allow_shortfall=True, figure_states=carried.get(n),
             )
         )
+        if fps != stage.FPS:
+            tl = dataclasses.replace(tl, fps=fps)
         snd_inputs = _sound_input_digests(tl.seconds, tl.sentences, tl.keys, said)
         snd_meta = json.loads((ref.sound / "meta.json").read_text())
         if diff := _input_diff(snd_meta.get("inputs"), snd_inputs, {"ffmpeg"}):

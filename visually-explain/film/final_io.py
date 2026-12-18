@@ -375,8 +375,8 @@ def copy_reference(folder: Path, subject: str, examples: Sequence[Path]) -> tupl
     return "\n".join(docs), "\n".join(ex_lines) if ex_lines else "- (none)"
 
 
-def prepare_film_dir(film_dir: Path, card: PremiseCard) -> None:
-    """Enforce 48 px floor, local voice, and request/audience files before lint or render."""
+def prepare_film_dir(film_dir: Path, card: PremiseCard, *, fps: int = 30) -> None:
+    """Enforce 48 px floor, frame rate, local voice, and request/audience files before lint or render."""
     if not is_real_dir(film_dir):
         return
     # Remove any model-written voice.txt so lint and render use the local voice (no paid service).
@@ -384,6 +384,10 @@ def prepare_film_dir(film_dir: Path, card: PremiseCard) -> None:
     floor_path = film_dir / "floor.txt"
     remove_path(floor_path)
     floor_path.write_text("48\n", encoding="utf-8")
+    fps_path = film_dir / "fps.txt"
+    remove_path(fps_path)
+    if fps != 30:
+        fps_path.write_text(f"{fps}\n", encoding="utf-8")
     for name, val in (("request.txt", card.subject), ("audience.txt", card.audience)):
         target = film_dir / name
         if not is_real_file(target):

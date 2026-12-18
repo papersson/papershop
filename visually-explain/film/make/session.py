@@ -282,6 +282,7 @@ class Film:
         text_min: int = stage.TEXT_MIN,
         keep_speech: bool = False,
         *,
+        fps: int = stage.FPS,
         basis_dir: Path | None = None,
     ) -> None:
         explicit = basis_dir if basis_dir is not None else _EXPLICIT_BASIS.get()
@@ -302,6 +303,7 @@ class Film:
         self._step_names: dict[object, str] = {}
         self.command: folder.Command | None = command
         self.text_min: int = text_min
+        self.fps: int = fps
         self.speaker, self.voice = Speaker(self.f, voice, keep_speech=keep_speech, resolved_basis=self.basis), voice
         self.plan: story.Plan | None = None
         self.look: cast.Look | None = None
@@ -680,6 +682,12 @@ def folder_voice(root: Path) -> words.VoiceConfig:
 def folder_floor(root: Path) -> int:
     try:
         return stage.read_floor(root)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"film: {e}") from None
+
+def folder_fps(root: Path) -> int:
+    try:
+        return stage.read_fps(root)
     except (OSError, ValueError) as e:
         raise SystemExit(f"film: {e}") from None
 
