@@ -20,6 +20,7 @@ from ..direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
@@ -155,6 +156,7 @@ def _example_target(ref: _SentRef, samples: Sequence[float]) -> tuple[str, bool]
                 | MoveInDiagram()
                 | Tint()
                 | Write()
+                | SceneCue()
             ):
                 pass
             case _ as never:

@@ -26,6 +26,7 @@ from ..direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Target,
     Tint,
@@ -412,6 +413,8 @@ def change_of(c: Direction) -> Direction:
             return LightInDiagram(diagram, tuple(sorted(parts)), cue=None, slow=slow)
         case Draw(diagram=diagram, parts=parts, slow=slow):
             return Draw(diagram, tuple(sorted(parts)), cue=None, slow=slow)
+        case SceneCue(diagram=diagram, names=names):
+            return SceneCue(diagram, tuple(sorted(names)), cue=None)
         case (
             Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
             | MoveInDiagram() | Tint() | Write()
@@ -470,6 +473,8 @@ def shown(c: Direction) -> str:
             return f"{diagram}.tint {part} ({colour})"
         case Write(diagram=diagram, part=part, text=text):
             return f"{diagram}.write {part} ({text})"
+        case SceneCue(diagram=diagram, names=names):
+            return f"{diagram}.cue {','.join(names)}"
         case _ as never:
             assert_never(never)
 

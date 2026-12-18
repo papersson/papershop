@@ -156,6 +156,7 @@ def _beats(chapter: story.Chapter) -> tuple[list[str], dict[str, set[int]]]:
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -194,6 +195,7 @@ def _grow(changes: Sequence[direction.Direction], plan: story.Plan, drawings: di
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+                | direction.SceneCue()
             ):
                 pass
             case _ as never:
@@ -471,6 +473,7 @@ def timeline_faults(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -877,6 +880,7 @@ def direction_landing(
             | direction.MoveInDiagram()
             | direction.Tint()
             | direction.Write()
+                | direction.SceneCue()
         ):
             return None
         case _ as never:
@@ -931,6 +935,7 @@ def _stage_base(
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+                | direction.SceneCue()
             ):
                 t0 = t
             case _ as never:
@@ -988,6 +993,7 @@ def _stage_base(
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+                | direction.SceneCue()
             ):
                 pass
             case _ as never:
@@ -1026,6 +1032,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -1155,6 +1162,7 @@ def _stage_base(
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+                | direction.SceneCue()
             ):
                 pass
             case _ as never:
@@ -1315,6 +1323,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -1351,6 +1360,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -1637,6 +1647,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -1710,6 +1721,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -2162,6 +2174,7 @@ def _stage_base(
                         | direction.MoveInDiagram()
                         | direction.Tint()
                         | direction.Write()
+                | direction.SceneCue()
                     ):
                         return False
                     case _ as never:
@@ -2447,6 +2460,7 @@ def _stage_base(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     done = t1
                     label = ""
@@ -2506,6 +2520,7 @@ def _stage_base(
                             | direction.MoveInDiagram()
                             | direction.Tint()
                             | direction.Write()
+                | direction.SceneCue()
                         ):
                             pass
                         case _ as never:

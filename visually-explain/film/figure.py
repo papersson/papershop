@@ -18,7 +18,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import NoReturn, assert_never, overload
+from typing import TYPE_CHECKING, NoReturn, assert_never, overload
 from xml.parsers import expat
 
 from . import cast, direction, icons, screens, story
@@ -42,11 +42,15 @@ from .direction import (
     PartName,
     PlaceName,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
     Write,
 )
+
+if TYPE_CHECKING:
+    from .scene import Scene
 
 W, H = 1920, 1080
 VERBS = ("show", "hide", "quiet", "look", "draw", "move", "tint", "write")
@@ -65,6 +69,8 @@ CARD_FONT = 80  # px of a card's one line, Geist SemiBold: twice the value pills
 CARD_WIDTH = 0.88 * W  # the safe width (stage.SAFE): a card's line fits inside it, or is refused
 CARD_WORDS = 8  # a card is a heading, not a sentence: read in two seconds without a voice
 META_FLOOR = 28  # px at 1080p for secondary/muted annotations in modern 48 px figures (restores ~2x hierarchy)
+UI_META_FLOOR = 20  # px at 1080p for quiet metadata/eyebrows on calibrated matte UI surfaces
+UI_LABEL_FLOOR = 26  # px at 1080p for row/body labels on calibrated matte UI surfaces (hero >= 44 px)
 CONTACT_SOUNDS = frozenset({"click", "enter"})
 
 # Every element a drawing may hold, and every attribute on it. Shapes take the presentation attributes the
@@ -219,10 +225,29 @@ class Figure:
     on_paper: frozenset[Node] = frozenset()  # texts drawn on no shape: set in the look's colour for their role
     stand_ins: frozenset[str] = frozenset()  # parts not drawn yet (stubbed): never named to a writer as the figure's
     sounds: dict[str, str] = field(default_factory=dict)  # part id -> "click" | "enter" (curated CC0 contact sound)
+    scene: Scene | None = None  # procedural Python scene (`cast/<id>.py`), when backed by code instead of static SVG
 
     def part_of(self, node: Node) -> str | None:
         """The innermost part a node is in, itself if it is one."""
         return next((pid for n in [node, *node.ancestors()] if (pid := n.get("id")) is not None and pid in self.parts), None)
+
+
+def from_scene(sc: Scene) -> Figure:
+    """Wrap a validated procedural Python `scene.Scene` as a `Figure` for plan, chapter, and stage integration."""
+    root = Node("svg", {"viewBox": f"0 0 {W} {H}", "width": str(W), "height": str(H)}, 1)
+    return Figure(
+        id=sc.id,
+        stands_for=sc.stands_for,
+        source=sc.source,
+        root=root,
+        parts={},
+        places={},
+        drawn={},
+        hidden=(),
+        texts=(),
+        painted=(),
+        scene=sc,
+    )
 
 
 def refuse(fid: str, line: int, id: str, why: str) -> NoReturn:
@@ -497,12 +522,19 @@ def _expand_icons(root: Node, fid: str, faults: list[story.Refusal]) -> None:
             faults.append(r)
 
 
-def _text_floor(n: Node, floor: int) -> int:
-    """Primary figure text holds `floor` (48 px); secondary `fill="muted"` or `data-role="meta"`
-    annotations in modern 48 px figures may step down to META_FLOOR (28 px) for typographic hierarchy."""
+def _text_floor(n: Node, floor: int, *, matte: bool = False) -> int:
+    """Text floor per role:
+    - On `matte` at 48 px floor: precision UI scale (`UI_META_FLOOR = 20` for muted/meta, `UI_LABEL_FLOOR = 26` for primary labels).
+    - On other looks at 48 px floor: `META_FLOOR = 28` for muted/meta, `floor` (48) for primary text.
+    - Below 48 px floor (legacy 34 px): uniform `floor`.
+    """
     from .pictures import stage
-    if floor >= stage.FLOOR and (n.inherited("fill", "ink") == "muted" or n.get("data-role") == "meta"):
-        return META_FLOOR
+    if floor >= stage.FLOOR:
+        is_meta = n.inherited("fill", "ink") == "muted" or n.get("data-role") == "meta"
+        if matte:
+            return UI_META_FLOOR if is_meta else UI_LABEL_FLOOR
+        if is_meta:
+            return META_FLOOR
     return floor
 
 
@@ -557,9 +589,10 @@ def parse(
     fig.on_paper = frozenset(n for n in texts if not any(  # on no shape as drawn, whatever later shows it
         s.tag != "text" and filled(s) and _cover(fig, s, fig.matrix, ink_box(n, fig.matrix[n])) for s in order[:order.index(n)]))
     floor = stage.TEXT_MIN if text_min is None else text_min
+    is_matte = look is not None and look.manner == "matte"
     for n in texts:  # wherever a text ends up, it is drawn at its own size or larger, in the frame
         (x, y, w, h), px = text_box(n, matrix[n])
-        n_floor = _text_floor(n, floor)
+        n_floor = _text_floor(n, floor, matte=is_matte)
         if px < n_floor - 1e-6:
             tail = ", and read well from 48" if n_floor < 48 and floor < 48 else ""
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} is set at {_px(px)} px; words on "
@@ -891,6 +924,8 @@ def apply(fig: Figure, st: State, d: Direction) -> State:
             return replace(st, tint={**st.tint, part: colour})
         case Write(part=part, text=text):
             return replace(st, text={**st.text, part: text})
+        case SceneCue():
+            return st
         case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
             return st
         case _ as never:
@@ -999,10 +1034,11 @@ def _type_problems(
     boxes: dict[Node, Box] = {}
     order = [s for s in paint_order(fig, moved) if seen[s] > 0.01]
     texts = [n for n in order if n.tag == "text"]
+    is_matte = look is not None and look.manner == "matte"
     for n in texts:
         (x, y, w, h), px = text_box(n, m[n], words[n])
         boxes[n], pts, name = (x, y, w, h), ink_box(n, m[n], words[n]), _name(n, words[n])
-        n_floor = _text_floor(n, text_floor)
+        n_floor = _text_floor(n, text_floor, matte=is_matte)
         if px < n_floor - 1e-6:
             out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {n_floor} px: give its place more room"))
         if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
@@ -1157,6 +1193,19 @@ def change(body: str, fig: Figure, word: direction.Cue, fail: Callable[[str, str
     body = body.removesuffix(" " + SLOW).strip()
     m = re.fullmatch(rf"{re.escape(fig.id)}\.(\w+)(?: (.*))?", body)
     verb, rest = (m[1], (m[2] or "").strip()) if m else ("", "")
+    diagram = DiagramId(fig.id)
+    if fig.scene is not None:
+        if verb != "cue" or slow:
+            fail("no_form", f"{fig.id} is a procedural scene (cast/{fig.id}.py); emit cues with `{fig.id}.cue name [@word]`")
+        raw_names = [p.strip() for p in rest.split(",") if p.strip()]
+        if not raw_names or len(set(raw_names)) != len(raw_names):
+            fail("wrong_arguments", f"{fig.id}.cue names one or more lower_snake cues, each once: `{fig.id}.cue wall_drop @wall`")
+        for cname in raw_names:
+            if not re.fullmatch(story.NAME, cname):
+                fail("malformed_name", f"cue name {cname!r} must be lower_snake")
+            if fig.scene.cues and cname not in fig.scene.cues:
+                fail("unknown_part", f"{fig.id} has no cue {cname!r}; its cues are {', '.join(sorted(fig.scene.cues))}")
+        return SceneCue(diagram, tuple(PartName(p) for p in raw_names), cue=word)
     form = {"show": "fig.show a, b", "hide": "fig.hide a", "quiet": "fig.quiet a", "look": "fig.look a, b",
             "draw": "fig.draw line", "move": "fig.move part -> place (or -> home)", "tint": "fig.tint part accent",
             "write": "fig.write text (its new words)"}
@@ -1174,7 +1223,6 @@ def change(body: str, fig: Figure, word: direction.Cue, fail: Callable[[str, str
         fail("unknown_part", f"{fig.id} has no part {p!r}" + (f" (did you mean {', '.join(near)}?)" if near else "") +
              f"; its parts are {', '.join(old[:24])}{'…' if len(old) > 24 else ''}")
 
-    diagram = DiagramId(fig.id)
     if verb in ("show", "hide", "quiet", "look"):
         ps = [known(p) for p in parts_of(rest)]
         if not ps or len(set(ps)) != len(ps):
@@ -1423,7 +1471,8 @@ def _diagram_of(d: Direction) -> str | None:
     match d:
         case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
               | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
-              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)
+              | SceneCue(diagram=diagram)):
             return diagram
         case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
             return None
@@ -1489,7 +1538,7 @@ def state_payload(st: State) -> dict[str, object]:
 def _in_diagram(d: Direction) -> bool:
     """Whether a direction acts inside a diagram."""
     match d:
-        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
             return True
         case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
             return False
@@ -1503,7 +1552,7 @@ def _tinted_colour(d: Direction) -> Colour | None:
         case Tint(colour=colour):
             return colour
         case (Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
-              | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Write()):
+              | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Write() | SceneCue()):
             return None
         case _ as never:
             assert_never(never)
@@ -1545,6 +1594,8 @@ def check_chapter(
         if not fid or fid in skip_figures:
             continue
         fig = plan.figures[fid]
+        if fig.scene is not None:
+            continue
         st = states.get(fid) or initial(fig)
         ks = [k for k, s in enumerate(sentences) if s.beat == b]
         if not ks:

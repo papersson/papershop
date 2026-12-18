@@ -32,6 +32,7 @@ from ..direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Target,
     Tint,
@@ -95,7 +96,7 @@ def window_sizes(plan: story.Plan, changes: Iterable[Direction]) -> dict[str, di
                         pointed.setdefault(part, []).append(value)
                 case (
                     Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
-                    | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+                    | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -110,7 +111,7 @@ def _is_type(d: Direction) -> bool:
             return True
         case (
             Pose() | Light() | Move() | Link() | Exit() | Mark() | Hold()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return False
         case _ as never:
@@ -122,7 +123,7 @@ def _is_hold(d: Direction) -> bool:
             return True
         case (
             Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return False
         case _ as never:
@@ -180,6 +181,8 @@ def _direction_key(d: Direction) -> list[object]:
             return ["tint", diagram, part, colour, cue, slow]
         case Write(diagram=diagram, part=part, text=text, cue=cue, slow=slow):
             return ["write", diagram, part, text, cue, slow]
+        case SceneCue(diagram=diagram, names=names, cue=cue):
+            return ["scene_cue", diagram, list(names), cue]
         case _ as never:
             assert_never(never)
 
@@ -749,6 +752,10 @@ def _pic_input_digests(
         icons_h = folder.code_for("icons.py")
         digests["icons"] = icons_h
         payload.append(["icons", icons_h])
+        if any(plan.figures[spec[0]].scene is not None for spec in figure_sources):
+            scene_h = folder.code_for("scene.py", "ui.py")
+            digests["scene_code"] = scene_h
+            payload.append(["scene_code", scene_h])
         if figure_states is not None:
             used_figs = {spec[0] for spec in figure_sources}
             carried_payload: list[object] = [

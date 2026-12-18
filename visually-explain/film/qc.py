@@ -45,6 +45,7 @@ from .direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
@@ -210,7 +211,7 @@ def _fallback_cue_landing(
             return stage.direction_landing(
                 d, t_cue, t_cue, typed_done=max(t_cue + stage.POSE, t_end - stage.TYPE_SLACK),
             )
-        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+        case Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
             return pic_figure.diagram_landing(d, t_cue)
         case _ as never:
             assert_never(never)

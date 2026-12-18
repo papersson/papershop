@@ -508,6 +508,8 @@ _WHERE_MODULE_MAP: dict[str, str] = {
     "judge": "film.judge",
     "taste": "film.taste",
     "direction": "film.direction",
+    "scene": "film.scene",
+    "ui": "film.ui",
 }
 _BACKTICK_RE: re.Pattern[str] = re.compile(r"`([^`]+)`")
 _TEST_REF_RE: re.Pattern[str] = re.compile(r"^(test_[a-z0-9_]+\.py)::([A-Za-z_][A-Za-z0-9_]*)$")
@@ -551,7 +553,7 @@ def _check_where_references(where: str, rid: str) -> list[str]:
                 errors.append(f"rule {rid}: missing test {test_file}::{test_name}")
             continue
 
-        if token in ("pictures/figure.py", "pictures/continuity.py"):
+        if token in ("pictures/figure.py", "pictures/continuity.py", "scene.py", "ui.py"):
             if not (ROOT / "film" / token).is_file():
                 errors.append(f"rule {rid}: missing film/{token}")
             continue

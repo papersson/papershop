@@ -23,7 +23,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
-from .. import cast, figure as notation, screens, story, words
+from .. import cast, figure as notation, scene as scene_mod, screens, story, words
 from ..direction import (
     Dim,
     Direction,
@@ -41,6 +41,7 @@ from ..direction import (
     MoveInDiagram,
     PartName,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
@@ -110,6 +111,8 @@ def event_parts(d: InDiagram) -> tuple[PartName, ...]:
             return (part, *(p for p, _ in peers))
         case Tint(part=part) | Write(part=part):
             return (part,)
+        case SceneCue(names=names):
+            return names
         case _ as never:
             assert_never(never)
 
@@ -118,7 +121,7 @@ def _extend_light(e: Event, b: float) -> Event:
     match e.direction:
         case LightInDiagram():
             return dataclasses.replace(e, t1=math.inf) if e.t1 > b else e
-        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
             return e
         case _ as never:
             assert_never(never)
@@ -128,7 +131,7 @@ def _event_done(e: Event) -> float:
     match e.direction:
         case LightInDiagram():
             return e.t0 + stage.FOCUS
-        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
             return e.t1
         case _ as never:
             assert_never(never)
@@ -153,6 +156,8 @@ def diagram_landing(c: InDiagram, t_cue: float) -> float:
             return t_cue + stage.POSE * (SLOW if slow else 1.0)
         case Write(slow=slow):
             return t_cue + WRITE * (SLOW if slow else 1.0)
+        case SceneCue():
+            return t_cue
         case _ as never:
             assert_never(never)
 
@@ -182,6 +187,8 @@ def _event_label(e: Event) -> str:
             return f"{fig}.tint {part} ({colour})"
         case Write(diagram=fig, part=part, text=text):
             return f"{fig}.write {part} ({text})"
+        case SceneCue(diagram=fig, names=names):
+            return f"{fig}.cue {','.join(names)}"
         case _ as never:
             assert_never(never)
 
@@ -194,6 +201,7 @@ class Timeline(stage.Timeline):
     figures: tuple[tuple[str, notation.Figure], ...] = ()  # (id, notation.Figure) of the figures it shows
     tracks_of: tuple[tuple[str, Tracks], ...] = ()  # (id, Tracks)
     initial_states: tuple[tuple[str, notation.State], ...] = ()  # carried incoming state per figure id
+    scene_cues: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()  # procedural scene cue tables
 
     @override
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
@@ -224,6 +232,7 @@ class Timeline(stage.Timeline):
             figures=self.figures,
             tracks_of=tuple((f, tracks(fig, events, quiet, initial=init_map.get(f))) for f, fig in self.figures),
             initial_states=self.initial_states,
+            scene_cues=self.scene_cues,
         )
 
 
@@ -332,6 +341,8 @@ def _events(
                 case Write(slow=slow):
                     d = WRITE * (SLOW if slow else 1.0)
                     t0, t1 = t, t + d
+                case SceneCue():
+                    t0, t1 = t, t
                 case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
                     continue
                 case _ as never:
@@ -340,7 +351,7 @@ def _events(
                 case MoveInDiagram(part=part, to=to, peers=peers):
                     out.extend(Event(t0, t1, dataclasses.replace(c, part=p, to=dest, peers=()), k)
                                for p, dest in ((part, to), *peers))
-                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write():
+                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write() | SceneCue():
                     out.append(Event(t0, t1, c, k))
                 case _ as never:
                     assert_never(never)
@@ -380,7 +391,7 @@ def _events(
                     t0 = stage.travel_start(e.t1, max(spans[e.sentence][0] - stage.LEAD, previous_end), distance, slow)
                     revised.append(dataclasses.replace(e, t0=t0))
                     move_ends[(fig.id, p)] = e.t1
-                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write():
+                case Show() | Hide() | Dim() | LightInDiagram() | Draw() | Tint() | Write() | SceneCue():
                     revised.append(e)
                 case _ as never:
                     assert_never(never)
@@ -403,7 +414,7 @@ def _events(
                         end = min(spans[e.sentence][1], e.t0 + stage.travel_time(max(lengths)))
                         if end > e.t1:
                             e = dataclasses.replace(e, t1=end, fade_end=e.t1)
-                case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
                     pass
                 case _ as never:
                     assert_never(never)
@@ -606,6 +617,8 @@ def tracks(
                 written.add(p)
             case LightInDiagram(parts=parts):  # what it names, and only that, with or without the ways (a figure is drawn as without)
                 looks.append((e.t0, e.t1, parts))
+            case SceneCue():
+                pass
             case _ as never:
                 assert_never(never)
     declined = frozenset((e.t0, p) for e in events if e.reveal_only and e.direction.diagram == fig.id
@@ -1109,16 +1122,19 @@ def seam(
         doc = frame_fn(timeline, drawings, held, keyed=bool(timeline.figures)) if veil < 0.999 else (
             f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}"></svg>')
         figs, trs = dict(timeline.figures), dict(timeline.tracks_of)
+        cues_by_fig = {fid: dict(pairs) for fid, pairs in timeline.scene_cues}
         body = [f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"'
                 + (f' opacity="{veil:.3f}"/>' if veil < 0.999 else "/>")] if veil > 0 else []
         deep_quiet = timeline.text_min >= stage.FLOOR or look.manner == "matte"
         for o, a in live:  # over the paper: the stage under it, and at most one picture coming or going
-            inner = (
-                _card(o.what, look)
-                if o.kind == "card"
-                else draw(figs[o.what], trs[o.what], look, t, carry=False, boxes=boxes, deep_quiet=deep_quiet)
-            )
-            if o.kind == "figure":
+            if o.kind == "card":
+                inner = _card(o.what, look)
+            elif figs[o.what].scene is not None:
+                sc = figs[o.what].scene
+                assert sc is not None
+                inner = scene_mod.render_body(sc, t, cues_by_fig.get(o.what, {}), look)
+            else:
+                inner = draw(figs[o.what], trs[o.what], look, t, carry=False, boxes=boxes, deep_quiet=deep_quiet)
                 inner = _paint(inner, plan, look, t, o.what)
             body.append(inner if a >= 0.999 else f'<g opacity="{a:.3f}">{inner}</g>')
         return doc[:-len("</svg>")] + "".join(body) + "</svg>"
@@ -1128,9 +1144,9 @@ def seam(
         if orig_fps != FPS:
             timeline = dataclasses.replace(timeline, fps=FPS)
         figs, trs, look = dict(timeline.figures), dict(timeline.tracks_of), timeline.look
-        flights = [f for name, fig in figs.items() for f in _shows(fig, trs[name], look)]
+        flights = [f for name, fig in figs.items() if fig.scene is None for f in _shows(fig, trs[name], look)]
         for j, incoming in enumerate(timeline.overlays):
-            if incoming.kind != "figure":
+            if incoming.kind != "figure" or figs[incoming.what].scene is not None:
                 continue
             previous = timeline.overlays[j - 1] if j else None
             start = incoming.hold if math.isfinite(incoming.hold) else previous.t1 if previous is not None else math.inf
@@ -1138,7 +1154,7 @@ def seam(
                 continue
             if math.isfinite(incoming.hold):
                 before = frame_fn(timeline, drawings, round(incoming.hold * FPS), keyed=True)
-            elif previous is not None and previous.kind == "figure":
+            elif previous is not None and previous.kind == "figure" and figs[previous.what].scene is None:
                 before = draw(figs[previous.what], trs[previous.what], look, start, carry=False)
             else:
                 continue
@@ -1165,7 +1181,7 @@ def seam(
                 else:
                     flights.append(continuity.Flight(a, b, start, cue, end))
         for j, outgoing in enumerate(timeline.overlays):
-            if outgoing.kind != "figure" or not math.isfinite(outgoing.t1):
+            if outgoing.kind != "figure" or figs[outgoing.what].scene is not None or not math.isfinite(outgoing.t1):
                 continue
             end = next((s for s, _ in timeline.sentences if s >= outgoing.t1 + outgoing.fade_out - stage.EPS), math.inf)
             following = timeline.overlays[j + 1] if j + 1 < len(timeline.overlays) else None
@@ -1269,11 +1285,60 @@ def _contact_sounds(
                     enters.append(e.t0)
                 elif kind == "click":
                     clicks.append(e.t0)
-            case Hide() | Dim() | LightInDiagram() | MoveInDiagram() | Tint():
+            case Hide() | Dim() | LightInDiagram() | MoveInDiagram() | Tint() | SceneCue():
                 pass
             case _ as never:
                 assert_never(never)
     return tuple(sorted(enters)), tuple(sorted(clicks))
+
+
+def _scene_cues_and_sounds(
+    figs: Sequence[tuple[str, notation.Figure]],
+    events: Sequence[Event],
+    overlays: Sequence[Overlay],
+    spans: Sequence[tuple[float, float]],
+    seconds: float,
+    look: cast.Look,
+) -> tuple[
+    tuple[tuple[str, tuple[tuple[str, float], ...]], ...],
+    tuple[float, ...],
+    tuple[float, ...],
+    tuple[float, ...],
+]:
+    """Build per-scene cue tables and collect optional `(keys, enters, clicks)` from procedural scenes."""
+    cue_tables: list[tuple[str, tuple[tuple[str, float], ...]]] = []
+    keys_all: list[float] = []
+    enters_all: list[float] = []
+    clicks_all: list[float] = []
+    for fid, fig in figs:
+        sc = fig.scene
+        if sc is None:
+            continue
+        ov_for = [o for o in overlays if o.kind == "figure" and o.what == fid]
+        cmap: dict[str, float] = {
+            "duration": float(seconds),
+            "t_start": float(ov_for[0].t0) if ov_for else 0.0,
+            "t_end": float(ov_for[-1].t1 if math.isfinite(ov_for[-1].t1) else seconds) if ov_for else float(seconds),
+        }
+        for k, (sa, sb) in enumerate(spans, 1):
+            cmap[f"s{k}_start"] = float(sa)
+            cmap[f"s{k}_end"] = float(sb)
+        for e in events:
+            match e.direction:
+                case SceneCue(diagram=efid, names=names) if efid == fid:
+                    for name in names:
+                        cmap.setdefault(str(name), float(e.t0))
+                case (Show() | Hide() | Dim() | LightInDiagram() | Draw()
+                      | MoveInDiagram() | Tint() | Write() | SceneCue()):
+                    pass
+                case _ as never:
+                    assert_never(never)
+        cue_tables.append((fid, tuple(sorted(cmap.items()))))
+        sk, se, sck = scene_mod.sounds(sc, cmap, look)
+        keys_all.extend(sk)
+        enters_all.extend(se)
+        clicks_all.extend(sck)
+    return tuple(cue_tables), tuple(sorted(keys_all)), tuple(sorted(enters_all)), tuple(sorted(clicks_all))
 
 
 def _timeline(
@@ -1321,13 +1386,18 @@ def _timeline(
             mapped_shortfalls.append(stage.Shortfall(beat_num, sf.member, sf.size, reason))
         else:
             mapped_shortfalls.append(sf)
+    overlays = _overlays(plain, kinds, base.sentences)
     fig_enters, fig_clicks = _contact_sounds(figs, events)
-    all_enters = tuple(sorted((*base.enters, *fig_enters))) if fig_enters else base.enters
-    all_clicks = tuple(sorted((*base.clicks, *fig_clicks))) if fig_clicks else base.clicks
+    scene_cues, sc_keys, sc_enters, sc_clicks = _scene_cues_and_sounds(
+        figs, events, overlays, spans, base.seconds, look,
+    )
+    all_keys = tuple(sorted((*base.keys, *sc_keys))) if sc_keys else base.keys
+    all_enters = tuple(sorted((*base.enters, *fig_enters, *sc_enters))) if (fig_enters or sc_enters) else base.enters
+    all_clicks = tuple(sorted((*base.clicks, *fig_clicks, *sc_clicks))) if (fig_clicks or sc_clicks) else base.clicks
     return Timeline(
         seconds=base.seconds,
         sentences=spans,
-        keys=base.keys,
+        keys=all_keys,
         look=base.look,
         tracks=base.tracks,
         camera=base.camera,
@@ -1338,11 +1408,12 @@ def _timeline(
         fps=base.fps,
         enters=all_enters,
         clicks=all_clicks,
-        overlays=_overlays(plain, kinds, base.sentences),
+        overlays=overlays,
         events=events,
         figures=figs,
         tracks_of=trs,
         initial_states=tuple((f, init_map[f]) for f in used if f in init_map),
+        scene_cues=scene_cues,
     )
 
 
@@ -1394,11 +1465,11 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
                             if o_fig == e_fig and e.t0 < o.t1 and o.t0 < e.t1:
                                 note(max(e.t0, o.t0), f"figure {e_fig}: {', '.join(e_parts)} arrives while {', '.join(o_parts)} leaves",
                                      e.sentence)
-                        case Show() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                        case Show() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
                             pass
                         case _ as never:
                             assert_never(never)
-            case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+            case Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
                 pass
             case _ as never:
                 assert_never(never)
@@ -1406,6 +1477,8 @@ def findings(chapter: story.Chapter, plan: story.Plan, spoken: list[words.Spoken
         if o.kind != "figure":
             continue
         fig = plan.figures[o.what]
+        if fig.scene is not None:
+            continue
         tr = tracks(fig, events, look.quiet, initial=figure_states.get(fig.id) if figure_states is not None else None)
         t = o.t0
         while t < min(o.t1, seconds):

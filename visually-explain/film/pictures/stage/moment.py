@@ -63,6 +63,7 @@ def _named_instances(c: direction.Direction) -> list[direction.InstanceName]:
             | direction.MoveInDiagram()
             | direction.Tint()
             | direction.Write()
+            | direction.SceneCue()
         ):
             return []
         case _ as never:
@@ -303,6 +304,7 @@ def _legible(
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+            | direction.SceneCue()
             ):
                 pass
             case _ as never:

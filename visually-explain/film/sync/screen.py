@@ -4,11 +4,12 @@ from __future__ import annotations
 import bisect
 import math
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .. import figure as notation, screens
+from .. import figure as notation, scene as scene_mod, screens
 from ..pictures import figure as runtime, stage
 
 from .types import SentenceTextsDict, SyncFinding, TextSourceDict, VIS_FLOOR
@@ -139,6 +140,40 @@ def _screen_texts_at(a: stage.Actor, sc: screens.Screen, t: float) -> list[tuple
                     out.append((shown, f"window {a.id}.{part}"))
     return out
 
+def _procedural_svg_texts(svg: str, source: str) -> list[tuple[str, str]]:
+    """Extract visibly rendered `<text>` strings from a procedural SVG frame."""
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return []
+    found: list[tuple[str, str]] = []
+
+    def _op(raw: str | None) -> float:
+        if raw is None or raw == "":
+            return 1.0
+        try:
+            return max(0.0, min(1.0, float(raw)))
+        except ValueError:
+            return 1.0
+
+    def _walk(node: ET.Element, parent_op: float) -> None:
+        op = parent_op * _op(node.get("opacity"))
+        if op <= VIS_FLOOR:
+            return
+        tag = node.tag.split("}")[-1]
+        if tag == "text":
+            if op * _op(node.get("fill-opacity")) > VIS_FLOOR:
+                txt = " ".join("".join(node.itertext()).split())
+                if txt:
+                    found.append((txt, source))
+            return
+        for child in node:
+            _walk(child, op)
+
+    _walk(root, 1.0)
+    return found
+
+
 def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
     """All `(text, source)` pairs visibly rendered on screen at chapter time `t`.
 
@@ -161,6 +196,11 @@ def _visible_text_entries_at(s: Seen, t: float) -> list[tuple[str, str]]:
                 out.append((ov.what, "card"))
             elif ov.kind == "figure" and ov.what in figs and ov.what in trs:
                 fig = figs[ov.what]
+                if fig.scene is not None:
+                    cues = dict(dict(tl.scene_cues).get(ov.what, ()))
+                    svg = scene_mod.render_svg(fig.scene, t, cues, tl.look)
+                    out.extend(_procedural_svg_texts(svg, f"figure {ov.what}"))
+                    continue
                 tr = trs[ov.what]
                 mo = runtime.moment(fig, tr, t)
                 shown_map = {p: mo.shown[p] * mo.level[p] for p in fig.parts}

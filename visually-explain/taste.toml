@@ -383,7 +383,7 @@ rule = "Avoid uniform metronome stagger and preserve object permanence across vi
 home = "stage"
 covers = "part"
 also = ["plan", "chapter"]
-where = "`pictures/continuity.py` carries shared values across seams and `pictures/figure.py` morphs containers into larger places, while avoiding metronome stagger and maintaining one evolving container across beats remain with the plan and chapter writers. Tests: `test_motion.py::test_container_grows_in_two_dimensions_without_scaling_its_words`, `test_motion.py::test_same_value_survives_the_ground_between_figures`."
+where = "`pictures/continuity.py` carries shared values across seams, `pictures/figure.py` morphs containers into larger places, and procedural Python scenes (`scene.py`, `ui.py`, `cast/<id>.py` with `> id.cue`) enable continuous object-permanence morphs, live typing, and per-role Emil choreography on the shared `film-raster` segment cache; avoiding metronome stagger remains with the chapter writer. Tests: `test_motion.py::test_container_grows_in_two_dimensions_without_scaling_its_words`, `test_motion.py::test_same_value_survives_the_ground_between_figures`, `test_frontier_craft.py::test_procedural_scene_renders_cues_and_contact_sounds`."
 [rule.say]
 plan = "Preserve object permanence across beats and chapters: keep the same central container or timeline in view and transform it into its next state rather than swapping unrelated layouts."
 chapter = "Carry an existing subject into its next state rather than hiding and replacing it, and avoid uniform metronome staggers where every item shifts with identical timing."
@@ -627,8 +627,11 @@ figure = "Walk every border, divider, dot, label, and container and delete anyth
 [[rule]]
 id = "8.12"
 principle = "It looks made, and your films look like one set"
-rule = "Precision scale, delicate hairlines, and spacing by relationship: use 1px translucent rings and layout dividers, 1.5–2px lines and arrows, and 4–5px status dots (never chunky 4px tracks or 10px dots); keep at most two typefaces (Geist and Geist Mono) with tabular monospace numbers, sentence case, a clear ~2x hierarchy jump from metadata to hero values, and spacing grouped tightly by relationship rather than evenly (18 Dec 2026)."
-home = "figure"
+rule = "Precision scale, delicate hairlines, and spacing by relationship: use 1px translucent rings and layout dividers, 1.5–2px lines and arrows, and 4–5px status dots (never chunky 4px tracks or 10px dots); keep at most two typefaces (Geist and Geist Mono) with tabular monospace numbers, sentence case, a clear ~2x hierarchy jump from metadata to hero values (20–56px tiered UI scale on matte), and spacing grouped tightly by relationship rather than evenly (18 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["figure"]
+where = "`figure._text_floor` enforces precision UI tiers on `matte` (`UI_META_FLOOR = 20`, `UI_LABEL_FLOOR = 26`) while keeping 48 px / 28 px on other looks; `lint.figure_craft` flags chunky strokes (`> 3px`), bloated status dots (`> 7.5px`), and flat small-text hierarchy on `matte`; `ui.py` supplies 1px rings, 1.5px walls, 1.6px arrows, and 4.5px dots. Tests: `test_frontier_craft.py::test_tiered_figure_typography_floor`, `test_frontier_craft.py::test_matte_hairline_and_hierarchy_lint`."
 say = "Use delicate geometry (1px `ring` borders and dividers, 1.5–2px lines and arrows, 4–5px status dots), sentence case, `Geist Mono` for column-aligned or changing numbers, a clear ~2x jump from muted metadata to hero values, and tight grouping inside elements with wider space between sections."
 
 [[rule]]

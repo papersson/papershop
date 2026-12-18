@@ -765,11 +765,16 @@ class Folder:
                     )
 
     def plan(self, *, text_min: int | None = None) -> story.Plan:
-        """plan.txt as parsed, with its figures' drawings (cast/<id>.svg) read beside it: the one way a film's
-        plan is read back from its folder."""
+        """plan.txt as parsed, with its figures' drawings (`cast/<id>.svg` or `cast/<id>.py`) read beside it:
+        the one way a film's plan is read back from its folder."""
         text = (self.root / "plan.txt").read_text()
-        drawings = {p.stem: p.read_bytes().decode() for p in sorted((self.root / "cast").glob("*.svg"))}  # CRLF kept, as from_disk
-        return story.parse_plan(text, sum(line.startswith("H ") for line in text.splitlines()), drawings, text_min=text_min, on_disk=True)
+        cast_dir = self.root / "cast"
+        drawings = {p.stem: p.read_bytes().decode() for p in sorted(cast_dir.glob("*.svg"))} if cast_dir.is_dir() else {}
+        scenes = {p.stem: p.read_bytes().decode() for p in sorted(cast_dir.glob("*.py"))} if cast_dir.is_dir() else {}
+        return story.parse_plan(
+            text, sum(line.startswith("H ") for line in text.splitlines()), drawings,
+            scenes=scenes, text_min=text_min, on_disk=True,
+        )
 
     def drawing_key(self, text: str, member: story.Member) -> str:
         return key(code_for(*DRAWING_CODE), text, repr(member))

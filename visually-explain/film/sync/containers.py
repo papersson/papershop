@@ -21,6 +21,7 @@ from ..direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Target,
     Tint,
@@ -324,6 +325,7 @@ def _docking_targets_of(sentences: Iterable[story.Sentence]) -> set[tuple[str, s
                     | MoveInDiagram()
                     | Tint()
                     | Write()
+                | SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -422,6 +424,7 @@ def lit_empty_container_faults(
                     | MoveInDiagram()
                     | Tint()
                     | Write()
+                | SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -641,6 +644,7 @@ def _written_parts_in_sentence(sen: story.Sentence, actor_id: str) -> list[str]:
                 | MoveInDiagram()
                 | Tint()
                 | Write()
+                | SceneCue()
             ):
                 pass
             case _ as never:

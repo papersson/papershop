@@ -31,6 +31,7 @@ from .direction import (
     PartName,
     Pose,
     PoseName,
+    SceneCue,
     Show,
     Target,
     Tint,
@@ -263,6 +264,7 @@ MOST_CHANGES = 2  # in a sentence: one place to look, two at most
 FIGURE_CHANGES = 3  # in a sentence of a figure beat: something arrives, a line is drawn to it, and a look at it.
                     # Of the invented figures' 22 figure sentences (tests/test_figure.py), 4 need three, the rest one
                     # or two; a fourth is a second idea, and gets a sentence of its own
+SCENE_CHANGES = 6  # named cue timestamps in one sentence of a procedural Python scene beat (`cast/<id>.py`)
 MOST_VALUE = 14  # characters a member can show and still be read at a glance
 LONG_NUMBER = 7  # digits in one number (separators aside) that a voice takes seconds to read: the picture shows it
 MOST_SCREENS = 2  # in a beat: a screen is read, and three side by side are too small to read
@@ -398,12 +400,14 @@ def parse_plan(
     chapters: int,
     drawings: dict[str, str] | None = None,
     *,
+    scenes: dict[str, str] | None = None,
     text_min: int | None = None,
     on_disk: bool = False,
     strict_craft: bool = True,
 ) -> Plan:
     """The plan for a film of this many chapters, or a Refusal. `drawings`: a figure's id -> its SVG text
-    (cast/<id>.svg in the film's folder, which Folder.plan reads); an F line without one is refused.
+    (cast/<id>.svg in the film's folder, which Folder.plan reads); `scenes`: a procedural scene's id ->
+    its Python source (cast/<id>.py); an F line without either is refused.
     `on_disk=True` skips `unquoted_words` and `too_many_quotes` so existing plans already on disk keep loading."""
     one, cast, code, heads, owner, screens, figures = {}, {}, {}, [], {}, {}, {}
     c_refusals: list[Refusal] = []
@@ -535,23 +539,35 @@ def parse_plan(
             screens[f[0]] = screen
             cast[f[0]] = Member(f[0], f[1], screen.parts, ("shown",), "screen")
         elif tag == "F":
-            from . import figure
+            from . import figure, scene as scene_mod
             f = [x.strip() for x in body.split("|")]
             if len(f) != 2 or not f[1]:
-                raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg", "no_form")
+                raise Refusal(k, "a figure line is: F id | what it stands for; its drawing is cast/<id>.svg or cast/<id>.py", "no_form")
             if not re.fullmatch(NAME, f[0]):
                 raise Refusal(k, f"figure id {f[0]!r} must be lower_snake", "malformed_name")
             word_id(k, f[0])
             if f[0] in cast or f[0] in code or f[0] in figures:
                 raise Refusal(k, f"{f[0]!r} is declared twice", "duplicate_declaration")
             drawing_map = drawings or {}
-            if f[0] not in drawing_map:
+            scene_map = scenes or {}
+            in_svg = f[0] in drawing_map
+            in_py = f[0] in scene_map
+            if in_svg and in_py:
+                raise Refusal(
+                    k,
+                    f"figure {f[0]} has both cast/{f[0]}.svg and cast/{f[0]}.py; keep one",
+                    "duplicate_declaration",
+                )
+            if not in_svg and not in_py:
                 raise Refusal(k, f"figure {f[0]} has no drawing: write it as cast/{f[0]}.svg in the film's folder", "missing_diagram_file")
             from . import cast as cast_  # the film's look, when the plan has said it, so colours are read in it
             look = cast_.look(Plan(one["T"], "", "", one["L"], {}, {}, ())) if "T" in one and "L" in one else None
-            figures[f[0]] = figure.parse(
-                f[0], f[1], drawing_map[f[0]], look, text_min=text_min, strict_craft=strict_craft,
-            )
+            if in_py:
+                figures[f[0]] = figure.from_scene(scene_mod.parse(f[0], f[1], scene_map[f[0]], look))
+            else:
+                figures[f[0]] = figure.parse(
+                    f[0], f[1], drawing_map[f[0]], look, text_min=text_min, strict_craft=strict_craft,
+                )
         else:
             m = re.fullmatch(r"(\d+) (.*)", body)
             f = [x.strip() for x in m[2].split("|")] if m is not None else []
@@ -569,10 +585,12 @@ def parse_plan(
         if tag not in one:
             raise Refusal(len(lines), f"no {tag} line: the plan needs its {what}", "missing_plan_line")
     drawn = len(cast) - len(screens) + len(code)
-    if len(cast) + len(code) + len(figures) < CAST_SIZE[0]:
+    has_procedural = any(fig.scene is not None for fig in figures.values())
+    min_cast = 1 if has_procedural else CAST_SIZE[0]
+    if len(cast) + len(code) + len(figures) < min_cast:
         raise Refusal(len(lines), f"{len(cast) + len(code) + len(figures)} cast members, code blocks"
                                   f"{', screens and figures' if figures else ' and screens'} in all; "
-                                  f"a film has at least {CAST_SIZE[0]}", "too_few_members")
+                                  f"a film has at least {min_cast}", "too_few_members")
     if drawn > CAST_SIZE[1]:
         raise Refusal(len(lines), f"{drawn} drawn cast members and code blocks (its {len(screens)} screens counted "
                                   f"apart); a film has at most {CAST_SIZE[1]}", "too_many_members")
@@ -702,7 +720,7 @@ def _who(d: Direction) -> tuple[InstanceName, ...]:
         case Link(who=who, other=other):
             return (who, other)
         case (Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw()
-              | MoveInDiagram() | Tint() | Write()):
+              | MoveInDiagram() | Tint() | Write() | SceneCue()):
             return ()
         case _ as never:
             assert_never(never)
@@ -715,7 +733,7 @@ def _is_hold(d: Direction) -> bool:
             return True
         case (Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
               | Show() | Hide() | Dim() | LightInDiagram() | Draw()
-              | MoveInDiagram() | Tint() | Write()):
+              | MoveInDiagram() | Tint() | Write() | SceneCue()):
             return False
         case _ as never:
             assert_never(never)
@@ -731,7 +749,8 @@ def _beat_owner(d: Direction) -> tuple[str, str] | None:
             return None
         case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
               | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
-              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)
+              | SceneCue(diagram=diagram)):
             return (diagram, diagram)
         case _ as never:
             assert_never(never)
@@ -756,7 +775,8 @@ def _named_in(d: Direction) -> tuple[str, ...]:
             return ()
         case (Show(diagram=diagram) | Hide(diagram=diagram) | Dim(diagram=diagram)
               | LightInDiagram(diagram=diagram) | Draw(diagram=diagram)
-              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)):
+              | MoveInDiagram(diagram=diagram) | Tint(diagram=diagram) | Write(diagram=diagram)
+              | SceneCue(diagram=diagram)):
             return (diagram,)
         case _ as never:
             assert_never(never)
@@ -782,7 +802,7 @@ def _still(
             shown[who] = (pose, value)
         case (Light() | Move() | Link() | Type() | Mark() | Hold()
               | Show() | Hide() | Dim() | LightInDiagram() | Draw()
-              | MoveInDiagram() | Tint() | Write()):
+              | MoveInDiagram() | Tint() | Write() | SceneCue()):
             pass
         case _ as never:
             assert_never(never)
@@ -935,7 +955,9 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     fail("empty_beat", "the beat before this one has no sentences")
                 beats.append(body)
                 beat_lines.append(k)
-                figs.append("")
+                m_bf = re.search(rf"\|\s*F\s+({NAME})\s*$", body)
+                b_fig = m_bf[1] if (m_bf and m_bf[1] in plan.figures and plan.figures[m_bf[1]].scene is not None) else ""
+                figs.append(b_fig)
             elif tag == "S":
                 close()
                 pending, skip = None, True
@@ -986,9 +1008,11 @@ def parse_chapter(text: str, plan: Plan, n: int, request: str = "", idle: bool =
                     fail("misplaced_line", "a '>' line comes after its sentence")
                 pending.seen += 1
                 fid = body.split(".", 1)[0] if body.split(".", 1)[0] in plan.figures else ""
-                most = FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES
+                active_fid = fid or (figs[-1] if figs[-1] in plan.figures else "")
+                is_proc = bool(active_fid and plan.figures[active_fid].scene is not None)
+                most = SCENE_CHANGES if is_proc else (FIGURE_CHANGES if fid or figs[-1] not in ("", "stage") else MOST_CHANGES)
                 if not lenient and len(pending.changes) == most:
-                    fail("too_many_directions", f"a {'fourth' if most == 3 else 'third'} change in one sentence; at most {most}"
+                    fail("too_many_directions", f"a {'fourth' if most == 3 else 'third' if most == 2 else str(most + 1) + 'th'} change in one sentence; at most {most}"
                          f"{' in a figure beat' if most != MOST_CHANGES else ''}: give it a sentence of its own")
                 c = _change(body, plan, pending.words, fail)
                 if (owner := _beat_owner(c)) is not None:

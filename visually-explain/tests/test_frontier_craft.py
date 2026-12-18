@@ -8,8 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from film import cast, figure, lint, sound, story, words
+from film import cast, checked, figure, lint, sound, story, words
 from film.pictures import figure as pic_figure, frames, stage
+from film.sync import values as sync_values
 
 
 def _night_look() -> cast.Look:
@@ -395,8 +396,8 @@ def test_matte_look_palette_and_zero_hue_drift() -> None:
 
 
 def test_tiered_figure_typography_floor() -> None:
-    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
-    # Muted and data-role="meta" texts at 28 px pass at 48 px floor, while primary stays >= 48 px.
+    night = _night_look()
+    # On night (48 px floor): muted and data-role="meta" at 28 px pass, primary stays >= 48 px.
     tiered = _svg(
         '<g id="card">'
         '<rect x="120" y="140" width="760" height="320" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
@@ -405,10 +406,10 @@ def test_tiered_figure_typography_floor() -> None:
         '<text x="160" y="360" font-family="Geist" font-size="28" fill="caution" data-role="meta">commits after snapshot</text>'
         '</g>'
     )
-    fig = figure.parse("board", "ledger", tiered, look, text_min=stage.FLOOR)
+    fig = figure.parse("board", "ledger", tiered, night, text_min=stage.FLOOR)
     assert "card" in fig.parts
 
-    # Primary text under 48 px is still refused.
+    # Primary text under 48 px is refused on night.
     small_primary = _svg(
         '<g id="card">'
         '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
@@ -416,10 +417,10 @@ def test_tiered_figure_typography_floor() -> None:
         '</g>'
     )
     with pytest.raises(story.Refusal) as err_primary:
-        figure.parse("board", "ledger", small_primary, look, text_min=stage.FLOOR)
+        figure.parse("board", "ledger", small_primary, night, text_min=stage.FLOOR)
     assert any("at least 48 px" in item.reason for item in err_primary.value.items)
 
-    # Secondary text below 28 px is refused.
+    # Secondary text below 28 px is refused on night.
     tiny_meta = _svg(
         '<g id="card">'
         '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
@@ -427,8 +428,42 @@ def test_tiered_figure_typography_floor() -> None:
         '</g>'
     )
     with pytest.raises(story.Refusal) as err_meta:
-        figure.parse("board", "ledger", tiny_meta, look, text_min=stage.FLOOR)
+        figure.parse("board", "ledger", tiny_meta, night, text_min=stage.FLOOR)
     assert any("at least 28 px" in item.reason for item in err_meta.value.items)
+
+    # On matte: precision UI scale allows 20 px metadata and 26 px row labels alongside >= 44 px hero values.
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    matte_ui = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="320" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="200" font-family="Geist Mono" font-size="22" fill="muted">bank.accounts</text>'
+        '<text x="160" y="260" font-family="Geist" font-size="30" fill="ink">Account 1</text>'
+        '<text x="160" y="340" font-family="Geist Mono" font-size="52" fill="ink">$500</text>'
+        '</g>'
+    )
+    fig_m = figure.parse("board", "ledger", matte_ui, look, text_min=stage.FLOOR)
+    assert "card" in fig_m.parts
+
+    # Matte still refuses primary text below 26 px and metadata below 20 px.
+    matte_too_small_lbl = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="260" font-family="Geist" font-size="22" fill="ink">Sub-26 primary</text>'
+        '</g>'
+    )
+    with pytest.raises(story.Refusal) as err_m_lbl:
+        figure.parse("board", "ledger", matte_too_small_lbl, look, text_min=stage.FLOOR)
+    assert any("at least 26 px" in item.reason for item in err_m_lbl.value.items)
+
+    matte_too_small_meta = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="260" font-family="Geist" font-size="16" fill="muted">Sub-20 meta</text>'
+        '</g>'
+    )
+    with pytest.raises(story.Refusal) as err_m_meta:
+        figure.parse("board", "ledger", matte_too_small_meta, look, text_min=stage.FLOOR)
+    assert any("at least 20 px" in item.reason for item in err_m_meta.value.items)
 
     # Unknown data-role value is refused.
     bad_role = _svg(
@@ -596,3 +631,175 @@ def test_declarative_data_sound_cues_flow_to_timeline_and_render(
     kinds = {ev["kind"] for ev in manifest["sounds"]}
     assert kinds == {"click", "enter"}
     assert (root / "sfx.wav").is_file() and (root / "sfx.wav").stat().st_size > 44
+
+
+def test_matte_hairline_and_hierarchy_lint() -> None:
+    matte = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    chunky = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="320" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<line x1="160" y1="220" x2="820" y2="220" stroke="accent" stroke-width="5"/>'
+        '<circle cx="180" cy="300" r="10" fill="positive"/>'
+        '<text x="210" y="310" font-family="Geist" font-size="28" fill="ink">Flat label one</text>'
+        '<text x="210" y="380" font-family="Geist" font-size="30" fill="ink">Flat label two</text>'
+        '</g>'
+    )
+    msgs = [f["says"] for f in lint.figure_craft([_seen_for(chunky, matte)])]
+    assert any("chunky stroke-width" in m for m in msgs)
+    assert any("oversized status dot" in m for m in msgs)
+    assert any("lack hero hierarchy" in m for m in msgs)
+
+    crisp = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="320" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<line x1="160" y1="220" x2="820" y2="220" stroke="accent" stroke-width="1.5"/>'
+        '<circle cx="180" cy="300" r="4.5" fill="positive"/>'
+        '<text x="210" y="295" font-family="Geist Mono" font-size="22" fill="muted">bank.accounts</text>'
+        '<text x="210" y="370" font-family="Geist Mono" font-size="52" fill="ink">$500</text>'
+        '</g>'
+    )
+    assert lint.figure_craft([_seen_for(crisp, matte)]) == []
+
+
+def test_procedural_scene_sandbox_rejects_unsafe_code_and_bad_svg() -> None:
+    from film import scene as scene_mod
+
+    with pytest.raises(story.Refusal) as bad_imp:
+        scene_mod.parse("bad", "bad", "import os\ndef render_svg(t, cues): return ''\n")
+    assert any("import 'os' is not allowed" in item.reason for item in bad_imp.value.items)
+
+    with pytest.raises(story.Refusal) as bad_call:
+        scene_mod.parse("bad", "bad", "def render_svg(t, cues):\n  open('/etc/passwd')\n  return ''\n")
+    assert any("'open' is not allowed" in item.reason for item in bad_call.value.items)
+
+    with pytest.raises(story.Refusal) as bad_dunder:
+        scene_mod.parse("bad", "bad", "def render_svg(t, cues):\n  return str(().__class__)\n")
+    assert any("dunder attribute" in item.reason for item in bad_dunder.value.items)
+
+    with pytest.raises(story.Refusal) as bad_svg:
+        scene_mod.parse(
+            "bad",
+            "bad",
+            "from film import ui\ndef render_svg(t, cues):\n"
+            "  return ui.svg_doc('<defs><linearGradient id=\"g\"/></defs>')\n",
+        )
+    assert any("<linearGradient> is disallowed" in item.reason for item in bad_svg.value.items)
+
+
+def test_procedural_scene_renders_cues_and_contact_sounds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from film import make, ui
+
+    def fake_speak(text: str, *_args: object, **_kwargs: object) -> words.Spoken:
+        ws = text.split()
+        n = max(1, len(ws))
+        starts = tuple(round(i * 0.22, 3) for i in range(n))
+        ends = tuple(round(i * 0.22 + 0.19, 3) for i in range(n))
+        return words.Spoken(np.zeros(int(round(n * 0.22 * words.RATE)), np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "speak", fake_speak)
+
+    scene_py = '''\
+from film import ui
+
+CUES = ("sql_start", "wall_drop", "row_ready")
+
+def contact_sounds(cues):
+    t0 = cues["sql_start"]
+    return {
+        "keys": [t0 + i * 0.05 for i in range(4)],
+        "enters": [t0 + 0.25],
+        "clicks": [cues["wall_drop"]],
+    }
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p_box = ui.prog(t, cues["sql_start"], 0.35, ui.EASE_OUT_EXPO)
+    p_wall = ui.prog(t, cues["wall_drop"], 0.30, ui.EASE_OUT_EXPO)
+    p_row = ui.prog(t, cues["row_ready"], 0.35, ui.EASE_IN_OUT_CUBIC)
+    parts = []
+    if p_box > 0.01:
+        sc = ui.lerp(0.965, 1.0, p_box)
+        tr = ui.scale_around(960, 420, sc)
+        parts.append(f'<g opacity="{p_box:.3f}"{tr}>')
+        parts.append(ui.surface_box(460, 220, 1000, 400, rx=14, fill=pal.surface_1, ring=pal.ring_default))
+        parts.append(ui.text_el(496, 274, "bank.accounts", 22, pal.ink_tertiary, mono=True))
+        parts.append(ui.text_el(496, 354, "Account 2", 32, pal.ink_primary, weight=500))
+        parts.append(ui.text_el(1424, 360, "$500", 52, pal.ink_primary, weight=600, mono=True, anchor="end"))
+        parts.append("</g>")
+    if p_wall > 0.01:
+        parts.append(ui.axis_wall(960, 140, 940, pal.accent, p_wall))
+    if p_row > 0.01:
+        parts.append(ui.status_dot(996, 520, pal.positive, r=4.5))
+        parts.append(ui.text_el(1014, 528, "Visible", 26, pal.positive, weight=500, opacity=p_row))
+    return ui.svg_doc("\\n".join(parts), ground=pal.ground)
+'''
+    root = tmp_path / "proc_film"
+    (root / "cast").mkdir(parents=True)
+    (root / "floor.txt").write_text("48\n", encoding="utf-8")
+    (root / "cast" / "mvcc.py").write_text(scene_py, encoding="utf-8")
+    (root / "plan.txt").write_text(
+        "T Snapshot visibility\n"
+        "R A reader sees versions committed before its snapshot.\n"
+        "X Account 2 holds $500 across the snapshot wall.\n"
+        "L matte | calm, precise\n"
+        "F mvcc | procedural MVCC ledger and timeline\n"
+        "H 1 Show the snapshot wall and visible balance | | opens: ledger | closes: wall\n",
+        encoding="utf-8",
+    )
+    (root / "ch1.txt").write_text(
+        "B Ledger | F mvcc\n"
+        "S Account 2 holds 500 dollars when the reader queries it.\n"
+        "> mvcc.cue sql_start @queries\n"
+        "\n"
+        "B Wall | F mvcc\n"
+        "S The snapshot wall drops cleanly.\n"
+        "> mvcc.cue wall_drop @wall\n"
+        "\n"
+        "B Visible | F mvcc\n"
+        "S Five hundred dollars remains visible to the reader.\n"
+        "> mvcc.cue row_ready @visible\n",
+        encoding="utf-8",
+    )
+
+    # Confirm ui.palette_for resolves matte palette cleanly.
+    pal = ui.palette_for(cast.look(story.Plan("MVCC", "r", "1", "matte | calm", {}, {}, ())))
+    assert pal.ground == "#0B0B0D" and pal.caution == "#D9A45B"
+
+    # Render at 60 fps + grayscale sheet + lint check.
+    asyncio.run(make.render(root, fps=60))
+    make.sheet(root, root / "sheet.png", grayscale=True)
+    assert (root / "film.mp4").is_file()
+    assert (root / "sheet-1.png").is_file()
+    assert (root / "sheet-gray-1.png").is_file()
+    assert (root / "sfx.wav").is_file() and (root / "sfx.wav").stat().st_size > 44
+    manifest = json.loads((root / "film.json").read_text(encoding="utf-8"))
+    kinds = {ev["kind"] for ev in manifest["sounds"]}
+    assert kinds == {"key", "enter", "click"}
+
+    probe = subprocess.check_output(
+        [
+            frames.tool_path("ffprobe"),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=r_frame_rate",
+            "-of", "csv=p=0",
+            str(root / "film.mp4"),
+        ],
+        text=True,
+    ).strip()
+    assert "60/1" in probe
+
+    # figure_craft, checked.still, and sync.unshown_value all read the rendered procedural scene cleanly.
+    plan, chapters, _ = make.from_disk(make.folder_of(root), text_min=stage.FLOOR)
+    ch1 = chapters[1][0]
+    lk = cast.look(plan)
+    sp = [fake_speak(s.text) for s in ch1.sentences]
+    tl = stage.stage(ch1, plan, {}, sp, lk, text_min=stage.FLOOR, allow_shortfall=True)
+    seen = lint.Seen(plan, ch1, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+    assert lint.figure_craft([seen]) == []
+    assert checked.still([seen]) == []
+    assert sync_values.unshown_value([seen]) == []

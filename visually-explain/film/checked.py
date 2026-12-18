@@ -42,7 +42,7 @@ from weakref import WeakKeyDictionary
 
 import numpy as np
 
-from . import screens, story
+from . import scene as scene_mod, screens, story
 from .direction import (
     DiagramId,
     Dim,
@@ -60,6 +60,7 @@ from .direction import (
     MoveInDiagram,
     PartName,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
@@ -366,10 +367,20 @@ def _state(s: Seen, i: int) -> FrameState:
         if isinstance(s.tl, runtime.Timeline):
             live = [(o, o.alpha(t)) for o in s.tl.overlays if o.alpha(t) > 0]
             figs, tracks = dict(s.tl.figures), dict(s.tl.tracks_of)
-            overlay_state = tuple(
-                (o.kind, o.what, round(a, 4), repr(runtime.moment(figs[o.what], tracks[o.what], t)) if o.kind == "figure" else "")
-                for o, a in live
-            )
+            cues_by_fig = dict(s.tl.scene_cues)
+            overlay_items: list[tuple[str, str, float, str]] = []
+            for o, a in live:
+                if o.kind == "figure":
+                    fig = figs[o.what]
+                    if fig.scene is not None:
+                        cues = dict(cues_by_fig.get(o.what, ()))
+                        detail = scene_mod.render_body(fig.scene, t, cues, s.tl.look)
+                    else:
+                        detail = repr(runtime.moment(fig, tracks[o.what], t))
+                else:
+                    detail = ""
+                overlay_items.append((o.kind, o.what, round(a, 4), detail))
+            overlay_state = tuple(overlay_items)
             covered = any(a >= 0.999 for _, a in live)
         else:
             overlay_state = ()
@@ -613,6 +624,8 @@ def _late_label(d: Direction) -> str:
             return "tint"
         case Write():
             return "write"
+        case SceneCue():
+            return "cue"
         case _ as never:
             assert_never(never)
 
@@ -623,7 +636,7 @@ def _late_fix(d: Direction) -> str:
             return "type fewer lines in this sentence, or give the sentence more words after them"
         case (
             Pose() | Light() | Move() | Link() | Exit() | Mark() | Hold()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return "tie it to an earlier word, give it no word so it starts with the sentence, or say the word earlier"
         case _ as never:
@@ -637,7 +650,7 @@ def _late_identity(d: Direction) -> _LateIdentity | None:
     match d:
         case (
             Show() | Hide() | Dim() | LightInDiagram()
-            | Draw() | MoveInDiagram() | Tint() | Write()
+            | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return (type(d), d.diagram, runtime.event_parts(d))
         case Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold():
@@ -650,7 +663,7 @@ def _event_landed(e: runtime.Event) -> float:
     match e.direction:
         case LightInDiagram():
             return e.t0 + stage.FOCUS
-        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write():
+        case Show() | Hide() | Dim() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
             return e.t1
         case _ as never:
             assert_never(never)
@@ -711,7 +724,7 @@ def late(seens: list[Seen]) -> list[FindingTuple]:
                         who = str(who_inst)
                         if who in s.byid:
                             lands.append((_typed(s, k, c), _late_label(c), who, s.word(k, c) if cue is not None else None, c))
-                    case Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write():
+                    case Hold() | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue():
                         pass
                     case _ as never:
                         assert_never(never)

@@ -30,6 +30,7 @@ from .direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Target,
     Tint,
@@ -193,7 +194,7 @@ def _figure_texts(s: lint.Seen) -> Iterator[tuple[str, float, bool]]:
                     writes.append(c)
                 case (
                     Pose() | Light() | Move() | Link() | Exit() | Type() | Mark() | Hold()
-                    | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint()
+                    | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | SceneCue()
                 ):
                     pass
                 case _ as never:
@@ -257,6 +258,8 @@ def _only(c: Direction, added: AbstractSet[str]) -> bool:
             return diagram in added or named <= added
         case Tint(diagram=diagram, part=part) | Write(diagram=diagram, part=part):
             return diagram in added or part in added
+        case SceneCue(diagram=diagram, names=names):
+            return diagram in added or (bool(names) and set(names) <= added)
         case _ as never:
             assert_never(never)
 
@@ -267,7 +270,7 @@ def _is_hold(d: Direction) -> bool:
             return True
         case (
             Pose() | Light() | Move() | Link() | Exit() | Type() | Mark()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return False
         case _ as never:
@@ -280,7 +283,7 @@ def _stage_value(d: Direction) -> str:
             return value
         case (
             Move() | Link() | Exit() | Type() | Mark() | Hold()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return ""
         case _ as never:
@@ -299,6 +302,8 @@ def _shown_things(d: Direction) -> tuple[str, ...]:
             | Draw(diagram=diagram, parts=parts)
         ):
             return tuple(f"{diagram}.{p}" for p in parts)
+        case SceneCue(diagram=diagram, names=names):
+            return tuple(f"{diagram}.{p}" for p in names)
         case MoveInDiagram(diagram=diagram, part=part, to=to, peers=peers):
             named: list[str] = []
             for p, target in ((part, to), *peers):

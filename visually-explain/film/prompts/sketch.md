@@ -71,16 +71,18 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
    - `ch1.txt` (and `ch2.txt`, … matching your `H` lines): `B` beats (3 to 5 per chapter, at most
      70 spoken words each), `S` sentences (at most 24 spoken words each), `>` directions, and
      optional `T` title card lines (at most 8 words each, never two in a row).
-   - `cast/<id>.svg` for every `F` diagram you declare (and `cast/<id>.txt` for any `C` member).
+   - `cast/<id>.svg` or `cast/<id>.py` for every `F` diagram you declare (and `cast/<id>.txt` for any `C` member). For rich software UI, timelines, live typed queries, or continuous container morphs, prefer a pure-Python procedural scene `cast/<id>.py` (`from film import ui`) exporting `render_svg(t, cues, look)` (and optional `contact_sounds(cues)` returning `keys`/`enters`/`clicks` timestamps) triggered in chapters by `> <id>.cue <name> [@word]` (each sentence also supplies `s1_start`, `s1_end`, … automatically).
 
 ## Hard limits the tool checks afterwards
 
-- **Tiered 48 px / 28 px typography:** primary `<text>` in a 1920x1080 SVG diagram (`viewBox="0 0 1920 1080"`, at
-  most 400 elements, depth 24) must be at least `font-size="48"` in `Geist` or `Geist Mono`,
-  while secondary annotations (coloured `muted` or marked `data-role="meta"`) may step down to `28 px`
-  so hero figures and values stand ~2x larger than secondary annotations. Every text must sit
-  wholly inside the frame, wholly on the ground or one solid shape (never across an edge or under
-  another shape/arrow), with no overlapping text. Keep the subject large.
+- **Role-tiered typography:** on `L matte`, use a precision UI hierarchy: `20–24 px` for secondary
+  metadata (`muted` or `data-role="meta"`), `26–34 px` for primary row and axis labels, and
+  `44–56 px` for hero values and headlines so hero figures stand ~2x above metadata. On other
+  grounds (`L night` or light grounds), primary `<text>` in a 1920x1080 SVG diagram (`viewBox="0 0 1920 1080"`,
+  at most 400 elements, depth 24) stays at least `font-size="48"` in `Geist` or `Geist Mono`,
+  while secondary annotations (coloured `muted` or marked `data-role="meta"`) may step down to
+  `28 px`. Every text must sit wholly inside the frame, wholly on the ground or one solid shape
+  (never across an edge or under another shape/arrow), with no overlapping text. Keep the subject large.
 - **Named colours, flat surfaces & restraint:** use ink, paper, accent, accent2, muted, warn, positive, caution, surface, surface2, surface3, ring, accent_fill, positive_fill, caution_fill, warn_fill, or none (or subject hue names `red`..`violet` only when colour is the subject). Reserve semantic hues strictly: `accent` for the reader/focus, `positive` for valid/committed, `caution` for pending/in-progress, `warn` for failed/aborted, and `*_fill` for solid low-luminance semantic surfaces. On dark ground, step raised panels with flat `surface`/`surface2`/`surface3` tones and a single `1px` `stroke="ring"` (dashed `stroke-dasharray` borders are allowed for hidden or inactive containers) — never glows, gradients (`<linearGradient>`/`<radialGradient>`), solid saturated container borders, left-edge colored accent strips on panels, rounded status pill capsules (use open sentence-case labels with a small filled/hollow dot), or spaced ` · ` / `—` separator tics. Derive nested corners (`inner_rx < outer_rx`). Optional `data-sound="click"` or `data-sound="enter"` may mark physical barriers or keys (never abstract concepts). Never hex codes, `style`, `class`, `tspan`, or `dominant-baseline`.
 - **Correct, visible numbers:** recompute every number you show or say so every value is exact,
   and show every spoken number visibly on screen during the sentence that says it. Values on drawn

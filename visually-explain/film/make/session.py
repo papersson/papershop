@@ -783,6 +783,8 @@ def from_disk(
         except story.Refusal as r:
             if (svg := re.match(r"cast/([\w-]+)\.svg: (.*)", r.reason, re.S)) and svg[1] in figures:
                 raise at(f"cast/{svg[1]}.svg", figures[svg[1]], r.line, svg[2]) from None  # the figure's own line
+            if (py := re.match(r"cast/([\w-]+)\.py: (.*)", r.reason, re.S)) and py[1] in scenes:
+                raise at(f"cast/{py[1]}.py", scenes[py[1]], r.line, py[2]) from None  # the procedural scene's own line
             if name != "plan.txt" and (idle := re.fullmatch(r"no chapter uses ([^;\n]+)[^\n]*", r.reason)):
                 # a member the plan declares and no chapter uses is the plan's line, not the chapter's; when the
                 # chapter has faults of its own (a member renamed in the plan only), those are what is wrong
@@ -817,11 +819,12 @@ def from_disk(
 
     local_figures = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.svg"))}
     figures = {**basis_figures, **local_figures}  # local film cast/*.svg always wins over basis
+    scenes = {p.stem: read(f"cast/{p.name}") for p in sorted((f / "cast").glob("*.py"))}
     plan, plan_text = parsed(
         "plan.txt",
         lambda t: story.parse_plan(
             t, sum(x.startswith("H ") for x in t.splitlines()), figures,
-            text_min=floor, on_disk=True, strict_craft=strict_craft,
+            scenes=scenes, text_min=floor, on_disk=True, strict_craft=strict_craft,
         ),
     )
     plans = plan_text.splitlines()

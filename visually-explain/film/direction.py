@@ -192,9 +192,17 @@ class Write:
     slow: bool = False
 
 
+@dataclass(frozen=True)
+class SceneCue:
+    """Written `id.cue name` (or `id.cue a, b`): named timing cue(s) for a procedural Python scene."""
+    diagram: DiagramId
+    names: tuple[PartName, ...]
+    cue: Cue = None
+
+
 type OnStage = Pose | Light | Move | Link | Exit | Type | Mark | Hold
-type InDiagram = Show | Hide | Dim | LightInDiagram | Draw | MoveInDiagram | Tint | Write
-type Direction = Pose | Light | Move | Link | Exit | Type | Mark | Hold | Show | Hide | Dim | LightInDiagram | Draw | MoveInDiagram | Tint | Write
+type InDiagram = Show | Hide | Dim | LightInDiagram | Draw | MoveInDiagram | Tint | Write | SceneCue
+type Direction = Pose | Light | Move | Link | Exit | Type | Mark | Hold | Show | Hide | Dim | LightInDiagram | Draw | MoveInDiagram | Tint | Write | SceneCue
 
 
 def written(d: Direction) -> str:
@@ -259,5 +267,7 @@ def written(d: Direction) -> str:
             return f"{diagram}.tint {part} {colour}{' slowly' if slow else ''}"
         case Write(diagram=diagram, part=part, text=text, slow=slow):
             return f"{diagram}.write {part} ({text}){' slowly' if slow else ''}"
+        case SceneCue(diagram=diagram, names=names):
+            return f"{diagram}.cue {', '.join(names)}"
         case _ as never:
             assert_never(never)

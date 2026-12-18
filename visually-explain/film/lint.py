@@ -36,6 +36,7 @@ from .direction import (
     Move,
     MoveInDiagram,
     Pose,
+    SceneCue,
     Show,
     Tint,
     Type,
@@ -314,7 +315,7 @@ def _as_light(d: Direction) -> Light | None:
             return d
         case (
             Pose() | Move() | Link() | Exit() | Type() | Mark() | Hold()
-            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write()
+            | Show() | Hide() | Dim() | LightInDiagram() | Draw() | MoveInDiagram() | Tint() | Write() | SceneCue()
         ):
             return None
         case _ as never:
@@ -1072,6 +1073,7 @@ def early_quiet(seens: Sequence[Seen], only: int | None = None) -> list[FindingD
                                 | LightInDiagram()
                                 | MoveInDiagram()
                                 | Tint()
+                                | SceneCue()
                             ):
                                 pass
                             case _ as never:
@@ -1108,86 +1110,166 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
                     checked_figs.add(fid)
                     if only is None or ch_n == only:
                         t0 = s.start + (s.tl.sentences[k][0] if k < len(s.tl.sentences) else 0.0)
-                        rects: list[tuple[notation.Node, notation.Box, float, str, str]] = []
-                        for n in fig.painted:
-                            if n.tag != "rect" or n not in fig.local:
-                                continue
-                            box = notation.box_of(fig, [n], fig.matrix)
-                            rx = float((n.get("rx") or n.get("ry") or "0").removesuffix("px") or "0")
-                            fill = n.inherited("fill", "ink")
-                            stroke = n.inherited("stroke", "none")
-                            rects.append((n, box, rx, fill, stroke))
-
-                        text_boxes = [
-                            (tn, notation.text_box(tn, fig.matrix[tn])[0], notation.content(tn))
-                            for tn in fig.texts
-                        ]
-
+                        is_matte = s.tl.look.manner == "matte"
                         issues: list[tuple[str, str]] = []
-                        # 1. Saturated container border on large filled containers (dashed hidden-state borders allowed)
-                        for n, (_, _, rw, rh), _, fill, stroke in rects:
-                            if (
-                                rw >= 120.0
-                                and rh >= 60.0
-                                and fill in container_fills
-                                and stroke in saturated
-                                and n.get("stroke-dasharray") is None
-                            ):
-                                pid = fig.part_of(n) or f"line {n.line}"
-                                issues.append((
-                                    f"figure {fid}: container {pid} uses saturated stroke={stroke!r}",
-                                    'use flat stepped surface fills (surface, surface2) with a subtle 1px stroke="ring"',
-                                ))
+                        if fig.scene is not None:
+                            # Sample rendered procedural scene frames at sentence stills for anti-slop & hairline checks.
+                            seen_issues: set[str] = set()
+                            for sk, ssen in enumerate(s.ch.sentences):
+                                sfid = s.ch.figures[ssen.beat] if s.ch.figures and ssen.beat < len(s.ch.figures) else ""
+                                if sfid != fid or sk >= len(s.tl.sentences):
+                                    continue
+                                tl_st, fi = stage.still(s.tl, sk)
+                                svg_str = stage.frame(tl_st, s.drawings, fi)
+                                try:
+                                    sroot = ET.fromstring(svg_str)
+                                except ET.ParseError:
+                                    continue
+                                for el in sroot.iter():
+                                    etag = el.tag.split("}", 1)[-1]
+                                    if etag == "text":
+                                        txt = "".join(el.itertext()).strip()
+                                        if txt and notation._SLOP_SEPARATOR_RE.search(txt) is not None:
+                                            msg = f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator"
+                                            if msg not in seen_issues:
+                                                seen_issues.add(msg)
+                                                issues.append((msg, "separate labels with whitespace, column alignment, or commas instead"))
+                                    elif is_matte and etag == "circle":
+                                        r_raw = (el.attrib.get("r") or "").removesuffix("px").strip()
+                                        try:
+                                            rv = float(r_raw)
+                                        except ValueError:
+                                            rv = 0.0
+                                        if 7.5 < rv <= 16.0:
+                                            msg = f"figure {fid}: status dot radius {rv:g}px exceeds delicate matte range (4–5px)"
+                                            if msg not in seen_issues:
+                                                seen_issues.add(msg)
+                                                issues.append((msg, "use crisp 4–5px status dots (`ui.status_dot(..., r=4.5)`)"))
+                                    elif is_matte and etag in ("line", "rect"):
+                                        sw_raw = (el.attrib.get("stroke-width") or "").removesuffix("px").strip()
+                                        try:
+                                            swv = float(sw_raw)
+                                        except ValueError:
+                                            swv = 0.0
+                                        if swv > 3.0:
+                                            msg = f"figure {fid}: stroke-width={swv:g}px is chunky for matte UI geometry"
+                                            if msg not in seen_issues:
+                                                seen_issues.add(msg)
+                                                issues.append((msg, "use 1px rings/dividers and 1.5–2px lines/arrows on matte"))
+                        else:
+                            rects: list[tuple[notation.Node, notation.Box, float, str, str]] = []
+                            for n in fig.painted:
+                                if n.tag != "rect" or n not in fig.local:
+                                    continue
+                                box = notation.box_of(fig, [n], fig.matrix)
+                                rx = float((n.get("rx") or n.get("ry") or "0").removesuffix("px") or "0")
+                                fill = n.inherited("fill", "ink")
+                                stroke = n.inherited("stroke", "none")
+                                rects.append((n, box, rx, fill, stroke))
 
-                        # 2. Pill-badge-itis (small high-radius rect enclosing short status text)
-                        for n, (rx0, ry0, rw, rh), rx, _, _ in rects:
-                            if rw <= 280.0 and rh <= 64.0 and rh > 0.0 and rx >= rh / 3.0:
-                                for _, (tx, ty, tw, th), txt in text_boxes:
-                                    if (
-                                        len(txt) <= 24
-                                        and tx >= rx0 - 2.0
-                                        and ty >= ry0 - 2.0
-                                        and tx + tw <= rx0 + rw + 2.0
-                                        and ty + th <= ry0 + rh + 2.0
-                                    ):
-                                        pid = fig.part_of(n) or f"line {n.line}"
+                            text_boxes = [
+                                (tn, notation.text_box(tn, fig.matrix[tn])[0], notation.content(tn))
+                                for tn in fig.texts
+                            ]
+
+                            # 1. Saturated container border on large filled containers (dashed hidden-state borders allowed)
+                            for n, (_, _, rw, rh), _, fill, stroke in rects:
+                                if (
+                                    rw >= 120.0
+                                    and rh >= 60.0
+                                    and fill in container_fills
+                                    and stroke in saturated
+                                    and n.get("stroke-dasharray") is None
+                                ):
+                                    pid = fig.part_of(n) or f"line {n.line}"
+                                    issues.append((
+                                        f"figure {fid}: container {pid} uses saturated stroke={stroke!r}",
+                                        'use flat stepped surface fills (surface, surface2) with a subtle 1px stroke="ring"',
+                                    ))
+
+                            # 2. Pill-badge-itis (small high-radius rect enclosing short status text)
+                            for n, (rx0, ry0, rw, rh), rx, _, _ in rects:
+                                if rw <= 280.0 and rh <= 64.0 and rh > 0.0 and rx >= rh / 3.0:
+                                    for _, (tx, ty, tw, th), txt in text_boxes:
+                                        if (
+                                            len(txt) <= 24
+                                            and tx >= rx0 - 2.0
+                                            and ty >= ry0 - 2.0
+                                            and tx + tw <= rx0 + rw + 2.0
+                                            and ty + th <= ry0 + rh + 2.0
+                                        ):
+                                            pid = fig.part_of(n) or f"line {n.line}"
+                                            issues.append((
+                                                f"figure {fid}: {pid} wraps {txt!r} in a rounded pill badge",
+                                                "replace pill capsules with an open sentence-case label and a small filled or hollow circle dot",
+                                            ))
+                                            break
+
+                            # 3. Non-derived nested corner radii (inner_rx >= outer_rx)
+                            for inner, (ix, iy, iw, ih), irx, _, _ in rects:
+                                if irx <= 0.0:
+                                    continue
+                                for outer, (ox, oy, ow, oh), orx, _, _ in rects:
+                                    if outer is inner or orx < 4.0:
+                                        continue
+                                    pad_l, pad_t = ix - ox, iy - oy
+                                    pad_r, pad_b = (ox + ow) - (ix + iw), (oy + oh) - (iy + ih)
+                                    if min(pad_l, pad_t, pad_r, pad_b) >= 4.0 and irx >= orx:
+                                        pid = fig.part_of(inner) or f"line {inner.line}"
                                         issues.append((
-                                            f"figure {fid}: {pid} wraps {txt!r} in a rounded pill badge",
-                                            "replace pill capsules with an open sentence-case label and a small filled or hollow circle dot",
+                                            f"figure {fid}: nested rect {pid} has rx={irx:g} >= outer rx={orx:g}",
+                                            "derive nested corner radius as inner_rx = max(2, outer_rx - padding)",
                                         ))
                                         break
 
-                        # 3. Non-derived nested corner radii (inner_rx >= outer_rx)
-                        for inner, (ix, iy, iw, ih), irx, _, _ in rects:
-                            if irx <= 0.0:
-                                continue
-                            for outer, (ox, oy, ow, oh), orx, _, _ in rects:
-                                if outer is inner or orx < 4.0:
-                                    continue
-                                pad_l, pad_t = ix - ox, iy - oy
-                                pad_r, pad_b = (ox + ow) - (ix + iw), (oy + oh) - (iy + ih)
-                                if min(pad_l, pad_t, pad_r, pad_b) >= 4.0 and irx >= orx:
-                                    pid = fig.part_of(inner) or f"line {inner.line}"
-                                    issues.append((
-                                        f"figure {fid}: nested rect {pid} has rx={irx:g} >= outer rx={orx:g}",
-                                        "derive nested corner radius as inner_rx = max(2, outer_rx - padding)",
-                                    ))
-                                    break
+                            # 4. Left-edge accent strips & middot/em-dash UI separators (reached when
+                            #    scoring pre-0.5.0 folders with strict_craft=False)
+                            for strip in notation.left_accent_strips(fig):
+                                pid = fig.part_of(strip) or f"line {strip.line}"
+                                issues.append((
+                                    f"figure {fid}: {pid} has a narrow vertical accent strip along a card's left edge",
+                                    'remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring',
+                                ))
+                            for tn in notation.slop_separator_texts(fig):
+                                txt = notation.content(tn)
+                                issues.append((
+                                    f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator",
+                                    "separate labels with whitespace, column alignment, or commas instead",
+                                ))
 
-                        # 4. Left-edge accent strips & middot/em-dash UI separators (reached when
-                        #    scoring pre-0.5.0 folders with strict_craft=False)
-                        for strip in notation.left_accent_strips(fig):
-                            pid = fig.part_of(strip) or f"line {strip.line}"
-                            issues.append((
-                                f"figure {fid}: {pid} has a narrow vertical accent strip along a card's left edge",
-                                'remove it and separate cards with flat surface tokens (surface, surface2) and a 1px ring',
-                            ))
-                        for tn in notation.slop_separator_texts(fig):
-                            txt = notation.content(tn)
-                            issues.append((
-                                f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator",
-                                "separate labels with whitespace, column alignment, or commas instead",
-                            ))
+                            # 5. Matte UI hairline, dot, and multi-tier typography hierarchy checks
+                            if is_matte:
+                                for n in fig.painted:
+                                    if n.tag in ("line", "rect"):
+                                        sw_raw = (n.get("stroke-width") or "").removesuffix("px").strip()
+                                        try:
+                                            swv = float(sw_raw)
+                                        except ValueError:
+                                            swv = 0.0
+                                        if swv > 3.0:
+                                            pid = fig.part_of(n) or f"line {n.line}"
+                                            issues.append((
+                                                f"figure {fid}: {pid} uses chunky stroke-width={swv:g}px on matte",
+                                                "use 1px rings/dividers and 1.5–2px lines/arrows on matte",
+                                            ))
+                                    elif n.tag == "circle":
+                                        r_raw = (n.get("r") or "").removesuffix("px").strip()
+                                        try:
+                                            rv = float(r_raw)
+                                        except ValueError:
+                                            rv = 0.0
+                                        if 7.5 < rv <= 16.0:
+                                            pid = fig.part_of(n) or f"line {n.line}"
+                                            issues.append((
+                                                f"figure {fid}: {pid} uses oversized status dot r={rv:g}px on matte",
+                                                "use crisp 4–5px status dots on matte",
+                                            ))
+                                sizes = [notation.text_box(tn, fig.matrix[tn])[1] for tn in fig.texts]
+                                if len(sizes) >= 2 and min(sizes) < 40.0 and max(sizes) < 40.0 and max(sizes) / max(min(sizes), 1.0) < 1.5:
+                                    issues.append((
+                                        f"figure {fid}: matte text sizes ({min(sizes):.0f}–{max(sizes):.0f}px) lack hero hierarchy",
+                                        "pair 20–32px metadata/labels with >= 44px hero values for a clear ~2x jump",
+                                    ))
 
                         for says, fix in issues:
                             out.append({

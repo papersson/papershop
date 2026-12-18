@@ -399,6 +399,7 @@ def _ends_with_light(changes: tuple[direction.Direction, ...]) -> bool:
                 | direction.MoveInDiagram()
                 | direction.Tint()
                 | direction.Write()
+                | direction.SceneCue()
             ):
                 pass
             case _ as never:
@@ -557,6 +558,7 @@ def _camera(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     all_light = False
                 case _ as never:
@@ -599,6 +601,7 @@ def _camera(
                     | direction.MoveInDiagram()
                     | direction.Tint()
                     | direction.Write()
+                | direction.SceneCue()
                 ):
                     ok = False
                 case _ as never:
