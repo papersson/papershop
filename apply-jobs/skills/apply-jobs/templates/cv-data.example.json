@@ -1,0 +1,110 @@
+{
+  "lang": "en",
+  "paper_size": "a4",
+  "accent_color": "#1f3a4d",
+  "density": "balanced",
+  "portrait": {
+    "style": "none",
+    "path": ""
+  },
+  "header": {
+    "name": "Åsa Lindström",
+    "headline": "Clinical Operations & Supply Chain Lead",
+    "contact": [
+      "asa.lindstrom@example.test",
+      "+46 70 123 45 67",
+      "Göteborg, Sweden",
+      "linkedin.com/in/asa-lindstrom-example"
+    ]
+  },
+  "sections": [
+    {
+      "title": "Profile",
+      "type": "paragraphs",
+      "paragraphs": [
+        "Operations lead with eight years coordinating clinical supply chains, vendor quality audits, and cross-border logistics across the Nordics and DACH region. Known for cutting cold-chain spoilage, tightening supplier SLAs, and running calm regulatory inspections across hospital networks and contract manufacturers."
+      ]
+    },
+    {
+      "title": "Experience",
+      "type": "entries",
+      "entries": [
+        {
+          "title": "Senior Clinical Supply Manager",
+          "organization": "Nordic BioLogistik AB",
+          "dates": "Mar 2022 – Present",
+          "subtitle": "Göteborg, Sweden · 18-country clinical distribution network",
+          "bullets": [
+            "Reduced temperature-excursion incidents by 38% across 140 clinical trial sites by redesigning lane qualification protocols and courier handoffs.",
+            "Led vendor selection and quarterly business reviews for four regional depots, renegotiating freight contracts to save 1.4M SEK annually.",
+            "Prepared standard operating procedures and audit trails for three EU GMP inspections with zero critical findings."
+          ]
+        },
+        {
+          "title": "Supply Chain Coordinator",
+          "organization": "Öresund MedTech Group",
+          "dates": "Aug 2018 – Feb 2022",
+          "subtitle": "Malmö, Sweden · Medical devices & hospital fulfillment",
+          "bullets": [
+            "Managed demand forecasting and safety-stock levels for 420 surgical SKUs serving hospitals in Sweden, Denmark, and Norway.",
+            "Built a weekly exception-tracking workbook with procurement and QA that improved on-time hospital delivery from 91% to 97.4%.",
+            "Coordinated two product-line transitions with regulatory affairs and warehouse teams without backorder disruption."
+          ]
+        },
+        {
+          "title": "Logistics Analyst",
+          "organization": "Västkust Distribution",
+          "dates": "Jun 2016 – Jul 2018",
+          "subtitle": "Göteborg, Sweden",
+          "bullets": [
+            "Analyzed carrier transit times and customs delays across Nordic routes, cutting average customs hold duration by 1.2 days.",
+            "Standardized supplier onboarding checklists across 35 regional vendors."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Core Skills",
+      "type": "kv",
+      "items": [
+        {
+          "label": "Operations & Quality",
+          "value": "Clinical trial supply, cold-chain GDP/GMP compliance, S&OP forecasting, supplier audits, root-cause CAPA"
+        },
+        {
+          "label": "Tools & Systems",
+          "value": "SAP S/4HANA (MM/SD), Veeva Vault, Excel (Power Query), Power BI, Jira"
+        },
+        {
+          "label": "Languages",
+          "value": "Swedish (Native), English (Fluent), German (Working proficiency)"
+        }
+      ]
+    },
+    {
+      "title": "Education",
+      "type": "entries",
+      "entries": [
+        {
+          "title": "M.Sc. in Supply Chain Management",
+          "organization": "School of Business, Economics and Law, University of Gothenburg",
+          "dates": "2014 – 2016",
+          "subtitle": "Thesis on cold-chain resilience in Nordic pharmaceutical distribution"
+        },
+        {
+          "title": "B.Sc. in Business Administration",
+          "organization": "Lund University",
+          "dates": "2011 – 2014"
+        }
+      ]
+    },
+    {
+      "title": "Certifications",
+      "type": "bullets",
+      "bullets": [
+        "EU Good Distribution Practice (GDP) Lead Auditor, 2023",
+        "APICS Certified in Planning and Inventory Management (CPIM), 2020"
+      ]
+    }
+  ]
+}

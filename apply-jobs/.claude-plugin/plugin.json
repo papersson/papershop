@@ -1,0 +1,8 @@
+{
+  "name": "apply-jobs",
+  "version": "0.1.0",
+  "description": "Set up and run a local-first job search with an AI agent: OS- and harness-aware preflight with browser auto-setup, 3 frontier LaTeX CV variations with portrait support and ATS checks, proactive market/role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}

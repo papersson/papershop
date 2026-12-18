@@ -1,0 +1,108 @@
+% apply-jobs LaTeX CV Template — Variation 1: Editorial (Page-Breakable Left-Label Grid)
+% Inspired by Swiss editorial print typography & MIT-licensed yuan-resume / mattys_resume.
+% Uses a page-breakable list margin instead of minipage so 2-page CVs flow cleanly across pages.
+% Compile with XeLaTeX, LuaLaTeX, or Tectonic.
+\documentclass[{{PAPER_CLASS}}, 10pt]{article}
+
+\usepackage[top={{MARGIN_TOP}}, bottom={{MARGIN_BOTTOM}}, left={{MARGIN_LEFT}}, right={{MARGIN_RIGHT}}]{geometry}
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{enumitem}
+\usepackage{setspace}
+\usepackage{ragged2e}
+\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\clubpenalty=10000
+\widowpenalty=10000
+\setstretch{{{LINE_STRETCH}}}
+
+% Cross-platform editorial serif + crisp sans label font stacks (macOS, Windows, Linux, Tectonic)
+\IfFontExistsTF{Iowan Old Style}{\setmainfont{Iowan Old Style}}{%
+  \IfFontExistsTF{Charter}{\setmainfont{Charter}}{%
+    \IfFontExistsTF{Palatino Linotype}{\setmainfont{Palatino Linotype}}{%
+      \IfFontExistsTF{Palatino}{\setmainfont{Palatino}}{%
+        \IfFontExistsTF{Georgia}{\setmainfont{Georgia}}{%
+          \IfFontExistsTF{TeX Gyre Pagella}{\setmainfont{TeX Gyre Pagella}}{%
+            \IfFontExistsTF{Cambria}{\setmainfont{Cambria}}{%
+              \IfFontExistsTF{Liberation Serif}{\setmainfont{Liberation Serif}}{}}}}}}}}
+
+\IfFontExistsTF{Optima}{\setsansfont{Optima}}{%
+  \IfFontExistsTF{Avenir Next}{\setsansfont{Avenir Next}}{%
+    \IfFontExistsTF{Segoe UI}{\setsansfont{Segoe UI}}{%
+      \IfFontExistsTF{Helvetica Neue}{\setsansfont{Helvetica Neue}}{%
+        \IfFontExistsTF{TeX Gyre Heros}{\setsansfont{TeX Gyre Heros}}{%
+          \IfFontExistsTF{Liberation Sans}{\setsansfont{Liberation Sans}}{}}}}}}
+
+\definecolor{ink}{HTML}{16181A}
+\definecolor{muted}{HTML}{505862}
+\definecolor{accent}{HTML}{{{ACCENT_HEX}}}
+\definecolor{rulegray}{HTML}{2B3137}
+
+\color{ink}
+
+% Grid dimensions: left label column + body column (matches header avatar alignment)
+\newlength{\labelcol}\setlength{\labelcol}{2.85cm}
+\newlength{\colgap}\setlength{\colgap}{0.55cm}
+\newlength{\bodyindent}\setlength{\bodyindent}{\dimexpr\labelcol+\colgap\relax}
+
+\setlist[itemize]{leftmargin=1.15em, itemsep={{ITEM_SEP}}, topsep=2.5pt, parsep=0pt, label=\textcolor{accent}{\tiny\raisebox{0.35ex}{\textbullet}}}
+
+% Page-breakable left-label section block (flows naturally across multi-page CVs)
+\newcommand{\sectionBlock}[2]{%
+  \begin{list}{}{%
+    \setlength{\leftmargin}{\bodyindent}%
+    \setlength{\labelwidth}{\labelcol}%
+    \setlength{\labelsep}{\colgap}%
+    \setlength{\topsep}{0pt}%
+    \setlength{\partopsep}{0pt}%
+    \setlength{\parsep}{0pt}%
+    \setlength{\itemsep}{0pt}%
+  }%
+  \item[\smash{\parbox[t]{\labelcol}{\raggedright\sffamily\bfseries\fontsize{8.1pt}{10.5pt}\selectfont\color{accent}\MakeUppercase{#1}}}]%
+  {\raggedright #2}%
+  \end{list}%
+  \vspace{{{SECTION_GAP}}}%
+}
+
+\newcommand{\cvEntry}[5]{%
+  % #1=Role, #2=Organization, #3=Dates, #4=Subtitle/Location, #5=Summary+Bullets
+  \noindent\begin{minipage}[t]{\linewidth}%
+    \raggedright%
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X@{\hspace{1em}}r@{}}%
+      \textbf{#1}\if\relax\detokenize{#2}\relax\else, #2\fi & {\fontsize{8.8pt}{10pt}\selectfont\color{muted}#3}%
+    \end{tabularx}\par%
+    \if\relax\detokenize{#4}\relax\else%
+      \vspace{1pt}{\itshape\fontsize{8.9pt}{10.5pt}\selectfont\color{muted}#4}\par%
+    \fi%
+    #5%
+  \end{minipage}\par%
+  \vspace{{{ENTRY_GAP}}}%
+}
+
+\newcommand{\cvKvRow}[2]{%
+  \textbf{#1:} #2\par\vspace{2pt}%
+}
+
+\hypersetup{
+  pdftitle={{{PDF_TITLE}}},
+  pdfauthor={{{PDF_AUTHOR}}}
+}
+
+\begin{document}
+\fontsize{{{BODY_PT}}}{{{LEADING_PT}}}\selectfont
+
+{{HEADER_BLOCK}}
+
+\vspace{6pt}
+\noindent{\color{rulegray}\rule{\textwidth}{0.55pt}}
+\vspace{{{HEADER_AFTER_GAP}}}
+
+{{SECTIONS_BLOCK}}
+
+\end{document}

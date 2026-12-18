@@ -71,6 +71,12 @@
       "source": "./fix-visual",
       "version": "0.1.1",
       "description": "Fix a page, tool, slide, diagram or film frame against the corrections people keep making: anything the job does not need, no single place to look, generic boxes instead of the real thing, text where a picture would do, unlabelled things, unclear what to do, colour without meaning, the wrong screen size and visible defects. Looks at it rendered, fixes by place, compares before and after, and opens the result for you."
+    },
+    {
+      "name": "apply-jobs",
+      "source": "./apply-jobs",
+      "version": "0.1.0",
+      "description": "Set up and run a local-first job search with an AI agent: OS- and harness-aware preflight with browser auto-setup, 3 frontier LaTeX CV variations with portrait support and ATS checks, proactive market/role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later."
     }
   ]
 }

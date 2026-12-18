@@ -14,6 +14,7 @@ A small Claude Code plugin marketplace.
 | [`walk-me-through`](./walk-me-through) | Explain a mechanism, or a system as a few chapters, as a local click-through page. Each click changes one thing on a stage drawn from the real data, the eye has one place to look (the subject lit, the rest stepped back), and a caption of at most 12 words sits beside its subject on every click, so each screen is understood with nobody explaining it. It decides first whether a sentence would do, writes the page as a click list for approval, shows stills of the cast, builds it with a small engine (no dependencies, opens from disk), and checks it with a script that enforces the rules at three window sizes, screenshots, an attention reviewer and a fresh reader. |
 | [`correctness`](./correctness) | Find the bugs example tests cannot reach in stateful, concurrent or message-driven code. Research a system under test into a catalog of testable properties and assumptions with evidence, fake the dependencies that cannot be run and verify the fakes, build a workload that explores it with faults (a Hegel state machine, or Bombadil for web and terminal UIs), review how well its inputs explore, check the properties with mutation testing, and audit stored data against them. Follows the terminology and strategies of Antithesis's public agent skills, without needing the product. |
 | [`dare`](./dare) | Start with napkin math on the best that could possibly be done (the costs the work cannot avoid, a log-scale number line from today to the floor, a verdict), then set an engineering target an order of magnitude past what feels reasonable (100x faster, half the code, every fixed bug as a property test, every invariant proved or refuted, a whole rewrite or port) and chase it without faking it. Before any work it freezes a verifier the work cannot touch (a benchmark or counter, the old build as a differential oracle, a held-out corpus), estimates the floor and the assumptions each order of magnitude would have to drop, and estimates in agent minutes rather than human weeks. At the end an audit script checks every commit for changes to the verifier and scans the diff for what cheats need, and an independent agent measures the number on inputs it made itself. The report is a ledger: the audited number, where the remaining factor lives, and estimated against actual time. |
+| [`apply-jobs`](./apply-jobs) | Set up and run a local-first job search on Windows, macOS, or Linux: OS- and harness-aware preflight with browser auto-setup, three frontier LaTeX CV variations with portrait support and ATS checks, proactive market and role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later. |
 
 ## Install
 
@@ -36,6 +37,7 @@ claude plugin install polish-ui@papershop
 claude plugin install walk-me-through@papershop
 claude plugin install correctness@papershop
 claude plugin install dare@papershop
+claude plugin install apply-jobs@papershop
 ```
 
 `worklog` also ships a Nix flake (it has a Python engine to build); see

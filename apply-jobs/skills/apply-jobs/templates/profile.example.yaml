@@ -1,0 +1,77 @@
+# Canonical Candidate Profile (System of Record)
+# Copy this file to your local job-search workspace as `profile.yaml`.
+# Everything in your tailored CVs, PDFs, and form answers is derived from this file
+# and your untouched original CV. Never fabricate facts that are not verified here.
+
+schema_version: 1
+updated_at: "2026-01-01"
+
+identity:
+  full_name: "Your Name"
+  headline: "Your Role Title"
+  email: "you@example.com"
+  phone: "+46 70 000 00 00"
+  location:
+    city: "Gothenburg"
+    country: "Sweden"
+    postcode: ""           # Filled on demand if an ATS requires it
+    street_address: ""     # Filled on demand; never published on CV unless requested
+  links:
+    linkedin: ""
+    portfolio: ""
+    github: ""
+
+cv_preferences:
+  source_cv_path: "original-cv/your-original-cv.pdf"   # Never mutated by the skill
+  use_generated_cv: false                              # true if user approves generated PDF
+  paper_size: "a4"                                     # a4 | letter
+  portrait_style: "none"                               # none | circle | rect
+  portrait_path: ""                                    # Local path if portrait_style != none
+  language: "en"                                       # Primary CV language (e.g., en, sv, de)
+  active_tracks:
+    - id: "default"
+      label: "Primary Role"
+      pdf_path: "original-cv/your-original-cv.pdf"
+
+search_preferences:
+  target_roles:
+    - "Product Operations Manager"
+  target_locations:
+    - "Gothenburg"
+    - "Remote (EU)"
+  commute_or_relocate: "Open to commuting within 45 minutes; not relocating."
+  employment_types:
+    - "Full-time salaried"
+  work_authorization:
+    - region: "EU / EEA"
+      authorized: true
+      needs_sponsorship: false
+  notice_period: "1 month"
+  salary_expectation:
+    target: ""             # e.g., "55,000 SEK/month" or "$120,000/year"
+    floor: ""
+    notes: "Leave optional salary fields blank unless required."
+  languages:
+    - name: "Swedish"
+      level: "Native"
+    - name: "English"
+      level: "Fluent"
+
+voice_fingerprint:
+  # Optional: paste 1-2 short real writing samples (an email or note you like)
+  # so drafted application answers sound like you rather than generic AI prose.
+  tone_notes: "Direct, calm, concrete, short sentences. No buzzwords or flattery."
+  samples: []
+
+# Verified career facts (never invent dates, titles, or metrics)
+experience: []
+education: []
+certifications: []
+skills: []
+
+# Answers gathered just-in-time from ATS forms so the user is never asked twice.
+# Format: { question_key: { answer: "...", confirmed_at: "YYYY-MM-DD", scope: "general" } }
+confirmed_facts: {}
+
+# Roles or companies explicitly excluded by the user
+do_not_apply: []

@@ -1,0 +1,85 @@
+% apply-jobs LaTeX CV Template — Variation 3: Modern (Contemporary Swiss Sans-Serif)
+% Engineered for 6-second scannability, crisp weight contrast, and 100% linear ATS parsing.
+% Compile with XeLaTeX, LuaLaTeX, or Tectonic.
+\documentclass[{{PAPER_CLASS}}, 10pt]{article}
+
+\usepackage[top={{MARGIN_TOP}}, bottom={{MARGIN_BOTTOM}}, left={{MARGIN_LEFT}}, right={{MARGIN_RIGHT}}]{geometry}
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{enumitem}
+\usepackage{setspace}
+\usepackage{ragged2e}
+\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0pt}
+\clubpenalty=10000
+\widowpenalty=10000
+\setstretch{{{LINE_STRETCH}}}
+
+% Cross-platform modern humanist sans-serif stack (macOS, Windows, Linux, Tectonic)
+\IfFontExistsTF{Avenir Next}{\setmainfont{Avenir Next}\setsansfont{Avenir Next}}{%
+  \IfFontExistsTF{Segoe UI}{\setmainfont{Segoe UI}\setsansfont{Segoe UI}}{%
+    \IfFontExistsTF{Helvetica Neue}{\setmainfont{Helvetica Neue}\setsansfont{Helvetica Neue}}{%
+      \IfFontExistsTF{Inter}{\setmainfont{Inter}\setsansfont{Inter}}{%
+        \IfFontExistsTF{Source Sans 3}{\setmainfont{Source Sans 3}\setsansfont{Source Sans 3}}{%
+          \IfFontExistsTF{TeX Gyre Heros}{\setmainfont{TeX Gyre Heros}\setsansfont{TeX Gyre Heros}}{%
+            \IfFontExistsTF{Calibri}{\setmainfont{Calibri}\setsansfont{Calibri}}{%
+              \IfFontExistsTF{Liberation Sans}{\setmainfont{Liberation Sans}\setsansfont{Liberation Sans}}{}}}}}}}}
+
+\definecolor{ink}{HTML}{181C20}
+\definecolor{muted}{HTML}{56606B}
+\definecolor{accent}{HTML}{{{ACCENT_HEX}}}
+\definecolor{hairline}{HTML}{E1E6EB}
+
+\color{ink}
+
+\setlist[itemize]{leftmargin=1.2em, itemsep={{ITEM_SEP}}, topsep=2.5pt, parsep=0pt, label=\textcolor{accent}{\tiny\raisebox{0.35ex}{\textbullet}}}
+
+\newcommand{\sectionBlock}[2]{%
+  \noindent\textcolor{accent}{\rule[-0.15ex]{2.2pt}{1.0em}}\hspace{6pt}%
+  {\bfseries\fontsize{9pt}{10.5pt}\selectfont\color{ink}\MakeUppercase{#1}}\par\nopagebreak[4]%
+  \vspace{3.5pt}%
+  #2%
+  \vspace{\dimexpr{{SECTION_GAP}}-2.5pt\relax}%
+}
+
+\newcommand{\cvEntry}[5]{%
+  % #1=Role, #2=Organization, #3=Dates, #4=Subtitle/Location, #5=Summary+Bullets
+  \noindent\begin{minipage}[t]{\linewidth}%
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X@{\hspace{1.1em}}r@{}}%
+      {\bfseries#1}\if\relax\detokenize{#2}\relax\else\ \textcolor{accent}{\textperiodcentered}\ {#2}\fi & {\fontsize{8.6pt}{10pt}\selectfont\color{muted}#3}%
+    \end{tabularx}\par%
+    \if\relax\detokenize{#4}\relax\else%
+      \vspace{0.5pt}{\fontsize{8.6pt}{10pt}\selectfont\color{muted}#4}\par%
+    \fi%
+    #5%
+  \end{minipage}\par%
+  \vspace{\dimexpr{{ENTRY_GAP}}-1.5pt\relax}%
+}
+
+\newcommand{\cvKvRow}[2]{%
+  {\bfseries\color{ink}#1}\hspace{5pt}{\color{muted}#2}\par\vspace{2.5pt}%
+}
+
+\hypersetup{
+  pdftitle={{{PDF_TITLE}}},
+  pdfauthor={{{PDF_AUTHOR}}}
+}
+
+\begin{document}
+\fontsize{{{BODY_PT}}}{{{LEADING_PT}}}\selectfont
+
+{{HEADER_BLOCK}}
+
+\vspace{7pt}
+\noindent{\color{hairline}\rule{\textwidth}{0.7pt}}
+\vspace{{{HEADER_AFTER_GAP}}}
+
+{{SECTIONS_BLOCK}}
+
+\end{document}
