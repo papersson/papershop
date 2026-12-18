@@ -293,6 +293,10 @@ class FramesMeta(dict[str, object]):
     @overload
     def get(self, key: Literal["inputs"], /) -> dict[str, object] | None: ...
     @overload
+    def get(self, key: Literal["enters"], /) -> list[float] | None: ...
+    @overload
+    def get(self, key: Literal["clicks"], /) -> list[float] | None: ...
+    @overload
     def get(self, key: object, default: object = None, /) -> object: ...
 
     @override
@@ -355,6 +359,12 @@ def _parse_frames_meta(meta: object) -> FramesMeta | None:
         if not (_is_int(fps_val) and fps_val in (30, 60)):
             return None
         out["fps"] = fps_val
+    for cue_key in ("enters", "clicks"):
+        if cue_key in meta:
+            raw_cues = meta[cue_key]
+            if not isinstance(raw_cues, list) or not all(_is_num(k) for k in raw_cues):
+                return None
+            out[cue_key] = [float(k) for k in raw_cues]
     return out
 
 
@@ -370,9 +380,12 @@ def _valid_sound_meta(meta: object) -> tuple[bool, bool]:
     if not (_is_int(samples) and samples >= 0):
         return False, False
     keys = meta.get("keys")
-    if _is_int(keys) and keys >= 0:
-        return True, keys > 0
-    return False, False
+    if not (_is_int(keys) and keys >= 0):
+        return False, False
+    contacts = meta.get("contacts", 0)
+    if not (_is_int(contacts) and contacts >= 0):
+        return False, False
+    return True, (keys > 0 or contacts > 0)
 
 
 _INIT_PREFIX = ".init-"
@@ -1144,7 +1157,7 @@ def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> FilmInpu
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
     meta_bytes = [_entry_meta_bytes(e) for e in entries]
     metas = [json.loads(b) for b in meta_bytes]
-    has_sfx = any(m.get("keys") for m in metas)
+    has_sfx = any(m.get("keys") or m.get("enters") or m.get("clicks") for m in metas)
     media = key(
         code_for(*JOIN_CODE),
         tool_id("ffmpeg"),
@@ -1174,15 +1187,19 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         sentences += [{"text": s["text"], "start": round(t + s["start"], 4), "end": round(t + s["end"], 4),
                        "chapter": n, "introduces": s["introduces"]} for s in m["sentences"]]
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
+        sounds += [{"kind": "enter", "t": round(t + k, 4)} for k in m.get("enters", ())]
+        sounds += [{"kind": "click", "t": round(t + k, 4)} for k in m.get("clicks", ())]
         shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
         # them on whole frames
         t += m["frames"] / fps
     if sounds:
+        if any(s["kind"] != "key" for s in sounds):
+            sounds.sort(key=lambda s: (float(s["t"]), str(s["kind"])))
         fx_parts = []
         for (_, _, _, fx_p), m in zip(parts, metas):
-            if m["keys"]:
+            if m["keys"] or m.get("enters") or m.get("clicks"):
                 if not fx_p.is_file():
-                    raise FileNotFoundError(f"missing key-click effects track {fx_p}")
+                    raise FileNotFoundError(f"missing effects track {fx_p}")
                 fx_parts.append(_fit(np.load(fx_p), m["frames"], fps=fps))
             else:
                 fx_parts.append(np.zeros(m["frames"] * frames.samples_per_frame(fps), np.float32))

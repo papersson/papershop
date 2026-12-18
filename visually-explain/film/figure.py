@@ -64,15 +64,18 @@ MOST_ELEMENTS, MOST_DEPTH = 400, 24  # the invented figures hold 40 to 70 elemen
 CARD_FONT = 80  # px of a card's one line, Geist SemiBold: twice the value pills, read at a glance
 CARD_WIDTH = 0.88 * W  # the safe width (stage.SAFE): a card's line fits inside it, or is refused
 CARD_WORDS = 8  # a card is a heading, not a sentence: read in two seconds without a voice
+META_FLOOR = 28  # px at 1080p for secondary/muted annotations in modern 48 px figures (restores ~2x hierarchy)
+CONTACT_SOUNDS = frozenset({"click", "enter"})
 
 # Every element a drawing may hold, and every attribute on it. Shapes take the presentation attributes the
 # rasteriser draws and the measure reads; a text takes only what its box is measured from; a group above a
 # text takes what a text inherits and the measure reads.
 SHAPE = {"id", "fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin",
          "stroke-miterlimit", "fill-opacity", "stroke-opacity", "opacity", "fill-rule", "transform", "marker-start",
-         "marker-mid", "marker-end", "clip-path", "mask", "data-hidden", "data-quiet", "data-draw", "data-place"}
+         "marker-mid", "marker-end", "clip-path", "mask", "data-hidden", "data-quiet", "data-draw", "data-place",
+         "data-sound"}
 TEXTS = {"id", "x", "y", "font-family", "font-size", "font-weight", "text-anchor", "fill", "opacity", "transform",
-         "data-hidden", "data-quiet"}
+         "data-hidden", "data-quiet", "data-role", "data-sound"}
 GROUP = SHAPE - {"data-draw", "data-place"} | {"font-family", "font-size", "font-weight", "text-anchor", "data-app"}
 ALLOWED = {
     "svg": {"xmlns", "xmlns:xlink", "viewBox", "width", "height", "version"},
@@ -86,7 +89,7 @@ ALLOWED = {
 }
 SHAPES = {"rect", "circle", "ellipse", "line", "polyline", "polygon", "path"}
 DEFS = {"defs", "marker", "clipPath", "mask"}
-_SATURATED_TOKENS = frozenset({"accent", "warn", "positive", *cast.HUE_NAMES})
+_SATURATED_TOKENS = frozenset({"accent", "warn", "positive", "caution", *cast.HUE_NAMES})
 _SLOP_SEPARATOR_RE = re.compile(r"\s\u00b7|\u00b7\s|\u2014")
 TAG_WHY = {"image": "an <image> brings a file from outside the drawing; draw it",
            "script": "a script can make the same drawing give other frames",
@@ -215,6 +218,7 @@ class Figure:
     quiet: tuple[str, ...] = ()  # parts that start quiet
     on_paper: frozenset[Node] = frozenset()  # texts drawn on no shape: set in the look's colour for their role
     stand_ins: frozenset[str] = frozenset()  # parts not drawn yet (stubbed): never named to a writer as the figure's
+    sounds: dict[str, str] = field(default_factory=dict)  # part id -> "click" | "enter" (curated CC0 contact sound)
 
     def part_of(self, node: Node) -> str | None:
         """The innermost part a node is in, itself if it is one."""
@@ -493,6 +497,15 @@ def _expand_icons(root: Node, fid: str, faults: list[story.Refusal]) -> None:
             faults.append(r)
 
 
+def _text_floor(n: Node, floor: int) -> int:
+    """Primary figure text holds `floor` (48 px); secondary `fill="muted"` or `data-role="meta"`
+    annotations in modern 48 px figures may step down to META_FLOOR (28 px) for typographic hierarchy."""
+    from .pictures import stage
+    if floor >= stage.FLOOR and (n.inherited("fill", "ink") == "muted" or n.get("data-role") == "meta"):
+        return META_FLOOR
+    return floor
+
+
 def parse(
     fid: str,
     stands_for: str,
@@ -538,17 +551,19 @@ def parse(
     if not parts:
         refuse(fid, root.line, "empty_declaration", "no parts: give the things a chapter speaks to an id")
     fig = Figure(fid, stands_for, text, root, parts, places, drawn, tuple(hidden), tuple(texts), tuple(painted), matrix, local,
-                 rings, tuple(p for p, n in parts.items() if "data-quiet" in n.attrs))
+                 rings, tuple(p for p, n in parts.items() if "data-quiet" in n.attrs),
+                 sounds={p: str(n.get("data-sound")) for p, n in parts.items() if n.get("data-sound") in CONTACT_SOUNDS})
     order, (cm, words, seen) = paint_order(fig), view(fig, initial(fig))
     fig.on_paper = frozenset(n for n in texts if not any(  # on no shape as drawn, whatever later shows it
         s.tag != "text" and filled(s) and _cover(fig, s, fig.matrix, ink_box(n, fig.matrix[n])) for s in order[:order.index(n)]))
     floor = stage.TEXT_MIN if text_min is None else text_min
     for n in texts:  # wherever a text ends up, it is drawn at its own size or larger, in the frame
         (x, y, w, h), px = text_box(n, matrix[n])
-        if px < floor - 1e-6:
-            tail = ", and read well from 48" if floor < 48 else ""
+        n_floor = _text_floor(n, floor)
+        if px < n_floor - 1e-6:
+            tail = ", and read well from 48" if n_floor < 48 and floor < 48 else ""
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} is set at {_px(px)} px; words on "
-                                                f"screen are at least {floor} px (stage.TEXT_MIN){tail}", "unreadable_text"))
+                                                f"screen are at least {n_floor} px (stage.TEXT_MIN){tail}", "unreadable_text"))
         elif x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
             faults.append(story.Refusal(n.line, f"cast/{fid}.svg: {content(n)[:30]!r} runs out of the frame ({x:.0f}, {y:.0f}, "
                                                 f"{w:.0f} x {h:.0f} by Geist's advances)", "outside_canvas"))
@@ -672,9 +687,13 @@ def _node(
         if not re.fullmatch(story.NAME, pid) or pid in story.RESERVED or pid in VERBS or pid == SLOW:
             refuse(fid, n.line, "malformed_name", f"part {pid!r}: a part's name is lower_snake and not {', '.join(sorted({*VERBS, *story.RESERVED, SLOW}))}")
         parts[pid] = n
-    for mark in ("data-hidden", "data-quiet"):
+    for mark in ("data-hidden", "data-quiet", "data-sound"):
         if mark in n.attrs and (pid is None or n is root):
             refuse(fid, n.line, "wrong_element_kind", f"{mark} is on a part with an id: it is shown, or lit, by name")
+    if (snd := n.get("data-sound")) is not None and snd not in CONTACT_SOUNDS:
+        refuse(fid, n.line, "disallowed_svg", f"data-sound={snd!r} is not supported; use 'click' or 'enter'")
+    if (role := n.get("data-role")) is not None and role != "meta":
+        refuse(fid, n.line, "disallowed_svg", f"data-role={role!r} is not supported; use 'meta' for secondary annotations")
     if "data-hidden" in n.attrs and pid is not None:
         hidden.append(pid)
     if n.tag in SHAPES:
@@ -983,8 +1002,9 @@ def _type_problems(
     for n in texts:
         (x, y, w, h), px = text_box(n, m[n], words[n])
         boxes[n], pts, name = (x, y, w, h), ink_box(n, m[n], words[n]), _name(n, words[n])
-        if px < text_floor - 1e-6:
-            out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {text_floor} px: give its place more room"))
+        n_floor = _text_floor(n, text_floor)
+        if px < n_floor - 1e-6:
+            out.append(("unreadable_text", f"{name} is shown at {_px(px)} px; words on screen are at least {n_floor} px: give its place more room"))
         if x < -SLACK or y < -SLACK or x + w > W + SLACK or y + h > H + SLACK:
             out.append(("outside_canvas", f"{name} runs out of the frame"))
         ground, on, edges = ground_of(fig, order[:order.index(n)], m, pts, look, tint)

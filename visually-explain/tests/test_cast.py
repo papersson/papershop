@@ -425,7 +425,7 @@ def test_a_slip_before_the_bar_is_read_as_the_look_it_names(line, read):
 @pytest.mark.parametrize("line", ["neon | calm", "nigth | cool"])
 def test_a_look_that_does_not_exist_is_the_one_ground_for_a_writer_and_refused_in_a_plan_edited_by_hand(line):
     assert cast.look_line("t", line) == f"| {line.partition('|')[2].strip()}"  # never refused in make
-    with pytest.raises(story.Refusal, match="before its bar; name one of paper, night, cut, words"):
+    with pytest.raises(story.Refusal, match="before its bar; name one of paper, night, matte, cut, words"):
         story.parse_plan(PLAN_WITH.format(line), 1)  # a polisher's typo in plan.txt is named
 
 

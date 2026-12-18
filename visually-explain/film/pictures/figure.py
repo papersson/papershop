@@ -62,6 +62,7 @@ STAGGER = 0.42  # seconds between peers, in top-to-bottom, left-to-right reading
 
 
 ENTER_SCALE = 0.965  # optical-center entrance scale (TASTE 5.15: never scale(0), zero overshoot)
+FIGURE_QUIET = 0.24  # dimmed figure parts recede cleanly so lit subjects pop (modern 48 px & matte films)
 
 
 @dataclass(frozen=True)
@@ -730,7 +731,7 @@ def _attrs(at: dict[str, str]) -> str:
 
 
 def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: bool = True,
-         boxes: list[stage.Box] | None = None) -> str:
+         boxes: list[stage.Box] | None = None, deep_quiet: bool = False) -> str:
     """The figure at t as SVG elements for a 1920x1080 frame, its ground included."""
     mo = moment(fig, tr, t)
     m = notation.matrices(fig, mo.moves)
@@ -741,10 +742,17 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
         boxes.extend(notation.box_of(fig, [n], m) for n in fig.painted if n.tag == "rect" and n in fig.local
                      and seen[n] > 0 and any(other[n] != m[n] for other in neighbours))
     paints, ink, needs = colours(fig, mo, look, m, seen)
-    hold = 1 - (1 - look.quiet) * mo.look  # what a look leaves at less than full strength is at this
+    deep = deep_quiet or look.manner == "matte"
+    quiet_target = FIGURE_QUIET if deep else look.quiet
+    hold = 1 - (1 - quiet_target) * mo.look  # what a look leaves at less than full strength is at this
     lit, under = set(mo.lit), _holds(fig)
-    least = lambda n: max([needs[x] for x in under[n][1]], default=0.0)  # its words still read, quiet
-    # A figure is drawn exactly as without the ways: they are for the text of windows and code (DESIGN, the ways).
+    least = (lambda _: 0.0) if deep else (lambda n: max([needs[x] for x in under[n][1]], default=0.0))
+
+    def _dim_level(lvl: float) -> float:
+        if not deep or lvl >= 1.0 - stage.EPS or look.quiet >= 1.0 - stage.EPS:
+            return lvl
+        u = max(0.0, min(1.0, (lvl - look.quiet) / (1.0 - look.quiet)))
+        return FIGURE_QUIET + (1.0 - FIGURE_QUIET) * u
 
     def ref(v: str) -> str:
         return re.sub(r"url\(#([\w-]+)\)", lambda u: f"url(#{fig.id}-{u[1]})", v)
@@ -755,7 +763,7 @@ def draw(fig: notation.Figure, tr: Tracks, look: cast.Look, t: float, *, carry: 
         pid = n.get("id") if n.get("id") in fig.parts else None
         op = float(n.get("opacity", "1"))
         if pid is not None:
-            op *= mo.shown[pid] * max(mo.level[pid], least(n))
+            op *= mo.shown[pid] * max(_dim_level(mo.level[pid]), least(n))
         if not quieted and mo.look > 0 and lit:
             if pid in lit:  # at full strength, and all it holds
                 quieted = True
@@ -1103,8 +1111,13 @@ def seam(
         figs, trs = dict(timeline.figures), dict(timeline.tracks_of)
         body = [f'<rect width="{WIDTH}" height="{HEIGHT}" fill="{look.colours["paper"]}"'
                 + (f' opacity="{veil:.3f}"/>' if veil < 0.999 else "/>")] if veil > 0 else []
+        deep_quiet = timeline.text_min >= stage.FLOOR or look.manner == "matte"
         for o, a in live:  # over the paper: the stage under it, and at most one picture coming or going
-            inner = _card(o.what, look) if o.kind == "card" else draw(figs[o.what], trs[o.what], look, t, carry=False, boxes=boxes)
+            inner = (
+                _card(o.what, look)
+                if o.kind == "card"
+                else draw(figs[o.what], trs[o.what], look, t, carry=False, boxes=boxes, deep_quiet=deep_quiet)
+            )
             if o.kind == "figure":
                 inner = _paint(inner, plan, look, t, o.what)
             body.append(inner if a >= 0.999 else f'<g opacity="{a:.3f}">{inner}</g>')
@@ -1231,6 +1244,38 @@ def seam(
     return staged, framed, standing
 
 
+def _contact_sounds(
+    figs: Sequence[tuple[str, notation.Figure]],
+    events: Sequence[Event],
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Collect opt-in CC0 physical-contact sound timestamps (`enters`, `clicks`) from parts tagged `data-sound`."""
+    sound_of = {(fid, p): kind for fid, fig in figs for p, kind in fig.sounds.items()}
+    if not sound_of:
+        return (), ()
+    enters: list[float] = []
+    clicks: list[float] = []
+    for e in events:
+        match e.direction:
+            case Show(diagram=fid, parts=parts) | Draw(diagram=fid, parts=parts):
+                for p in parts:
+                    kind = sound_of.get((fid, p))
+                    if kind == "enter":
+                        enters.append(e.t0)
+                    elif kind == "click":
+                        clicks.append(e.t0)
+            case Write(diagram=fid, part=part):
+                kind = sound_of.get((fid, part))
+                if kind == "enter":
+                    enters.append(e.t0)
+                elif kind == "click":
+                    clicks.append(e.t0)
+            case Hide() | Dim() | LightInDiagram() | MoveInDiagram() | Tint():
+                pass
+            case _ as never:
+                assert_never(never)
+    return tuple(sorted(enters)), tuple(sorted(clicks))
+
+
 def _timeline(
     base: stage.Timeline,
     chapter: story.Chapter,
@@ -1276,6 +1321,9 @@ def _timeline(
             mapped_shortfalls.append(stage.Shortfall(beat_num, sf.member, sf.size, reason))
         else:
             mapped_shortfalls.append(sf)
+    fig_enters, fig_clicks = _contact_sounds(figs, events)
+    all_enters = tuple(sorted((*base.enters, *fig_enters))) if fig_enters else base.enters
+    all_clicks = tuple(sorted((*base.clicks, *fig_clicks))) if fig_clicks else base.clicks
     return Timeline(
         seconds=base.seconds,
         sentences=spans,
@@ -1288,8 +1336,8 @@ def _timeline(
         shortfalls=tuple(mapped_shortfalls),
         cues=tuple(cues_list),
         fps=base.fps,
-        enters=base.enters,
-        clicks=base.clicks,
+        enters=all_enters,
+        clicks=all_clicks,
         overlays=_overlays(plain, kinds, base.sentences),
         events=events,
         figures=figs,

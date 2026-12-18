@@ -1088,8 +1088,11 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
     from . import cast as _cast
     from . import figure as notation
 
-    saturated = frozenset({"accent", "warn", "positive", *_cast.HUE_NAMES})
-    container_fills = frozenset({"surface", "surface2", "surface3", "accent2", "paper"})
+    saturated = frozenset({"accent", "warn", "positive", "caution", *_cast.HUE_NAMES})
+    container_fills = frozenset({
+        "surface", "surface2", "surface3", "accent2", "paper",
+        "accent_fill", "positive_fill", "caution_fill", "warn_fill",
+    })
     out: list[FindingDict] = []
     checked_figs: set[str] = set()
     g = 0
@@ -1121,9 +1124,15 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
                         ]
 
                         issues: list[tuple[str, str]] = []
-                        # 1. Saturated container border on large filled containers
+                        # 1. Saturated container border on large filled containers (dashed hidden-state borders allowed)
                         for n, (_, _, rw, rh), _, fill, stroke in rects:
-                            if rw >= 120.0 and rh >= 60.0 and fill in container_fills and stroke in saturated:
+                            if (
+                                rw >= 120.0
+                                and rh >= 60.0
+                                and fill in container_fills
+                                and stroke in saturated
+                                and n.get("stroke-dasharray") is None
+                            ):
                                 pid = fig.part_of(n) or f"line {n.line}"
                                 issues.append((
                                     f"figure {fid}: container {pid} uses saturated stroke={stroke!r}",

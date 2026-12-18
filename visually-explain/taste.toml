@@ -11,7 +11,7 @@ rule = "One thing is lit and the rest is dimmed, still there; what led to this p
 home = "stage"
 covers = "part"
 also = ["chapter"]
-where = "Stage dims unnamed members (`stage._stage_base` at `cast.Look.quiet`, `stage._member`, `stage._screen`, `stage._code`) and dims unlit diagram parts on `.look` (`pictures/figure.py` `tracks`, `moment`), but lights every member a sentence names, drops members after their last beat (or evicts unnamed carryover when crowded), and leaves diagram dimming to the chapter. Tests: `test_stage.py::test_a_named_member_is_on_stage_and_lit_when_its_change_lands`, `test_stage.py::test_others_go_quiet`, `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`."
+where = "Stage dims unnamed members (`stage._stage_base` at `cast.Look.quiet`, `stage._member`, `stage._screen`, `stage._code`) and dims unlit diagram parts on `.look` and `.quiet` (`pictures/figure.py` `tracks`, `moment`, `FIGURE_QUIET = 0.24` on 48 px / `matte` figures), but lights every member a sentence names, drops members after their last beat (or evicts unnamed carryover when crowded), and leaves diagram dimming to the chapter. Tests: `test_stage.py::test_a_named_member_is_on_stage_and_lit_when_its_change_lands`, `test_stage.py::test_others_go_quiet`, `test_ways.py::test_strong_holds_words_at_a_sixth_and_leaves_the_drawing_as_it_is`, `test_frontier_craft.py::test_figure_deep_quiet_unclamped_at_48px_and_matte`."
 say = "Focus each sentence on one subject so others dim, and dim finished diagram parts instead of clearing them."
 
 [[rule]]
@@ -122,7 +122,7 @@ principle = "Words and picture stay in sync"
 rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, restrained mechanical click) on real physical actions; zero procedural synth SFX, and abstractions stay silent."
 home = "stage"
 covers = "all"
-where = "`stage._type` records key timestamps only on typed characters; `sound.track`, `sound.key_sequence`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click}.wav`) with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`."
+where = "`stage._type` records key timestamps only on typed characters; SVG parts with `data-sound=\"click\"` or `data-sound=\"enter\"` record physical-contact cues (`figure.CONTACT_SOUNDS`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.key_sequence`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click}.wav`) with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`."
 
 [[rule]]
 id = "2.5"
@@ -532,7 +532,7 @@ principle = "It looks made, and your films look like one set"
 rule = "Type is quiet and large enough for a phone; a long line of code is broken rather than shrunk."
 home = "stage"
 covers = "all"
-where = "Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._choose_code_cols`, `stage._wrap_code_line`, `stage._code_rows`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)`, `lint.too_small`), automatically wraps oversized code lines at whitespace/delimiter boundaries with hanging indent (and hard-break fallback) while keeping logical line numbers, typing, syntax colours and underlines intact, and refuses panels that still overflow vertically with `unreadable_text` rather than shrinking below the floor. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_stage_auto_wraps_long_code_lines_at_48_px_preserving_marks_tokens_and_overflow_refusal`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`."
+where = "Stage enforces the 48 px floor (`stage.FLOOR = 48`, `stage._legible`, `stage._code_size`, `stage._choose_code_cols`, `stage._wrap_code_line`, `stage._code_rows`, `stage._check_48px_layout`, `figure.parse(..., text_min=48)` with `figure.META_FLOOR = 28` for `fill=\"muted\"` / `data-role=\"meta\"` secondary annotations, `lint.too_small`), automatically wraps oversized code lines at whitespace/delimiter boundaries with hanging indent (and hard-break fallback) while keeping logical line numbers, typing, syntax colours and underlines intact, and refuses panels that still overflow vertically with `unreadable_text` rather than shrinking below the floor. Tests: `test_defaults.py::test_stage_emits_no_words_under_48_px_for_labels_values_and_numbers`, `test_defaults.py::test_stage_refuses_oversized_code_panel_at_48_px_and_accepts_short_code`, `test_defaults.py::test_stage_auto_wraps_long_code_lines_at_48_px_preserving_marks_tokens_and_overflow_refusal`, `test_defaults.py::test_figure_refuses_text_under_48_px_only_with_48_px_floor`, `test_frontier_craft.py::test_tiered_figure_typography_floor`, `test_legible.py::test_no_member_and_no_words_are_too_small_to_read`."
 
 [[rule]]
 id = "8.4"
@@ -559,12 +559,12 @@ why_not = "Based on one still case of words and lost to the stage layout in a di
 [[rule]]
 id = "8.7"
 principle = "It looks made, and your films look like one set"
-rule = "Flat neutral dark surfaces, zero glows or gradients: separate raised dark panels with flat tonal steps (`surface`, `surface2`, `surface3`) and a single 1px `ring` border, never radial blobs, gradient fills, or saturated container strokes (18 Dec 2026)."
+rule = "Flat neutral dark surfaces, zero glows or gradients: separate raised dark panels with flat tonal steps (`surface`, `surface2`, `surface3`), calibrated `matte` ground with solid low-luminance semantic tints (`accent_fill`, `positive_fill`, `caution_fill`, `warn_fill`) and a single 1px `ring` border (dashed borders allowed for hidden states), never radial blobs, gradient fills, or solid saturated container strokes (18 Dec 2026)."
 home = "stage"
 covers = "part"
 also = ["figure"]
-where = "`cast._surfaces` supplies `surface`, `surface2`, `surface3`, `ring`, `positive`; `figure.ALLOWED` refuses `<linearGradient>`, `<radialGradient>`, `<stop>`, and `<filter>`; `lint.figure_craft` flags saturated strokes on large filled containers. Tests: `test_frontier_craft.py::test_surface_tokens_and_gradient_refusal`, `test_frontier_craft.py::test_figure_craft_lint_flags_saturated_container_stroke`."
-say = "Use flat stepped surface tokens (`surface`, `surface2`, `surface3`) with a 1px `stroke=\"ring\"`; never gradients, glows, or saturated container borders."
+where = "`cast.DIRECTIONS[\"matte\"]` and `cast._surfaces` supply neutral dark surfaces (`surface`, `surface2`, `surface3`, `ring`), 4 semantic accents (`accent`, `positive`, `caution`, `warn`), and low-luminance tints (`accent_fill`, `positive_fill`, `caution_fill`, `warn_fill`); `figure.ALLOWED` refuses `<linearGradient>`, `<radialGradient>`, `<stop>`, and `<filter>`; `lint.figure_craft` flags solid saturated strokes on large filled containers while allowing explicit dashed borders. Tests: `test_frontier_craft.py::test_surface_tokens_and_gradient_refusal`, `test_frontier_craft.py::test_matte_look_palette_and_zero_hue_drift`, `test_frontier_craft.py::test_figure_craft_lint_flags_saturated_container_stroke`."
+say = "Use flat stepped surface tokens (`surface`, `surface2`, `surface3`) with a 1px `stroke=\"ring\"` (or `*_fill` solid low-luminance semantic tints and dashed borders for hidden states); never gradients, glows, or solid saturated container borders."
 
 [[rule]]
 id = "8.8"

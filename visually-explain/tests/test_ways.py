@@ -40,10 +40,11 @@ FIX = Path(__file__).parent / "fixtures"
 STAGE_FILMS = ("hash", "closure", "loan", "fridge", "tcp")
 FIGURE_FILMS = ("HASH", "TCP")
 # sha256 of every 7th SVG frame, joined. Re-pinned for shared text, distance
-# pacing and stagger: these defaults also apply when no ways are selected.
+# pacing, stagger, and 0.5.0 figure defaults (ease-out-expo, optical-center
+# entrance scale, and Geist display tracking): these apply with no ways set.
 # TCP frame 525 hides the original SYN ink while its copy departs.
 BEFORE = {"hash": "15a3d3eea4495f37", "closure": "b59d6e6c175de3e9", "loan": "93bb55e76ede12cc",
-          "fridge": "1689b11c38b2e9a4", "tcp": "5dfb0bf38cb0bd8d", "HASH": "804eac606db613f7", "TCP": "3fad49ad6614cca2"}
+          "fridge": "1689b11c38b2e9a4", "tcp": "5dfb0bf38cb0bd8d", "HASH": "932a45b3af79b99f", "TCP": "01ccc5b97d6b70e8"}
 
 
 def with_ways(text: str, ways: str) -> str:

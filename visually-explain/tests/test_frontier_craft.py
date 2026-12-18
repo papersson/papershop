@@ -363,3 +363,236 @@ def test_strict_craft_false_allows_scoring_legacy_middots_and_left_strips() -> N
     msgs = [f["says"] for f in findings]
     assert any("narrow vertical accent strip" in m for m in msgs)
     assert any("middot or em-dash" in m for m in msgs)
+
+
+def test_matte_look_palette_and_zero_hue_drift() -> None:
+    p1 = story.Plan("MVCC snapshot visibility", "r", "x", "matte | calm, precise", {}, {}, ())
+    p2 = story.Plan("B-tree split cascade", "r", "x", "matte | calm, precise", {}, {}, ())
+    l1, l2 = cast.look(p1), cast.look(p2)
+    assert l1.manner == "matte"
+    assert l1.colours == l2.colours  # zero vary() hue drift across distinct titles
+    assert l1.colours["paper"] == "#0B0B0D"
+    assert l1.colours["surface"] == "#131316"
+    assert l1.colours["surface2"] == "#19191D"
+    assert l1.colours["surface3"] == "#222228"
+    assert l1.colours["ring"] == "#28282A"
+    assert l1.colours["ink"] == "#EDEDEF"
+    assert l1.colours["muted"] == "#8A8F98"
+    assert l1.colours["accent"] == "#5E9EFF"
+    assert l1.colours["positive"] == "#4CC38A"
+    assert l1.colours["caution"] == "#D9A45B"
+    assert l1.colours["warn"] == "#E56B6F"
+    # Solid low-luminance semantic tints sit quietly above ground and well below full accent luminance.
+    for tint, base in (
+        ("accent_fill", "accent"),
+        ("positive_fill", "positive"),
+        ("caution_fill", "caution"),
+        ("warn_fill", "warn"),
+    ):
+        assert tint in l1.colours
+        assert stage._luma(l1.colours["paper"]) < stage._luma(l1.colours[tint]) < stage._luma(l1.colours[base])
+        assert cast._contrast(l1.colours[base], l1.colours["paper"]) >= 4.5
+
+
+def test_tiered_figure_typography_floor() -> None:
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    # Muted and data-role="meta" texts at 28 px pass at 48 px floor, while primary stays >= 48 px.
+    tiered = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="320" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="210" font-family="Geist Mono" font-size="28" fill="muted">ACCOUNT 2</text>'
+        '<text x="160" y="290" font-family="Geist" font-size="56" fill="ink">$500</text>'
+        '<text x="160" y="360" font-family="Geist" font-size="28" fill="caution" data-role="meta">commits after snapshot</text>'
+        '</g>'
+    )
+    fig = figure.parse("board", "ledger", tiered, look, text_min=stage.FLOOR)
+    assert "card" in fig.parts
+
+    # Primary text under 48 px is still refused.
+    small_primary = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="260" font-family="Geist" font-size="36" fill="ink">Too small</text>'
+        '</g>'
+    )
+    with pytest.raises(story.Refusal) as err_primary:
+        figure.parse("board", "ledger", small_primary, look, text_min=stage.FLOOR)
+    assert any("at least 48 px" in item.reason for item in err_primary.value.items)
+
+    # Secondary text below 28 px is refused.
+    tiny_meta = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="760" height="220" rx="14" fill="surface" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="260" font-family="Geist" font-size="24" fill="muted">Too tiny</text>'
+        '</g>'
+    )
+    with pytest.raises(story.Refusal) as err_meta:
+        figure.parse("board", "ledger", tiny_meta, look, text_min=stage.FLOOR)
+    assert any("at least 28 px" in item.reason for item in err_meta.value.items)
+
+    # Unknown data-role value is refused.
+    bad_role = _svg(
+        '<g id="card">'
+        '<text x="160" y="260" font-family="Geist" font-size="48" fill="ink" data-role="caption">Bad role</text>'
+        '</g>'
+    )
+    with pytest.raises(story.Refusal) as err_role:
+        figure.parse("board", "ledger", bad_role, look, text_min=stage.FLOOR)
+    assert any("data-role" in item.reason for item in err_role.value.items)
+
+    # Dashed hidden-state container borders pass figure_craft while solid saturated strokes still flag.
+    dashed = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="600" height="240" rx="14" fill="caution_fill" stroke="caution" stroke-width="2" stroke-dasharray="8 6"/>'
+        '<text x="160" y="270" font-family="Geist" font-size="48" fill="ink">Hidden write</text>'
+        '</g>'
+    )
+    assert not any("uses saturated stroke=" in f["says"] for f in lint.figure_craft([_seen_for(dashed, look)]))
+
+    solid = _svg(
+        '<g id="card">'
+        '<rect x="120" y="140" width="600" height="240" rx="14" fill="caution_fill" stroke="caution" stroke-width="2"/>'
+        '<text x="160" y="270" font-family="Geist" font-size="48" fill="ink">Hidden write</text>'
+        '</g>'
+    )
+    assert any("uses saturated stroke=" in f["says"] for f in lint.figure_craft([_seen_for(solid, look)]))
+
+
+def test_figure_deep_quiet_unclamped_at_48px_and_matte() -> None:
+    import re
+    from film.direction import Dim, LightInDiagram
+
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    svg_text = _svg(
+        '<g id="lit_box">'
+        '<rect x="120" y="140" width="520" height="220" rx="12" fill="surface2" stroke="ring" stroke-width="1"/>'
+        '<text x="160" y="265" font-family="Geist" font-size="48" fill="ink">Tx 12</text>'
+        '</g>'
+        '<g id="bg_box">'
+        '<rect x="760" y="140" width="520" height="220" rx="12" fill="surface2" stroke="ring" stroke-width="1"/>'
+        '<text x="800" y="265" font-family="Geist" font-size="48" fill="ink">Tx 11</text>'
+        '</g>'
+    )
+    fig = figure.parse("board", "ledger", svg_text, look, text_min=stage.FLOOR)
+    plan = story.Plan(
+        "MVCC", "r", "x", "matte | calm", {}, {},
+        (story.Head(1, "Focus tx 12", (), "blank", "ledger"),),
+        figures={"board": fig},
+    )
+    sent = story.Sentence(
+        "Transaction twelve reads account two while eleven waits.",
+        ("Transaction", "twelve", "reads", "account", "two", "while", "eleven", "waits"),
+        (),
+        (LightInDiagram("board", ("lit_box",), cue=0),),
+        0,
+    )
+    ch = story.Chapter(1, ("Focus",), (sent,), figures=("board",))
+    sp = [words.Spoken(np.zeros(words.RATE, np.float32), tuple(i * 0.12 for i in range(8)), tuple(i * 0.12 + 0.1 for i in range(8)))]
+    tl_modern = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+    # Sample during sentence 0 after FOCUS (0.35s) settles: sentence starts at LEAD_IN (0.6s), so t=1.1s is mid-sentence.
+    svg_modern = stage.frame(tl_modern, {}, round(1.1 * stage.FPS))
+    lit_m = re.search(r'<g id="board-lit_box"([^>]*)>', svg_modern)
+    bg_m = re.search(r'<g id="board-bg_box"[^>]*opacity="([0-9.]+)"', svg_modern)
+    assert lit_m is not None and "opacity=" not in lit_m.group(1)
+    assert bg_m is not None and float(bg_m.group(1)) == pytest.approx(pic_figure.FIGURE_QUIET, abs=0.01)
+
+    # Explicit .quiet also reaches FIGURE_QUIET = 0.24 on 48 px / matte figures.
+    sent_q = story.Sentence(
+        "Transaction twelve reads account two while eleven waits.",
+        ("Transaction", "twelve", "reads", "account", "two", "while", "eleven", "waits"),
+        (),
+        (Dim("board", ("bg_box",), cue=0),),
+        0,
+    )
+    ch_q = story.Chapter(1, ("Quiet",), (sent_q,), figures=("board",))
+    tl_q = stage.stage(ch_q, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+    svg_q = stage.frame(tl_q, {}, round(1.1 * stage.FPS))
+    bg_q = re.search(r'<g id="board-bg_box"[^>]*opacity="([0-9.]+)"', svg_q)
+    assert bg_q is not None and float(bg_q.group(1)) == pytest.approx(pic_figure.FIGURE_QUIET, abs=0.01)
+
+    # Legacy 34 px night look keeps contrast-clamped quiet dimming (>= 0.50).
+    night_lk = _night_look()
+    fig_leg = figure.parse("board", "ledger", svg_text, night_lk, text_min=stage.TEXT_MIN)
+    plan_leg = story.Plan(
+        "MVCC", "r", "x", "night | plain", {}, {},
+        (story.Head(1, "Focus tx 12", (), "blank", "ledger"),),
+        figures={"board": fig_leg},
+    )
+    tl_leg = stage.stage(ch, plan_leg, {}, sp, night_lk, text_min=stage.TEXT_MIN, allow_shortfall=True)
+    svg_leg = stage.frame(tl_leg, {}, round(1.1 * stage.FPS))
+    bg_leg = re.search(r'<g id="board-bg_box"[^>]*opacity="([0-9.]+)"', svg_leg)
+    assert bg_leg is not None and float(bg_leg.group(1)) >= 0.50
+
+
+def test_declarative_data_sound_cues_flow_to_timeline_and_render(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from film import make
+
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    svg_text = _svg(
+        '<g id="wall" data-hidden="1" data-sound="click">'
+        '<line x1="600" y1="120" x2="600" y2="960" stroke="accent" stroke-width="3" stroke-dasharray="10 8"/>'
+        '</g>'
+        '<g id="card" data-hidden="1" data-sound="enter">'
+        '<rect x="700" y="240" width="520" height="220" rx="14" fill="surface2" stroke="ring" stroke-width="1"/>'
+        '<text x="760" y="365" font-family="Geist" font-size="48" fill="ink">$500</text>'
+        '</g>'
+    )
+    fig = figure.parse("board", "ledger", svg_text, look, text_min=stage.FLOOR)
+    assert fig.sounds == {"wall": "click", "card": "enter"}
+
+    # Invalid data-sound value and missing id are refused.
+    with pytest.raises(story.Refusal) as bad_val:
+        figure.parse("board", "ledger", _svg('<rect id="x" x="100" y="100" width="200" height="200" fill="surface" data-sound="whoosh"/>'), look, text_min=stage.FLOOR)
+    assert any("data-sound" in item.reason for item in bad_val.value.items)
+    with pytest.raises(story.Refusal) as no_id:
+        figure.parse("board", "ledger", _svg('<rect x="100" y="100" width="200" height="200" fill="surface" data-sound="click"/>'), look, text_min=stage.FLOOR)
+    assert any("with an id" in item.reason for item in no_id.value.items)
+
+    # Full render writes sfx.wav and emits click + enter events in film.json.
+    def fake_speak(text: str, *_args: object, **_kwargs: object) -> words.Spoken:
+        ws = text.split()
+        n = max(1, len(ws))
+        starts = tuple(round(i * 0.2, 3) for i in range(n))
+        ends = tuple(round(i * 0.2 + 0.18, 3) for i in range(n))
+        return words.Spoken(np.zeros(int(round(n * 0.2 * words.RATE)), np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "speak", fake_speak)
+    root = tmp_path / "sound_film"
+    (root / "cast").mkdir(parents=True)
+    (root / "floor.txt").write_text("48\n", encoding="utf-8")
+    (root / "cast" / "board.svg").write_text(svg_text, encoding="utf-8")
+    (root / "cast" / "ledger.svg").write_text(svg_text, encoding="utf-8")
+    (root / "plan.txt").write_text(
+        "T Snapshot click\n"
+        "R One wall and one value.\n"
+        "X Account 2 holds $500.\n"
+        "L matte | calm\n"
+        "F board | account ledger\n"
+        "F ledger | second ledger view\n"
+        "H 1 Show the wall and balance | | opens: blank | closes: ledger\n",
+        encoding="utf-8",
+    )
+    (root / "ch1.txt").write_text(
+        "B Snapshot wall | F board\n"
+        "S The snapshot wall drops and the five hundred dollar balance appears.\n"
+        "> board.show wall @wall\n"
+        "> board.show card @balance\n"
+        "\n"
+        "B Check balance | F board\n"
+        "S The reader inspects the five hundred dollar row.\n"
+        "> board.look card @row\n"
+        "\n"
+        "B Second ledger | F ledger\n"
+        "S The ledger keeps the five hundred dollar balance intact.\n"
+        "> ledger.show card @balance\n",
+        encoding="utf-8",
+    )
+    asyncio.run(make.render(root))
+    manifest = json.loads((root / "film.json").read_text(encoding="utf-8"))
+    kinds = {ev["kind"] for ev in manifest["sounds"]}
+    assert kinds == {"click", "enter"}
+    assert (root / "sfx.wav").is_file() and (root / "sfx.wav").stat().st_size > 44

@@ -64,7 +64,11 @@ class Drawing:
 
 
 DRAWN = ("ink", "paper", "accent", "accent2", "muted", "warn")  # the colours a drawer writes
-SURFACE_TOKENS = ("surface", "surface2", "surface3", "ring", "positive")  # flat stepped surfaces, 1px hairline ring, calm positive mark
+SURFACE_TOKENS = (
+    "surface", "surface2", "surface3", "ring",
+    "positive", "caution",
+    "accent_fill", "positive_fill", "caution_fill", "warn_fill",
+)  # flat stepped surfaces, 1px hairline ring, calm semantic marks & solid low-L tints
 TOKENS = DRAWN + SURFACE_TOKENS + ("red", "orange", "yellow", "green", "blue", "violet")  # and a figure's (HUE_NAMES), the table it reads
 THIN = 0.8  # a thin line's share of the film's line: still a distinct weight, and never under the stage's least line
 QUIET_INK = 4.5  # a quiet member's ink keeps this contrast with the paper (WCAG AA for text): its words still read.
@@ -560,6 +564,12 @@ DIRECTION = "paper"  # the look of a plan that names none: every film made befor
 # the paper and on a card (WARN_ON), and it is not `red` (SHADES): paper's is a burnt orange, cut's a pale coral.
 DIRECTIONS: dict[str, DirectionSpec] = {
     "words": {},  # steered by the plan's look words (the look of the first chapters)
+    # True neutral matte charcoal (zero blue cast, zero title hue drift): Linear/Stripe dark editorial grammar.
+    "matte": {
+        "colours": {"paper": "#0B0B0D", "ink": "#EDEDEF", "muted": "#8A8F98", "accent": "#5E9EFF",
+                    "accent2": "#131316", "warn": "#E56B6F"},
+        "stroke": 1.5, "fill": "solid", "corner": 1.3, "manner": "matte",
+    },
     # The old Studio's theme (studio/engines/live/src/theme.css): blue-black, soft white, one cold accent.
     # accent2 is its raised panel (--bg3), so a mass reads as a body without a second colour.
     # muted lifted from #56606B so a quiet label reads on a card (accent2), as a figure's labels do in every look.
@@ -587,7 +597,7 @@ DIRECTIONS: dict[str, DirectionSpec] = {
 # A body (accent2) against the ground, at the least: in a look that outlines every shape in ink (paper, night) the
 # outline carries the body and its fill is a shade off the ground; with no outlines (cut, and words, whose hand may
 # be flat) the fill alone must be seen on a phone, as cut's was before (3.4:1).
-BODY_SEEN = {"paper": 1.1, "night": 1.1, "cut": 3.0, "words": 2.5}
+BODY_SEEN = {"matte": 1.05, "paper": 1.1, "night": 1.1, "cut": 3.0, "words": 2.5}
 # A colour that is itself the subject (red and blue light, a green leaf): six names a figure may write, for nothing
 # else. Each is its true shade (OKLCH lightness, chroma, hue), its lightness moved at most HUE_SHIFT toward reading
 # on the look's paper; where that is not enough (yellow on light paper), it stays itself and a text in it there is
@@ -599,7 +609,7 @@ HUE_NAMES = {name: h for name, (_, _, h) in SHADES.items()}
 HUE_SHIFT = 0.10    # OKLCH lightness a hue name may move from its true shade, and no further
 WARN_ON = 3.0       # warn against the paper and a card, at the least: a wrong value is marked on either
 CONFUSE = 0.10      # OKLab distance under which a viewer may take a hue name for a role (accent, warn): not both in one figure
-LOOKS = ("paper", "night", "cut", "words")  # the grounds a plan's look line names first (prompts/plan.md)
+LOOKS = ("paper", "night", "matte", "cut", "words")  # the grounds a plan's look line names first (prompts/plan.md)
 # Within its look a film moves a little, by its title: the ground's hue turns by up to these degrees and takes the
 # body and secondary colours (accent2, muted) with it, at their own chroma and lightness (moved only as far as keeps
 # their contrast with the ink); the accent takes one of these hues, at least ACCENT_APART from a hued ground's and
@@ -630,6 +640,12 @@ VEIL_QUIET = 0.35   # on a dark ground a quiet window keeps its light interior, 
 VEIL_POINTED = 0.2  # and the rest of a window while one of its fields is read: the field and its ring stand out
 MANNERS = {
     "": "Default is stroke ink, unfilled. Keep the main masses filled with a token; keep it to two or three colours.",
+    "matte": "Drawing look: flat, crisp neutral matte charcoal surfaces (#0B0B0D ground) with zero glows, gradients, or blue cast. "
+             "Step raised panels cleanly with surface, surface2, or surface3 tones (or f=accent2 on cast drawings) and a single "
+             "1px s=ring hairline; use accent_fill, positive_fill, caution_fill, or warn_fill for solid low-luminance semantic highlights. "
+             "Use four restrained semantic tokens cleanly: accent (reader/focus), positive (committed/valid), caution (in-progress/pending), warn (aborted/error). "
+             "Exact, rounded geometry with derived nested corners (inner radius smaller than outer); "
+             "no texture, hatching, pill badges, left-edge accent bars, or decoration.",
     "night": "Drawing look: flat, crisp neutral dark surfaces on a dark ground, with zero glows or gradients. "
              "Step raised panels cleanly with f=accent2 (or surface, surface2, surface3 in diagrams) and a single "
              "1px s=ring (or s=muted on secondary lines); avoid heavy wireframe outlines or colored borders on panels. "
@@ -679,7 +695,8 @@ def read_head(head: str) -> str | None:
 # is on the one ground, whatever the writer chose.
 _LOOK = r"(?:look|looks|style|styled|ground|background|backdrop|theme|mode|film|video)"
 _SEP = r"[\s-]+"
-ASKED = {"paper": (r"on paper", rf"paper{_SEP}{_LOOK}", rf"(?:light|white|pale|bright){_SEP}{_LOOK}",
+ASKED = {"matte": (rf"matte{_SEP}{_LOOK}", rf"neutral{_SEP}dark", r"charcoal"),
+         "paper": (r"on paper", rf"paper{_SEP}{_LOOK}", rf"(?:light|white|pale|bright){_SEP}{_LOOK}",
                    rf"textbook{_SEP}(?:look|style)", r"like a textbook"),
          "cut": (r"cut-?outs?", r"collages?", r"paper-?cuts?", rf"cut{_SEP}paper", rf"cut{_SEP}(?:look|style)",
                  rf"poster{_SEP}(?:look|style)"),
@@ -760,7 +777,7 @@ def look(plan: story.Plan, direction: str | None = None) -> Look:
     preset = _preset(direction)
     if preset is not None:
         colours = dict(preset["colours"])
-        if bar and chosen == direction:
+        if bar and chosen == direction and direction in VARY:
             rnd = random.Random(f"vary\n{plan.title}")
             colours = vary(
                 direction,
@@ -905,25 +922,46 @@ def _field(colours: dict[str, str]) -> str:
 
 
 def _surfaces(colours: dict[str, str]) -> dict[str, str]:
-    """Neutral tonal surface steps (`surface`, `surface2`, `surface3`), 1px hairline `ring`, and
-    calm editorial `positive` green derived from the look's ground (`paper`)."""
+    """Neutral tonal surface steps (`surface`, `surface2`, `surface3`), 1px hairline `ring`,
+    calm editorial `positive` green and `caution` ochre, and solid low-luminance semantic tint fills."""
     paper = colours["paper"]
     l, c, h = _lch(paper)
     low_c = min(c, 0.008)
     if dark(colours):
+        if paper == "#0B0B0D":
+            surface, surface2, surface3 = "#131316", "#19191D", "#222228"
+            positive, caution = "#4CC38A", "#D9A45B"
+        else:
+            surface = _oklch(min(0.95, l + 0.035), low_c, h)
+            surface2 = _oklch(min(0.95, l + 0.065), low_c, h)
+            surface3 = _oklch(min(0.95, l + 0.105), low_c, h)
+            positive = _nudge(0.74, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, 1)
+            caution = _nudge(0.75, 0.12, 78, lambda x: _contrast(x, paper) >= 4.5, 1)
         return {
-            "surface": _oklch(min(0.95, l + 0.035), low_c, h),
-            "surface2": _oklch(min(0.95, l + 0.065), low_c, h),
-            "surface3": _oklch(min(0.95, l + 0.105), low_c, h),
+            "surface": surface,
+            "surface2": surface2,
+            "surface3": surface3,
             "ring": _mix(paper, "#FFFFFF", 0.12),
-            "positive": _nudge(0.74, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, 1),
+            "positive": positive,
+            "caution": caution,
+            "accent_fill": _mix(paper, colours["accent"], 0.13),
+            "positive_fill": _mix(paper, positive, 0.13),
+            "caution_fill": _mix(paper, caution, 0.13),
+            "warn_fill": _mix(paper, colours["warn"], 0.13),
         }
+    positive = _nudge(0.46, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, -1)
+    caution = _nudge(0.48, 0.13, 72, lambda x: _contrast(x, paper) >= 4.5, -1)
     return {
         "surface": _oklch(max(0.05, l - 0.03), low_c, h),
         "surface2": _oklch(max(0.05, l - 0.06), low_c, h),
         "surface3": _oklch(max(0.05, l - 0.09), low_c, h),
         "ring": _mix(paper, "#000000", 0.12),
-        "positive": _nudge(0.46, 0.13, 155, lambda x: _contrast(x, paper) >= 4.5, -1),
+        "positive": positive,
+        "caution": caution,
+        "accent_fill": _mix(paper, colours["accent"], 0.12),
+        "positive_fill": _mix(paper, positive, 0.12),
+        "caution_fill": _mix(paper, caution, 0.12),
+        "warn_fill": _mix(paper, colours["warn"], 0.12),
     }
 
 
