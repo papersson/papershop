@@ -32,6 +32,17 @@ not count.
   spend a beat stepping visibly through several misses on the raw source — showing why the scan
   cannot stop early — rather than flashing a whole batch at once or relying on a large count label
   alone.
+- **Subtract first, then keep one perspective:** before styling any diagram, walk every box,
+  border, divider, dot, icon, and label and ask what breaks if it is gone — delete anything whose
+  answer is nothing, then run a second pass (deletions expose each other). Keep one depth cue per
+  surface, delicate geometry (`1px` `ring` borders and dividers, `1.5–2px` lines and arrows, `4–5px`
+  status dots), one repeated visual signature motif, and content-driven asymmetry.
+- **Choreograph with restraint:** give each container one entrance (its inner contents arrive
+  with it rather than trickling in separately), assign one Lead element per moment (Support follows
+  with shorter motion, Decoration fades or stays still, framing on the ground is Static), avoid
+  uniform metronome stagger, make exits simultaneous and shorter than entries, and preserve object
+  permanence by transforming the same central container or timeline across beats rather than
+  swapping unrelated layouts.
 - **Sound like a person talking to you:** direct, concrete, varied sentence rhythm, and a warm
   ending.
 
