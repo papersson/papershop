@@ -1,5 +1,9 @@
 # Visually explain release history
 
+## 0.4.0
+
+Added a DIY evals loop (`script/eval-rollup`, `script/eval-suite`, `evals/dev6/`, severity-gated stopping, grounded teach-back, and review page verdict logging), an offline click-through HTML compiler (`script/film-walkthrough`), shared `--basis` overlays and `film status`, cross-chapter stateful figures (`F <id> continue`) with a 15-icon SVG pack, and early-reveal / slow-scan prompt fixes. Split `stage`, `sync`, and `make` into levelized packages, cleared all 441 static gate diagnostics to zero, fixed code-wrapping, light-ground emphasis, and ElevenLabs timing edge cases, and pruned ~5,879 lines of low-signal `sync` heuristics and tests.
+
 ## 0.3.0
 
 When the director's only notes are words the local voice says wrongly, the film is not rewritten: each word is fixed where it is spoken, in that one sentence, with sounds a language model supplies and the tool checks, and only the touched sentences are spoken again. Anything less certain goes to the writer as before.
