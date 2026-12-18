@@ -1082,6 +1082,204 @@ def early_quiet(seens: Sequence[Seen], only: int | None = None) -> list[FindingD
     return out
 
 
+_TOFU_MONO_RE = re.compile(r"[✓✔✗✘]")
+_SVG_TRANSLATE_RE = re.compile(r"translate\(\s*([+-]?[0-9.]+)(?:[\s,]+([+-]?[0-9.]+))?\s*\)")
+_SVG_SCALE_RE = re.compile(r"scale\(\s*([+-]?[0-9.]+)(?:[\s,]+([+-]?[0-9.]+))?\s*\)")
+
+
+def _parse_svg_num(raw: str | None, default: float = 0.0) -> float:
+    if raw is None:
+        return default
+    cleaned = raw.removesuffix("px").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def _est_svg_text_bbox(
+    el: ET.Element,
+    tx: float,
+    ty: float,
+    sx: float,
+    sy: float,
+) -> tuple[float, float, float, float]:
+    """Estimate rendered 1920x1080 bounding box `(x0, y0, x1, y1)` of a procedural `<text>` element."""
+    text = "".join(el.itertext())
+    x = _parse_svg_num(el.attrib.get("x"), 0.0) * sx + tx
+    y = _parse_svg_num(el.attrib.get("y"), 0.0) * sy + ty
+    fs = _parse_svg_num(el.attrib.get("font-size"), 16.0) * max(abs(sx), abs(sy))
+    ff = el.attrib.get("font-family", "")
+    anchor = el.attrib.get("text-anchor", "start")
+    char_w = fs * (0.60 if "mono" in ff.lower() else 0.52)
+    w = max(char_w, len(text) * char_w)
+    if anchor == "middle":
+        x0, x1 = x - w * 0.5, x + w * 0.5
+    elif anchor == "end":
+        x0, x1 = x - w, x
+    else:
+        x0, x1 = x, x + w
+    return x0, y - fs * 0.78, x1, y + fs * 0.16
+
+
+def _check_procedural_svg_frame(
+    fid: str,
+    svg_str: str,
+    t_sec: float,
+    is_matte: bool,
+    seen_issues: set[str],
+    issues: list[tuple[str, str]],
+) -> None:
+    """Fast deterministic SVG geometry, overlap, bounds, tofu-glyph, and matte-craft check on one frame."""
+    from . import figure as notation
+
+    try:
+        root = ET.fromstring(svg_str)
+    except ET.ParseError:
+        return
+
+    texts: list[tuple[str, float, tuple[float, float, float, float]]] = []
+
+    def _add(key: str, msg: str, fix: str) -> None:
+        if key not in seen_issues:
+            seen_issues.add(key)
+            issues.append((msg, fix))
+
+    def _walk(el: ET.Element, tx: float, ty: float, sx: float, sy: float, op: float) -> None:
+        etag = el.tag.split("}", 1)[-1]
+        if etag in ("defs", "clipPath", "mask"):
+            return
+        cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
+        if cur_op <= 0.15:
+            return
+        tr = el.attrib.get("transform", "")
+        cur_tx, cur_ty, cur_sx, cur_sy = tx, ty, sx, sy
+        if tr:
+            tm = _SVG_TRANSLATE_RE.search(tr)
+            if tm is not None:
+                dx = float(tm.group(1))
+                dy = float(tm.group(2) or "0")
+                cur_tx = tx + dx * sx
+                cur_ty = ty + dy * sy
+            sm = _SVG_SCALE_RE.search(tr)
+            if sm is not None:
+                nsx = float(sm.group(1))
+                nsy = float(sm.group(2) or sm.group(1))
+                cur_sx = sx * nsx
+                cur_sy = sy * nsy
+
+        if etag == "text":
+            txt = "".join(el.itertext()).strip()
+            if txt:
+                if notation._SLOP_SEPARATOR_RE.search(txt) is not None:
+                    key = f"sep:{txt[:40]}"
+                    _add(
+                        key,
+                        f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator",
+                        "separate labels with whitespace, column alignment, or commas instead",
+                    )
+                ff = el.attrib.get("font-family", "")
+                if "mono" in ff.lower() and _TOFU_MONO_RE.search(txt) is not None:
+                    key = f"tofu:{txt[:40]}"
+                    _add(
+                        key,
+                        f"figure {fid}: {txt[:40]!r} uses a checkmark/cross glyph in monospace font (renders as tofu under film-raster)",
+                        "replace raw ✓/✗ text with vector `ui.check_mark()` or `ui.cross_mark()` paths",
+                    )
+                text_op = cur_op * _parse_svg_num(el.attrib.get("fill-opacity"), 1.0)
+                if text_op >= 0.30:
+                    bbox = _est_svg_text_bbox(el, cur_tx, cur_ty, cur_sx, cur_sy)
+                    x0, y0, x1, y1 = bbox
+                    if x0 < -4.0 or x1 > WIDTH + 4.0 or y0 < -4.0 or y1 > HEIGHT + 4.0:
+                        key = f"oob:{txt[:32]}"
+                        _add(
+                            key,
+                            f"figure {fid}: text {txt[:32]!r} clips off-canvas at t={t_sec:.2f}s ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})",
+                            "keep all visible text inside the 1920x1080 frame with clean outer margins",
+                        )
+                    texts.append((txt, text_op, bbox))
+            return
+
+        if is_matte and etag == "circle":
+            rv = _parse_svg_num(el.attrib.get("r"), 0.0)
+            if 7.5 < rv <= 16.0:
+                key = f"dot:{rv:g}"
+                _add(
+                    key,
+                    f"figure {fid}: status dot radius {rv:g}px exceeds delicate matte range (4–5px)",
+                    "use crisp 4–5px status dots (`ui.status_dot(..., r=4.5)`)",
+                )
+        elif is_matte and etag in ("line", "rect"):
+            swv = _parse_svg_num(el.attrib.get("stroke-width"), 0.0)
+            if swv > 3.0:
+                key = f"sw:{swv:g}"
+                _add(
+                    key,
+                    f"figure {fid}: stroke-width={swv:g}px is chunky for matte UI geometry",
+                    "use 1px rings/dividers and 1.5–2px lines/arrows on matte",
+                )
+
+        for child in el:
+            _walk(child, cur_tx, cur_ty, cur_sx, cur_sy, cur_op)
+
+    _walk(root, 0.0, 0.0, 1.0, 1.0, 1.0)
+
+    # Pairwise visible `<text>` bbox overlap check (catches both static crowding and sub-second morph collisions)
+    for i in range(len(texts)):
+        t1, _, (ax0, ay0, ax1, ay1) = texts[i]
+        for j in range(i + 1, len(texts)):
+            t2, _, (bx0, by0, bx1, by1) = texts[j]
+            ox = min(ax1, bx1) - max(ax0, bx0)
+            oy = min(ay1, by1) - max(ay0, by0)
+            if ox > 6.0 and oy > 6.0:
+                pair_key = f"ov:{min(t1[:28], t2[:28])}|{max(t1[:28], t2[:28])}"
+                _add(
+                    pair_key,
+                    f"figure {fid}: overlapping text at t={t_sec:.2f}s ({ox:.0f}x{oy:.0f}px): {t1[:28]!r} vs {t2[:28]!r}",
+                    "separate labels with clear vertical/horizontal spacing or finish exiting the previous card before expanding the next",
+                )
+
+
+def _procedural_sample_times(s: Seen, fid: str) -> list[float]:
+    """Sentence stills + 0.10 s transition strips around cues/beats + 3.5 s sweep for procedural SVG verification."""
+    from .pictures import figure as pic_figure
+
+    times: set[float] = set()
+    fps = getattr(s.tl, "fps", FPS)
+    active_a: float | None = None
+    active_b: float | None = None
+    for sk, ssen in enumerate(s.ch.sentences):
+        sfid = s.ch.figures[ssen.beat] if s.ch.figures and ssen.beat < len(s.ch.figures) else ""
+        if sfid != fid or sk >= len(s.tl.sentences):
+            continue
+        sa, sb = s.tl.sentences[sk]
+        active_a = sa if active_a is None else min(active_a, sa)
+        active_b = sb if active_b is None else max(active_b, sb)
+        _, fi = stage.still(s.tl, sk)
+        times.add(round(fi / fps, 3))
+        # 0.10 s transition strip at beat / sentence entry (catches sub-second opaque morph overlaps)
+        if sk == 0 or s.ch.sentences[sk - 1].beat != ssen.beat:
+            for dt in (0.05, 0.15, 0.25, 0.35):
+                if sa + dt <= s.tl.seconds:
+                    times.add(round(sa + dt, 3))
+    if isinstance(s.tl, pic_figure.Timeline):
+        cues = dict(dict(s.tl.scene_cues).get(fid, ()))
+        for name, ct in cues.items():
+            if name in ("duration", "t_start", "t_end") or name.endswith(("_start", "_end")):
+                continue
+            for dt in (0.05, 0.15, 0.25, 0.35):
+                if 0.0 <= ct + dt <= s.tl.seconds:
+                    times.add(round(ct + dt, 3))
+    if active_a is not None and active_b is not None:
+        t_cur = active_a + 0.5
+        while t_cur < active_b:
+            times.add(round(t_cur, 3))
+            t_cur += 3.5
+    return sorted(times)
+
+
 def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[FindingDict]:
     """Flag figure-level visual craft tells (pill-badge-itis, non-derived nested radii, and
     saturated borders on large dark containers) under the `figure` lint rule."""
@@ -1113,49 +1311,14 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
                         is_matte = s.tl.look.manner == "matte"
                         issues: list[tuple[str, str]] = []
                         if fig.scene is not None:
-                            # Sample rendered procedural scene frames at sentence stills for anti-slop & hairline checks.
+                            # Sample sentence stills, 0.10 s cue/beat transition strips, and uniform timeline sweep.
                             seen_issues: set[str] = set()
-                            for sk, ssen in enumerate(s.ch.sentences):
-                                sfid = s.ch.figures[ssen.beat] if s.ch.figures and ssen.beat < len(s.ch.figures) else ""
-                                if sfid != fid or sk >= len(s.tl.sentences):
-                                    continue
-                                tl_st, fi = stage.still(s.tl, sk)
-                                svg_str = stage.frame(tl_st, s.drawings, fi)
-                                try:
-                                    sroot = ET.fromstring(svg_str)
-                                except ET.ParseError:
-                                    continue
-                                for el in sroot.iter():
-                                    etag = el.tag.split("}", 1)[-1]
-                                    if etag == "text":
-                                        txt = "".join(el.itertext()).strip()
-                                        if txt and notation._SLOP_SEPARATOR_RE.search(txt) is not None:
-                                            msg = f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator"
-                                            if msg not in seen_issues:
-                                                seen_issues.add(msg)
-                                                issues.append((msg, "separate labels with whitespace, column alignment, or commas instead"))
-                                    elif is_matte and etag == "circle":
-                                        r_raw = (el.attrib.get("r") or "").removesuffix("px").strip()
-                                        try:
-                                            rv = float(r_raw)
-                                        except ValueError:
-                                            rv = 0.0
-                                        if 7.5 < rv <= 16.0:
-                                            msg = f"figure {fid}: status dot radius {rv:g}px exceeds delicate matte range (4–5px)"
-                                            if msg not in seen_issues:
-                                                seen_issues.add(msg)
-                                                issues.append((msg, "use crisp 4–5px status dots (`ui.status_dot(..., r=4.5)`)"))
-                                    elif is_matte and etag in ("line", "rect"):
-                                        sw_raw = (el.attrib.get("stroke-width") or "").removesuffix("px").strip()
-                                        try:
-                                            swv = float(sw_raw)
-                                        except ValueError:
-                                            swv = 0.0
-                                        if swv > 3.0:
-                                            msg = f"figure {fid}: stroke-width={swv:g}px is chunky for matte UI geometry"
-                                            if msg not in seen_issues:
-                                                seen_issues.add(msg)
-                                                issues.append((msg, "use 1px rings/dividers and 1.5–2px lines/arrows on matte"))
+                            fps = getattr(s.tl, "fps", FPS)
+                            max_fi = max(0, round(s.tl.seconds * fps) - 1)
+                            for t_sec in _procedural_sample_times(s, fid):
+                                fi = min(max_fi, max(0, round(t_sec * fps)))
+                                svg_str = stage.frame(s.tl, s.drawings, fi)
+                                _check_procedural_svg_frame(fid, svg_str, t_sec, is_matte, seen_issues, issues)
                         else:
                             rects: list[tuple[notation.Node, notation.Box, float, str, str]] = []
                             for n in fig.painted:
@@ -1236,6 +1399,14 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
                                     f"figure {fid}: {txt[:40]!r} uses a middot or em-dash UI separator",
                                     "separate labels with whitespace, column alignment, or commas instead",
                                 ))
+                            for tn in fig.texts:
+                                txt = notation.content(tn)
+                                ff = tn.inherited("font-family", "")
+                                if txt and "mono" in ff.lower() and _TOFU_MONO_RE.search(txt) is not None:
+                                    issues.append((
+                                        f"figure {fid}: {txt[:40]!r} uses a checkmark/cross glyph in monospace font (renders as tofu under film-raster)",
+                                        "replace raw ✓/✗ text with vector `<path>` checkmark/cross geometry",
+                                    ))
 
                             # 5. Matte UI hairline, dot, and multi-tier typography hierarchy checks
                             if is_matte:

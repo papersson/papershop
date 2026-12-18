@@ -332,6 +332,132 @@ def axis_wall(
     return "\n".join(lines)
 
 
+def check_mark(
+    cx: float,
+    cy: float,
+    color: str = POSITIVE,
+    size: float = 14.0,
+    width: float = 2.2,
+    opacity: float = 1.0,
+) -> str:
+    """Vector `<path>` checkmark centered at `(cx, cy)` (avoids tofu glyphs in mono fonts under resvg)."""
+    s = size * 0.5
+    x0, y0 = cx - s * 0.85, cy + s * 0.05
+    x1, y1 = cx - s * 0.18, cy + s * 0.72
+    x2, y2 = cx + s * 0.92, cy - s * 0.65
+    op = f' opacity="{opacity:.3f}"' if opacity < 0.999 else ""
+    return (
+        f'<path d="M {fmt(x0)} {fmt(y0)} L {fmt(x1)} {fmt(y1)} L {fmt(x2)} {fmt(y2)}" '
+        f'fill="none" stroke="{color}" stroke-width="{fmt(width)}" '
+        f'stroke-linecap="round" stroke-linejoin="round"{op}/>'
+    )
+
+
+def cross_mark(
+    cx: float,
+    cy: float,
+    color: str = WARN,
+    size: float = 12.0,
+    width: float = 2.2,
+    opacity: float = 1.0,
+) -> str:
+    """Vector `<path>` cross mark centered at `(cx, cy)`."""
+    r = size * 0.42
+    op = f' opacity="{opacity:.3f}"' if opacity < 0.999 else ""
+    return (
+        f'<path d="M {fmt(cx - r)} {fmt(cy - r)} L {fmt(cx + r)} {fmt(cy + r)} '
+        f'M {fmt(cx + r)} {fmt(cy - r)} L {fmt(cx - r)} {fmt(cy + r)}" '
+        f'fill="none" stroke="{color}" stroke-width="{fmt(width)}" '
+        f'stroke-linecap="round"{op}/>'
+    )
+
+
+def label_knockout(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    ground: str = GROUND,
+    rx: float = 4.0,
+    opacity: float = 1.0,
+) -> str:
+    """Opaque matte backdrop behind labels crossing axes or walls so lines never strike through text."""
+    op = f' opacity="{opacity:.3f}"' if opacity < 0.999 else ""
+    return (
+        f'<rect x="{fmt(x)}" y="{fmt(y)}" width="{fmt(w)}" height="{fmt(h)}" rx="{fmt(rx)}" '
+        f'fill="{ground}"{op}/>'
+    )
+
+
+def clip_rect(
+    clip_id: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    rx: float = 0.0,
+) -> str:
+    """Emit a `<defs><clipPath>` rectangle for crisp physical wipes and scanline curtains."""
+    cid = escape(clip_id, {'"': "&quot;"})
+    rx_attr = f' rx="{fmt(rx)}"' if rx > 0.0 else ""
+    return (
+        f'<defs><clipPath id="{cid}">'
+        f'<rect x="{fmt(x)}" y="{fmt(y)}" width="{fmt(max(0.0, w))}" height="{fmt(max(0.0, h))}"{rx_attr}/>'
+        "</clipPath></defs>"
+    )
+
+
+def wipe_group(
+    clip_id: str,
+    body: str,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    p: float = 1.0,
+    direction: str = "ltr",
+    rx: float = 0.0,
+) -> str:
+    """Wrap `body` in a physical `<clipPath>` reveal or curtain wipe (`ltr`, `rtl`, `ttb`, `btt`)."""
+    u = clamp01(p)
+    if u <= 0.001 or w <= 0.0 or h <= 0.0:
+        return ""
+    cx, cy, cw, ch = x, y, w, h
+    if direction == "ltr":
+        cw = w * u
+    elif direction == "rtl":
+        cw = w * u
+        cx = x + w - cw
+    elif direction == "ttb":
+        ch = h * u
+    elif direction == "btt":
+        ch = h * u
+        cy = y + h - ch
+    else:
+        raise ValueError(f"wipe_group direction must be ltr, rtl, ttb, or btt; got {direction!r}")
+    cid = escape(clip_id, {'"': "&quot;"})
+    return f'{clip_rect(clip_id, cx, cy, cw, ch, rx=rx)}\n<g clip-path="url(#{cid})">\n{body}\n</g>'
+
+
+def rolling_number(
+    start: float,
+    end: float,
+    p: float,
+    prefix: str = "",
+    suffix: str = "",
+    decimals: int = 0,
+    commas: bool = True,
+) -> str:
+    """Format an interpolated numeric readout cleanly for 60 fps `tabular-nums` rolling counters."""
+    val = lerp(start, end, clamp01(p))
+    if decimals <= 0:
+        iv = round(val)
+        body = f"{iv:,}" if commas else str(iv)
+    else:
+        body = f"{val:,.{decimals}f}" if commas else f"{val:.{decimals}f}"
+    return f"{prefix}{body}{suffix}"
+
+
 def svg_doc(body: str, ground: str = GROUND) -> str:
     """Wrap SVG body markup in a canonical 1920x1080 `<svg>` root over `ground`."""
     return (

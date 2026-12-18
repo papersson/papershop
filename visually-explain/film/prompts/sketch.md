@@ -17,7 +17,10 @@ not count.
 ## What makes this film good
 
 - **One picture to remember:** build around one concrete central diagram or mechanism that holds
-  the whole explanation together.
+  the whole explanation together. For deep conceptual explainers, prefer a top-down chain from the
+  concrete problem through the mechanism while keeping the same anchor object and identifiers
+  across beats, and spend a brief isolated beat introducing any new visual grammar (such as a bar
+  or marker legend) before populating it with cases.
 - **A clear turn:** know the exact moment where the viewer's intuition flips or the mechanism
   clicks, and give it room to land (a beat pause or silent `T` title card works well).
 - **Every beat earns its place:** cut throat-clearing, meta-talk ("In this video..."), and chapter
@@ -40,9 +43,10 @@ not count.
 - **Choreograph with restraint:** give each container one entrance (its inner contents arrive
   with it rather than trickling in separately), assign one Lead element per moment (Support follows
   with shorter motion, Decoration fades or stays still, framing on the ground is Static), avoid
-  uniform metronome stagger, make exits simultaneous and shorter than entries, and preserve object
-  permanence by transforming the same central container or timeline across beats rather than
-  swapping unrelated layouts.
+  uniform metronome stagger, make exits simultaneous and shorter than entries, finish exiting an
+  outgoing container before expanding the next so opaque panels never collide mid-transition, and
+  preserve object permanence by transforming the same central container or timeline across beats
+  rather than swapping unrelated layouts.
 - **Sound like a person talking to you:** direct, concrete, varied sentence rhythm, and a warm
   ending.
 
@@ -71,7 +75,7 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
    - `ch1.txt` (and `ch2.txt`, … matching your `H` lines): `B` beats (3 to 5 per chapter, at most
      70 spoken words each), `S` sentences (at most 24 spoken words each), `>` directions, and
      optional `T` title card lines (at most 8 words each, never two in a row).
-   - `cast/<id>.svg` or `cast/<id>.py` for every `F` diagram you declare (and `cast/<id>.txt` for any `C` member). For rich software UI, timelines, live typed queries, or continuous container morphs, prefer a pure-Python procedural scene `cast/<id>.py` (`from film import ui`) exporting `render_svg(t, cues, look)` (and optional `contact_sounds(cues)` returning `keys`/`enters`/`clicks` timestamps) triggered in chapters by `> <id>.cue <name> [@word]` (each sentence also supplies `s1_start`, `s1_end`, … automatically).
+   - `cast/<id>.svg` or `cast/<id>.py` for every `F` diagram you declare (and `cast/<id>.txt` for any `C` member). For rich software UI, timelines, live queries, or continuous container transitions, prefer a pure-Python procedural scene `cast/<id>.py` (`from film import ui`) exporting `render_svg(t, cues, look)` (with `ui.check_mark()`, `ui.cross_mark()`, `ui.wipe_group()`, `ui.label_knockout()`, and `ui.rolling_number()`) and optional `contact_sounds(cues)` returning damped studio timestamps (`slides`, `locks`, `stamps`, `severs`, `sweeps`, `enters`, `clicks`; prefer calm damped cues over rapid keybursts on calm narration), triggered in chapters by `> <id>.cue <name> [@word]` (anchoring cues to `@word` keeps timings voice-speed-invariant across local and cloud voices; each sentence also supplies `s1_start`, `s1_end`, … automatically).
 
 ## Hard limits the tool checks afterwards
 
@@ -83,7 +87,7 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
   while secondary annotations (coloured `muted` or marked `data-role="meta"`) may step down to
   `28 px`. Every text must sit wholly inside the frame, wholly on the ground or one solid shape
   (never across an edge or under another shape/arrow), with no overlapping text. Keep the subject large.
-- **Named colours, flat surfaces & restraint:** use ink, paper, accent, accent2, muted, warn, positive, caution, surface, surface2, surface3, ring, accent_fill, positive_fill, caution_fill, warn_fill, or none (or subject hue names `red`..`violet` only when colour is the subject). Reserve semantic hues strictly: `accent` for the reader/focus, `positive` for valid/committed, `caution` for pending/in-progress, `warn` for failed/aborted, and `*_fill` for solid low-luminance semantic surfaces. On dark ground, step raised panels with flat `surface`/`surface2`/`surface3` tones and a single `1px` `stroke="ring"` (dashed `stroke-dasharray` borders are allowed for hidden or inactive containers) — never glows, gradients (`<linearGradient>`/`<radialGradient>`), solid saturated container borders, left-edge colored accent strips on panels, rounded status pill capsules (use open sentence-case labels with a small filled/hollow dot), or spaced ` · ` / `—` separator tics. Derive nested corners (`inner_rx < outer_rx`). Optional `data-sound="click"` or `data-sound="enter"` may mark physical barriers or keys (never abstract concepts). Never hex codes, `style`, `class`, `tspan`, or `dominant-baseline`.
+- **Named colours, flat surfaces & restraint:** use ink, paper, accent, accent2, muted, warn, positive, caution, surface, surface2, surface3, ring, accent_fill, positive_fill, caution_fill, warn_fill, or none (or subject hue names `red`..`violet` only when colour is the subject). Reserve semantic hues strictly: `accent` for the reader/focus, `positive` for valid/committed, `caution` for pending/in-progress, `warn` for failed/aborted, and `*_fill` for solid low-luminance semantic surfaces. On dark ground, step raised panels with flat `surface`/`surface2`/`surface3` tones and a single `1px` `stroke="ring"` (dashed `stroke-dasharray` borders are allowed for hidden or inactive containers) — never glows, gradients (`<linearGradient>`/`<radialGradient>`), solid saturated container borders, left-edge colored accent strips on panels, rounded status pill capsules (use open sentence-case labels with a small filled/hollow dot), or spaced ` · ` / `—` separator tics. Derive nested corners (`inner_rx < outer_rx`). Optional `data-sound` (`click`, `enter`, `slide`, `lock`, `stamp`, `sever`, `sweep`) may mark physical barriers, switches, or keys (never abstract concepts). Never hex codes, `style`, `class`, `tspan`, `dominant-baseline`, or raw `✓`/`✗` glyphs inside monospace text (use vector paths instead).
 - **Correct, visible numbers:** recompute every number you show or say so every value is exact,
   and show every spoken number visibly on screen during the sentence that says it. Values on drawn
   members take at most 14 characters (40 on windows); never narrate numbers of 7 digits or more.

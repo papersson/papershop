@@ -71,7 +71,7 @@ CARD_WORDS = 8  # a card is a heading, not a sentence: read in two seconds witho
 META_FLOOR = 28  # px at 1080p for secondary/muted annotations in modern 48 px figures (restores ~2x hierarchy)
 UI_META_FLOOR = 20  # px at 1080p for quiet metadata/eyebrows on calibrated matte UI surfaces
 UI_LABEL_FLOOR = 26  # px at 1080p for row/body labels on calibrated matte UI surfaces (hero >= 44 px)
-CONTACT_SOUNDS = frozenset({"click", "enter"})
+CONTACT_SOUNDS = frozenset({"click", "enter", "slide", "lock", "stamp", "sever", "sweep"})
 
 # Every element a drawing may hold, and every attribute on it. Shapes take the presentation attributes the
 # rasteriser draws and the measure reads; a text takes only what its box is measured from; a group above a

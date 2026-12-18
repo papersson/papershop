@@ -19,10 +19,12 @@ import json
 import math
 import os
 import pickle
+import re
 import shutil
 import stat
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import wave
@@ -297,6 +299,8 @@ class FramesMeta(dict[str, object]):
     @overload
     def get(self, key: Literal["clicks"], /) -> list[float] | None: ...
     @overload
+    def get(self, key: Literal["contacts"], /) -> list[tuple[str, float]] | None: ...
+    @overload
     def get(self, key: object, default: object = None, /) -> object: ...
 
     @override
@@ -365,6 +369,21 @@ def _parse_frames_meta(meta: object) -> FramesMeta | None:
             if not isinstance(raw_cues, list) or not all(_is_num(k) for k in raw_cues):
                 return None
             out[cue_key] = [float(k) for k in raw_cues]
+    if "contacts" in meta:
+        raw_contacts = meta["contacts"]
+        if not isinstance(raw_contacts, list):
+            return None
+        parsed_contacts: list[tuple[str, float]] = []
+        for pair in raw_contacts:
+            if (
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or not isinstance(pair[0], str)
+                or not _is_num(pair[1])
+            ):
+                return None
+            parsed_contacts.append((pair[0], float(pair[1])))
+        out["contacts"] = parsed_contacts
     return out
 
 
@@ -1158,16 +1177,24 @@ class FilmInputs(TypedDict):
     has_sfx: bool
 
 
-def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> FilmInputs:
+def film_inputs(
+    entries: list[Path | ChapterRef],
+    titles: list[str],
+    *,
+    embed_chapters: bool = False,
+) -> FilmInputs:
     """Content keys for film.mp4 (media), film.json/sfx.wav (manifest), and whether sfx.wav exists."""
     meta_bytes = [_entry_meta_bytes(e) for e in entries]
     metas = [json.loads(b) for b in meta_bytes]
-    has_sfx = any(m.get("keys") or m.get("enters") or m.get("clicks") for m in metas)
-    media = key(
+    has_sfx = any(m.get("keys") or m.get("enters") or m.get("clicks") or m.get("contacts") for m in metas)
+    media_parts: list[object] = [
         code_for(*JOIN_CODE),
         tool_id("ffmpeg"),
         [[e.pic.name, e.sound.name] if isinstance(e, ChapterRef) else [e.name] for e in entries],
-    )
+    ]
+    if embed_chapters:
+        media_parts.append(["chapters", list(titles)])
+    media = key(*media_parts)
     manifest = key(
         code_for(*FILM_CODE),
         [hashlib.sha256(b).hexdigest() for b in meta_bytes],
@@ -1177,9 +1204,87 @@ def film_inputs(entries: list[Path | ChapterRef], titles: list[str]) -> FilmInpu
     return {"media": media, "manifest": manifest, "has_sfx": has_sfx}
 
 
-def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str], *, join_media: bool = True) -> Path:
-    """film.mp4 from the chapters' entries, with film.json and sfx.wav complete beside it first.
-    When `join_media` is False, updates only film.json/sfx.wav and leaves film.mp4 untouched."""
+def _fmt_srt_time(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    hh, rem = divmod(ms, 3_600_000)
+    mm, rem = divmod(rem, 60_000)
+    ss, msec = divmod(rem, 1000)
+    return f"{hh:02d}:{mm:02d}:{ss:02d},{msec:03d}"
+
+
+def _split_srt_chunks(text: str, max_chars: int = 84) -> list[str]:
+    clean = re.sub(r"\s+", " ", text.strip())
+    if len(clean) <= max_chars:
+        return [clean] if clean else []
+    parts = re.split(r"(?<=[.!?;:—,])\s+", clean)
+    chunks: list[str] = []
+    buf = ""
+    for p in parts:
+        cand = f"{buf} {p}".strip() if buf else p
+        if len(cand) <= max_chars:
+            buf = cand
+        else:
+            if buf:
+                chunks.append(buf)
+            if len(p) <= max_chars:
+                buf = p
+            else:
+                wrapped = textwrap.wrap(p, width=max_chars, break_long_words=False)
+                chunks.extend(wrapped[:-1])
+                buf = wrapped[-1]
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def _wrap_srt_two_lines(chunk: str, width: int = 44) -> str:
+    if len(chunk) <= width:
+        return chunk
+    lines = textwrap.wrap(chunk, width=width, break_long_words=False)
+    if len(lines) <= 2:
+        return "\n".join(lines)
+    mid = len(chunk) // 2
+    best = min((i for i, ch in enumerate(chunk) if ch == " "), key=lambda i: abs(i - mid), default=mid)
+    return chunk[:best].strip() + "\n" + chunk[best + 1:].strip()
+
+
+def format_srt(sentences: Sequence[Mapping[str, object]]) -> str:
+    """Format sentence manifests into a frame-accurate sidecar `.srt` (kept external so players
+    never force `mov_text` captions on top of the film's bottom typography)."""
+    entries: list[str] = []
+    idx = 1
+    for s in sentences:
+        raw_text = s.get("text")
+        raw_start = s.get("start")
+        raw_end = s.get("end")
+        if not isinstance(raw_text, str) or not _is_num(raw_start) or not _is_num(raw_end):
+            continue
+        t0, t1 = float(raw_start), float(raw_end)
+        chunks = _split_srt_chunks(raw_text)
+        if not chunks:
+            continue
+        total_w = sum(max(1, len(c)) for c in chunks)
+        cur = t0
+        for k, chunk in enumerate(chunks):
+            frac = max(1, len(chunk)) / total_w
+            nxt = t1 if k == len(chunks) - 1 else cur + (t1 - t0) * frac
+            entries.append(f"{idx}\n{_fmt_srt_time(cur)} --> {_fmt_srt_time(max(cur + 0.05, nxt))}\n{_wrap_srt_two_lines(chunk)}\n")
+            cur = nxt
+            idx += 1
+    return "\n".join(entries)
+
+
+def deliver(
+    folder: Folder,
+    entries: list[Path | ChapterRef],
+    titles: list[str],
+    *,
+    join_media: bool = True,
+    embed_chapters: bool = False,
+) -> Path:
+    """film.mp4 from the chapters' entries, with film.json, film.srt, and sfx.wav complete beside it first.
+    When `join_media` is False, updates only film.json/film.srt/sfx.wav and leaves film.mp4 untouched.
+    When `embed_chapters` is True, embeds clickable MP4 chapter markers losslessly into film.mp4."""
     parts = [_entry_paths(e) for e in entries]
     metas = [json.loads(_entry_meta_bytes(e)) for e in entries]
     fps_vals = {int(m.get("fps", frames.FPS)) for m in metas}
@@ -1194,6 +1299,7 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
         sounds += [{"kind": "key", "t": round(t + k, 4)} for k in m["keys"]]
         sounds += [{"kind": "enter", "t": round(t + k, 4)} for k in m.get("enters", ())]
         sounds += [{"kind": "click", "t": round(t + k, 4)} for k in m.get("clicks", ())]
+        sounds += [{"kind": str(kind), "t": round(t + float(k), 4)} for kind, k in m.get("contacts", ())]
         shown += [{**s, "start": t + s["start"], "end": t + s["end"]} for s in m.get("screens", ())]  # windows() puts
         # them on whole frames
         t += m["frames"] / fps
@@ -1202,7 +1308,7 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
             sounds.sort(key=lambda s: (float(s["t"]), str(s["kind"])))
         fx_parts = []
         for (_, _, _, fx_p), m in zip(parts, metas):
-            if m["keys"] or m.get("enters") or m.get("clicks"):
+            if m["keys"] or m.get("enters") or m.get("clicks") or m.get("contacts"):
                 if not fx_p.is_file():
                     raise FileNotFoundError(f"missing effects track {fx_p}")
                 fx_parts.append(_fit(np.load(fx_p), m["frames"], fps=fps))
@@ -1223,14 +1329,25 @@ def deliver(folder: Folder, entries: list[Path | ChapterRef], titles: list[str],
     if shown := windows(shown):  # a film without a window writes exactly what it did before
         manifest["screens"] = shown
     folder.write("film.json", json.dumps(manifest, indent=1))
+    if sentences:
+        folder.write("film.srt", format_srt(sentences))
+    else:
+        (folder / "film.srt").unlink(missing_ok=True)
     if join_media:
         video_sources = [folder.chapter_videos(e, n=k, prefer_chapter_file=True) for k, e in enumerate(entries, 1)]
         auds = [aud_p for _, _, aud_p, _ in parts]
         counts = [m["frames"] for m in metas]
         chapters_arg = [v[0] if len(v) == 1 else v for v in video_sources]
+        marks = [(str(c["title"]), float(c["start"]), float(c["end"])) for c in chapters]
         if _accepts_kw(frames.join, "frame_counts"):
-            if fps != frames.FPS and _accepts_kw(frames.join, "fps"):
+            use_fps = fps != frames.FPS and _accepts_kw(frames.join, "fps")
+            use_marks = embed_chapters and bool(marks) and _accepts_kw(frames.join, "chapter_marks")
+            if use_fps and use_marks:
+                frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts, fps=fps, chapter_marks=marks)
+            elif use_fps:
                 frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts, fps=fps)
+            elif use_marks:
+                frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts, chapter_marks=marks)
             else:
                 frames.join(chapters_arg, auds, folder / "film.mp4", frame_counts=counts)
         else:

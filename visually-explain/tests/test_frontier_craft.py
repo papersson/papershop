@@ -803,3 +803,296 @@ def render_svg(t, cues, look):
     assert lint.figure_craft([seen]) == []
     assert checked.still([seen]) == []
     assert sync_values.unshown_value([seen]) == []
+
+
+def test_ui_vector_glyphs_clip_wipe_knockout_and_rolling_number() -> None:
+    from film import ui
+
+    chk = ui.check_mark(100, 200, ui.POSITIVE, size=14.0)
+    crs = ui.cross_mark(120, 200, ui.WARN, size=12.0)
+    assert "<path " in chk and "✓" not in chk
+    assert "<path " in crs and "✗" not in crs
+
+    ko = ui.label_knockout(200, 300, 120, 28, ground=ui.GROUND)
+    assert '<rect ' in ko and f'fill="{ui.GROUND}"' in ko
+
+    for direction in ("ltr", "rtl", "ttb", "btt"):
+        wiped = ui.wipe_group("vac_clip", "<rect x='0' y='0' width='100' height='40'/>", 10, 20, 400, 80, p=0.5, direction=direction)
+        assert '<clipPath id="vac_clip">' in wiped
+        assert 'clip-path="url(#vac_clip)"' in wiped
+    assert ui.wipe_group("vac_clip", "<rect/>", 0, 0, 100, 40, p=0.0) == ""
+
+    assert ui.rolling_number(400, 500, 0.5, prefix="$") == "$450"
+    assert ui.rolling_number(900, 1000, 1.0, prefix="$") == "$1,000"
+    assert ui.rolling_number(0, 100, 0.25, suffix="%", decimals=1, commas=False) == "25.0%"
+
+
+def test_expanded_rms_calibrated_contact_palette(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import hashlib
+    from film import make, scene
+
+    prov = json.loads((sound.CONTACT_DIR / "provenance.json").read_text(encoding="utf-8"))
+    by_kind = {item["kind"]: item for item in prov["sounds"]}
+    assert set(by_kind) == set(sound.CONTACT_KINDS)
+    for kind, wav_path in sound.CONTACT_FILES.items():
+        assert wav_path.is_file()
+        assert by_kind[kind]["license"] == "CC0-1.0"
+        assert hashlib.sha256(wav_path.read_bytes()).hexdigest() == by_kind[kind]["sha256"]
+        _, hp, lp, dip, rms_db = sound.CONTACT_SPECS[kind]
+        clip, _ = sound.load_contact(wav_path, rms_db=rms_db, hp_hz=hp, lp_hz=lp, voice_dip_db=dip)
+        measured_db = 20.0 * np.log10(max(sound.active_window_rms(clip, sound.RATE), 1e-12))
+        assert abs(measured_db - rms_db) < 1.5
+
+    # Active speech lifts contact cue relative to silent pause (perceptually even room).
+    look = _night_look()
+    t_arr = np.arange(sound.RATE * 2, dtype=np.float32) / sound.RATE
+    speech_sig = (0.15 * np.sin(2.0 * np.pi * 220.0 * t_arr[: sound.RATE])).astype(np.float32)
+    spoken_speech = [words.Spoken(speech_sig, (0.0,), (1.0,))]
+    spoken_silent = [words.Spoken(np.zeros(sound.RATE, np.float32), (0.0,), (1.0,))]
+    tl_c = stage.Timeline(2.0, ((0.0, 1.0),), (), look, (), contacts=(("lock", 0.5), ("sweep", 1.5)))
+    _, fx_with_speech = sound.track(tl_c, spoken_speech)
+    _, fx_in_silence = sound.track(tl_c, spoken_silent)
+    speech_rms = float(np.sqrt(np.mean(fx_with_speech[int(0.45 * sound.RATE): int(0.65 * sound.RATE)] ** 2)))
+    silent_rms = float(np.sqrt(np.mean(fx_in_silence[int(0.45 * sound.RATE): int(0.65 * sound.RATE)] ** 2)))
+    assert speech_rms > silent_rms * 1.4
+
+    # Procedural scene returning slide/lock/stamp/sever/sweep flows cleanly through render -> film.json + sfx.wav.
+    def fake_speak(text: str, *_args: object, **_kwargs: object) -> words.Spoken:
+        ws = story.split_words(text)
+        starts = tuple(round(0.25 * i, 3) for i in range(len(ws)))
+        ends = tuple(round(0.25 * i + 0.2, 3) for i in range(len(ws)))
+        dur = max(1.2, (ends[-1] + 0.15) if ends else 1.2)
+        return words.Spoken(np.zeros(int(round(dur * words.RATE)), np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "speak", fake_speak)
+    scene_py = '''
+from film import ui
+
+CUES = ("crash", "lock", "sweep")
+
+def contact_sounds(cues):
+    return {
+        "slides": [cues["s1_start"]],
+        "severs": [cues["crash"]],
+        "locks": [cues["lock"]],
+        "stamps": [cues["lock"] + 0.2],
+        "sweeps": [cues["sweep"]],
+    }
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p = ui.prog(t, cues["s1_start"], 0.3, ui.EASE_OUT_EXPO)
+    body = "\\n".join([
+        ui.surface_box(360, 240, 1200, 520, rx=14, fill=pal.surface_1, ring=pal.ring_default),
+        ui.text_el(420, 340, "Account 2", 34, pal.ink_primary),
+        ui.text_el(420, 460, ui.rolling_number(500, 400, p, prefix="$"), 54, pal.ink_primary, mono=True),
+        ui.check_mark(640, 444, pal.positive, size=18.0),
+    ])
+    return ui.svg_doc(body, ground=pal.ground)
+'''
+    sc = scene.parse("mvcc", "MVCC ledger", scene_py)
+    _, _, _, contacts = scene.sounds(sc, {"s1_start": 0.2, "crash": 0.5, "lock": 0.8, "sweep": 1.1}, look)
+    assert [k for k, _ in contacts] == ["slide", "sever", "lock", "stamp", "sweep"]
+
+    root = tmp_path / "contact_film"
+    (root / "cast").mkdir(parents=True)
+    (root / "floor.txt").write_text("48\n", encoding="utf-8")
+    (root / "cast" / "mvcc.py").write_text(scene_py, encoding="utf-8")
+    (root / "plan.txt").write_text(
+        "T Contact cues\n"
+        "R Damped studio contacts track real physical state changes.\n"
+        "X Account 2 moves from 500 to 400.\n"
+        "L matte | calm\n"
+        "F mvcc | procedural ledger\n"
+        "H 1 Show damped studio contacts | | opens: ledger | closes: wall\n",
+        encoding="utf-8",
+    )
+    (root / "ch1.txt").write_text(
+        "B Crash | F mvcc\n"
+        "S Contact cues start when the transfer crashes mid flight.\n"
+        "> mvcc.cue crash @crashes\n"
+        "\n"
+        "B Lock | F mvcc\n"
+        "S Next the snapshot boundary locks in cleanly.\n"
+        "> mvcc.cue lock @locks\n"
+        "\n"
+        "B Sweep | F mvcc\n"
+        "S Finally vacuum sweeps obsolete rows away.\n"
+        "> mvcc.cue sweep @sweeps\n",
+        encoding="utf-8",
+    )
+    asyncio.run(make.render(root))
+    manifest = json.loads((root / "film.json").read_text(encoding="utf-8"))
+    assert {ev["kind"] for ev in manifest["sounds"]} == {"slide", "sever", "lock", "stamp", "sweep"}
+    assert (root / "sfx.wav").is_file() and (root / "sfx.wav").stat().st_size > 44
+
+
+def test_procedural_svg_geometry_and_transition_strip_lint(tmp_path: Path) -> None:
+    from film import scene
+
+    bad_scene_py = '''
+from film import ui
+
+CUES = ("morph",)
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    parts = [
+        ui.text_el(200, 200, "✓ committed", 28, pal.positive, mono=True),
+        ui.text_el(1860, 200, "Clipped right edge text", 36, pal.ink_primary),
+    ]
+    # Sub-second collision only during [morph+0.05, morph+0.25] (caught by 0.10 s transition strip!)
+    dt = t - cues["morph"]
+    if 0.0 <= dt <= 0.30:
+        parts.append(ui.text_el(500, 500, "Old card title", 36, pal.ink_primary))
+        parts.append(ui.text_el(510, 504, "New card title", 36, pal.ink_primary))
+    return ui.svg_doc("\\n".join(parts), ground=pal.ground)
+'''
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+    sc = scene.parse("mvcc", "bad procedural scene", bad_scene_py, look=look)
+    fig = figure.from_scene(sc)
+    plan = story.Plan(
+        "MVCC", "r", "x", "matte | calm", {}, {},
+        (story.Head(1, "Check geometry", (), "blank", "done"),),
+        figures={"mvcc": fig},
+    )
+    ch = story.parse_chapter(
+        "B Morph | F mvcc\n"
+        "S Watch two cards collide briefly during the transition.\n"
+        "> mvcc.cue morph @Watch\n"
+        "\n"
+        "B After | F mvcc\n"
+        "S Then the layout settles cleanly.\n"
+        "> mvcc.cue morph @settles\n"
+        "\n"
+        "B End | F mvcc\n"
+        "S That completes the geometry check.\n"
+        "> mvcc.cue morph @completes\n",
+        plan, 1, "", on_disk=True, text_min=stage.FLOOR,
+    )
+    sp = [
+        words.Spoken(
+            None,
+            tuple(0.25 * i for i in range(len(story.split_words(s.text)))),
+            tuple(0.25 * i + 0.2 for i in range(len(story.split_words(s.text)))),
+            _n_samples=int(3.0 * words.RATE),
+        )
+        for s in ch.sentences
+    ]
+    tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+    seen = lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+    found = [f["says"] for f in lint.figure_craft([seen])]
+    assert any("tofu" in s for s in found), found
+    assert any("clips off-canvas" in s for s in found), found
+    assert any("overlapping text" in s for s in found), found
+
+
+def test_lossless_mp4_chapters_and_sidecar_srt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from film import make
+
+    def fake_speak(text: str, *_args: object, **_kwargs: object) -> words.Spoken:
+        ws = story.split_words(text)
+        starts = tuple(round(0.25 * i, 3) for i in range(len(ws)))
+        ends = tuple(round(0.25 * i + 0.2, 3) for i in range(len(ws)))
+        dur = max(1.2, (ends[-1] + 0.15) if ends else 1.2)
+        return words.Spoken(np.zeros(int(round(dur * words.RATE)), np.float32), starts, ends)
+
+    monkeypatch.setattr(words, "speak", fake_speak)
+
+    scene_py = '''
+from film import ui
+
+CUES = ("show",)
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    return ui.svg_doc(ui.text_el(200, 300, "Chapter test", 48, pal.ink_primary), ground=pal.ground)
+'''
+    root = tmp_path / "chaptered_film"
+    (root / "cast").mkdir(parents=True)
+    (root / "floor.txt").write_text("48\n", encoding="utf-8")
+    (root / "cast" / "board.py").write_text(scene_py, encoding="utf-8")
+    (root / "plan.txt").write_text(
+        "T Chaptered MP4\n"
+        "R Chapters embed losslessly while captions stay in a sidecar SRT.\n"
+        "X 2 chapters render with 0 subtitle streams.\n"
+        "L matte | calm\n"
+        "F board | simple board\n"
+        "H 1 Opening chapter | | opens: board | closes: board\n"
+        "H 2 Closing chapter | | opens: board | closes: board\n",
+        encoding="utf-8",
+    )
+    (root / "ch1.txt").write_text(
+        "B First | F board\n"
+        "S Opening chaptered video introduces the layout cleanly.\n"
+        "> board.cue show @Opening\n"
+        "\n"
+        "B Middle | F board\n"
+        "S The middle beat keeps the view steady.\n"
+        "> board.cue show @middle\n"
+        "\n"
+        "B End | F board\n"
+        "S Chapter one wraps up cleanly.\n"
+        "> board.cue show @wraps\n",
+        encoding="utf-8",
+    )
+    (root / "ch2.txt").write_text(
+        "B Second | F board\n"
+        "S Closing chapter finishes the tour cleanly.\n"
+        "> board.cue show @Closing\n"
+        "\n"
+        "B Hold | F board\n"
+        "S Captions stay external in the sidecar file.\n"
+        "> board.cue show @Captions\n"
+        "\n"
+        "B Done | F board\n"
+        "S Both chapters appear in the final container.\n"
+        "> board.cue show @Both\n",
+        encoding="utf-8",
+    )
+    asyncio.run(make.render(root))
+
+    # Sidecar film.srt exists and has valid SRT cues.
+    srt = (root / "film.srt").read_text(encoding="utf-8")
+    srt_flat = " ".join(srt.split())
+    assert "-->" in srt
+    assert "Opening chaptered video introduces the layout cleanly." in srt_flat
+    assert "Closing chapter finishes the tour cleanly." in srt_flat
+
+    # Default render keeps strictly [video, audio] streams (verifier-safe) while writing sidecar film.srt.
+    probe_default = json.loads(
+        subprocess.check_output(
+            [
+                frames.tool_path("ffprobe"),
+                "-v", "error",
+                "-show_streams",
+                "-of", "json",
+                str(root / "film.mp4"),
+            ],
+            text=True,
+        )
+    )
+    assert [s["codec_type"] for s in probe_default["streams"]] == ["video", "audio"]
+
+    # Opt-in --chapters embeds clickable native MP4 chapters losslessly with zero subtitle stream.
+    asyncio.run(make.render(root, embed_chapters=True))
+    probe = json.loads(
+        subprocess.check_output(
+            [
+                frames.tool_path("ffprobe"),
+                "-v", "error",
+                "-show_chapters",
+                "-show_streams",
+                "-of", "json",
+                str(root / "film.mp4"),
+            ],
+            text=True,
+        )
+    )
+    codec_types = [s["codec_type"] for s in probe["streams"]]
+    assert "subtitle" not in codec_types
+    assert [c for c in codec_types if c != "data"] == ["video", "audio"]
+    titles = [c["tags"]["title"] for c in probe["chapters"]]
+    assert titles == ["Opening chapter", "Closing chapter"]

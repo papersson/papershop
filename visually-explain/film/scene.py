@@ -3,7 +3,8 @@
 A procedural scene module exports:
 - `render_svg(t: float, cues: Mapping[str, float], look: cast.Look) -> str` (or 2-arg `(t, cues)`)
 - optional `contact_sounds(cues: Mapping[str, float], look: cast.Look) -> Mapping[str, Sequence[float]]`
-  (or 1-arg `(cues)`) returning optional `"keys"`, `"enters"`, and `"clicks"` timestamps in seconds
+  (or 1-arg `(cues)`) returning optional `"keys"`, `"enters"`, `"clicks"`, `"slides"`, `"locks"`,
+  `"stamps"`, `"severs"`, and `"sweeps"` timestamps in seconds
 - optional `CUES: tuple[str, ...]` declaring the valid named cues for chapter validation
 
 Before execution, the source AST is validated against a strict pure-computation allowlist (stdlib
@@ -379,10 +380,10 @@ def sounds(
     scene: Scene,
     cues: Mapping[str, float],
     look: cast.Look,
-) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
-    """Collect optional `(keys, enters, clicks)` contact-sound timestamps from `scene.contact_sounds`."""
+) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], tuple[tuple[str, float], ...]]:
+    """Collect optional `(keys, enters, clicks, contacts)` contact-sound timestamps from `scene.contact_sounds`."""
     if scene.sounds_fn is None:
-        return (), (), ()
+        return (), (), (), ()
     cue_map = _CueMap((k, float(v)) for k, v in cues.items())
     raw = (
         scene.sounds_fn(cue_map, look)
@@ -390,7 +391,12 @@ def sounds(
         else scene.sounds_fn(cue_map)
     )
     if not isinstance(raw, Mapping):
-        raise _refuse(scene.id, 1, "wrong_arguments", "contact_sounds must return a dict with keys/enters/clicks")
+        raise _refuse(
+            scene.id,
+            1,
+            "wrong_arguments",
+            "contact_sounds must return a dict with keys/enters/clicks/slides/locks/stamps/severs/sweeps",
+        )
 
     def _floats(bucket: str) -> tuple[float, ...]:
         vals = raw.get(bucket)
@@ -405,4 +411,15 @@ def sounds(
             out.append(float(x))
         return tuple(sorted(out))
 
-    return _floats("keys"), _floats("enters"), _floats("clicks")
+    extra: list[tuple[str, float]] = []
+    for kind, plural in (
+        ("slide", "slides"),
+        ("lock", "locks"),
+        ("stamp", "stamps"),
+        ("sever", "severs"),
+        ("sweep", "sweeps"),
+    ):
+        for t_val in (*_floats(plural), *_floats(kind)):
+            extra.append((kind, t_val))
+    extra.sort(key=lambda pair: (pair[1], pair[0]))
+    return _floats("keys"), _floats("enters"), _floats("clicks"), tuple(extra)

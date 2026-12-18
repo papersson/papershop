@@ -119,10 +119,10 @@ where = "`stage._frame_base` and `pictures/figure.py` never render narration or 
 [[rule]]
 id = "2.4"
 principle = "Words and picture stay in sync"
-rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, restrained mechanical click) on real physical actions; zero procedural synth SFX, and abstractions stay silent."
+rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, click, and damped studio contacts: slide, lock, stamp, sever, sweep), calibrated by 0.14 s active-window RMS; zero procedural synth SFX, and abstractions stay silent."
 home = "stage"
 covers = "all"
-where = "`stage._type` records key timestamps only on typed characters; SVG parts with `data-sound=\"click\"` or `data-sound=\"enter\"` record physical-contact cues (`figure.CONTACT_SOUNDS`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.key_sequence`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click}.wav`) with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`."
+where = "`stage._type` records key timestamps only on typed characters; SVG parts with `data-sound` (`click`, `enter`, `slide`, `lock`, `stamp`, `sever`, `sweep`) and procedural `contact_sounds()` record physical-contact cues (`figure.CONTACT_SOUNDS`, `scene.sounds`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.active_window_rms`, `sound.load_contact`, `sound._balance_contact_with_voice`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click,slide,lock,stamp,sever,sweep}.wav`) calibrated by active-window RMS with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`, `test_frontier_craft.py::test_expanded_rms_calibrated_contact_palette`."
 
 [[rule]]
 id = "2.5"
@@ -631,7 +631,7 @@ rule = "Precision scale, delicate hairlines, and spacing by relationship: use 1p
 home = "stage"
 covers = "part"
 also = ["figure"]
-where = "`figure._text_floor` enforces precision UI tiers on `matte` (`UI_META_FLOOR = 20`, `UI_LABEL_FLOOR = 26`) while keeping 48 px / 28 px on other looks; `lint.figure_craft` flags chunky strokes (`> 3px`), bloated status dots (`> 7.5px`), and flat small-text hierarchy on `matte`; `ui.py` supplies 1px rings, 1.5px walls, 1.6px arrows, and 4.5px dots. Tests: `test_frontier_craft.py::test_tiered_figure_typography_floor`, `test_frontier_craft.py::test_matte_hairline_and_hierarchy_lint`."
+where = "`figure._text_floor` enforces precision UI tiers on `matte` (`UI_META_FLOOR = 20`, `UI_LABEL_FLOOR = 26`) while keeping 48 px / 28 px on other looks; `lint.figure_craft` flags chunky strokes (`> 3px`), bloated status dots (`> 7.5px`), flat small-text hierarchy on `matte`, mono tofu glyphs (`✓`/`✗`), off-canvas text, and pairwise `<text>` overlaps across sentence stills and 0.10 s cue transition strips; `ui.py` supplies 1px rings, 1.5px walls, 1.6px arrows, 4.5px dots, vector `check_mark`/`cross_mark`, `<clipPath>` wipes, and `label_knockout`. Tests: `test_frontier_craft.py::test_tiered_figure_typography_floor`, `test_frontier_craft.py::test_matte_hairline_and_hierarchy_lint`, `test_frontier_craft.py::test_procedural_svg_geometry_and_transition_strip_lint`."
 say = "Use delicate geometry (1px `ring` borders and dividers, 1.5–2px lines and arrows, 4–5px status dots), sentence case, `Geist Mono` for column-aligned or changing numbers, a clear ~2x jump from muted metadata to hero values, and tight grouping inside elements with wider space between sections."
 
 [[rule]]

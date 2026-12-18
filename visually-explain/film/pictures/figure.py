@@ -227,6 +227,7 @@ class Timeline(stage.Timeline):
             fps=base.fps,
             enters=base.enters,
             clicks=base.clicks,
+            contacts=base.contacts,
             overlays=overlays,
             events=events,
             figures=self.figures,
@@ -1263,33 +1264,36 @@ def seam(
 def _contact_sounds(
     figs: Sequence[tuple[str, notation.Figure]],
     events: Sequence[Event],
-) -> tuple[tuple[float, ...], tuple[float, ...]]:
-    """Collect opt-in CC0 physical-contact sound timestamps (`enters`, `clicks`) from parts tagged `data-sound`."""
+) -> tuple[tuple[float, ...], tuple[float, ...], tuple[tuple[str, float], ...]]:
+    """Collect opt-in CC0 physical-contact timestamps (`enters`, `clicks`, `contacts`) from parts tagged `data-sound`."""
     sound_of = {(fid, p): kind for fid, fig in figs for p, kind in fig.sounds.items()}
     if not sound_of:
-        return (), ()
+        return (), (), ()
     enters: list[float] = []
     clicks: list[float] = []
+    contacts: list[tuple[str, float]] = []
+
+    def _record(kind: str | None, t_at: float) -> None:
+        if kind == "enter":
+            enters.append(t_at)
+        elif kind == "click":
+            clicks.append(t_at)
+        elif kind is not None:
+            contacts.append((kind, t_at))
+
     for e in events:
         match e.direction:
             case Show(diagram=fid, parts=parts) | Draw(diagram=fid, parts=parts):
                 for p in parts:
-                    kind = sound_of.get((fid, p))
-                    if kind == "enter":
-                        enters.append(e.t0)
-                    elif kind == "click":
-                        clicks.append(e.t0)
+                    _record(sound_of.get((fid, p)), e.t0)
             case Write(diagram=fid, part=part):
-                kind = sound_of.get((fid, part))
-                if kind == "enter":
-                    enters.append(e.t0)
-                elif kind == "click":
-                    clicks.append(e.t0)
+                _record(sound_of.get((fid, part)), e.t0)
             case Hide() | Dim() | LightInDiagram() | MoveInDiagram() | Tint() | SceneCue():
                 pass
             case _ as never:
                 assert_never(never)
-    return tuple(sorted(enters)), tuple(sorted(clicks))
+    contacts.sort(key=lambda pair: (pair[1], pair[0]))
+    return tuple(sorted(enters)), tuple(sorted(clicks)), tuple(contacts)
 
 
 def _scene_cues_and_sounds(
@@ -1304,12 +1308,14 @@ def _scene_cues_and_sounds(
     tuple[float, ...],
     tuple[float, ...],
     tuple[float, ...],
+    tuple[tuple[str, float], ...],
 ]:
-    """Build per-scene cue tables and collect optional `(keys, enters, clicks)` from procedural scenes."""
+    """Build per-scene cue tables and collect optional `(keys, enters, clicks, contacts)` from procedural scenes."""
     cue_tables: list[tuple[str, tuple[tuple[str, float], ...]]] = []
     keys_all: list[float] = []
     enters_all: list[float] = []
     clicks_all: list[float] = []
+    contacts_all: list[tuple[str, float]] = []
     for fid, fig in figs:
         sc = fig.scene
         if sc is None:
@@ -1334,11 +1340,19 @@ def _scene_cues_and_sounds(
                 case _ as never:
                     assert_never(never)
         cue_tables.append((fid, tuple(sorted(cmap.items()))))
-        sk, se, sck = scene_mod.sounds(sc, cmap, look)
+        sk, se, sck, sct = scene_mod.sounds(sc, cmap, look)
         keys_all.extend(sk)
         enters_all.extend(se)
         clicks_all.extend(sck)
-    return tuple(cue_tables), tuple(sorted(keys_all)), tuple(sorted(enters_all)), tuple(sorted(clicks_all))
+        contacts_all.extend(sct)
+    contacts_all.sort(key=lambda pair: (pair[1], pair[0]))
+    return (
+        tuple(cue_tables),
+        tuple(sorted(keys_all)),
+        tuple(sorted(enters_all)),
+        tuple(sorted(clicks_all)),
+        tuple(contacts_all),
+    )
 
 
 def _timeline(
@@ -1387,13 +1401,18 @@ def _timeline(
         else:
             mapped_shortfalls.append(sf)
     overlays = _overlays(plain, kinds, base.sentences)
-    fig_enters, fig_clicks = _contact_sounds(figs, events)
-    scene_cues, sc_keys, sc_enters, sc_clicks = _scene_cues_and_sounds(
+    fig_enters, fig_clicks, fig_contacts = _contact_sounds(figs, events)
+    scene_cues, sc_keys, sc_enters, sc_clicks, sc_contacts = _scene_cues_and_sounds(
         figs, events, overlays, spans, base.seconds, look,
     )
     all_keys = tuple(sorted((*base.keys, *sc_keys))) if sc_keys else base.keys
     all_enters = tuple(sorted((*base.enters, *fig_enters, *sc_enters))) if (fig_enters or sc_enters) else base.enters
     all_clicks = tuple(sorted((*base.clicks, *fig_clicks, *sc_clicks))) if (fig_clicks or sc_clicks) else base.clicks
+    all_contacts = (
+        tuple(sorted((*base.contacts, *fig_contacts, *sc_contacts), key=lambda pair: (pair[1], pair[0])))
+        if (fig_contacts or sc_contacts)
+        else base.contacts
+    )
     return Timeline(
         seconds=base.seconds,
         sentences=spans,
@@ -1408,6 +1427,7 @@ def _timeline(
         fps=base.fps,
         enters=all_enters,
         clicks=all_clicks,
+        contacts=all_contacts,
         overlays=overlays,
         events=events,
         figures=figs,

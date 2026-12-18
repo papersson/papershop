@@ -32,7 +32,7 @@ type Theme = Literal["night", "film"]
 
 DEFAULT_NIGHT_GROUND: str = "#131519"
 DEFAULT_NIGHT_INK: str = "#edf0f3"
-DEFAULT_NIGHT_MUTED: str = "#9aa2ae"
+DEFAULT_NIGHT_MUTED: str = "#a3acb8"
 
 _PLACEHOLDER_CARD_SECONDS: float = (
     math.ceil(3.0 * stage.FPS / frames.ALIGN) * frames.ALIGN / stage.FPS
@@ -40,6 +40,9 @@ _PLACEHOLDER_CARD_SECONDS: float = (
 
 _SVG_OPEN_TAG_RE: re.Pattern[str] = re.compile(r"^<svg\b([^>]*)>")
 _SVG_DIM_ATTR_RE: re.Pattern[str] = re.compile(r'\s+(?:width|height)="[^"]*"')
+_SVG_ID_ATTR_RE: re.Pattern[str] = re.compile(r'\bid="([^"]+)"')
+_SVG_URL_REF_RE: re.Pattern[str] = re.compile(r"url\(#([^)\"'\s]+)\)")
+_SVG_HREF_REF_RE: re.Pattern[str] = re.compile(r'\b((?:xlink:)?href)="#([^"]+)"')
 
 _FONT_SPECS: tuple[tuple[str, str, int], ...] = (
     ("Geist-Regular.otf", "Geist", 400),
@@ -93,6 +96,7 @@ class WalkthroughDeck:
     palette: WalkthroughPalette
     chapters: tuple[str, ...]
     steps: tuple[WalkthroughStep, ...]
+    sandbox_html: str = ""
 
 
 class WalkthroughError(ValueError):
@@ -165,7 +169,7 @@ def resolve_palette(look: cast.Look, theme: Theme = "night") -> WalkthroughPalet
         stage_bg = film_paper
         stage_seamless = True
         ink = _ensure_contrast(film_ink, page_bg, 7.0)
-        muted = _ensure_contrast(film_muted, page_bg, 4.5)
+        muted = _ensure_contrast(film_muted, page_bg, 5.0)
         accent = _ensure_contrast(film_accent, page_bg, 4.5)
         border = _mix_hex(page_bg, ink, 0.22)
     else:
@@ -322,10 +326,15 @@ def _load_film_readonly(
         if cast_dir.is_dir()
         else {}
     )
+    scenes: dict[str, str] = (
+        {p.stem: _read_utf8(p) for p in sorted(cast_dir.glob("*.py"))}
+        if cast_dir.is_dir()
+        else {}
+    )
     plan_text = _read_utf8(root / "plan.txt")
     head_count = sum(1 for ln in plan_text.splitlines() if ln.startswith("H "))
     try:
-        plan = story.parse_plan(plan_text, head_count, figures, text_min=floor, on_disk=True)
+        plan = story.parse_plan(plan_text, head_count, figures, scenes=scenes, text_min=floor, on_disk=True)
     except story.Refusal as exc:
         raise WalkthroughError(f"{root / 'plan.txt'}: {exc}") from None
 
@@ -412,19 +421,27 @@ def _settled_sentence_frame(
     """Render sentence `sentence_idx` at its fully settled frame after all transitions land."""
     stopped_tl, base_i = stage.still(tl, sentence_idx)
     b = tl.sentences[sentence_idx][1]
-    t_settle = _settled_time(stopped_tl, base_i / stage.FPS)
-    settled_i = max(base_i, math.ceil(t_settle * stage.FPS - 1e-6))
-    settled_t = settled_i / stage.FPS
-    if settled_i > base_i:
-        hold_spans = tuple(
-            (hs, math.inf if hs - stage.EPS <= b <= he + stage.EPS else he)
-            for hs, he in stopped_tl.hold_spans
-        )
-        stopped_tl = dataclasses.replace(
-            stopped_tl,
-            seconds=max(stopped_tl.seconds, settled_t + 0.1),
-            hold_spans=hold_spans,
-        )
+    fps = tl.fps
+    has_procedural = isinstance(stopped_tl, pic_figure.Timeline) and any(
+        fig.scene is not None for _, fig in stopped_tl.figures
+    )
+    if has_procedural:
+        settled_i = base_i
+        settled_t = float(settled_i / fps)
+    else:
+        t_settle = _settled_time(stopped_tl, base_i / fps)
+        settled_i = max(base_i, math.ceil(t_settle * fps - 1e-6))
+        settled_t = float(settled_i / fps)
+        if settled_i > base_i:
+            hold_spans = tuple(
+                (hs, math.inf if hs - stage.EPS <= b <= he + stage.EPS else he)
+                for hs, he in stopped_tl.hold_spans
+            )
+            stopped_tl = dataclasses.replace(
+                stopped_tl,
+                seconds=max(stopped_tl.seconds, settled_t + 0.1),
+                hold_spans=hold_spans,
+            )
     svg = _normalize_svg(stage.frame(stopped_tl, drawings, settled_i))
     return svg, settled_i, settled_t
 
@@ -442,6 +459,37 @@ def _settled_card_frame(
     frame_i = max(0, min(frames.frame_count(tl) - 1, math.ceil(t_card * stage.FPS - 1e-6)))
     svg = _normalize_svg(stage.frame(tl, drawings, frame_i))
     return svg, frame_i, frame_i / stage.FPS
+
+
+def _scope_svg_ids(svg: str, prefix: str) -> str:
+    """Prefix internal SVG `id` attributes and local `#id` references (`url(#...)`, `href="#..."`)
+    so multiple inline SVGs (e.g. `<clipPath>` in the light-table grid) never collide in the DOM."""
+    ids = set(_SVG_ID_ATTR_RE.findall(svg))
+    if not ids:
+        return svg
+    scoped = _SVG_ID_ATTR_RE.sub(lambda m: f'id="{prefix}{m.group(1)}"', svg)
+    scoped = _SVG_URL_REF_RE.sub(
+        lambda m: f"url(#{prefix}{m.group(1)})" if m.group(1) in ids else m.group(0),
+        scoped,
+    )
+    scoped = _SVG_HREF_REF_RE.sub(
+        lambda m: f'{m.group(1)}="#{prefix}{m.group(2)}"' if m.group(2) in ids else m.group(0),
+        scoped,
+    )
+    return scoped
+
+
+def _load_optional_sandbox(root: Path) -> str:
+    """Load an optional authored interactive sandbox HTML fragment (`sandbox.html` or `cast/*_sandbox.html`)."""
+    direct = root / "sandbox.html"
+    if direct.is_file():
+        return _read_utf8(direct).strip()
+    cast_dir = root / "cast"
+    if cast_dir.is_dir():
+        for cand in sorted(cast_dir.glob("*_sandbox.html")):
+            if cand.is_file():
+                return _read_utf8(cand).strip()
+    return ""
 
 
 def _normalize_svg(svg: str) -> str:
@@ -613,6 +661,11 @@ def compile_film(
     if not steps:
         raise WalkthroughError(f"film at {root} produced zero walkthrough steps")
 
+    scoped_steps = tuple(
+        dataclasses.replace(s, svg=_scope_svg_ids(s.svg, f"wt_s{s.index}_"))
+        for s in steps
+    )
+
     return WalkthroughDeck(
         title=plan.title,
         granularity=granularity,
@@ -620,7 +673,8 @@ def compile_film(
         look_name=plan.look,
         palette=palette,
         chapters=chapter_titles,
-        steps=tuple(steps),
+        steps=scoped_steps,
+        sandbox_html=_load_optional_sandbox(root),
     )
 
 
@@ -674,11 +728,20 @@ _SCRIPT_BODY: str = """'use strict';
   const captionEl = document.getElementById('caption');
   const prevBtn = document.getElementById('prev');
   const nextBtn = document.getElementById('next');
+  const playBtn = document.getElementById('play-toggle');
+  const gridBtn = document.getElementById('grid-toggle');
+  const sandboxBtn = document.getElementById('sandbox-toggle');
+  const stageWrap = document.getElementById('stage-wrap');
+  const gridView = document.getElementById('grid-view');
+  const sandboxPanel = document.getElementById('sandbox-panel');
   const progressFill = document.getElementById('progress-fill');
   const progressBar = document.getElementById('progress');
   const parser = new DOMParser();
 
   let current = 0;
+  let mode = 'stage';
+  let playTimer = null;
+  let gridBuilt = false;
 
   function clamp(index) {
     return Math.max(0, Math.min(steps.length - 1, index));
@@ -692,12 +755,103 @@ _SCRIPT_BODY: str = """'use strict';
     return n - 1;
   }
 
-  function mountSvg(svgText) {
+  function parseSvgNode(svgText) {
     const doc = parser.parseFromString(svgText, 'image/svg+xml');
     const root = doc.documentElement;
-    if (!root || root.nodeName.toLowerCase() !== 'svg') return;
-    const imported = document.importNode(root, true);
-    stageEl.replaceChildren(imported);
+    if (!root || root.nodeName.toLowerCase() !== 'svg') return null;
+    return document.importNode(root, true);
+  }
+
+  function mountSvg(svgText) {
+    const imported = parseSvgNode(svgText);
+    if (imported) stageEl.replaceChildren(imported);
+  }
+
+  function stopPlay() {
+    if (playTimer !== null) {
+      clearInterval(playTimer);
+      playTimer = null;
+    }
+    if (playBtn) {
+      playBtn.textContent = 'Play all';
+      playBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
+
+  function togglePlay() {
+    if (playTimer !== null) {
+      stopPlay();
+      return;
+    }
+    if (mode !== 'stage') setMode('stage');
+    if (current >= steps.length - 1) render(0, true);
+    if (playBtn) {
+      playBtn.textContent = 'Pause';
+      playBtn.setAttribute('aria-pressed', 'true');
+    }
+    playTimer = setInterval(() => {
+      if (current >= steps.length - 1) {
+        stopPlay();
+        return;
+      }
+      render(current + 1, true);
+    }, 3200);
+  }
+
+  function buildGrid() {
+    if (gridBuilt || !gridView) return;
+    gridBuilt = true;
+    const frag = document.createDocumentFragment();
+    steps.forEach((step, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'grid-card';
+      card.dataset.index = String(idx);
+      const thumb = document.createElement('div');
+      thumb.className = 'grid-thumb';
+      const svgNode = parseSvgNode(step.svg);
+      if (svgNode) thumb.appendChild(svgNode);
+      const meta = document.createElement('div');
+      meta.className = 'grid-meta';
+      const num = document.createElement('span');
+      num.className = 'grid-num';
+      num.textContent = String(idx + 1);
+      const lbl = document.createElement('span');
+      lbl.className = 'grid-label';
+      lbl.textContent = step.caption || step.beat_heading || step.card_text || ('Step ' + (idx + 1));
+      meta.append(num, lbl);
+      card.append(thumb, meta);
+      card.addEventListener('click', () => {
+        render(idx, true);
+        setMode('stage');
+      });
+      frag.appendChild(card);
+    });
+    gridView.replaceChildren(frag);
+  }
+
+  function syncGridActive() {
+    if (!gridView || !gridBuilt) return;
+    gridView.querySelectorAll('.grid-card').forEach((card) => {
+      card.classList.toggle('is-active', Number(card.dataset.index) === current);
+    });
+  }
+
+  function setMode(nextMode) {
+    if (nextMode !== 'stage') stopPlay();
+    mode = nextMode;
+    document.body.dataset.mode = mode;
+    if (stageWrap) stageWrap.hidden = mode !== 'stage';
+    if (gridView) {
+      if (mode === 'grid') {
+        buildGrid();
+        syncGridActive();
+      }
+      gridView.hidden = mode !== 'grid';
+    }
+    if (sandboxPanel) sandboxPanel.hidden = mode !== 'sandbox';
+    if (gridBtn) gridBtn.setAttribute('aria-pressed', String(mode === 'grid'));
+    if (sandboxBtn) sandboxBtn.setAttribute('aria-pressed', String(mode === 'sandbox'));
   }
 
   function render(index, syncHash) {
@@ -735,6 +889,7 @@ _SCRIPT_BODY: str = """'use strict';
     const pct = ((current + 1) / steps.length) * 100;
     progressFill.style.width = pct.toFixed(4) + '%';
     progressBar.setAttribute('aria-valuenow', String(current + 1));
+    syncGridActive();
 
     if (syncHash) {
       const targetHash = current === 0 ? '' : '#step=' + (current + 1);
@@ -747,15 +902,32 @@ _SCRIPT_BODY: str = """'use strict';
   }
 
   function go(delta) {
+    stopPlay();
     const target = clamp(current + delta);
     if (target !== current) render(target, true);
   }
 
   prevBtn.addEventListener('click', () => go(-1));
   nextBtn.addEventListener('click', () => go(1));
+  if (playBtn) playBtn.addEventListener('click', togglePlay);
+  if (gridBtn) gridBtn.addEventListener('click', () => setMode(mode === 'grid' ? 'stage' : 'grid'));
+  if (sandboxBtn) sandboxBtn.addEventListener('click', () => setMode(mode === 'sandbox' ? 'stage' : 'sandbox'));
 
   document.addEventListener('keydown', (event) => {
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (event.key === 'g' || event.key === 'G') {
+      event.preventDefault();
+      setMode(mode === 'grid' ? 'stage' : 'grid');
+      return;
+    }
+    if (event.key === 'Escape' && mode !== 'stage') {
+      event.preventDefault();
+      setMode('stage');
+      return;
+    }
+    if (mode !== 'stage') return;
     if (event.key === 'ArrowRight' || event.key === ' ') {
       event.preventDefault();
       go(1);
@@ -764,9 +936,11 @@ _SCRIPT_BODY: str = """'use strict';
       go(-1);
     } else if (event.key === 'Home') {
       event.preventDefault();
+      stopPlay();
       if (current !== 0) render(0, true);
     } else if (event.key === 'End') {
       event.preventDefault();
+      stopPlay();
       if (current !== steps.length - 1) render(steps.length - 1, true);
     }
   });
@@ -848,6 +1022,13 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
     next_bg = _mix_hex(p.page_bg, p.accent, 0.16)
     next_hover = _mix_hex(p.page_bg, p.accent, 0.26)
     track_bg = _mix_hex(p.page_bg, p.ink, 0.14)
+    card_bg = _mix_hex(p.page_bg, p.ink, 0.04)
+
+    scoped_steps = [
+        dataclasses.replace(s, svg=s.svg if f"wt_s{s.index}_" in s.svg else _scope_svg_ids(s.svg, f"wt_s{s.index}_"))
+        for s in deck.steps
+    ]
+    first = scoped_steps[0]
 
     payload: dict[str, object] = {
         "title": deck.title,
@@ -865,7 +1046,7 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
                 "card_text": s.card_text,
                 "svg": s.svg,
             }
-            for s in deck.steps
+            for s in scoped_steps
         ],
     }
     json_blob = _safe_json_for_script(payload)
@@ -877,6 +1058,16 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
     caption_attrs = "" if first.caption else ' class="is-empty" aria-hidden="true"'
     next_disabled = " disabled" if total <= 1 else ""
     color_scheme = "dark" if _rel_luma(p.page_bg) < 0.5 else "light"
+    sandbox_btn_html = (
+        '        <button id="sandbox-toggle" class="tool-btn" type="button" aria-pressed="false">Sandbox</button>\n'
+        if deck.sandbox_html
+        else ""
+    )
+    sandbox_panel_html = (
+        f'    <section id="sandbox-panel" aria-label="Interactive sandbox" hidden>{deck.sandbox_html}</section>\n'
+        if deck.sandbox_html
+        else ""
+    )
 
     return (
         "<!doctype html>\n"
@@ -891,6 +1082,7 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         f"  color-scheme:{color_scheme};\n"
         f"  --bg:{p.page_bg};\n"
         f"  --stage-bg:{p.stage_bg};\n"
+        f"  --card-bg:{card_bg};\n"
         f"  --ink:{p.ink};\n"
         f"  --muted:{p.muted};\n"
         f"  --accent:{p.accent};\n"
@@ -901,7 +1093,7 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         f"  --track:{track_bg};\n"
         "}\n"
         "*,*::before,*::after{box-sizing:border-box}\n"
-        "html,body{height:100%;margin:0}\n"
+        "html,body{height:100%;margin:0;scrollbar-color:var(--border) transparent;scrollbar-width:thin}\n"
         "body{\n"
         "  background:var(--bg);\n"
         "  color:var(--ink);\n"
@@ -931,6 +1123,34 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "  flex-direction:column;\n"
         "  gap:clamp(10px,1.8vh,18px);\n"
         "}\n"
+        ".deck-top{\n"
+        "  display:flex;\n"
+        "  align-items:center;\n"
+        "  justify-content:space-between;\n"
+        "  gap:12px;\n"
+        "  min-height:30px;\n"
+        "}\n"
+        ".toolbar{\n"
+        "  flex:0 0 auto;\n"
+        "  display:flex;\n"
+        "  align-items:center;\n"
+        "  gap:8px;\n"
+        "}\n"
+        ".tool-btn{\n"
+        "  font:inherit;\n"
+        "  font-size:13px;\n"
+        "  font-weight:500;\n"
+        "  min-height:30px;\n"
+        "  min-width:auto;\n"
+        "  padding:4px 10px;\n"
+        "  border-radius:6px;\n"
+        "  border:1px solid var(--border);\n"
+        "  background:transparent;\n"
+        "  color:var(--muted);\n"
+        "  cursor:pointer;\n"
+        "}\n"
+        ".tool-btn:hover{color:var(--ink);background:var(--btn-hover)}\n"
+        '.tool-btn[aria-pressed="true"]{color:var(--ink);border-color:var(--accent);background:var(--next-bg)}\n'
         "#beat-header{\n"
         "  margin:0;\n"
         "  min-height:1.35em;\n"
@@ -940,6 +1160,8 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "  color:var(--muted);\n"
         "  line-height:1.35;\n"
         "}\n"
+        "#stage-wrap{display:flex;flex-direction:column;gap:clamp(10px,1.8vh,18px)}\n"
+        "#stage-wrap[hidden],#grid-view[hidden],#sandbox-panel[hidden]{display:none}\n"
         "#stage{\n"
         "  position:relative;\n"
         "  width:100%;\n"
@@ -958,6 +1180,33 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "  height:100%;\n"
         "  display:block;\n"
         "}\n"
+        "#grid-view{\n"
+        "  display:grid;\n"
+        "  grid-template-columns:repeat(4,minmax(0,1fr));\n"
+        "  gap:14px;\n"
+        "  max-height:74dvh;\n"
+        "  overflow-y:auto;\n"
+        "  padding:2px 4px 6px 2px;\n"
+        "}\n"
+        ".grid-card{\n"
+        "  display:flex;\n"
+        "  flex-direction:column;\n"
+        "  gap:8px;\n"
+        "  padding:8px;\n"
+        "  min-height:auto;\n"
+        "  min-width:0;\n"
+        "  text-align:left;\n"
+        "  border-radius:10px;\n"
+        "  border:1px solid var(--border);\n"
+        "  background:var(--card-bg);\n"
+        "}\n"
+        ".grid-card.is-active{border-color:var(--accent)}\n"
+        ".grid-thumb{width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:6px;background:var(--stage-bg)}\n"
+        ".grid-thumb svg{width:100%;height:100%;display:block}\n"
+        ".grid-meta{display:flex;gap:8px;align-items:baseline;font-size:12px;line-height:1.35;color:var(--muted)}\n"
+        ".grid-num{font-variant-numeric:tabular-nums;color:var(--accent);font-weight:600;flex:0 0 auto}\n"
+        ".grid-label{overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}\n"
+        "#sandbox-panel{width:100%;border-radius:10px;border:1px solid var(--border);background:var(--card-bg);padding:16px}\n"
         ".footer{\n"
         "  display:flex;\n"
         "  align-items:flex-start;\n"
@@ -982,7 +1231,7 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "  align-items:center;\n"
         "  gap:10px;\n"
         "}\n"
-        "button{\n"
+        "nav button{\n"
         "  font:inherit;\n"
         "  font-size:15px;\n"
         "  font-weight:500;\n"
@@ -1005,6 +1254,9 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "button:disabled{opacity:0.32;cursor:default}\n"
         "button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}\n"
         ".is-empty{visibility:hidden}\n"
+        "@media (max-width:960px){\n"
+        "  #grid-view{grid-template-columns:repeat(2,minmax(0,1fr))}\n"
+        "}\n"
         "@media (max-width:720px){\n"
         "  main{justify-content:flex-start;padding:24px 16px 28px}\n"
         "  .deck{width:100%;gap:14px}\n"
@@ -1012,28 +1264,40 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "  .footer{flex-direction:column;align-items:stretch;gap:18px}\n"
         "  #caption{max-width:none;min-height:4.5em;font-size:17px;line-height:1.5}\n"
         "  nav{display:grid;grid-template-columns:1fr 1fr;gap:12px}\n"
-        "  button{width:100%;min-height:48px}\n"
+        "  nav button{width:100%;min-height:48px}\n"
+        "  #grid-view{grid-template-columns:1fr}\n"
         "}\n"
         "@media (prefers-reduced-motion:reduce){\n"
         "  #progress-fill,button{transition:none}\n"
         "}\n"
         "</style>\n"
         "</head>\n"
-        f'<body data-step="1" data-kind="{first.kind}">\n'
+        f'<body data-step="1" data-kind="{first.kind}" data-mode="stage">\n'
         f'<div id="progress" role="progressbar" aria-label="Progress" aria-valuemin="1" '
         f'aria-valuemax="{total}" aria-valuenow="1">'
         f'<div id="progress-fill" style="width:{first_pct}"></div></div>\n'
         "<main>\n"
         '  <div class="deck">\n'
-        f'    <p id="beat-header"{header_attrs}>{escaped_header}</p>\n'
-        f'    <div id="stage" role="img" aria-label="{stage_aria}">{first.svg}</div>\n'
-        '    <div class="footer">\n'
-        f'      <p id="caption" aria-live="polite"{caption_attrs}>{escaped_caption}</p>\n'
-        '      <nav aria-label="Step navigation">\n'
-        '        <button id="prev" type="button" disabled>Previous</button>\n'
-        f'        <button id="next" type="button"{next_disabled}>Next</button>\n'
-        "      </nav>\n"
+        '    <div class="deck-top">\n'
+        f'      <p id="beat-header"{header_attrs}>{escaped_header}</p>\n'
+        '      <div class="toolbar" role="toolbar" aria-label="View controls">\n'
+        '        <button id="play-toggle" class="tool-btn" type="button" aria-pressed="false">Play all</button>\n'
+        '        <button id="grid-toggle" class="tool-btn" type="button" aria-pressed="false">Grid</button>\n'
+        f"{sandbox_btn_html}"
+        "      </div>\n"
         "    </div>\n"
+        '    <div id="stage-wrap">\n'
+        f'      <div id="stage" role="img" aria-label="{stage_aria}">{first.svg}</div>\n'
+        '      <div class="footer">\n'
+        f'        <p id="caption" aria-live="polite"{caption_attrs}>{escaped_caption}</p>\n'
+        '        <nav aria-label="Step navigation">\n'
+        '          <button id="prev" type="button" disabled>Previous</button>\n'
+        f'          <button id="next" type="button"{next_disabled}>Next</button>\n'
+        "        </nav>\n"
+        "      </div>\n"
+        "    </div>\n"
+        '    <div id="grid-view" aria-label="Light-table overview" hidden></div>\n'
+        f"{sandbox_panel_html}"
         "  </div>\n"
         "</main>\n"
         f'<script id="walkthrough-data" type="application/json">{json_blob}</script>\n'

@@ -376,3 +376,79 @@ def test_browser_interaction_responsive_and_spatial_permanence(tmp_path: Path) -
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_procedural_scene_walkthrough_clip_scoping_grid_and_sandbox(tmp_path: Path) -> None:
+    """Procedural cast/<id>.py scenes compile into walkthrough HTML with per-step `<clipPath>`
+    ID scoping, `Play all` + 4-column `Grid` controls, >= 5:1 muted contrast, and optional sandbox embed."""
+    film_dir = tmp_path / "proc_wt"
+    (film_dir / "cast").mkdir(parents=True)
+    (film_dir / "floor.txt").write_text("48\n", encoding="utf-8")
+    (film_dir / "cast" / "mvcc.py").write_text(
+        '''
+from film import ui
+
+CUES = ("wipe",)
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p = ui.prog(t, cues["wipe"], 0.3, ui.EASE_OUT_EXPO)
+    body = "\\n".join([
+        ui.surface_box(320, 220, 1280, 600, rx=14, fill=pal.surface_1, ring=pal.ring_default),
+        ui.wipe_group("vac_clip", ui.text_el(400, 420, "Vacuum wipe", 48, pal.positive), 380, 340, 600, 120, p=max(0.25, p)),
+    ])
+    return ui.svg_doc(body, ground=pal.ground)
+''',
+        encoding="utf-8",
+    )
+    (film_dir / "cast" / "mvcc_sandbox.html").write_text(
+        '<div id="custom-mvcc-sandbox">Interactive MVCC Sandbox</div>',
+        encoding="utf-8",
+    )
+    (film_dir / "plan.txt").write_text(
+        "T Procedural walkthrough\n"
+        "R Snapshot boundary keeps readers consistent.\n"
+        "X Account 2 holds 500 across the wipe.\n"
+        "L matte | calm\n"
+        "F mvcc | procedural MVCC timeline\n"
+        "H 1 Show the snapshot wipe | | opens: ledger | closes: wipe\n",
+        encoding="utf-8",
+    )
+    (film_dir / "ch1.txt").write_text(
+        "B First beat | F mvcc\n"
+        "S Procedural walkthrough sets up the ledger.\n"
+        "> mvcc.cue wipe @Procedural\n"
+        "\n"
+        "B Second beat | F mvcc\n"
+        "S Second step runs the vacuum wipe.\n"
+        "> mvcc.cue wipe @Second\n"
+        "\n"
+        "B Third beat | F mvcc\n"
+        "S Third step confirms the snapshot stays clean.\n"
+        "> mvcc.cue wipe @Third\n",
+        encoding="utf-8",
+    )
+
+    out_html = walkthrough.build_walkthrough(film_dir, embed_fonts=False)
+    html_text = out_html.read_text(encoding="utf-8")
+    payload = _extract_payload(html_text)
+    steps = payload["steps"]
+    assert isinstance(steps, list) and len(steps) == 3
+
+    # Per-step `<clipPath>` IDs are uniquely scoped so simultaneous grid rendering never collides.
+    assert 'id="wt_s0_vac_clip"' in steps[0]["svg"]
+    assert 'url(#wt_s0_vac_clip)' in steps[0]["svg"]
+    assert 'id="wt_s1_vac_clip"' in steps[1]["svg"]
+    assert 'url(#wt_s1_vac_clip)' in steps[1]["svg"]
+
+    # Dark-shell toolbar controls, light-table grid, dark scrollbar, and optional sandbox tab are present.
+    assert 'id="play-toggle"' in html_text
+    assert 'id="grid-toggle"' in html_text
+    assert 'id="grid-view"' in html_text
+    assert 'id="sandbox-toggle"' in html_text
+    assert 'id="custom-mvcc-sandbox"' in html_text
+    assert "scrollbar-color:" in html_text
+
+    # Muted contrast on matte dark ground satisfies >= 5:1 floor.
+    deck = walkthrough.compile_film(film_dir)
+    assert walkthrough._contrast(deck.palette.muted, deck.palette.page_bg) >= 5.0

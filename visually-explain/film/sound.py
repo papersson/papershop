@@ -28,8 +28,27 @@ KEY_FILES = tuple(sorted((Path(__file__).parent / "sounds" / "keys").glob("key-*
 CONTACT_DIR = Path(__file__).parent / "sounds" / "contact"
 ENTER_FILE = CONTACT_DIR / "enter.wav"
 CLICK_FILE = CONTACT_DIR / "click.wav"
+SLIDE_FILE = CONTACT_DIR / "slide.wav"
+LOCK_FILE = CONTACT_DIR / "lock.wav"
+STAMP_FILE = CONTACT_DIR / "stamp.wav"
+SEVER_FILE = CONTACT_DIR / "sever.wav"
+SWEEP_FILE = CONTACT_DIR / "sweep.wav"
 ENTER_PEAK = 10 ** (-12.5 / 20)
 CLICK_PEAK = 10 ** (-16.5 / 20)
+CONTACT_KINDS: tuple[str, ...] = ("enter", "click", "slide", "lock", "stamp", "sever", "sweep")
+# (path, hp_hz, lp_hz, voice_dip_db, active_window_rms_db)
+# Calibrated by 0.14 s active-window RMS around transient onset so high-crest clicks and damped slides
+# share one cohesive studio room ~7-10 dB under -16 LUFS speech, then stepped down 5 dB in silent gaps.
+CONTACT_SPECS: dict[str, tuple[Path, float, float, float, float]] = {
+    "enter": (ENTER_FILE, 85.0, 6000.0, -3.0, -23.0),
+    "click": (CLICK_FILE, 120.0, 5800.0, -4.0, -25.0),
+    "slide": (SLIDE_FILE, 90.0, 5200.0, -3.5, -24.5),
+    "lock": (LOCK_FILE, 95.0, 5500.0, -3.5, -24.0),
+    "stamp": (STAMP_FILE, 85.0, 5200.0, -3.0, -23.5),
+    "sever": (SEVER_FILE, 85.0, 5500.0, -3.0, -22.5),
+    "sweep": (SWEEP_FILE, 90.0, 5000.0, -3.5, -24.0),
+}
+CONTACT_FILES: dict[str, Path] = {k: spec[0] for k, spec in CONTACT_SPECS.items()}
 
 
 def highpass_and_carve_voice(
@@ -37,8 +56,9 @@ def highpass_and_carve_voice(
     sr: int = RATE,
     hp_hz: float = 85.0,
     voice_dip_db: float = -3.0,
+    lp_hz: float = 0.0,
 ) -> np.ndarray:
-    """High-pass sub-bass rumble and gently carve the 1.5-3.8 kHz speech presence band in FFT domain."""
+    """High-pass sub-bass rumble, gently carve the 1.5-3.8 kHz speech band, and optionally low-pass harsh air."""
     n = len(x)
     if n < 16:
         return x.astype(np.float64, copy=True)
@@ -48,36 +68,65 @@ def highpass_and_carve_voice(
     dip_lin = 10.0 ** (voice_dip_db / 20.0)
     sigma = 950.0
     bell = 1.0 - (1.0 - dip_lin) * np.exp(-0.5 * ((freqs - 2400.0) / sigma) ** 2)
-    return np.fft.irfft(spec * hp * bell, n)
+    lp = 1.0 / (1.0 + (freqs / lp_hz) ** 4) if lp_hz > 0.0 else 1.0
+    return np.fft.irfft(spec * hp * bell * lp, n)
+
+
+def active_window_rms(x: np.ndarray, sr: int = RATE) -> float:
+    """RMS level over the 0.14 s active transient window (`[-0.02 s, +0.12 s]` around peak)."""
+    if not len(x):
+        return 0.0
+    onset = int(np.argmax(np.abs(x)))
+    w0 = max(0, onset - int(0.02 * sr))
+    w1 = min(len(x), onset + int(0.12 * sr))
+    if w1 <= w0:
+        return 0.0
+    return float(np.sqrt(np.mean(x[w0:w1] ** 2)))
 
 
 def load_contact(
     path: Path,
     *,
-    peak: float,
+    peak: float | None = None,
+    rms_db: float | None = None,
     hp_hz: float = 85.0,
+    lp_hz: float = 5500.0,
     voice_dip_db: float = -3.0,
 ) -> tuple[np.ndarray, int]:
-    """Load a bundled CC0 physical-contact WAV, voice-carved and scaled to `peak`, with its peak sample offset."""
+    """Load a bundled CC0 physical-contact WAV, voice-carved and calibrated by active-window RMS (or `peak`)."""
     raw = _decode_key(path.read_bytes())
-    shaped = highpass_and_carve_voice(raw, RATE, hp_hz=hp_hz, voice_dip_db=voice_dip_db)
+    shaped = highpass_and_carve_voice(raw, RATE, hp_hz=hp_hz, voice_dip_db=voice_dip_db, lp_hz=lp_hz)
     mag = float(np.abs(shaped).max())
     if mag <= 0.0:
         raise ValueError(f"silent contact sound: {path}")
-    scaled = shaped / mag * peak
+    if peak is not None:
+        scaled = shaped / mag * peak
+    else:
+        target_rms = 10.0 ** ((-24.0 if rms_db is None else rms_db) / 20.0)
+        act_rms = active_window_rms(shaped, RATE)
+        scaled = shaped * (target_rms / max(act_rms, 1e-9))
+        pk = float(np.abs(scaled).max())
+        if pk > 0.92:
+            scaled = scaled * (0.92 / pk)
     return scaled, int(np.argmax(np.abs(scaled)))
 
 
-def _duck_under_voice(fx: np.ndarray, voice: np.ndarray, dip_db: float = -3.5) -> np.ndarray:
-    """Gently duck contact FX under active speech without touching silent spans."""
-    if not voice.any() or not fx.any():
+def _balance_contact_with_voice(
+    fx: np.ndarray,
+    voice: np.ndarray,
+    gap_dip_db: float = -5.0,
+) -> np.ndarray:
+    """Keep tactile contacts perceptually even: full calibrated level under narration, gentler in silent pauses."""
+    if not fx.any():
         return fx
-    win = int(0.03 * RATE)
-    sm = int(0.04 * RATE)
+    if not voice.any():
+        return fx * float(10.0 ** (gap_dip_db / 20.0))
+    win = int(0.04 * RATE)
+    sm = int(0.05 * RATE)
     v_env = np.sqrt(np.convolve(voice * voice, np.ones(win) / win, mode="same"))
-    duck = np.where(v_env > 0.02, 10.0 ** (dip_db / 20.0), 1.0)
-    duck = np.convolve(duck, np.ones(sm) / sm, mode="same")
-    return fx * duck
+    gain = np.where(v_env > 0.02, 1.0, 10.0 ** (gap_dip_db / 20.0))
+    gain = np.convolve(gain, np.ones(sm) / sm, mode="same")
+    return fx * gain
 
 
 def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, np.ndarray]:
@@ -95,19 +144,27 @@ def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, n
     for t, (index, gain) in zip(timeline.keys, sequence):
         lay(fx, keys[index] * gain, t)
     voice = limit(voice * 10 ** ((LOUDNESS - lufs(voice)) / 20)) if voice.any() else voice
-    enters = getattr(timeline, "enters", ())
-    clicks = getattr(timeline, "clicks", ())
-    if enters or clicks:
+    enters = timeline.enters
+    clicks = timeline.clicks
+    extra_contacts = timeline.contacts
+    if enters or clicks or extra_contacts:
         contact = np.zeros(n)
-        if enters:
-            ent, ent_pk = load_contact(ENTER_FILE, peak=ENTER_PEAK, hp_hz=85.0, voice_dip_db=-3.0)
-            for t in enters:
-                lay(contact, ent, max(0.0, t - ent_pk / RATE))
-        if clicks:
-            clk, clk_pk = load_contact(CLICK_FILE, peak=CLICK_PEAK, hp_hz=120.0, voice_dip_db=-4.0)
-            for t in clicks:
-                lay(contact, clk, max(0.0, t - clk_pk / RATE))
-        fx = fx + _duck_under_voice(contact, voice)
+        by_kind: dict[str, list[float]] = {}
+        for t in enters:
+            by_kind.setdefault("enter", []).append(float(t))
+        for t in clicks:
+            by_kind.setdefault("click", []).append(float(t))
+        for kind, t in extra_contacts:
+            if kind in CONTACT_SPECS:
+                by_kind.setdefault(kind, []).append(float(t))
+        for kind, times in by_kind.items():
+            wav_path, hp_hz, lp_hz, voice_dip_db, rms_db = CONTACT_SPECS[kind]
+            clip, clip_pk = load_contact(
+                wav_path, rms_db=rms_db, hp_hz=hp_hz, lp_hz=lp_hz, voice_dip_db=voice_dip_db,
+            )
+            for t in times:
+                lay(contact, clip, max(0.0, t - clip_pk / RATE))
+        fx = fx + _balance_contact_with_voice(contact, voice)
     mix = voice + fx
     over = true_peak(mix) / CEILING
     if over > 1:  # the peaks between samples the limit did not see: the whole track a little quieter

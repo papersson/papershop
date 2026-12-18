@@ -658,6 +658,7 @@ def sound_key(
     *,
     enters: Sequence[float] = (),
     clicks: Sequence[float] = (),
+    contacts: Sequence[tuple[str, float]] = (),
 ) -> str:
     """Cache key for a chapter's sound (sound.aac + fx.npy): depends only on sound code, ffmpeg,
     timeline length, sentence positions, key/contact cues, and spoken sample digests — nothing about
@@ -674,6 +675,8 @@ def sound_key(
         parts.append(["enters", list(enters)])
     if clicks:
         parts.append(["clicks", list(clicks)])
+    if contacts:
+        parts.append(["contacts", [[k, float(t)] for k, t in contacts]])
     return folder.key(*parts)
 
 def _hash_part(val: object) -> str:
@@ -782,6 +785,7 @@ def _sound_input_digests(
     *,
     enters: Sequence[float] = (),
     clicks: Sequence[float] = (),
+    contacts: Sequence[tuple[str, float]] = (),
 ) -> dict[str, str]:
     out = {
         "code": folder.code_for(*folder.SOUND_CODE),
@@ -795,6 +799,8 @@ def _sound_input_digests(
         out["enters"] = _hash_part(list(enters))
     if clicks:
         out["clicks"] = _hash_part(list(clicks))
+    if contacts:
+        out["contacts"] = _hash_part([[k, float(t)] for k, t in contacts])
     return out
 
 def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spoken], k_snd: str,
@@ -803,7 +809,7 @@ def _build_sound(film: Film, n: int, tl: stage.Timeline, spoken: list[words.Spok
     work = film.f.begin_sound(k_snd)
     try:
         mix, fx = sound.track(tl, spoken)
-        contacts = (*tl.enters, *tl.clicks)
+        contacts = (*tl.enters, *tl.clicks, *(t for _, t in tl.contacts))
         if tl.keys or contacts:
             np.save(work / "fx.npy", fx)
         cuts = frames.audio_cuts(tl.sentences, (*tl.keys, *contacts), len(mix))
@@ -854,6 +860,7 @@ async def _build_frames(
             "keys": list(tl.keys),
             **({"enters": list(tl.enters)} if tl.enters else {}),
             **({"clicks": list(tl.clicks)} if tl.clicks else {}),
+            **({"contacts": [[k, t] for k, t in tl.contacts]} if tl.contacts else {}),
             "chapter": n,
             "inputs": pic_inputs,
             **({"fps": tl.fps} if tl.fps != stage.FPS else {}),
@@ -986,18 +993,22 @@ async def _produce_chapter(
             enters = tuple(raw_enters) if isinstance(raw_enters, list) else ()
             raw_clicks = meta.get("clicks")
             clicks = tuple(raw_clicks) if isinstance(raw_clicks, list) else ()
-            k_snd = sound_key(seconds, sentences, keys, spoken, enters=enters, clicks=clicks)
+            raw_contacts = meta.get("contacts")
+            contacts = tuple((str(k), float(t)) for k, t in raw_contacts) if isinstance(raw_contacts, list) else ()
+            k_snd = sound_key(seconds, sentences, keys, spoken, enters=enters, clicks=clicks, contacts=contacts)
             sound_entry = film.f.cached_sound(k_snd)
             if sound_entry is None:
                 bad = await asyncio.to_thread(_materialize_spoken, spoken)
                 if bad:
                     await reload_stale(bad)
                     continue
-                snd_inputs = _sound_input_digests(seconds, sentences, keys, spoken, enters=enters, clicks=clicks)
+                snd_inputs = _sound_input_digests(
+                    seconds, sentences, keys, spoken, enters=enters, clicks=clicks, contacts=contacts,
+                )
                 snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
                 tl_sound = stage.Timeline(
                     seconds=seconds, sentences=sentences, keys=keys, look=look, tracks=(),
-                    enters=enters, clicks=clicks,
+                    enters=enters, clicks=clicks, contacts=contacts,
                 )
                 if record_steps:
                     t_stage = film.note_cached(f"ch{n} stage", [t_speak, t_cast])
@@ -1051,7 +1062,9 @@ async def _produce_chapter(
                 tl = await asyncio.to_thread(_run_stage)
             film.chapter_staged[n] = (ch, tl, dict(drawings), list(spoken))
             film.chapter_shortfalls[n] = tl.shortfalls
-            k_snd = sound_key(tl.seconds, tl.sentences, tl.keys, spoken, enters=tl.enters, clicks=tl.clicks)
+            k_snd = sound_key(
+                tl.seconds, tl.sentences, tl.keys, spoken, enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
+            )
             sound_entry = film.f.cached_sound(k_snd)
             if sound_entry is None:
                 bad = await asyncio.to_thread(_materialize_spoken, spoken)
@@ -1070,7 +1083,8 @@ async def _produce_chapter(
                 t_frames = t_frames_task
                 if sound_entry is None:
                     snd_inputs = _sound_input_digests(
-                        tl.seconds, tl.sentences, tl.keys, spoken, enters=tl.enters, clicks=tl.clicks,
+                        tl.seconds, tl.sentences, tl.keys, spoken,
+                        enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
                     )
                     snd_reason = _diff_inputs(prev_snd_meta, snd_inputs)
                     t_audio_task = film.start_step(
@@ -1087,7 +1101,8 @@ async def _produce_chapter(
             else:
                 if sound_entry is None:
                     snd_inputs = _sound_input_digests(
-                        tl.seconds, tl.sentences, tl.keys, spoken, enters=tl.enters, clicks=tl.clicks,
+                        tl.seconds, tl.sentences, tl.keys, spoken,
+                        enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
                     )
                     pic_entry, sound_entry = await asyncio.gather(
                         _build_frames(film, n, ch, tl, drawings, k_pic, pic_inputs, pic_reason, frame_info),
@@ -1454,10 +1469,11 @@ async def finish(
     *,
     after: Sequence[object] | None = None,
     announce: bool = True,
+    embed_chapters: bool = False,
 ) -> Path:
     assert film.plan is not None
     titles = [h.point for h in film.plan.heads]
-    want = folder.film_inputs(entries, titles)
+    want = folder.film_inputs(entries, titles, embed_chapters=embed_chapters)
     deps: list[object] = (
         list(after)
         if after is not None
@@ -1485,7 +1501,11 @@ async def finish(
             film_info["reason"] = film_reason
             frames.verify_pinned_tools()
             film.f.film_made(None)
-            path = folder.deliver(film.f, entries, titles, join_media=need_media)
+            path = (
+                folder.deliver(film.f, entries, titles, join_media=need_media, embed_chapters=True)
+                if embed_chapters
+                else folder.deliver(film.f, entries, titles, join_media=need_media)
+            )
             frames.verify_pinned_tools()
             film.f.film_made(want)
             return path
@@ -1549,6 +1569,7 @@ async def render(
     keep_speech: bool = False,
     *,
     fps: int | None = None,
+    embed_chapters: bool = False,
 ) -> None:
     """The film made again from its folder's text, calling no writer and no drawer: a sentence that did
     not change keeps its voice, and a chapter that did not change its file. With `--voice`, writes or
@@ -1607,7 +1628,7 @@ async def render(
                 frames.verify_pinned_tools()
                 say(f"chapter {film.f / f'ch{only}.mp4'}")
             else:
-                await finish(film, [e for _, e in done])
+                await finish(film, [e for _, e in done], embed_chapters=embed_chapters)
             if not film.voice.is_local:
                 say(f"elevenlabs characters newly paid for: {film.speaker.paid}")
             film.f.tidy(len(plan.heads))
@@ -1839,7 +1860,7 @@ def inspect_film(root: Path, only: int | None = None) -> None:
         if fps != stage.FPS:
             tl = dataclasses.replace(tl, fps=fps)
         snd_inputs = _sound_input_digests(
-            tl.seconds, tl.sentences, tl.keys, said, enters=tl.enters, clicks=tl.clicks,
+            tl.seconds, tl.sentences, tl.keys, said, enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
         )
         snd_meta = json.loads((ref.sound / "meta.json").read_text())
         if diff := _input_diff(snd_meta.get("inputs"), snd_inputs, {"ffmpeg"}):

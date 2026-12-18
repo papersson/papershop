@@ -61,6 +61,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
                    help="keep the local voice's spoken sentences in kokoro_cache/ so every machine renders from the same samples")
     r.add_argument("--fps", type=int, choices=stage.VALID_FPS,
                    help="write or change fps.txt and render at 30 or 60 fps")
+    r.add_argument("--chapters", action="store_true",
+                   help="embed clickable MP4 chapter markers losslessly into film.mp4")
     r.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
     r = sub.add_parser("sheet", help="one numbered still per sentence, nine to a sheet")
     r.add_argument("film", type=Path)
@@ -189,8 +191,12 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
                 folder_of(a.film)
                 basis.attach_basis(a.film, a.basis)
             with with_basis(a.basis):
-                if a.fps is not None:
+                if a.fps is not None and a.chapters:
+                    await render(a.film, a.chapter, a.voice, a.keep_speech, fps=a.fps, embed_chapters=True)
+                elif a.fps is not None:
                     await render(a.film, a.chapter, a.voice, a.keep_speech, fps=a.fps)
+                elif a.chapters:
+                    await render(a.film, a.chapter, a.voice, a.keep_speech, embed_chapters=True)
                 else:
                     await render(a.film, a.chapter, a.voice, a.keep_speech)
         elif a.command == "sheet":

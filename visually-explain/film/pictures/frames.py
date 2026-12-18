@@ -637,6 +637,33 @@ def encode_audio(samples: np.ndarray, out: Path, cuts: list[tuple[int, int]] | N
         _replace_if_changed(work / "audio", out)
 
 
+def _ffmeta_escape(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace("=", "\\=")
+        .replace(";", "\\;")
+        .replace("#", "\\#")
+        .replace("\n", " ")
+    )
+
+
+def _write_ffmetadata(path: Path, chapter_marks: Sequence[tuple[str, float, float]]) -> None:
+    """Write an FFMETADATA1 chapter file (1/1000 s timebase) for lossless MP4 chapter embedding."""
+    lines = [";FFMETADATA1", ""]
+    for title, start_s, end_s in chapter_marks:
+        st_ms = max(0, int(round(start_s * 1000)))
+        en_ms = max(st_ms + 1, int(round(end_s * 1000)))
+        lines.extend([
+            "[CHAPTER]",
+            "TIMEBASE=1/1000",
+            f"START={st_ms}",
+            f"END={en_ms}",
+            f"title={_ffmeta_escape(title)}",
+            "",
+        ])
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def join(
     chapters: list[Path | list[Path]],
     audio: list[Path],
@@ -644,9 +671,11 @@ def join(
     frame_counts: list[int] | None = None,
     *,
     fps: int = FPS,
+    chapter_marks: Sequence[tuple[str, float, float]] | None = None,
 ) -> None:
     """The chapters end to end with their audio, as one mp4 with one video and one audio stream,
     nothing re-encoded. Each chapter entry may be a single video file or a list of closed-GOP pieces.
+    When `chapter_marks` is given, embeds clickable MP4 chapters via FFMETADATA1 with stream copy.
 
     Every AAC file starts with one packet of encoder priming, and audio can only be cut between
     packets. Kept `.aac` files are already priming-stripped ADTS; `.m4a` inputs have their priming
@@ -682,15 +711,24 @@ def join(
     all_h264 = all(v.suffix == ".h264" for v in all_vids)
     with _work(out) as work:
         (work / "audio.aac").write_bytes(b"".join(packets))
+        meta_in: list[str | Path] = []
+        meta_map: list[str] = []
+        if chapter_marks is not None and len(chapter_marks) > 0:
+            meta_file = work / "chapters.ffmeta"
+            _write_ffmetadata(meta_file, chapter_marks)
+            meta_in = ["-f", "ffmetadata", "-i", meta_file]
+            meta_map = ["-map_chapters", "2"]
         if all_h264:
             _concat_h264(all_vids, work / "video.h264")
             _ffmpeg("-r", str(fps), "-f", "h264", "-i", work / "video.h264", "-f", "aac", "-i", work / "audio.aac",
-                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+                    *meta_in, "-map", "0:v", "-map", "1:a", *meta_map, "-c", "copy", "-movflags", "+faststart",
+                    "-f", "mp4", work / "film.mp4")
         else:
             # The concat list quotes each path; a quote inside one closes, escapes and reopens it.
             (work / "list.txt").write_text("".join(_concat_quote(v) for v in all_vids))
             _ffmpeg("-f", "concat", "-safe", "0", "-i", work / "list.txt", "-f", "aac", "-i", work / "audio.aac",
-                    "-map", "0:v", "-map", "1:a", "-c", "copy", "-movflags", "+faststart", "-f", "mp4", work / "film.mp4")
+                    *meta_in, "-map", "0:v", "-map", "1:a", *meta_map, "-c", "copy", "-movflags", "+faststart",
+                    "-f", "mp4", work / "film.mp4")
         verify_pinned_tools()
         _replace_if_changed(work / "film.mp4", out)
 

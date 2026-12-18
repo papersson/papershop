@@ -301,6 +301,7 @@ class Timeline:
     fps: int = dataclasses.field(default=FPS, repr=False, compare=False)
     enters: tuple[float, ...] = dataclasses.field(default=(), repr=False, compare=False)  # curated CC0 Enter key moments
     clicks: tuple[float, ...] = dataclasses.field(default=(), repr=False, compare=False)  # curated CC0 mechanical click moments
+    contacts: tuple[tuple[str, float], ...] = dataclasses.field(default=(), repr=False, compare=False)  # damped studio CC0 contacts (slide/lock/stamp/sever/sweep)
 
     def stopped(self, stop: float, b: float, i: int) -> Timeline:
         """As if the film stopped at `stop`, for a still at frame i (`still`); a timeline that shows more stops
