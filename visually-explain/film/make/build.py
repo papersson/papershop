@@ -1471,7 +1471,11 @@ async def _load_chapters_into_film(film: Film) -> list[tuple[story.Chapter, fold
 
     return list(
         await asyncio.gather(*(
-            chapter(film, k, kept(k), fresh=False, figure_states=carried.get(k))
+            (
+                chapter(film, k, kept(k), fresh=False, figure_states=fs)
+                if (fs := carried.get(k)) is not None and len(fs) > 0
+                else chapter(film, k, kept(k), fresh=False)
+            )
             for k in range(1, len(plan.heads) + 1)
         ))
     )
@@ -1504,7 +1508,11 @@ async def render(root: Path, only: int | None = None, voice: str | None = None, 
                 film.draw(plan.cast[i], plan, drawn.get(i))
             try:
                 done = await asyncio.gather(*(
-                    chapter(film, n, lambda c=c: c, fresh=False, figure_states=carried.get(n))
+                    (
+                        chapter(film, n, lambda c=c: c, fresh=False, figure_states=fs)
+                        if (fs := carried.get(n)) is not None and len(fs) > 0
+                        else chapter(film, n, lambda c=c: c, fresh=False)
+                    )
                     for n, c in chapters.items()
                 ))
             except story.Refusal as r:
