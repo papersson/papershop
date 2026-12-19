@@ -63,7 +63,7 @@ STAGGER = 0.42  # seconds between peers, in top-to-bottom, left-to-right reading
 
 
 ENTER_SCALE = 0.965  # optical-center entrance scale (TASTE 5.15: never scale(0), zero overshoot)
-FIGURE_QUIET = 0.24  # dimmed figure parts recede cleanly so lit subjects pop (modern 48 px & matte films)
+FIGURE_QUIET = 0.18  # single-spotlight quiet ground (0.16–0.20): inactive context recedes without competing for gaze
 
 
 @dataclass(frozen=True)

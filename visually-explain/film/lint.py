@@ -9,6 +9,7 @@ the timeline the frames are a pure function of.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -1456,6 +1457,308 @@ def figure_craft(seens: Sequence[Seen], only: int | None = None) -> list[Finding
     return out
 
 
+_REDUNDANT_CHROME_RE = re.compile(
+    r"^(?:act\s+(?:i|ii|iii|iv|v|[1-9])\b|part\s+[1-9]\b|time\s*→|←\s*time)$",
+    re.IGNORECASE,
+)
+ATTENTION_WORDS_AVG_MAX = 55.0
+ATTENTION_WORDS_PEAK_MAX = 80
+ATTENTION_MOVING_PCT_MAX = 75.0
+ATTENTION_MIN_AMBIENT_SECONDS = 8.0
+ATTENTION_WIDE_MOTION_MAX = 4
+
+
+class ChapterAttentionMetrics(TypedDict):
+    chapter: int
+    frames_sampled: int
+    words_avg: float
+    words_peak: int
+    moving_pct: float
+    calm_hold_pct: float
+    wide_spread_motion_frames: int
+    ambient_drift: bool
+    chrome_hits: list[str]
+
+
+class AttentionMetrics(TypedDict):
+    chapters: list[ChapterAttentionMetrics]
+    words_avg: float
+    words_peak: int
+    moving_pct: float
+    calm_hold_pct: float
+    wide_spread_motion_frames: int
+
+
+def _element_zone(el: ET.Element, etag: str, tx: float, ty: float, sx: float, sy: float) -> tuple[int, int] | None:
+    """Map an SVG element's anchor center into a 3x2 grid `(gx in 0..2, gy in 0..1)` over 1920x1080."""
+    if etag == "rect":
+        w = _parse_svg_num(el.attrib.get("width"), 0.0) * sx
+        h = _parse_svg_num(el.attrib.get("height"), 0.0) * sy
+        if w >= WIDTH * 0.95 and h >= HEIGHT * 0.95:
+            return None  # full-canvas ground rect
+        cx = (_parse_svg_num(el.attrib.get("x"), 0.0) * sx + tx) + w * 0.5
+        cy = (_parse_svg_num(el.attrib.get("y"), 0.0) * sy + ty) + h * 0.5
+    elif etag in ("circle", "ellipse"):
+        cx = _parse_svg_num(el.attrib.get("cx"), 0.0) * sx + tx
+        cy = _parse_svg_num(el.attrib.get("cy"), 0.0) * sy + ty
+    elif etag == "line":
+        x1 = _parse_svg_num(el.attrib.get("x1"), 0.0) * sx + tx
+        y1 = _parse_svg_num(el.attrib.get("y1"), 0.0) * sy + ty
+        x2 = _parse_svg_num(el.attrib.get("x2"), 0.0) * sx + tx
+        y2 = _parse_svg_num(el.attrib.get("y2"), 0.0) * sy + ty
+        cx, cy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+    elif etag == "text":
+        x0, y0, x1, y1 = _est_svg_text_bbox(el, tx, ty, sx, sy)
+        cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+    elif etag == "path":
+        d = el.attrib.get("d", "")
+        m = re.search(r"[ML]\s*([+-]?[0-9.]+)[\s,]+([+-]?[0-9.]+)", d)
+        if m is None:
+            return None
+        cx = float(m.group(1)) * sx + tx
+        cy = float(m.group(2)) * sy + ty
+    else:
+        return None
+    gx = min(2, max(0, int(cx / (WIDTH / 3.0))))
+    gy = min(1, max(0, int(cy / (HEIGHT / 2.0))))
+    return gx, gy
+
+
+def _svg_attention_snapshot(svg_str: str) -> tuple[int, list[str], tuple[str, ...]]:
+    """Return `(visible_word_count, redundant_chrome_texts, 6_zone_digests)` for one SVG frame."""
+    try:
+        root = ET.fromstring(svg_str)
+    except ET.ParseError:
+        return 0, [], ("", "", "", "", "", "")
+
+    words_n = 0
+    chrome: list[str] = []
+    zone_items: list[list[str]] = [[] for _ in range(6)]
+
+    def _walk(el: ET.Element, tx: float, ty: float, sx: float, sy: float, op: float) -> None:
+        nonlocal words_n
+        etag = el.tag.split("}", 1)[-1]
+        if etag in ("defs", "clipPath", "mask"):
+            return
+        cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
+        if cur_op <= 0.15:
+            return
+        tr = el.attrib.get("transform", "")
+        cur_tx, cur_ty, cur_sx, cur_sy = tx, ty, sx, sy
+        if tr:
+            tm = _SVG_TRANSLATE_RE.search(tr)
+            if tm is not None:
+                cur_tx = tx + float(tm.group(1)) * sx
+                cur_ty = ty + float(tm.group(2) or "0") * sy
+            sm = _SVG_SCALE_RE.search(tr)
+            if sm is not None:
+                nsx = float(sm.group(1))
+                nsy = float(sm.group(2) or sm.group(1))
+                cur_sx = sx * nsx
+                cur_sy = sy * nsy
+
+        if etag == "text":
+            text_op = cur_op * _parse_svg_num(el.attrib.get("fill-opacity"), 1.0)
+            if text_op >= 0.30:
+                txt = " ".join("".join(el.itertext()).split())
+                if txt:
+                    words_n += len(txt.split())
+                    if _REDUNDANT_CHROME_RE.match(txt) is not None:
+                        chrome.append(txt)
+                    z = _element_zone(el, etag, cur_tx, cur_ty, cur_sx, cur_sy)
+                    if z is not None:
+                        zone_items[z[1] * 3 + z[0]].append(
+                            f"T|{txt}|{cur_tx:.1f}|{cur_ty:.1f}|{text_op:.2f}|{el.attrib.get('x', '')}|{el.attrib.get('y', '')}|{el.attrib.get('fill', '')}"
+                        )
+            return
+
+        if etag in ("rect", "circle", "ellipse", "line", "path"):
+            z = _element_zone(el, etag, cur_tx, cur_ty, cur_sx, cur_sy)
+            if z is not None:
+                attrs = "|".join(
+                    f"{k}={el.attrib[k]}"
+                    for k in ("x", "y", "width", "height", "cx", "cy", "r", "x1", "y1", "x2", "y2", "d", "fill", "stroke")
+                    if k in el.attrib
+                )
+                zone_items[z[1] * 3 + z[0]].append(f"{etag}|{cur_tx:.1f}|{cur_ty:.1f}|{cur_sx:.3f}|{cur_sy:.3f}|{cur_op:.2f}|{attrs}")
+
+        for child in el:
+            _walk(child, cur_tx, cur_ty, cur_sx, cur_sy, cur_op)
+
+    _walk(root, 0.0, 0.0, 1.0, 1.0, 1.0)
+    digests = tuple(
+        hashlib.sha256("\n".join(items).encode("utf-8")).hexdigest()[:12] if items else ""
+        for items in zone_items
+    )
+    return words_n, chrome, digests
+
+
+def attention_metrics(seens: Sequence[Seen], only: int | None = None, *, step_s: float = 0.5) -> AttentionMetrics:
+    """Measure per-frame visible word count, calm-hold vs ambient-motion share, and distant
+    multi-zone motion across staged chapters (inspired by `check_attention.py`)."""
+    ch_rows: list[ChapterAttentionMetrics] = []
+    all_words: list[int] = []
+    total_moving = 0
+    total_intervals = 0
+    total_wide = 0
+
+    for ch_n, s in enumerate(seens, 1):
+        if only is not None and ch_n != only:
+            continue
+        fps = getattr(s.tl, "fps", FPS)
+        dur = float(s.tl.seconds)
+        max_fi = max(0, round(dur * fps) - 1)
+        beat_cuts: list[float] = []
+        for sk, ssen in enumerate(s.ch.sentences):
+            if sk > 0 and s.ch.sentences[sk - 1].beat != ssen.beat and sk < len(s.tl.sentences):
+                beat_cuts.append(float(s.tl.sentences[sk][0]))
+
+        times: list[float] = []
+        t_cur = 0.25
+        while t_cur < max(0.5, dur - 0.1):
+            times.append(round(t_cur, 3))
+            t_cur += step_s
+        if not times:
+            times = [0.0]
+
+        word_counts: list[int] = []
+        chrome_seen: list[str] = []
+        chrome_set: set[str] = set()
+        prev_zones: tuple[str, ...] | None = None
+        moving = 0
+        wide = 0
+
+        for t_sec in times:
+            fi = min(max_fi, max(0, round(t_sec * fps)))
+            svg_str = stage.frame(s.tl, s.drawings, fi)
+            wc, ch_hits, zones = _svg_attention_snapshot(svg_str)
+            word_counts.append(wc)
+            for h in ch_hits:
+                if h not in chrome_set:
+                    chrome_set.add(h)
+                    chrome_seen.append(h)
+            if prev_zones is not None:
+                changed_zones = sum(1 for a, b in zip(prev_zones, zones) if a != b)
+                if changed_zones > 0:
+                    moving += 1
+                    near_beat_cut = any(abs(t_sec - bt) <= 0.65 for bt in beat_cuts)
+                    if changed_zones >= 4 and not near_beat_cut:
+                        wide += 1
+            prev_zones = zones
+
+        n_intervals = max(1, len(times) - 1)
+        moving_pct = round(100.0 * moving / n_intervals, 1)
+        calm_pct = round(100.0 - moving_pct, 1)
+        w_avg = round(sum(word_counts) / max(1, len(word_counts)), 1)
+        w_peak = max(word_counts) if word_counts else 0
+        ambient = dur >= ATTENTION_MIN_AMBIENT_SECONDS and moving_pct > ATTENTION_MOVING_PCT_MAX
+
+        ch_rows.append({
+            "chapter": ch_n,
+            "frames_sampled": len(times),
+            "words_avg": w_avg,
+            "words_peak": w_peak,
+            "moving_pct": moving_pct,
+            "calm_hold_pct": calm_pct,
+            "wide_spread_motion_frames": wide,
+            "ambient_drift": ambient,
+            "chrome_hits": chrome_seen,
+        })
+        all_words.extend(word_counts)
+        total_moving += moving
+        total_intervals += max(0, len(times) - 1)
+        total_wide += wide
+
+    overall_moving = round(100.0 * total_moving / max(1, total_intervals), 1)
+    return {
+        "chapters": ch_rows,
+        "words_avg": round(sum(all_words) / max(1, len(all_words)), 1) if all_words else 0.0,
+        "words_peak": max(all_words) if all_words else 0,
+        "moving_pct": overall_moving,
+        "calm_hold_pct": round(100.0 - overall_moving, 1),
+        "wide_spread_motion_frames": total_wide,
+    }
+
+
+def attention(seens: Sequence[Seen], only: int | None = None) -> list[FindingDict]:
+    """Flag attention-budget violations on modern procedural scenes: excessive on-screen text density,
+    redundant eyebrows / `TIME →` chrome, ambient background motion (drifting playheads/pulses), and
+    simultaneous distant multi-zone motion."""
+    if not seens:
+        return []
+    out: list[FindingDict] = []
+    first = 0
+    for ch_n, s in enumerate(seens, 1):
+        n_sents = len(s.ch.sentences)
+        if (only is not None and ch_n != only) or s.text_min < stage.FLOOR:
+            first += n_sents
+            continue
+        proc_figs = [
+            fid
+            for fid in dict.fromkeys(f for f in (s.ch.figures or ()) if f)
+            if (fig := s.plan.figures.get(fid)) is not None and fig.scene is not None
+        ]
+        if not proc_figs:
+            first += n_sents
+            continue
+        who = proc_figs[0]
+        m = attention_metrics([s]).get("chapters", [])
+        if m:
+            row = m[0]
+            t0 = round(s.start + (s.tl.sentences[0][0] if s.tl.sentences else 0.0), 2)
+            for hit in row["chrome_hits"]:
+                out.append({
+                    "sentence": first + 1,
+                    "seconds": t0,
+                    "chapter": ch_n,
+                    "rule": "attention",
+                    "who": who,
+                    "says": f"figure {who}: redundant chrome {hit!r} steals attention without teaching",
+                    "fix": "delete redundant eyebrows (ACT I/II/III), corner chrome, and TIME -> labels; keep only terse domain anchors",
+                })
+            if row["words_avg"] > ATTENTION_WORDS_AVG_MAX or row["words_peak"] > ATTENTION_WORDS_PEAK_MAX:
+                out.append({
+                    "sentence": first + 1,
+                    "seconds": t0,
+                    "chapter": ch_n,
+                    "rule": "attention",
+                    "who": who,
+                    "says": (
+                        f"figure {who}: high on-screen text density (avg {row['words_avg']:.1f}, "
+                        f"peak {row['words_peak']} words; budget <= {ATTENTION_WORDS_AVG_MAX:.0f} avg / {ATTENTION_WORDS_PEAK_MAX} peak)"
+                    ),
+                    "fix": "subtract duplicate narration prose and chrome; keep only terse domain names, values, and minimal SQL/symbol anchors",
+                })
+            if row["ambient_drift"]:
+                out.append({
+                    "sentence": first + 1,
+                    "seconds": t0,
+                    "chapter": ch_n,
+                    "rule": "attention",
+                    "who": who,
+                    "says": (
+                        f"figure {who}: ambient/background motion on {row['moving_pct']:.1f}% of intervals "
+                        f"(calm holds only {row['calm_hold_pct']:.1f}%)"
+                    ),
+                    "fix": "remove drifting playheads, progress hairlines, and ambient pulses; calm dead-still holds make the single purposeful move pop",
+                })
+            if row["wide_spread_motion_frames"] >= ATTENTION_WIDE_MOTION_MAX:
+                out.append({
+                    "sentence": first + 1,
+                    "seconds": t0,
+                    "chapter": ch_n,
+                    "rule": "attention",
+                    "who": who,
+                    "says": (
+                        f"figure {who}: simultaneous distant multi-zone motion on "
+                        f"{row['wide_spread_motion_frames']} mid-beat intervals"
+                    ),
+                    "fix": "spotlight one referent at a time at 1.0 luminance while inactive context holds dead still at 0.16–0.20 opacity",
+                })
+        first += n_sents
+    return out
+
+
 def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     """`lint` on chapters already staged."""
     out: list[FindingDict] = []
@@ -1475,6 +1778,7 @@ def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
         first += len(s.ch.sentences)
     out += early_quiet(seens, only)
     out += figure_craft(seens, only)
+    out += attention(seens, only)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]

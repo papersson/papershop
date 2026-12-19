@@ -14,6 +14,10 @@ Open Patrik's taste file in this folder:
 Watch every film below from start to finish with its sound:
 {films}
 
+Remember that calm, motionless reading holds between purposeful visual transitions are a virtue (never
+penalize stillness), while ambient drift (drifting playheads, pulsing chrome), redundant text
+eyebrows or duplicate prose, and competing bright context distract the viewer.
+
 Write your prediction to `{output}`:
 - Line 1 must be exactly `Prediction: a`, `Prediction: b`, or `Prediction: c` (choosing only from
   the sketches listed above).

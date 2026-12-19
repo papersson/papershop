@@ -25,12 +25,21 @@ not count.
   clicks, and give it room to land (a beat pause or silent `T` title card works well).
 - **Every beat earns its place:** cut throat-clearing, meta-talk ("In this video..."), and chapter
   recaps that repeat what the viewer already saw.
-- **The eye knows where to look:** one thing lit at full strength, everything else dimmed; keep the
-  subject large and legible on a phone display.
-- **Reveal only on cue:** nothing appears on screen before the narration reaches it, not even
+- **The eye knows where to look (single-spotlight staging):** hold exactly one active referent at
+  full `1.0` luminance at any moment; dim inactive context down to `0.16–0.20` (`ui.DIM_GROUND` /
+  `ui.spotlight()`), never `~0.44` where it competes for gaze. Keep the subject large and legible
+  on a phone display.
+- **Zero ambient motion & calm reading holds:** ban drifting playheads, progress hairlines, ambient
+  pulses, and filler motion added just to keep the frame updating. A calm, motionless hold is the
+  ground that makes the single purposeful shift act as the spotlight.
+- **Ruthless text subtraction:** delete redundant eyebrows (`ACT I/II/III`), corner status chrome,
+  `TIME →` arrows, and bottom prose takeaways that duplicate narration. Keep only terse domain
+  anchors (names, values, minimal SQL tokens, vector check/cross glyphs).
+- **Syllable-locked signaling on cue:** nothing appears before the narration reaches it, not even
   dimmed. Put `data-hidden=""` on every upcoming part, sub-label, checkmark, or answer inside a
   group, draw competing choices neutral until selected, and attach `@word` (or `@word#2` on a
-  repeated word) whenever a reveal lands mid-sentence.
+  repeated word) so every spoken referent lights or mutates within `~150 ms` of its spoken word
+  with zero early spoilers.
 - **Feel the slow cost at scale:** when a mechanism replaces a slow scan or brute-force search,
   spend a beat stepping visibly through several misses on the raw source — showing why the scan
   cannot stop early — rather than flashing a whole batch at once or relying on a large count label

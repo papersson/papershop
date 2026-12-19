@@ -279,6 +279,128 @@ class Spoken:
         return n_samples / RATE
 
 
+def _find_quietest_cut(samples: np.ndarray, t_lo: float, t_hi: float) -> int:
+    """Find the lowest-RMS ~6.7 ms window in `[t_lo, t_hi]` so breath splices are click-free."""
+    n = len(samples)
+    if n <= 480:
+        return max(0, min(n, int(round(((t_lo + t_hi) * 0.5) * RATE))))
+    i0 = max(240, min(n - 240, int(round(t_lo * RATE))))
+    i1 = max(i0 + 1, min(n - 240, int(round(t_hi * RATE))))
+    win = 160  # ~6.7 ms at 24 kHz
+    best_i = (i0 + i1) // 2
+    best_e = float("inf")
+    for idx in range(i0, i1, 24):
+        seg = samples[max(0, idx - win // 2):min(n, idx + win // 2)]
+        if len(seg) == 0:
+            continue
+        e = float(np.mean(seg * seg))
+        if e < best_e:
+            best_e = e
+            best_i = idx
+    return best_i
+
+
+def insert_breaths(
+    spoken: Spoken,
+    breaths: Sequence[tuple[int, float]],
+    *,
+    fade_ms: float = 14.0,
+) -> Spoken:
+    """Insert clean silence breaths (0.50–0.80 s typical) after specified 0-based word indices
+    without re-synthesizing TTS audio (zero extra paid voice credits).
+
+    Cuts at the quietest valley inside `gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)`
+    so no following consonant onset leaks before the pause, applying `fade_ms` (default 14 ms)
+    raised-cosine fades on both sides of each silence splice and shifting all subsequent word
+    timestamps exactly.
+    """
+    starts = list(spoken.starts)
+    ends = list(spoken.ends)
+    if not breaths or not starts:
+        raw_s = spoken.samples
+        if raw_s is not None:
+            copied = np.asarray(raw_s, dtype=np.float32).copy()
+            return Spoken(copied, tuple(starts), tuple(ends), _n_samples=len(copied))
+        return Spoken(None, tuple(starts), tuple(ends), _n_samples=spoken._n_samples)
+
+    merged: dict[int, float] = {}
+    for w_idx, extra_s in breaths:
+        if not (0 <= w_idx < len(starts)):
+            raise ValueError(f"breath word index {w_idx} out of range for {len(starts)} words")
+        if extra_s > 0.0:
+            merged[w_idx] = merged.get(w_idx, 0.0) + float(extra_s)
+    ordered = sorted(merged.items(), key=lambda pair: pair[0])
+    if not ordered:
+        raw_s = spoken.samples
+        if raw_s is not None:
+            copied = np.asarray(raw_s, dtype=np.float32).copy()
+            return Spoken(copied, tuple(starts), tuple(ends), _n_samples=len(copied))
+        return Spoken(None, tuple(starts), tuple(ends), _n_samples=spoken._n_samples)
+
+    samples_opt = spoken.samples
+    new_starts = list(starts)
+    new_ends = list(ends)
+
+    if samples_opt is None:
+        total_pad = 0
+        for w_idx, extra_s in ordered:
+            pad_n = int(round(extra_s * RATE))
+            total_pad += pad_n
+            shift = pad_n / RATE
+            for j in range(w_idx + 1, len(new_starts)):
+                new_starts[j] += shift
+                new_ends[j] += shift
+        base_n = spoken._n_samples if spoken._n_samples >= 0 else int(round((ends[-1] if ends else 0.0) * RATE))
+        return Spoken(None, tuple(new_starts), tuple(new_ends), _n_samples=base_n + total_pad)
+
+    samples = np.asarray(samples_opt, dtype=np.float32)
+    fade_len = max(1, int(round((fade_ms / 1000.0) * RATE)))
+    chunks: list[np.ndarray] = []
+    prev_sample = 0
+
+    for w_idx, extra_s in ordered:
+        t_word_end = ends[w_idx]
+        t_next_start = starts[w_idx + 1] if (w_idx + 1) < len(starts) else (len(samples) / RATE)
+        # Search cleanly BEFORE the next word's consonant onset so no initial fricative/stop leaks before the pause.
+        gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)
+        gap_lo = min(gap_hi - 0.015, max(starts[w_idx] + 0.05, t_word_end - 0.085))
+        cut_i = _find_quietest_cut(samples, gap_lo, gap_hi)
+        cut_i = max(prev_sample + fade_len, min(len(samples) - fade_len, cut_i))
+        if cut_i < prev_sample:
+            cut_i = prev_sample
+
+        seg = samples[prev_sample:cut_i].copy()
+        if len(seg) >= fade_len:
+            ramp_out = 0.5 * (1.0 + np.cos(np.linspace(0.0, math.pi, fade_len, dtype=np.float32)))
+            seg[-fade_len:] *= ramp_out
+        chunks.append(seg)
+
+        pad_n = int(round(extra_s * RATE))
+        chunks.append(np.zeros(pad_n, dtype=np.float32))
+        prev_sample = cut_i
+
+        actual_shift = pad_n / RATE
+        for j in range(w_idx + 1, len(new_starts)):
+            new_starts[j] += actual_shift
+            new_ends[j] += actual_shift
+
+    tail = samples[prev_sample:].copy()
+    if len(tail) >= fade_len:
+        ramp_in = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade_len, dtype=np.float32)))
+        tail[:fade_len] *= ramp_in
+    chunks.append(tail)
+
+    # Apply matching raised-cosine fade-in on every intermediate spoken chunk after the first.
+    for ci in range(2, len(chunks) - 1, 2):
+        c = chunks[ci]
+        if len(c) >= fade_len:
+            ramp_in = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, fade_len, dtype=np.float32)))
+            c[:fade_len] *= ramp_in
+
+    out_samples = np.concatenate(chunks).astype(np.float32, copy=False)
+    return Spoken(out_samples, tuple(new_starts), tuple(new_ends), _n_samples=len(out_samples))
+
+
 def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict[str, object]:
     """The ElevenLabs request body: model_id, voice_settings (never speed), text, and previous_text when given."""
     body: dict[str, object] = {

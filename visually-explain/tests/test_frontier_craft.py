@@ -531,7 +531,7 @@ def test_figure_deep_quiet_unclamped_at_48px_and_matte() -> None:
     assert lit_m is not None and "opacity=" not in lit_m.group(1)
     assert bg_m is not None and float(bg_m.group(1)) == pytest.approx(pic_figure.FIGURE_QUIET, abs=0.01)
 
-    # Explicit .quiet also reaches FIGURE_QUIET = 0.24 on 48 px / matte figures.
+    # Explicit .quiet also reaches FIGURE_QUIET = 0.18 on 48 px / matte figures.
     sent_q = story.Sentence(
         "Transaction twelve reads account two while eleven waits.",
         ("Transaction", "twelve", "reads", "account", "two", "while", "eleven", "waits"),
@@ -1096,3 +1096,167 @@ def render_svg(t, cues, look):
     assert [c for c in codec_types if c != "data"] == ["video", "audio"]
     titles = [c["tags"]["title"] for c in probe["chapters"]]
     assert titles == ["Opening chapter", "Closing chapter"]
+
+
+def test_insert_breaths_pre_consonant_quiet_valley_and_timing_shift() -> None:
+    sr = words.RATE
+    t = np.arange(int(2.4 * sr), dtype=np.float32) / sr
+    sig = np.zeros_like(t)
+    # Word 0: [0.10, 0.55], quiet valley around [0.48, 0.54]
+    w0 = (t >= 0.10) & (t < 0.47)
+    sig[w0] = 0.35 * np.sin(2.0 * np.pi * 240.0 * t[w0])
+    # Word 1 consonant onset starts early at 0.56 (25 ms before nominal start 0.585)
+    w1_onset = (t >= 0.56) & (t < 0.585)
+    sig[w1_onset] = 0.45 * np.sin(2.0 * np.pi * 1800.0 * t[w1_onset])
+    w1 = (t >= 0.585) & (t < 1.10)
+    sig[w1] = 0.35 * np.sin(2.0 * np.pi * 300.0 * t[w1])
+    # Word 2: [1.30, 1.85]
+    w2 = (t >= 1.30) & (t < 1.85)
+    sig[w2] = 0.35 * np.sin(2.0 * np.pi * 260.0 * t[w2])
+
+    spoken = words.Spoken(sig, (0.10, 0.585, 1.30), (0.55, 1.15, 1.85), _n_samples=len(sig))
+    breathed = words.insert_breaths(spoken, [(0, 0.60), (1, 0.50)])
+    assert breathed.samples is not None
+    assert len(breathed.samples) == len(sig) + int(round(0.60 * sr)) + int(round(0.50 * sr))
+    assert breathed.starts[0] == pytest.approx(0.10, abs=1e-4)
+    assert breathed.ends[0] == pytest.approx(0.55, abs=1e-4)
+    assert breathed.starts[1] == pytest.approx(0.585 + 0.60, abs=1e-4)
+    assert breathed.ends[1] == pytest.approx(1.15 + 0.60, abs=1e-4)
+    assert breathed.starts[2] == pytest.approx(1.30 + 1.10, abs=1e-4)
+    assert breathed.ends[2] == pytest.approx(1.85 + 1.10, abs=1e-4)
+
+    # Confirm the silence cut landed BEFORE word 1's early 0.56s consonant burst (zero high-freq energy before pause).
+    out = breathed.samples
+    # Somewhere inside [0.47, 0.55] sits the 0.60s zero-amplitude silence run; check there is a full 0.58s silent run
+    # starting strictly before 0.56s (so the early 1800 Hz consonant did NOT leak ahead of the pause!).
+    silent_mask = np.abs(out) < 1e-6
+    run_len = int(0.58 * sr)
+    early_slice = silent_mask[: int(1.20 * sr)]
+    csum = np.convolve(early_slice.astype(np.int32), np.ones(run_len, dtype=np.int32), mode="valid")
+    first_pause = int(np.argmax(csum >= run_len))
+    assert csum[first_pause] >= run_len
+    assert first_pause / sr < 0.555
+
+    # Timing-only Spoken (samples=None) shifts starts/ends and _n_samples cleanly.
+    est = words.Spoken(None, (0.1, 0.6, 1.2), (0.5, 1.1, 1.7), _n_samples=int(2.0 * sr))
+    est_b = words.insert_breaths(est, [(0, 0.65)])
+    assert est_b.samples is None
+    assert est_b.starts[1] == pytest.approx(1.25, abs=1e-4)
+    assert est_b.seconds == pytest.approx(2.65, abs=1e-4)
+
+
+def test_attention_budget_metrics_and_ambient_drift_lint() -> None:
+    from film import scene, ui
+
+    assert pic_figure.FIGURE_QUIET == pytest.approx(0.18)
+    assert ui.DIM_GROUND == pytest.approx(0.18)
+    assert ui.spotlight(0.0) == pytest.approx(0.18)
+    assert ui.spotlight(1.0) == pytest.approx(1.0)
+
+    look = cast.look(story.Plan("MVCC", "r", "x", "matte | calm", {}, {}, ()))
+
+    def _make_seen(scene_src: str) -> lint.Seen:
+        sc = scene.parse("mvcc", "attention scene", scene_src, look=look)
+        fig = figure.from_scene(sc)
+        plan = story.Plan(
+            "MVCC", "r", "1", "matte | calm", {}, {},
+            (story.Head(1, "Attention test", (), "blank", "done"),),
+            figures={"mvcc": fig},
+        )
+        ch = story.parse_chapter(
+            "B First | F mvcc\n"
+            "S Transaction twelve starts reading account two cleanly.\n"
+            "> mvcc.cue step1 @starts\n"
+            "\n"
+            "B Second | F mvcc\n"
+            "S Next the snapshot boundary holds calm while you read.\n"
+            "> mvcc.cue step2 @boundary\n"
+            "\n"
+            "B Third | F mvcc\n"
+            "S Finally check one accepts the committed row.\n"
+            "> mvcc.cue step3 @accepts\n",
+            plan, 1, "", on_disk=True, text_min=stage.FLOOR,
+        )
+        sp = [
+            words.Spoken(
+                None,
+                tuple(0.35 * i for i in range(len(story.split_words(s.text)))),
+                tuple(0.35 * i + 0.25 for i in range(len(story.split_words(s.text)))),
+                _n_samples=int(3.2 * words.RATE),
+            )
+            for s in ch.sentences
+        ]
+        tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+        return lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+
+    bad_scene = '''
+from film import ui
+
+CUES = ("step1", "step2", "step3")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    px = 200.0 + t * 110.0
+    parts = [
+        ui.text_el(140, 80, "ACT II", 22, pal.ink_secondary, mono=True),
+        ui.text_el(1780, 80, "TIME →", 22, pal.ink_secondary, mono=True, anchor="end"),
+        f'<line x1="{ui.fmt(px)}" y1="120" x2="{ui.fmt(px)}" y2="960" stroke="{pal.accent}" stroke-width="1.5"/>',
+        ui.surface_box(120 + (t * 8.0), 180, 260, 120, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.surface_box(820 + (t * 8.0), 180, 260, 120, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.surface_box(1420 + (t * 8.0), 180, 260, 120, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.surface_box(120 + (t * 8.0), 680, 260, 120, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.surface_box(1420 + (t * 8.0), 680, 260, 120, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+    ]
+    prose = " ".join(f"word{i}" for i in range(64))
+    parts.append(ui.text_el(140, 980, prose, 22, pal.ink_secondary))
+    return ui.svg_doc("\\n".join(parts), ground=pal.ground)
+'''
+    seen_bad = _make_seen(bad_scene)
+    metrics_bad = lint.attention_metrics([seen_bad])
+    assert metrics_bad["words_avg"] > lint.ATTENTION_WORDS_AVG_MAX
+    assert metrics_bad["moving_pct"] > lint.ATTENTION_MOVING_PCT_MAX
+    assert metrics_bad["chapters"][0]["ambient_drift"] is True
+    assert set(metrics_bad["chapters"][0]["chrome_hits"]) >= {"ACT II", "TIME →"}
+    assert metrics_bad["wide_spread_motion_frames"] >= lint.ATTENTION_WIDE_MOTION_MAX
+
+    bad_findings = lint.attention([seen_bad])
+    says = [f["says"] for f in bad_findings]
+    assert all(f["rule"] == "attention" for f in bad_findings)
+    assert any("redundant chrome" in s for s in says), says
+    assert any("high on-screen text density" in s for s in says), says
+    assert any("ambient/background motion" in s for s in says), says
+    assert any("simultaneous distant multi-zone motion" in s for s in says), says
+
+    good_scene = '''
+from film import ui
+
+CUES = ("step1", "step2", "step3")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p1 = ui.prog(t, cues["step1"], 0.25, ui.EASE_OUT_EXPO)
+    p2 = ui.prog(t, cues["step2"], 0.25, ui.EASE_OUT_EXPO)
+    p3 = ui.prog(t, cues["step3"], 0.25, ui.EASE_OUT_EXPO)
+    op_a = ui.spotlight(1.0 - p2)
+    op_b = ui.spotlight(p2 * (1.0 - p3))
+    parts = [
+        f'<g opacity="{op_a:.3f}">'
+        + ui.surface_box(360, 260, 480, 220, rx=12, fill=pal.surface_1, ring=pal.ring_default)
+        + ui.text_el(400, 340, "Account 2", 30, pal.ink_primary)
+        + ui.text_el(400, 420, "$500", 52, pal.ink_primary, mono=True)
+        + "</g>",
+        f'<g opacity="{op_b:.3f}">'
+        + ui.axis_wall(960, 180, 860, pal.accent, p2)
+        + ui.text_el(960, 152, "tx 12", 28, pal.ink_primary, anchor="middle", mono=True)
+        + "</g>",
+    ]
+    if p3 > 0.01:
+        parts.append(ui.check_mark(1140, 420, pal.positive, size=18.0, opacity=p3))
+        parts.append(ui.text_el(1164, 430, "Visible", 28, pal.positive, opacity=p3))
+    return ui.svg_doc("\\n".join(parts), ground=pal.ground)
+'''
+    seen_good = _make_seen(good_scene)
+    metrics_good = lint.attention_metrics([seen_good])
+    assert metrics_good["words_avg"] < 15.0
+    assert metrics_good["calm_hold_pct"] >= 60.0
+    assert lint.attention([seen_good]) == []

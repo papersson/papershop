@@ -995,7 +995,11 @@ async def _produce_chapter(
             clicks = tuple(raw_clicks) if isinstance(raw_clicks, list) else ()
             raw_contacts = meta.get("contacts")
             contacts = tuple((str(k), float(t)) for k, t in raw_contacts) if isinstance(raw_contacts, list) else ()
-            k_snd = sound_key(seconds, sentences, keys, spoken, enters=enters, clicks=clicks, contacts=contacts)
+            k_snd = (
+                sound_key(seconds, sentences, keys, spoken, enters=enters, clicks=clicks, contacts=contacts)
+                if (enters or clicks or contacts)
+                else sound_key(seconds, sentences, keys, spoken)
+            )
             sound_entry = film.f.cached_sound(k_snd)
             if sound_entry is None:
                 bad = await asyncio.to_thread(_materialize_spoken, spoken)
@@ -1062,8 +1066,13 @@ async def _produce_chapter(
                 tl = await asyncio.to_thread(_run_stage)
             film.chapter_staged[n] = (ch, tl, dict(drawings), list(spoken))
             film.chapter_shortfalls[n] = tl.shortfalls
-            k_snd = sound_key(
-                tl.seconds, tl.sentences, tl.keys, spoken, enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
+            k_snd = (
+                sound_key(
+                    tl.seconds, tl.sentences, tl.keys, spoken,
+                    enters=tl.enters, clicks=tl.clicks, contacts=tl.contacts,
+                )
+                if (tl.enters or tl.clicks or tl.contacts)
+                else sound_key(tl.seconds, tl.sentences, tl.keys, spoken)
             )
             sound_entry = film.f.cached_sound(k_snd)
             if sound_entry is None:

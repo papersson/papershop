@@ -31,6 +31,9 @@ RING_DEFAULT: str = "rgba(255,255,255,0.12)"
 RING_ACTIVE: str = "rgba(255,255,255,0.26)"
 HAIRLINE: str = "rgba(255,255,255,0.07)"
 
+# Single-spotlight quiet ground (0.16–0.20): inactive context stays legible without competing for gaze
+DIM_GROUND: float = 0.18
+
 # Typographic ink ramp
 INK_PRIMARY: str = "#EDEDEF"
 INK_SECONDARY: str = "#8A8F98"
@@ -180,6 +183,11 @@ def prog(
     if dur <= 0.0:
         return 1.0 if t >= start else 0.0
     return fn((t - start) / dur)
+
+
+def spotlight(focus: float, dim: float = DIM_GROUND) -> float:
+    """Single-spotlight opacity: `1.0` when active (`focus=1`), receding cleanly to `dim` (`0.16–0.20`) when inactive."""
+    return lerp(dim, 1.0, clamp01(focus))
 
 
 def window_focus(

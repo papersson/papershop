@@ -5,7 +5,7 @@ Go through the chapter sentence by sentence against the script and directions be
 - `unshown`: the sentence names or describes something the picture does not show while it is spoken, or the picture shows something else.
 - `wordless`: a box, label or field that should hold words and is empty.
 - `unreadable`: text or shapes that overlap, are cut off, or are too small to read on a phone.
-- `mistimed`: the picture changes too early or too late for the words, or contradicts them.
+- `mistimed`: the picture changes too early or too late for the words, contradicts them, or distracts with ambient drift (drifting playheads, progress hairlines, ambient pulses) or simultaneous distant multi-zone motion. A calm, motionless reading hold while the voice explains the lit referent is intentional, never a fault.
 - `empty_frame`: the subject is missing or so small that the viewer cannot identify or follow what the sentence explains. Empty space or a small subject alone is not a fault.
 - `misspoken`: (only when you can hear the video's sound; never report `misspoken` from silent frame sheets) a word mispronounced or wrongly stressed, an odd pause, or a sentence cut off.
 

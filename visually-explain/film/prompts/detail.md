@@ -34,6 +34,12 @@ Judge strictly against these four sources, in order of priority:
 Strict bar for writing a note:
 - Name a moment where someone watching once would misunderstand, lose the thread, or be visibly
   distracted. Say what they would miss or what would distract them. A citation alone is insufficient.
+- **Calm holds are intentional; ambient motion is a fault:** never write a `[GLOSSARY frozen]` note
+  for a calm, motionless reading hold while the voice explains what is lit on canvas, and never ask
+  for drifting playheads, progress hairlines, ambient pulses, or filler motion. DO flag ambient
+  drift, simultaneous distant multi-zone motion, redundant eyebrows (`ACT I/II/III`), `TIME →`
+  chrome, duplicate bottom prose takeaways, or inactive context left too bright (~0.40+) competing
+  with the lit referent (`TASTE 1.10`, `1.11`, `7.10`).
 - Every note MUST cite the exact item or fault it breaks: `His note`, `TASTE <id>`, `Premise`, or
   `GLOSSARY <id>`. Put the citation in brackets immediately after the number, like this:
   `1. [Premise] 00:05 — ...`. Use `[His note]` only when citing a note Patrik supplied above.

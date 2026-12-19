@@ -40,6 +40,16 @@ film sheet DIR/sketch-X/film --grayscale
 "$SKILL_ROOT/../../script/film-walkthrough" DIR/sketch-X/film --out DIR/sketch-X/walkthrough.html
 ```
 
+### Attention-budgeting & pacing grammar (0.9.0)
+
+Every explainer follows five attention-budgeting rules (enforced by `film lint --only attention`, `film.ui`, and `film.words`):
+
+1. **Single-spotlight staging (`0.16–0.20` dimmed ground):** hold exactly ONE active referent at `1.0` luminance at any moment; inactive context dims cleanly back to `0.16–0.20` (`ui.DIM_GROUND = 0.18`, `ui.spotlight()`, `FIGURE_QUIET = 0.18`), never `~0.44` where context competes for gaze.
+2. **Zero ambient motion:** ban drifting playheads, progress hairlines, ambient pulses, and "anti-freeze" filler motion. A calm, dead-still hold is intentional ground that makes the single purposeful motion act as the spotlight.
+3. **Ruthless text subtraction:** delete redundant eyebrows (`ACT I/II/III`), corner status chrome, `TIME →` arrows, and bottom prose takeaways that duplicate narration. Keep only terse domain anchors (names, values, minimal SQL tokens, vector `ui.check_mark()`/`ui.cross_mark()` glyphs).
+4. **Syllable-locked signaling (`~150 ms`):** lock every visual highlight or state mutation to its spoken word via `@word` cues with zero early spoilers.
+5. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
+
 For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 
 Show **two clips per sketch**, about 10–30 seconds each. Never send three whole films. Run these commands for X = a, b and c, replacing OPEN_LENGTH, TURN_START and TURN_LENGTH with seconds for that sketch.

@@ -27,6 +27,14 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Say (`plan`):* Reveal nothing before the narration reaches it, not even dimmed: open the film on only what the first sentence is about, while what was already said may stay dimmed.
   - *Say (`chapter`):* Reveal nothing before the narration reaches it, not even dimmed: keep each upcoming fact, label, checkmark or answer hidden until its own sentence, leave choices neutral until selected, and attach a cue (@word, or @word#2 on a repeated word) whenever a reveal lands mid-sentence rather than at the start.
   - *Say (`figure`):* Keep every upcoming part, sub-label, mark and answer hidden with data-hidden="" (never dimmed before it is introduced), and draw competing choices neutral rather than pre-tinted in accent or warn.
+- **1.10** *(stage, covers part, also chapter, figure)* — Single-spotlight staging (figure-ground segregation): hold exactly one active referent at 1.0 luminance while inactive context dims cleanly back to 0.16–0.20 opacity rather than ~0.44 where it competes for gaze (19 Dec 2026).
+  - *Where:* `pictures/figure.py` sets `FIGURE_QUIET = 0.18` on modern 48 px and matte figures; `ui.py` exports `DIM_GROUND = 0.18` and `ui.spotlight()` for procedural scenes. Tests: `test_frontier_craft.py::test_figure_deep_quiet_unclamped_at_48px_and_matte`, `test_frontier_craft.py::test_attention_budget_metrics_and_ambient_drift_lint`.
+  - *Say (`chapter`):* Spotlight one active referent at full luminance at a time, dimming inactive context down to 0.16–0.20 so nothing else competes for gaze.
+  - *Say (`figure`):* Keep inactive context dimmed around 0.16–0.20 opacity (never 0.40+) so the single lit referent commands immediate focus.
+- **1.11** *(stage, covers part, also chapter, figure)* — Zero ambient motion (attentional capture ban): ban drifting playheads, progress hairlines, ambient pulses, and anti-freeze filler motion; a calm, motionless reading hold is intentional ground that makes the single purposeful motion act as the spotlight (19 Dec 2026).
+  - *Where:* `lint.attention` and `lint.attention_metrics` measure calm-hold share vs moving share at 0.5 s steps and flag ambient drift (`> 75%` moving over >= 8 s) and simultaneous distant multi-zone motion. Test: `test_frontier_craft.py::test_attention_budget_metrics_and_ambient_drift_lint`.
+  - *Say (`chapter`):* Allow calm, motionless reading holds between purposeful transitions; never add drifting playheads, progress hairlines, ambient pulses, or filler motion just to keep the frame updating.
+  - *Say (`figure`):* Never add ambient drift, pulsing halos, or moving playheads; stillness is the ground that makes the single purposeful shift legible.
 
 ## 2. Words and picture stay in sync
 
@@ -42,6 +50,8 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Where:* `stage._type` records key timestamps only on typed characters; SVG parts with `data-sound` (`click`, `enter`, `slide`, `lock`, `stamp`, `sever`, `sweep`) and procedural `contact_sounds()` record physical-contact cues (`figure.CONTACT_SOUNDS`, `scene.sounds`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.active_window_rms`, `sound.load_contact`, `sound._balance_contact_with_voice`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click,slide,lock,stamp,sever,sweep}.wav`) calibrated by active-window RMS with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`, `test_frontier_craft.py::test_expanded_rms_calibrated_contact_palette`.
 - **2.5** *(stage, covers all)* — When a voice is speaking, there is no separate line of words beside the picture: it pulls the eye away from the picture.
   - *Where:* `stage._frame_base` and `pictures/figure.py` provide no side-caption channel during narrated beats (title cards are silent). Test: no test.
+- **2.6** *(chapter)* — Syllable-locked voice-to-visual signaling (temporal contiguity): every spoken referent lights or mutates within ~150 ms of its spoken word via `@word` cues, with zero early spoilers (19 Dec 2026).
+  - *Say:* Lock every visual highlight or state transition to its exact spoken word via `@word` cues so it lands within ~150 ms of the voice with zero early spoilers.
 
 ## 3. A person is talking to you
 
@@ -74,6 +84,8 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Where:* Stage parses and renders `T` title cards as one bold title on the ground (`story.parse_chapter`, `figure.CARD_FONT = 80`, `figure.CARD_WORDS = 8`, `figure.CARD_WIDTH`, `pictures/figure.py` `_card`, `CARD_HOLD = 2.0`), but the optional small part label above the title is not built yet and `chapter.md` does not expose `T` lines in first-draft making. Test: `test_figure.py::test_a_card_is_a_beat_of_silence_between_the_stages_own_rests`.
 - **4.4** *(plan)* — A recap of the whole machine before the end.
   - *Say:* Before the end, recap the whole mechanism on the closing picture so the viewer leaves holding the complete machine in mind.
+- **4.5** *(stage, covers all)* — Calm dwell breaths between dense causal steps: insert clean 0.50–0.80 s silence breaths after dense causal mutations via pre-consonant quiet-valley splicing with 14 ms raised-cosine fades so detailed walkthroughs breathe without burning extra paid TTS credits (19 Dec 2026).
+  - *Where:* `words.insert_breaths` splices silence at the quietest valley before the next consonant onset (`gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)`) with 14 ms raised-cosine fades and exact shifted word timestamps. Test: `test_frontier_craft.py::test_insert_breaths_pre_consonant_quiet_valley_and_timing_shift`.
 
 ## 5. The picture is the explanation
 
@@ -166,6 +178,10 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Say (`drawing`):* Keep the drawing plain for a plain subject: use straightforward geometry rather than ornate or poetic styling.
 - **7.9** *(drawing)* — What does mean something may be rich: to clarify, add detail.
   - *Say:* Detail that carries meaning may be rich — add visual detail whenever it clarifies the subject.
+- **7.10** *(stage, covers part, also chapter, figure)* — Ruthless text subtraction (redundancy effect and data-ink ratio): ban redundant eyebrows (`ACT I/II/III`), corner status chrome, `TIME →` arrows, and bottom prose takeaways that duplicate narration; keep only terse domain anchors (names, values, minimal SQL tokens, vector check/cross glyphs) (19 Dec 2026).
+  - *Where:* `lint.attention` and `lint.attention_metrics` track average and peak visible words per frame and flag redundant eyebrows (`ACT I/II/III`, `PART 1`), `TIME →` chrome, and high text density (`> 55` avg or `> 80` peak words). Test: `test_frontier_craft.py::test_attention_budget_metrics_and_ambient_drift_lint`.
+  - *Say (`chapter`):* Cut any on-frame prose takeaway that duplicates narration, plus eyebrows (`ACT I/II/III`), corner chrome, and `TIME →` arrows; keep only terse domain anchors.
+  - *Say (`figure`):* Keep only terse domain anchors (names, values, minimal SQL tokens, vector check/cross paths); delete eyebrows (`ACT I/II/III`), corner chrome, `TIME →` arrows, and narrative prose.
 
 ## 8. It looks made, and your films look like one set
 
