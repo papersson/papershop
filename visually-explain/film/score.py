@@ -64,6 +64,7 @@ RULES = {  # a finding's rule: (dimension, why there)
     "glide": ("eye", "a member glides under the close shot mid-sentence"),
     "movers": ("eye", "two things move at once far apart"),
     "attention": ("eye", "ambient background motion, distant multi-zone motion, redundant chrome, or excessive text competes for attention"),
+    "referent_sync": ("sync", "a named on-screen entity stayed dimmed past +150 ms or competing peers stayed un-dimmed"),
     "close": ("sync", "the close shot leaves before its sentence ends"),
     "early": ("sync", "the camera goes to a member before it arrives"),
     "overrun": ("sync", "a change finishes after its sentence"),

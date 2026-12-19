@@ -24,7 +24,10 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
     sub = p.add_subparsers(dest="command", required=True)
     m = sub.add_parser("make")
     m.add_argument("--request", required=True)
-    m.add_argument("--minutes", type=float, required=True)
+    m.add_argument("--depth", choices=story.VALID_DEPTHS, default=story.DEFAULT_DEPTH,
+                   help="conceptual depth sizing runtime: quick (~2-4 min), mechanism (~4-7 min, default), deep (~7-11 min)")
+    m.add_argument("--minutes", type=float, default=None,
+                   help="optional explicit runtime ceiling in minutes (overrides --depth default)")
     m.add_argument("--out", type=Path, required=True)
     m.add_argument("--source", type=Path)
     m.add_argument("--basis", type=Path, help="shared series basis folder (cast/, pronunciations.txt, terms.txt); saved to basis.txt")
@@ -175,15 +178,16 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             if a.basis is not None:
                 basis.attach_basis(a.out, a.basis)
             source = a.source.read_text(errors="replace") if a.source else None
+            target_minutes = story.minutes_for_depth(a.depth, a.minutes)
             with with_basis(a.basis):
                 if a.fps != stage.FPS:
                     await make(
-                        a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
+                        a.request, max(1, round(target_minutes)), a.out, source, a.audience, a.ways, a.voice,
                         qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen, fps=a.fps,
                     )
                 else:
                     await make(
-                        a.request, max(1, round(a.minutes)), a.out, source, a.audience, a.ways, a.voice,
+                        a.request, max(1, round(target_minutes)), a.out, source, a.audience, a.ways, a.voice,
                         qc=a.qc, qc_rounds=a.qc_rounds, listen=a.listen,
                     )
         elif a.command == "render":

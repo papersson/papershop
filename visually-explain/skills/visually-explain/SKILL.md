@@ -5,7 +5,7 @@ description: Make a narrated explainer video with drawings that move with the wo
 
 # Visually explain
 
-Ask for whatever is missing in one message. “What should the film explain in one sentence? Who will watch it, and what do they already know? Any preference on length?” Keep their wording. Allow one minute if they have no preference.
+Ask for whatever is missing in one message. “What should the film explain in one sentence? Who will watch it, and what do they already know? What depth fits best — `quick` (~2–4 min, 1 core mechanism), `mechanism` (~4–7 min, 2–3 mechanisms, default), or `deep` (~7–11 min, full tradeoffs & comparisons)?” Keep their wording. Default to `--depth mechanism` if they have no preference (an explicit `--minutes N` remains supported as an optional ceiling).
 
 ## Before you start
 
@@ -25,10 +25,15 @@ For the full flow, have all three CLIs on PATH and signed in.
 
 ## Show three ways to explain it
 
-Substitute the person's answers, minutes and output folder for the placeholders. Keep using the same DIR through delivery and revisions. Run long steps in the background and tell the person what you're preparing.
+Substitute the person's answers, depth (`quick`, `mechanism`, or `deep`; optional `--minutes N` ceiling) and output folder for the placeholders. Keep using the same DIR through delivery and revisions. Run long steps in the background and tell the person what you're preparing.
+
+Before generating scripts, run a **Concept Budget** check (`mechanisms`, `cases`, `cures` — budget `~180–240` words / `~1.5–2.2 min` per distinct mechanism via `film.story.estimate_concept_budget`):
+- **1 core mechanism:** stay tight (`3–4 min`, `--depth quick`) — never pad with invented detours to hit a longer runtime.
+- **2–3 mechanisms:** `--depth mechanism` (`4–7 min`).
+- **> 3 heavy mechanisms:** flag upfront and either run `--depth deep` (`8–10 min`) or propose a clean two-part split.
 
 ```sh
-film sketch --request "SENTENCE" --audience "AUDIENCE" --minutes N --out DIR
+film sketch --request "SENTENCE" --audience "AUDIENCE" --depth mechanism --out DIR
 ```
 
 The premise card names the one thing to remember. Three teaching spines give different ways to get there. Gemini, Claude and GPT each write one sketch in parallel. If a family fails on a sketch, the next tries it. The run makes frame sheets, records a blind judge's prediction in `DIR/prediction.md` and lists the results in `DIR/sketches.md`.
@@ -40,15 +45,16 @@ film sheet DIR/sketch-X/film --grayscale
 "$SKILL_ROOT/../../script/film-walkthrough" DIR/sketch-X/film --out DIR/sketch-X/walkthrough.html
 ```
 
-### Attention-budgeting & pacing grammar (0.9.0)
+### Attention-budgeting, referent sync & pacing grammar (0.9.0–0.10.0)
 
-Every explainer follows five attention-budgeting rules (enforced by `film lint --only attention`, `film.ui`, and `film.words`):
+Every explainer follows six deterministic rules (enforced by `film lint --only attention,referent_sync`, `film.ui`, and `film.words`):
 
-1. **Single-spotlight staging (`0.16–0.20` dimmed ground):** hold exactly ONE active referent at `1.0` luminance at any moment; inactive context dims cleanly back to `0.16–0.20` (`ui.DIM_GROUND = 0.18`, `ui.spotlight()`, `FIGURE_QUIET = 0.18`), never `~0.44` where context competes for gaze.
-2. **Zero ambient motion:** ban drifting playheads, progress hairlines, ambient pulses, and "anti-freeze" filler motion. A calm, dead-still hold is intentional ground that makes the single purposeful motion act as the spotlight.
+1. **Single-spotlight staging (`0.16–0.20` dimmed ground):** hold exactly ONE active referent at `1.0` luminance at any moment; inactive context dims cleanly down to `0.16–0.20` (`ui.DIM_GROUND = 0.18`, `ui.spotlight()`, `FIGURE_QUIET = 0.18`), never `~0.44` where context competes for gaze.
+2. **Zero ambient motion:** ban drifting playheads, progress hairlines, ambient pulses, and "anti-freeze" filler motion. A calm, motionless hold is intentional ground that makes the single purposeful motion act as the spotlight.
 3. **Ruthless text subtraction:** delete redundant eyebrows (`ACT I/II/III`), corner status chrome, `TIME →` arrows, and bottom prose takeaways that duplicate narration. Keep only terse domain anchors (names, values, minimal SQL tokens, vector `ui.check_mark()`/`ui.cross_mark()` glyphs).
-4. **Syllable-locked signaling (`~150 ms`):** lock every visual highlight or state mutation to its spoken word via `@word` cues with zero early spoilers.
+4. **Decoupled noun-driven referent spotlight (`80 ms` pre-lap + anti-Goodhart peer dimming):** resolve exact whole-token cues via `words.find_phrase()` (never substring matches like `"all"` in `"wall"`) and `words.extract_entity_mentions()`, and drive actor opacity via `ui.mention_spotlight(t, track, entity_id, prelap=0.08, min_hold=0.60)` while verb cues animate state separately. `film lint --only referent_sync` fails if a named on-screen entity is `< 0.80` at `+150 ms` OR if competing peers stay `> 0.30` outside explicit multi-entity/dual-mention clauses (only typed `REFERENT_EXCEPTIONS` reasons `contrast`, `negation`, `offscreen_setup` are accepted).
 5. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
+6. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
 
 For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 
@@ -91,7 +97,7 @@ After a crash or usage limit, explain the last error. Once resolved, run `film r
 When they ask for a quick draft, use a separate folder. For a chapter change, use the second command on that draft.
 
 ```sh
-film make --request "SENTENCE" --audience "AUDIENCE" --minutes N --out DIR
+film make --request "SENTENCE" --audience "AUDIENCE" --depth mechanism --out DIR
 film redo --film DIR --chapter N --note "THEIR WORDS"
 ```
 

@@ -102,7 +102,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from film import words as speech
+from film import story, words as speech
 from film.final_io import (
     EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
     append_his_note, append_round_record, archive_path, atomic_write_text, check_path, check_run, check_sketch,
@@ -1731,7 +1731,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     sk = sub.add_parser("sketch", help="write premise card, spines, sketches, and prediction")
     sk.add_argument("--request", required=True)
     sk.add_argument("--audience", required=True)
-    sk.add_argument("--minutes", type=float, required=True)
+    sk.add_argument("--depth", choices=story.VALID_DEPTHS, default=story.DEFAULT_DEPTH,
+                    help="conceptual depth sizing runtime: quick (~2-4 min), mechanism (~4-7 min, default), deep (~7-11 min)")
+    sk.add_argument("--minutes", type=float, default=None,
+                    help="optional explicit runtime ceiling in minutes (overrides --depth default)")
     sk.add_argument("--out", type=Path, required=True)
     sk.add_argument("--families", default=",".join(DEFAULT_FAMILIES))
     dt = sub.add_parser("detail", help="review and improve the picked sketch")
@@ -1757,7 +1760,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "sketch":
             fams = [n.strip() for n in str(args.families).split(",") if n.strip()]
-            return sketch(args.request, args.audience, float(args.minutes), args.out, fams)
+            mins = story.minutes_for_depth(args.depth, args.minutes)
+            return sketch(args.request, args.audience, mins, args.out, fams)
         if args.command == "note":
             if args.fps != DEFAULT_FINAL_FPS:
                 return note(args.dir, args.text, args.rounds, director=args.director, writer=args.writer, fps=args.fps)

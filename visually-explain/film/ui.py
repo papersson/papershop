@@ -14,7 +14,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
-from . import cast
+from . import cast, words
+from .words import (
+    CueSpan as CueSpan,
+    MentionInterval as MentionInterval,
+    MentionTrack as MentionTrack,
+    extract_entity_mentions as extract_entity_mentions,
+    find_phrase as find_phrase,
+    normalize_token as normalize_token,
+)
 
 W: int = 1920
 H: int = 1080
@@ -188,6 +196,64 @@ def prog(
 def spotlight(focus: float, dim: float = DIM_GROUND) -> float:
     """Single-spotlight opacity: `1.0` when active (`focus=1`), receding cleanly to `dim` (`0.16–0.20`) when inactive."""
     return lerp(dim, 1.0, clamp01(focus))
+
+
+def mention_spotlight(
+    t: float,
+    track: words.MentionTrack,
+    entity_id: str,
+    *,
+    prelap: float = 0.08,
+    min_hold: float = 0.60,
+    dim: float = DIM_GROUND,
+    fade_in: float = 0.14,
+    fade_out: float = 0.22,
+    dual_window: float = 1.20,
+) -> float:
+    """Decoupled noun-driven actor spotlight from a `words.MentionTrack`.
+
+    - Leads spoken noun onset by `prelap` (default 80 ms, matching saccadic latency).
+    - Holds each mention at least `min_hold` (default 0.60 s) and merges closely spaced
+      re-mentions to prevent mickey-mousing / strobing.
+    - When another registered entity is spoken within `<= dual_window` (1.20 s) in the same
+      sentence (e.g. `"Worker B blocks behind Worker A"`), keeps both lit cleanly across the
+      shared causal clause without spoiling the second entity early.
+    - Outside dual-mention clauses, releases cleanly before the next entity's `+150 ms` check.
+    """
+    mine = track.for_entity(entity_id)
+    if not mine:
+        return dim
+
+    raw_spans: list[tuple[float, float]] = []
+    for m in mine:
+        a = max(0.0, m.start - prelap)
+        b = max(m.end, m.start + min_hold)
+        for other in track.intervals:
+            if other.entity_id == entity_id:
+                continue
+            dt = other.start - m.start
+            if other.sentence_idx == m.sentence_idx and 0.0 <= dt <= dual_window:
+                # Dual-mention causal clause: hold first entity through the second entity's hold.
+                b = max(b, other.end, other.start + min_hold)
+            elif dt > dual_window:
+                # Next distinct entity outside dual clause: release before its pre-lap handoff.
+                b = min(b, max(a + 0.05, other.start - prelap))
+                break
+        raw_spans.append((a, b))
+
+    # Merge overlapping or closely adjacent spans (anti-mickey-mousing hysteresis).
+    raw_spans.sort()
+    merged: list[tuple[float, float]] = []
+    for a, b in raw_spans:
+        if merged and a <= merged[-1][1] + fade_out:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+
+    focus = 0.0
+    for a, b in merged:
+        focus = max(focus, window_focus(t, a, b, fade_in=fade_in, fade_out=fade_out))
+    return spotlight(focus, dim=dim)
 
 
 def window_focus(

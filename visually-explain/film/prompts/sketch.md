@@ -71,8 +71,9 @@ Sample film folders and diagram SVGs on other subjects (for form only — never 
 ## What to write (in this order, inside `{folder}` only)
 
 1. `{folder}/treatment.md`:
+   - State the concept budget (distinct mechanisms, cases, and cures; ~1.5–2.2 min per distinct mechanism): keep a 1-mechanism topic tight (3–4 min, zero padding or invented detours), and flag > 3 heavy mechanisms for `--depth deep` (8–10 min) or a two-part split.
    - State the one picture the viewer will remember and where the turn is.
-   - Then write the film beat by beat: what is said, what is on screen, what shifts, and why each
+   - Then write the film beat by beat: what is said, what is on canvas, what shifts, and why each
      beat is there.
 2. `{film_folder}/` (ready for `film lint` and `film render`):
    - `request.txt`: the subject line from the premise card.

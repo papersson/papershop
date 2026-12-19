@@ -1260,3 +1260,234 @@ def render_svg(t, cues, look):
     assert metrics_good["words_avg"] < 15.0
     assert metrics_good["calm_hold_pct"] >= 60.0
     assert lint.attention([seen_good]) == []
+
+
+def test_find_phrase_exact_whole_token_and_normalization() -> None:
+    toks = [
+        {"w": "The", "s": 0.0, "e": 0.12},
+        {"w": "snapshot", "s": 0.14, "e": 0.45},
+        {"w": "wall", "s": 0.48, "e": 0.72},
+        {"w": "blocks", "s": 0.75, "e": 1.05},
+        {"w": "Worker", "s": 1.08, "e": 1.35},
+        {"w": "B's", "s": 1.36, "e": 1.58},
+        {"w": "transaction", "s": 1.62, "e": 2.02},
+        {"w": "twelve,", "s": 2.04, "e": 2.35},
+        {"w": "then", "s": 2.40, "e": 2.58},
+        {"w": "all", "s": 2.60, "e": 2.78},
+        {"w": "workers", "s": 2.80, "e": 3.12},
+        {"w": "resume.", "s": 3.15, "e": 3.55},
+    ]
+
+    # Exact whole-token match: "all" MUST NOT match "wall" at 0.48s; it matches "all" at 2.60s.
+    span_all = words.find_phrase(toks, "all")
+    assert span_all.start == pytest.approx(2.60)
+    assert span_all.end == pytest.approx(2.78)
+    assert span_all.phrase == "all"
+
+    # Possessive normalization: "Worker B's" -> "worker b".
+    span_wb = words.find_phrase(toks, "worker b")
+    assert span_wb.start == pytest.approx(1.08)
+    assert span_wb.end == pytest.approx(1.58)
+
+    # Number-word normalization: "transaction twelve," -> "transaction 12".
+    span_tx12 = words.find_phrase(toks, "transaction 12")
+    assert span_tx12.start == pytest.approx(1.62)
+    assert span_tx12.end == pytest.approx(2.35)
+
+    # Aliases match cleanly; missing and ambiguous matches raise ValueError.
+    span_alias = words.find_phrase(toks, "tx 12", aliases=("transaction 12",))
+    assert span_alias.start == pytest.approx(1.62)
+
+    with pytest.raises(ValueError, match="not found"):
+        words.find_phrase(toks, "wa")  # substring of "wall" must fail!
+
+    dup_toks = [
+        {"w": "all", "s": 0.1, "e": 0.2},
+        {"w": "and", "s": 0.3, "e": 0.4},
+        {"w": "all", "s": 0.5, "e": 0.6},
+    ]
+    with pytest.raises(ValueError, match="ambiguous"):
+        words.find_phrase(dup_toks, "all", occurrence=None)
+    assert words.find_phrase(dup_toks, "all", occurrence=2).start == pytest.approx(0.5)
+
+
+def test_mention_spotlight_prelap_hysteresis_and_dual_clause() -> None:
+    from film import ui
+
+    tl = {
+        "sentences": [
+            {
+                "tokens": [
+                    {"w": "Worker", "s": 1.00, "e": 1.25},
+                    {"w": "B", "s": 1.26, "e": 1.40},
+                    {"w": "blocks", "s": 1.45, "e": 1.72},
+                    {"w": "behind", "s": 1.74, "e": 1.92},
+                    {"w": "Worker", "s": 1.95, "e": 2.15},
+                    {"w": "A.", "s": 2.16, "e": 2.30},
+                ]
+            },
+            {
+                "tokens": [
+                    {"w": "Later,", "s": 4.50, "e": 4.75},
+                    {"w": "Worker", "s": 4.80, "e": 5.05},
+                    {"w": "A", "s": 5.06, "e": 5.20},
+                    {"w": "commits.", "s": 5.25, "e": 5.65},
+                ]
+            },
+        ]
+    }
+    track = words.extract_entity_mentions(
+        tl, {"worker_a": ("worker a",), "worker_b": ("worker b",)}
+    )
+    assert len(track.intervals) == 3
+
+    # 80 ms pre-lap before Worker B (1.00s): starts rising at 0.92s, fully lit (>= 0.90) by 1.15s.
+    assert ui.mention_spotlight(0.80, track, "worker_b") == pytest.approx(ui.DIM_GROUND)
+    assert ui.mention_spotlight(0.95, track, "worker_b") > ui.DIM_GROUND + 0.10
+    assert ui.mention_spotlight(1.15, track, "worker_b") >= 0.95
+    # Worker A is NOT spoiled early at 1.15s before its own noun onset (1.95s).
+    assert ui.mention_spotlight(1.15, track, "worker_a") == pytest.approx(ui.DIM_GROUND)
+
+    # Dual-mention causal clause (Worker B @ 1.00s, Worker A @ 1.95s, dt=0.95s <= 1.20s):
+    # at 2.10s BOTH Worker B and Worker A stay lit together without strobing.
+    assert ui.mention_spotlight(2.10, track, "worker_b") >= 0.95
+    assert ui.mention_spotlight(2.10, track, "worker_a") >= 0.95
+
+    # Later single mention of Worker A (4.80s): Worker A lights >= 0.95 by 4.95s while Worker B dims cleanly to 0.18!
+    assert ui.mention_spotlight(4.95, track, "worker_a") >= 0.95
+    assert ui.mention_spotlight(4.95, track, "worker_b") <= 0.20
+
+
+def test_referent_sync_anti_goodhart_lag_and_pass() -> None:
+    from film import scene
+
+    look = cast.look(story.Plan("Workers", "r", "1", "matte | calm", {}, {}, ()))
+
+    def _build_seen(scene_src: str) -> lint.Seen:
+        sc = scene.parse("workers", "two workers", scene_src, look=look)
+        fig = figure.from_scene(sc)
+        plan = story.Plan(
+            "Workers", "r", "1", "matte | calm", {}, {},
+            (story.Head(1, "Worker sync", (), "blank", "done"),),
+            figures={"workers": fig},
+        )
+        ch = story.parse_chapter(
+            "B First | F workers\n"
+            "S Worker A starts reading the balance cleanly.\n"
+            "> workers.cue wa_verb @reading\n"
+            "\n"
+            "B Second | F workers\n"
+            "S Worker B updates the row after a pause.\n"
+            "> workers.cue wb_noun @Worker\n"
+            "> workers.cue wb_verb @updates\n"
+            "\n"
+            "B Third | F workers\n"
+            "S Finally Worker A finishes the check.\n"
+            "> workers.cue wa_end @Worker\n",
+            plan, 1, "", on_disk=True, text_min=stage.FLOOR,
+        )
+        sp = [
+            words.Spoken(
+                None,
+                tuple(0.30 * i for i in range(len(story.split_words(s.text)))),
+                tuple(0.30 * i + 0.22 for i in range(len(story.split_words(s.text)))),
+                _n_samples=int(2.6 * words.RATE),
+            )
+            for s in ch.sentences
+        ]
+        tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+        return lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+
+    # 1) Goodhart test: leaving BOTH Worker A and Worker B at 1.0 MUST FAIL!
+    goodhart_scene = '''
+from film import ui
+
+CUES = ("wa_verb", "wb_noun", "wb_verb", "wa_end")
+ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    body = "\\n".join([
+        ui.text_el(300, 360, "Worker A", 40, pal.ink_primary),
+        ui.text_el(1200, 360, "Worker B", 40, pal.ink_primary),
+    ])
+    return ui.svg_doc(body, ground=pal.ground)
+'''
+    gh_findings = lint.referent_sync([_build_seen(goodhart_scene)])
+    assert gh_findings and any("competing peer" in f["says"] for f in gh_findings), gh_findings
+
+    # 2) +400 ms verb-lag test: Worker B lights only at wb_verb (~+0.60s after "Worker B" noun) -> MUST FAIL with ms lag!
+    lag_scene = '''
+from film import ui
+
+CUES = ("wa_verb", "wb_noun", "wb_verb", "wa_end")
+ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    # Worker B waits for wb_verb (2 words = +0.60s late!)
+    p_b = ui.window_focus(t, cues["wb_verb"], cues["wa_end"] - 0.15, fade_in=0.12, fade_out=0.18)
+    p_a = 1.0 - p_b
+    body = "\\n".join([
+        ui.text_el(300, 360, "Worker A", 40, pal.ink_primary, opacity=ui.spotlight(p_a)),
+        ui.text_el(1200, 360, "Worker B", 40, pal.ink_primary, opacity=ui.spotlight(p_b)),
+    ])
+    return ui.svg_doc(body, ground=pal.ground)
+'''
+    lag_findings = lint.referent_sync([_build_seen(lag_scene)])
+    assert any("worker_b" in f["says"] and "ms lag" in f["says"] for f in lag_findings), lag_findings
+
+    # 3) Clean 80 ms pre-lap + 0.18 dimmed peer scene -> MUST PASS with 0 findings!
+    clean_scene = '''
+from film import ui
+
+CUES = ("wa_verb", "wb_noun", "wb_verb", "wa_end")
+ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    # Spotlight leads noun onset by 80 ms; competing peer drops to 0.18 before +150 ms.
+    p_b = ui.window_focus(t, cues["wb_noun"] - 0.08, cues["wa_end"] - 0.25, fade_in=0.12, fade_out=0.18)
+    p_a = 1.0 - p_b
+    body = "\\n".join([
+        ui.text_el(300, 360, "Worker A", 40, pal.ink_primary, opacity=ui.spotlight(p_a)),
+        ui.text_el(1200, 360, "Worker B", 40, pal.ink_primary, opacity=ui.spotlight(p_b)),
+    ])
+    return ui.svg_doc(body, ground=pal.ground)
+'''
+    assert lint.referent_sync([_build_seen(clean_scene)]) == []
+
+    # 4) Audited exception honors typed reason; invalid/blanket reason is refused by scene.parse!
+    exc_scene = lag_scene.replace(
+        'ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}',
+        'ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}\n'
+        'REFERENT_EXCEPTIONS = [("worker_b", 2, "contrast", "deliberately contrasted against Worker A")]',
+    )
+    assert lint.referent_sync([_build_seen(exc_scene)]) == []
+
+    bad_exc_scene = lag_scene.replace(
+        'ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}',
+        'ENTITIES = {"worker_a": ("worker a",), "worker_b": ("worker b",)}\n'
+        'REFERENT_EXCEPTIONS = [("worker_b", 2, "ignore_all", "blanket")]',
+    )
+    with pytest.raises(story.Refusal, match="no blanket suppressions"):
+        scene.parse("workers", "bad exc", bad_exc_scene, look=look)
+
+
+def test_depth_and_concept_budget_runtime_sizing() -> None:
+    assert story.minutes_for_depth("quick", None) == 3.0
+    assert story.minutes_for_depth("mechanism", None) == 5.0
+    assert story.minutes_for_depth("deep", None) == 9.0
+    assert story.minutes_for_depth("quick", 6.0) == 6.0  # explicit --minutes ceiling overrides
+
+    tight = story.estimate_concept_budget(1)
+    assert tight.depth == "quick"
+    assert 2.0 <= tight.recommended_minutes <= 4
+    assert tight.advisory is None
+
+    padded = story.estimate_concept_budget(1, depth="mechanism")
+    assert padded.advisory is not None and "do not pad" in padded.advisory
+
+    heavy = story.estimate_concept_budget(4, cases=2, cures=2, depth="mechanism")
+    assert heavy.advisory is not None and "two-part" in heavy.advisory
+    assert heavy.min_minutes >= 7.0

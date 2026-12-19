@@ -401,6 +401,317 @@ def insert_breaths(
     return Spoken(out_samples, tuple(new_starts), tuple(new_ends), _n_samples=len(out_samples))
 
 
+_NUM_WORD_MAP: dict[str, str] = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+    "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+    "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13",
+    "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17",
+    "eighteen": "18", "nineteen": "19", "twenty": "20", "thirty": "30",
+    "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70",
+    "eighty": "80", "ninety": "90",
+}
+_TENS_WORDS: dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_ONES_WORDS: dict[str, int] = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+MULTI_ENTITY_MARKERS: frozenset[str] = frozenset({
+    "both", "all", "together", "each", "compare", "comparison",
+    "versus", "vs", "between",
+})
+
+
+@dataclass(frozen=True)
+class CueSpan:
+    """Exact whole-token phrase span resolved against aligned word timestamps."""
+
+    phrase: str
+    start: float
+    end: float
+    token_start: int
+    token_end: int
+
+
+@dataclass(frozen=True)
+class MentionInterval:
+    """Immutable half-open `[start, end)` mention interval for a registered entity."""
+
+    entity_id: str
+    phrase: str
+    start: float
+    end: float
+    sentence_idx: int
+    token_start: int
+    token_end: int
+    multi_entity_clause: bool = False
+
+
+@dataclass(frozen=True)
+class MentionTrack:
+    """Ordered entity mention intervals extracted from aligned speech timestamps."""
+
+    intervals: tuple[MentionInterval, ...]
+    entities: tuple[str, ...]
+
+    def for_entity(self, entity_id: str) -> tuple[MentionInterval, ...]:
+        return tuple(m for m in self.intervals if m.entity_id == entity_id)
+
+    def active_at(self, t: float) -> tuple[MentionInterval, ...]:
+        return tuple(m for m in self.intervals if m.start <= t < m.end)
+
+
+def normalize_token(word: str) -> str:
+    """Normalize one spoken token: lowercase, strip punctuation/possessives, normalize number words."""
+    w = word.lower().replace("\u2019", "'").replace("\u2018", "'")
+    w = re.sub(r"[^a-z0-9'-]", "", w).strip("'-")
+    if w.endswith("'s"):
+        w = w[:-2]
+    if "-" in w:
+        parts = w.split("-")
+        if len(parts) == 2 and parts[0] in _TENS_WORDS and parts[1] in _ONES_WORDS:
+            return str(_TENS_WORDS[parts[0]] + _ONES_WORDS[parts[1]])
+    return _NUM_WORD_MAP.get(w, w)
+
+
+def _normalize_phrase_tokens(phrase: str) -> tuple[str, ...]:
+    raw = [normalize_token(tok) for tok in re.split(r"\s+", phrase.strip()) if tok]
+    raw = [t for t in raw if t]
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        if (
+            i + 1 < len(raw)
+            and raw[i] in ("20", "30", "40", "50", "60", "70", "80", "90")
+            and raw[i + 1] in ("1", "2", "3", "4", "5", "6", "7", "8", "9")
+        ):
+            out.append(str(int(raw[i]) + int(raw[i + 1])))
+            i += 2
+            continue
+        out.append(raw[i])
+        i += 1
+    return tuple(out)
+
+
+def _coerce_word_tokens(
+    tokens: Sequence[Mapping[str, object]] | Sequence[tuple[str, float, float]] | tuple[Sequence[str], Spoken],
+) -> list[tuple[str, str, float, float]]:
+    """Convert supported token representations into `(raw_word, norm_word, start, end)` tuples."""
+    if isinstance(tokens, tuple) and len(tokens) == 2:
+        ws_cand, sp_cand = tokens
+        if (
+            isinstance(sp_cand, Spoken)
+            and isinstance(ws_cand, Sequence)
+            and not isinstance(ws_cand, (str, bytes))
+        ):
+            if len(ws_cand) != len(sp_cand.starts) or len(ws_cand) != len(sp_cand.ends):
+                raise ValueError(f"token count mismatch: {len(ws_cand)} words vs {len(sp_cand.starts)} starts")
+            raw_list = [(str(w), float(s), float(e)) for w, s, e in zip(ws_cand, sp_cand.starts, sp_cand.ends)]
+        else:
+            raw_list = []
+            for item in tokens:
+                if isinstance(item, Mapping):
+                    w_obj = item.get("w")
+                    s_obj = item.get("s")
+                    e_obj = item.get("e")
+                    if not isinstance(w_obj, str) or not isinstance(s_obj, (int, float)) or not isinstance(e_obj, (int, float)):
+                        raise ValueError(f"malformed token mapping: {item!r}")
+                    raw_list.append((w_obj, float(s_obj), float(e_obj)))
+                elif isinstance(item, tuple) and len(item) == 3:
+                    w_obj, s_obj, e_obj = item
+                    raw_list.append((str(w_obj), float(s_obj), float(e_obj)))
+                else:
+                    raise ValueError(f"unsupported token entry: {item!r}")
+    else:
+        raw_list = []
+        for item in tokens:
+            if isinstance(item, Mapping):
+                w_obj = item.get("w")
+                s_obj = item.get("s")
+                e_obj = item.get("e")
+                if not isinstance(w_obj, str) or not isinstance(s_obj, (int, float)) or not isinstance(e_obj, (int, float)):
+                    raise ValueError(f"malformed token mapping: {item!r}")
+                raw_list.append((w_obj, float(s_obj), float(e_obj)))
+            elif isinstance(item, tuple) and len(item) == 3:
+                w_obj, s_obj, e_obj = item
+                raw_list.append((str(w_obj), float(s_obj), float(e_obj)))
+            else:
+                raise ValueError(f"unsupported token entry: {item!r}")
+
+    # Collapse spoken two-token tens+ones ("twenty", "one") into a single normalized token span.
+    out: list[tuple[str, str, float, float]] = []
+    i = 0
+    while i < len(raw_list):
+        rw, rs, re_ = raw_list[i]
+        nw = normalize_token(rw)
+        if i + 1 < len(raw_list):
+            rw2, _, re2 = raw_list[i + 1]
+            nw2 = normalize_token(rw2)
+            if (
+                nw in ("20", "30", "40", "50", "60", "70", "80", "90")
+                and nw2 in ("1", "2", "3", "4", "5", "6", "7", "8", "9")
+            ):
+                out.append((f"{rw} {rw2}", str(int(nw) + int(nw2)), rs, re2))
+                i += 2
+                continue
+        out.append((rw, nw, rs, re_))
+        i += 1
+    return out
+
+
+def find_phrase(
+    tokens: Sequence[Mapping[str, object]] | Sequence[tuple[str, float, float]] | tuple[Sequence[str], Spoken],
+    phrase: str,
+    *,
+    occurrence: int | None = 1,
+    aliases: Sequence[str] | None = None,
+) -> CueSpan:
+    """Resolve an exact whole-token phrase span from aligned word timestamps.
+
+    Normalizes punctuation, possessives (`worker B's` -> `worker b`), and number words
+    (`twelve` -> `12`), matching whole tokens only (never substring matches like `"all"` in
+    `"wall"`). Raises `ValueError` on missing matches or ambiguous matches (`occurrence=None`).
+    """
+    if occurrence is not None and occurrence < 1:
+        raise ValueError(f"occurrence must be >= 1 or None, got {occurrence}")
+
+    candidates_raw = [phrase, *(aliases or ())]
+    targets: list[tuple[str, tuple[str, ...]]] = []
+    seen_targets: set[tuple[str, ...]] = set()
+    for cand in candidates_raw:
+        ntoks = _normalize_phrase_tokens(cand)
+        if ntoks and ntoks not in seen_targets:
+            seen_targets.add(ntoks)
+            targets.append((cand, ntoks))
+    if not targets:
+        raise ValueError(f"phrase {phrase!r} has no searchable tokens")
+    # Prefer longest token sequence when aliases share a prefix.
+    targets.sort(key=lambda item: -len(item[1]))
+
+    coerced = _coerce_word_tokens(tokens)
+    normed = [nw for _, nw, _, _ in coerced]
+
+    hits: list[CueSpan] = []
+    i = 0
+    while i < len(normed):
+        matched_span: CueSpan | None = None
+        for _, t_toks in targets:
+            k = len(t_toks)
+            if i + k <= len(normed) and tuple(normed[i:i + k]) == t_toks:
+                matched_text = " ".join(coerced[j][0] for j in range(i, i + k))
+                matched_span = CueSpan(
+                    phrase=matched_text,
+                    start=coerced[i][2],
+                    end=coerced[i + k - 1][3],
+                    token_start=i,
+                    token_end=i + k,
+                )
+                i += k
+                break
+        if matched_span is not None:
+            hits.append(matched_span)
+        else:
+            i += 1
+
+    if not hits:
+        available = " ".join(rw for rw, _, _, _ in coerced[:18])
+        raise ValueError(f"phrase {phrase!r} not found as whole token(s) in: {available!r}")
+    if occurrence is None:
+        if len(hits) > 1:
+            times = ", ".join(f"{h.start:.2f}s" for h in hits)
+            raise ValueError(
+                f"ambiguous phrase {phrase!r}: {len(hits)} occurrences at {times}; pass explicit occurrence=N"
+            )
+        return hits[0]
+    if occurrence > len(hits):
+        raise ValueError(
+            f"phrase {phrase!r} occurred {len(hits)} time(s), cannot select occurrence={occurrence}"
+        )
+    return hits[occurrence - 1]
+
+
+def extract_entity_mentions(
+    timeline: Mapping[str, object] | Sequence[Mapping[str, object]] | Sequence[tuple[Sequence[str], Spoken, float]],
+    entities: Mapping[str, Sequence[str]],
+) -> MentionTrack:
+    """Extract immutable half-open `[start, end)` mention intervals for registered entities
+    directly from aligned word timestamps (single source of truth for attention & lint)."""
+    entity_ids = tuple(entities.keys())
+    alias_table: list[tuple[tuple[str, ...], str, str]] = []
+    for eid, aliases in entities.items():
+        all_names = [eid, *aliases]
+        seen_a: set[tuple[str, ...]] = set()
+        for name in all_names:
+            ntoks = _normalize_phrase_tokens(name)
+            if ntoks and ntoks not in seen_a:
+                seen_a.add(ntoks)
+                alias_table.append((ntoks, eid, name))
+    # Longest whole-token match first so "mysql innodb" wins over "mysql".
+    alias_table.sort(key=lambda item: (-len(item[0]), item[1]))
+
+    sentence_tokens: list[list[tuple[str, str, float, float]]] = []
+    if isinstance(timeline, Mapping):
+        raw_sents = timeline.get("sentences", ())
+        if not isinstance(raw_sents, Sequence):
+            raise ValueError("timeline['sentences'] must be a sequence")
+        for s_item in raw_sents:
+            if not isinstance(s_item, Mapping):
+                raise ValueError(f"expected sentence mapping, got {type(s_item).__name__}")
+            toks_raw = s_item.get("tokens", ())
+            if not isinstance(toks_raw, Sequence):
+                raise ValueError("sentence['tokens'] must be a sequence")
+            sentence_tokens.append(_coerce_word_tokens(toks_raw))
+    else:
+        for entry in timeline:
+            if isinstance(entry, Mapping):
+                toks_raw = entry.get("tokens", ())
+                if not isinstance(toks_raw, Sequence):
+                    raise ValueError("sentence['tokens'] must be a sequence")
+                sentence_tokens.append(_coerce_word_tokens(toks_raw))
+            elif isinstance(entry, tuple) and len(entry) == 3:
+                ws, sp, offset = entry
+                shifted = [(str(w), float(offset) + float(s), float(offset) + float(e)) for w, s, e in zip(ws, sp.starts, sp.ends)]
+                sentence_tokens.append(_coerce_word_tokens(shifted))
+            else:
+                raise ValueError(f"unsupported sentence entry in timeline: {entry!r}")
+
+    intervals: list[MentionInterval] = []
+    for s_idx, coerced in enumerate(sentence_tokens):
+        normed = [nw for _, nw, _, _ in coerced]
+        i = 0
+        while i < len(normed):
+            found: MentionInterval | None = None
+            for t_toks, eid, _ in alias_table:
+                k = len(t_toks)
+                if i + k <= len(normed) and tuple(normed[i:i + k]) == t_toks:
+                    ts = coerced[i][2]
+                    te = max(ts + 1e-4, coerced[i + k - 1][3])
+                    win = set(normed[max(0, i - 3):min(len(normed), i + k + 4)])
+                    multi = bool(win & MULTI_ENTITY_MARKERS)
+                    phrase_txt = " ".join(coerced[j][0] for j in range(i, i + k))
+                    found = MentionInterval(
+                        entity_id=eid,
+                        phrase=phrase_txt,
+                        start=ts,
+                        end=te,
+                        sentence_idx=s_idx,
+                        token_start=i,
+                        token_end=i + k,
+                        multi_entity_clause=multi,
+                    )
+                    i += k
+                    break
+            if found is not None:
+                intervals.append(found)
+            else:
+                i += 1
+
+    intervals.sort(key=lambda m: (m.start, m.end, m.entity_id))
+    return MentionTrack(intervals=tuple(intervals), entities=entity_ids)
+
+
 def eleven_body(voice: VoiceConfig, text: str, previous_text: str | None = None) -> dict[str, object]:
     """The ElevenLabs request body: model_id, voice_settings (never speed), text, and previous_text when given."""
     body: dict[str, object] = {

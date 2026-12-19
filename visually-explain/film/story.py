@@ -45,6 +45,100 @@ if TYPE_CHECKING:
     from .screens import Screen
 
 
+# Concept-budget-driven runtime profiles (--depth quick|mechanism|deep; --minutes stays optional ceiling).
+# Each entry: (default_minutes, min_minutes, max_minutes, description)
+DEPTH_SPECS: dict[str, tuple[int, int, int, str]] = {
+    "quick": (3, 2, 4, "1 core mechanism (~2-4 min)"),
+    "mechanism": (5, 4, 7, "2-3 core mechanisms (~4-7 min)"),
+    "deep": (9, 7, 11, "full tradeoffs & multi-engine comparisons (~7-11 min)"),
+}
+VALID_DEPTHS: tuple[str, ...] = ("quick", "mechanism", "deep")
+DEFAULT_DEPTH: str = "mechanism"
+WORDS_PER_MECHANISM_MIN: int = 180
+WORDS_PER_MECHANISM_MAX: int = 240
+MINUTES_PER_MECHANISM_MIN: float = 1.5
+MINUTES_PER_MECHANISM_MAX: float = 2.2
+
+
+@dataclass(frozen=True)
+class ConceptBudget:
+    """Intrinsic conceptual-load runtime budget (~180-240 words / ~1.5-2.2 min per distinct mechanism)."""
+
+    mechanisms: int
+    cases: int
+    cures: int
+    depth: str
+    min_minutes: float
+    max_minutes: float
+    recommended_minutes: int
+    advisory: str | None = None
+
+
+def minutes_for_depth(depth: str | None = None, minutes: float | None = None) -> float:
+    """Resolve target minutes from `--depth` (`quick|mechanism|deep`) with optional `--minutes` override."""
+    if minutes is not None:
+        if minutes <= 0:
+            raise ValueError(f"minutes must be > 0, got {minutes}")
+        return float(minutes)
+    chosen = DEFAULT_DEPTH if depth is None else depth
+    if chosen not in DEPTH_SPECS:
+        raise ValueError(f"depth must be one of {', '.join(VALID_DEPTHS)}, got {chosen!r}")
+    return float(DEPTH_SPECS[chosen][0])
+
+
+def estimate_concept_budget(
+    mechanisms: int,
+    *,
+    cases: int = 0,
+    cures: int = 0,
+    depth: str | None = None,
+) -> ConceptBudget:
+    """Size runtime to intrinsic conceptual load (~1.5-2.2 min per mechanism, anti-padding for 1 mechanism,
+    split-or-deep advisory when > 3 heavy mechanisms are packed into one film)."""
+    if mechanisms < 1:
+        raise ValueError(f"mechanisms must be >= 1, got {mechanisms}")
+    if cases < 0 or cures < 0:
+        raise ValueError("cases and cures must be >= 0")
+    effective_units = mechanisms + 0.35 * cases + 0.45 * cures
+    min_m = round(max(2.0, effective_units * MINUTES_PER_MECHANISM_MIN), 1)
+    max_m = round(max(min_m + 1.0, effective_units * MINUTES_PER_MECHANISM_MAX), 1)
+    rec = max(2, round((min_m + max_m) * 0.5))
+
+    if depth is not None and depth not in DEPTH_SPECS:
+        raise ValueError(f"depth must be one of {', '.join(VALID_DEPTHS)}, got {depth!r}")
+    if depth is None:
+        if mechanisms == 1 and effective_units <= 1.8:
+            chosen = "quick"
+        elif mechanisms <= 3 and effective_units <= 3.8:
+            chosen = "mechanism"
+        else:
+            chosen = "deep"
+    else:
+        chosen = depth
+
+    advisory: str | None = None
+    if mechanisms > 3 and chosen != "deep":
+        advisory = (
+            f"{mechanisms} distinct mechanisms exceed a single {chosen} budget; "
+            "either run --depth deep (8-10 min) or split into a two-part series"
+        )
+    elif mechanisms == 1 and chosen != "quick":
+        advisory = (
+            "1 core mechanism fits tightly in 3-4 min (--depth quick); "
+            "do not pad with invented detours to fill a longer runtime"
+        )
+    return ConceptBudget(
+        mechanisms=mechanisms,
+        cases=cases,
+        cures=cures,
+        depth=chosen,
+        min_minutes=min_m,
+        max_minutes=max_m,
+        recommended_minutes=rec,
+        advisory=advisory,
+    )
+
+
 @dataclass(frozen=True)
 class Member:
     id: str

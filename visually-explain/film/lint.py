@@ -1759,6 +1759,259 @@ def attention(seens: Sequence[Seen], only: int | None = None) -> list[FindingDic
     return out
 
 
+REFERENT_CHECK_OFFSET = 0.15  # s after spoken noun onset
+REFERENT_MIN_LIT_OPACITY = 0.80
+REFERENT_MAX_PEER_OPACITY = 0.30
+REFERENT_DUAL_WINDOW = 1.20
+REFERENT_LAG_PROBE_MAX = 1.80
+
+_DEFAULT_ENTITY_RE = re.compile(
+    r"^(?:worker [ab]|alice|bob|transaction \d+|tx \d+|account [12]|order \d+|"
+    r"postgres|postgresql|mysql|innodb|mysql innodb|oracle|sql server|ibm db2|db2|"
+    r"wal|write-ahead log|buffer pool|page cache|os page cache|table file|primary|replica|"
+    r"outbox|outbox relay|web app|phone|audit job)$"
+)
+_ENTITY_CANON_MAP: dict[str, str] = {
+    "postgres": "postgresql",
+    "write-ahead log": "wal",
+    "page cache": "os page cache",
+    "db2": "ibm db2",
+}
+
+
+def _canonical_entity(phrase: str) -> str:
+    p = phrase.lower().strip()
+    p = re.sub(r"\btx\s+", "transaction ", p)
+    p = re.sub(r"\bt(\d+)\b", r"transaction \1", p)
+    p = re.sub(r"[^a-z0-9\s-]", " ", p)
+    p = " ".join(p.split())
+    return _ENTITY_CANON_MAP.get(p, p)
+
+
+def _extract_svg_text_opacities(svg_str: str) -> list[tuple[str, float]]:
+    """Return `(text, effective_inherited_opacity)` for every `<text>` node in `svg_str`."""
+    try:
+        root = ET.fromstring(svg_str)
+    except ET.ParseError:
+        return []
+    out: list[tuple[str, float]] = []
+
+    def _walk(el: ET.Element, op: float) -> None:
+        etag = el.tag.split("}", 1)[-1]
+        if etag in ("defs", "clipPath", "mask"):
+            return
+        cur = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
+        if etag == "text":
+            fo = _parse_svg_num(el.attrib.get("fill-opacity"), 1.0)
+            txt = " ".join("".join(el.itertext()).split())
+            if txt:
+                out.append((txt, cur * fo))
+            return
+        for child in el:
+            _walk(child, cur)
+
+    _walk(root, 1.0)
+    return out
+
+
+def _label_matches_aliases(aliases: Sequence[str], label: str) -> bool:
+    cl = _canonical_entity(label)
+    for alias in aliases:
+        cp = _canonical_entity(alias)
+        if not cp:
+            continue
+        if cp == cl:
+            return True
+        if re.search(r"\b" + re.escape(cp) + r"\b", cl) is not None:
+            return True
+        if cp == "postgresql" and "postgres" in cl:
+            return True
+        if cp == "innodb" and "innodb" in cl:
+            return True
+    return False
+
+
+def _discover_default_entities(s: Seen) -> dict[str, tuple[str, ...]]:
+    """Discover recognizable domain entity phrases from chapter sentences when `ENTITIES` is omitted."""
+    found: dict[str, set[str]] = {}
+    for sen in s.ch.sentences:
+        toks = [words.normalize_token(w) for w in story.split_words(sen.text)]
+        i = 0
+        while i < len(toks):
+            matched = False
+            for n in (3, 2, 1):
+                if i + n <= len(toks):
+                    phrase = " ".join(toks[i:i + n])
+                    if _DEFAULT_ENTITY_RE.match(phrase) is not None:
+                        cid = _canonical_entity(phrase)
+                        found.setdefault(cid, set()).add(phrase)
+                        if cid.startswith("transaction "):
+                            found[cid].add("tx " + cid.split(" ", 1)[1])
+                        i += n
+                        matched = True
+                        break
+            if not matched:
+                i += 1
+    return {k: tuple(sorted(v)) for k, v in sorted(found.items())}
+
+
+def referent_sync(
+    seens: Sequence[Seen],
+    only: int | None = None,
+    *,
+    entities: Mapping[str, Sequence[str]] | None = None,
+    exceptions: Sequence[object] = (),
+) -> list[FindingDict]:
+    """Deterministic anti-Goodhart referent-sync check (`TASTE 2.7`):
+
+    For every spoken mention of an on-screen registered (or recognized) entity, evaluates effective
+    inherited SVG opacity at `t_noun + 0.15 s` and fails if:
+    1. The named entity has opacity `< 0.80` (probing ahead up to `+1.80 s` to report exact ms lag or `missed`).
+    2. Competing peer entities on screen stay un-dimmed (`> 0.30`) outside explicit multi-entity
+       clauses (`both`, `all`, `together`, `compare`, etc.) or co-mentioned dual-entity clauses (`<= 1.20 s`).
+
+    Only typed, audited exceptions (`contrast`, `negation`, `offscreen_setup`) with non-empty notes are honored.
+    """
+    from . import scene as scene_mod
+
+    if not seens:
+        return []
+
+    extra_exc: list[scene_mod.ReferentException] = []
+    for item in exceptions:
+        if not isinstance(item, scene_mod.ReferentException):
+            raise TypeError(f"exceptions entries must be scene.ReferentException, got {type(item).__name__}")
+        if item.reason not in scene_mod.REFERENT_EXCEPTION_REASONS or not item.note.strip():
+            raise ValueError(f"invalid audited referent exception: {item!r}")
+        extra_exc.append(item)
+
+    out: list[FindingDict] = []
+    first = 0
+    for ch_n, s in enumerate(seens, 1):
+        n_sents = len(s.ch.sentences)
+        if (only is not None and ch_n != only) or s.text_min < stage.FLOOR or s.spoken is None or not s.spoken:
+            first += n_sents
+            continue
+        proc_figs = [
+            (fid, fig.scene)
+            for fid in dict.fromkeys(f for f in (s.ch.figures or ()) if f)
+            if (fig := s.plan.figures.get(fid)) is not None and fig.scene is not None
+        ]
+        if not proc_figs:
+            first += n_sents
+            continue
+
+        who, sc = proc_figs[0]
+        if entities is not None:
+            ent_map: dict[str, tuple[str, ...]] = {
+                eid: tuple(dict.fromkeys([eid, *als])) for eid, als in entities.items()
+            }
+        elif sc.entities:
+            ent_map = {
+                eid: tuple(dict.fromkeys([eid, *als])) for eid, als in sc.entities
+            }
+        else:
+            ent_map = _discover_default_entities(s)
+
+        if not ent_map:
+            first += n_sents
+            continue
+
+        exc_keys: set[tuple[str, int]] = {
+            (ex.entity_id, ex.sentence) for ex in (*sc.referent_exceptions, *extra_exc)
+        }
+
+        sent_entries: list[tuple[Sequence[str], words.Spoken, float]] = []
+        for k, sen in enumerate(s.ch.sentences):
+            if k >= len(s.tl.sentences) or k >= len(s.spoken):
+                break
+            sent_entries.append((story.split_words(sen.text), s.spoken[k], float(s.tl.sentences[k][0])))
+
+        track = words.extract_entity_mentions(sent_entries, ent_map)
+        fps = getattr(s.tl, "fps", FPS)
+        dur = float(s.tl.seconds)
+        max_fi = max(0, round(dur * fps) - 1)
+
+        def _frame_ops(t_sec: float) -> list[tuple[str, float]]:
+            fi = min(max_fi, max(0, round(t_sec * fps)))
+            return _extract_svg_text_opacities(stage.frame(s.tl, s.drawings, fi))
+
+        for m in track.intervals:
+            sent_num_ch = m.sentence_idx + 1
+            if (m.entity_id, sent_num_ch) in exc_keys:
+                continue
+            t_check = min(max(0.0, dur - 0.05), m.start + REFERENT_CHECK_OFFSET)
+            items_now = _frame_ops(t_check)
+            my_aliases = ent_map[m.entity_id]
+            matched_ops = [op for txt, op in items_now if _label_matches_aliases(my_aliases, txt)]
+            if not matched_ops:
+                continue
+            best_op = max(matched_ops)
+            if best_op < REFERENT_MIN_LIT_OPACITY:
+                lag_ms: int | None = None
+                step_dt = 0.20
+                while step_dt <= REFERENT_LAG_PROBE_MAX + 1e-6:
+                    if m.start + step_dt >= dur:
+                        break
+                    later_ops = [
+                        op for txt, op in _frame_ops(m.start + step_dt)
+                        if _label_matches_aliases(my_aliases, txt)
+                    ]
+                    if later_ops and max(later_ops) >= REFERENT_MIN_LIT_OPACITY:
+                        lag_ms = round(step_dt * 1000)
+                        break
+                    step_dt += 0.05
+                detail = f"+{lag_ms} ms lag" if lag_ms is not None else "missed"
+                out.append({
+                    "sentence": first + sent_num_ch,
+                    "seconds": round(s.start + m.start, 2),
+                    "chapter": ch_n,
+                    "rule": "referent_sync",
+                    "who": who,
+                    "says": (
+                        f"figure {who}: spoken entity {m.phrase!r} ({m.entity_id}) is dimmed at +150 ms "
+                        f"(op={best_op:.2f}, {detail})"
+                    ),
+                    "fix": "decouple actor spotlight from verb cues using `ui.mention_spotlight(t, track, entity_id)` (80 ms pre-lap on noun onset)",
+                })
+                continue
+
+            # Anti-Goodhart invariant: outside explicit multi-entity or co-mentioned dual clauses,
+            # competing peer entities rendered on screen must dim cleanly (<= 0.30).
+            if not m.multi_entity_clause:
+                co_mentioned = {
+                    other.entity_id
+                    for other in track.intervals
+                    if other.sentence_idx == m.sentence_idx
+                    and abs(other.start - m.start) <= REFERENT_DUAL_WINDOW
+                }
+                bright_peers: dict[str, float] = {}
+                for peer_id, peer_aliases in ent_map.items():
+                    if peer_id == m.entity_id or peer_id in co_mentioned:
+                        continue
+                    pops = [op for txt, op in items_now if _label_matches_aliases(peer_aliases, txt)]
+                    if pops:
+                        max_p = max(pops)
+                        if max_p > REFERENT_MAX_PEER_OPACITY:
+                            bright_peers[peer_id] = max_p
+                if bright_peers:
+                    peers_s = ", ".join(f"{pid}={op:.2f}" for pid, op in sorted(bright_peers.items()))
+                    out.append({
+                        "sentence": first + sent_num_ch,
+                        "seconds": round(s.start + m.start, 2),
+                        "chapter": ch_n,
+                        "rule": "referent_sync",
+                        "who": who,
+                        "says": (
+                            f"figure {who}: competing peer(s) stayed un-dimmed (> {REFERENT_MAX_PEER_OPACITY:.2f}) "
+                            f"while {m.phrase!r} ({m.entity_id}) was spoken ({peers_s})"
+                        ),
+                        "fix": "dim inactive peer entities to 0.16–0.20 (`ui.DIM_GROUND`) during single-entity mentions so referent sync cannot be gamed",
+                    })
+        first += n_sents
+    return out
+
+
 def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     """`lint` on chapters already staged."""
     out: list[FindingDict] = []
@@ -1779,6 +2032,7 @@ def findings(seens: list[Seen], only: int | None = None) -> list[FindingDict]:
     out += early_quiet(seens, only)
     out += figure_craft(seens, only)
     out += attention(seens, only)
+    out += referent_sync(seens, only)
     # A ring lit too briefly, or a change finished only in the next sentence, is one fault, said once.
     read = {f["sentence"] for f in out if f["rule"] in ("read", "overrun")}
     out += [f for f in measured(seens) if (only is None or f["chapter"] == only) and not (f["rule"] == "late" and f["sentence"] in read)]

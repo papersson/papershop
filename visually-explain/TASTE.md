@@ -52,6 +52,9 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Where:* `stage._frame_base` and `pictures/figure.py` provide no side-caption channel during narrated beats (title cards are silent). Test: no test.
 - **2.6** *(chapter)* — Syllable-locked voice-to-visual signaling (temporal contiguity): every spoken referent lights or mutates within ~150 ms of its spoken word via `@word` cues, with zero early spoilers (19 Dec 2026).
   - *Say:* Lock every visual highlight or state transition to its exact spoken word via `@word` cues so it lands within ~150 ms of the voice with zero early spoilers.
+- **2.7** *(stage, covers part, also chapter)* — Decoupled noun-driven referent spotlight (anti-Goodhart): resolve exact whole-token cues (`words.find_phrase`, `words.extract_entity_mentions`), lead actor focus 80 ms ahead of spoken noun onset (`ui.mention_spotlight` with 0.60 s hysteresis and dual-mention clause support) while verb cues animate state separately, and verify jointly that the named entity reaches >= 0.80 by +150 ms while competing peers stay <= 0.30 (`lint.referent_sync`) (19 Dec 2026).
+  - *Where:* `words.find_phrase` and `words.extract_entity_mentions` resolve whole-token spans and immutable mention intervals; `ui.mention_spotlight` decouples 80 ms pre-lap actor focus from verb mutations; `lint.referent_sync` enforces the joint anti-Goodhart invariant (`>= 0.80` named entity and `<= 0.30` competing peers at `+150 ms`) with only audited `scene.ReferentException` reasons (`contrast`, `negation`, `offscreen_setup`). Tests: `test_frontier_craft.py::test_find_phrase_exact_whole_token_and_normalization`, `test_frontier_craft.py::test_mention_spotlight_prelap_hysteresis_and_dual_clause`, `test_frontier_craft.py::test_referent_sync_anti_goodhart_lag_and_pass`.
+  - *Say (`chapter`):* Light each named entity 80 ms ahead of its spoken noun (`ui.mention_spotlight`) while verb cues drive state transitions separately, and dim competing peers down to 0.16–0.20 outside multi-entity clauses.
 
 ## 3. A person is talking to you
 
@@ -86,6 +89,9 @@ Generated from `taste.toml` by `script/taste`. Do not edit by hand.
   - *Say:* Before the end, recap the whole mechanism on the closing picture so the viewer leaves holding the complete machine in mind.
 - **4.5** *(stage, covers all)* — Calm dwell breaths between dense causal steps: insert clean 0.50–0.80 s silence breaths after dense causal mutations via pre-consonant quiet-valley splicing with 14 ms raised-cosine fades so detailed walkthroughs breathe without burning extra paid TTS credits (19 Dec 2026).
   - *Where:* `words.insert_breaths` splices silence at the quietest valley before the next consonant onset (`gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)`) with 14 ms raised-cosine fades and exact shifted word timestamps. Test: `test_frontier_craft.py::test_insert_breaths_pre_consonant_quiet_valley_and_timing_shift`.
+- **4.6** *(stage, covers part, also plan)* — Concept-budget-driven runtime: size length from intrinsic conceptual load via `--depth quick|mechanism|deep` (~180–240 words / ~1.5–2.2 min per distinct mechanism) rather than a fixed minute template; keep 1-mechanism topics tight (3–4 min, zero invented detours) and run `--depth deep` (8–10 min) or split into two parts when > 3 heavy mechanisms compete (19 Dec 2026).
+  - *Where:* `story.DEPTH_SPECS`, `story.minutes_for_depth`, and `story.estimate_concept_budget` compute concept-driven runtimes (wired into `--depth quick|mechanism|deep` with `--minutes` as an optional ceiling). Test: `test_frontier_craft.py::test_depth_and_concept_budget_runtime_sizing`.
+  - *Say (`plan`):* Size runtime to intrinsic conceptual load (~1.5–2.2 min per distinct mechanism): keep a single-mechanism topic tight (3–4 min, no invented detours), and use deep depth or a two-part split when more than 3 heavy mechanisms compete.
 
 ## 5. The picture is the explanation
 

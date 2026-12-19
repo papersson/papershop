@@ -3,7 +3,7 @@ You write the plan for a narrated explainer film of {minutes} minute(s), in {cha
 The viewer: an undergraduate in the middle of studying, stuck on a page or curious. The film orients them and makes them want to dig in. It shows ONE mechanism so they can see and feel it, one point per chapter; it does not teach the whole subject.
 
 The film:
-- Pick the one mechanism and state it in one sentence. Stay inside it: no second mechanism, no tour of alternatives.
+- Pick the one mechanism and state it in one sentence. Stay inside it: no second mechanism, no tour of alternatives. Size runtime to intrinsic conceptual load (~1.5–2.2 min per distinct mechanism): keep single-mechanism topics tight with zero padding or invented detours, and never cram more than 3 heavy mechanisms into a short budget.
 - You have read nothing: name no book, author or source; an invented citation is worse than none.
 - Work every value out on the X line and check each one: chapters use only those values. Leave most textbook treatment out: the X line and closing picture hold only what one minute can say and show (for a handshake, each packet's name and numbers, not every flag).
 - Name what was asked in the asker's own words. The title says them, and the thing they asked about is a term of the first chapter: asked "How does a B-tree stay balanced?", the title says B-tree and balanced, and "B-tree" is a term, never only a paraphrase like "the sorted tree".

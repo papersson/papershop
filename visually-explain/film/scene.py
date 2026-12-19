@@ -115,6 +115,22 @@ class _CueMap(dict[str, float]):
         return _DEFAULT_UNFIRED_CUE
 
 
+REFERENT_EXCEPTION_REASONS: frozenset[str] = frozenset({
+    "contrast",
+    "negation",
+    "offscreen_setup",
+})
+
+
+@dataclass(frozen=True)
+class ReferentException:
+    """Typed, audited exception for `lint.referent_sync` (no blanket suppressions)."""
+    entity_id: str
+    sentence: int  # 1-based sentence number within the chapter
+    reason: str    # one of REFERENT_EXCEPTION_REASONS
+    note: str
+
+
 @dataclass(frozen=True)
 class Scene:
     """Validated pure-Python procedural SVG scene (`cast/<id>.py`)."""
@@ -122,6 +138,8 @@ class Scene:
     stands_for: str
     source: str
     cues: frozenset[str] = frozenset()
+    entities: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    referent_exceptions: tuple[ReferentException, ...] = ()
     render_fn: Callable[..., object] = field(default=lambda *_a: "", compare=False, hash=False, repr=False)
     render_arity: int = field(default=2, compare=False, hash=False, repr=False)
     sounds_fn: Callable[..., object] | None = field(default=None, compare=False, hash=False, repr=False)
@@ -338,11 +356,50 @@ def parse(fid: str, stands_for: str, source: str, look: cast.Look | None = None)
                 raise _refuse(fid, 1, "malformed_name", f"cue name {c!r} in CUES must be lower_snake")
             declared_cues.add(c)
 
+    raw_entities = ns.get("ENTITIES")
+    declared_entities: list[tuple[str, tuple[str, ...]]] = []
+    if raw_entities is not None:
+        if not isinstance(raw_entities, Mapping):
+            raise _refuse(fid, 1, "no_form", "ENTITIES must be a dict mapping entity_id -> list/tuple of spoken aliases")
+        for eid, aliases in raw_entities.items():
+            if not isinstance(eid, str) or not eid.strip():
+                raise _refuse(fid, 1, "malformed_name", f"invalid entity key {eid!r} in ENTITIES")
+            if not isinstance(aliases, (tuple, list)) or not all(isinstance(a, str) and a.strip() for a in aliases):
+                raise _refuse(fid, 1, "no_form", f"ENTITIES[{eid!r}] must be a list/tuple of non-empty alias strings")
+            declared_entities.append((eid, tuple(aliases)))
+
+    raw_exc = ns.get("REFERENT_EXCEPTIONS")
+    declared_exceptions: list[ReferentException] = []
+    if raw_exc is not None:
+        if not isinstance(raw_exc, (tuple, list)):
+            raise _refuse(fid, 1, "no_form", "REFERENT_EXCEPTIONS must be a list/tuple of (entity_id, sentence, reason, note)")
+        for item in raw_exc:
+            if not isinstance(item, (tuple, list)) or len(item) != 4:
+                raise _refuse(fid, 1, "no_form", "each REFERENT_EXCEPTIONS entry must be (entity_id, sentence, reason, note)")
+            e_id, e_sent, e_reason, e_note = item
+            if not isinstance(e_id, str) or not e_id.strip():
+                raise _refuse(fid, 1, "malformed_name", f"invalid entity_id {e_id!r} in REFERENT_EXCEPTIONS")
+            if not isinstance(e_sent, int) or isinstance(e_sent, bool) or e_sent < 1:
+                raise _refuse(fid, 1, "malformed_number", f"invalid 1-based sentence {e_sent!r} in REFERENT_EXCEPTIONS")
+            if not isinstance(e_reason, str) or e_reason not in REFERENT_EXCEPTION_REASONS:
+                allowed = ", ".join(sorted(REFERENT_EXCEPTION_REASONS))
+                raise _refuse(
+                    fid,
+                    1,
+                    "wrong_arguments",
+                    f"invalid referent exception reason {e_reason!r}; allowed: {allowed} (no blanket suppressions)",
+                )
+            if not isinstance(e_note, str) or not e_note.strip():
+                raise _refuse(fid, 1, "no_form", "REFERENT_EXCEPTIONS entries require a non-empty audit note")
+            declared_exceptions.append(ReferentException(e_id, e_sent, e_reason, e_note.strip()))
+
     scene = Scene(
         id=fid,
         stands_for=stands_for,
         source=source,
         cues=frozenset(declared_cues),
+        entities=tuple(declared_entities),
+        referent_exceptions=tuple(declared_exceptions),
         render_fn=render_fn,
         render_arity=render_arity,
         sounds_fn=sounds_fn,
