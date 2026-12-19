@@ -45,16 +45,20 @@ film sheet DIR/sketch-X/film --grayscale
 "$SKILL_ROOT/../../script/film-walkthrough" DIR/sketch-X/film --out DIR/sketch-X/walkthrough.html
 ```
 
-### Attention-budgeting, referent sync & pacing grammar (0.9.0–0.10.0)
+### Attention-budgeting, referent sync, tactile micro-interactions & pacing grammar (0.9.0–0.11.0)
 
-Every explainer follows six deterministic rules (enforced by `film lint --only attention,referent_sync`, `film.ui`, and `film.words`):
+Every explainer follows seven deterministic rules (enforced by `film lint --only attention,referent_sync`, `film.ui`, `film.moments`, and `film.words`):
 
 1. **Single-spotlight staging (`0.16–0.20` dimmed ground):** hold exactly ONE active referent at `1.0` luminance at any moment; inactive context dims cleanly down to `0.16–0.20` (`ui.DIM_GROUND = 0.18`, `ui.spotlight()`, `FIGURE_QUIET = 0.18`), never `~0.44` where context competes for gaze.
 2. **Zero ambient motion:** ban drifting playheads, progress hairlines, ambient pulses, and "anti-freeze" filler motion. A calm, motionless hold is intentional ground that makes the single purposeful motion act as the spotlight.
 3. **Ruthless text subtraction:** delete redundant eyebrows (`ACT I/II/III`), corner status chrome, `TIME →` arrows, and bottom prose takeaways that duplicate narration. Keep only terse domain anchors (names, values, minimal SQL tokens, vector `ui.check_mark()`/`ui.cross_mark()` glyphs).
 4. **Decoupled noun-driven referent spotlight (`80 ms` pre-lap + anti-Goodhart peer dimming):** resolve exact whole-token cues via `words.find_phrase()` (never substring matches like `"all"` in `"wall"`) and `words.extract_entity_mentions()`, and drive actor opacity via `ui.mention_spotlight(t, track, entity_id, prelap=0.08, min_hold=0.60)` while verb cues animate state separately. `film lint --only referent_sync` fails if a named on-screen entity is `< 0.80` at `+150 ms` OR if competing peers stay `> 0.30` outside explicit multi-entity/dual-mention clauses (only typed `REFERENT_EXCEPTIONS` reasons `contrast`, `negation`, `offscreen_setup` are accepted).
-5. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
-6. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
+5. **Tactile micro-interactions & One-Move-Per-Beat restraint (`0.11.0`):** import deterministic SVG primitives from `film.ui` (or `film.moments`) — `odometer_slot`, `mechanical_padlock`, `stroke_check`, `stroke_cross`, `morph_status_pill`, `square_trace`, `launch_packet`, `damped_recoil`, and `lin` / `linear_progress`:
+   - **Explainer timing (`0.60–0.75 s` single `ease_in_out_cubic`, never double-eased):** UI-app speeds (`0.25–0.35 s` `ease_out_expo`) finish 75% of travel in 3–4 frames and look flashed/invisible in a narrated explainer. Always pass **linear** progress `ui.lin(t, t0, 0.64)` over `0.60–0.75 s` into `odometer_slot`, `mechanical_padlock`, `stroke_check`/`stroke_cross`, and `morph_status_pill`.
+   - **One-Move-Per-Beat:** fire at most **one** hero tactile micro-interaction per spoken beat (odometer roll OR mechanical padlock OR stroke glyph OR pill morph). Never fire a peripheral pill morph or wide border sweep simultaneously with a hero odometer roll — let secondary badges settle quietly while the viewer tracks the single hero mutation.
+   - **Compact-only `square_trace`:** restrict `square_trace` to compact focal chips/badges (`<= 420x160 px`), never full-width cards or large panels. Every primitive fires once on its spoken cue and settles dead-still.
+6. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
+7. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
 
 For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 

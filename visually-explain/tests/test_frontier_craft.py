@@ -1491,3 +1491,202 @@ def test_depth_and_concept_budget_runtime_sizing() -> None:
     heavy = story.estimate_concept_budget(4, cases=2, cures=2, depth="mechanism")
     assert heavy.advisory is not None and "two-part" in heavy.advisory
     assert heavy.min_minutes >= 7.0
+
+
+def test_tactile_moments_primitives_and_resvg_render(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    from film import moments, scene, ui
+    from film.pictures import frames
+
+    # Re-export parity between film.moments and film.ui
+    for name in (
+        "lin",
+        "linear_progress",
+        "damped_recoil",
+        "odometer_slot",
+        "mechanical_padlock",
+        "stroke_check",
+        "stroke_cross",
+        "morph_status_pill",
+        "square_trace",
+        "launch_packet",
+    ):
+        assert getattr(ui, name) is getattr(moments, name)
+
+    # lin / linear_progress clamping and zero-duration step
+    assert ui.lin(0.5, 1.0, 0.64) == 0.0
+    assert ui.lin(1.32, 1.0, 0.64) == pytest.approx(0.5)
+    assert ui.lin(2.0, 1.0, 0.64) == 1.0
+    assert ui.lin(1.0, 1.0, 0.0) == 1.0
+    assert ui.lin(0.99, 1.0, 0.0) == 0.0
+
+    # damped_recoil settles dead-still outside (t0, t0 + dur)
+    assert ui.damped_recoil(1.0, 1.0) == 0.0
+    assert ui.damped_recoil(1.28, 1.0) == 0.0
+    assert ui.damped_recoil(2.0, 1.0) == 0.0
+    assert abs(ui.damped_recoil(1.03, 1.0)) > 0.5
+    assert abs(ui.damped_recoil(1.20, 1.0)) < abs(ui.damped_recoil(1.03, 1.0))
+
+    # Zero output when opacity <= 0.005 (and when p <= 0.005 for drawn glyphs/traces)
+    assert ui.odometer_slot(100, 100, "?", "7", 0.5, 38, ui.INK_PRIMARY, ui.ACCENT, "c1", opacity=0.004) == ""
+    assert ui.mechanical_padlock(100, 100, ui.ACCENT, ui.ACCENT_FILL, 0.5, opacity=0.004) == ""
+    assert ui.stroke_check(100, 100, ui.POSITIVE, ui.POSITIVE_FILL, 0.004) == ""
+    assert ui.stroke_check(100, 100, ui.POSITIVE, ui.POSITIVE_FILL, 0.5, opacity=0.004) == ""
+    assert ui.stroke_cross(100, 100, ui.WARN, ui.WARN_FILL, 0.004) == ""
+    assert ui.morph_status_pill(300, 100, "a", "b", 0.5, 90, 120, ui.INK_PRIMARY, ui.ACCENT, ui.ACCENT_FILL, ui.ACCENT_RING, "p1", opacity=0.004) == ""
+    assert ui.square_trace(100, 100, 140, 40, 8, ui.ACCENT, 0.004) == ""
+    assert ui.launch_packet(100, 200, 400, 0.01, "SET", ui.ACCENT, ui.ACCENT_FILL) == ""
+    assert ui.launch_packet(100, 200, 400, 0.99, "SET", ui.ACCENT, ui.ACCENT_FILL) == ""
+
+    # Odometer slot: upward (+1) and downward (-1), arbitrary string pairs, tabular-nums
+    for old_s, new_s, d_dir in (("?", "7", 1.0), ("$100", "$200", 1.0), ("v1", "v2", -1.0)):
+        frag = ui.odometer_slot(220, 300, old_s, new_s, 0.5, 42, ui.INK_SECONDARY, ui.POSITIVE, f"odo-{old_s}", direction=d_dir, anchor="middle")
+        assert 'font-variant-numeric="tabular-nums"' in frag
+        assert old_s in frag and new_s in frag
+
+    # Mechanical padlock: unlocked (-34 deg, -7 px) -> locked (0 deg, 0 px) + snap settle
+    pad_open = ui.mechanical_padlock(200, 200, ui.ACCENT, ui.ACCENT_FILL, 0.0)
+    pad_closed = ui.mechanical_padlock(200, 200, ui.ACCENT, ui.ACCENT_FILL, 1.0, impact_t=0.04)
+    assert "rotate(-34.00 -7 -4)" in pad_open
+    assert "translate(0,-7.00)" in pad_open
+    assert "rotate(0.00 -7 -4)" in pad_closed
+    assert "translate(200.00,200.00)" not in pad_closed  # vertical settle active at impact_t=0.04
+
+    # Square trace settles to calm 0.50 ring at p=1.0
+    settled_trace = ui.square_trace(100, 100, 180, 44, 10, ui.ACCENT, 1.0)
+    assert 'opacity="0.500"' in settled_trace
+
+    # Sandboxed procedural scene importing both `from film.ui import ...` and `from film import moments`
+    look = cast.look(story.Plan("Tactile test", "One slot.", "7 -> 8.", "matte | crisp", {}, {}, ()))
+    src = '''
+from film import moments, ui
+from film.ui import (
+    damped_recoil,
+    launch_packet,
+    lin,
+    mechanical_padlock,
+    morph_status_pill,
+    odometer_slot,
+    square_trace,
+    stroke_check,
+    stroke_cross,
+)
+
+CUES = ("roll", "lock", "check")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p_roll = lin(t, 0.10, 0.64)
+    p_lock = moments.lin(t, 0.90, 0.64)
+    p_chk = lin(t, 1.70, 0.64)
+    dx = damped_recoil(t, 0.14, amp=2.4, dur=0.28)
+    parts = [
+        ui.surface_box(180 + dx, 180, 620, 220, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        odometer_slot(260 + dx, 310, "7", "8", p_roll, 48, pal.ink_primary, pal.positive, "demo-odo"),
+        mechanical_padlock(460, 290, pal.accent, pal.accent_fill, p_lock, scale=1.2, impact_t=t - 1.54),
+        stroke_check(620, 290, pal.positive, pal.positive_fill, p_chk, r=16.0),
+        stroke_cross(680, 290, pal.warn, pal.warn_fill, p_chk, r=16.0),
+        morph_status_pill(770, 220, "idle", "locked", p_lock, 90, 124, pal.ink_secondary, pal.accent, pal.accent_fill, ui.ACCENT_RING, "demo-pill"),
+        square_trace(560, 440, 200, 48, 10, pal.accent, p_chk),
+        launch_packet(480, 420, 640, lin(t, 0.20, 0.60), "SET 8", pal.accent, pal.accent_fill),
+    ]
+    return ui.svg_doc("\\n".join(p for p in parts if p), ground=pal.ground)
+'''
+    sc = scene.parse("demo", "tactile showcase", src, look=look)
+    for t_probe in (0.0, 0.42, 1.22, 2.02, 2.60):
+        svg_out = scene.render_svg(sc, t_probe, {}, look)
+        ET.fromstring(svg_out)  # strictly valid XML
+
+    # Real film-raster (resvg) rasterization check on a mid-motion frame
+    png_out = tmp_path / "tactile_mid.png"
+    frames._png(scene.render_svg(sc, 0.42, {}, look), png_out)
+    assert png_out.is_file() and png_out.stat().st_size > 2000
+
+
+def test_tactile_one_move_per_beat_and_compact_square_trace_lint() -> None:
+    from film import scene
+
+    look = cast.look(story.Plan("Tactile restraint", "One tactile move per beat.", "7 -> 8.", "matte | crisp", {}, {}, ()))
+
+    def _run_attention(scene_src: str) -> list[lint.FindingDict]:
+        sc = scene.parse("demo", "tactile board", scene_src, look=look)
+        fig = figure.from_scene(sc)
+        plan = story.Plan(
+            "Tactile restraint", "One tactile move per beat.", "7 -> 8.", "matte | crisp", {}, {},
+            (story.Head(1, "Show one move per beat", (), "blank", "done"),),
+            figures={"demo": fig},
+        )
+        ch = story.parse_chapter(
+            "B Counter | F demo\n"
+            "S Worker A updates the counter from seven to eight.\n"
+            "> demo.cue roll @updates\n"
+            "\n"
+            "B Lock | F demo\n"
+            "S Then the lock snaps shut cleanly.\n"
+            "> demo.cue lock @lock\n"
+            "\n"
+            "B Done | F demo\n"
+            "S The counter holds steady after settling.\n"
+            "> hold\n",
+            plan, 1, "", on_disk=True, text_min=stage.FLOOR,
+        )
+        sp = [
+            words.Spoken(
+                None,
+                tuple(0.28 * i for i in range(len(story.split_words(s.text)))),
+                tuple(0.28 * i + 0.22 for i in range(len(story.split_words(s.text)))),
+                _n_samples=int(2.6 * words.RATE),
+            )
+            for s in ch.sentences
+        ]
+        tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+        seen = lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+        return lint.attention([seen])
+
+    # 1) Clean One-Move-Per-Beat + compact square_trace (180x44) -> 0 attention findings!
+    clean_src = '''
+from film import ui
+
+CUES = ("roll", "lock")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p_roll = ui.lin(t, cues["roll"], 0.64)
+    p_lock = ui.lin(t, cues["lock"], 0.64)
+    parts = [
+        ui.surface_box(200, 220, 560, 200, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.odometer_slot(260, 340, "7", "8", p_roll, 48, pal.ink_primary, pal.positive, "clean-odo"),
+        ui.mechanical_padlock(640, 320, pal.accent, pal.accent_fill, p_lock),
+        ui.square_trace(560, 250, 180, 44, 10, pal.accent, 1.0 if t >= cues["lock"] + 0.70 else 0.0),
+    ]
+    return ui.svg_doc("\\n".join(p for p in parts if p), ground=pal.ground)
+'''
+    assert _run_attention(clean_src) == []
+
+    # 2) Oversized square_trace on a full 680x210 card -> MUST FAIL!
+    wide_trace_src = clean_src.replace(
+        'ui.square_trace(560, 250, 180, 44, 10, pal.accent, 1.0 if t >= cues["lock"] + 0.70 else 0.0)',
+        'ui.square_trace(200, 220, 680, 210, 10, pal.accent, ui.lin(t, cues["lock"] + 0.70, 0.64))',
+    )
+    wide_findings = _run_attention(wide_trace_src)
+    assert any("oversized square_trace" in f["says"] for f in wide_findings), wide_findings
+
+    # 3) Simultaneous hero odometer + competing peripheral pill morph -> MUST FAIL!
+    competing_src = '''
+from film import ui
+
+CUES = ("roll", "lock")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    p_roll = ui.lin(t, cues["roll"], 0.64)
+    parts = [
+        ui.surface_box(200, 220, 560, 200, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.odometer_slot(260, 340, "7", "8", p_roll, 48, pal.ink_primary, pal.positive, "bad-odo"),
+        ui.morph_status_pill(730, 260, "writing", "committed", p_roll, 104, 136, pal.ink_secondary, pal.positive, pal.positive_fill, ui.POSITIVE_RING, "bad-pill"),
+    ]
+    return ui.svg_doc("\\n".join(p for p in parts if p), ground=pal.ground)
+'''
+    comp_findings = _run_attention(competing_src)
+    assert any("One-Move-Per-Beat" in f["says"] for f in comp_findings), comp_findings

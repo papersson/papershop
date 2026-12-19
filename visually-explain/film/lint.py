@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TypedDict, assert_never
 
-from . import cast, folder, screens, story, words
+from . import cast, folder, moments, screens, story, words
 from .direction import (
     Dim,
     Direction,
@@ -1524,6 +1524,70 @@ def _element_zone(el: ET.Element, etag: str, tx: float, ty: float, sx: float, sy
     return gx, gy
 
 
+_HERO_TACTILE_MOMENTS: frozenset[str] = frozenset({
+    "odometer",
+    "padlock",
+    "stroke_check",
+    "stroke_cross",
+})
+_PERIPHERAL_TACTILE_MOMENTS: frozenset[str] = frozenset({
+    "morph_pill",
+    "square_trace",
+})
+
+
+def _svg_tactile_audit(svg_str: str) -> tuple[list[str], list[str]]:
+    """Audit one SVG frame for tactile micro-interaction craft violations (`TASTE 5.20`):
+    returns `(oversized_square_traces, competing_tactile_pairs)`."""
+    try:
+        root = ET.fromstring(svg_str)
+    except ET.ParseError:
+        return [], []
+
+    oversized: list[str] = []
+    active_moments: list[str] = []
+
+    def _walk(el: ET.Element, sx: float, sy: float, op: float, inside_moment: bool) -> None:
+        etag = el.tag.split("}", 1)[-1]
+        if etag in ("defs", "clipPath", "mask"):
+            return
+        cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
+        if cur_op <= 0.15:
+            return
+        tr = el.attrib.get("transform", "")
+        cur_sx, cur_sy = sx, sy
+        if tr:
+            sm = _SVG_SCALE_RE.search(tr)
+            if sm is not None:
+                cur_sx = sx * float(sm.group(1))
+                cur_sy = sy * float(sm.group(2) or sm.group(1))
+
+        moment = el.attrib.get("data-moment", "")
+        if moment == "square_trace":
+            w = _parse_svg_num(el.attrib.get("width"), 0.0) * cur_sx
+            h = _parse_svg_num(el.attrib.get("height"), 0.0) * cur_sy
+            if w > moments.SQUARE_TRACE_MAX_W or h > moments.SQUARE_TRACE_MAX_H:
+                oversized.append(f"{w:.0f}x{h:.0f}")
+        is_outer_moment = bool(moment) and not inside_moment
+        if is_outer_moment and el.attrib.get("data-moment-active") == "1":
+            active_moments.append(moment)
+
+        next_inside = inside_moment or bool(moment)
+        for child in el:
+            _walk(child, cur_sx, cur_sy, cur_op, next_inside)
+
+    _walk(root, 1.0, 1.0, 1.0, False)
+
+    competing: list[str] = []
+    active_heroes = sorted({m for m in active_moments if m in _HERO_TACTILE_MOMENTS})
+    active_periph = sorted({m for m in active_moments if m in _PERIPHERAL_TACTILE_MOMENTS})
+    if len(active_heroes) >= 2:
+        competing.append(" + ".join(active_heroes))
+    elif active_heroes and active_periph:
+        competing.append(f"{active_heroes[0]} + {active_periph[0]}")
+    return oversized, competing
+
+
 def _svg_attention_snapshot(svg_str: str) -> tuple[int, list[str], tuple[str, ...]]:
     """Return `(visible_word_count, redundant_chrome_texts, 6_zone_digests)` for one SVG frame."""
     try:
@@ -1755,6 +1819,62 @@ def attention(seens: Sequence[Seen], only: int | None = None) -> list[FindingDic
                     ),
                     "fix": "spotlight one referent at a time at 1.0 luminance while inactive context holds dead still at 0.16–0.20 opacity",
                 })
+        # Audit tactile micro-interaction restraint (`TASTE 5.20`): compact-only `square_trace`
+        # and One-Move-Per-Beat (no simultaneous hero + peripheral morph/trace on the same frame).
+        fps = getattr(s.tl, "fps", FPS)
+        dur = float(s.tl.seconds)
+        max_fi = max(0, round(dur * fps) - 1)
+        probe_times: set[float] = set()
+        t_cur = 0.25
+        while t_cur < max(0.5, dur - 0.05):
+            probe_times.add(round(t_cur, 3))
+            t_cur += 0.30
+        from .pictures import figure as pic_figure
+        if isinstance(s.tl, pic_figure.Timeline):
+            cues_by_fig = dict(s.tl.scene_cues)
+            for fid in proc_figs:
+                cue_map = dict(cues_by_fig.get(fid, ()))
+                for ct in cue_map.values():
+                    for off in (0.18, 0.34, 0.50):
+                        pt = round(ct + off, 3)
+                        if 0.0 <= pt <= dur:
+                            probe_times.add(pt)
+        oversized_seen: list[str] = []
+        competing_seen: list[tuple[float, str]] = []
+        for pt in sorted(probe_times):
+            fi = min(max_fi, max(0, round(pt * fps)))
+            svg_str = stage.frame(s.tl, s.drawings, fi)
+            over_hits, comp_hits = _svg_tactile_audit(svg_str)
+            for oh in over_hits:
+                if oh not in oversized_seen:
+                    oversized_seen.append(oh)
+            for ch_hit in comp_hits:
+                if not any(prev == ch_hit for _, prev in competing_seen):
+                    competing_seen.append((round(s.start + pt, 2), ch_hit))
+        t0 = round(s.start + (s.tl.sentences[0][0] if s.tl.sentences else 0.0), 2)
+        for dim_str in oversized_seen:
+            out.append({
+                "sentence": first + 1,
+                "seconds": t0,
+                "chapter": ch_n,
+                "rule": "attention",
+                "who": who,
+                "says": (
+                    f"figure {who}: oversized square_trace ({dim_str} px; compact ceiling "
+                    f"<= {moments.SQUARE_TRACE_MAX_W:.0f}x{moments.SQUARE_TRACE_MAX_H:.0f} px)"
+                ),
+                "fix": "restrict square_trace to compact focal chips or status badges, never full-width cards or large panels",
+            })
+        for ct_sec, pair in competing_seen:
+            out.append({
+                "sentence": first + 1,
+                "seconds": ct_sec,
+                "chapter": ch_n,
+                "rule": "attention",
+                "who": who,
+                "says": f"figure {who}: simultaneous competing tactile moments ({pair}) break One-Move-Per-Beat restraint",
+                "fix": "fire at most one hero tactile micro-interaction per spoken beat; let secondary badges settle quietly without a simultaneous pill morph or trace",
+            })
         first += n_sents
     return out
 

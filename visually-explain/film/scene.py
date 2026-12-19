@@ -30,7 +30,7 @@ import xml.sax.saxutils as saxutils
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from . import cast, story, ui
+from . import cast, moments, story, ui
 
 W: int = 1920
 H: int = 1080
@@ -47,6 +47,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset({
     "xml.sax.saxutils",
     "film",
     "film.ui",
+    "film.moments",
     "film.cast",
 })
 
@@ -60,6 +61,7 @@ _SAFE_MODULES: dict[str, types.ModuleType] = {
     "typing": typing,
     "xml.sax.saxutils": saxutils,
     "film.ui": ui,
+    "film.moments": moments,
     "film.cast": cast,
 }
 
@@ -173,12 +175,12 @@ def _check_ast(fid: str, tree: ast.AST) -> None:
                 )
             if mod == "film":
                 for alias in node.names:
-                    if alias.name not in ("ui", "cast"):
+                    if alias.name not in ("ui", "moments", "cast"):
                         raise _refuse(
                             fid,
                             node.lineno,
                             "disallowed_svg",
-                            f"from film import {alias.name!r} is not allowed; use `from film import ui`",
+                            f"from film import {alias.name!r} is not allowed; use `from film import ui` or `from film import moments`",
                         )
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__") and node.attr.endswith("__"):
@@ -222,6 +224,8 @@ def _safe_import(
         for sub in fromlist:
             if sub == "ui":
                 setattr(pkg, "ui", ui)
+            elif sub == "moments":
+                setattr(pkg, "moments", moments)
             elif sub == "cast":
                 setattr(pkg, "cast", cast)
             else:
@@ -232,6 +236,12 @@ def _safe_import(
             return ui
         pkg = types.ModuleType("film")
         setattr(pkg, "ui", ui)
+        return pkg
+    if name == "film.moments":
+        if fromlist:
+            return moments
+        pkg = types.ModuleType("film")
+        setattr(pkg, "moments", moments)
         return pkg
     if name == "film.cast":
         if fromlist:

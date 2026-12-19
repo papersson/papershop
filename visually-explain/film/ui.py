@@ -15,6 +15,27 @@ from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 from . import cast, words
+from .moments import (
+    SQUARE_TRACE_MAX_H as SQUARE_TRACE_MAX_H,
+    SQUARE_TRACE_MAX_W as SQUARE_TRACE_MAX_W,
+    TACTILE_DEFAULT_DUR as TACTILE_DEFAULT_DUR,
+    TACTILE_MAX_DUR as TACTILE_MAX_DUR,
+    TACTILE_MIN_DUR as TACTILE_MIN_DUR,
+    damped_recoil as damped_recoil,
+    ease_in_out_cubic as ease_in_out_cubic,
+    ease_out_cubic as ease_out_cubic,
+    ease_out_expo as ease_out_expo,
+    ease_out_quint as ease_out_quint,
+    launch_packet as launch_packet,
+    lin as lin,
+    linear_progress as linear_progress,
+    mechanical_padlock as mechanical_padlock,
+    morph_status_pill as morph_status_pill,
+    odometer_slot as odometer_slot,
+    square_trace as square_trace,
+    stroke_check as stroke_check,
+    stroke_cross as stroke_cross,
+)
 from .words import (
     CueSpan as CueSpan,
     MentionInterval as MentionInterval,
@@ -55,10 +76,12 @@ ACCENT_RING: str = "rgba(94,158,255,0.34)"
 
 POSITIVE: str = "#4CC38A"
 POSITIVE_FILL: str = "#13231D"
+POSITIVE_RING: str = "rgba(76,195,138,0.34)"
 
 CAUTION: str = "#D9A45B"
 IN_PROG: str = CAUTION
 CAUTION_FILL: str = "#241E14"
+CAUTION_RING: str = "rgba(217,164,91,0.34)"
 
 WARN: str = "#E56B6F"
 WARN_FILL: str = "#201315"

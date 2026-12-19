@@ -447,6 +447,18 @@ where = "`pictures/continuity.py` carries shared values across seams, `pictures/
 plan = "Preserve object permanence across beats and chapters: keep the same central container or timeline in view and transform it into its next state rather than swapping unrelated layouts."
 chapter = "Carry an existing subject into its next state rather than hiding and replacing it, and avoid uniform metronome staggers where every item shifts with identical timing."
 
+[[rule]]
+id = "5.20"
+principle = "The picture is the explanation"
+rule = "Tactile explainer micro-interactions (`0.60–0.75 s` single `ease_in_out_cubic`, never double-eased) and One-Move-Per-Beat restraint: drive `odometer_slot`, `mechanical_padlock`, `stroke_check`/`stroke_cross`, and `morph_status_pill` with linear `0..1` progress (`ui.lin`) over `0.60–0.75 s` rather than `0.25–0.35 s` UI-app snaps; fire at most one hero tactile mutation per spoken beat while secondary badges settle without competing morphs; restrict `square_trace` to compact focal chips (`<= 420x160 px`), never large panels; zero ambient or looping motion (19 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["chapter", "figure"]
+where = "`moments.lin`, `moments.odometer_slot`, `moments.mechanical_padlock`, `moments.stroke_check`, `moments.stroke_cross`, `moments.morph_status_pill`, `moments.square_trace`, `moments.launch_packet`, and `moments.damped_recoil` (re-exported by `ui.py` for sandboxed scenes) provide pure deterministic tactile primitives; `lint.attention` flags oversized `square_trace` sweeps (`> 420x160 px`) and simultaneous competing tactile moments. Tests: `test_frontier_craft.py::test_tactile_moments_primitives_and_resvg_render`, `test_frontier_craft.py::test_tactile_one_move_per_beat_and_compact_square_trace_lint`."
+[rule.say]
+chapter = "Fire at most one hero tactile mutation per spoken beat (an odometer roll, mechanical padlock, stroke glyph, or status pill morph) over 0.60–0.75 s while secondary badges settle calmly without competing shifts."
+figure = "Drive tactile SVG primitives (`odometer_slot`, `mechanical_padlock`, `stroke_check`, `stroke_cross`, `morph_status_pill`) with linear progress `ui.lin(t, t0, 0.64)` over 0.60–0.75 s (never double-eased), fire one hero mutation per beat, keep `square_trace` strictly on compact chips (`<= 420x160 px`), and hold completely still after settling."
+
 # 6. Real and concrete, in the order a mind needs
 
 [[rule]]
