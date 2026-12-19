@@ -21,6 +21,7 @@ module="film.make"
 case "${1:-}" in
   sketch|detail|note|resume) module="film.final" ;;
   review|notes) module="film.review" ;;
+  cutroom) module="film.cutroom" ;;
   status) module="film.status" ;;
 esac
 exec uv run --quiet --frozen --project "$here" python -m "$module" "$@"
