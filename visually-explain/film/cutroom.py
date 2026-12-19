@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import difflib
@@ -41,6 +41,8 @@ from typing import Literal, TypeAlias, override
 
 import numpy as np
 import numpy.typing as npt
+
+from . import cutroom_rpc
 
 PACKAGE_ROOT: Path = Path(__file__).resolve().parent.parent
 FONTS_DIR: Path = Path(__file__).resolve().parent / "fonts"
@@ -2433,9 +2435,19 @@ class CutroomServer(ThreadingHTTPServer):
         *,
         on_ready_cmd: str | None = None,
         watch_interval_s: float = 1.0,
+        rpc_token: str | None = None,
+        control_file: Path | None = None,
     ) -> None:
         self.roots: tuple[Path, ...] = tuple(p.resolve() for p in roots)
         self.on_ready_cmd: str | None = on_ready_cmd
+        self.rpc_token: str = (
+            rpc_token
+            if (rpc_token is not None and rpc_token.strip() != "")
+            else secrets.token_hex(32)
+        )
+        self.control_file: Path | None = (
+            control_file.expanduser().resolve() if control_file is not None else None
+        )
         self._fleet_lock = threading.Lock()
         self._films: tuple[DiscoveredFilm, ...] = discover_fleet(self.roots)
         self._single_film_mode: bool = (
@@ -2447,12 +2459,22 @@ class CutroomServer(ThreadingHTTPServer):
         self._watch_interval_s: float = max(0.2, watch_interval_s)
         self._last_sig: dict[str, tuple[int, int, float]] = self._compute_fleet_sig(self._films)
         super().__init__(server_address, CutroomHandler)
+        if self.control_file is not None:
+            info = cutroom_rpc.make_control_info(
+                host=str(self.server_address[0]),
+                port=int(self.server_address[1]),
+                token=self.rpc_token,
+                roots=self.roots,
+            )
+            cutroom_rpc.write_control_file(self.control_file, info)
         self._watcher = threading.Thread(target=self._watch_loop, daemon=True)
         self._watcher.start()
 
     @override
     def server_close(self) -> None:
         self._stop_event.set()
+        if self.control_file is not None:
+            cutroom_rpc.remove_control_file(self.control_file, expected_token=self.rpc_token)
         with self._sse_lock:
             for q in self._sse_subscribers:
                 try:
@@ -2529,6 +2551,533 @@ class CutroomServer(ThreadingHTTPServer):
             if film.slug == slug:
                 return film
         raise CutroomError(f"Film not found: {slug}", status=404)
+
+    def resolve_version(self, film: DiscoveredFilm, version_num: int | None) -> FilmVersion:
+        if version_num is None:
+            return film.versions[-1]
+        for ver in film.versions:
+            if ver.version == version_num:
+                return ver
+        raise CutroomError(f"Version v{version_num} not found for film {film.slug}", status=404)
+
+    def list_fleet_items(
+        self,
+        *,
+        status_filter: RoundStatus | None = None,
+        brief: bool = False,
+    ) -> list[dict[str, object]]:
+        films = self.refresh_fleet()
+        items = [build_fleet_item(f) for f in films]
+        if status_filter is not None:
+            items = [item for item in items if item.get("status") == status_filter]
+        items.sort(
+            key=lambda item: (
+                STATUS_SORT_ORDER.get(parse_status(item["status"]), 9),
+                -float(item["mtime"]) if isinstance(item["mtime"], (int, float)) else 0.0,
+            )
+        )
+        if brief:
+            return [
+                {
+                    "slug": item["slug"],
+                    "title": item["title"],
+                    "status": item["status"],
+                    "latest_version": item["latest_version"],
+                    "duration_s": item["duration_s"],
+                    "open_note_count": item["open_note_count"],
+                    "pending_decision_count": item["pending_decision_count"],
+                }
+                for item in items
+            ]
+        return items
+
+    def compute_diff_payload(
+        self,
+        film: DiscoveredFilm,
+        from_version: int,
+        to_version: int,
+    ) -> dict[str, object]:
+        v_from = self.resolve_version(film, from_version)
+        v_to = self.resolve_version(film, to_version)
+        _, prev_cues = _load_best_transcript(film.root, v_from)
+        _, curr_cues = _load_best_transcript(film.root, v_to)
+        cache_path = film.root / "cutroom" / "diffs" / f"v{v_from.version}_v{v_to.version}.json"
+        spans = compute_visual_diff(v_from, v_to, cache_path, curr_cues, prev_cues)
+        return {
+            "slug": film.slug,
+            "from": v_from.version,
+            "to": v_to.version,
+            "spans": [
+                {
+                    "id": s.id,
+                    "start_s": s.start_s,
+                    "end_s": s.end_s,
+                    "kind": s.kind,
+                    "summary": s.summary,
+                }
+                for s in spans
+            ],
+        }
+
+    def add_note_op(self, film: DiscoveredFilm, body: Mapping[str, object]) -> dict[str, object]:
+        expected_rev_raw = body.get("expected_revision")
+        expected_rev = (
+            _as_int(expected_rev_raw, "expected_revision")
+            if expected_rev_raw is not None
+            else None
+        )
+        note_body = _as_str(body.get("body", ""), "body").strip()
+        shapes_raw = _as_list(body.get("shapes", []), "shapes")
+        shapes = tuple(parse_shape(s, f"shapes[{i}]") for i, s in enumerate(shapes_raw))
+        if not note_body and not shapes:
+            raise CutroomError("Note requires text or at least one drawn shape", status=400)
+        at_ns_raw = body.get("at_ns")
+        if at_ns_raw is not None:
+            at_ns = _as_int(at_ns_raw, "at_ns")
+            if at_ns < 0:
+                raise CutroomError("at_ns must be >= 0", status=400)
+            time_s = at_ns / float(cutroom_rpc.SEC_NS)
+        else:
+            time_s = max(0.0, _as_float(body.get("time_s", 0.0), "time_s"))
+        end_raw = body.get("end_s")
+        end_s = None if end_raw is None else max(time_s, _as_float(end_raw, "end_s"))
+        quote = _as_str(body.get("quote", ""), "quote").strip()
+        author = _as_str(body.get("author", "Patrik"), "author").strip() or "Patrik"
+        ver_raw = body.get("version")
+        version_num = (
+            _as_int(ver_raw, "version")
+            if ver_raw is not None
+            else film.versions[-1].version
+        )
+        ver_obj = next((v for v in film.versions if v.version == version_num), film.versions[-1])
+
+        note_id = f"n_{secrets.token_hex(4)}"
+        drawing_rel: str | None = None
+        if shapes:
+            overlay_bytes: bytes | None = None
+            ov_b64 = body.get("overlay_png_b64")
+            if isinstance(ov_b64, str) and ov_b64.strip():
+                raw_b64 = ov_b64.split(",", 1)[-1]
+                try:
+                    overlay_bytes = base64.b64decode(raw_b64, validate=True)
+                except ValueError as exc:
+                    raise CutroomError("Invalid overlay_png_b64", status=400) from exc
+            drawing_rel = f"cutroom/drawings/{note_id}.png"
+            composite_annotated_frame(
+                ver_obj.abs_path,
+                time_s,
+                shapes,
+                film.root / drawing_rel,
+                overlay_png_bytes=overlay_bytes,
+            )
+
+        new_note = ReviewNote(
+            id=note_id,
+            version=ver_obj.version,
+            time_s=round(time_s, 3),
+            end_s=None if end_s is None else round(end_s, 3),
+            quote=quote,
+            body=note_body,
+            author=author,
+            shapes=shapes,
+            drawing_path=drawing_rel,
+            resolved=False,
+            replies=(),
+            created_at=now_iso(),
+        )
+
+        def _add_note(st: CutroomState) -> CutroomState:
+            return replace(st, notes=(*st.notes, new_note))
+
+        next_state = update_state(film, _add_note, expected_revision=expected_rev)
+        self.notify_change(film.slug)
+        return {
+            "note": note_to_dict(new_note, film.slug),
+            "state": state_to_dict(next_state, film.slug),
+        }
+
+    def update_note_op(
+        self,
+        film: DiscoveredFilm,
+        note_id: str,
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        expected_rev_raw = body.get("expected_revision")
+        expected_rev = (
+            _as_int(expected_rev_raw, "expected_revision")
+            if expected_rev_raw is not None
+            else None
+        )
+
+        def _patch_note(st: CutroomState) -> CutroomState:
+            found = False
+            updated_notes: list[ReviewNote] = []
+            for note in st.notes:
+                if note.id != note_id:
+                    updated_notes.append(note)
+                    continue
+                found = True
+                next_note = note
+                if "resolved" in body and body["resolved"] is not None:
+                    next_note = replace(next_note, resolved=_as_bool(body["resolved"], "resolved"))
+                if "body" in body and body["body"] is not None:
+                    next_note = replace(next_note, body=_as_str(body["body"], "body").strip())
+                if "reply_body" in body and body["reply_body"] is not None:
+                    r_body = _as_str(body["reply_body"], "reply_body", allow_empty=False).strip()
+                    r_author = _as_str(body.get("reply_author", "Patrik"), "reply_author").strip() or "Patrik"
+                    reply = NoteReply(
+                        id=f"r_{secrets.token_hex(4)}",
+                        author=r_author,
+                        body=r_body,
+                        created_at=now_iso(),
+                    )
+                    next_note = replace(next_note, replies=(*next_note.replies, reply))
+                updated_notes.append(next_note)
+            if not found:
+                raise CutroomError(f"Note not found: {note_id}", status=404)
+            return replace(st, notes=tuple(updated_notes))
+
+        next_state = update_state(film, _patch_note, expected_revision=expected_rev)
+        self.notify_change(film.slug)
+        return {"state": state_to_dict(next_state, film.slug)}
+
+    def delete_note_op(self, film: DiscoveredFilm, note_id: str) -> dict[str, object]:
+        removed_drawing: list[str] = []
+
+        def _delete_note(st: CutroomState) -> CutroomState:
+            kept: list[ReviewNote] = []
+            found = False
+            for note in st.notes:
+                if note.id == note_id:
+                    found = True
+                    if note.drawing_path is not None and note.drawing_path != "":
+                        removed_drawing.append(note.drawing_path)
+                else:
+                    kept.append(note)
+            if not found:
+                raise CutroomError(f"Note not found: {note_id}", status=404)
+            return replace(st, notes=tuple(kept))
+
+        next_state = update_state(film, _delete_note)
+        for rel in removed_drawing:
+            try:
+                _safe_resolve(film.root, rel).unlink(missing_ok=True)
+            except (CutroomError, OSError):
+                pass
+        self.notify_change(film.slug)
+        return {"state": state_to_dict(next_state, film.slug)}
+
+    def pick_decision_op(
+        self,
+        film: DiscoveredFilm,
+        decision_id: str,
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        expected_rev_raw = body.get("expected_revision")
+        expected_rev = (
+            _as_int(expected_rev_raw, "expected_revision")
+            if expected_rev_raw is not None
+            else None
+        )
+        picked_raw = _as_list(body.get("picked", []), "picked")
+        picked = tuple(
+            dict.fromkeys(_as_str(p, f"picked[{i}]", allow_empty=False) for i, p in enumerate(picked_raw))
+        )
+        guidance = _as_str(body.get("guidance", ""), "guidance").strip()
+
+        def _pick_decision(st: CutroomState) -> CutroomState:
+            found = False
+            updated_cards: list[DecisionCard] = []
+            for card in st.decisions:
+                if card.id == decision_id:
+                    found = True
+                    valid_ids = {o.id for o in card.options}
+                    for pid in picked:
+                        if pid not in valid_ids:
+                            raise CutroomError(f"Unknown option id {pid!r}", status=400)
+                    if not card.allow_merge and len(picked) > 1:
+                        raise CutroomError("This decision allows only one pick", status=400)
+                    updated_cards.append(replace(card, picked=picked, guidance=guidance))
+                else:
+                    updated_cards.append(card)
+            if not found:
+                raise CutroomError(f"Decision not found: {decision_id}", status=404)
+            return replace(st, decisions=tuple(updated_cards))
+
+        next_state = update_state(film, _pick_decision, expected_revision=expected_rev)
+        self.notify_change(film.slug)
+        return {"state": state_to_dict(next_state, film.slug)}
+
+    def set_status_op(
+        self,
+        film: DiscoveredFilm,
+        body: Mapping[str, object],
+    ) -> dict[str, object]:
+        expected_rev_raw = body.get("expected_revision")
+        expected_rev = (
+            _as_int(expected_rev_raw, "expected_revision")
+            if expected_rev_raw is not None
+            else None
+        )
+        target_status = parse_status(body.get("status"), "status")
+
+        def _set_status(st: CutroomState) -> CutroomState:
+            if target_status == "feedback_ready":
+                return replace(
+                    st,
+                    status=target_status,
+                    last_handoff_at=now_iso(),
+                    handoff_count=st.handoff_count + 1,
+                )
+            return replace(st, status=target_status)
+
+        next_state = update_state(film, _set_status, expected_revision=expected_rev)
+        notes_written: str | None = None
+        hook_triggered = False
+        delivery: list[dict[str, object]] = []
+        if target_status == "feedback_ready":
+            written, hook_triggered = perform_handoff(film, next_state, on_ready_cmd=self.on_ready_cmd)
+            notes_written = str(written)
+        elif target_status == "approved":
+            delivery = build_delivery_assets(film)
+        self.notify_change(film.slug)
+        return {
+            "state": state_to_dict(next_state, film.slug),
+            "his_notes_path": notes_written,
+            "hook_triggered": hook_triggered,
+            "delivery": delivery,
+        }
+
+    def grab_film_frame(
+        self,
+        film: DiscoveredFilm,
+        *,
+        at_ns: int,
+        version_num: int | None = None,
+        max_width: int = cutroom_rpc.DEFAULT_FRAME_WIDTH,
+    ) -> dict[str, object]:
+        ver = self.resolve_version(film, version_num)
+        rel_path = f"cutroom/frames/v{ver.version}_{at_ns}ns_w{max_width}.png"
+        out_path = _safe_resolve(film.root, rel_path)
+        grabbed = cutroom_rpc.grab_frame_png(
+            ver.abs_path,
+            at_ns=at_ns,
+            out_path=out_path,
+            max_width=max_width,
+            duration_s=ver.duration_s,
+            cache_mtime=ver.mtime,
+        )
+        slug_q = urllib.parse.quote(film.slug)
+        url = f"/media/{slug_q}/{urllib.parse.quote(rel_path)}"
+        res = grabbed.to_dict(rel_path=rel_path, url=url, version=ver.version)
+        res["slug"] = film.slug
+        return res
+
+    def film_media_levels(
+        self,
+        film: DiscoveredFilm,
+        *,
+        version_num: int | None = None,
+        from_ns: int = 0,
+        to_ns: int | None = None,
+        points: int = cutroom_rpc.DEFAULT_LEVEL_POINTS,
+    ) -> dict[str, object]:
+        ver = self.resolve_version(film, version_num)
+        levels = cutroom_rpc.extract_media_levels(
+            ver.abs_path,
+            from_ns=from_ns,
+            to_ns=to_ns,
+            points=points,
+        )
+        res = levels.to_dict()
+        res["slug"] = film.slug
+        res["version"] = ver.version
+        return res
+
+    def _rpc_handlers(self) -> dict[str, cutroom_rpc.RpcHandler]:
+        def _app_info(_params: Mapping[str, object]) -> object:
+            films = self.refresh_fleet()
+            return {
+                "rpc_version": cutroom_rpc.RPC_VERSION,
+                "pid": os.getpid(),
+                "roots": [str(r) for r in self.roots],
+                "film_count": len(films),
+                "single_film_mode": self._single_film_mode,
+            }
+
+        def _films_list(params: Mapping[str, object]) -> object:
+            st_raw = cutroom_rpc.opt_str(params, "status")
+            st_filter = parse_status(st_raw, "status") if st_raw is not None else None
+            brief = bool(cutroom_rpc.opt_bool(params, "brief"))
+            return self.list_fleet_items(status_filter=st_filter, brief=brief)
+
+        def _fleet_refresh(_params: Mapping[str, object]) -> object:
+            films = self.refresh_fleet()
+            next_sig = self._compute_fleet_sig(films)
+            if next_sig != self._last_sig:
+                all_slugs = set(self._last_sig) | set(next_sig)
+                changed = [s for s in sorted(all_slugs) if self._last_sig.get(s) != next_sig.get(s)]
+                self._last_sig = next_sig
+                if changed:
+                    self.broadcast_update(changed)
+            return self.list_fleet_items()
+
+        def _film_get(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            ver = cutroom_rpc.opt_int(params, "version")
+            cmp_from = cutroom_rpc.opt_int(params, "compare_from")
+            return build_film_room_payload(film, version_num=ver, compare_from=cmp_from)
+
+        def _film_diff(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            v_from = cutroom_rpc.req_int(params, "from_version")
+            v_to = cutroom_rpc.req_int(params, "to_version")
+            return self.compute_diff_payload(film, v_from, v_to)
+
+        def _media_levels(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            ver = cutroom_rpc.opt_int(params, "version")
+            from_ns_val = cutroom_rpc.opt_int(params, "from_ns")
+            to_ns_val = cutroom_rpc.opt_int(params, "to_ns")
+            points_val = cutroom_rpc.opt_int(params, "points")
+            return self.film_media_levels(
+                film,
+                version_num=ver,
+                from_ns=0 if from_ns_val is None else from_ns_val,
+                to_ns=to_ns_val,
+                points=cutroom_rpc.DEFAULT_LEVEL_POINTS if points_val is None else points_val,
+            )
+
+        def _frame_grab(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            at_ns_val = cutroom_rpc.opt_int(params, "at_ns")
+            time_s_val = cutroom_rpc.opt_float(params, "time_s")
+            if at_ns_val is None and time_s_val is None:
+                raise cutroom_rpc.RpcError("bad_params", "`frame.grab` requires `at_ns` or `time_s`")
+            if at_ns_val is not None:
+                at_ns = at_ns_val
+            else:
+                assert time_s_val is not None
+                if time_s_val < 0.0:
+                    raise cutroom_rpc.RpcError("bad_params", "`time_s` must be >= 0")
+                at_ns = round(time_s_val * cutroom_rpc.SEC_NS)
+            ver = cutroom_rpc.opt_int(params, "version")
+            max_w_val = cutroom_rpc.opt_int(params, "max_width")
+            return self.grab_film_frame(
+                film,
+                at_ns=at_ns,
+                version_num=ver,
+                max_width=cutroom_rpc.DEFAULT_FRAME_WIDTH if max_w_val is None else max_w_val,
+            )
+
+        def _notes_list(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            state = load_state(film)
+            ver = cutroom_rpc.opt_int(params, "version")
+            resolved = cutroom_rpc.opt_bool(params, "resolved")
+            from_ns = cutroom_rpc.opt_int(params, "from_ns")
+            to_ns = cutroom_rpc.opt_int(params, "to_ns")
+            brief = bool(cutroom_rpc.opt_bool(params, "brief"))
+            out: list[dict[str, object]] = []
+            for note in state.notes:
+                if ver is not None and note.version != ver:
+                    continue
+                if resolved is not None and note.resolved != resolved:
+                    continue
+                note_ns = round(note.time_s * cutroom_rpc.SEC_NS)
+                if from_ns is not None and note_ns < from_ns:
+                    continue
+                if to_ns is not None and note_ns >= to_ns:
+                    continue
+                if brief:
+                    out.append({
+                        "id": note.id,
+                        "version": note.version,
+                        "time_s": note.time_s,
+                        "resolved": note.resolved,
+                        "author": note.author,
+                        "body": note.body,
+                    })
+                else:
+                    out.append(note_to_dict(note, film.slug))
+            return out
+
+        def _note_add(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            return self.add_note_op(film, params)
+
+        def _note_update(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            note_id = cutroom_rpc.req_str(params, "note_id")
+            film = self.get_film(slug)
+            return self.update_note_op(film, note_id, params)
+
+        def _note_delete(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            note_id = cutroom_rpc.req_str(params, "note_id")
+            film = self.get_film(slug)
+            return self.delete_note_op(film, note_id)
+
+        def _status_set(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            film = self.get_film(slug)
+            return self.set_status_op(film, params)
+
+        def _decision_pick(params: Mapping[str, object]) -> object:
+            slug = cutroom_rpc.req_str(params, "slug")
+            decision_id = cutroom_rpc.req_str(params, "decision_id")
+            film = self.get_film(slug)
+            return self.pick_decision_op(film, decision_id, params)
+
+        return {
+            "app.info": _app_info,
+            "films.list": _films_list,
+            "fleet.refresh": _fleet_refresh,
+            "film.get": _film_get,
+            "film.diff": _film_diff,
+            "media.levels": _media_levels,
+            "frame.grab": _frame_grab,
+            "notes.list": _notes_list,
+            "note.add": _note_add,
+            "note.update": _note_update,
+            "note.delete": _note_delete,
+            "status.set": _status_set,
+            "decision.pick": _decision_pick,
+        }
+
+    def dispatch_rpc(self, method: str, params: Mapping[str, object]) -> object:
+        def _wrap(fn: cutroom_rpc.RpcHandler) -> cutroom_rpc.RpcHandler:
+            def _wrapped(p: Mapping[str, object]) -> object:
+                try:
+                    return fn(p)
+                except cutroom_rpc.RpcError:
+                    raise
+                except RevisionConflictError as exc:
+                    raise cutroom_rpc.RpcError("conflict", str(exc)) from exc
+                except CutroomError as exc:
+                    code: cutroom_rpc.RpcErrorCode
+                    if exc.status == 404:
+                        code = "not_found"
+                    elif exc.status == 403:
+                        code = "not_allowed"
+                    elif exc.status == 409:
+                        code = "conflict"
+                    elif exc.status == 400:
+                        code = "bad_params"
+                    else:
+                        code = "failed"
+                    raise cutroom_rpc.RpcError(code, str(exc)) from exc
+
+            return _wrapped
+
+        wrapped_handlers = {name: _wrap(fn) for name, fn in self._rpc_handlers().items()}
+        return cutroom_rpc.dispatch_rpc(method, params, wrapped_handlers)
 
 
 def _parse_range_header(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -2728,12 +3277,18 @@ class CutroomHandler(BaseHTTPRequestHandler):
         finally:
             app.unsubscribe_events(q)
 
+    def _require_rpc_auth(self) -> None:
+        if not cutroom_rpc.verify_bearer_token(self.headers.get("Authorization"), self._app().rpc_token):
+            raise cutroom_rpc.RpcError("unauthorized", "Missing or invalid Bearer token")
+
     def do_HEAD(self) -> None:
         self.do_GET()
 
     def do_GET(self) -> None:
         try:
             self._handle_get()
+        except cutroom_rpc.RpcError as exc:
+            self._send_json(exc.status, {"error": exc.to_dict()})
         except CutroomError as exc:
             self._send_json(exc.status, {"error": str(exc)})
         except BrokenPipeError:
@@ -2744,6 +3299,8 @@ class CutroomHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             self._handle_post()
+        except cutroom_rpc.RpcError as exc:
+            self._send_json(exc.status, {"error": exc.to_dict()})
         except CutroomError as exc:
             self._send_json(exc.status, {"error": str(exc)})
         except BrokenPipeError:
@@ -2797,15 +3354,23 @@ class CutroomHandler(BaseHTTPRequestHandler):
             self._serve_sse()
             return
 
+        if path == "/api/rpc/commands":
+            self._require_rpc_auth()
+            prefix_vals = query.get("prefix", [])
+            prefix = prefix_vals[0] if len(prefix_vals) > 0 else None
+            self._send_json(200, {"result": cutroom_rpc.list_commands(prefix)})
+            return
+
+        if path == "/api/rpc/types":
+            self._require_rpc_auth()
+            name_vals = query.get("name", [])
+            type_name = name_vals[0] if len(name_vals) > 0 else None
+            self._send_json(200, {"result": cutroom_rpc.list_types(type_name)})
+            return
+
         if path == "/api/fleet":
             films = app.refresh_fleet()
-            items = [build_fleet_item(f) for f in films]
-            items.sort(
-                key=lambda item: (
-                    STATUS_SORT_ORDER.get(parse_status(item["status"]), 9),
-                    -float(item["mtime"]) if isinstance(item["mtime"], (int, float)) else 0.0,
-                )
-            )
+            items = app.list_fleet_items()
             self._send_json(
                 200,
                 {
@@ -2921,6 +3486,23 @@ class CutroomHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         app = self._app()
+
+        if path == "/api/rpc":
+            self._require_rpc_auth()
+            try:
+                body = self._read_json_body()
+            except CutroomError as exc:
+                raise cutroom_rpc.RpcError("bad_json", str(exc)) from exc
+            method = cutroom_rpc.req_str(body, "method")
+            raw_params = body.get("params", {})
+            if raw_params is None:
+                raw_params = {}
+            if not isinstance(raw_params, dict):
+                raise cutroom_rpc.RpcError("bad_params", "`params` must be a JSON object")
+            result = app.dispatch_rpc(method, raw_params)
+            self._send_json(200, {"result": result})
+            return
+
         if not path.startswith("/api/films/"):
             raise CutroomError("Not found", status=404)
         rest = path.removeprefix("/api/films/").strip("/")
@@ -2930,148 +3512,20 @@ class CutroomHandler(BaseHTTPRequestHandler):
 
         film = app.get_film(parts[0])
         body = self._read_json_body()
-        expected_rev_raw = body.get("expected_revision")
-        expected_rev = (
-            _as_int(expected_rev_raw, "expected_revision")
-            if expected_rev_raw is not None
-            else None
-        )
 
         # POST /api/films/<slug>/notes
         if len(parts) == 2 and parts[1] == "notes":
-            note_body = _as_str(body.get("body", ""), "body").strip()
-            shapes_raw = _as_list(body.get("shapes", []), "shapes")
-            shapes = tuple(parse_shape(s, f"shapes[{i}]") for i, s in enumerate(shapes_raw))
-            if not note_body and not shapes:
-                raise CutroomError("Note requires text or at least one drawn shape", status=400)
-            time_s = max(0.0, _as_float(body.get("time_s", 0.0), "time_s"))
-            end_raw = body.get("end_s")
-            end_s = None if end_raw is None else max(time_s, _as_float(end_raw, "end_s"))
-            quote = _as_str(body.get("quote", ""), "quote").strip()
-            author = _as_str(body.get("author", "Patrik"), "author").strip() or "Patrik"
-            ver_raw = body.get("version")
-            version_num = (
-                _as_int(ver_raw, "version")
-                if ver_raw is not None
-                else film.versions[-1].version
-            )
-            ver_obj = next((v for v in film.versions if v.version == version_num), film.versions[-1])
-
-            note_id = f"n_{secrets.token_hex(4)}"
-            drawing_rel: str | None = None
-            if shapes:
-                overlay_bytes: bytes | None = None
-                ov_b64 = body.get("overlay_png_b64")
-                if isinstance(ov_b64, str) and ov_b64.strip():
-                    raw_b64 = ov_b64.split(",", 1)[-1]
-                    try:
-                        overlay_bytes = base64.b64decode(raw_b64, validate=True)
-                    except ValueError as exc:
-                        raise CutroomError("Invalid overlay_png_b64", status=400) from exc
-                drawing_rel = f"cutroom/drawings/{note_id}.png"
-                composite_annotated_frame(
-                    ver_obj.abs_path,
-                    time_s,
-                    shapes,
-                    film.root / drawing_rel,
-                    overlay_png_bytes=overlay_bytes,
-                )
-
-            new_note = ReviewNote(
-                id=note_id,
-                version=ver_obj.version,
-                time_s=round(time_s, 3),
-                end_s=None if end_s is None else round(end_s, 3),
-                quote=quote,
-                body=note_body,
-                author=author,
-                shapes=shapes,
-                drawing_path=drawing_rel,
-                resolved=False,
-                replies=(),
-                created_at=now_iso(),
-            )
-
-            def _add_note(st: CutroomState) -> CutroomState:
-                return replace(st, notes=(*st.notes, new_note))
-
-            next_state = update_state(film, _add_note, expected_revision=expected_rev)
-            app.notify_change(film.slug)
-            self._send_json(
-                201,
-                {
-                    "note": note_to_dict(new_note, film.slug),
-                    "state": state_to_dict(next_state, film.slug),
-                },
-            )
+            self._send_json(201, app.add_note_op(film, body))
             return
 
         # POST /api/films/<slug>/decisions/<decision_id>
         if len(parts) == 3 and parts[1] == "decisions":
-            decision_id = parts[2]
-            picked_raw = _as_list(body.get("picked", []), "picked")
-            picked = tuple(
-                dict.fromkeys(_as_str(p, f"picked[{i}]", allow_empty=False) for i, p in enumerate(picked_raw))
-            )
-            guidance = _as_str(body.get("guidance", ""), "guidance").strip()
-
-            def _pick_decision(st: CutroomState) -> CutroomState:
-                found = False
-                updated_cards: list[DecisionCard] = []
-                for card in st.decisions:
-                    if card.id == decision_id:
-                        found = True
-                        valid_ids = {o.id for o in card.options}
-                        for pid in picked:
-                            if pid not in valid_ids:
-                                raise CutroomError(f"Unknown option id {pid!r}", status=400)
-                        if not card.allow_merge and len(picked) > 1:
-                            raise CutroomError("This decision allows only one pick", status=400)
-                        updated_cards.append(replace(card, picked=picked, guidance=guidance))
-                    else:
-                        updated_cards.append(card)
-                if not found:
-                    raise CutroomError(f"Decision not found: {decision_id}", status=404)
-                return replace(st, decisions=tuple(updated_cards))
-
-            next_state = update_state(film, _pick_decision, expected_revision=expected_rev)
-            app.notify_change(film.slug)
-            self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
+            self._send_json(200, app.pick_decision_op(film, parts[2], body))
             return
 
         # POST /api/films/<slug>/status
         if len(parts) == 2 and parts[1] == "status":
-            target_status = parse_status(body.get("status"), "status")
-
-            def _set_status(st: CutroomState) -> CutroomState:
-                if target_status == "feedback_ready":
-                    return replace(
-                        st,
-                        status=target_status,
-                        last_handoff_at=now_iso(),
-                        handoff_count=st.handoff_count + 1,
-                    )
-                return replace(st, status=target_status)
-
-            next_state = update_state(film, _set_status, expected_revision=expected_rev)
-            notes_written: str | None = None
-            hook_triggered = False
-            delivery: list[dict[str, object]] = []
-            if target_status == "feedback_ready":
-                written, hook_triggered = perform_handoff(film, next_state, on_ready_cmd=app.on_ready_cmd)
-                notes_written = str(written)
-            elif target_status == "approved":
-                delivery = build_delivery_assets(film)
-            app.notify_change(film.slug)
-            self._send_json(
-                200,
-                {
-                    "state": state_to_dict(next_state, film.slug),
-                    "his_notes_path": notes_written,
-                    "hook_triggered": hook_triggered,
-                    "delivery": delivery,
-                },
-            )
+            self._send_json(200, app.set_status_op(film, body))
             return
 
         raise CutroomError("Not found", status=404)
@@ -3090,44 +3544,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
         film = app.get_film(parts[0])
         note_id = parts[2]
         body = self._read_json_body()
-        expected_rev_raw = body.get("expected_revision")
-        expected_rev = (
-            _as_int(expected_rev_raw, "expected_revision")
-            if expected_rev_raw is not None
-            else None
-        )
-
-        def _patch_note(st: CutroomState) -> CutroomState:
-            found = False
-            updated_notes: list[ReviewNote] = []
-            for note in st.notes:
-                if note.id != note_id:
-                    updated_notes.append(note)
-                    continue
-                found = True
-                next_note = note
-                if "resolved" in body:
-                    next_note = replace(next_note, resolved=_as_bool(body["resolved"], "resolved"))
-                if "body" in body:
-                    next_note = replace(next_note, body=_as_str(body["body"], "body").strip())
-                if "reply_body" in body:
-                    r_body = _as_str(body["reply_body"], "reply_body", allow_empty=False).strip()
-                    r_author = _as_str(body.get("reply_author", "Patrik"), "reply_author").strip() or "Patrik"
-                    reply = NoteReply(
-                        id=f"r_{secrets.token_hex(4)}",
-                        author=r_author,
-                        body=r_body,
-                        created_at=now_iso(),
-                    )
-                    next_note = replace(next_note, replies=(*next_note.replies, reply))
-                updated_notes.append(next_note)
-            if not found:
-                raise CutroomError(f"Note not found: {note_id}", status=404)
-            return replace(st, notes=tuple(updated_notes))
-
-        next_state = update_state(film, _patch_note, expected_revision=expected_rev)
-        app.notify_change(film.slug)
-        self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
+        self._send_json(200, app.update_note_op(film, note_id, body))
 
     def _handle_delete(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
@@ -3142,30 +3559,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
 
         film = app.get_film(parts[0])
         note_id = parts[2]
-        removed_drawing: list[str] = []
-
-        def _delete_note(st: CutroomState) -> CutroomState:
-            kept: list[ReviewNote] = []
-            found = False
-            for note in st.notes:
-                if note.id == note_id:
-                    found = True
-                    if note.drawing_path is not None and note.drawing_path != "":
-                        removed_drawing.append(note.drawing_path)
-                else:
-                    kept.append(note)
-            if not found:
-                raise CutroomError(f"Note not found: {note_id}", status=404)
-            return replace(st, notes=tuple(kept))
-
-        next_state = update_state(film, _delete_note)
-        for rel in removed_drawing:
-            try:
-                _safe_resolve(film.root, rel).unlink(missing_ok=True)
-            except (CutroomError, OSError):
-                pass
-        app.notify_change(film.slug)
-        self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
+        self._send_json(200, app.delete_note_op(film, note_id))
 
 
 # ---------------------------------------------------------------------------
@@ -3437,14 +3831,23 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     port = int(args.port)
     on_ready_raw = args.on_ready if args.on_ready is not None else os.environ.get("CUTROOM_ON_READY")
     on_ready: str | None = str(on_ready_raw) if (on_ready_raw is not None and str(on_ready_raw).strip() != "") else None
+    control_file: Path | None
+    if bool(args.no_control_file):
+        control_file = None
+    elif args.control_file is not None and str(args.control_file).strip() != "":
+        control_file = Path(str(args.control_file)).expanduser().resolve()
+    else:
+        control_file = cutroom_rpc.default_control_file_path()
 
-    server = CutroomServer((host, port), roots, on_ready_cmd=on_ready)
+    server = CutroomServer((host, port), roots, on_ready_cmd=on_ready, control_file=control_file)
     actual_port = int(server.server_address[1])
     films = server.refresh_fleet()
 
     local_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     local_url = f"http://{local_host}:{actual_port}/"
     print(f"Cutroom serving {len(films)} film(s) at {local_url}", flush=True)
+    if control_file is not None:
+        print(f"Control RPC: {local_url}api/rpc (discovery: {control_file})", flush=True)
     if host in ("0.0.0.0", "::"):
         lan = _tailscale_or_lan_host()
         if lan is not None and lan != "":
@@ -3584,6 +3987,110 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_target_media(target: Path, version: int | None) -> tuple[Path, DiscoveredFilm | None, FilmVersion | None]:
+    resolved = target.expanduser().resolve()
+    if resolved.is_file():
+        return resolved, None, None
+    film = discover_single_film(resolved)
+    if film is None:
+        raise CutroomError(f"No video found in {resolved}", status=404)
+    if version is None:
+        ver = film.versions[-1]
+    else:
+        matched = next((v for v in film.versions if v.version == version), None)
+        if matched is None:
+            raise CutroomError(f"Version v{version} not found in {resolved}", status=404)
+        ver = matched
+    return ver.abs_path, film, ver
+
+
+def _parse_kv_value(raw: str) -> object:
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def _cmd_rpc(args: argparse.Namespace) -> int:
+    control_path = (
+        Path(str(args.control_file)).expanduser().resolve()
+        if args.control_file is not None
+        else None
+    )
+    params: dict[str, object] = {}
+    if args.params is not None:
+        try:
+            parsed: object = json.loads(str(args.params))
+        except ValueError as exc:
+            raise CutroomError(f"Invalid --params JSON: {exc}", status=400) from exc
+        params.update(_as_dict(parsed, "--params"))
+    for pair in list(args.param or []):
+        spec = str(pair)
+        if "=" not in spec:
+            raise CutroomError(f"Invalid --param {spec!r}; expected key=value", status=400)
+        k, v = spec.split("=", 1)
+        params[k.strip()] = _parse_kv_value(v)
+    client = cutroom_rpc.CutroomClient.from_control_file(control_path)
+    result = client.call(str(args.method), params)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_levels(args: argparse.Namespace) -> int:
+    target = Path(str(args.target))
+    ver_arg: int | None = int(args.version) if args.version is not None else None
+    media_path, film, ver = _resolve_target_media(target, ver_arg)
+    from_ns = round(float(args.from_s) * cutroom_rpc.SEC_NS) if args.from_s is not None else 0
+    to_ns = round(float(args.to_s) * cutroom_rpc.SEC_NS) if args.to_s is not None else None
+    levels = cutroom_rpc.extract_media_levels(
+        media_path,
+        from_ns=from_ns,
+        to_ns=to_ns,
+        points=int(args.points),
+    )
+    payload = levels.to_dict()
+    if film is not None and ver is not None:
+        payload["slug"] = film.slug
+        payload["version"] = ver.version
+    else:
+        payload["path"] = str(media_path)
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_frame(args: argparse.Namespace) -> int:
+    target = Path(str(args.target))
+    ver_arg: int | None = int(args.version) if args.version is not None else None
+    media_path, film, ver = _resolve_target_media(target, ver_arg)
+    at_s = float(args.at)
+    if at_s < 0.0:
+        raise CutroomError("--at must be >= 0", status=400)
+    at_ns = round(at_s * cutroom_rpc.SEC_NS)
+    max_w = int(args.max_width)
+    if args.out is not None:
+        out_path = Path(str(args.out)).expanduser().resolve()
+        cache_mtime = None
+    elif film is not None and ver is not None:
+        out_path = film.root / "cutroom" / "frames" / f"v{ver.version}_{at_ns}ns_w{max_w}.png"
+        cache_mtime = ver.mtime
+    else:
+        out_path = media_path.parent / f"{media_path.stem}_frame_{at_ns}ns.png"
+        cache_mtime = None
+    grabbed = cutroom_rpc.grab_frame_png(
+        media_path,
+        at_ns=at_ns,
+        out_path=out_path,
+        max_width=max_w,
+        duration_s=ver.duration_s if ver is not None else None,
+        cache_mtime=cache_mtime,
+    )
+    payload = grabbed.to_dict(version=ver.version if ver is not None else None)
+    if film is not None:
+        payload["slug"] = film.slug
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="film cutroom",
@@ -3596,7 +4103,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (use 0.0.0.0 for Tailscale/phone)")
     p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     p_serve.add_argument("--on-ready", dest="on_ready", default=None, help="Shell command invoked on Feedback ready")
+    p_serve.add_argument("--control-file", dest="control_file", default=None, help="Path to write server.json RPC discovery file")
+    p_serve.add_argument("--no-control-file", dest="no_control_file", action="store_true", help="Do not write server.json discovery file")
     p_serve.add_argument("--open", action="store_true", help="Open Cutroom in the default browser")
+
+    p_rpc = sub.add_parser("rpc", help="Invoke a self-describing Cutroom RPC command against a running server.")
+    p_rpc.add_argument("method", help="RPC method name (e.g. commands.list, types.list, films.list, media.levels, frame.grab, batch)")
+    p_rpc.add_argument("--params", default=None, help="JSON object of parameters")
+    p_rpc.add_argument("--param", action="append", default=None, help="Single key=value parameter (JSON-decoded if valid; repeatable)")
+    p_rpc.add_argument("--control-file", dest="control_file", default=None, help="Path to Cutroom server.json")
+
+    p_levels = sub.add_parser("levels", help="Extract bounded (peak, rms) audio envelope from a film or media file.")
+    p_levels.add_argument("target", help="Film directory or media file path")
+    p_levels.add_argument("--version", type=int, default=None, help="Film version number (default: latest)")
+    p_levels.add_argument("--from-s", dest="from_s", type=float, default=None, help="Window start in seconds (default: 0)")
+    p_levels.add_argument("--to-s", dest="to_s", type=float, default=None, help="Window end in seconds (default: end)")
+    p_levels.add_argument("--points", type=int, default=cutroom_rpc.DEFAULT_LEVEL_POINTS, help="Envelope bucket count (1..10000)")
+
+    p_frame = sub.add_parser("frame", help="Extract one exact PNG frame at a timestamp from a film or video file.")
+    p_frame.add_argument("target", help="Film directory or video file path")
+    p_frame.add_argument("--at", type=float, required=True, help="Timestamp in seconds")
+    p_frame.add_argument("--version", type=int, default=None, help="Film version number (default: latest)")
+    p_frame.add_argument("--max-width", dest="max_width", type=int, default=cutroom_rpc.DEFAULT_FRAME_WIDTH, help="Maximum PNG width in pixels")
+    p_frame.add_argument("--out", default=None, help="Explicit output PNG path")
 
     p_decide = sub.add_parser("decide", help="Post an A/B or multi-option decision card to a film.")
     p_decide.add_argument("dir", help="Film directory")
@@ -3646,7 +4175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if raw_args and raw_args[0] == "cutroom":
         raw_args = raw_args[1:]
 
-    subcommands = {"serve", "decide", "wait", "status", "snapshot", "export", "hook"}
+    subcommands = {"serve", "decide", "wait", "status", "snapshot", "export", "hook", "rpc", "levels", "frame"}
     if not raw_args or (raw_args[0] not in subcommands and raw_args[0] not in ("-h", "--help")):
         raw_args = ["serve", *raw_args]
 
@@ -3667,9 +4196,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_export(args)
         if args.subcmd == "hook":
             return _cmd_hook(args)
+        if args.subcmd == "rpc":
+            return _cmd_rpc(args)
+        if args.subcmd == "levels":
+            return _cmd_levels(args)
+        if args.subcmd == "frame":
+            return _cmd_frame(args)
         parser.print_help()
         return 0
-    except CutroomError as exc:
+    except (CutroomError, cutroom_rpc.RpcError) as exc:
         print(f"cutroom: {exc}", file=sys.stderr)
         return 2
 
