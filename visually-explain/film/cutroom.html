@@ -2960,7 +2960,63 @@ kbd {
       return;
     }
     window.addEventListener('popstate', () => routeFromLocation());
+    connectLiveEvents();
     await routeFromLocation();
+  }
+
+  function connectLiveEvents() {
+    if (STATIC_DATA || typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    es.addEventListener('update', async (ev) => {
+      let changed = [];
+      try {
+        const parsed = JSON.parse(ev.data || '{}');
+        if (Array.isArray(parsed.changed)) changed = parsed.changed;
+      } catch (_) {}
+
+      if (app.view === 'fleet') {
+        try {
+          const data = await api('/api/fleet');
+          app.fleet = data.films || [];
+          renderFleetFilters();
+          renderFleetGrid();
+        } catch (_) {}
+        return;
+      }
+
+      if (app.view === 'room' && app.room && (changed.length === 0 || changed.includes(app.room.slug))) {
+        try {
+          const prevLatest = app.room.versions[app.room.versions.length - 1]?.version || 1;
+          const prevRev = app.room.state.revision;
+          const wasOnLatest = app.room.selected_version === prevLatest;
+          const fresh = await api(`/api/films/${encodeURIComponent(app.room.slug)}?version=${encodeURIComponent(String(app.room.selected_version))}`);
+          const nextLatest = fresh.versions[fresh.versions.length - 1]?.version || 1;
+
+          if (nextLatest > prevLatest) {
+            if (wasOnLatest && videoMain.paused && app.draftShapes.length === 0 && !noteInput.value.trim()) {
+              await loadRoom(app.room.slug, nextLatest);
+              showToast(`New cut v${nextLatest} ready.`);
+            } else {
+              app.room.versions = fresh.versions;
+              showToast(`New cut v${nextLatest} available in version menu.`);
+            }
+            return;
+          }
+
+          if (fresh.state.revision > prevRev) {
+            app.room.state = fresh.state;
+            app.room.diff_spans = fresh.diff_spans;
+            app.room.delivery = fresh.delivery;
+            app.room.hook_registered = fresh.hook_registered;
+            syncStatusChrome();
+            renderScrubberMarkers();
+            renderDiffTrack();
+            renderNotes();
+            renderDecisions();
+          }
+        } catch (_) {}
+      }
+    });
   }
 
   async function routeFromLocation() {
@@ -4465,7 +4521,11 @@ kbd {
       if (res.delivery && res.delivery.length > 0) app.room.delivery = res.delivery;
       syncStatusChrome();
       if (newStatus === 'feedback_ready') {
-        showToast('Feedback ready. Saved to his-notes.md.');
+        showToast(
+          res.hook_triggered
+            ? 'Feedback ready. Saved to his-notes.md and notified agent.'
+            : 'Feedback ready. Saved to his-notes.md.'
+        );
       } else if (newStatus === 'approved') {
         showToast('Cut approved. Delivery package ready.');
         if (openDeliveryIfApproved) openDeliveryModal();

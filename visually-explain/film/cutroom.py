@@ -22,6 +22,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import queue
 import re
 import secrets
 import shutil
@@ -1867,6 +1868,41 @@ def handoff_file_path(film_dir: Path) -> Path:
     return film_dir / "cutroom" / "handoff.json"
 
 
+def hook_file_path(film_dir: Path) -> Path:
+    return film_dir / "cutroom" / "hook.json"
+
+
+def load_film_hook(film_dir: Path) -> str | None:
+    """Read optional per-film `on_ready` shell command from `cutroom/hook.json`."""
+    path = hook_file_path(film_dir)
+    if not path.is_file():
+        return None
+    try:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(raw, dict):
+        cmd_raw: object = raw.get("cmd")
+        if isinstance(cmd_raw, str):
+            stripped = cmd_raw.strip()
+            if stripped != "":
+                return stripped
+    return None
+
+
+def set_film_hook(film_dir: Path, cmd: str | None) -> Path | None:
+    """Register or clear the per-film agent wake-up command (`cutroom/hook.json`)."""
+    path = hook_file_path(film_dir)
+    if cmd is None or not cmd.strip():
+        path.unlink(missing_ok=True)
+        return None
+    atomic_write_text(
+        path,
+        json.dumps({"cmd": cmd.strip(), "updated_at": now_iso()}, ensure_ascii=False, indent=2) + "\n",
+    )
+    return path
+
+
 def _default_state(film: DiscoveredFilm) -> CutroomState:
     decisions: list[DecisionCard] = []
     sketch_card = discover_sketch_decision(film.root)
@@ -1954,8 +1990,8 @@ def perform_handoff(
     state: CutroomState,
     *,
     on_ready_cmd: str | None = None,
-) -> Path:
-    """Atomically write `his-notes.md` and `cutroom/handoff.json`, optionally running `--on-ready`."""
+) -> tuple[Path, bool]:
+    """Atomically write `his-notes.md` and `cutroom/handoff.json`, running per-film & server hooks."""
     md = render_his_notes_markdown(film.title, state, film.versions)
     notes_path = film.root / "his-notes.md"
     atomic_write_text(notes_path, md)
@@ -1970,27 +2006,47 @@ def perform_handoff(
         handoff_file_path(film.root),
         json.dumps(handoff_payload, indent=2) + "\n",
     )
-    if on_ready_cmd is not None and on_ready_cmd != "":
+
+    commands: list[str] = []
+    film_hook = load_film_hook(film.root)
+    if film_hook is not None and film_hook != "":
+        commands.append(film_hook)
+    if on_ready_cmd is not None and on_ready_cmd != "" and on_ready_cmd not in commands:
+        commands.append(on_ready_cmd)
+
+    if commands:
         env = os.environ.copy()
         env["CUTROOM_FILM_DIR"] = str(film.root)
         env["CUTROOM_FILM_SLUG"] = film.slug
         env["CUTROOM_NOTES_PATH"] = str(notes_path)
         env["CUTROOM_STATUS"] = state.status
+        log_path = film.root / "cutroom" / "hook.log"
 
-        def _run_hook() -> None:
-            try:
-                subprocess.run(
-                    ["/bin/sh", "-c", on_ready_cmd],
-                    cwd=str(film.root),
-                    env=env,
-                    timeout=300,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
+        def _run_hooks() -> None:
+            for cmd in commands:
+                try:
+                    res = subprocess.run(
+                        ["/bin/sh", "-c", cmd],
+                        cwd=str(film.root),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=300,
+                        check=False,
+                    )
+                    entry = (
+                        f"[{now_iso()}] exit={res.returncode} cmd={cmd}\n"
+                        + (f"stdout: {res.stdout.strip()}\n" if res.stdout.strip() else "")
+                        + (f"stderr: {res.stderr.strip()}\n" if res.stderr.strip() else "")
+                    )
+                    log_path.parent.mkdir(parents=True, exist_ok=True)
+                    with log_path.open("a", encoding="utf-8") as lh:
+                        lh.write(entry)
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
-        threading.Thread(target=_run_hook, daemon=True).start()
-    return notes_path
+        threading.Thread(target=_run_hooks, daemon=True).start()
+    return notes_path, len(commands) > 0
 
 
 def ensure_thumbnail(film: DiscoveredFilm, kind: str) -> Path:
@@ -2356,6 +2412,7 @@ def build_film_room_payload(
             "duration_s": selected.duration_s,
         },
         "his_notes_exists": (film.root / "his-notes.md").is_file(),
+        "hook_registered": load_film_hook(film.root) is not None,
     }
 
 
@@ -2374,6 +2431,7 @@ class CutroomServer(ThreadingHTTPServer):
         roots: Sequence[Path],
         *,
         on_ready_cmd: str | None = None,
+        watch_interval_s: float = 1.0,
     ) -> None:
         self.roots: tuple[Path, ...] = tuple(p.resolve() for p in roots)
         self.on_ready_cmd: str | None = on_ready_cmd
@@ -2382,7 +2440,82 @@ class CutroomServer(ThreadingHTTPServer):
         self._single_film_mode: bool = (
             len(self.roots) == 1 and discover_single_film(self.roots[0]) is not None
         )
+        self._sse_lock = threading.Lock()
+        self._sse_subscribers: list[queue.Queue[str]] = []
+        self._stop_event = threading.Event()
+        self._watch_interval_s: float = max(0.2, watch_interval_s)
+        self._last_sig: dict[str, tuple[int, int, float]] = self._compute_fleet_sig(self._films)
         super().__init__(server_address, CutroomHandler)
+        self._watcher = threading.Thread(target=self._watch_loop, daemon=True)
+        self._watcher.start()
+
+    @override
+    def server_close(self) -> None:
+        self._stop_event.set()
+        with self._sse_lock:
+            for q in self._sse_subscribers:
+                try:
+                    q.put_nowait("")
+                except queue.Full:
+                    pass
+        super().server_close()
+
+    def _compute_fleet_sig(self, films: Sequence[DiscoveredFilm]) -> dict[str, tuple[int, int, float]]:
+        sig: dict[str, tuple[int, int, float]] = {}
+        for film in films:
+            st_path = state_file_path(film.root)
+            st_mtime = st_path.stat().st_mtime_ns if st_path.is_file() else 0
+            latest_mtime = film.versions[-1].mtime if film.versions else 0.0
+            sig[film.slug] = (len(film.versions), st_mtime, round(latest_mtime, 3))
+        return sig
+
+    def _watch_loop(self) -> None:
+        while not self._stop_event.wait(self._watch_interval_s):
+            try:
+                films = self.refresh_fleet()
+                next_sig = self._compute_fleet_sig(films)
+                if next_sig != self._last_sig:
+                    changed: list[str] = []
+                    all_slugs = set(self._last_sig) | set(next_sig)
+                    for slug in sorted(all_slugs):
+                        if self._last_sig.get(slug) != next_sig.get(slug):
+                            changed.append(slug)
+                    self._last_sig = next_sig
+                    if changed:
+                        self.broadcast_update(changed)
+            except Exception:
+                continue
+
+    def subscribe_events(self) -> queue.Queue[str]:
+        q: queue.Queue[str] = queue.Queue(maxsize=32)
+        with self._sse_lock:
+            self._sse_subscribers.append(q)
+        return q
+
+    def unsubscribe_events(self, q: queue.Queue[str]) -> None:
+        with self._sse_lock:
+            if q in self._sse_subscribers:
+                self._sse_subscribers.remove(q)
+
+    def broadcast_update(self, changed_slugs: Sequence[str]) -> None:
+        payload = json.dumps({"changed": list(changed_slugs), "ts": now_iso()})
+        msg = f"event: update\ndata: {payload}\n\n"
+        with self._sse_lock:
+            subscribers = list(self._sse_subscribers)
+        for q in subscribers:
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                try:
+                    _ = q.get_nowait()
+                    q.put_nowait(msg)
+                except (queue.Empty, queue.Full):
+                    pass
+
+    def notify_change(self, slug: str) -> None:
+        films = self.refresh_fleet()
+        self._last_sig = self._compute_fleet_sig(films)
+        self.broadcast_update([slug])
 
     def refresh_fleet(self) -> tuple[DiscoveredFilm, ...]:
         with self._fleet_lock:
@@ -2564,6 +2697,36 @@ class CutroomHandler(BaseHTTPRequestHandler):
             extra_headers={"Cache-Control": "no-store"},
         )
 
+    def _serve_sse(self) -> None:
+        app = self._app()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        q = app.subscribe_events()
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while not app._stop_event.is_set():
+                try:
+                    msg = q.get(timeout=20.0)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                if not msg:
+                    break
+                self.wfile.write(msg.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+        finally:
+            app.unsubscribe_events(q)
+
     def do_HEAD(self) -> None:
         self.do_GET()
 
@@ -2627,6 +2790,10 @@ class CutroomHandler(BaseHTTPRequestHandler):
             name = urllib.parse.unquote(path.removeprefix("/fonts/"))
             font_path = _safe_resolve(FONTS_DIR, name)
             self._serve_file_with_ranges(font_path, cache_control="public, max-age=31536000, immutable")
+            return
+
+        if path == "/api/events":
+            self._serve_sse()
             return
 
         if path == "/api/fleet":
@@ -2828,6 +2995,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
                 return replace(st, notes=(*st.notes, new_note))
 
             next_state = update_state(film, _add_note, expected_revision=expected_rev)
+            app.notify_change(film.slug)
             self._send_json(
                 201,
                 {
@@ -2866,6 +3034,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
                 return replace(st, decisions=tuple(updated_cards))
 
             next_state = update_state(film, _pick_decision, expected_revision=expected_rev)
+            app.notify_change(film.slug)
             self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
             return
 
@@ -2885,17 +3054,20 @@ class CutroomHandler(BaseHTTPRequestHandler):
 
             next_state = update_state(film, _set_status, expected_revision=expected_rev)
             notes_written: str | None = None
+            hook_triggered = False
             delivery: list[dict[str, object]] = []
             if target_status == "feedback_ready":
-                written = perform_handoff(film, next_state, on_ready_cmd=app.on_ready_cmd)
+                written, hook_triggered = perform_handoff(film, next_state, on_ready_cmd=app.on_ready_cmd)
                 notes_written = str(written)
             elif target_status == "approved":
                 delivery = build_delivery_assets(film)
+            app.notify_change(film.slug)
             self._send_json(
                 200,
                 {
                     "state": state_to_dict(next_state, film.slug),
                     "his_notes_path": notes_written,
+                    "hook_triggered": hook_triggered,
                     "delivery": delivery,
                 },
             )
@@ -2953,6 +3125,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
             return replace(st, notes=tuple(updated_notes))
 
         next_state = update_state(film, _patch_note, expected_revision=expected_rev)
+        app.notify_change(film.slug)
         self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
 
     def _handle_delete(self) -> None:
@@ -2990,6 +3163,7 @@ class CutroomHandler(BaseHTTPRequestHandler):
                 _safe_resolve(film.root, rel).unlink(missing_ok=True)
             except (CutroomError, OSError):
                 pass
+        app.notify_change(film.slug)
         self._send_json(200, {"state": state_to_dict(next_state, film.slug)})
 
 
@@ -3252,11 +3426,16 @@ def _tailscale_or_lan_host() -> str | None:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    raw_dirs: list[str] = list(args.dirs) if args.dirs else ["."]
+    if args.dirs:
+        raw_dirs: list[str] = list(args.dirs)
+    else:
+        env_roots = os.environ.get("CUTROOM_ROOTS", "")
+        raw_dirs = [p.strip() for p in env_roots.split(":") if p.strip()] or ["."]
     roots = [Path(d).expanduser().resolve() for d in raw_dirs]
     host = str(args.host)
     port = int(args.port)
-    on_ready: str | None = str(args.on_ready) if args.on_ready else None
+    on_ready_raw = args.on_ready if args.on_ready is not None else os.environ.get("CUTROOM_ON_READY")
+    on_ready: str | None = str(on_ready_raw) if (on_ready_raw is not None and str(on_ready_raw).strip() != "") else None
 
     server = CutroomServer((host, port), roots, on_ready_cmd=on_ready)
     actual_port = int(server.server_address[1])
@@ -3382,6 +3561,28 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_hook(args: argparse.Namespace) -> int:
+    film_dir = Path(str(args.dir)).expanduser().resolve()
+    film = discover_single_film(film_dir)
+    if film is None:
+        raise CutroomError(f"No video found in {film_dir}", status=404)
+    if bool(args.clear):
+        set_film_hook(film.root, None)
+        print(f"Cleared hook for {film.slug}")
+        return 0
+    cmd_val: str | None = str(args.cmd) if args.cmd is not None else None
+    if cmd_val is not None and cmd_val.strip() != "":
+        set_film_hook(film.root, cmd_val)
+        print(f"Registered hook for {film.slug}: {cmd_val.strip()}")
+        return 0
+    existing = load_film_hook(film.root)
+    if existing is None:
+        print(f"No hook registered for {film.slug}")
+    else:
+        print(existing)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="film cutroom",
@@ -3430,6 +3631,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("dir", help="Film directory")
     p_exp.add_argument("--out", required=True, help="Output directory for static bundle")
 
+    p_hook = sub.add_parser("hook", help="Register, show, or clear a per-film Feedback ready callback command.")
+    p_hook.add_argument("dir", help="Film directory")
+    p_hook.add_argument("--cmd", default=None, help="Shell command run when Feedback ready is clicked")
+    p_hook.add_argument("--clear", action="store_true", help="Remove the registered hook")
+
     return parser
 
 
@@ -3439,7 +3645,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if raw_args and raw_args[0] == "cutroom":
         raw_args = raw_args[1:]
 
-    subcommands = {"serve", "decide", "wait", "status", "snapshot", "export"}
+    subcommands = {"serve", "decide", "wait", "status", "snapshot", "export", "hook"}
     if not raw_args or (raw_args[0] not in subcommands and raw_args[0] not in ("-h", "--help")):
         raw_args = ["serve", *raw_args]
 
@@ -3458,6 +3664,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_snapshot(args)
         if args.subcmd == "export":
             return _cmd_export(args)
+        if args.subcmd == "hook":
+            return _cmd_hook(args)
         parser.print_help()
         return 0
     except CutroomError as exc:
