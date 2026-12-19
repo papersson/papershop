@@ -1084,8 +1084,30 @@ def early_quiet(seens: Sequence[Seen], only: int | None = None) -> list[FindingD
 
 
 _TOFU_MONO_RE = re.compile(r"[✓✔✗✘]")
-_SVG_TRANSLATE_RE = re.compile(r"translate\(\s*([+-]?[0-9.]+)(?:[\s,]+([+-]?[0-9.]+))?\s*\)")
-_SVG_SCALE_RE = re.compile(r"scale\(\s*([+-]?[0-9.]+)(?:[\s,]+([+-]?[0-9.]+))?\s*\)")
+_SVG_TRANSFORM_OP_RE = re.compile(r"(translate|scale)\(\s*([+-]?[0-9.]+)(?:[\s,]+([+-]?[0-9.]+))?\s*\)")
+
+
+def _apply_svg_transform(
+    tx: float,
+    ty: float,
+    sx: float,
+    sy: float,
+    tr: str,
+) -> tuple[float, float, float, float]:
+    """Compose an SVG transform list left-to-right onto `(tx, ty, sx, sy)`."""
+    if not tr:
+        return tx, ty, sx, sy
+    for op, a_s, b_s in _SVG_TRANSFORM_OP_RE.findall(tr):
+        a = float(a_s)
+        if op == "translate":
+            b = float(b_s) if b_s else 0.0
+            tx += sx * a
+            ty += sy * b
+        elif op == "scale":
+            b = float(b_s) if b_s else a
+            sx *= a
+            sy *= b
+    return tx, ty, sx, sy
 
 
 def _parse_svg_num(raw: str | None, default: float = 0.0) -> float:
@@ -1133,7 +1155,7 @@ def _check_procedural_svg_frame(
     seen_issues: set[str],
     issues: list[tuple[str, str]],
 ) -> None:
-    """Fast deterministic SVG geometry, overlap, bounds, tofu-glyph, and matte-craft check on one frame."""
+    """Fast deterministic SVG geometry, overlap, zoomed-rest bounds (`TASTE 8.4`), tofu-glyph, and matte-craft check."""
     from . import figure as notation
 
     try:
@@ -1141,35 +1163,41 @@ def _check_procedural_svg_frame(
     except ET.ParseError:
         return
 
-    texts: list[tuple[str, float, tuple[float, float, float, float]]] = []
+    texts: list[tuple[str, float, tuple[float, float, float, float], str]] = []
+    cam_zoomed = False
+    cam_moving = False
 
     def _add(key: str, msg: str, fix: str) -> None:
         if key not in seen_issues:
             seen_issues.add(key)
             issues.append((msg, fix))
 
-    def _walk(el: ET.Element, tx: float, ty: float, sx: float, sy: float, op: float) -> None:
+    def _walk(
+        el: ET.Element,
+        tx: float,
+        ty: float,
+        sx: float,
+        sy: float,
+        op: float,
+        moment_grp: str,
+        moment_kind: str,
+    ) -> None:
+        nonlocal cam_zoomed, cam_moving
         etag = el.tag.split("}", 1)[-1]
         if etag in ("defs", "clipPath", "mask"):
             return
         cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
         if cur_op <= 0.15:
             return
-        tr = el.attrib.get("transform", "")
-        cur_tx, cur_ty, cur_sx, cur_sy = tx, ty, sx, sy
-        if tr:
-            tm = _SVG_TRANSLATE_RE.search(tr)
-            if tm is not None:
-                dx = float(tm.group(1))
-                dy = float(tm.group(2) or "0")
-                cur_tx = tx + dx * sx
-                cur_ty = ty + dy * sy
-            sm = _SVG_SCALE_RE.search(tr)
-            if sm is not None:
-                nsx = float(sm.group(1))
-                nsy = float(sm.group(2) or sm.group(1))
-                cur_sx = sx * nsx
-                cur_sy = sy * nsy
+        if el.attrib.get("data-camera") == "1":
+            cam_zoomed = True
+            if el.attrib.get("data-camera-moving") == "1":
+                cam_moving = True
+
+        cur_tx, cur_ty, cur_sx, cur_sy = _apply_svg_transform(tx, ty, sx, sy, el.attrib.get("transform", ""))
+        dm = el.attrib.get("data-moment", "")
+        cur_mgrp = f"{dm}:{id(el)}" if dm in ("odometer", "morph_pill") else moment_grp
+        cur_mkind = dm or moment_kind
 
         if etag == "text":
             txt = "".join(el.itertext()).strip()
@@ -1192,18 +1220,10 @@ def _check_procedural_svg_frame(
                 text_op = cur_op * _parse_svg_num(el.attrib.get("fill-opacity"), 1.0)
                 if text_op >= 0.30:
                     bbox = _est_svg_text_bbox(el, cur_tx, cur_ty, cur_sx, cur_sy)
-                    x0, y0, x1, y1 = bbox
-                    if x0 < -4.0 or x1 > WIDTH + 4.0 or y0 < -4.0 or y1 > HEIGHT + 4.0:
-                        key = f"oob:{txt[:32]}"
-                        _add(
-                            key,
-                            f"figure {fid}: text {txt[:32]!r} clips off-canvas at t={t_sec:.2f}s ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})",
-                            "keep all visible text inside the 1920x1080 frame with clean outer margins",
-                        )
-                    texts.append((txt, text_op, bbox))
+                    texts.append((txt, text_op, bbox, cur_mgrp))
             return
 
-        if is_matte and etag == "circle":
+        if is_matte and etag == "circle" and cur_mkind not in ("stroke_check", "stroke_cross"):
             rv = _parse_svg_num(el.attrib.get("r"), 0.0)
             if 7.5 < rv <= 16.0:
                 key = f"dot:{rv:g}"
@@ -1223,15 +1243,40 @@ def _check_procedural_svg_frame(
                 )
 
         for child in el:
-            _walk(child, cur_tx, cur_ty, cur_sx, cur_sy, cur_op)
+            _walk(child, cur_tx, cur_ty, cur_sx, cur_sy, cur_op, cur_mgrp, cur_mkind)
 
-    _walk(root, 0.0, 0.0, 1.0, 1.0, 1.0)
+    _walk(root, 0.0, 0.0, 1.0, 1.0, 1.0, "", "")
 
-    # Pairwise visible `<text>` bbox overlap check (catches both static crowding and sub-second morph collisions)
+    # Frame-bounds check: wide shots require all visible text inside [0..W, 0..H];
+    # zoomed camera rests (`data-camera="1"` & `data-camera-moving="0"`) enforce `TASTE 8.4`:
+    # every active text (`opacity >= 0.35`) must be wholly inside or wholly outside the frame.
+    for txt, text_op, (x0, y0, x1, y1), _ in texts:
+        if not cam_zoomed:
+            if x0 < -4.0 or x1 > WIDTH + 4.0 or y0 < -4.0 or y1 > HEIGHT + 4.0:
+                key = f"oob:{txt[:32]}"
+                _add(
+                    key,
+                    f"figure {fid}: text {txt[:32]!r} clips off-canvas at t={t_sec:.2f}s ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})",
+                    "keep all visible text inside the 1920x1080 frame with clean outer margins",
+                )
+        elif not cam_moving and text_op >= 0.35:
+            wholly_in = x0 >= -2.0 and x1 <= WIDTH + 2.0 and y0 >= -2.0 and y1 <= HEIGHT + 2.0
+            wholly_out = x1 <= 2.0 or x0 >= WIDTH - 2.0 or y1 <= 2.0 or y0 >= HEIGHT - 2.0
+            if not (wholly_in or wholly_out):
+                key = f"zclip:{txt[:32]}"
+                _add(
+                    key,
+                    f"figure {fid}: clipped active text in zoomed shot at t={t_sec:.2f}s {txt[:32]!r} ({x0:.0f},{y0:.0f})-({x1:.0f},{y1:.0f})",
+                    "re-center or back off the camera zoom (and fade top headers via `ui.header_opacity(z)`) so active text sits wholly inside or wholly outside the 1920x1080 frame",
+                )
+
+    # Pairwise visible `<text>` bbox overlap check (skipping paired rolling texts inside one odometer/morph_pill slot)
     for i in range(len(texts)):
-        t1, _, (ax0, ay0, ax1, ay1) = texts[i]
+        t1, _, (ax0, ay0, ax1, ay1), mg1 = texts[i]
         for j in range(i + 1, len(texts)):
-            t2, _, (bx0, by0, bx1, by1) = texts[j]
+            t2, _, (bx0, by0, bx1, by1), mg2 = texts[j]
+            if mg1 and mg1 == mg2:
+                continue
             ox = min(ax1, bx1) - max(ax0, bx0)
             oy = min(ay1, by1) - max(ay0, by0)
             if ox > 6.0 and oy > 6.0:
@@ -1277,7 +1322,7 @@ def _procedural_sample_times(s: Seen, fid: str) -> list[float]:
         t_cur = active_a + 0.5
         while t_cur < active_b:
             times.add(round(t_cur, 3))
-            t_cur += 3.5
+            t_cur += 1.0
     return sorted(times)
 
 
@@ -1536,31 +1581,34 @@ _PERIPHERAL_TACTILE_MOMENTS: frozenset[str] = frozenset({
 })
 
 
-def _svg_tactile_audit(svg_str: str) -> tuple[list[str], list[str]]:
-    """Audit one SVG frame for tactile micro-interaction craft violations (`TASTE 5.20`):
-    returns `(oversized_square_traces, competing_tactile_pairs)`."""
+def _svg_tactile_audit(svg_str: str) -> tuple[list[str], list[str], list[str]]:
+    """Audit one SVG frame for tactile & camera craft violations (`TASTE 5.20`, `TASTE 5.21`):
+    returns `(oversized_square_traces, competing_tactile_pairs, camera_tactile_clashes)`."""
     try:
         root = ET.fromstring(svg_str)
     except ET.ParseError:
-        return [], []
+        return [], [], []
 
     oversized: list[str] = []
     active_moments: list[str] = []
+    cam_moving = False
 
-    def _walk(el: ET.Element, sx: float, sy: float, op: float, inside_moment: bool) -> None:
+    def _walk(el: ET.Element, loc_sx: float, loc_sy: float, op: float, inside_moment: bool) -> None:
+        nonlocal cam_moving
         etag = el.tag.split("}", 1)[-1]
         if etag in ("defs", "clipPath", "mask"):
             return
         cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
         if cur_op <= 0.15:
             return
-        tr = el.attrib.get("transform", "")
-        cur_sx, cur_sy = sx, sy
-        if tr:
-            sm = _SVG_SCALE_RE.search(tr)
-            if sm is not None:
-                cur_sx = sx * float(sm.group(1))
-                cur_sy = sy * float(sm.group(2) or sm.group(1))
+        is_cam = el.attrib.get("data-camera") == "1"
+        if is_cam and el.attrib.get("data-camera-moving") == "1":
+            cam_moving = True
+
+        # Measure square_trace compactness in scene space (excluding camera zoom scale)
+        cur_sx, cur_sy = loc_sx, loc_sy
+        if not is_cam:
+            _, _, cur_sx, cur_sy = _apply_svg_transform(0.0, 0.0, loc_sx, loc_sy, el.attrib.get("transform", ""))
 
         moment = el.attrib.get("data-moment", "")
         if moment == "square_trace":
@@ -1585,7 +1633,10 @@ def _svg_tactile_audit(svg_str: str) -> tuple[list[str], list[str]]:
         competing.append(" + ".join(active_heroes))
     elif active_heroes and active_periph:
         competing.append(f"{active_heroes[0]} + {active_periph[0]}")
-    return oversized, competing
+    clashes: list[str] = []
+    if cam_moving and active_moments:
+        clashes.append(", ".join(sorted(set(active_moments))))
+    return oversized, competing, clashes
 
 
 def _svg_attention_snapshot(svg_str: str) -> tuple[int, list[str], tuple[str, ...]]:
@@ -1607,19 +1658,7 @@ def _svg_attention_snapshot(svg_str: str) -> tuple[int, list[str], tuple[str, ..
         cur_op = op * _parse_svg_num(el.attrib.get("opacity"), 1.0)
         if cur_op <= 0.15:
             return
-        tr = el.attrib.get("transform", "")
-        cur_tx, cur_ty, cur_sx, cur_sy = tx, ty, sx, sy
-        if tr:
-            tm = _SVG_TRANSLATE_RE.search(tr)
-            if tm is not None:
-                cur_tx = tx + float(tm.group(1)) * sx
-                cur_ty = ty + float(tm.group(2) or "0") * sy
-            sm = _SVG_SCALE_RE.search(tr)
-            if sm is not None:
-                nsx = float(sm.group(1))
-                nsy = float(sm.group(2) or sm.group(1))
-                cur_sx = sx * nsx
-                cur_sy = sy * nsy
+        cur_tx, cur_ty, cur_sx, cur_sy = _apply_svg_transform(tx, ty, sx, sy, el.attrib.get("transform", ""))
 
         if etag == "text":
             text_op = cur_op * _parse_svg_num(el.attrib.get("fill-opacity"), 1.0)
@@ -1841,16 +1880,20 @@ def attention(seens: Sequence[Seen], only: int | None = None) -> list[FindingDic
                             probe_times.add(pt)
         oversized_seen: list[str] = []
         competing_seen: list[tuple[float, str]] = []
+        clashes_seen: list[tuple[float, str]] = []
         for pt in sorted(probe_times):
             fi = min(max_fi, max(0, round(pt * fps)))
             svg_str = stage.frame(s.tl, s.drawings, fi)
-            over_hits, comp_hits = _svg_tactile_audit(svg_str)
+            over_hits, comp_hits, clash_hits = _svg_tactile_audit(svg_str)
             for oh in over_hits:
                 if oh not in oversized_seen:
                     oversized_seen.append(oh)
             for ch_hit in comp_hits:
                 if not any(prev == ch_hit for _, prev in competing_seen):
                     competing_seen.append((round(s.start + pt, 2), ch_hit))
+            for cl_hit in clash_hits:
+                if not any(prev == cl_hit for _, prev in clashes_seen):
+                    clashes_seen.append((round(s.start + pt, 2), cl_hit))
         t0 = round(s.start + (s.tl.sentences[0][0] if s.tl.sentences else 0.0), 2)
         for dim_str in oversized_seen:
             out.append({
@@ -1874,6 +1917,19 @@ def attention(seens: Sequence[Seen], only: int | None = None) -> list[FindingDic
                 "who": who,
                 "says": f"figure {who}: simultaneous competing tactile moments ({pair}) break One-Move-Per-Beat restraint",
                 "fix": "fire at most one hero tactile micro-interaction per spoken beat; let secondary badges settle quietly without a simultaneous pill morph or trace",
+            })
+        for ct_sec, active_desc in clashes_seen:
+            out.append({
+                "sentence": first + 1,
+                "seconds": ct_sec,
+                "chapter": ch_n,
+                "rule": "attention",
+                "who": who,
+                "says": (
+                    f"figure {who}: change-blindness violation — camera moving while tactile moment(s) "
+                    f"active ({active_desc})"
+                ),
+                "fix": "settle the camera dead-still before firing tactile moments, and schedule camera moves strictly in quiet gaps between tactile beats",
             })
         first += n_sents
     return out

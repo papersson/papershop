@@ -45,9 +45,9 @@ film sheet DIR/sketch-X/film --grayscale
 "$SKILL_ROOT/../../script/film-walkthrough" DIR/sketch-X/film --out DIR/sketch-X/walkthrough.html
 ```
 
-### Attention-budgeting, referent sync, tactile micro-interactions & pacing grammar (0.9.0–0.11.0)
+### Attention-budgeting, referent sync, tactile micro-interactions, motivated camera & pacing grammar (0.9.0–0.12.0)
 
-Every explainer follows seven deterministic rules (enforced by `film lint --only attention,referent_sync`, `film.ui`, `film.moments`, and `film.words`):
+Every explainer follows nine deterministic rules (enforced by `film lint --only attention,referent_sync,figure`, `film.ui`, `film.moments`, and `film.words`):
 
 1. **Single-spotlight staging (`0.16–0.20` dimmed ground):** hold exactly ONE active referent at `1.0` luminance at any moment; inactive context dims cleanly down to `0.16–0.20` (`ui.DIM_GROUND = 0.18`, `ui.spotlight()`, `FIGURE_QUIET = 0.18`), never `~0.44` where context competes for gaze.
 2. **Zero ambient motion:** ban drifting playheads, progress hairlines, ambient pulses, and "anti-freeze" filler motion. A calm, motionless hold is intentional ground that makes the single purposeful motion act as the spotlight.
@@ -57,8 +57,16 @@ Every explainer follows seven deterministic rules (enforced by `film lint --only
    - **Explainer timing (`0.60–0.75 s` single `ease_in_out_cubic`, never double-eased):** UI-app speeds (`0.25–0.35 s` `ease_out_expo`) finish 75% of travel in 3–4 frames and look flashed/invisible in a narrated explainer. Always pass **linear** progress `ui.lin(t, t0, 0.64)` over `0.60–0.75 s` into `odometer_slot`, `mechanical_padlock`, `stroke_check`/`stroke_cross`, and `morph_status_pill`.
    - **One-Move-Per-Beat:** fire at most **one** hero tactile micro-interaction per spoken beat (odometer roll OR mechanical padlock OR stroke glyph OR pill morph). Never fire a peripheral pill morph or wide border sweep simultaneously with a hero odometer roll — let secondary badges settle quietly while the viewer tracks the single hero mutation.
    - **Compact-only `square_trace`:** restrict `square_trace` to compact focal chips/badges (`<= 420x160 px`), never full-width cards or large panels. Every primitive fires once on its spoken cue and settles dead-still.
-6. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
-7. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
+6. **Motivated SVG camera zoom-ins, header fade & change-blindness guard (`0.12.0`):**
+   - Open every scene wide (`1.0x`) so the viewer maps the whole mechanism first (`TASTE 6.4`), then use `ui.camera_state(t, keyframes, move_dur=0.75)` and `ui.camera_group_open(cx, cy, z, is_moving)` to ease smoothly (`ease_in_out_cubic`) into motivated focal close-ups (`1.30x–1.46x`) and hold dead-still (zero drift, zero yoyo-ing), pulling back to wide `1.0x` for recaps and verdicts.
+   - Fade top scene headers cleanly out when zoomed (`ui.header_opacity(z)` or `ui.minimal_header(title, z=z)`) so page titles never hover or clip in close-ups.
+   - **Change-blindness & zoomed-rest lint:** `film lint` enforces zero frames with both `data-camera-moving="1"` and `data-moment-active="1"` (camera settles before tactile moments fire, and moves strictly in quiet gaps between tactile beats) and enforces `TASTE 8.4` at every zoomed rest (`data-camera="1"` & `data-camera-moving="0"`): every active label (`opacity >= 0.35`) sits wholly inside or wholly outside `1920x1080` with full affine `translate` + `scale` composition.
+7. **Mid-film & closing return-to-map recaps + zero-waste ElevenLabs cache preservation (`0.12.0`):**
+   - For multi-mechanism or multi-cure films, place short spoken + visual **mid-film recap bridges** between major sections that return to ONE shared progressive map (checking off completed mechanisms with a single `ui.stroke_check()`, zero early spoilers on upcoming slots, and a crisp pivot to the next mechanism).
+   - On the closing beat (`TASTE 4.4`), return to the actual whole-machine schematic resolving the mechanism visually rather than ending on a bare text bullet slide.
+   - When inserting new recap sentences into an existing cached ElevenLabs script, keep a `CACHE_PREV_OVERRIDE` map pinning each unchanged following sentence's `previous_text` to its original predecessor so 100% of unchanged sentences hit `elevenlabs_cache/` at `$0` extra spend.
+8. **Calm dwell breaths (`0.50–0.80 s`):** between dense causal steps, insert silence breaths via `film.words.insert_breaths(spoken, [(word_idx, 0.60), ...])` (pre-consonant-onset quiet-valley splicing with 14 ms raised-cosine fades, zero extra paid ElevenLabs credits).
+9. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
 
 For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 

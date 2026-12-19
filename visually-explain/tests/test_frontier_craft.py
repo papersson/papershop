@@ -1690,3 +1690,200 @@ def render_svg(t, cues, look):
 '''
     comp_findings = _run_attention(competing_src)
     assert any("One-Move-Per-Beat" in f["says"] for f in comp_findings), comp_findings
+
+
+def test_motivated_camera_primitives_and_header_fade(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    from film import moments, scene, ui
+    from film.pictures import frames
+
+    for name in (
+        "CAMERA_MOVE_DUR",
+        "CAMERA_ZOOM_MIN",
+        "CAMERA_ZOOM_MAX",
+        "camera_state",
+        "camera_group_open",
+        "header_opacity",
+        "set_camera_zoom",
+        "minimal_header",
+    ):
+        assert getattr(ui, name) is getattr(moments, name)
+
+    kfs = [
+        (1.0, 1400.0, 380.0, 1.40),
+        (3.5, 960.0, 540.0, 1.0),
+    ]
+    # Before first keyframe: wide dead-still
+    assert ui.camera_state(0.5, kfs) == (960.0, 540.0, 1.0, False)
+    assert ui.camera_group_open(960.0, 540.0, 1.0, False) == ""
+
+    # Exact midpoint of 0.75 s symmetric cubic ease: halfway & moving
+    cx, cy, z, mv = ui.camera_state(1.375, kfs, move_dur=0.75)
+    assert mv is True
+    assert cx == pytest.approx(1180.0, abs=0.5)
+    assert cy == pytest.approx(460.0, abs=0.5)
+    assert z == pytest.approx(1.20, abs=0.005)
+    open_mv = ui.camera_group_open(cx, cy, z, mv)
+    assert 'data-camera="1"' in open_mv and 'data-camera-moving="1"' in open_mv
+
+    # Settled dead-still hold after move_dur (zero drift across hold)
+    st_a = ui.camera_state(1.80, kfs, move_dur=0.75)
+    st_b = ui.camera_state(3.40, kfs, move_dur=0.75)
+    assert st_a == (1400.0, 380.0, 1.40, False)
+    assert st_b == st_a
+    open_rest = ui.camera_group_open(*st_a)
+    assert 'data-camera="1"' in open_rest and 'data-camera-moving="0"' in open_rest
+    # Verify exact screen-center mapping: cx * z + tx == 960, cy * z + ty == 540
+    assert f"translate({960.0 - 1400.0 * 1.40:.2f},{540.0 - 380.0 * 1.40:.2f}) scale(1.4000)" in open_rest
+
+    # Pull-back completes cleanly to wide home
+    assert ui.camera_state(4.30, kfs, move_dur=0.75) == (960.0, 540.0, 1.0, False)
+
+    # Header opacity fades cleanly out once zoomed (both stateless and context-stateful)
+    assert ui.header_opacity(1.0) == 1.0
+    assert 0.0 < ui.header_opacity(1.08) < 1.0
+    assert ui.header_opacity(1.30) == 0.0
+    ui.set_camera_zoom(1.40)
+    try:
+        assert ui.header_opacity() == 0.0
+        assert ui.minimal_header("Two workers, one counter") == ""
+    finally:
+        ui.set_camera_zoom(1.0)
+    assert ui.header_opacity() == 1.0
+    assert "Two workers, one counter" in ui.minimal_header("Two workers, one counter", z=1.0)
+
+    # Sandboxed procedural scene + real resvg render of a zoomed rest shot
+    look = cast.look(story.Plan("Camera test", "Zoom cleanly.", "7 -> 8", "matte | crisp", {}, {}, ()))
+    src = '''
+from film.ui import (
+    GROUND,
+    INK_PRIMARY,
+    POSITIVE,
+    RING_DEFAULT,
+    SURFACE_1,
+    camera_group_open,
+    camera_state,
+    minimal_header,
+    odometer_slot,
+    lin,
+    surface_box,
+    svg_doc,
+    text_el,
+)
+
+CUES = ("zoom_in", "roll")
+
+def render_svg(t, cues, look):
+    kfs = [(0.5, 1360.0, 440.0, 1.40), (3.0, 960.0, 540.0, 1.0)]
+    cx, cy, z, mv = camera_state(t, kfs, move_dur=0.75)
+    parts = [
+        minimal_header("Overview title", z=z),
+        surface_box(160, 260, 420, 220, rx=10, fill=SURFACE_1, ring=RING_DEFAULT),
+        text_el(200, 360, "Left panel", 28, INK_PRIMARY),
+        surface_box(1120, 320, 480, 240, rx=10, fill=SURFACE_1, ring=RING_DEFAULT),
+        text_el(1160, 390, "Right panel", 28, INK_PRIMARY),
+        odometer_slot(1160, 480, "7", "8", lin(t, 1.40, 0.64), 48, INK_PRIMARY, POSITIVE, "cam-odo"),
+    ]
+    body = "\\n".join(p for p in parts if p)
+    cam = camera_group_open(cx, cy, z, mv)
+    if cam:
+        body = f"{cam}\\n{body}\\n</g>"
+    return svg_doc(body, ground=GROUND)
+'''
+    sc = scene.parse("camdemo", "camera demo", src, look=look)
+    for tp in (0.1, 0.85, 1.70, 3.30, 4.0):
+        ET.fromstring(scene.render_svg(sc, tp, {}, look))
+    png_out = tmp_path / "camera_zoom_rest.png"
+    frames._png(scene.render_svg(sc, 1.70, {}, look), png_out)
+    assert png_out.is_file() and png_out.stat().st_size > 1500
+
+
+def test_zoomed_rest_bounds_and_change_blindness_lint() -> None:
+    from film import scene
+
+    look = cast.look(story.Plan("Camera lint", "Zoom cleanly.", "7 -> 8", "matte | crisp", {}, {}, ()))
+
+    def _build(scene_src: str) -> lint.Seen:
+        sc = scene.parse("cam", "camera board", scene_src, look=look)
+        fig = figure.from_scene(sc)
+        plan = story.Plan(
+            "Camera lint", "Zoom cleanly.", "7 -> 8", "matte | crisp", {}, {},
+            (story.Head(1, "Zoom into right panel", (), "blank", "done"),),
+            figures={"cam": fig},
+        )
+        ch = story.parse_chapter(
+            "B Wide | F cam\n"
+            "S First we see both panels side by side.\n"
+            "> cam.cue wide @First\n"
+            "\n"
+            "B Zoom | F cam\n"
+            "S Next the camera moves in and the counter rolls.\n"
+            "> cam.cue roll @rolls\n"
+            "\n"
+            "B Return | F cam\n"
+            "S Finally we pull out to the full map.\n"
+            "> hold\n",
+            plan, 1, "", on_disk=True, text_min=stage.FLOOR,
+        )
+        sp = [
+            words.Spoken(
+                None,
+                tuple(0.28 * i for i in range(len(story.split_words(s.text)))),
+                tuple(0.28 * i + 0.22 for i in range(len(story.split_words(s.text)))),
+                _n_samples=int(2.8 * words.RATE),
+            )
+            for s in ch.sentences
+        ]
+        tl = stage.stage(ch, plan, {}, sp, look, text_min=stage.FLOOR, allow_shortfall=True)
+        return lint.Seen(plan, ch, tl, {}, 0.0, sp, words.LOCAL, text_min=stage.FLOOR)
+
+    # 1) Clean motivated zoom: camera moves strictly BEFORE `roll` fires, holds dead-still during `roll`,
+    #    left panel sits wholly outside [0..1920] when zoomed, right panel sits wholly inside, header fades out.
+    clean_src = '''
+from film import ui
+
+CUES = ("wide", "roll")
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    t_roll = cues["roll"]
+    kfs = [
+        (t_roll - 0.90, 1400.0, 440.0, 1.40),
+        (t_roll + 0.85, 960.0, 540.0, 1.0),
+    ]
+    cx, cy, z, mv = ui.camera_state(t, kfs, move_dur=0.75)
+    parts = [
+        ui.minimal_header("Two panels", z=z),
+        ui.surface_box(140, 260, 420, 220, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.text_el(180, 360, "Left panel", 28, pal.ink_primary),
+        ui.surface_box(1140, 320, 520, 240, rx=10, fill=pal.surface_1, ring=pal.ring_default),
+        ui.text_el(1180, 390, "Right panel", 28, pal.ink_primary),
+        ui.odometer_slot(1180, 490, "7", "8", ui.lin(t, t_roll, 0.64), 48, pal.ink_primary, pal.positive, "ok-odo"),
+    ]
+    body = "\\n".join(p for p in parts if p)
+    cam = ui.camera_group_open(cx, cy, z, mv)
+    if cam:
+        body = f"{cam}\\n{body}\\n</g>"
+    return ui.svg_doc(body, ground=pal.ground)
+'''
+    clean_seen = _build(clean_src)
+    assert lint.figure_craft([clean_seen]) == []
+    assert lint.attention([clean_seen]) == []
+
+    # 2) TASTE 8.4 violation: label sits cleanly inside [650..910] on wide frames,
+    #    but straddles x=0 (-90..+274) at zoomed rest -> MUST FAIL figure_craft!
+    clipped_src = clean_src.replace(
+        'ui.text_el(1180, 390, "Right panel", 28, pal.ink_primary)',
+        'ui.text_el(650, 390, "Edge clipped label", 28, pal.ink_primary)',
+    )
+    clip_findings = lint.figure_craft([_build(clipped_src)])
+    assert any("clipped active text in zoomed shot" in f["says"] for f in clip_findings), clip_findings
+
+    # 3) Change-blindness violation: camera moves WHILE odometer_slot is active -> MUST FAIL attention!
+    clash_src = clean_src.replace(
+        "(t_roll - 0.90, 1400.0, 440.0, 1.40)",
+        "(t_roll - 0.10, 1400.0, 440.0, 1.40)",
+    )
+    clash_findings = lint.attention([_build(clash_src)])
+    assert any("change-blindness violation" in f["says"] for f in clash_findings), clash_findings

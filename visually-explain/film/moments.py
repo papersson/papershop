@@ -11,9 +11,12 @@ Adapted for attention-budgeted dark-mode explainers (`TASTE 5.20`):
 """
 from __future__ import annotations
 
+import contextvars
 import math
+from collections.abc import Sequence
 from xml.sax.saxutils import escape
 
+FONT_SANS: str = "Geist, sans-serif"
 FONT_MONO: str = "Geist Mono, monospace"
 
 # Canonical explainer micro-interaction timing bounds (seconds)
@@ -24,6 +27,14 @@ TACTILE_DEFAULT_DUR: float = 0.64
 # Compact-only ceiling for `square_trace` focal chips/badges (pixels at 1920x1080)
 SQUARE_TRACE_MAX_W: float = 420.0
 SQUARE_TRACE_MAX_H: float = 160.0
+
+# Motivated camera timing & zoom band (`TASTE 6.4`, `TASTE 8.4`, `TASTE 5.21`)
+CAMERA_MOVE_DUR: float = 0.75
+CAMERA_ZOOM_MIN: float = 1.30
+CAMERA_ZOOM_MAX: float = 1.46
+_CAMERA_W: float = 1920.0
+_CAMERA_H: float = 1080.0
+_CAM_ZOOM_VAR: contextvars.ContextVar[float] = contextvars.ContextVar("film_moments_cam_zoom", default=1.0)
 
 
 def _clamp01(v: float) -> float:
@@ -418,3 +429,116 @@ def launch_packet(
         f'fill="{col}" text-anchor="middle">{escape(label)}</text>'
         f"</g>"
     )
+
+
+def camera_state(
+    t: float,
+    keyframes: Sequence[tuple[float, float, float, float]],
+    move_dur: float = CAMERA_MOVE_DUR,
+    *,
+    w: float = _CAMERA_W,
+    h: float = _CAMERA_H,
+) -> tuple[float, float, float, bool]:
+    """Motivated SVG camera state `(cx, cy, z, is_moving)` over chronological `(when, cx, cy, z)` keyframes.
+
+    Eases smoothly between wide `(w / 2, h / 2, 1.0)` and motivated focal close-ups (`1.30x–1.46x`)
+    via `ease_in_out_cubic`, then holds dead-still (`is_moving=False`) with zero drift or overshoot.
+    Schedule camera moves strictly in tactile-free quiet gaps so `data-camera-moving="1"` never
+    overlaps `data-moment-active="1"`.
+    """
+    cx, cy, z = w * 0.5, h * 0.5, 1.0
+    moving = False
+    for when, ncx, ncy, nz in keyframes:
+        if t < when:
+            break
+        dt = t - when
+        if move_dur > 0.0 and dt < move_dur:
+            u = ease_in_out_cubic(dt / move_dur)
+            cx = _lerp(cx, ncx, u)
+            cy = _lerp(cy, ncy, u)
+            z = _lerp(z, nz, u)
+            moving = True
+            break
+        cx, cy, z = float(ncx), float(ncy), float(nz)
+        moving = False
+    return cx, cy, z, moving
+
+
+def camera_group_open(
+    cx: float,
+    cy: float,
+    z: float,
+    is_moving: bool,
+    *,
+    w: float = _CAMERA_W,
+    h: float = _CAMERA_H,
+) -> str:
+    """Open an SVG camera `<g>` centered on `(cx, cy)` at zoom `z`, or return `""` at wide `1.0x`.
+
+    Emits `data-camera="1"`, `data-camera-moving="0|1"`, and `data-camera-zoom="..."` for
+    deterministic `TASTE 8.4` zoomed-rest bounds and change-blindness lint verification.
+    """
+    if abs(z - 1.0) < 0.0005 and abs(cx - w * 0.5) < 0.05 and abs(cy - h * 0.5) < 0.05:
+        return ""
+    tx = w * 0.5 - cx * z
+    ty = h * 0.5 - cy * z
+    mv = "1" if is_moving else "0"
+    return (
+        f'<g data-camera="1" data-camera-moving="{mv}" data-camera-zoom="{z:.3f}" '
+        f'transform="translate({_fmt(tx)},{_fmt(ty)}) scale({z:.4f})">'
+    )
+
+
+def set_camera_zoom(z: float) -> None:
+    """Record the active camera zoom factor in the current context for zero-arg `header_opacity()`."""
+    _CAM_ZOOM_VAR.set(float(z))
+
+
+def header_opacity(
+    z: float | None = None,
+    *,
+    fade_start: float = 1.01,
+    fade_span: float = 0.14,
+) -> float:
+    """Return `1.0` at wide `1.0x` and fade smoothly to `0.0` once zoomed (`z > 1.01`).
+
+    Pass `z` explicitly for pure stateless calls, or omit `z` after `set_camera_zoom(z)`.
+    """
+    zoom = _CAM_ZOOM_VAR.get() if z is None else float(z)
+    if zoom <= fade_start:
+        return 1.0
+    if fade_span <= 0.0:
+        return 0.0
+    return _clamp01(1.0 - (zoom - fade_start) / fade_span)
+
+
+def minimal_header(
+    title: str,
+    *,
+    z: float | None = None,
+    y_title: float = 108.0,
+    y_rule: float = 140.0,
+    show_rule: bool = True,
+    ink: str = "#EDEDEF",
+    hairline: str = "rgba(255,255,255,0.08)",
+    x: float = 140.0,
+    x_end: float = 1780.0,
+    size: float = 30.0,
+) -> str:
+    """Zoom-aware scene header + 1px hairline that fades cleanly out during close-up zooms."""
+    hop = header_opacity(z)
+    if hop <= 0.01:
+        return ""
+    tracking = -size * 0.018 if size >= 28.0 else (-size * 0.010 if size >= 22.0 else 0.0)
+    ls = f' letter-spacing="{_fmt(tracking)}"' if abs(tracking) > 0.05 else ""
+    op = f' opacity="{hop:.3f}"' if hop < 0.999 else ""
+    out = [
+        f'<text x="{_fmt(x)}" y="{_fmt(y_title)}" text-anchor="start" font-family="{_esc_attr(FONT_SANS)}" '
+        f'font-size="{_fmt(size)}" font-weight="600" fill="{_esc_attr(ink)}"{op}{ls}>{escape(title)}</text>'
+    ]
+    if show_rule:
+        out.append(
+            f'<line x1="{_fmt(x)}" y1="{_fmt(y_rule)}" x2="{_fmt(x_end)}" y2="{_fmt(y_rule)}" '
+            f'stroke="{_esc_attr(hairline)}" stroke-width="1" opacity="{hop:.3f}"/>'
+        )
+    return "\n".join(out)

@@ -288,6 +288,16 @@ also = ["plan"]
 where = "`story.DEPTH_SPECS`, `story.minutes_for_depth`, and `story.estimate_concept_budget` compute concept-driven runtimes (wired into `--depth quick|mechanism|deep` with `--minutes` as an optional ceiling). Test: `test_frontier_craft.py::test_depth_and_concept_budget_runtime_sizing`."
 say = "Size runtime to intrinsic conceptual load (~1.5–2.2 min per distinct mechanism): keep a single-mechanism topic tight (3–4 min, no invented detours), and use deep depth or a two-part split when more than 3 heavy mechanisms compete."
 
+[[rule]]
+id = "4.7"
+principle = "Let it breathe"
+rule = "Mid-film return-to-map recap bridges and whole-machine closing beat: for multi-mechanism or multi-cure films, insert short spoken and visual recap bridges between major sections that return to ONE shared progressive map (checking off completed mechanisms with a single `stroke_check`, zero early spoilers on upcoming slots, and a clear pivot to the next mechanism); on the closing beat (`TASTE 4.4`), return to the actual whole-machine schematic resolving the mechanism visually rather than ending on a bare text bullet slide (19 Dec 2026)."
+home = "plan"
+also = ["chapter"]
+[rule.say]
+plan = "In multi-mechanism films, place short mid-film recap bridges between major sections on one shared progressive map (marking each covered mechanism with zero early spoilers on upcoming slots) and end on the real whole-machine diagram resolving the mechanism rather than a bare text summary slide."
+chapter = "When bridging between major mechanisms, return to the shared progressive map, check off only the completed slot with one crisp mark (keeping upcoming slots unspoiled), pivot to the next mechanism, and end the film on the resolved whole-machine diagram rather than a text bullet slide."
+
 # 5. The picture is the explanation
 
 [[rule]]
@@ -458,6 +468,18 @@ where = "`moments.lin`, `moments.odometer_slot`, `moments.mechanical_padlock`, `
 [rule.say]
 chapter = "Fire at most one hero tactile mutation per spoken beat (an odometer roll, mechanical padlock, stroke glyph, or status pill morph) over 0.60–0.75 s while secondary badges settle calmly without competing shifts."
 figure = "Drive tactile SVG primitives (`odometer_slot`, `mechanical_padlock`, `stroke_check`, `stroke_cross`, `morph_status_pill`) with linear progress `ui.lin(t, t0, 0.64)` over 0.60–0.75 s (never double-eased), fire one hero mutation per beat, keep `square_trace` strictly on compact chips (`<= 420x160 px`), and hold completely still after settling."
+
+[[rule]]
+id = "5.21"
+principle = "The picture is the explanation"
+rule = "Motivated SVG camera zoom-ins with change-blindness and zoomed-rest bounds guards: open wide (`1.0x`) so the viewer maps the whole machine first (`TASTE 6.4`), ease smoothly (`0.75 s` `ease_in_out_cubic`) into focal close-ups (`1.30x–1.46x`) via `camera_state` and `camera_group_open` strictly in tactile-free gaps, fade top page titles cleanly out when zoomed (`header_opacity(z)`), hold still while tactile primitives fire (zero simultaneous camera motion and active tactile moment), and keep every active label wholly inside or wholly outside the 1920x1080 frame at zoomed rest (`TASTE 8.4`) (19 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["chapter", "figure"]
+where = "`moments.camera_state`, `moments.camera_group_open`, `moments.header_opacity`, `moments.set_camera_zoom`, and `moments.minimal_header` (re-exported by `ui.py`) drive motivated close-ups; `lint.figure_craft` enforces `TASTE 8.4` zoomed-rest bounds with full affine transform composition and `lint.attention` enforces zero change-blindness overlap (`data-camera-moving=\"1\"` with `data-moment-active=\"1\"`). Tests: `test_frontier_craft.py::test_motivated_camera_primitives_and_header_fade`, `test_frontier_craft.py::test_zoomed_rest_bounds_and_change_blindness_lint`."
+[rule.say]
+chapter = "Open wide so the viewer maps the whole diagram first, zoom into a tight focal view only during calm gaps between tactile beats, hold still while detail animations land, and return wide for recaps and verdicts."
+figure = "Use `ui.camera_state` and `ui.camera_group_open` for motivated `1.30x–1.46x` focal zooms (`0.75 s` `ease_in_out_cubic`), fade top headers out via `ui.header_opacity(z)` or `ui.minimal_header`, never overlap camera travel with an active tactile primitive, and keep every active label wholly inside or wholly outside the 1920x1080 frame when settled zoomed."
 
 # 6. Real and concrete, in the order a mind needs
 
