@@ -145,12 +145,17 @@ def _browser_session(chromium: str, url: str, width: int = 1440, height: int = 9
 
 def _wait_for(cdp: CDPClient, js_expr: str, timeout: float = 8.0) -> object:
     deadline = time.monotonic() + timeout
+    last_err: Exception | None = None
     while time.monotonic() < deadline:
-        val = cdp.eval(js_expr)
-        if val:
-            return val
+        try:
+            val = cdp.eval(js_expr)
+            if val:
+                return val
+            last_err = None
+        except RuntimeError as exc:
+            last_err = exc
         time.sleep(0.08)
-    raise AssertionError(f"Timed out waiting for: {js_expr}")
+    raise AssertionError(f"Timed out waiting for: {js_expr} (last error: {last_err})")
 
 
 def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
@@ -200,7 +205,7 @@ def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
             rail_before = cdp.eval(
                 "(() => { const r = document.getElementById('rail').getBoundingClientRect(); return {w: Math.round(r.width), x: Math.round(r.x), vis: getComputedStyle(document.getElementById('rail')).visibility}; })()"
             )
-            assert rail_before["w"] == 384
+            assert rail_before["w"] == 396
             assert rail_before["vis"] == "visible"
 
             # Play via Space, check rail unchanged, pause via Space
@@ -244,8 +249,8 @@ def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
             # Turn compare off before drawing
             cdp.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'b', bubbles: true}))")
 
-            # Freehand drawing on paused frame + posting a note
-            cdp.eval("document.getElementById('tool-freehand').click()")
+            # Freehand + arrow drawing on paused frame, undo/redo, + posting a note
+            cdp.eval("document.getElementById('draw-tray-toggle').click()")
             cdp.eval(
                 """(() => {
                     const c = document.getElementById('draw-canvas');
@@ -258,6 +263,8 @@ def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
                     c.dispatchEvent(new PointerEvent('pointerup', {clientX: r.left + r.width * pts[pts.length - 1][0], clientY: r.top + r.height * pts[pts.length - 1][1], pointerId: 2, bubbles: true}));
                 })()"""
             )
+            cdp.eval("document.getElementById('draw-undo-btn').click()")
+            cdp.eval("document.getElementById('draw-redo-btn').click()")
             cdp.eval("document.getElementById('note-input').value = 'Hold this frame a little longer.'")
             cdp.eval("document.getElementById('post-note-btn').click()")
             _wait_for(cdp, "document.querySelectorAll('.note-card').length === 1")
@@ -266,6 +273,12 @@ def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
             drawings = list((rich / "cutroom" / "drawings").glob("*.png"))
             assert len(drawings) == 1
             assert drawings[0].read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+            # Custom status popover & theme toggle work cleanly
+            cdp.eval("document.getElementById('theme-toggle-room').click()")
+            assert cdp.eval("document.documentElement.getAttribute('data-theme')") == "light"
+            cdp.eval("document.getElementById('theme-toggle-room').click()")
+            assert cdp.eval("document.documentElement.getAttribute('data-theme')") == "dark"
 
             # Decisions tab: pick b+c merge with guidance
             cdp.eval("document.getElementById('tab-btn-decisions').click()")
@@ -316,7 +329,7 @@ def test_cutroom_desktop_and_mobile_e2e(tmp_path: Path, chromium: str) -> None:
 
         # 2. Mobile (390x844) layout verification: zero horizontal overflow
         with _browser_session(chromium, f"{base}/film/mvcc-demo", width=390, height=844) as cdp:
-            _wait_for(cdp, "!document.getElementById('room-view').classList.contains('hidden')")
+            _wait_for(cdp, "document.getElementById('room-view')?.classList.contains('hidden') === false")
             time.sleep(0.2)
             overflow = int(cdp.eval("document.documentElement.scrollWidth - window.innerWidth"))
             assert overflow <= 1, f"Mobile horizontal overflow: {overflow}px"

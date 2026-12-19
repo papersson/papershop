@@ -292,6 +292,24 @@ def test_http_api_range_streaming_annotations_and_handoff(tmp_path: Path) -> Non
                         "w": 0.2,
                         "h": 0.25,
                     },
+                    {
+                        "kind": "arrow",
+                        "color": "#F97316",
+                        "width": 0.004,
+                        "x1": 0.15,
+                        "y1": 0.8,
+                        "x2": 0.42,
+                        "y2": 0.52,
+                    },
+                    {
+                        "kind": "line",
+                        "color": "#F4F4F5",
+                        "width": 0.004,
+                        "x1": 0.1,
+                        "y1": 0.15,
+                        "x2": 0.35,
+                        "y2": 0.15,
+                    },
                 ],
             },
         )
@@ -302,6 +320,13 @@ def test_http_api_range_streaming_annotations_and_handoff(tmp_path: Path) -> Non
         drawing_file = film_dir / drawing_rel
         assert drawing_file.is_file()
         assert drawing_file.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        # 5b. Scrubber sprite sheet endpoint returns real image bytes
+        with urllib.request.urlopen(f"{base}/thumb/mvcc-test/sprite?version=2", timeout=15) as sp_resp:
+            assert sp_resp.status == 200
+            sp_bytes = sp_resp.read()
+            assert len(sp_bytes) > 500
+            assert sp_bytes[:2] == b"\xff\xd8" or sp_bytes[:8] == b"\x89PNG\r\n\x1a\n"
 
         # 6. Optimistic concurrency rejects stale revision
         stale_code, _ = _http_json(
@@ -373,6 +398,17 @@ def test_http_api_range_streaming_annotations_and_handoff(tmp_path: Path) -> Non
         assert "captions" in kinds
         assert "walkthrough" in kinds
         assert kinds.count("thumbnail") == 3
+
+        # 11. Delivery ZIP bundles master MP4, SRT, walkthrough, and 3 hero PNGs
+        import io, zipfile
+        with urllib.request.urlopen(f"{base}/api/films/mvcc-test/delivery.zip", timeout=15) as zresp:
+            assert zresp.status == 200
+            with zipfile.ZipFile(io.BytesIO(zresp.read()), "r") as zf:
+                names = set(zf.namelist())
+                assert "mvcc-test-60fps.mp4" in names
+                assert "mvcc-test.srt" in names
+                assert "walkthrough.html" in names
+                assert len([n for n in names if n.startswith("thumbnails/")]) == 3
     finally:
         server.shutdown()
         server.server_close()

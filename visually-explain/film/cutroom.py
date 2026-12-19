@@ -34,6 +34,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+import zipfile
 import zlib
 from typing import Literal, TypeAlias, override
 
@@ -148,7 +149,29 @@ class BoxRegion:
     h: float
 
 
-AnnotationShape: TypeAlias = FreehandStroke | BoxRegion
+@dataclass(frozen=True)
+class LineShape:
+    kind: Literal["line"]
+    color: str
+    width: float
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+@dataclass(frozen=True)
+class ArrowShape:
+    kind: Literal["arrow"]
+    color: str
+    width: float
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+AnnotationShape: TypeAlias = FreehandStroke | BoxRegion | LineShape | ArrowShape
 
 
 @dataclass(frozen=True)
@@ -417,6 +440,16 @@ def parse_shape(raw: object, ctx: str = "shape") -> AnnotationShape:
         if w <= 0.001 or h <= 0.001:
             raise CutroomError(f"{ctx}: box width and height must be positive")
         return BoxRegion(kind="box", color=color, width=width, x=x, y=y, w=min(w, 1.0 - x), h=min(h, 1.0 - y))
+    if kind in ("line", "arrow"):
+        x1 = _clamp01(_as_float(obj.get("x1"), f"{ctx}.x1"))
+        y1 = _clamp01(_as_float(obj.get("y1"), f"{ctx}.y1"))
+        x2 = _clamp01(_as_float(obj.get("x2"), f"{ctx}.x2"))
+        y2 = _clamp01(_as_float(obj.get("y2"), f"{ctx}.y2"))
+        if math.hypot(x2 - x1, y2 - y1) <= 0.002:
+            raise CutroomError(f"{ctx}: {kind} length must be positive")
+        if kind == "arrow":
+            return ArrowShape(kind="arrow", color=color, width=width, x1=x1, y1=y1, x2=x2, y2=y2)
+        return LineShape(kind="line", color=color, width=width, x1=x1, y1=y1, x2=x2, y2=y2)
     raise CutroomError(f"{ctx}.kind: unsupported shape kind {kind!r}")
 
 
@@ -428,14 +461,24 @@ def shape_to_dict(shape: AnnotationShape) -> dict[str, object]:
             "width": round(shape.width, 5),
             "points": [[round(x, 5), round(y, 5)] for x, y in shape.points],
         }
+    if isinstance(shape, BoxRegion):
+        return {
+            "kind": "box",
+            "color": shape.color,
+            "width": round(shape.width, 5),
+            "x": round(shape.x, 5),
+            "y": round(shape.y, 5),
+            "w": round(shape.w, 5),
+            "h": round(shape.h, 5),
+        }
     return {
-        "kind": "box",
+        "kind": shape.kind,
         "color": shape.color,
         "width": round(shape.width, 5),
-        "x": round(shape.x, 5),
-        "y": round(shape.y, 5),
-        "w": round(shape.w, 5),
-        "h": round(shape.h, 5),
+        "x1": round(shape.x1, 5),
+        "y1": round(shape.y1, 5),
+        "x2": round(shape.x2, 5),
+        "y2": round(shape.y2, 5),
     }
 
 
@@ -1168,7 +1211,7 @@ def _rasterize_shapes_on_rgb(
             pts = [(px * w, py * h) for px, py in shape.points]
             for (ax, ay), (bx, by) in zip(pts, pts[1:]):
                 _draw_segment_aa(canvas, ax, ay, bx, by, radius, col)
-        else:
+        elif isinstance(shape, BoxRegion):
             x0 = shape.x * w
             y0 = shape.y * h
             x1 = (shape.x + shape.w) * w
@@ -1185,6 +1228,19 @@ def _rasterize_shapes_on_rgb(
             _draw_segment_aa(canvas, x1, y0, x1, y1, radius, col)
             _draw_segment_aa(canvas, x1, y1, x0, y1, radius, col)
             _draw_segment_aa(canvas, x0, y1, x0, y0, radius, col)
+        else:
+            ax = shape.x1 * w
+            ay = shape.y1 * h
+            bx = shape.x2 * w
+            by = shape.y2 * h
+            _draw_segment_aa(canvas, ax, ay, bx, by, radius, col)
+            if isinstance(shape, ArrowShape):
+                angle = math.atan2(by - ay, bx - ax)
+                head_len = max(14.0, min(32.0, math.hypot(bx - ax, by - ay) * 0.28))
+                for spread in (2.55, -2.55):
+                    hx = bx + math.cos(angle + spread) * head_len
+                    hy = by + math.sin(angle + spread) * head_len
+                    _draw_segment_aa(canvas, bx, by, hx, hy, radius, col)
     return np.clip(canvas, 0.0, 255.0).astype(np.uint8)
 
 
@@ -2005,6 +2061,96 @@ def ensure_thumbnail(film: DiscoveredFilm, kind: str) -> Path:
     return target
 
 
+SPRITE_COLS: int = 10
+SPRITE_ROWS: int = 5
+SPRITE_CELL_W: int = 160
+SPRITE_CELL_H: int = 90
+
+
+def ensure_scrubber_sprite(film: DiscoveredFilm, version: FilmVersion) -> Path:
+    """Generate and cache a 10x5 (50-frame) 160x90 JPEG sprite sheet for 60fps hover scrubbing."""
+    thumbs_dir = film.root / "cutroom" / "thumbs"
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    target = thumbs_dir / f"sprite_v{version.version}.jpg"
+    if target.is_file() and target.stat().st_mtime >= version.mtime and target.stat().st_size > 0:
+        return target
+
+    count = SPRITE_COLS * SPRITE_ROWS
+    dur = max(0.5, version.duration_s)
+    sample_fps = count / dur
+    vf = (
+        f"fps={sample_fps:.6f},"
+        f"scale={SPRITE_CELL_W}:{SPRITE_CELL_H}:force_original_aspect_ratio=decrease,"
+        f"pad={SPRITE_CELL_W}:{SPRITE_CELL_H}:(ow-iw)/2:(oh-ih)/2:color=#050507,"
+        f"tile={SPRITE_COLS}x{SPRITE_ROWS}"
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=".sprite-", suffix=".jpg", dir=str(thumbs_dir))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(version.abs_path),
+                "-vf",
+                vf,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "5",
+                str(tmp_path),
+            ],
+            capture_output=True,
+            timeout=MEDIA_TIMEOUT_S,
+            check=False,
+        )
+        if res.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
+            os.replace(tmp_path, target)
+            return target
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    # Fallback single-frame dark placeholder
+    placeholder = np.full((SPRITE_CELL_H * SPRITE_ROWS, SPRITE_CELL_W * SPRITE_COLS, 3), 18, dtype=np.uint8)
+    fallback_png = target.with_suffix(".png")
+    atomic_write_bytes(fallback_png, _encode_png_rgb(placeholder))
+    return fallback_png
+
+
+def ensure_delivery_zip(film: DiscoveredFilm) -> Path:
+    """Build and cache the Approved delivery ZIP (master MP4, .srt, walkthrough, 3 hero PNGs)."""
+    latest = film.versions[-1]
+    out_dir = film.root / "cutroom"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"{film.slug}-v{latest.version}-delivery.zip"
+    if target.is_file() and target.stat().st_mtime >= latest.mtime and target.stat().st_size > 0:
+        return target
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".delivery-", suffix=".zip", dir=str(out_dir))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(tmp_path, "w") as zf:
+            zf.write(latest.abs_path, arcname=latest.abs_path.name, compress_type=zipfile.ZIP_STORED)
+            if film.srt_path is not None and film.srt_path.is_file():
+                zf.write(film.srt_path, arcname=film.srt_path.name, compress_type=zipfile.ZIP_DEFLATED)
+            if film.walkthrough_path is not None and film.walkthrough_path.is_file():
+                zf.write(film.walkthrough_path, arcname=film.walkthrough_path.name, compress_type=zipfile.ZIP_DEFLATED)
+            for kind in ("hero-1", "hero-2", "hero-3"):
+                thumb = ensure_thumbnail(film, kind)
+                if thumb.is_file():
+                    zf.write(thumb, arcname=f"thumbnails/{film.slug}-{kind}.png", compress_type=zipfile.ZIP_STORED)
+        os.replace(tmp_path, target)
+        return target
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def build_delivery_assets(film: DiscoveredFilm, *, static_prefix: str | None = None) -> list[dict[str, object]]:
     """Build the Approved delivery package (master MP4, .srt, walkthrough.html, 3 hero PNGs)."""
     latest = film.versions[-1]
@@ -2199,6 +2345,16 @@ def build_film_room_payload(
         },
         "state": state_to_dict(state, slug=None if static_mode else film.slug),
         "delivery": delivery,
+        "delivery_zip_url": None if static_mode else f"/api/films/{slug_q}/delivery.zip",
+        "sprite": None if static_mode else {
+            "url": f"/thumb/{slug_q}/sprite?version={selected.version}",
+            "cols": SPRITE_COLS,
+            "rows": SPRITE_ROWS,
+            "count": SPRITE_COLS * SPRITE_ROWS,
+            "frame_w": SPRITE_CELL_W,
+            "frame_h": SPRITE_CELL_H,
+            "duration_s": selected.duration_s,
+        },
         "his_notes_exists": (film.root / "his-notes.md").is_file(),
     }
 
@@ -2507,6 +2663,27 @@ class CutroomHandler(BaseHTTPRequestHandler):
                     build_film_room_payload(film, version_num=ver_num, compare_from=cmp_num),
                 )
                 return
+            if len(parts) == 2 and parts[1] == "delivery.zip":
+                film = app.get_film(parts[0])
+                zip_path = ensure_delivery_zip(film)
+                stat = zip_path.stat()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(stat.st_size))
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{zip_path.name}"',
+                )
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                if self.command != "HEAD":
+                    with zip_path.open("rb") as fh:
+                        while True:
+                            buf = fh.read(256 * 1024)
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+                return
             if len(parts) == 2 and parts[1] == "diff":
                 film = app.get_film(parts[0])
                 from_vals = query.get("from", [])
@@ -2558,6 +2735,14 @@ class CutroomHandler(BaseHTTPRequestHandler):
             if len(parts) != 2:
                 raise CutroomError("Invalid thumbnail route", status=404)
             film = app.get_film(parts[0])
+            if parts[1] == "sprite":
+                ver_vals = query.get("version", [])
+                ver_q = ver_vals[0] if len(ver_vals) > 0 else None
+                ver_num = int(ver_q) if (ver_q is not None and ver_q.isdigit()) else film.versions[-1].version
+                ver_obj = next((v for v in film.versions if v.version == ver_num), film.versions[-1])
+                sprite = ensure_scrubber_sprite(film, ver_obj)
+                self._serve_file_with_ranges(sprite, cache_control="public, max-age=3600")
+                return
             thumb = ensure_thumbnail(film, parts[1])
             self._serve_file_with_ranges(thumb, cache_control="no-cache")
             return
