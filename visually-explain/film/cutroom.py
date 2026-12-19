@@ -2424,6 +2424,7 @@ def build_film_room_payload(
 class CutroomServer(ThreadingHTTPServer):
     allow_reuse_address: bool = True
     daemon_threads: bool = True
+    request_queue_size: int = 128
 
     def __init__(
         self,
