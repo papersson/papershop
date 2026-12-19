@@ -10,7 +10,7 @@
  *             states: { name: { x, y, s, o, cls: [class] } }, start?: name, ch?: [chapters],
  *             from?: [dx, dy], context?: true }
  *   click:  { chapter, caption, object, state, part?: selector, underline?: true,
- *             aside?: { id: state }, settle?: ms, sound?: kind,
+ *             aside?: { id: state }, settle?: ms, sound?: kind, emphasis?: 'subtle' | 'normal' | 'strong',
  *             predict?: true (the one click whose caption may ask the reader to guess first),
  *             on?: word (in the film, the change fires as the caption types this word, not after the line) }
  *        or { chapter, caption?, clear: true, keep?: [ids] }
@@ -71,6 +71,111 @@
     query.has('film') ? 'film' : 'live';
   const errors = [];
   let called = false;
+
+  // Zero-asset layered Web Audio cue engine for interactive live mode (ruido-inspired:
+  // subtle/normal/strong emphasis rearranges layers + seeded micro-variation; M toggles mute).
+  const liveSound = (() => {
+    let ctx = null, noiseBuf = null, enabled = true;
+    const counts = Object.create(null);
+    try { if (localStorage.getItem('walk_sound') === 'off') enabled = false; } catch (_) {}
+    function ensure() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!ctx) ctx = new AC();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      if (!noiseBuf && ctx) {
+        const len = Math.floor(ctx.sampleRate * 0.25);
+        noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = noiseBuf.getChannelData(0);
+        let s = 2463534242;
+        for (let i = 0; i < len; i++) {
+          s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+          ch[i] = ((s >>> 0) / 4294967295) * 2 - 1;
+        }
+      }
+      return ctx;
+    }
+    function jitter(cue) {
+      const n = (counts[cue] = (counts[cue] || 0) + 1);
+      let h = 2166136261 ^ n;
+      for (let i = 0; i < cue.length; i++) h = Math.imul(h ^ cue.charCodeAt(i), 16777619);
+      return { pitch: 0.985 + (((h >>> 0) % 1000) / 1000) * 0.03, gain: 0.88 + ((((h >>> 10) >>> 0) % 1000) / 1000) * 0.24 };
+    }
+    function noise(c, t, freq, q, decay, peak, ftype, freqEnd) {
+      if (!noiseBuf) return;
+      const src = c.createBufferSource();
+      src.buffer = noiseBuf;
+      const flt = c.createBiquadFilter();
+      flt.type = ftype || 'bandpass';
+      flt.frequency.setValueAtTime(freq, t);
+      if (freqEnd) flt.frequency.exponentialRampToValueAtTime(freqEnd, t + decay);
+      flt.Q.setValueAtTime(q, t);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+      src.connect(flt).connect(g).connect(c.destination);
+      src.start(t); src.stop(t + decay + 0.02);
+    }
+    function tone(c, t, f0, f1, glide, decay, peak, wave) {
+      const osc = c.createOscillator();
+      osc.type = wave || 'sine';
+      osc.frequency.setValueAtTime(f0, t);
+      if (f1 && glide > 0) osc.frequency.exponentialRampToValueAtTime(f1, t + glide);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+      osc.connect(g).connect(c.destination);
+      osc.start(t); osc.stop(t + decay + 0.02);
+    }
+    function play(kind, emphasis) {
+      if (!enabled || !kind || kind === 'none') return;
+      const c = ensure();
+      if (!c) return;
+      const em = emphasis || 'normal';
+      const rank = em === 'strong' ? 2 : em === 'normal' ? 1 : 0;
+      const j = jitter(kind);
+      const t = c.currentTime + 0.003, p = j.pitch, gl = j.gain;
+      if (kind === 'tap') {
+        noise(c, t, 2600 * p, 2.2, 0.011, 0.026 * gl, 'highpass');
+        if (rank >= 1) tone(c, t, 420 * p, 190 * p, 0.026, 0.042, 0.036 * gl, 'triangle');
+        if (rank >= 2) tone(c, t, 145 * p, 72 * p, 0.045, 0.072, 0.048 * gl, 'sine');
+      } else if (kind === 'tick') {
+        noise(c, t, 1500 * p, 2.6, 0.012, 0.026 * gl, 'bandpass');
+        tone(c, t, 600 * p, 380 * p, 0.022, 0.038, 0.030 * gl, 'sine');
+        if (rank >= 1) noise(c, t, 3100 * p, 1.8, 0.008, 0.020 * gl, 'highpass');
+        if (rank >= 2) tone(c, t, 220 * p, 140 * p, 0.036, 0.068, 0.038 * gl, 'sine');
+      } else if (kind === 'glide') {
+        noise(c, t, 880 * p, 2.2, 0.11, 0.018 * gl, 'bandpass', 1650 * p);
+        if (rank >= 1) tone(c, t, 320 * p, 440 * p, 0.08, 0.09, 0.016 * gl, 'sine');
+      } else if (kind === 'wipe') {
+        noise(c, t, 1800 * p, 1.8, 0.095, 0.020 * gl, 'bandpass', 580 * p);
+      } else if (kind === 'turn') {
+        noise(c, t, 1200 * p, 1.5, 0.045, 0.016 * gl, 'bandpass', 620 * p);
+        tone(c, t, 196 * p, 196 * p, 0, 0.14, 0.032 * gl, 'sine');
+        if (rank >= 1) tone(c, t + 0.024, 293.66 * p, 293.66 * p, 0, 0.15, 0.026 * gl, 'sine');
+      } else if (kind === 'yes') {
+        noise(c, t, 2400 * p, 2.0, 0.009, 0.018 * gl, 'bandpass');
+        tone(c, t, 523.25 * p, 523.25 * p, 0, 0.095, 0.030 * gl, 'sine');
+        if (rank >= 1) tone(c, t + 0.045, 659.25 * p, 659.25 * p, 0, 0.12, 0.032 * gl, 'sine');
+        if (rank >= 2) tone(c, t + 0.088, 783.99 * p, 783.99 * p, 0, 0.15, 0.034 * gl, 'sine');
+      } else if (kind === 'no') {
+        noise(c, t, 700 * p, 1.8, 0.022, 0.026 * gl, 'bandpass');
+        tone(c, t, 280 * p, 195 * p, 0.055, 0.095, 0.038 * gl, 'triangle');
+        if (rank >= 2) tone(c, t, 125 * p, 92 * p, 0.06, 0.11, 0.042 * gl, 'sine');
+      } else if (kind === 'underline') {
+        noise(c, t, 2400 * p, 2.4, 0.032, 0.014 * gl, 'bandpass');
+      }
+    }
+    function toggle() {
+      enabled = !enabled;
+      try { localStorage.setItem('walk_sound', enabled ? 'on' : 'off'); } catch (_) {}
+      if (enabled) play('tap', 'subtle');
+      return enabled;
+    }
+    return { play, toggle, muted: () => !enabled };
+  })();
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const fmt = s => String(s == null ? '' : s).split('`').map((part, i) => i % 2 ? '<code>' + esc(part) + '</code>' : esc(part)).join('');
@@ -581,12 +686,32 @@
       void stage.offsetHeight;
       if (!alwaysStill()) root.classList.remove('w-still');
     }
+    function liveCue(p, from) {
+      if (mode !== 'live' || p <= 0) return;
+      const f = frames[p], prev = frames[from], c = f.click || {};
+      if (p < from) { liveSound.play('tap', 'subtle'); return; }
+      const turn = prev && prev.chapter !== f.chapter;
+      let kind = c.sound || null;
+      let emphasis = c.emphasis || (turn ? 'strong' : 'normal');
+      if (!kind) {
+        if (c.card) { kind = 'turn'; emphasis = c.emphasis || 'normal'; }
+        else if (c.clear) kind = 'wipe';
+        else if (f.subject && els[f.subject] && els[f.subject].classList.contains('is-yes')) { kind = 'yes'; emphasis = c.emphasis || 'strong'; }
+        else if (f.subject && els[f.subject] && els[f.subject].classList.contains('is-no')) { kind = 'no'; emphasis = c.emphasis || 'strong'; }
+        else if (f.travelled && prev && prev.objects[f.subject] && prev.objects[f.subject].o > 0) kind = 'glide';
+        else if (prev && f.subject && prev.objects[f.subject] && prev.objects[f.subject].o === 0) kind = 'tick';
+        else kind = 'tap';
+      }
+      if (turn && kind !== 'turn' && from > 0) liveSound.play('turn', 'subtle');
+      liveSound.play(kind, emphasis);
+    }
     function go(p) {
       p = Math.max(first, Math.min(N, p));
       if (p === pos) return;
       const from = pos;
       pos = p;
       if (Math.abs(p - from) === 1 && !alwaysStill()) show(p, from, true); else jump(p);
+      liveCue(p, from);
       history.replaceState(null, '', '#' + p);
     }
     const fromHash = () => { const n = parseInt(location.hash.slice(1), 10); return Number.isFinite(n) ? n : first; };
@@ -627,6 +752,7 @@
       else if (k === 'ArrowLeft' || k === 'ArrowUp' || k === 'PageUp' || (k === ' ' && e.shiftKey)) go(pos - 1);
       else if (k === 'Home') go(first);
       else if (k === 'End') go(N);
+      else if (k === 'm' || k === 'M') liveSound.toggle();
       else return;
       e.preventDefault();
     });
@@ -960,5 +1086,5 @@
     };
   };
 
-  window.Stage = { page, piece: (name, render) => { pieces[name] = render; }, slot, fmt, esc, W, H };
+  window.Stage = { page, piece: (name, render) => { pieces[name] = render; }, slot, fmt, esc, sound: liveSound, W, H };
 })();

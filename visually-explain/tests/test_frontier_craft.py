@@ -1887,3 +1887,83 @@ def render_svg(t, cues, look):
     )
     clash_findings = lint.attention([_build(clash_src)])
     assert any("change-blindness violation" in f["says"] for f in clash_findings), clash_findings
+
+
+def test_contact_sound_seeded_variation_and_emphasis_tiers() -> None:
+    from film import scene, sound, walkthrough
+
+    # 1) Seeded deterministic micro-variation: reproducible per (kind, index), distinct across indices
+    v0_a = sound.contact_variation("lock", 0)
+    v0_b = sound.contact_variation("lock", 0)
+    v1 = sound.contact_variation("lock", 1)
+    assert v0_a == v0_b
+    assert v0_a != v1
+    assert 0.985 <= v0_a[0] <= 1.015
+    assert 0.85 <= v0_a[1] <= 1.16
+
+    # 2) Emphasis tiers rearrange recorded CC0 layers (subtle < normal < strong energy/low-end; zero clipping)
+    sub, _ = sound.render_contact("lock", emphasis="subtle", index=0)
+    norm, _ = sound.render_contact("lock", emphasis="normal", index=0)
+    strong, _ = sound.render_contact("lock", emphasis="strong", index=0)
+    assert float(np.abs(strong).max()) <= 0.92 + 1e-6
+    assert sound.active_window_rms(sub) < sound.active_window_rms(norm) < sound.active_window_rms(strong)
+    # Strong emphasis adds real low-frequency (<260 Hz) recorded body energy vs subtle
+    def _low_energy(x: np.ndarray) -> float:
+        freqs = np.fft.rfftfreq(len(x), 1.0 / sound.RATE)
+        spec = np.abs(np.fft.rfft(x)) ** 2
+        return float(spec[freqs < 260.0].sum()) / max(1, len(x))
+    assert _low_energy(strong) > _low_energy(sub) * 2.0
+
+    # 3) parse_contact_kind + scene.sounds() tuple & suffixed emphasis + figure data-sound="lock:strong"
+    assert sound.parse_contact_kind("lock") == ("lock", "normal")
+    assert sound.parse_contact_kind("lock:strong") == ("lock", "strong")
+    assert sound.parse_contact_kind("click:subtle") == ("click", "subtle")
+    with pytest.raises(ValueError):
+        sound.parse_contact_kind("lock:mega")
+
+    look = cast.look(story.Plan("Sound test", "r", "1", "matte | crisp", {}, {}, ()))
+    src = '''
+from film import ui
+def render_svg(t, cues, look):
+    return ui.svg_doc(ui.surface_box(200, 200, 400, 200))
+def contact_sounds(cues):
+    return {
+        "locks": [(1.0, "subtle"), (2.5, "strong")],
+        "clicks": [0.5, (1.5, "subtle")],
+        "stamps_strong": [3.0],
+    }
+'''
+    sc = scene.parse("snd", "sound test", src, look=look)
+    keys, enters, clicks, contacts = scene.sounds(sc, {}, look)
+    assert keys == () and enters == ()
+    assert clicks == (0.5,)
+    assert contacts == (("lock:subtle", 1.0), ("click:subtle", 1.5), ("lock:strong", 2.5), ("stamp:strong", 3.0))
+
+    svg_emph = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
+        '<rect id="gate" x="200" y="200" width="300" height="200" fill="surface" stroke="ring" data-sound="lock:strong"/>'
+        "</svg>"
+    )
+    fig = figure.parse("gatefig", "a lock gate", svg_emph, look)
+    assert fig.sounds == {"gate": "lock:strong"}
+
+    # 4) Walkthrough HTML ships zero-asset layered Web Audio synth + Sound toggle
+    deck = walkthrough.WalkthroughDeck(
+        title="Sound check",
+        granularity="sentence",
+        theme="night",
+        look_name="matte | crisp",
+        palette=walkthrough.resolve_palette(look, "night"),
+        chapters=("Ch 1",),
+        steps=(
+            walkthrough.WalkthroughStep(
+                index=0, kind="sentence", chapter=1, chapter_title="Ch 1", beat=0,
+                beat_heading="Step 1", sentence=0, caption="First step.", card_text="",
+                settled_seconds=1.0, frame_index=30,
+                svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080"><rect width="1920" height="1080" fill="#0B0B0D"/></svg>',
+            ),
+        ),
+    )
+    html_out = walkthrough.render_html(deck, embed_fonts=False)
+    assert 'id="sound-toggle"' in html_out
+    assert "uiSound" in html_out and "AudioContext" in html_out

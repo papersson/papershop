@@ -1,6 +1,7 @@
 """The sound: the narration laid on the chapter's time, and a key heard on the frame it is seen."""
 from __future__ import annotations
 
+import hashlib
 import io
 import wave
 from functools import lru_cache
@@ -36,6 +37,7 @@ SWEEP_FILE = CONTACT_DIR / "sweep.wav"
 ENTER_PEAK = 10 ** (-12.5 / 20)
 CLICK_PEAK = 10 ** (-16.5 / 20)
 CONTACT_KINDS: tuple[str, ...] = ("enter", "click", "slide", "lock", "stamp", "sever", "sweep")
+CONTACT_EMPHASES: tuple[str, ...] = ("subtle", "normal", "strong")
 # (path, hp_hz, lp_hz, voice_dip_db, active_window_rms_db)
 # Calibrated by 0.14 s active-window RMS around transient onset so high-crest clicks and damped slides
 # share one cohesive studio room ~7-10 dB under -16 LUFS speech, then stepped down 5 dB in silent gaps.
@@ -111,6 +113,111 @@ def load_contact(
     return scaled, int(np.argmax(np.abs(scaled)))
 
 
+def parse_contact_kind(raw: str) -> tuple[str, str]:
+    """Parse a contact spec `'lock'` or `'lock:strong'` into `(kind, emphasis)`."""
+    kind, sep, emph = raw.partition(":")
+    emphasis = emph if sep else "normal"
+    if kind not in CONTACT_SPECS:
+        raise ValueError(f"unknown contact sound kind {kind!r}; expected one of {', '.join(CONTACT_KINDS)}")
+    if emphasis not in CONTACT_EMPHASES:
+        raise ValueError(f"unknown contact emphasis {emphasis!r}; expected one of {', '.join(CONTACT_EMPHASES)}")
+    return kind, emphasis
+
+
+def contact_variation(kind: str, index: int) -> tuple[float, float]:
+    """Seeded deterministic `(pitch_ratio, gain_linear)` micro-variation per repeated contact cue.
+
+    Applies subtle `±1.5%` pitch and `±1.2 dB` level jitter (inspired by ruido's `vary`) so
+    repeated ticks/rolls never sound like an identical robotic sample while remaining 100% reproducible.
+    """
+    digest = hashlib.blake2b(f"{kind}:{index}".encode(), digest_size=8).digest()
+    seed = int.from_bytes(digest, "little")
+    rng = np.random.default_rng(seed)
+    pitch_ratio = float(rng.uniform(0.985, 1.015))
+    gain_db = float(rng.uniform(-1.2, 1.2))
+    return pitch_ratio, float(10.0 ** (gain_db / 20.0))
+
+
+def _resample_pitch(x: np.ndarray, ratio: float) -> np.ndarray:
+    """Resample 1D mono waveform by `ratio` (>1.0 raises pitch / shortens slightly)."""
+    if len(x) < 4 or abs(ratio - 1.0) < 1e-5:
+        return x
+    new_len = max(4, round(len(x) / ratio))
+    pos = np.linspace(0.0, len(x) - 1.0, new_len)
+    return np.interp(pos, np.arange(len(x), dtype=np.float64), x)
+
+
+def _lowpass_recorded_body(sr: int = RATE, lp_hz: float = 260.0) -> tuple[np.ndarray, int]:
+    """Extract a warm recorded sub-260 Hz physical thud layer from bundled CC0 `stamp.wav` (zero oscillators)."""
+    raw = _decode_key(STAMP_FILE.read_bytes())
+    n = len(raw)
+    freqs = np.fft.rfftfreq(n, 1.0 / sr)
+    spec = np.fft.rfft(raw.astype(np.float64))
+    hp = (freqs / 55.0) ** 2 / (1.0 + (freqs / 55.0) ** 2)
+    lp = 1.0 / (1.0 + (freqs / lp_hz) ** 4)
+    body = np.fft.irfft(spec * hp * lp, n)
+    pk = int(np.argmax(np.abs(body)))
+    return body, pk
+
+
+def render_contact(
+    kind: str,
+    emphasis: str = "normal",
+    index: int = 0,
+) -> tuple[np.ndarray, int]:
+    """Render one recorded CC0 physical-contact sample with structural emphasis and seeded micro-variation.
+
+    Emphasis rearranges layers rather than merely turning gain up (`TASTE 2.4`, zero oscillators):
+    - `"subtle"`: higher high-pass + shortened crisp tail + `-3 dB` gentle transient (no low-end weight).
+    - `"normal"`: calibrated studio room contact WAV.
+    - `"strong"`: primary recorded transient layered with a recorded sub-260 Hz physical body thud aligned
+      to the onset peak for tactile weight without clipping into narration.
+    """
+    if kind not in CONTACT_SPECS:
+        raise ValueError(f"unknown contact sound kind {kind!r}")
+    if emphasis not in CONTACT_EMPHASES:
+        raise ValueError(f"unknown contact emphasis {emphasis!r}")
+    wav_path, hp_hz, lp_hz, voice_dip_db, rms_db = CONTACT_SPECS[kind]
+    eff_hp = hp_hz * 1.45 if emphasis == "subtle" else hp_hz
+    eff_rms = rms_db - 3.0 if emphasis == "subtle" else (rms_db + 1.0 if emphasis == "strong" else rms_db)
+    clip, clip_pk = load_contact(
+        wav_path, rms_db=eff_rms, hp_hz=eff_hp, lp_hz=lp_hz, voice_dip_db=voice_dip_db,
+    )
+    if emphasis == "subtle":
+        # Tighten the decay tail to a crisp ~70 ms fingertip touch so subtle cues never linger.
+        fade_start = min(len(clip), clip_pk + int(0.035 * RATE))
+        fade_end = min(len(clip), clip_pk + int(0.075 * RATE))
+        if fade_end > fade_start:
+            env = np.ones(len(clip), dtype=np.float64)
+            n_fade = fade_end - fade_start
+            env[fade_start:fade_end] = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, n_fade)))
+            env[fade_end:] = 0.0
+            clip = clip * env
+    elif emphasis == "strong":
+        # Structural layer addition: align recorded sub-260 Hz physical body underneath the primary transient.
+        body, body_pk = _lowpass_recorded_body(RATE)
+        body_rms = active_window_rms(body, RATE)
+        base_rms = active_window_rms(clip, RATE)
+        if body_rms > 1e-9 and base_rms > 1e-9:
+            body_scaled = body * (0.58 * base_rms / body_rms)
+            lead = max(clip_pk, body_pk)
+            tail = max(len(clip) - clip_pk, len(body_scaled) - body_pk)
+            out = np.zeros(lead + tail, dtype=np.float64)
+            c0 = lead - clip_pk
+            b0 = lead - body_pk
+            out[c0:c0 + len(clip)] += clip
+            out[b0:b0 + len(body_scaled)] += body_scaled
+            clip = out
+            clip_pk = lead
+
+    pitch_ratio, gain_lin = contact_variation(kind, index)
+    varied = _resample_pitch(clip, pitch_ratio) * gain_lin
+    pk_val = float(np.abs(varied).max())
+    if pk_val > 0.92:
+        varied = varied * (0.92 / pk_val)
+    return varied, int(np.argmax(np.abs(varied)))
+
+
 def _balance_contact_with_voice(
     fx: np.ndarray,
     voice: np.ndarray,
@@ -149,21 +256,24 @@ def track(timeline: Timeline, spoken: list[words.Spoken]) -> tuple[np.ndarray, n
     extra_contacts = timeline.contacts
     if enters or clicks or extra_contacts:
         contact = np.zeros(n)
-        by_kind: dict[str, list[float]] = {}
+        events: list[tuple[float, str, str]] = []
         for t in enters:
-            by_kind.setdefault("enter", []).append(float(t))
+            events.append((float(t), "enter", "normal"))
         for t in clicks:
-            by_kind.setdefault("click", []).append(float(t))
-        for kind, t in extra_contacts:
-            if kind in CONTACT_SPECS:
-                by_kind.setdefault(kind, []).append(float(t))
-        for kind, times in by_kind.items():
-            wav_path, hp_hz, lp_hz, voice_dip_db, rms_db = CONTACT_SPECS[kind]
-            clip, clip_pk = load_contact(
-                wav_path, rms_db=rms_db, hp_hz=hp_hz, lp_hz=lp_hz, voice_dip_db=voice_dip_db,
-            )
-            for t in times:
-                lay(contact, clip, max(0.0, t - clip_pk / RATE))
+            events.append((float(t), "click", "normal"))
+        for raw_kind, t in extra_contacts:
+            try:
+                kind, emphasis = parse_contact_kind(raw_kind)
+            except ValueError:
+                continue
+            events.append((float(t), kind, emphasis))
+        events.sort(key=lambda item: (item[0], item[1], item[2]))
+        seen_count: dict[str, int] = {}
+        for t, kind, emphasis in events:
+            idx = seen_count.get(kind, 0)
+            seen_count[kind] = idx + 1
+            clip, clip_pk = render_contact(kind, emphasis=emphasis, index=idx)
+            lay(contact, clip, max(0.0, t - clip_pk / RATE))
         fx = fx + _balance_contact_with_voice(contact, voice)
     mix = voice + fx
     over = true_peak(mix) / CEILING

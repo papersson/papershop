@@ -72,6 +72,14 @@ META_FLOOR = 28  # px at 1080p for secondary/muted annotations in modern 48 px f
 UI_META_FLOOR = 20  # px at 1080p for quiet metadata/eyebrows on calibrated matte UI surfaces
 UI_LABEL_FLOOR = 26  # px at 1080p for row/body labels on calibrated matte UI surfaces (hero >= 44 px)
 CONTACT_SOUNDS = frozenset({"click", "enter", "slide", "lock", "stamp", "sever", "sweep"})
+CONTACT_EMPHASES = frozenset({"subtle", "normal", "strong"})
+
+
+def _valid_contact_sound(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    kind, sep, emph = raw.partition(":")
+    return kind in CONTACT_SOUNDS and (not sep or emph in CONTACT_EMPHASES)
 
 # Every element a drawing may hold, and every attribute on it. Shapes take the presentation attributes the
 # rasteriser draws and the measure reads; a text takes only what its box is measured from; a group above a
@@ -584,7 +592,7 @@ def parse(
         refuse(fid, root.line, "empty_declaration", "no parts: give the things a chapter speaks to an id")
     fig = Figure(fid, stands_for, text, root, parts, places, drawn, tuple(hidden), tuple(texts), tuple(painted), matrix, local,
                  rings, tuple(p for p, n in parts.items() if "data-quiet" in n.attrs),
-                 sounds={p: str(n.get("data-sound")) for p, n in parts.items() if n.get("data-sound") in CONTACT_SOUNDS})
+                 sounds={p: str(n.get("data-sound")) for p, n in parts.items() if _valid_contact_sound(n.get("data-sound"))})
     order, (cm, words, seen) = paint_order(fig), view(fig, initial(fig))
     fig.on_paper = frozenset(n for n in texts if not any(  # on no shape as drawn, whatever later shows it
         s.tag != "text" and filled(s) and _cover(fig, s, fig.matrix, ink_box(n, fig.matrix[n])) for s in order[:order.index(n)]))
@@ -723,8 +731,8 @@ def _node(
     for mark in ("data-hidden", "data-quiet", "data-sound"):
         if mark in n.attrs and (pid is None or n is root):
             refuse(fid, n.line, "wrong_element_kind", f"{mark} is on a part with an id: it is shown, or lit, by name")
-    if (snd := n.get("data-sound")) is not None and snd not in CONTACT_SOUNDS:
-        refuse(fid, n.line, "disallowed_svg", f"data-sound={snd!r} is not supported; use 'click' or 'enter'")
+    if (snd := n.get("data-sound")) is not None and not _valid_contact_sound(snd):
+        refuse(fid, n.line, "disallowed_svg", f"data-sound={snd!r} is not supported; use click/enter/slide/lock/stamp/sever/sweep (optional :subtle or :strong)")
     if (role := n.get("data-role")) is not None and role != "meta":
         refuse(fid, n.line, "disallowed_svg", f"data-role={role!r} is not supported; use 'meta' for secondary annotations")
     if "data-hidden" in n.attrs and pid is not None:

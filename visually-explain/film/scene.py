@@ -465,6 +465,8 @@ def sounds(
             "contact_sounds must return a dict with keys/enters/clicks/slides/locks/stamps/severs/sweeps",
         )
 
+    _VALID_EMPHASES = frozenset({"subtle", "normal", "strong"})
+
     def _floats(bucket: str) -> tuple[float, ...]:
         vals = raw.get(bucket)
         if vals is None:
@@ -478,7 +480,57 @@ def sounds(
             out.append(float(x))
         return tuple(sorted(out))
 
+    def _contact_entries(bucket: str, default_emphasis: str = "normal") -> list[tuple[float, str]]:
+        vals = raw.get(bucket)
+        if vals is None:
+            return []
+        if not isinstance(vals, (list, tuple)):
+            raise _refuse(
+                scene.id,
+                1,
+                "wrong_arguments",
+                f"contact_sounds[{bucket!r}] must be a list or tuple of numbers or (timestamp, emphasis) pairs",
+            )
+        out: list[tuple[float, str]] = []
+        for x in vals:
+            if isinstance(x, (tuple, list)) and len(x) == 2:
+                t_raw, emph_raw = x
+                if not isinstance(t_raw, (int, float)) or isinstance(t_raw, bool) or not math.isfinite(t_raw) or t_raw < 0.0:
+                    raise _refuse(scene.id, 1, "malformed_number", f"invalid sound timestamp {t_raw!r} in {bucket!r}")
+                if not isinstance(emph_raw, str) or emph_raw not in _VALID_EMPHASES:
+                    raise _refuse(
+                        scene.id,
+                        1,
+                        "wrong_arguments",
+                        f"invalid sound emphasis {emph_raw!r} in {bucket!r}; expected subtle, normal, or strong",
+                    )
+                out.append((float(t_raw), emph_raw))
+            elif isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0.0:
+                out.append((float(x), default_emphasis))
+            else:
+                raise _refuse(scene.id, 1, "malformed_number", f"invalid sound timestamp {x!r} in {bucket!r}")
+        return out
+
+    def _tag(kind: str, emphasis: str) -> str:
+        return kind if emphasis == "normal" else f"{kind}:{emphasis}"
+
+    enters_plain: list[float] = []
+    clicks_plain: list[float] = []
     extra: list[tuple[str, float]] = []
+
+    for kind, plural, target in (
+        ("enter", "enters", enters_plain),
+        ("click", "clicks", clicks_plain),
+    ):
+        for t_val, emph in (*_contact_entries(plural), *_contact_entries(kind)):
+            if emph == "normal":
+                target.append(t_val)
+            else:
+                extra.append((_tag(kind, emph), t_val))
+        for emph in ("subtle", "strong"):
+            for t_val, eff in (*_contact_entries(f"{plural}_{emph}", emph), *_contact_entries(f"{kind}_{emph}", emph)):
+                extra.append((_tag(kind, eff), t_val))
+
     for kind, plural in (
         ("slide", "slides"),
         ("lock", "locks"),
@@ -486,7 +538,11 @@ def sounds(
         ("sever", "severs"),
         ("sweep", "sweeps"),
     ):
-        for t_val in (*_floats(plural), *_floats(kind)):
-            extra.append((kind, t_val))
+        for t_val, emph in (*_contact_entries(plural), *_contact_entries(kind)):
+            extra.append((_tag(kind, emph), t_val))
+        for emph in ("subtle", "strong"):
+            for t_val, eff in (*_contact_entries(f"{plural}_{emph}", emph), *_contact_entries(f"{kind}_{emph}", emph)):
+                extra.append((_tag(kind, eff), t_val))
+
     extra.sort(key=lambda pair: (pair[1], pair[0]))
-    return _floats("keys"), _floats("enters"), _floats("clicks"), tuple(extra)
+    return _floats("keys"), tuple(sorted(enters_plain)), tuple(sorted(clicks_plain)), tuple(extra)

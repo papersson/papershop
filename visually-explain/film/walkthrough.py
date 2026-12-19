@@ -730,6 +730,7 @@ _SCRIPT_BODY: str = """'use strict';
   const nextBtn = document.getElementById('next');
   const playBtn = document.getElementById('play-toggle');
   const gridBtn = document.getElementById('grid-toggle');
+  const soundBtn = document.getElementById('sound-toggle');
   const sandboxBtn = document.getElementById('sandbox-toggle');
   const stageWrap = document.getElementById('stage-wrap');
   const gridView = document.getElementById('grid-view');
@@ -742,6 +743,121 @@ _SCRIPT_BODY: str = """'use strict';
   let mode = 'stage';
   let playTimer = null;
   let gridBuilt = false;
+
+  // Layered zero-asset Web Audio cue synth (ruido-inspired: emphasis rearranges layers + seeded micro-variation).
+  const uiSound = (() => {
+    let ctx = null;
+    let noiseBuf = null;
+    let enabled = true;
+    const counts = Object.create(null);
+    try {
+      const saved = localStorage.getItem('wt_sound');
+      if (saved === 'off') enabled = false;
+    } catch (_) {}
+
+    function syncBtn() {
+      if (!soundBtn) return;
+      soundBtn.setAttribute('aria-pressed', String(enabled));
+      soundBtn.setAttribute('aria-label', enabled ? 'Mute step sounds (M)' : 'Enable step sounds (M)');
+      soundBtn.title = enabled ? 'Sound on (M to mute)' : 'Sound muted (M to unmute)';
+      soundBtn.classList.toggle('is-muted', !enabled);
+    }
+    function ensure() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!ctx) ctx = new AC();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      if (!noiseBuf && ctx) {
+        const len = Math.floor(ctx.sampleRate * 0.25);
+        noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = noiseBuf.getChannelData(0);
+        let s = 2463534242;
+        for (let i = 0; i < len; i++) {
+          s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+          ch[i] = ((s >>> 0) / 4294967295) * 2 - 1;
+        }
+      }
+      return ctx;
+    }
+    function jitter(cue) {
+      const n = (counts[cue] = (counts[cue] || 0) + 1);
+      let h = 2166136261 ^ n;
+      for (let i = 0; i < cue.length; i++) h = Math.imul(h ^ cue.charCodeAt(i), 16777619);
+      const u1 = ((h >>> 0) % 1000) / 1000;
+      const u2 = (((h >>> 10) >>> 0) % 1000) / 1000;
+      return { pitch: 0.985 + u1 * 0.03, gain: 0.88 + u2 * 0.24 };
+    }
+    function noiseLayer(c, t, freq, q, decay, peak, ftype) {
+      if (!noiseBuf) return;
+      const src = c.createBufferSource();
+      src.buffer = noiseBuf;
+      const flt = c.createBiquadFilter();
+      flt.type = ftype || 'bandpass';
+      flt.frequency.setValueAtTime(freq, t);
+      flt.Q.setValueAtTime(q, t);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+      src.connect(flt).connect(g).connect(c.destination);
+      src.start(t);
+      src.stop(t + decay + 0.02);
+    }
+    function toneLayer(c, t, f0, f1, glide, decay, peak, wave) {
+      const osc = c.createOscillator();
+      osc.type = wave || 'sine';
+      osc.frequency.setValueAtTime(f0, t);
+      if (f1 && glide > 0) osc.frequency.exponentialRampToValueAtTime(f1, t + glide);
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(peak, t + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+      osc.connect(g).connect(c.destination);
+      osc.start(t);
+      osc.stop(t + decay + 0.02);
+    }
+    function play(cue, emphasis) {
+      if (!enabled) return;
+      const c = ensure();
+      if (!c) return;
+      const em = emphasis || 'normal';
+      const rank = em === 'strong' ? 2 : em === 'normal' ? 1 : 0;
+      const j = jitter(cue);
+      const t = c.currentTime + 0.003;
+      const p = j.pitch;
+      const gl = j.gain;
+      if (cue === 'tap') {
+        noiseLayer(c, t, 2600 * p, 2.2, 0.012, 0.032 * gl, 'highpass');
+        if (rank >= 1) toneLayer(c, t, 420 * p, 190 * p, 0.028, 0.045, 0.045 * gl, 'triangle');
+        if (rank >= 2) toneLayer(c, t, 145 * p, 72 * p, 0.045, 0.075, 0.060 * gl, 'sine');
+      } else if (cue === 'step') {
+        noiseLayer(c, t, 1450 * p, 2.6, 0.014, 0.028 * gl, 'bandpass');
+        toneLayer(c, t, 580 * p, 360 * p, 0.024, 0.042, 0.034 * gl, 'sine');
+        if (rank >= 1) noiseLayer(c, t, 3100 * p, 1.8, 0.009, 0.022 * gl, 'highpass');
+        if (rank >= 2) {
+          toneLayer(c, t, 392 * p, 392 * p, 0, 0.13, 0.040 * gl, 'sine');
+          toneLayer(c, t + 0.028, 587 * p, 587 * p, 0, 0.14, 0.034 * gl, 'sine');
+          toneLayer(c, t, 165 * p, 120 * p, 0.05, 0.09, 0.042 * gl, 'sine');
+        }
+      } else if (cue === 'select') {
+        noiseLayer(c, t, 2200 * p, 2.4, 0.010, 0.024 * gl, 'bandpass');
+        if (rank >= 1) toneLayer(c, t, 520 * p, 780 * p, 0.032, 0.055, 0.036 * gl, 'sine');
+        if (rank >= 2) toneLayer(c, t + 0.022, 1040 * p, 1040 * p, 0, 0.085, 0.028 * gl, 'sine');
+      } else if (cue === 'toggle') {
+        noiseLayer(c, t, 2800 * p, 2.0, 0.010, 0.026 * gl, 'bandpass');
+        if (rank >= 1) toneLayer(c, t, 440 * p, 660 * p, 0.030, 0.055, 0.038 * gl, 'triangle');
+        else toneLayer(c, t, 560 * p, 360 * p, 0.030, 0.050, 0.032 * gl, 'triangle');
+      }
+    }
+    function toggle() {
+      enabled = !enabled;
+      try { localStorage.setItem('wt_sound', enabled ? 'on' : 'off'); } catch (_) {}
+      syncBtn();
+      if (enabled) play('tap', 'subtle');
+    }
+    syncBtn();
+    return { play, toggle, syncBtn };
+  })();
 
   function clamp(index) {
     return Math.max(0, Math.min(steps.length - 1, index));
@@ -781,10 +897,12 @@ _SCRIPT_BODY: str = """'use strict';
   function togglePlay() {
     if (playTimer !== null) {
       stopPlay();
+      uiSound.play('toggle', 'subtle');
       return;
     }
     if (mode !== 'stage') setMode('stage');
     if (current >= steps.length - 1) render(0, true);
+    uiSound.play('toggle', 'normal');
     if (playBtn) {
       playBtn.textContent = 'Pause';
       playBtn.setAttribute('aria-pressed', 'true');
@@ -794,7 +912,11 @@ _SCRIPT_BODY: str = """'use strict';
         stopPlay();
         return;
       }
+      const prevStep = steps[current];
       render(current + 1, true);
+      const nextStep = steps[current];
+      const chTurn = prevStep && nextStep && (prevStep.chapter !== nextStep.chapter || nextStep.kind === 'card');
+      uiSound.play('step', chTurn ? 'strong' : 'subtle');
     }, 3200);
   }
 
@@ -822,6 +944,7 @@ _SCRIPT_BODY: str = """'use strict';
       meta.append(num, lbl);
       card.append(thumb, meta);
       card.addEventListener('click', () => {
+        uiSound.play('select', 'normal');
         render(idx, true);
         setMode('stage');
       });
@@ -904,19 +1027,43 @@ _SCRIPT_BODY: str = """'use strict';
   function go(delta) {
     stopPlay();
     const target = clamp(current + delta);
-    if (target !== current) render(target, true);
+    if (target !== current) {
+      const prevStep = steps[current];
+      const nextStep = steps[target];
+      render(target, true);
+      if (delta < 0) {
+        uiSound.play('tap', 'subtle');
+      } else {
+        const chTurn = prevStep && nextStep && (prevStep.chapter !== nextStep.chapter || nextStep.kind === 'card');
+        uiSound.play('step', chTurn ? 'strong' : 'normal');
+      }
+    }
   }
 
   prevBtn.addEventListener('click', () => go(-1));
   nextBtn.addEventListener('click', () => go(1));
   if (playBtn) playBtn.addEventListener('click', togglePlay);
-  if (gridBtn) gridBtn.addEventListener('click', () => setMode(mode === 'grid' ? 'stage' : 'grid'));
-  if (sandboxBtn) sandboxBtn.addEventListener('click', () => setMode(mode === 'sandbox' ? 'stage' : 'sandbox'));
+  if (gridBtn) gridBtn.addEventListener('click', () => {
+    const next = mode === 'grid' ? 'stage' : 'grid';
+    uiSound.play('select', next === 'grid' ? 'normal' : 'subtle');
+    setMode(next);
+  });
+  if (soundBtn) soundBtn.addEventListener('click', () => uiSound.toggle());
+  if (sandboxBtn) sandboxBtn.addEventListener('click', () => {
+    const next = mode === 'sandbox' ? 'stage' : 'sandbox';
+    uiSound.play('select', next === 'sandbox' ? 'normal' : 'subtle');
+    setMode(next);
+  });
 
   document.addEventListener('keydown', (event) => {
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
     const tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (event.key === 'm' || event.key === 'M') {
+      event.preventDefault();
+      uiSound.toggle();
+      return;
+    }
     if (event.key === 'g' || event.key === 'G') {
       event.preventDefault();
       setMode(mode === 'grid' ? 'stage' : 'grid');
@@ -1151,14 +1298,25 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         "}\n"
         ".tool-btn:hover{color:var(--ink);background:var(--btn-hover)}\n"
         '.tool-btn[aria-pressed="true"]{color:var(--ink);border-color:var(--accent);background:var(--next-bg)}\n'
+        ".tool-btn.is-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;padding:0}\n"
+        ".tool-btn.is-icon svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\n"
+        ".tool-btn.is-icon .snd-off{display:none}\n"
+        ".tool-btn.is-icon.is-muted .snd-on{display:none}\n"
+        ".tool-btn.is-icon.is-muted .snd-off{display:inline}\n"
         "#beat-header{\n"
         "  margin:0;\n"
+        "  flex:1 1 auto;\n"
+        "  min-width:0;\n"
         "  min-height:1.35em;\n"
         "  font-size:clamp(13px,1.25vw,15px);\n"
         "  font-weight:500;\n"
         "  letter-spacing:0.01em;\n"
         "  color:var(--muted);\n"
         "  line-height:1.35;\n"
+        "  overflow:hidden;\n"
+        "  display:-webkit-box;\n"
+        "  -webkit-line-clamp:2;\n"
+        "  -webkit-box-orient:vertical;\n"
         "}\n"
         "#stage-wrap{display:flex;flex-direction:column;gap:clamp(10px,1.8vh,18px)}\n"
         "#stage-wrap[hidden],#grid-view[hidden],#sandbox-panel[hidden]{display:none}\n"
@@ -1283,6 +1441,7 @@ def render_html(deck: WalkthroughDeck, *, embed_fonts: bool = True) -> str:
         '      <div class="toolbar" role="toolbar" aria-label="View controls">\n'
         '        <button id="play-toggle" class="tool-btn" type="button" aria-pressed="false">Play all</button>\n'
         '        <button id="grid-toggle" class="tool-btn" type="button" aria-pressed="false">Grid</button>\n'
+        '        <button id="sound-toggle" class="tool-btn is-icon" type="button" aria-pressed="true" aria-label="Mute step sounds (M)" title="Sound on (M to mute)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path class="snd-on" d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="snd-off" d="m22 9-6 6M16 9l6 6"/></svg></button>\n'
         f"{sandbox_btn_html}"
         "      </div>\n"
         "    </div>\n"
