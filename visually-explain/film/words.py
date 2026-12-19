@@ -300,19 +300,71 @@ def _find_quietest_cut(samples: np.ndarray, t_lo: float, t_hi: float) -> int:
     return best_i
 
 
+_BREATH_PUNCT: str = ".,;:?!"
+_CLAUSE_END_PUNCT: str = ".,;:?!—–-"
+
+
+@dataclass(frozen=True)
+class MidPhraseSilence:
+    """Suspicious low-RMS silence cutout detected between two non-punctuation words."""
+    word_index: int
+    word: str
+    next_word: str
+    gap_start: float
+    gap_end: float
+    gap_s: float
+    rms_db: float
+
+
+def resolve_breath_anchors(
+    tokens: Sequence[str],
+    anchors: Sequence[tuple[str, int, float]],
+) -> list[tuple[int, float]]:
+    """Resolve exact punctuation-ending breath anchors `(word_with_punct, occurrence, extra_s)` into
+    verified 0-based word indices, refusing non-punctuation words or final-word splices."""
+    tok_list = list(tokens)
+    resolved: list[tuple[int, float]] = []
+    for target, occ, dur in anchors:
+        if not target or target[-1] not in _BREATH_PUNCT:
+            raise ValueError(
+                f"breath anchor {target!r} must end with clause/sentence punctuation ({_BREATH_PUNCT!r})"
+            )
+        if occ < 1:
+            raise ValueError(f"breath anchor occurrence must be >= 1, got {occ}")
+        seen = 0
+        matched: int | None = None
+        for idx, w in enumerate(tok_list):
+            if w == target:
+                seen += 1
+                if seen == occ:
+                    matched = idx
+                    break
+        if matched is None:
+            raise ValueError(f"breath anchor {target!r} (occurrence {occ}) not found in {tok_list!r}")
+        if matched >= len(tok_list) - 1:
+            raise ValueError(
+                f"breath anchor {target!r} is the final word (index {matched}); use trailing sentence pause instead"
+            )
+        resolved.append((matched, float(dur)))
+    return resolved
+
+
 def insert_breaths(
     spoken: Spoken,
     breaths: Sequence[tuple[int, float]],
     *,
     fade_ms: float = 14.0,
+    room_tone_db: float | None = None,
+    post_word_valley: bool = False,
 ) -> Spoken:
     """Insert clean silence breaths (0.50–0.80 s typical) after specified 0-based word indices
     without re-synthesizing TTS audio (zero extra paid voice credits).
 
-    Cuts at the quietest valley inside `gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)`
-    so no following consonant onset leaks before the pause, applying `fade_ms` (default 14 ms)
-    raised-cosine fades on both sides of each silence splice and shifting all subsequent word
-    timestamps exactly.
+    When `post_word_valley=True` (used by `insert_breaths_by_anchor`), restricts the cut search
+    strictly to `[t_word_end - 0.008, t_next_start - 0.018]` so trailing consonants are never clipped;
+    otherwise searches `gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)` for pre-consonant safety.
+    When `room_tone_db` is set (e.g. `-70.0`), fills spliced pauses with ultra-quiet deterministic
+    studio room tone instead of digital-zero vacuum drops.
     """
     starts = list(spoken.starts)
     ends = list(spoken.ends)
@@ -355,15 +407,21 @@ def insert_breaths(
 
     samples = np.asarray(samples_opt, dtype=np.float32)
     fade_len = max(1, int(round((fade_ms / 1000.0) * RATE)))
+    rng = np.random.default_rng(20261219) if room_tone_db is not None else None
+    room_amp = float(10.0 ** (room_tone_db / 20.0)) if room_tone_db is not None else 0.0
     chunks: list[np.ndarray] = []
     prev_sample = 0
 
     for w_idx, extra_s in ordered:
         t_word_end = ends[w_idx]
         t_next_start = starts[w_idx + 1] if (w_idx + 1) < len(starts) else (len(samples) / RATE)
-        # Search cleanly BEFORE the next word's consonant onset so no initial fricative/stop leaks before the pause.
-        gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)
-        gap_lo = min(gap_hi - 0.015, max(starts[w_idx] + 0.05, t_word_end - 0.085))
+        if post_word_valley:
+            gap_lo = max(t_word_end - 0.008, starts[w_idx] + 0.04)
+            gap_hi = max(gap_lo + 0.010, t_next_start - 0.018)
+        else:
+            # Search cleanly BEFORE the next word's consonant onset so no initial fricative/stop leaks before the pause.
+            gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)
+            gap_lo = min(gap_hi - 0.015, max(starts[w_idx] + 0.05, t_word_end - 0.085))
         cut_i = _find_quietest_cut(samples, gap_lo, gap_hi)
         cut_i = max(prev_sample + fade_len, min(len(samples) - fade_len, cut_i))
         if cut_i < prev_sample:
@@ -376,7 +434,10 @@ def insert_breaths(
         chunks.append(seg)
 
         pad_n = int(round(extra_s * RATE))
-        chunks.append(np.zeros(pad_n, dtype=np.float32))
+        if rng is not None and room_amp > 0.0:
+            chunks.append((rng.standard_normal(pad_n) * room_amp).astype(np.float32))
+        else:
+            chunks.append(np.zeros(pad_n, dtype=np.float32))
         prev_sample = cut_i
 
         actual_shift = pad_n / RATE
@@ -399,6 +460,73 @@ def insert_breaths(
 
     out_samples = np.concatenate(chunks).astype(np.float32, copy=False)
     return Spoken(out_samples, tuple(new_starts), tuple(new_ends), _n_samples=len(out_samples))
+
+
+def insert_breaths_by_anchor(
+    spoken: Spoken,
+    tokens: Sequence[str],
+    anchors: Sequence[tuple[str, int, float]],
+    *,
+    fade_ms: float = 18.0,
+    room_tone_db: float = -70.0,
+) -> Spoken:
+    """Resolve punctuation-anchored breaths and splice them strictly in post-word valleys with `-70 dBFS` room tone."""
+    breaths = resolve_breath_anchors(tokens, anchors)
+    return insert_breaths(
+        spoken,
+        breaths,
+        fade_ms=fade_ms,
+        room_tone_db=room_tone_db,
+        post_word_valley=True,
+    )
+
+
+def audit_mid_phrase_silences(
+    spoken: Spoken,
+    tokens: Sequence[str],
+    *,
+    min_gap_s: float = 0.35,
+    max_rms_db: float = -45.0,
+) -> list[MidPhraseSilence]:
+    """Detect drifted breath splices or dead-air cutouts (`>= min_gap_s` low-RMS gaps after non-punctuation words)."""
+    n_words = min(len(tokens), len(spoken.starts), len(spoken.ends))
+    if n_words < 2:
+        return []
+    samples = np.asarray(spoken.samples, dtype=np.float64) if spoken.samples is not None else None
+    hits: list[MidPhraseSilence] = []
+    for i in range(n_words - 1):
+        w = tokens[i].strip()
+        if not w:
+            continue
+        bare_end = w.rstrip("\"'”’)]}")
+        if bare_end and bare_end[-1] in _CLAUSE_END_PUNCT:
+            continue
+        g0 = float(spoken.ends[i])
+        g1 = float(spoken.starts[i + 1])
+        gap_s = g1 - g0
+        if gap_s < min_gap_s:
+            continue
+        rms_db = -120.0
+        if samples is not None and len(samples) > 0:
+            i0 = max(0, min(len(samples) - 1, int(round((g0 + 0.015) * RATE))))
+            i1 = max(i0 + 1, min(len(samples), int(round((g1 - 0.015) * RATE))))
+            seg = samples[i0:i1]
+            rms = float(np.sqrt(np.mean(seg * seg))) if len(seg) else 0.0
+            rms_db = 20.0 * math.log10(max(rms, 1e-6))
+            if rms_db > max_rms_db:
+                continue
+        hits.append(
+            MidPhraseSilence(
+                word_index=i,
+                word=w,
+                next_word=tokens[i + 1].strip(),
+                gap_start=round(g0, 3),
+                gap_end=round(g1, 3),
+                gap_s=round(gap_s, 3),
+                rms_db=round(rms_db, 1),
+            )
+        )
+    return hits
 
 
 _NUM_WORD_MAP: dict[str, str] = {

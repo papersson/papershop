@@ -169,6 +169,38 @@ class QcReport:
         return sum(1 for f in self.faults if f.sure)
 
 
+def audit_chapter_audio(
+    ch: story.Chapter,
+    spoken: Sequence[words.Spoken],
+    *,
+    min_gap_s: float = 0.35,
+    max_rms_db: float = -45.0,
+) -> tuple[Fault, ...]:
+    """Deterministically flag mid-phrase low-RMS silence cutouts (e.g. drifted breath indices) as `misspoken` faults."""
+    faults: list[Fault] = []
+    for idx, (sen, sp) in enumerate(zip(ch.sentences, spoken), start=1):
+        tokens = tuple(sen.text.split())
+        for hit in words.audit_mid_phrase_silences(sp, tokens, min_gap_s=min_gap_s, max_rms_db=max_rms_db):
+            faults.append(
+                Fault(
+                    chapter=ch.n,
+                    sentence=idx,
+                    time=hit.gap_start,
+                    category="misspoken",
+                    sure=True,
+                    what=(
+                        f"mid-phrase {hit.gap_s:.2f}s low-RMS silence ({hit.rms_db:.1f} dBFS) between "
+                        f"{hit.word!r} and {hit.next_word!r}"
+                    ),
+                    note=(
+                        f"Remove or re-anchor the mid-phrase silence between {hit.word!r} and {hit.next_word!r} "
+                        f"using punctuation-anchored `words.insert_breaths_by_anchor`."
+                    ),
+                )
+            )
+    return tuple(faults)
+
+
 # Section 1: frame selection, sheets, and prompt text ---------------------------------------------
 
 def _word_cue_time(

@@ -15,6 +15,15 @@ from dataclasses import dataclass
 from xml.sax.saxutils import escape
 
 from . import cast, words
+from .icons import (
+    caution_mark as caution_mark,
+    compact_db_shelf as compact_db_shelf,
+    pgsql_cylinder as pgsql_cylinder,
+    ram_chip_glyph as ram_chip_glyph,
+    recessed_shelf as recessed_shelf,
+    server_tower_glyph as server_tower_glyph,
+    shield_glyph as shield_glyph,
+)
 from .moments import (
     CAMERA_MOVE_DUR as CAMERA_MOVE_DUR,
     CAMERA_ZOOM_MAX as CAMERA_ZOOM_MAX,

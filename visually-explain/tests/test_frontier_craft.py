@@ -1967,3 +1967,155 @@ def contact_sounds(cues):
     html_out = walkthrough.render_html(deck, embed_fonts=False)
     assert 'id="sound-toggle"' in html_out
     assert "uiSound" in html_out and "AudioContext" in html_out
+
+
+def test_prototype_h_hardware_and_shelf_primitives(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    from film import icons, scene, ui
+    from film.pictures import frames
+
+    for name in (
+        "server_tower_glyph",
+        "pgsql_cylinder",
+        "recessed_shelf",
+        "compact_db_shelf",
+        "ram_chip_glyph",
+        "caution_mark",
+        "shield_glyph",
+    ):
+        assert getattr(ui, name) is getattr(icons, name)
+
+    assert ui.server_tower_glyph(100, 100, "Worker A", opacity=0.004) == ""
+    assert ui.pgsql_cylinder(200, 700, opacity=0.004) == ""
+    assert ui.recessed_shelf(140, 700, 1640, 200, opacity=0.004) == ""
+    assert ui.compact_db_shelf(720, opacity=0.004) == ""
+    assert ui.ram_chip_glyph(100, 100, opacity=0.004) == ""
+    assert ui.caution_mark(100, 100, opacity=0.004) == ""
+    assert ui.shield_glyph(100, 100, opacity=0.004) == ""
+
+    look = cast.look(story.Plan("Proto H", "Hardware silhouettes.", "7 -> 8", "matte | crisp", {}, {}, ()))
+    src = '''
+from film import icons, ui
+
+def render_svg(t, cues, look):
+    pal = ui.palette_for(look)
+    parts = [
+        ui.server_tower_glyph(140, 220, "Worker A", "app-01", pal.accent),
+        icons.ram_chip_glyph(420, 260, pal.accent, fill=pal.surface_2),
+        ui.caution_mark(520, 260, pal.caution, fill=pal.caution_fill),
+        ui.shield_glyph(620, 260, pal.warn, fill=pal.warn_fill, mode="cross"),
+        ui.shield_glyph(680, 260, pal.positive, fill=pal.positive_fill, mode="check"),
+        ui.recessed_shelf(
+            140, 500, 1640, 180,
+            dividers=(380, 960),
+            fill=pal.surface_1,
+            hairline=pal.hairline,
+            body=ui.pgsql_cylinder(260, 535, rx=64, ry=15, h=96, label="PGSQL"),
+        ),
+        ui.compact_db_shelf(740, body=ui.text_el(308, 822, "sales = 8", 44, pal.positive, weight=600, mono=True)),
+    ]
+    return ui.svg_doc("\\n".join(parts), ground=pal.ground)
+'''
+    sc = scene.parse("protoh", "prototype H", src, look=look)
+    svg_out = scene.render_svg(sc, 0.5, {}, look)
+    ET.fromstring(svg_out)
+    assert "PGSQL" in svg_out and "Worker A" in svg_out
+    png_out = tmp_path / "proto_h.png"
+    frames._png(svg_out, png_out)
+    assert png_out.is_file() and png_out.stat().st_size > 2000
+
+
+def test_punctuation_anchored_breaths_and_mid_phrase_silence_audit() -> None:
+    from film import qc
+
+    tokens = ("Worker", "A", "commits.", "Worker", "B", "writes", "eight.")
+    # Refuses non-punctuation anchors, missing tokens, and final-word anchors
+    with pytest.raises(ValueError, match="punctuation"):
+        words.resolve_breath_anchors(tokens, [("writes", 1, 0.55)])
+    with pytest.raises(ValueError, match="not found"):
+        words.resolve_breath_anchors(tokens, [("missing.", 1, 0.55)])
+    with pytest.raises(ValueError, match="final word"):
+        words.resolve_breath_anchors(tokens, [("eight.", 1, 0.55)])
+
+    resolved = words.resolve_breath_anchors(tokens, [("commits.", 1, 0.55)])
+    assert resolved == [(2, 0.55)]
+
+    sr = words.RATE
+    t = np.arange(int(3.2 * sr), dtype=np.float32) / sr
+    sig = np.zeros_like(t)
+    starts = (0.10, 0.42, 0.62, 1.12, 1.48, 1.72, 2.15)
+    ends = (0.38, 0.58, 1.00, 1.42, 1.68, 2.08, 2.55)
+    for a, b in zip(starts, ends):
+        mask = (t >= a) & (t < b)
+        sig[mask] = 0.30 * np.sin(2.0 * np.pi * 240.0 * t[mask])
+
+    sp = words.Spoken(sig, starts, ends, _n_samples=len(sig))
+
+    # Clean punctuation-anchored breath: -70 dBFS room tone (not digital zeros) + 0 mid-phrase silence findings!
+    breathed = words.insert_breaths_by_anchor(sp, tokens, [("commits.", 1, 0.55)])
+    assert breathed.samples is not None
+    assert breathed.starts[3] == pytest.approx(1.12 + 0.55, abs=1e-4)
+    # Confirm non-zero quiet room tone around the spliced pause (~ -70 dBFS)
+    pause_slice = breathed.samples[int(1.10 * sr):int(1.50 * sr)]
+    rms = float(np.sqrt(np.mean(pause_slice.astype(np.float64) ** 2)))
+    assert 1e-5 < rms < 2e-3
+    assert words.audit_mid_phrase_silences(breathed, tokens) == []
+
+    # Drifted integer index splicing after non-punctuation "writes" -> MUST be flagged by audit_mid_phrase_silences & qc!
+    drifted = words.insert_breaths(sp, [(5, 0.55)], room_tone_db=-70.0, post_word_valley=True)
+    hits = words.audit_mid_phrase_silences(drifted, tokens)
+    assert len(hits) == 1
+    assert hits[0].word == "writes" and hits[0].next_word == "eight." and hits[0].gap_s >= 0.50
+
+    ch = story.Chapter(
+        n=1,
+        beats=("One beat.",),
+        sentences=(story.Sentence(text=" ".join(tokens), words=tokens, introduces=(), beat=0, changes=()),),
+        cards=(),
+    )
+    faults = qc.audit_chapter_audio(ch, [drifted])
+    assert len(faults) == 1 and faults[0].category == "misspoken" and "writes" in faults[0].what
+
+
+def test_cc0_fault_anomaly_contact_sound() -> None:
+    import hashlib
+    import json
+
+    from film import scene, sound
+
+    assert sound.FAULT_FILE.is_file()
+    prov = json.loads((sound.CONTACT_DIR / "provenance.json").read_text(encoding="utf-8"))
+    fault_entry = next(item for item in prov["sounds"] if item["file"] == "fault.wav")
+    assert fault_entry["license"] == "CC0-1.0"
+    assert fault_entry["sha256"] == hashlib.sha256(sound.FAULT_FILE.read_bytes()).hexdigest()
+
+    assert sound.parse_contact_kind("fault") == ("fault", "normal")
+    assert sound.parse_contact_kind("anomaly") == ("fault", "normal")
+    assert sound.parse_contact_kind("anomaly:strong") == ("fault", "strong")
+
+    clip_norm, pk_norm = sound.render_contact("fault", "normal", index=0)
+    clip_strong, _ = sound.render_contact("anomaly", "strong", index=1)
+    assert len(clip_norm) >= int(0.25 * sound.RATE)
+    assert 0 <= pk_norm < len(clip_norm)
+    assert float(np.abs(clip_strong).max()) <= 0.92 + 1e-6
+
+    look = cast.look(story.Plan("Fault sound", "r", "1", "matte | crisp", {}, {}, ()))
+    src = '''
+from film import ui
+def render_svg(t, cues, look):
+    return ui.svg_doc(ui.surface_box(200, 200, 400, 200))
+def contact_sounds(cues):
+    return {"faults": [1.0], "anomalies_strong": [2.5]}
+'''
+    sc = scene.parse("flt", "fault test", src, look=look)
+    _, _, _, contacts = scene.sounds(sc, {}, look)
+    assert contacts == (("fault", 1.0), ("fault:strong", 2.5))
+
+    svg_fault = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
+        '<rect id="bad" x="200" y="200" width="300" height="200" fill="surface" stroke="ring" data-sound="anomaly:strong"/>'
+        "</svg>"
+    )
+    fig = figure.parse("badfig", "an anomaly box", svg_fault, look)
+    assert fig.sounds == {"bad": "anomaly:strong"}

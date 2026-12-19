@@ -45,7 +45,7 @@ TASTE_V7_RULE_IDS: tuple[str, ...] = (
 )
 
 MOTION_RULE_IDS = ("5.8", "5.9", "5.10", "5.11", "5.12", "5.13", "5.14", "5.15", "5.16", "5.17")
-FRONTIER_RULE_IDS = ("1.10", "1.11", "2.6", "2.7", "4.5", "4.6", "4.7", "5.18", "5.19", "5.20", "5.21", "7.10", "8.7", "8.8", "8.9", "8.10", "8.11", "8.12", "8.13")
+FRONTIER_RULE_IDS = ("1.10", "1.11", "1.12", "2.6", "2.7", "4.5", "4.6", "4.7", "5.18", "5.19", "5.20", "5.21", "5.22", "7.10", "8.7", "8.8", "8.9", "8.10", "8.11", "8.12", "8.13")
 
 SIMPLE_FIGURE_SVG: str = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080">'
@@ -511,6 +511,7 @@ _WHERE_MODULE_MAP: dict[str, str] = {
     "scene": "film.scene",
     "ui": "film.ui",
     "moments": "film.moments",
+    "icons": "film.icons",
 }
 _BACKTICK_RE: re.Pattern[str] = re.compile(r"`([^`]+)`")
 _TEST_REF_RE: re.Pattern[str] = re.compile(r"^(test_[a-z0-9_]+\.py)::([A-Za-z_][A-Za-z0-9_]*)$")

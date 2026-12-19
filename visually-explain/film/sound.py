@@ -34,9 +34,11 @@ LOCK_FILE = CONTACT_DIR / "lock.wav"
 STAMP_FILE = CONTACT_DIR / "stamp.wav"
 SEVER_FILE = CONTACT_DIR / "sever.wav"
 SWEEP_FILE = CONTACT_DIR / "sweep.wav"
+FAULT_FILE = CONTACT_DIR / "fault.wav"
 ENTER_PEAK = 10 ** (-12.5 / 20)
 CLICK_PEAK = 10 ** (-16.5 / 20)
-CONTACT_KINDS: tuple[str, ...] = ("enter", "click", "slide", "lock", "stamp", "sever", "sweep")
+CONTACT_KINDS: tuple[str, ...] = ("enter", "click", "slide", "lock", "stamp", "sever", "sweep", "fault")
+CONTACT_ALIASES: dict[str, str] = {"anomaly": "fault"}
 CONTACT_EMPHASES: tuple[str, ...] = ("subtle", "normal", "strong")
 # (path, hp_hz, lp_hz, voice_dip_db, active_window_rms_db)
 # Calibrated by 0.14 s active-window RMS around transient onset so high-crest clicks and damped slides
@@ -49,6 +51,7 @@ CONTACT_SPECS: dict[str, tuple[Path, float, float, float, float]] = {
     "stamp": (STAMP_FILE, 85.0, 5200.0, -3.0, -23.5),
     "sever": (SEVER_FILE, 85.0, 5500.0, -3.0, -22.5),
     "sweep": (SWEEP_FILE, 90.0, 5000.0, -3.5, -24.0),
+    "fault": (FAULT_FILE, 55.0, 4200.0, -3.0, -21.5),
 }
 CONTACT_FILES: dict[str, Path] = {k: spec[0] for k, spec in CONTACT_SPECS.items()}
 
@@ -114,8 +117,9 @@ def load_contact(
 
 
 def parse_contact_kind(raw: str) -> tuple[str, str]:
-    """Parse a contact spec `'lock'` or `'lock:strong'` into `(kind, emphasis)`."""
+    """Parse a contact spec `'lock'`, `'anomaly'`, or `'fault:strong'` into canonical `(kind, emphasis)`."""
     kind, sep, emph = raw.partition(":")
+    kind = CONTACT_ALIASES.get(kind, kind)
     emphasis = emph if sep else "normal"
     if kind not in CONTACT_SPECS:
         raise ValueError(f"unknown contact sound kind {kind!r}; expected one of {', '.join(CONTACT_KINDS)}")
@@ -173,6 +177,7 @@ def render_contact(
     - `"strong"`: primary recorded transient layered with a recorded sub-260 Hz physical body thud aligned
       to the onset peak for tactile weight without clipping into narration.
     """
+    kind = CONTACT_ALIASES.get(kind, kind)
     if kind not in CONTACT_SPECS:
         raise ValueError(f"unknown contact sound kind {kind!r}")
     if emphasis not in CONTACT_EMPHASES:

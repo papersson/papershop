@@ -1,5 +1,5 @@
 {
-  "description": "Curated CC0 physical-contact sound kit (Enter key, restrained mechanical click, and damped studio tactile contacts: slide, lock, stamp, sever, sweep).",
+  "description": "Curated CC0 physical-contact sound kit (Enter key, restrained mechanical click, and damped studio tactile contacts: slide, lock, stamp, sever, sweep, fault).",
   "sample_rate": 24000,
   "channels": 1,
   "sample_width": 2,
@@ -104,6 +104,21 @@
       "source_file": "kenney-casino-audio-f36250766ac5.zip:Audio/card-shove-1.ogg",
       "source_sha256": "1ea667aa6795d5f14239192116ebcbd8f3f47eb1c7faaf2ec56844b9067b8b06",
       "source_bytes": 10690,
+      "homepage": "https://kenney.nl/assets/casino-audio",
+      "license": "CC0-1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
+    },
+    {
+      "file": "fault.wav",
+      "sha256": "cd1bfade43a2cd83d84d32774a9b3c8218d2ef577191b53ade6668c4889552b3",
+      "bytes": 13708,
+      "samples": 6832,
+      "seconds": 0.284667,
+      "peak_sample": 3206,
+      "kind": "fault",
+      "source_file": "derived from CC0 stamp.wav (kenney-casino-audio card-place-1.ogg) + sever.wav (kenney-ui-audio switch10.ogg): descending double-thud (0.76x pitch drop at +118 ms, zero oscillators)",
+      "source_sha256": "de3dc74c05bbfedbf691efb4e48257254f7ebc01f1ac5c53a6de38743f4418a2",
+      "source_bytes": 27162,
       "homepage": "https://kenney.nl/assets/casino-audio",
       "license": "CC0-1.0",
       "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"

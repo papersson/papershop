@@ -110,6 +110,16 @@ where = "`lint.attention` and `lint.attention_metrics` measure calm-hold share v
 chapter = "Allow calm, motionless reading holds between purposeful transitions; never add drifting playheads, progress hairlines, ambient pulses, or filler motion just to keep the frame updating."
 figure = "Never add ambient drift, pulsing halos, or moving playheads; stillness is the ground that makes the single purposeful shift legible."
 
+[[rule]]
+id = "1.12"
+principle = "Lead the eye"
+rule = "Strict ephemeral vs. persistent clutter rule: keep resting surfaces minimal; beat-specific explanatory callouts (`RAM only`, `stale copy`, `brief write lock`, divergence splits) appear strictly during the exact spoken clause and fade smoothly out once narration advances — never accumulate persistent sub-labels or duplicate verdict numbers (19 Dec 2026)."
+home = "chapter"
+also = ["figure"]
+[rule.say]
+chapter = "Show beat-specific callouts (`RAM only`, `stale copy`, `brief write lock`) only during the exact clause that names them and fade them out once narration advances; never accumulate persistent sub-labels or repeat the same verdict number twice."
+figure = "Keep every surface minimal at idle: fade beat-specific sub-labels and callouts out after their clause rather than leaving them pinned, and never repeat the same verdict number in two places."
+
 # 2. Words and picture stay in sync
 
 [[rule]]
@@ -143,10 +153,10 @@ where = "`stage._frame_base` and `pictures/figure.py` never render narration or 
 [[rule]]
 id = "2.4"
 principle = "Words and picture stay in sync"
-rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, click, and damped studio contacts: slide, lock, stamp, sever, sweep), calibrated by 0.14 s active-window RMS with seeded micro-variation (`±1.5%` pitch, `±1.2 dB`) and structural emphasis tiers (`subtle`, `normal`, `strong` via recorded low-end body layering); zero procedural synth SFX, and abstractions stay silent."
+rule = "Sound follows what is seen: only recorded CC0 physical-contact sounds (keystrokes, Enter, click, damped studio contacts slide/lock/stamp/sever/sweep, and dedicated `fault`/`anomaly` descending double-thud strictly on bad outcomes vs. `sever`/`lock` on safe guards), calibrated by 0.14 s active-window RMS with seeded micro-variation (`±1.5%` pitch, `±1.2 dB`) and structural emphasis tiers (`subtle`, `normal`, `strong` via recorded low-end body layering); zero procedural synth SFX, and abstractions stay silent."
 home = "stage"
 covers = "all"
-where = "`stage._type` records key timestamps only on typed characters; SVG parts with `data-sound` (`click`, `enter`, `slide`, `lock`, `stamp`, `sever`, `sweep`, optional `:subtle`/`:strong`) and procedural `contact_sounds()` record physical-contact cues (`figure.CONTACT_SOUNDS`, `scene.sounds`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.render_contact`, `sound.contact_variation`, `sound.parse_contact_kind`, `sound.active_window_rms`, `sound.load_contact`, `sound._balance_contact_with_voice`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click,slide,lock,stamp,sever,sweep}.wav`) calibrated by active-window RMS with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`, `test_frontier_craft.py::test_expanded_rms_calibrated_contact_palette`, `test_frontier_craft.py::test_contact_sound_seeded_variation_and_emphasis_tiers`."
+where = "`stage._type` records key timestamps only on typed characters; SVG parts with `data-sound` (`click`, `enter`, `slide`, `lock`, `stamp`, `sever`, `sweep`, `fault`, `anomaly`, optional `:subtle`/`:strong`) and procedural `contact_sounds()` record physical-contact cues (`figure.CONTACT_SOUNDS`, `scene.sounds`, `pictures/figure.py` `_contact_sounds`); `sound.track`, `sound.render_contact`, `sound.contact_variation`, `sound.parse_contact_kind`, `sound.active_window_rms`, `sound.load_contact`, `sound._balance_contact_with_voice`, and `sound.highpass_and_carve_voice` mix only bundled CC0 WAV assets (`sounds/keys/key-*.wav`, `sounds/contact/{enter,click,slide,lock,stamp,sever,sweep,fault}.wav`) calibrated by active-window RMS with zero procedural oscillators, staying silent on abstractions. Tests: `test_stage.py::test_one_key_per_typed_character_on_its_frame`, `test_sound.py::test_the_effects_are_silent_away_from_the_keys`, `test_frontier_craft.py::test_cc0_contact_sounds_voice_carved_and_silent_by_default`, `test_frontier_craft.py::test_declarative_data_sound_cues_flow_to_timeline_and_render`, `test_frontier_craft.py::test_expanded_rms_calibrated_contact_palette`, `test_frontier_craft.py::test_contact_sound_seeded_variation_and_emphasis_tiers`, `test_frontier_craft.py::test_cc0_fault_anomaly_contact_sound`."
 
 [[rule]]
 id = "2.5"
@@ -273,10 +283,10 @@ say = "Before the end, recap the whole mechanism on the closing picture so the v
 [[rule]]
 id = "4.5"
 principle = "Let it breathe"
-rule = "Calm dwell breaths between dense causal steps: insert clean 0.50–0.80 s silence breaths after dense causal mutations via pre-consonant quiet-valley splicing with 14 ms raised-cosine fades so detailed walkthroughs breathe without burning extra paid TTS credits (19 Dec 2026)."
+rule = "Calm dwell breaths anchored strictly on punctuation + mid-phrase silence audit: insert 0.45–0.80 s silence breaths via punctuation-anchored `words.insert_breaths_by_anchor` (never brittle integer word indices) inside the post-word inter-word valley with `-70 dBFS` studio room tone and 18 ms raised-cosine fades, run `words.audit_mid_phrase_silences` / `qc.audit_chapter_audio` to catch mid-phrase dead-air cutouts (`>= 0.35 s`), and always listen directly to rendered MP4 audio slices before delivery (19 Dec 2026)."
 home = "stage"
 covers = "all"
-where = "`words.insert_breaths` splices silence at the quietest valley before the next consonant onset (`gap_hi = max(t_word_end - 0.010, t_next_start - 0.035)`) with 14 ms raised-cosine fades and exact shifted word timestamps. Test: `test_frontier_craft.py::test_insert_breaths_pre_consonant_quiet_valley_and_timing_shift`."
+where = "`words.resolve_breath_anchors`, `words.insert_breaths_by_anchor`, `words.insert_breaths`, `words.audit_mid_phrase_silences`, and `qc.audit_chapter_audio` enforce punctuation-only breath anchors, post-word valley cuts with `-70 dBFS` room tone, and deterministic mid-phrase silence audits. Tests: `test_frontier_craft.py::test_insert_breaths_pre_consonant_quiet_valley_and_timing_shift`, `test_frontier_craft.py::test_punctuation_anchored_breaths_and_mid_phrase_silence_audit`."
 
 [[rule]]
 id = "4.6"
@@ -480,6 +490,19 @@ where = "`moments.camera_state`, `moments.camera_group_open`, `moments.header_op
 [rule.say]
 chapter = "Open wide so the viewer maps the whole diagram first, zoom into a tight focal view only during calm gaps between tactile beats, hold still while detail animations land, and return wide for recaps and verdicts."
 figure = "Use `ui.camera_state` and `ui.camera_group_open` for motivated `1.30x–1.46x` focal zooms (`0.75 s` `ease_in_out_cubic`), fade top headers out via `ui.header_opacity(z)` or `ui.minimal_header`, never overlap camera travel with an active tactile primitive, and keep every active label wholly inside or wholly outside the 1920x1080 frame when settled zoomed."
+
+[[rule]]
+id = "5.22"
+principle = "The picture is the explanation"
+rule = "Prototype H domain-authentic hardware silhouettes, unboxed stepping code/RAM, recessed database shelves, and pedagogical clarity: prefer physical 3-bay server towers (`icons.server_tower_glyph`), unboxed stepping code + inline RAM gutters, full-width recessed `PGSQL` cylinder storage shelves (`icons.pgsql_cylinder`, `icons.recessed_shelf`, `icons.compact_db_shelf`), and real storefront/app windows over generic rounded actor boxes; introduce jargon before relying on it, keep timeline endpoints visible from scene start, and show side-by-side before/after code or SQL diffs highlighting exact clause differences (19 Dec 2026)."
+home = "stage"
+covers = "part"
+also = ["plan", "chapter", "figure"]
+where = "`icons.server_tower_glyph`, `icons.pgsql_cylinder`, `icons.recessed_shelf`, `icons.compact_db_shelf`, `icons.ram_chip_glyph`, `icons.caution_mark`, and `icons.shield_glyph` (re-exported by `ui.py` and allowlisted in `scene.py`) supply flat matte Prototype H hardware silhouettes and recessed shelves. Test: `test_frontier_craft.py::test_prototype_h_hardware_and_shelf_primitives`."
+[rule.say]
+plan = "Prefer domain-authentic silhouettes — server chassis towers with unboxed stepping code and RAM columns, 3D database cylinders on recessed shelves, and concrete app windows for real-world examples — over generic rounded boxes; introduce every technical term before relying on it."
+chapter = "Keep timeline endpoints visible from scene start and highlight each on its beat rather than popping endpoints in out of nowhere; when comparing fixes, show concrete before/after code or SQL diffs highlighting the exact clause that differs."
+figure = "Use Prototype H silhouettes (`ui.server_tower_glyph`, `ui.pgsql_cylinder`, `ui.recessed_shelf`, `ui.compact_db_shelf`) and unboxed stepping code + RAM gutters rather than enclosing every worker and database in heavy rounded boxes."
 
 # 6. Real and concrete, in the order a mind needs
 

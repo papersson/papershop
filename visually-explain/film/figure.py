@@ -71,7 +71,7 @@ CARD_WORDS = 8  # a card is a heading, not a sentence: read in two seconds witho
 META_FLOOR = 28  # px at 1080p for secondary/muted annotations in modern 48 px figures (restores ~2x hierarchy)
 UI_META_FLOOR = 20  # px at 1080p for quiet metadata/eyebrows on calibrated matte UI surfaces
 UI_LABEL_FLOOR = 26  # px at 1080p for row/body labels on calibrated matte UI surfaces (hero >= 44 px)
-CONTACT_SOUNDS = frozenset({"click", "enter", "slide", "lock", "stamp", "sever", "sweep"})
+CONTACT_SOUNDS = frozenset({"click", "enter", "slide", "lock", "stamp", "sever", "sweep", "fault", "anomaly"})
 CONTACT_EMPHASES = frozenset({"subtle", "normal", "strong"})
 
 

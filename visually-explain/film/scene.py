@@ -30,7 +30,7 @@ import xml.sax.saxutils as saxutils
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from . import cast, moments, story, ui
+from . import cast, icons, moments, story, ui
 
 W: int = 1920
 H: int = 1080
@@ -48,6 +48,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset({
     "film",
     "film.ui",
     "film.moments",
+    "film.icons",
     "film.cast",
 })
 
@@ -62,6 +63,7 @@ _SAFE_MODULES: dict[str, types.ModuleType] = {
     "xml.sax.saxutils": saxutils,
     "film.ui": ui,
     "film.moments": moments,
+    "film.icons": icons,
     "film.cast": cast,
 }
 
@@ -175,12 +177,12 @@ def _check_ast(fid: str, tree: ast.AST) -> None:
                 )
             if mod == "film":
                 for alias in node.names:
-                    if alias.name not in ("ui", "moments", "cast"):
+                    if alias.name not in ("ui", "moments", "icons", "cast"):
                         raise _refuse(
                             fid,
                             node.lineno,
                             "disallowed_svg",
-                            f"from film import {alias.name!r} is not allowed; use `from film import ui` or `from film import moments`",
+                            f"from film import {alias.name!r} is not allowed; use `from film import ui`, `moments`, or `icons`",
                         )
         elif isinstance(node, ast.Attribute):
             if node.attr.startswith("__") and node.attr.endswith("__"):
@@ -226,6 +228,8 @@ def _safe_import(
                 setattr(pkg, "ui", ui)
             elif sub == "moments":
                 setattr(pkg, "moments", moments)
+            elif sub == "icons":
+                setattr(pkg, "icons", icons)
             elif sub == "cast":
                 setattr(pkg, "cast", cast)
             else:
@@ -242,6 +246,12 @@ def _safe_import(
             return moments
         pkg = types.ModuleType("film")
         setattr(pkg, "moments", moments)
+        return pkg
+    if name == "film.icons":
+        if fromlist:
+            return icons
+        pkg = types.ModuleType("film")
+        setattr(pkg, "icons", icons)
         return pkg
     if name == "film.cast":
         if fromlist:
@@ -537,11 +547,14 @@ def sounds(
         ("stamp", "stamps"),
         ("sever", "severs"),
         ("sweep", "sweeps"),
+        ("fault", "faults"),
+        ("fault", "anomalies"),
     ):
-        for t_val, emph in (*_contact_entries(plural), *_contact_entries(kind)):
+        sing = "anomaly" if plural == "anomalies" else kind
+        for t_val, emph in (*_contact_entries(plural), *_contact_entries(sing)):
             extra.append((_tag(kind, emph), t_val))
         for emph in ("subtle", "strong"):
-            for t_val, eff in (*_contact_entries(f"{plural}_{emph}", emph), *_contact_entries(f"{kind}_{emph}", emph)):
+            for t_val, eff in (*_contact_entries(f"{plural}_{emph}", emph), *_contact_entries(f"{sing}_{emph}", emph)):
                 extra.append((_tag(kind, eff), t_val))
 
     extra.sort(key=lambda pair: (pair[1], pair[0]))
