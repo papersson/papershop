@@ -1,6 +1,6 @@
 {
   "name": "walk-me-through",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Explain a mechanism, or a system as a few chapters, as a click-through HTML page: one change per click on a stage drawn from the real data, one thing lit while the rest steps back, and a caption of at most 12 words beside its subject, so each screen is understood with nobody explaining it. A click list approved before building, stills of the cast, and checks by script, screenshots and a fresh reader. The same page plays as a video with typed captions and quiet sounds.",
   "author": {
     "name": "Patrik Persson"
