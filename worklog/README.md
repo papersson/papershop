@@ -51,6 +51,7 @@ The query subcommands (`report`, `search`, `task`) accept `--json`.
 | `worklog report --since 7d [--until ISO] [--summarize] [--json]` | What you worked on in a window |
 | `worklog search "<topic>" [--since ISO] [--json]` | Sessions matching a topic, ranked |
 | `worklog task "<topic>" [--json]` | Full dossier: sessions, timeline, files, commands |
+| `worklog triage --since 7d [--until ISO] [--threshold 0.15] [--json]` | Optional Gemini Decision 2 pre-filter for Mode 6 |
 
 `--since` accepts `7d` / `2w` / `12h` or an ISO date.
 
@@ -92,6 +93,9 @@ drops a `worklog` shim into `~/.local/bin`. The shim runs the bundled script via
 | `WORKLOG_DB` | `~/.claude/worklog.duckdb` | Index location |
 | `WORKLOG_DUCKDB_EXTENSION_DIR` | duckdb default | Writable dir for the `fts` extension |
 | `WORKLOG_ATUIN` | on when `atuin` is on PATH | `0` indexes Claude transcripts only |
+| `WORKLOG_DECISION_MODEL` | `gemini-decision-2` (when key is set) | `0` disables `worklog triage` API calls |
+| `GEMINI_API_KEY` | unset | Optional key enabling `worklog triage` (zero network calls when absent) |
+| `WORKLOG_GEMINI_KEY_CMD` | unset | Optional shell command returning the key (for example a `sops -d` call) |
 
 The nix wrapper points both at `$XDG_CACHE_HOME/worklog` — `WORKLOG_DUCKDB_EXTENSION_DIR`
 unconditionally, `WORKLOG_DB` as a default that an already-set value overrides.

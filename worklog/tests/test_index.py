@@ -159,6 +159,68 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(row, (2, 1, 20.0, 10.0, 'G2'))
         self.assertEqual(con.execute("SELECT category FROM audit_paths").fetchone()[0], 'repo')
 
+    def test_unwrap_wake_and_triage_score_math(self):
+        wrapped = '<wake reason="mention"><message from="human">how do I run this?</message></wake>'
+        self.assertEqual(worklog.unwrap_wake(wrapped), "how do I run this?")
+        self.assertEqual(worklog.unwrap_wake("plain message"), "plain message")
+        # High confusion, low paste -> high score; high paste damps by 70%.
+        self.assertAlmostEqual(worklog.triage_score(0.0, 0.9, 0.0), 0.9, places=6)
+        self.assertAlmostEqual(worklog.triage_score(0.0, 0.9, 1.0), 0.27, places=6)
+
+    def test_triage_falls_back_without_key_or_when_disabled(self):
+        con = duckdb.connect()
+        con.execute(worklog.SCHEMA)
+        con.execute(
+            "INSERT INTO events (path,session,project,branch,ts,role,is_sidechain,text,edits,reads,commands,tools,hay,event_uuid,user_kind,tool_ids,path_refs) "
+            "VALUES ('/p/s1.jsonl','s1','~/repo','main','2026-12-01T10:00:00Z','assistant',false,'Done.','[]','[]','[]','[]','','a1','','[]','[]'),"
+            "('/p/s1.jsonl','s1','~/repo','main','2026-12-01T10:01:00Z','user',false,'how do I run it?','[]','[]','[]','[]','','u1','human','[]','[]')"
+        )
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "WORKLOG_GEMINI_KEY_CMD": "", "WORKLOG_DECISION_MODEL": ""}), \
+                patch.object(worklog.urllib.request, "urlopen") as mock_open:
+            res = worklog.triage_turns(con, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+            mock_open.assert_not_called()
+        self.assertEqual(res["status"], "unavailable")
+        self.assertEqual((res["total_turns"], res["kept_turns"], res["filtered_turns"]), (1, 1, 0))
+        self.assertEqual(res["sessions"][0]["transcript"], "/p/s1.jsonl")
+
+        # Explicitly disabled overrides even a set key.
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key", "WORKLOG_DECISION_MODEL": "0"}), \
+                patch.object(worklog.urllib.request, "urlopen") as mock_open:
+            res2 = worklog.triage_turns(con, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+            mock_open.assert_not_called()
+        self.assertEqual(res2["status"], "disabled")
+        self.assertEqual(res2["kept_turns"], 1)
+
+    def test_triage_scores_filters_and_caches_in_duckdb(self):
+        con = duckdb.connect()
+        con.execute(worklog.SCHEMA)
+        con.execute(
+            "INSERT INTO events (path,session,project,branch,ts,role,is_sidechain,text,edits,reads,commands,tools,hay,event_uuid,user_kind,tool_ids,path_refs) VALUES "
+            "('/p/s1.jsonl','s1','~/repo','main','2026-12-01T10:00:00Z','assistant',false,'Updated script.','[]','[]','[]','[]','','a1','','[]','[]'),"
+            "('/p/s1.jsonl','s1','~/repo','main','2026-12-01T10:01:00Z','user',false,'ok thanks','[]','[]','[]','[]','','u1','human','[]','[]'),"
+            "('/p/s1.jsonl','s1','~/repo','main','2026-12-01T10:02:00Z','user',false,'<wake reason=\"mention\"><message from=\"human\">give me the exact command</message></wake>','[]','[]','[]','[]','','u2','human','[]','[]')"
+        )
+        calls = []
+
+        def fake_call(api_key, model, text, max_retries=4):
+            calls.append(text)
+            if "exact command" in text:
+                return {"p_qual": 0.1, "p_conf": 0.9, "p_paste": 0.01, "score": worklog.triage_score(0.1, 0.9, 0.01), "input_tokens": 200}
+            return {"p_qual": 0.01, "p_conf": 0.02, "p_paste": 0.01, "score": worklog.triage_score(0.01, 0.02, 0.01), "input_tokens": 150}
+
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "fake-key", "WORKLOG_DECISION_MODEL": ""}), \
+                patch.object(worklog, "_call_gemini_decision", side_effect=fake_call):
+            r1 = worklog.triage_turns(con, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", threshold=0.15)
+            self.assertEqual(r1["status"], "ok")
+            self.assertEqual((r1["total_turns"], r1["kept_turns"], r1["filtered_turns"]), (2, 1, 1))
+            self.assertEqual((r1["cached_hits"], r1["api_calls"]), (0, 2))
+            self.assertEqual(r1["sessions"][0]["turns"][0]["text"], "give me the exact command")
+
+            # Second call hits DuckDB triage_scores cache -> 0 API calls.
+            r2 = worklog.triage_turns(con, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z", threshold=0.15)
+            self.assertEqual((r2["cached_hits"], r2["api_calls"]), (2, 0))
+            self.assertEqual(len(calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

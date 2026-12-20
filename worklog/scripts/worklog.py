@@ -16,6 +16,7 @@ Subcommands (all auto-refresh the index first; all accept --json):
   report  --since --until [--summarize]   what you worked on in a window
   search  QUERY [--since]                 sessions matching a topic, ranked (BM25)
   task    QUERY                           full dossier for a task across all history
+  triage  --since [--threshold]           optional Gemini Decision 2 pre-filter for Mode 6
 
 Index: ~/.claude/worklog.duckdb   Transcripts: ~/.claude/projects/**/*.jsonl
 Ranking uses DuckDB's FTS (BM25) when available, falling back to keyword counts offline.
@@ -29,12 +30,18 @@ WORKLOG_ATUIN=0, only the Claude transcripts are indexed, exactly as before.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -82,6 +89,13 @@ CREATE TABLE IF NOT EXISTS session_runs (
     fallback_reason VARCHAR
 );
 CREATE TABLE IF NOT EXISTS repositories (root VARCHAR PRIMARY KEY);
+-- Cached optional decision-model triage scores survive index rebuilds.
+CREATE TABLE IF NOT EXISTS triage_scores (
+    turn_key VARCHAR, model VARCHAR, prompt_version VARCHAR,
+    p_qual DOUBLE, p_conf DOUBLE, p_paste DOUBLE, score DOUBLE,
+    input_tokens BIGINT, scored_at VARCHAR,
+    PRIMARY KEY (turn_key, model, prompt_version)
+);
 """
 INSERT_COLS = "path,session,project,branch,ts,role,is_sidechain,text,edits,reads,commands,tools,hay,event_uuid,user_kind,tool_ids,path_refs"
 
@@ -687,6 +701,377 @@ def cmd_task(con, query: str, as_json: bool) -> None:
         print(f"- {t['ts']} [{t['role']}] {t['text'][:140]}")
 
 
+# ----------------------------------------------------------------------------- triage (optional)
+DECISION_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
+DECISION_MODEL_DEFAULT = "gemini-decision-2"
+TRIAGE_PROMPT_VERSION = "v2"
+TRIAGE_DEFAULT_THRESHOLD = 0.15
+
+_WAKE_HUMAN = re.compile(
+    r"<wake\b[^>]*>.*?<message\b[^>]*\bfrom=[\"']human[\"'][^>]*>(.*?)</message>.*?</wake>",
+    re.S | re.I,
+)
+_WAKE_ENVELOPE = re.compile(r"<wake\b[^>]*>(.*?)</wake>", re.S | re.I)
+
+TRIAGE_QUESTIONS: dict[str, dict[str, str]] = {
+    "quality_feedback": {
+        "type": "noul",
+        "instructions": (
+            "Does this human turn express a correction, objection, preference, or explicit praise about "
+            "the assistant's TEXT, EXPLANATION, CLARITY, WRITING STYLE, or VISUAL/UI/VIDEO/SLIDE/CHART/AUDIO "
+            "output? Answer NO for routine acknowledgements ('ok', 'go ahead', 'thanks'), pure code/tooling/scope "
+            "tasks unrelated to text or visuals, pasted agent briefs/handoffs, or replayed duplicate turns."
+        ),
+    },
+    "actionable_confusion": {
+        "type": "noul",
+        "instructions": (
+            "Does this human turn show confusion or an unactionable-reply gap caused by the assistant's "
+            "previous reply — including: asking what an unexplained term, label, metric, or option means; "
+            "asking for a missing literal command, file path, directory, or URL; asking how to run/test/open "
+            "something; asking whether the work is done or whether the user needs to take action; or asking "
+            "for a recommendation among unexplained choices? Answer NO for fresh top-level tasks, pasted agent "
+            "handoffs, routine 'ok/proceed' replies, or pure new feature requests."
+        ),
+    },
+    "is_pasted_or_replay": {
+        "type": "noul",
+        "instructions": (
+            "Is this turn primarily a machine-written or agent-written handoff/brief/report pasted verbatim "
+            "by the user (rather than the user's own reaction), OR a boilerplate automated/replayed turn?"
+        ),
+    },
+}
+
+
+def unwrap_wake(text: str) -> str:
+    """Extract the inner human message from channel `<wake>` XML envelopes."""
+    if not text or "<wake" not in text.lower():
+        return text
+    if m := _WAKE_HUMAN.search(text):
+        return m.group(1).strip()
+    if m := _WAKE_ENVELOPE.search(text):
+        inner = re.sub(r"<[^>]+>", " ", m.group(1))
+        return re.sub(r"\s+", " ", inner).strip()
+    return text
+
+
+def decision_model_name(override: str | None = None) -> str | None:
+    """Return the configured decision model name, or None when disabled."""
+    raw = override if override is not None else os.environ.get("WORKLOG_DECISION_MODEL", "")
+    if raw.strip().lower() in {"0", "off", "false", "no"}:
+        return None
+    return raw.strip() or DECISION_MODEL_DEFAULT
+
+
+def gemini_api_key() -> str | None:
+    """Resolve an optional Gemini API key from env or WORKLOG_GEMINI_KEY_CMD.
+
+    Never fails or touches the network when absent (for example on work machines).
+    """
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            return val
+    cmd = os.environ.get("WORKLOG_GEMINI_KEY_CMD", "").strip()
+    if not cmd:
+        return None
+    try:
+        p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    val = p.stdout.strip()
+    return val if p.returncode == 0 and val else None
+
+
+def triage_score(p_qual: float, p_conf: float, p_paste: float) -> float:
+    """Combine the three calibrated probabilities into one escalation score."""
+    union = 1.0 - (1.0 - p_qual) * (1.0 - p_conf)
+    return max(0.0, min(1.0, union * (1.0 - 0.7 * p_paste)))
+
+
+def fetch_triage_turns(con, start: str, end: str) -> list[dict]:
+    """Return human turns in [start, end] paired with the preceding assistant turn."""
+    rows = con.execute(
+        """SELECT e.session, e.project, e.branch, e.ts, e.role, e.text, e.user_kind, t.title
+           FROM events e LEFT JOIN titles t USING(session)
+           WHERE NOT e.is_sidechain AND e.user_kind NOT IN ('tool_result', 'system', 'agent')
+             AND e.ts >= ? AND e.ts <= ?
+           ORDER BY e.session, e.ts, e.id""",
+        [start, end],
+    ).fetchall()
+    turns: list[dict] = []
+    last_asst: dict[str, str] = {}
+    turn_idx: dict[str, int] = {}
+    for session, project, branch, ts, role, text, kind, title in rows:
+        if role == "assistant":
+            if text:
+                last_asst[session] = text
+            continue
+        if role != "user" or kind != "human":
+            continue
+        user_text = unwrap_wake(text or "").strip()
+        if not user_text:
+            continue
+        turn_idx[session] = turn_idx.get(session, 0) + 1
+        key = hashlib.sha256(f"{session}\0{ts}\0{user_text}".encode("utf-8", errors="replace")).hexdigest()[:24]
+        turns.append({
+            "turn_key": key,
+            "session": session,
+            "title": title or "(untitled)",
+            "project": project,
+            "branch": branch,
+            "ts": ts,
+            "turn": turn_idx[session],
+            "user_text": user_text,
+            "prev_assistant": last_asst.get(session, ""),
+        })
+    return sorted(turns, key=lambda t: t["ts"])
+
+
+def _triage_input_text(turn: dict) -> str:
+    prev = turn.get("prev_assistant", "")
+    if len(prev) > 1400:
+        prev = prev[:700] + "\n...\n" + prev[-700:]
+    user = turn.get("user_text", "")[:1200]
+    parts = [f"Project: {turn.get('project', '')} | Turn #{turn.get('turn', 1)}"]
+    if prev:
+        parts.append(f"Previous assistant reply:\n{prev}")
+    parts.append(f"User turn:\n{user}")
+    return "\n\n".join(parts)[:2800]
+
+
+def _call_gemini_decision(api_key: str, model: str, text: str, max_retries: int = 4) -> dict:
+    payload = json.dumps({
+        "model": model,
+        "input": text,
+        "questions": TRIAGE_QUESTIONS,
+    }).encode("utf-8")
+    last_err: Exception | None = None
+    for attempt in range(max_retries):
+        req = urllib.request.Request(
+            DECISION_ENDPOINT,
+            data=payload,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            ans = data.get("answers") or {}
+            p_qual = float(ans["quality_feedback"]["noul"])
+            p_conf = float(ans["actionable_confusion"]["noul"])
+            p_paste = float(ans["is_pasted_or_replay"]["noul"])
+            usage = data.get("usage") or {}
+            in_tok = int(usage.get("total_input_tokens") or 0)
+            return {
+                "p_qual": p_qual,
+                "p_conf": p_conf,
+                "p_paste": p_paste,
+                "score": triage_score(p_qual, p_conf, p_paste),
+                "input_tokens": in_tok,
+            }
+        except urllib.error.HTTPError as exc:
+            last_err = exc
+            if exc.code not in (408, 409, 429) and exc.code < 500:
+                raise
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError) as exc:
+            last_err = exc
+        time.sleep(min(15.0, (1.5 ** attempt) + random.uniform(0.1, 0.4)))
+    raise RuntimeError(f"Gemini Decisions API call failed after {max_retries} attempts: {last_err}")
+
+
+def _group_triage_sessions(con, turns: list[dict], kept_keys: set[str], scores: dict[str, dict]) -> list[dict]:
+    sess: dict[str, dict] = {}
+    for t in turns:
+        sid = t["session"]
+        s = sess.setdefault(sid, {
+            "session": sid,
+            "title": t["title"],
+            "project": t["project"],
+            "branch": t["branch"],
+            "t0": t["ts"],
+            "t1": t["ts"],
+            "total_turns": 0,
+            "kept_turns": 0,
+            "max_score": None,
+            "turns": [],
+        })
+        s["t0"], s["t1"] = min(s["t0"], t["ts"]), max(s["t1"], t["ts"])
+        s["total_turns"] += 1
+        if t["turn_key"] not in kept_keys:
+            continue
+        sc = scores.get(t["turn_key"])
+        score_val = round(sc["score"], 4) if sc else None
+        if score_val is not None:
+            s["max_score"] = score_val if s["max_score"] is None else max(s["max_score"], score_val)
+        s["kept_turns"] += 1
+        entry = {
+            "turn_key": t["turn_key"],
+            "ts": t["ts"],
+            "turn": t["turn"],
+            "text": t["user_text"][:400],
+            "score": score_val,
+        }
+        if sc:
+            entry["p_qual"] = round(sc["p_qual"], 4)
+            entry["p_conf"] = round(sc["p_conf"], 4)
+            entry["p_paste"] = round(sc["p_paste"], 4)
+        s["turns"].append(entry)
+    kept_sessions = [s for s in sess.values() if s["kept_turns"] > 0]
+    add_transcripts(con, kept_sessions)
+    kept_sessions.sort(key=lambda s: (-(s["max_score"] if s["max_score"] is not None else -1.0), s["t0"]))
+    return kept_sessions
+
+
+def triage_turns(
+    con,
+    start: str,
+    end: str,
+    threshold: float = TRIAGE_DEFAULT_THRESHOLD,
+    model_override: str | None = None,
+    workers: int = 10,
+    limit: int = 0,
+) -> dict:
+    """Optionally score and filter human turns using Gemini Decision 2.
+
+    When disabled or no API key is present, makes zero network calls and passes
+    all turns through un-filtered so Mode 6 falls back cleanly.
+    """
+    turns = fetch_triage_turns(con, start, end)
+    if limit > 0:
+        turns = turns[:limit]
+    model = decision_model_name(model_override)
+    base = {
+        "model": model or "off",
+        "prompt_version": TRIAGE_PROMPT_VERSION,
+        "threshold": threshold,
+        "since": start,
+        "until": end,
+        "total_turns": len(turns),
+        "cached_hits": 0,
+        "api_calls": 0,
+        "total_input_tokens": 0,
+        "estimated_cost_usd": 0.0,
+    }
+    if model is None:
+        kept_keys = {t["turn_key"] for t in turns}
+        return {
+            **base,
+            "status": "disabled",
+            "reason": "WORKLOG_DECISION_MODEL is disabled; returning all turns un-filtered.",
+            "kept_turns": len(turns),
+            "filtered_turns": 0,
+            "filter_rate": 0.0,
+            "sessions": _group_triage_sessions(con, turns, kept_keys, {}),
+        }
+
+    api_key = gemini_api_key()
+    if not api_key:
+        kept_keys = {t["turn_key"] for t in turns}
+        return {
+            **base,
+            "status": "unavailable",
+            "reason": "No GEMINI_API_KEY/GOOGLE_API_KEY or WORKLOG_GEMINI_KEY_CMD configured; returning all turns un-filtered.",
+            "kept_turns": len(turns),
+            "filtered_turns": 0,
+            "filter_rate": 0.0,
+            "sessions": _group_triage_sessions(con, turns, kept_keys, {}),
+        }
+
+    keys = list({t["turn_key"] for t in turns})
+    scores: dict[str, dict] = {}
+    if keys:
+        rows = con.execute(
+            f"""SELECT turn_key, p_qual, p_conf, p_paste, score, input_tokens
+                FROM triage_scores
+                WHERE model = ? AND prompt_version = ?
+                  AND turn_key IN ({','.join('?' for _ in keys)})""",
+            [model, TRIAGE_PROMPT_VERSION, *keys],
+        ).fetchall()
+        for k, pq, pc, pp, sc, tok in rows:
+            scores[k] = {"p_qual": pq, "p_conf": pc, "p_paste": pp, "score": sc, "input_tokens": tok}
+
+    cached_hits = sum(1 for t in turns if t["turn_key"] in scores)
+    pending = [t for t in turns if t["turn_key"] not in scores]
+    # Deduplicate identical turn_keys before calling the API.
+    pending_unique: dict[str, dict] = {}
+    for t in pending:
+        pending_unique.setdefault(t["turn_key"], t)
+
+    new_rows: list[tuple] = []
+    api_tokens = 0
+    if pending_unique:
+        now_iso = iso_z(datetime.now(timezone.utc))
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = {
+                ex.submit(_call_gemini_decision, api_key, model, _triage_input_text(t)): key
+                for key, t in pending_unique.items()
+            }
+            for fut in as_completed(futs):
+                key = futs[fut]
+                res = fut.result()
+                scores[key] = res
+                api_tokens += res["input_tokens"]
+                new_rows.append((
+                    key, model, TRIAGE_PROMPT_VERSION,
+                    res["p_qual"], res["p_conf"], res["p_paste"], res["score"],
+                    res["input_tokens"], now_iso,
+                ))
+        con.executemany(
+            """INSERT INTO triage_scores
+               (turn_key, model, prompt_version, p_qual, p_conf, p_paste, score, input_tokens, scored_at)
+               VALUES (?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(turn_key, model, prompt_version) DO UPDATE SET
+                 p_qual = excluded.p_qual, p_conf = excluded.p_conf, p_paste = excluded.p_paste,
+                 score = excluded.score, input_tokens = excluded.input_tokens, scored_at = excluded.scored_at""",
+            new_rows,
+        )
+
+    kept_keys = {t["turn_key"] for t in turns if scores[t["turn_key"]]["score"] >= threshold}
+    kept_count = sum(1 for t in turns if t["turn_key"] in kept_keys)
+    filtered_count = len(turns) - kept_count
+    filter_rate = round(filtered_count / len(turns), 4) if turns else 0.0
+    return {
+        **base,
+        "status": "ok",
+        "kept_turns": kept_count,
+        "filtered_turns": filtered_count,
+        "filter_rate": filter_rate,
+        "cached_hits": cached_hits,
+        "api_calls": len(pending_unique),
+        "total_input_tokens": api_tokens,
+        "estimated_cost_usd": round(api_tokens * 0.10 / 1_000_000.0, 4),
+        "sessions": _group_triage_sessions(con, turns, kept_keys, scores),
+    }
+
+
+def render_triage(res: dict) -> str:
+    header = (
+        f"# Worklog triage ({res['status']}) — {res['kept_turns']}/{res['total_turns']} turn(s) kept "
+        f"({res['filter_rate']*100:.1f}% filtered, threshold {res['threshold']:.2f})\n"
+    )
+    out = [header]
+    if res["status"] != "ok":
+        out.append(f"_{res.get('reason', '')}_\n")
+    else:
+        out.append(
+            f"model=`{res['model']}` · cached={res['cached_hits']} · api_calls={res['api_calls']} · "
+            f"tokens={res['total_input_tokens']} (~${res['estimated_cost_usd']:.4f})\n"
+        )
+    for s in res["sessions"]:
+        score_txt = f" · max={s['max_score']:.2f}" if s["max_score"] is not None else ""
+        out.append(f"## {s['title']} ({s['kept_turns']}/{s['total_turns']} turns{score_txt})")
+        out.append(f"`{s['project']}` · `{s['branch']}` · `{s['transcript']}`\n")
+        for t in s["turns"][:8]:
+            sc = f"[{t['score']:.2f}] " if t["score"] is not None else ""
+            out.append(f"- {sc}{t['ts'][:16]} {t['text'][:160]}")
+        if (more := len(s["turns"]) - 8) > 0:
+            out.append(f"- _…+{more} more_")
+        out.append("")
+    return "\n".join(out)
+
+
 # ----------------------------------------------------------------------------- main
 def main() -> None:
     """Parse args, refresh the index, and dispatch to the requested subcommand.
@@ -706,6 +1091,13 @@ def main() -> None:
     se.add_argument("query"); se.add_argument("--since", default=None); se.add_argument("--json", action="store_true")
     tk = sub.add_parser("task", help="full dossier for a task")
     tk.add_argument("query"); tk.add_argument("--json", action="store_true")
+    tr = sub.add_parser("triage", help="optional Gemini Decision 2 pre-filter for Mode 6")
+    tr.add_argument("--since", default="7d"); tr.add_argument("--until", default=None)
+    tr.add_argument("--threshold", type=float, default=TRIAGE_DEFAULT_THRESHOLD)
+    tr.add_argument("--model", default=None)
+    tr.add_argument("--workers", type=int, default=10)
+    tr.add_argument("--limit", type=int, default=0)
+    tr.add_argument("--json", action="store_true")
 
     args = ap.parse_args()
     con = duckdb.connect(str(DB_PATH))
@@ -735,6 +1127,22 @@ def main() -> None:
         cmd_search(con, args.query, since, args.json)
     elif args.cmd == "task":
         cmd_task(con, args.query, args.json)
+    elif args.cmd == "triage":
+        since = parse_since(args.since)
+        until = parse_iso(args.until) if args.until else datetime.now(timezone.utc)
+        res = triage_turns(
+            con,
+            iso_z(since),
+            iso_z(until),
+            threshold=args.threshold,
+            model_override=args.model,
+            workers=args.workers,
+            limit=args.limit,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(render_triage(res))
 
 
 if __name__ == "__main__":

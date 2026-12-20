@@ -55,6 +55,12 @@ the index is never built manually. Add `--json` to any query for structured data
 - `search "<topic>" [--since ISO] [--json]` — sessions matching a topic, ranked, with snippets.
 - `task "<topic>" [--json]` — full dossier across ALL sessions for one task: ranked sessions, a
   merged chronological timeline, files read vs edited (with frequency), and commands.
+- `triage --since 7d [--until ISO] [--threshold 0.15] [--json]` — optional Gemini Decision 2
+  pre-filter for Mode 6. When `GEMINI_API_KEY` (or `WORKLOG_GEMINI_KEY_CMD`) is set, scores each
+  human turn with three single-pass questions (quality feedback, missing-handoff confusion, pasted
+  brief), caches results in `worklog.duckdb`, and returns only surviving sessions and turns. When
+  no key is configured (for example on a work machine) or `WORKLOG_DECISION_MODEL=0`, makes zero
+  network calls and returns all turns un-filtered (`status: "unavailable"` or `"disabled"`).
 
 Scoring is keyword-based (term-hit count), so longer sessions can over-rank — apply judgment, don't
 trust the order blindly. Use `--json` when filtering or cross-referencing.
@@ -188,10 +194,18 @@ and distill the recurring ones into CLAUDE.md rules. These corrections live in t
 (the user's own turns following an agent action), so this is a fan-out + generate-and-filter +
 adversarial-verify workflow:
 
-- **Queue** — `report --since <window> --json` (or the last N sessions) for the session list.
-- **Fan out (generate)** — one agent per session reads its raw record (its `transcript`) and extracts candidate
-  corrections: places where the user redirected, rejected, or re-specified the agent's behavior.
-  Each candidate cites the session and the turn.
+- **Queue (optional decision-model pre-filter)** — Run `worklog triage --since <window> --json`.
+  - When a Gemini API key is configured (`status: "ok"`), `triage` drops ~56% of routine turns at
+    the default `0.15` threshold (~95% incident recall; use `--threshold 0.30` for ~70% dropped at
+    ~87% recall on very large windows) and returns only surviving sessions with their flagged turns
+    and scores. Fan out only over those surviving sessions (focusing each worker on the flagged
+    turns and surrounding context).
+  - When no key is configured (`status: "unavailable"` or `"disabled"`, such as on a work laptop),
+    `triage` makes zero network calls and passes all sessions through un-filtered, so fall straight
+    into the standard fan-out over all sessions from `triage` (or `report --since <window> --json`).
+- **Fan out (generate)** — one agent per queued session reads its raw record (its `transcript`) and
+  extracts candidate corrections: places where the user redirected, rejected, or re-specified the
+  agent's behavior. Each candidate cites the session and the turn.
 - **Cluster & dedupe** — merge candidates into recurring themes across sessions; a one-off
   correction is not a rule.
 - **Adversarially verify (filter)** — for each candidate rule, a *separate* skeptic agent asks:
