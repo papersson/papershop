@@ -37,6 +37,12 @@ The standard: a fresh clone on any machine (the Mac, z840, a Claude cloud sessio
 with `script/bootstrap`, passes `script/test` with nothing set up by hand, and makes the same output
 from the same input. Every change keeps it that way.
 
+- **100-user admission gate:** Before adding a plugin or skill here, ask whether it would work out
+  of the box for 100 diverse users on different machines and harnesses. If its value depends on
+  Patrik's specific hosts, T3 Code topology, or personal setup, keep it personal (`nixos-config`,
+  `dotfiles`, or a private repo) instead of adding it to `papershop` or diluting it with vague
+  fallback branching.
+
 - Declare each dependency where it is pinned, never by relying on this Mac (Homebrew, `~/.claude`,
   a path outside the repo): Python packages in the studio kit's `pyproject.toml` and `uv.lock`, script
   dependencies as exact `==` versions in their PEP 723 header, Node packages in a `package-lock.json`,
