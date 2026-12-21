@@ -46,6 +46,7 @@ from . import cutroom_rpc
 
 PACKAGE_ROOT: Path = Path(__file__).resolve().parent.parent
 FONTS_DIR: Path = Path(__file__).resolve().parent / "fonts"
+APP_ICONS_DIR: Path = Path(__file__).resolve().parent / "app-icons"
 HTML_PATH: Path = Path(__file__).resolve().parent / "cutroom.html"
 
 RoundStatus: TypeAlias = Literal[
@@ -3184,6 +3185,8 @@ class CutroomHandler(BaseHTTPRequestHandler):
             ctype = "video/mp4"
         elif path.suffix.lower() == ".srt":
             ctype = "text/plain; charset=utf-8"
+        elif path.suffix.lower() == ".webmanifest":
+            ctype = "application/manifest+json"
         elif ctype is None:
             ctype = "application/octet-stream"
 
@@ -3342,6 +3345,11 @@ class CutroomHandler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+
+        if path.startswith("/app-icons/"):
+            name = urllib.parse.unquote(path.removeprefix("/app-icons/"))
+            self._serve_file_with_ranges(_safe_resolve(APP_ICONS_DIR, name))
             return
 
         if path.startswith("/fonts/"):
@@ -3579,6 +3587,7 @@ def export_static_bundle(film_dir: Path, out_dir: Path) -> Path:
     fonts_out = out / "fonts"
     media_out.mkdir(parents=True, exist_ok=True)
     fonts_out.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(APP_ICONS_DIR, out / "app-icons", dirs_exist_ok=True)
 
     # Copy bundled Geist & Geist Mono fonts
     if FONTS_DIR.is_dir():
@@ -3636,8 +3645,9 @@ def export_static_bundle(film_dir: Path, out_dir: Path) -> Path:
     atomic_write_text(out / "data.json", json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
     html_src = HTML_PATH.read_text(encoding="utf-8")
-    # Rewrite /fonts/ to relative fonts/ and inject static payload cleanly
+    # Keep exported pages self-contained even under a nested URL.
     html_static = html_src.replace("url('/fonts/", "url('fonts/")
+    html_static = html_static.replace('href="/app-icons/', 'href="app-icons/')
     safe_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     bootstrap = f"<script>window.__CUTROOM_STATIC__ = {safe_json};</script>\n"
     html_static = html_static.replace("</head>", bootstrap + "</head>", 1)

@@ -235,6 +235,19 @@ def test_http_api_range_streaming_annotations_and_handoff(tmp_path: Path) -> Non
     base = f"http://127.0.0.1:{port}"
 
     try:
+        with urllib.request.urlopen(f"{base}/film/mvcc-test", timeout=10) as resp:
+            assert b'href="/app-icons/manifest.webmanifest"' in resp.read()
+        with urllib.request.urlopen(f"{base}/app-icons/manifest.webmanifest", timeout=10) as resp:
+            assert resp.headers.get_content_type() == "application/manifest+json"
+            manifest = json.load(resp)
+        assert manifest["name"] == "Studio"
+        for icon in manifest["icons"]:
+            with urllib.request.urlopen(f"{base}/app-icons/{icon['src']}", timeout=10) as resp:
+                assert resp.headers.get_content_type() == "image/png"
+                header = resp.read(24)
+                assert header.startswith(b"\x89PNG\r\n\x1a\n")
+                assert icon["sizes"] == f"{int.from_bytes(header[16:20])}x{int.from_bytes(header[20:24])}"
+
         # 1. Fleet endpoint
         code, fleet = _http_json(f"{base}/api/fleet")
         assert code == 200
@@ -451,6 +464,10 @@ def test_wait_snapshot_and_static_export(tmp_path: Path) -> None:
     html_text = index_html.read_text(encoding="utf-8")
     assert "__CUTROOM_STATIC__" in html_text
     assert "url('fonts/" in html_text
+    assert 'href="app-icons/favicon.svg"' in html_text
+    assert 'href="/app-icons/' not in html_text
+    assert (bundle_dir / "app-icons" / "favicon.svg").is_file()
+    assert (bundle_dir / "app-icons" / "manifest.webmanifest").is_file()
 
 
 def test_per_film_hook_and_sse_live_events(tmp_path: Path) -> None:
