@@ -1,6 +1,6 @@
 ---
 name: decisions
-description: Use when the user asks for help choosing, or before interrupting work for a consequential trade-off, approval or preference. Resolve routine choices independently. Show the consequence and a recommendation in the current host, from inline HTML to a short text question. Skip ordinary status reports and explanations of settled decisions.
+description: Use when the user asks for help choosing, or before interrupting work for a consequential trade-off, approval or preference. Resolve routine choices independently. Show the consequence and a recommendation in the current host, from inline HTML to a short text question. Also use when feedback or a verified comparison reveals a new way to judge a choice, even after it is settled. Capture the reusable pattern locally when allowed. Skip routine status reports.
 ---
 
 # Decisions
@@ -24,7 +24,7 @@ Lead with the question a user would recognize. Recommend a path in a sentence or
 
 Find the smallest example where the options diverge. Hold everything else constant. For an API, show the response beside the client’s result. For a migration, try discovering the mistake after rollback expires. If changing a premise could reverse the choice, let the user try it. If one sentence is enough, stop there.
 
-See [patterns and tested examples](references/patterns.md) for a close match. Load just that example when useful. Invent a better interaction when the evidence calls for it. Prefer real artifacts. Label samples, estimates and unverified assumptions. Never put secrets or unnecessary private data in a prompt, hidden markup, screenshot or proposed reply.
+Check the [bundled patterns](references/patterns.md) and [local index](references/capture.md) for a close match before designing new evidence. Load just that example when useful. Invent a better interaction when the evidence calls for it. Prefer real artifacts. Label samples, estimates and unverified assumptions. Never put secrets or unnecessary private data in a prompt, hidden markup, screenshot or proposed reply.
 
 ## Choose a way to answer
 
@@ -42,3 +42,7 @@ For related choices, resolve prerequisites first. Exclude hidden branches from t
 Only an answer received through a supported channel counts. Defaults, simulations, copying, silence and elapsed time grant no authority. Honor existing approvals and required host controls. Keep secret entry and mandatory confirmations in their designated flows. Approval of a design alone doesn't authorize publication, spending or data loss. If material facts change, revisit only the affected decision.
 
 Once the answer arrives, apply it and verify the outcome. Don't ask again or save it as a standing preference without instruction.
+
+## Learn from new work
+
+After a consequential choice, correction or tested experiment, proactively [capture a reusable pattern](references/capture.md) when the evidence or check had to change. Save only the generalized situation, evidence and check in private local storage where permitted. Skip repeated shapes, new subject matter alone and speculative proposals. Never record the answer or turn it into a preference. Reuse the pattern next time, even across domains.
