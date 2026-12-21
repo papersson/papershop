@@ -4,12 +4,12 @@ A general UI skill fails if every task comes out looking like the same `720px` d
 
 Use these six contrasting blueprints to calibrate how unrelated domains and form factors diverge.
 
-## 1. Spatial or physical consumer utility (map, floorplan, trail, venue)
+## 1. Spatial or physical consumer utility (map, optics, thermal, trail, venue)
 
-- Stock AI mistake: Three stat tiles (`Distance`, `Elevation`, `Affected Routes`) above an options form explaining spatial consequences in prose.
-- Primary artifact: The actual drawn map, route profile, seating plan, or physical geometry, labeled with real street, landmark, or zone names.
-- Direct-manipulation loop: Changing the policy, threshold, or route variant visibly alters the geometry on the map itself (for instance, trimmed segments switch to dashed lines with `200 m` markers while clipped start/finish pins dim).
-- Form factor & aesthetic: Light daylight-first ground derived from cartographic or physical materials (warm paper land, muted park greens, calm water blue, one high-visibility track hue), generous full-bleed mobile map width, `44px` bottom-docked choice controls.
+- Stock AI mistake: Three stat tiles (`Distance`, `Shutter`, `Cost`) above a boxed form explaining physical consequences in prose.
+- Primary artifact: The actual physical phenomenon drawn directly on open ground: a street-and-water map, a `<canvas>` photo crop running real motion-blur and sensor-grain pixel math, or a clean proportional bar/curve chart with zero decorative gridlines or legend chrome.
+- Direct-manipulation loop: Changing the setting visibly transforms the physical rendering and updates a commanding `22-36px` live verdict headline (`1/1000 s / ISO 12800`, `2 000 kr left after leave`) and one plain consequence sentence directly beneath it.
+- Form factor & aesthetic: Monochrome neutral chrome on open ground so 100% of visual richness lives in the artifact (or one semantic good/risk color pair), `44px` full-sized preset and select bands separated by breathing room rather than a cramped `30px` footer toolbar, and full assumptions or reference tables tucked inside `<details>`.
 
 ## 2. Code, query, or protocol workbench (SQL, API contract, compiler, config)
 
@@ -30,7 +30,7 @@ Use these six contrasting blueprints to calibrate how unrelated domains and form
 - Stock AI mistake: Wrapping every row in a puffy `16px`-padded card with shadows, avatars, and three status pills, fitting only four items per screen above the fold, topped by four vanity KPI cards.
 - Primary artifact: Dense, flat tabular rows (`34-42px` row height) opening straight inside the active exception queue, with right-aligned `tabular-nums` amounts, explicit units/currencies, onset timestamps, and both sides of any reallocation visible (`From bay 4 -> Bay 7; displaces #108 by +12 min`).
 - Direct-manipulation loop: Instant `0ms` keyboard traversal (`Up`/`Down` or `J`/`K`), inline parameter adjustment without modal detours, live subtotal/delta recalculation from raw integer units, and immediate `Undo` that preserves audit history.
-- Form factor & aesthetic: Restrained `13-14px` UI scale, `95%` single cool or neutral gray ramp, hairline row or column boundaries only where alignment needs guidance, color spent strictly on exceptions and deltas (always paired with sign `+` / `-` or status word).
+- Form factor & aesthetic: Restrained `14-15px` UI scale sitting directly on open ground with `1px` top row hairlines (no outer widget card or status pill lozenges), a single bounded trace or detail panel only where grouped event logs need containment, and plain semantic text (`20 shipped`, `5 of 20 stale`, `Overwrites`) for health and risk.
 
 ## 5. Time-based media, audio, or creative instrument (waveform, cut list, lighting cue)
 

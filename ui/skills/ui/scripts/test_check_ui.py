@@ -216,5 +216,19 @@ class CheckUITests(unittest.TestCase):
             self.assertEqual(r_bad.returncode, 1, r_bad.stdout + r_bad.stderr)
 
 
+    def test_custom_widths_flag(self):
+        chrome = check_ui.find_chrome()
+        if not chrome:
+            self.skipTest(check_ui.NO_BROWSER)
+        vps = check_ui.parse_viewports("728x800:light,320x720")
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "good.html"
+            page.write_text(GOOD_HTML, encoding="utf-8")
+            report = check_ui.audit_target(str(page), chrome=chrome, viewports=vps)
+            self.assertEqual(report["errors"], [], f"unexpected errors: {report['errors']}")
+            self.assertEqual(report["viewports"]["view-728-light"]["size"], "728x800")
+            self.assertEqual(report["viewports"]["mobile-320"]["size"], "320x720")
+
+
 if __name__ == "__main__":
     unittest.main()

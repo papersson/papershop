@@ -9,11 +9,13 @@ When building inside an existing app, consume its semantic tokens directly. When
 ```css
 :root {
   color-scheme: light dark;
-  --bg: var(--background, Canvas);
-  --fg: var(--foreground, CanvasText);
-  --muted: color-mix(in oklab, var(--fg) 72%, var(--bg));
-  --faint: color-mix(in oklab, var(--fg) 4%, var(--bg));
-  --line: color-mix(in oklab, var(--fg) 11%, transparent);
+  --ink: var(--foreground, CanvasText);
+  --paper: var(--background, Canvas);
+  --soft: var(--muted-foreground, color-mix(in oklab, var(--ink) 72%, var(--paper)));
+  --rule: var(--border, color-mix(in oklab, var(--ink) 14%, var(--paper)));
+  --face: var(--card, color-mix(in oklab, var(--ink) 4%, var(--paper)));
+  --ok: var(--success, light-dark(oklch(0.44 0.10 165), oklch(0.80 0.12 165)));
+  --bad: var(--destructive, light-dark(oklch(0.49 0.16 32), oklch(0.80 0.13 32)));
   --hairline: 1px;
   --card-ring:
     0 0 0 var(--hairline) rgb(0 0 0 / 0.07),
@@ -35,6 +37,8 @@ When building inside an existing app, consume its semantic tokens directly. When
 /* Prevent author display:flex / display:grid classes from overriding HTML [hidden]. */
 [hidden] { display: none !important; }
 ```
+
+Note how `light-dark(oklch(...), oklch(...))` tracks both OS `prefers-color-scheme` and an explicit host `color-scheme: light` or `color-scheme: dark` override without duplicated media-query blocks. Keep status readouts in plain colored text (`color: var(--ok)` or `color: var(--bad)`) rather than tinted rounded badge pills; avoid naming a text color variable `--muted` because common host themes define `--muted` as a background surface token (use `--soft` or `--muted-foreground`).
 
 Key color rules:
 
@@ -63,8 +67,9 @@ Optical adjustments that beat geometric centering:
 ## 3. Typography and truncation rules
 
 - Enable `-webkit-font-smoothing: antialiased` and `font-synthesis: none` once at the root so missing weights never smear into fake browser bold or oblique.
-- Couple line-height and letter-spacing to size:
-  - Body (`14-16px`): unitless `line-height: 1.48-1.6`, `letter-spacing: 0` (or `-0.005em`), `max-width: 65-72ch`, `text-wrap: pretty`.
+- Couple line-height and letter-spacing to size, and promote the live answer to a real headline instead of a `13px` toolbar badge:
+  - Live verdict / primary answer (`22-36px`, e.g. `clamp(22px, 4.5vw, 34px)`): `line-height: 1.12-1.2`, `letter-spacing: -0.02em` to `-0.03em`, `text-wrap: balance`, `tabular-nums`.
+  - Body (`15px` default on focused tools, `14-16px` range): unitless `line-height: 1.48-1.6`, `letter-spacing: 0` (or `-0.005em`), `max-width: 65-72ch`, `text-wrap: pretty`.
   - Section and card titles (`17-22px`): `line-height: 1.22-1.32`, `letter-spacing: -0.015em` to `-0.025em`, `text-wrap: balance`.
   - Large display headings (`32-56px`): `line-height: 1.05-1.15`, `letter-spacing: -0.02em` to `-0.035em` (never past `-0.04em`), `text-wrap: balance`.
   - Small uppercase labels (use sparingly, only for genuine taxonomy such as HTTP verbs or units): `11-12px`, `letter-spacing: +0.05em`.
@@ -131,7 +136,7 @@ Keep `font-weight` constant across states on `.btn-lock` (changing weight on `[a
 
 ### Zero-clip progressive disclosure (`inert` when closed)
 
-When expanding an inline editor or detail drawer via `grid-template-rows`, always set `inert` (or `hidden`) while closed so `Tab` never disappears into invisible controls, and add `4px` negative-margin padding bleed on the inner wrapper so focus rings are not clipped by `overflow: hidden`:
+When expanding an inline editor or detail drawer via `grid-template-rows`, always set `inert` (or `hidden`) while closed so `Tab` never disappears into invisible controls, and either keep `outline-offset: -2px` on fields flush with the viewport edge or add `4px` negative-margin padding bleed inside a padded container so focus rings are not clipped by `overflow: hidden` without widening mobile viewports:
 
 ```css
 .disclosure {

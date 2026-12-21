@@ -709,7 +709,33 @@ def check_dead_controls(cdp):
     return errors
 
 
-def audit_target(target, shots_dir=None, chrome=None):
+def parse_viewports(widths_arg):
+    """Parse --widths WxH,... into viewport tuples. Width <= 480 enables mobile coarse emulation."""
+    if not widths_arg:
+        return VIEWPORTS
+    out = []
+    for raw in widths_arg.split(","):
+        token = raw.strip().lower()
+        if not token:
+            continue
+        m = re.match(r"^(\d+)x(\d+)(?::(light|dark))?$", token)
+        if not m:
+            raise SystemExit(f"invalid --widths entry {raw!r}; expected WxH or WxH:light|dark")
+        w, h, scheme = int(m.group(1)), int(m.group(2)), m.group(3)
+        is_mobile = w <= 480
+        if scheme:
+            out.append((f"{'mobile' if is_mobile else 'view'}-{w}-{scheme}", w, h, is_mobile, scheme))
+        elif is_mobile:
+            out.append((f"mobile-{w}", w, h, True, "light"))
+        else:
+            out.append((f"desktop-{w}-light", w, h, False, "light"))
+            out.append((f"desktop-{w}-dark", w, h, False, "dark"))
+    if not out:
+        raise SystemExit("--widths produced no viewports")
+    return tuple(out)
+
+
+def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
     chrome = chrome or find_chrome()
     if not chrome:
         raise RuntimeError(NO_BROWSER)
@@ -809,7 +835,7 @@ def audit_target(target, shots_dir=None, chrome=None):
         if shots_dir:
             Path(shots_dir).mkdir(parents=True, exist_ok=True)
 
-        for vp_name, width, height, is_mobile, scheme in VIEWPORTS:
+        for vp_idx, (vp_name, width, height, is_mobile, scheme) in enumerate(viewports):
             cdp.call("Emulation.setDeviceMetricsOverride", {
                 "width": width,
                 "height": height,
@@ -847,7 +873,7 @@ def audit_target(target, shots_dir=None, chrome=None):
             })
 
             mode_cfg = json.dumps({
-                "name": vp_name,
+                "name": "desktop-light" if vp_idx == 0 else vp_name,
                 "expectedWidth": width,
                 "mobile": is_mobile,
                 "scheme": scheme,
@@ -866,7 +892,7 @@ def audit_target(target, shots_dir=None, chrome=None):
             vp_errors = list(val.get("errors", []))
             vp_warnings = list(val.get("warnings", []))
 
-            if vp_name == "desktop-light":
+            if vp_idx == 0:
                 vp_errors.extend(check_dead_controls(cdp))
 
             report["viewports"][vp_name] = {
@@ -909,7 +935,8 @@ def main(argv=None):
         description="Render and check a UI page or URL across desktop light, desktop dark, and 390x844 mobile."
     )
     parser.add_argument("target", help="Path to an HTML file (or directory with index.html) or http(s):// URL")
-    parser.add_argument("--shots", metavar="DIR", help="Directory to save desktop-light.png, desktop-dark.png, and mobile-390.png")
+    parser.add_argument("--shots", metavar="DIR", help="Directory to save PNG screenshots for each tested viewport")
+    parser.add_argument("--widths", metavar="SPEC", help="Comma-separated WxH[:light|dark] viewports, e.g. 1280x840,728x800,390x844,320x720")
     parser.add_argument("--json", action="store_true", help="Print structured JSON report")
     args = parser.parse_args(argv)
 
@@ -918,7 +945,8 @@ def main(argv=None):
         print(NO_BROWSER, file=sys.stderr)
         return 2
 
-    report = audit_target(args.target, shots_dir=args.shots, chrome=chrome)
+    viewports = parse_viewports(args.widths)
+    report = audit_target(args.target, shots_dir=args.shots, chrome=chrome, viewports=viewports)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
