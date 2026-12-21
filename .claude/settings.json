@@ -7,7 +7,8 @@
     "decisions@papershop": false,
     "elicit@papershop": false,
     "fix-text@papershop": false,
-    "fix-visual@papershop": false
+    "fix-visual@papershop": false,
+    "ui@papershop": false
   },
   "hooks": {
     "SessionStart": [

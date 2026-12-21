@@ -16,6 +16,7 @@ A small Claude Code plugin marketplace.
 | [`correctness`](./correctness) | Find the bugs example tests cannot reach in stateful, concurrent or message-driven code. Research a system under test into a catalog of testable properties and assumptions with evidence, fake the dependencies that cannot be run and verify the fakes, build a workload that explores it with faults (a Hegel state machine, or Bombadil for web and terminal UIs), review how well its inputs explore, check the properties with mutation testing, and audit stored data against them. Follows the terminology and strategies of Antithesis's public agent skills, without needing the product. |
 | [`dare`](./dare) | Start with napkin math on the best that could possibly be done (the costs the work cannot avoid, a log-scale number line from today to the floor, a verdict), then set an engineering target an order of magnitude past what feels reasonable (100x faster, half the code, every fixed bug as a property test, every invariant proved or refuted, a whole rewrite or port) and chase it without faking it. Before any work it freezes a verifier the work cannot touch (a benchmark or counter, the old build as a differential oracle, a held-out corpus), estimates the floor and the assumptions each order of magnitude would have to drop, and estimates in agent minutes rather than human weeks. At the end an audit script checks every commit for changes to the verifier and scans the diff for what cheats need, and an independent agent measures the number on inputs it made itself. The report is a ledger: the audited number, where the remaining factor lives, and estimated against actual time. |
 | [`apply-jobs`](./apply-jobs) | Set up and run a local-first job search on Windows, macOS, or Linux: OS- and harness-aware preflight with browser auto-setup, three frontier LaTeX CV variations with portrait support and ATS checks, proactive market and role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later. |
+| [`ui`](./ui) | Design, build, and verify new UI/UX work across web apps, operational tools, mobile views, and standalone pages. Starts from the domain's primary artifact and direct causal controls rather than generic dashboards, strips artificial truncation, redundant copy, and dead controls, and checks rendered desktop, mobile, and dark states with a standard-library browser script. |
 
 ## Install
 
@@ -40,13 +41,14 @@ claude plugin install walk-me-through@papershop
 claude plugin install correctness@papershop
 claude plugin install dare@papershop
 claude plugin install apply-jobs@papershop
+claude plugin install ui@papershop
 ```
 
 `worklog` also ships a Nix flake (it has a Python engine to build); see
 [`worklog/README.md`](./worklog/README.md) for the flake input and home-manager
 wiring. `prose` is pure Markdown — no build, install via the
 plugin command above. `present-your-work` is Markdown, standard-library Python scripts, and one JavaScript and one CSS
-file for its pages, with nothing to build; its page checks drive an installed Chrome or Chromium. `elicit` and `correctness` are pure Markdown; `dare` is Markdown and one standard-library Python script. `polish-ui` is Markdown and JSON, with no build step; it uses the target project's preview tools. `walk-me-through` is Markdown, one JavaScript and one CSS file, and standard-library Python scripts that drive an installed Chrome or Chromium. `studio` runs through its own `bin/studio`, which loads its own flake (see
+file for its pages, with nothing to build; its page checks drive an installed Chrome or Chromium. `elicit` and `correctness` are pure Markdown; `dare` is Markdown and one standard-library Python script. `polish-ui` is Markdown and JSON, with no build step; it uses the target project's preview tools. `ui` is Markdown and one standard-library Python script that drives an installed Chrome or Chromium. `walk-me-through` is Markdown, one JavaScript and one CSS file, and standard-library Python scripts that drive an installed Chrome or Chromium. `studio` runs through its own `bin/studio`, which loads its own flake (see
 [`studio/README.md`](./studio/README.md)). The retired `tutor` plugin's lessons rebuild with the kit
 each one copied; `nix develop .#tutor` still provides that kit's system tools (Manim's cairo and
 pango, espeak-ng, ffmpeg, the IBM Plex fonts).
