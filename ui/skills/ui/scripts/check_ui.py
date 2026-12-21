@@ -571,9 +571,31 @@ AUDIT_JS = r"""
         }
       }
     }
+
+    // Instructional hint prose and unsolicited demo disclaimer check
+    const hintRe = /\b(?:drag|click|tap|use|move|adjust)\s+(?:the|any|a)\s+(?:slider|line|button|handle|toggle|knob|controls?)\s+to\b/i;
+    const disclaimerRe = /\b(?:illustrative simulation|demo only|placeholder data|for demonstration purposes)\b/i;
+    let hintHits = 0;
+    for (const el of document.querySelectorAll('p, div, span, small, figcaption')) {
+      if (isHiddenOrInert(el) || el.closest('details:not([open])')) continue;
+      let txt = '';
+      for (const n of el.childNodes) { if (n.nodeType === 3) txt += n.nodeValue; }
+      txt = txt.replace(/\s+/g, ' ').trim();
+      if (!txt || txt.length < 12) continue;
+      if (hintHits < 2 && hintRe.test(txt)) {
+        warnings.push(`instructional hint prose (${JSON.stringify(txt.slice(0, 60))}); make controls self-evident instead`);
+        hintHits++;
+      } else if (hintHits < 2 && disclaimerRe.test(txt)) {
+        warnings.push(`meta disclaimer text (${JSON.stringify(txt.slice(0, 60))}); remove unsolicited demo boilerplate`);
+        hintHits++;
+      }
+    }
   }
 
-  return { errors, warnings, innerWidth: window.innerWidth, innerHeight: window.innerHeight };
+  const visibleText = (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim();
+  const wordCount = visibleText ? visibleText.split(' ').length : 0;
+
+  return { errors, warnings, wordCount, innerWidth: window.innerWidth, innerHeight: window.innerHeight };
 })()
 """
 
@@ -897,9 +919,12 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
 
             report["viewports"][vp_name] = {
                 "size": f"{val.get('innerWidth', width)}x{val.get('innerHeight', height)}",
+                "words": val.get("wordCount", 0),
                 "errors": vp_errors,
                 "warnings": vp_warnings,
             }
+            if vp_idx == 0:
+                report["words"] = val.get("wordCount", 0)
             for e in vp_errors:
                 tagged = f"[{vp_name}] {e}"
                 if tagged not in report["errors"]:
@@ -956,7 +981,8 @@ def main(argv=None):
             print(f"WARN  {warn}")
         if not report["errors"] and not report["warnings"]:
             sizes = ", ".join(f"{k} ({v['size']})" for k, v in report["viewports"].items())
-            print(f"ok: 0 errors, 0 warnings across {sizes}")
+            words = report.get("words", 0)
+            print(f"ok: 0 errors, 0 warnings, {words} words across {sizes}")
         elif not report["errors"]:
             print(f"ok with {len(report['warnings'])} warning(s); inspect rendered screenshots before shipping")
         if report["shots"]:

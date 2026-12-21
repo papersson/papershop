@@ -8,8 +8,8 @@ Use these six contrasting blueprints to calibrate how unrelated domains and form
 
 - Stock AI mistake: Three stat tiles (`Distance`, `Shutter`, `Cost`) above a boxed form explaining physical consequences in prose.
 - Primary artifact: The actual physical phenomenon drawn directly on open ground: a street-and-water map, a `<canvas>` photo crop running real motion-blur and sensor-grain pixel math, or a clean proportional bar/curve chart with zero decorative gridlines or legend chrome.
-- Direct-manipulation loop: Changing the setting visibly transforms the physical rendering and updates a commanding `22-36px` live verdict headline (`1/1000 s / ISO 12800`, `2 000 kr left after leave`) and one plain consequence sentence directly beneath it.
-- Form factor & aesthetic: Monochrome neutral chrome on open ground so 100% of visual richness lives in the artifact (or one semantic good/risk color pair), `44px` full-sized preset and select bands separated by breathing room rather than a cramped `30px` footer toolbar, and full assumptions or reference tables tucked inside `<details>`.
+- Direct-manipulation loop: Changing the setting visibly transforms the physical rendering and updates a commanding `22-36px` live value (`1/1000 s  ISO 12800`, `43.6 kr`, `2 000 kr`) directly beside or above it, with zero narrating subtitle sentence, zero legend box, and zero redundant field labels over self-describing units.
+- Form factor & aesthetic: Monochrome neutral chrome on open ground so 100% of visual richness lives in the artifact (or one color-coupled control-to-mark pair and binary good/risk ink), `44px` full-sized preset and slider bands separated by breathing room rather than a cramped `30px` footer toolbar, and zero unsolicited assumption footers unless the user asked for methodology notes.
 
 ## 2. Code, query, or protocol workbench (SQL, API contract, compiler, config)
 
@@ -36,7 +36,7 @@ Use these six contrasting blueprints to calibrate how unrelated domains and form
 
 - Stock AI mistake: A white SaaS settings form with sliders labeled `"Trim Start (sec)"` and `"Fade Duration"` detached from any visual or temporal representation of the clip.
 - Primary artifact: A dark, low-glare stage dominated by the waveform, frame strip, or cue timeline itself, with calibrated timecode ticks (`00:14.2`, widest-digit locked) and direct trim/cue markers sitting on the signal.
-- Direct-manipulation loop: Dragging or stepping trim handles (`ArrowLeft`/`ArrowRight` keyboard parity for every drag handle) updates the active region overlay, kept/cut duration delta, and audible or visual preview state in real time (`1:1` pointer tracking with zero CSS transition lag during drag).
+- Direct-manipulation loop: Dragging a threshold line or trim handle directly on the waveform (`ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown` keyboard parity) updates the active signal overlay, kept/cut runtime (`12.6 s`), and audible preview in real time (`1:1` pointer tracking with zero transition lag during drag), using one accent color on the active line and slider thumb so zero legend or prose hint is needed.
 - Form factor & aesthetic: Purposeful dark ground (`oklch(0.15 0.005 260)`) so the signal and active region carry all luminance contrast, `1px` white-alpha (`0.09`) surface hairlines, zero marketing prose, compact transport and parameter strip docked directly beneath the timeline.
 
 ## 6. Product pitch or editorial landing surface (`Persuade` / `Read`)

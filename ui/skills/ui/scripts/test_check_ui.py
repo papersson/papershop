@@ -111,6 +111,7 @@ SLOP_HTML = """<!doctype html>
   <div class="eyebrow">Migration Settings</div>
   <h1>✨ Configure Migration Settings</h1>
   <p class="trunc">Backfill personal runs while keeping club race maps completely intact across regions</p>
+  <small>Drag the slider to adjust your preference.</small>
   <button type="button" class="invisible-btn" id="dead">Edit inputs</button>
   <span class="broken-hidden" hidden>Leaked hidden badge</span>
   <a href="#">Learn more</a>
@@ -168,6 +169,7 @@ class CheckUITests(unittest.TestCase):
             self.assertIn("mobile input font-size is 13px", joined_errors)
             self.assertIn("emoji in UI chrome", joined_warnings)
             self.assertIn("eyebrow restates adjacent heading", joined_warnings)
+            self.assertIn("instructional hint prose", joined_warnings)
 
     def test_theme_transition_does_not_cause_false_contrast_error(self):
         chrome = check_ui.find_chrome()

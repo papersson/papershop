@@ -38,7 +38,9 @@ When building inside an existing app, consume its semantic tokens directly. When
 [hidden] { display: none !important; }
 ```
 
-Note how `light-dark(oklch(...), oklch(...))` tracks both OS `prefers-color-scheme` and an explicit host `color-scheme: light` or `color-scheme: dark` override without duplicated media-query blocks. Keep status readouts in plain colored text (`color: var(--ok)` or `color: var(--bad)`) rather than tinted rounded badge pills; avoid naming a text color variable `--muted` because common host themes define `--muted` as a background surface token (use `--soft` or `--muted-foreground`).
+Note how `light-dark(oklch(...), oklch(...))` tracks both OS `prefers-color-scheme` and an explicit host `color-scheme: light` or `color-scheme: dark` override without duplicated media-query blocks. - Keep status readouts in plain colored text (`color: var(--ok)` or `color: var(--bad)`) rather than tinted rounded badge pills; avoid naming a text color variable `--muted` because common host themes define `--muted` as a background surface token (use `--soft` or `--muted-foreground`).
+- **1:1 color-coupled controls (zero legends):** When a slider, knob, or switch controls one mark on a canvas or SVG (for example, a threshold rail, active focus curve, or target line), apply the exact same accent color to both the mark and the control (`accent-color` / thumb fill) so users perceive the mapping without reading a legend or caption.
+- **Direct on-stage manipulation and in-place readouts:** Prefer dragging a handle directly on the curve, timeline, or canvas (with a matching accessible `<input type="range">` or keyboard arrows for parity) and pinning a single crisp numeric value directly beside the active point rather than building a multi-row readouts panel underneath.
 
 Key color rules:
 
@@ -167,7 +169,7 @@ Also avoid changing `font-weight` on tab hover or selection without reserving bo
 - Preserve visible `:focus-visible` rings (`2px solid`, `outline-offset: 2px`) on every interactive element, including custom radio/switch labels (`label:has(:focus-visible)`).
 - On clipboard actions, fall back cleanly when `navigator.clipboard` is blocked (reveal and select the text inline with a polite `role="status"` message) and guard rapid repeat clicks with a version counter so stale timers never clobber newer edits.
 - Isolate drafts from navigation: store user edits in a map keyed by item or option ID (`drafts[itemId] = field.value`) and update targeted DOM slots rather than re-rendering an entire list's `innerHTML`, so switching rows, tabs, or filters never destroys an open note.
-- When explaining a disabled option inline (`A-09 · 20ft max`), signal unavailability with a dashed border, subtle hatch, or struck identifier while keeping the explanation text near readable muted contrast (`>=3.5:1`) instead of washing the whole button out with `opacity: 0.35`.
+- When explaining a disabled option inline (`A-09 (20ft max)`), signal unavailability with a dashed border, subtle hatch, or struck identifier while keeping the explanation text near readable muted contrast (`>=3.5:1`) instead of washing the whole button out with `opacity: 0.35`.
 
 ## 6. Motion curves and reduced-motion fidelity
 
