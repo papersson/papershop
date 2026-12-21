@@ -171,6 +171,33 @@ class CheckUITests(unittest.TestCase):
             self.assertIn("eyebrow restates adjacent heading", joined_warnings)
             self.assertIn("instructional hint prose", joined_warnings)
 
+    def test_svg_label_size_uses_rendered_scale(self):
+        chrome = check_ui.find_chrome()
+        if not chrome:
+            self.skipTest(check_ui.NO_BROWSER)
+        chart = """
+          <svg width="100%" viewBox="0 0 680 100" aria-hidden="true">
+            <text y="20" font-size="12">07:00 <tspan>start</tspan></text>
+            <text y="40"><tspan font-size="12">21 °C</tspan></text>
+            <text y="70" font-size="24">Noon</text>
+            <text y="80" font-size="8" visibility="hidden">Hidden</text>
+            <g transform="rotate(90)"><text font-size="24">Rotated</text></g>
+          </svg>
+          <small>Illustrative simulation</small>
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "chart.html"
+            page.write_text(GOOD_HTML.replace("<main>", "<main>" + chart), encoding="utf-8")
+            report = check_ui.audit_target(str(page), chrome=chrome)
+            self.assertEqual(report["errors"], [])
+            warnings = report["warnings"]
+            self.assertEqual(len(warnings), 2, warnings)
+            for warning in warnings:
+                self.assertIn("[mobile-390] small SVG label", warning)
+                self.assertIn("6.3px", warning)
+            self.assertIn("07:00", warnings[0])
+            self.assertIn("21 °C", warnings[1])
+
     def test_theme_transition_does_not_cause_false_contrast_error(self):
         chrome = check_ui.find_chrome()
         if not chrome:

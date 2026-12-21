@@ -86,8 +86,8 @@
     {
       "name": "ui",
       "source": "./ui",
-      "version": "0.1.0",
-      "description": "Design, build, and verify new UI/UX across web apps, dense tools, mobile views, and standalone pages. Anchors layout in the domain's primary artifact and direct causal controls rather than generic dashboards, strips artificial truncation, redundant copy, and dead chrome, and checks rendered desktop, mobile, and dark states with a zero-dependency browser audit."
+      "version": "0.2.0",
+      "description": "Design and build interfaces around what people need to see together. Study comparable product screens, try different layouts with the same content, remove redundant copy and test what happens after the first action. Covers app flows, mobile views, interactive graphics and product pages, with an optional browser checker."
     }
   ]
 }

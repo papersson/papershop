@@ -2,7 +2,7 @@
 
 Load these patterns when implementing surfaces, typography, color ramps, layout stability, responsive controls, and motion so subtle browser and ergonomic bugs do not slip in.
 
-## 1. Standalone-safe tokens, OKLCH palettes, and dark-mode surfaces
+## 1. Standalone tokens, responsive drawings and color
 
 When building inside an existing app, consume its semantic tokens directly. When building a standalone page, prototype, or embeddable component where host variables might not exist, always pair custom properties with CSS system-color or explicit fallbacks and declare `color-scheme`:
 
@@ -38,16 +38,34 @@ When building inside an existing app, consume its semantic tokens directly. When
 [hidden] { display: none !important; }
 ```
 
-Note how `light-dark(oklch(...), oklch(...))` tracks both OS `prefers-color-scheme` and an explicit host `color-scheme: light` or `color-scheme: dark` override without duplicated media-query blocks. - Keep status readouts in plain colored text (`color: var(--ok)` or `color: var(--bad)`) rather than tinted rounded badge pills; avoid naming a text color variable `--muted` because common host themes define `--muted` as a background surface token (use `--soft` or `--muted-foreground`).
-- **1:1 color-coupled controls (zero legends):** When a slider, knob, or switch controls one mark on a canvas or SVG (for example, a threshold rail, active focus curve, or target line), apply the exact same accent color to both the mark and the control (`accent-color` / thumb fill) so users perceive the mapping without reading a legend or caption.
-- **Direct on-stage manipulation and in-place readouts:** Prefer dragging a handle directly on the curve, timeline, or canvas (with a matching accessible `<input type="range">` or keyboard arrows for parity) and pinning a single crisp numeric value directly beside the active point rather than building a multi-row readouts panel underneath.
+Use different names for foreground and surface tokens. Many hosts use `--muted` for a background. Check the actual theme, including explicit overrides of the system appearance. The example uses `light-dark()` for ink and a system media query for the ring. In an app with its own theme switch, bind both to the same theme.
 
-Key color rules:
+### Responsive drawings
+
+- Establish reading size in the final container. For a graph, use a steady plot height and recompute x positions from the actual width. A `viewBox` of 704 units squeezed into 320px turns 12-unit labels into 5.5px text. A non-scaling stroke does nothing for type.
+- If the drawing must scale as one piece, place labels in an HTML overlay anchored to the same data coordinates. Keep the coordinate origin, padding and aspect ratio consistent. For canvas, scale the backing store for device pixel ratio while laying out type in CSS pixels. Supply equivalent text or a data view for meaningful graphics.
+- On a narrow axis, remove intermediate ticks before shrinking labels. Keep the endpoints, the reference and the active value distinguishable. Flip a callout near an edge. Try coincident points, long localized values and a selection under the thumb. Keep a precise reading available when the difference is narrower than a marker.
+- Draw the active control and its mark with a common accent and an independent cue such as shape or stroke. Try putting a line sample inside the corresponding selector. Give the selector its own focus and selected states. Preserve a key when moving labels onto the marks would obscure the data.
+- Bind movement to the underlying data. Invert the SVG screen transform for pointer coordinates. Preserve pointer capture, handle cancellation and offer tap and keyboard alternatives. Leave page scrolling available outside the interaction.
+
+A plot with a fluid width and a fixed height can redraw in CSS pixels. Observe a container whose size is independent of the drawing. Clean up the observer on unmount.
+
+```js
+const observer = new ResizeObserver(([entry]) => {
+  const { width, height } = entry.contentRect
+  if (!width || !height) return
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
+  drawPlot(width, height)
+})
+observer.observe(plotContainer)
+```
+
+### Color and contrast
 
 - Always mix neutral grays or foreground alphas in `oklab` or `srgb`, never `color-mix(in oklch, ...)`. In CSS Color 4, `oklch` is polar; low-chroma neutrals with missing or near-zero hue angles can interpolate across the red/pink arc in Chromium.
 - Author explicit brand and semantic ramps in OKLCH (`oklch(L C H)`) with constant hue per ramp (`<=10deg` drift), tapering chroma down near white and black so colors stay inside sRGB without unexpected clipping.
-- Contrast comes from lightness (`L`), not chroma (`C`). If a label fails `4.5:1` WCAG (`|Lc| >= 75` APCA for body text, `|Lc| >= 60` for short UI labels, `>= 3:1` for large headings and essential UI marks), widen the `L` gap against the actual rendered opaque background rather than pumping saturation.
-- Do not mirror light-mode color steps into dark mode (`600 -> 300` washes out; `50 -> 950` turns muddy). On dark surfaces (`L <= 0.22`), neutral primary ink wants `L >= 0.88`, secondary text still needs `>= 4.5:1` (dim charts or fills, never text legibility), colored accent labels sit around `L 0.68-0.75` (`~6:1` contrast), and tinted status fills sit as solid low-lightness steps (`~0.06-0.08 L` above the card surface) rather than muddy transparent washes.
+- Check the result over the actual background. Aim for 4.5:1 or better for normal text and 3:1 for large text and essential control graphics. Widen the lightness gap first. Test focus, selected, error, disabled explanations and dark states individually.
+- Choose dark-mode accents by role on their own ground. Keep high contrast for text and lower the emphasis of decorative lines and inactive surfaces. Use a single translucent light ring over flat tonal steps where a light-mode shadow no longer separates surfaces.
 - For photos, maps, or raster thumbnails that can bleed into the page ground, add an inset pure black/white outline (`outline: 1px solid rgb(0 0 0 / 0.08); outline-offset: -1px;`, switching to `rgb(255 255 255 / 0.1)` in dark mode), never a tinted gray border.
 
 ## 2. Concentric radii and optical alignment
@@ -68,9 +86,8 @@ Optical adjustments that beat geometric centering:
 
 ## 3. Typography and truncation rules
 
-- Enable `-webkit-font-smoothing: antialiased` and `font-synthesis: none` once at the root so missing weights never smear into fake browser bold or oblique.
-- Couple line-height and letter-spacing to size, and promote the live answer to a real headline instead of a `13px` toolbar badge:
-  - Live verdict / primary answer (`22-36px`, e.g. `clamp(22px, 4.5vw, 34px)`): `line-height: 1.12-1.2`, `letter-spacing: -0.02em` to `-0.03em`, `text-wrap: balance`, `tabular-nums`.
+- Check the real font at the delivered size. Align numeric columns on a common edge and use `font-variant-numeric: tabular-nums`. A queue can use one working size with differences in ink, weight and placement. If starting without a type system, try these ranges and adjust to the actual face and task.
+  - A single reading that is the main answer (`22-36px`, e.g. `clamp(22px, 4.5vw, 34px)`): `line-height: 1.12-1.2`, `letter-spacing: -0.02em` to `-0.03em`, `text-wrap: balance`, `tabular-nums`.
   - Body (`15px` default on focused tools, `14-16px` range): unitless `line-height: 1.48-1.6`, `letter-spacing: 0` (or `-0.005em`), `max-width: 65-72ch`, `text-wrap: pretty`.
   - Section and card titles (`17-22px`): `line-height: 1.22-1.32`, `letter-spacing: -0.015em` to `-0.025em`, `text-wrap: balance`.
   - Large display headings (`32-56px`): `line-height: 1.05-1.15`, `letter-spacing: -0.02em` to `-0.035em` (never past `-0.04em`), `text-wrap: balance`.
@@ -93,7 +110,7 @@ Stack every state label inside a single `inline-grid` cell so the widest label r
 ```html
 <button type="button" class="btn-lock" data-copied="false">
   <span class="label-default">Copy reply</span>
-  <span class="label-done" aria-hidden="true">Copied</span>
+  <span class="label-done">Copied</span>
 </button>
 ```
 
@@ -144,7 +161,6 @@ When expanding an inline editor or detail drawer via `grid-template-rows`, alway
 .disclosure {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .disclosure[data-open="true"] { grid-template-rows: 1fr; }
 .disclosure-inner {
@@ -169,7 +185,7 @@ Also avoid changing `font-weight` on tab hover or selection without reserving bo
 - Preserve visible `:focus-visible` rings (`2px solid`, `outline-offset: 2px`) on every interactive element, including custom radio/switch labels (`label:has(:focus-visible)`).
 - On clipboard actions, fall back cleanly when `navigator.clipboard` is blocked (reveal and select the text inline with a polite `role="status"` message) and guard rapid repeat clicks with a version counter so stale timers never clobber newer edits.
 - Isolate drafts from navigation: store user edits in a map keyed by item or option ID (`drafts[itemId] = field.value`) and update targeted DOM slots rather than re-rendering an entire list's `innerHTML`, so switching rows, tabs, or filters never destroys an open note.
-- When explaining a disabled option inline (`A-09 (20ft max)`), signal unavailability with a dashed border, subtle hatch, or struck identifier while keeping the explanation text near readable muted contrast (`>=3.5:1`) instead of washing the whole button out with `opacity: 0.35`.
+- When explaining a disabled option inline (`A-09 (20ft max)`), signal unavailability with a dashed border, subtle hatch, or struck identifier while keeping the explanation text near readable muted contrast (`>=4.5:1`) instead of washing the whole button out with `opacity: 0.35`.
 
 ## 6. Motion curves and reduced-motion fidelity
 

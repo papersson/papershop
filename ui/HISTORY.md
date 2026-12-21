@@ -1,5 +1,11 @@
 # History
 
+## 0.2.0 (2026-12-21)
+
+- Choose the composition from the task. Study comparable product screens, compare alternatives with the same content and verify a second action.
+- Replace universal headline, density and label rules with paired examples for apps, graphics and product pages. Preserve the information needed to distinguish similar states.
+- Warn about SVG labels rendered below roughly 10 CSS pixels and stop flagging simulation disclosures as clutter.
+
 ## 0.1.0 (2026-12-21)
 
 Initial release:

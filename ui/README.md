@@ -2,7 +2,14 @@
 
 A general UI/UX skill for creating and redesigning software interfaces across web applications, operational tools, mobile screens, interactive explainers, and standalone HTML utilities.
 
-Most generated interfaces fail by building an administrative dashboard about a problem instead of a working instrument for it. Even when given a long list of CSS tokens, an unguided model tends to wrap key-value tables in nested cards, add decorative controls that do nothing, repeat the same fact across eyebrow, heading, subtitle, and badge, and chop sentences with `...` to force equal box heights. `ui` teaches the structural alternative: put the real domain object at the focal center, wire controls directly to visible consequences in the domain's own words and units, subtract every mark whose removal loses no meaning, and verify the rendered pixels across desktop, mobile, and dark states before finishing.
+The skill asks what a person needs to see together. For a rider catching a connection, that
+might mean nine trains on the same time scale with the deadline drawn across them. For a
+photographer chasing the last light, it might mean a single ridgeline. Study comparable
+interfaces, try different compositions with the same content and verify the next action.
+Cut text that repeats the picture. Keep the distinctions that make it useful.
+
+[Read the prompt](skills/ui/SKILL.md), [compare example briefs](skills/ui/references/examples.md)
+or [see the design rationale and sources](skills/ui/DESIGN.md).
 
 ## When to use which visual skill
 
@@ -26,7 +33,7 @@ Invoke `/ui` (or ask naturally to design or build an interface, screen, componen
 
 ## Rendered verification
 
-`ui/skills/ui/scripts/check_ui.py` uses only the Python 3 standard library (`python3 -I`) and an installed Chromium, Google Chrome, or Microsoft Edge binary (`UI_CHROME` overrides discovery). It renders a local HTML file or live localhost URL across desktop light (`1280x840`), desktop dark (`1280x840`), and mobile coarse-pointer (`390x844`) states, saves optional PNG captures, and flags runtime exceptions, invisible or low-contrast text, horizontal overflow, artificial prose truncation, dead controls, focus traps in hidden layers, and sub-16px touch inputs:
+`ui/skills/ui/scripts/check_ui.py` uses only the Python 3 standard library (`python3 -I`) and an installed Chromium, Google Chrome, or Microsoft Edge binary (`UI_CHROME` overrides discovery). It renders a local HTML file or live localhost URL across desktop light (`1280x840`), desktop dark (`1280x840`), and mobile coarse-pointer (`390x844`) states, saves optional PNG captures, and flags likely problems including tiny scaled SVG labels, runtime exceptions, low contrast, horizontal overflow, truncation, inert controls, focus traps and small touch inputs. Inspect the screenshots and try the interactions separately.
 
 ```bash
 python3 -I ui/skills/ui/scripts/check_ui.py path/to/view.html --shots /tmp/ui-shots

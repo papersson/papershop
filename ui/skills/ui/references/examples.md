@@ -1,47 +1,95 @@
-# Domain and Form-Factor Transfer
+# Same material, different interface
 
-A general UI skill fails if every task comes out looking like the same `720px` developer card or dark SaaS dashboard. The transferable principle is structural: identify the domain's primary artifact, put it at the focal center, wire controls directly to its causal consequences in the field's own nouns and units, and let the physical context set polarity, density, and geometry.
+Use these pairs to choose what should be visible together. The test in each case is a way
+to reject a beautiful but unhelpful layout. Use the actual product's language and style.
 
-Use these six contrasting blueprints to calibrate how unrelated domains and form factors diverge.
+## Morning trains
 
-## 1. Spatial or physical consumer utility (map, optics, thermal, trail, venue)
+**At the station** the rider already knows the train. Give them departure, destination and
+platform in stable columns. Keep the platform in the same place when a delay appears. A
+full route map would slow the lookup.
 
-- Stock AI mistake: Three stat tiles (`Distance`, `Shutter`, `Cost`) above a boxed form explaining physical consequences in prose.
-- Primary artifact: The actual physical phenomenon drawn directly on open ground: a street-and-water map, a `<canvas>` photo crop running real motion-blur and sensor-grain pixel math, or a clean proportional bar/curve chart with zero decorative gridlines or legend chrome.
-- Direct-manipulation loop: Changing the setting visibly transforms the physical rendering and updates a commanding `22-36px` live value (`1/1000 s  ISO 12800`, `43.6 kr`, `2 000 kr`) directly beside or above it, with zero narrating subtitle sentence, zero legend box, and zero redundant field labels over self-describing units.
-- Form factor & aesthetic: Monochrome neutral chrome on open ground so 100% of visual richness lives in the artifact (or one color-coupled control-to-mark pair and binary good/risk ink), `44px` full-sized preset and slider bands separated by breathing room rather than a cramped `30px` footer toolbar, and zero unsolicited assumption footers unless the user asked for methodology notes.
+**Planning a connection** they need the last train that arrives by 08:30. The 07:47 local
+arrives at 08:34. The 07:55 express arrives at 08:27. Put each journey on a common time
+axis with a single deadline crossing every row. Keep the exact minutes to spare aligned
+beside the marks. At phone width three minutes can be smaller than the arrival dot.
 
-## 2. Code, query, or protocol workbench (SQL, API contract, compiler, config)
+**Try it.** Move the deadline ten minutes earlier. Keep the rider's selected train visible
+even if a different train becomes the best choice. Distinguish the two. A list sorted afresh
+on every movement makes the rider chase the selection.
 
-- Stock AI mistake: Pros-and-cons bullet cards or an abstract architecture diagram of boxes labeled `"Backend"` and `"Database"` with no real code or output.
-- Primary artifact: Asymmetric two-pane figure (`~1.2fr 1fr`, stacking cleanly to `1fr` on mobile) pairing the exact source artifact (Python transaction block, SQL `WHERE` clause, `GET /runs?after=42` + JSON response) right beside the observed runtime outcome (SQLite row states, client history list, query plan latencies).
-- Direct-manipulation loop: Switching the implementation strategy or toggling a race/fault assumption (`Watch syncs between requests`) recomputes the output from a real in-memory model and highlights only the lines and rows whose behavior changed (`inset 2px 0` accent bar + soft tint).
-- Form factor & aesthetic: System sans chrome paired with crisp monospace (`12.5-13px`, line numbers or HTTP status header), neutral surface (`2.8%` foreground tint on source pane, flat ground on output pane), syntax colors reserved strictly for tokens and semantic row verdicts (`Saved`, `Rolled back`, `Repeated`).
+## Heating schedule
 
-## 3. Mobile-first field or clinical handoff (glare, one-handed, time-pressured)
+**Setting a thermostat** calls for a stable target and an easy adjustment. “Room” and
+“Target” can both read 19 °C. Removing the labels makes the two values interchangeable.
 
-- Stock AI mistake: Shrinking a multi-column desktop dashboard onto a `390px` screen with tiny `12px` filter chips, hover tooltips, decorative sparklines, and truncated clinical notes (`"Patient reported dizziness after..."`).
-- Primary artifact: A single-column priority stream ordered by urgency or sequence (triage acuity, room route, inspection stop), where every item displays its complete actionable note, exact unit-bearing vital or reading (`BP 88/54 mmHg`, `14 min overdue`), and what changes when handed off.
-- Direct-manipulation loop: Tapping a filter (`Needs sign-off (3)`) or recording a reading updates the live handoff count and moves resolved items into a compact, undoable `"Signed off"` group below without losing any typed note on another row.
-- Form factor & aesthetic: High-contrast daylight palette (`>=7:1` primary values), zero hover-only controls, `48px` thumb-reachable action rows, `16px` note inputs so mobile browsers never zoom on focus, sticky bottom summary bar respecting `env(safe-area-inset-bottom)`. When the same screen also serves a `1280px` desktop station, expand each stream item horizontally into aligned zones (`identity & urgency | tabular readings | action & note`) in the same DOM order rather than centering a narrow phone column in empty whitespace or splitting into a bento grid.
+**Choosing a schedule** calls for a comparison. Put temperature at wake-up and estimated cost
+in two aligned columns. Plot the schedules on the same axes. A solid or dashed line sample
+beside each option can be its key. Keep a familiar selection indicator so the option still
+looks actionable. Drop the paragraph reporting which line rises earlier.
 
-## 4. High-density operational ledger or triage desk (finance, logistics, incidents)
+**Try it.** Set both schedules to nearly the same outcome. Can you tell them apart without
+color, see both prices without switching, and tell which schedule would be applied?
 
-- Stock AI mistake: Wrapping every row in a puffy `16px`-padded card with shadows, avatars, and three status pills, fitting only four items per screen above the fold, topped by four vanity KPI cards.
-- Primary artifact: Dense, flat tabular rows (`34-42px` row height) opening straight inside the active exception queue, with right-aligned `tabular-nums` amounts, explicit units/currencies, onset timestamps, and both sides of any reallocation visible (`From bay 4 -> Bay 7; displaces #108 by +12 min`).
-- Direct-manipulation loop: Instant `0ms` keyboard traversal (`Up`/`Down` or `J`/`K`), inline parameter adjustment without modal detours, live subtotal/delta recalculation from raw integer units, and immediate `Undo` that preserves audit history.
-- Form factor & aesthetic: Restrained `14-15px` UI scale sitting directly on open ground with `1px` top row hairlines (no outer widget card or status pill lozenges), a single bounded trace or detail panel only where grouped event logs need containment, and plain semantic text (`20 shipped`, `5 of 20 stale`, `Overwrites`) for health and risk.
+## Photography in the mountains
 
-## 5. Time-based media, audio, or creative instrument (waveform, cut list, lighting cue)
+**Choosing a viewpoint** calls for a map. Show the approach and the direction of light
+from each location. A lovely image with no bearing leaves the photographer guessing.
 
-- Stock AI mistake: A white SaaS settings form with sliders labeled `"Trim Start (sec)"` and `"Fade Duration"` detached from any visual or temporal representation of the clip.
-- Primary artifact: A dark, low-glare stage dominated by the waveform, frame strip, or cue timeline itself, with calibrated timecode ticks (`00:14.2`, widest-digit locked) and direct trim/cue markers sitting on the signal.
-- Direct-manipulation loop: Dragging a threshold line or trim handle directly on the waveform (`ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown` keyboard parity) updates the active signal overlay, kept/cut runtime (`12.6 s`), and audible preview in real time (`1:1` pointer tracking with zero transition lag during drag), using one accent color on the active line and slider thumb so zero legend or prose hint is needed.
-- Form factor & aesthetic: Purposeful dark ground (`oklch(0.15 0.005 260)`) so the signal and active region carry all luminance contrast, `1px` white-alpha (`0.09`) surface hairlines, zero marketing prose, compact transport and parameter strip docked directly beneath the timeline.
+**Finding the last direct light** calls for the silhouette from one viewpoint. Give the
+ridge room. Draw the sun behind the actual terrain profile. Use atmospheric depth to separate
+near and distant slopes. Let time move the light while the skyline stays put. If the terrain
+is fictional, identify the simulation. Never present it as a field prediction.
 
-## 6. Product pitch or editorial landing surface (`Persuade` / `Read`)
+**Try it.** Scrub one step across the last visible sliver. The timestamp and the image must
+agree even if the sun reappears through a notch. A big sunset time computed for a flat
+horizon would give the wrong answer.
 
-- Stock AI mistake: Centered `✨ Introducing Acme AI` pill, `" Supercharge your workflow. Fast. Seamless."`, purple gradient button beside `"Learn more"`, three icon-title-blurb cards, and `"Trusted by 10,000+ teams"`.
-- Primary artifact: One clear sentence naming what the product actually does and for whom, immediately backed in the first viewport by a real, interactive or data-faithful working specimen of the product (under ~35 words of pitch framing a live working view).
-- Direct-manipulation loop: Visitors can poke a real sample right on the opening screen (toggle a real query, scrub a real transformation, inspect real output) before signing up or installing.
-- Form factor & aesthetic: One committed typographic and surface point of view (for instance, crisp native or geometric sans with tight `-0.03em` display headline and generous vertical air, or an editorial reading column with computed inline figures), one accent hue locked to the primary action and active product signal, zero fabricated social proof, and asymmetric section rhythm where each scroll beat proves one concrete capability.
+## A crowded inbox
+
+**Triage** needs many rows. Align sender, subject and time. Keep actions in predictable
+positions. Let the one message needing attention break the rhythm. A summary count and
+a few oversized previews can't show which of two similar messages contains the correction.
+
+**Replying** needs space to read and type. Expand the active item in context or open a
+detail pane. On a phone, a separate view can work better. Keep the previous message
+visible when quoting it. Save drafts by conversation.
+
+**Try it.** Start a reply halfway down a filtered list. Check another thread, return,
+send in a test environment and undo. Check draft, filter, focus and scroll position at
+each step. A polished first frame says little about this sequence.
+
+## Import failure
+
+**Debugging the importer** calls for the transaction block next to the observed effects.
+Run a valid file, a broken file, then another valid file. Change the transaction boundary.
+Keep file order fixed and show which writes survive. On a narrow screen, put relevant
+source and result together instead of stacking two long panes.
+
+**Recovering the import** calls for the affected records, the problem field and a safe retry.
+A person correcting a date needs the offending value and accepted format. SQL would be noise.
+
+**Try it.** Give the first and last files nearly identical names. Check that the part
+distinguishing them survives the narrow layout. Retry the failed row. Is it clear what
+was already saved?
+
+## Audio editor and product page
+
+**Editing** rewards a waveform, calibrated positions, close controls and instantaneous
+audition. Put trim points on the signal. Preserve the playhead when changing zoom. Honor
+the host's transport shortcuts.
+
+**Showing the product** rewards a short, well-chosen recording and one audible edit.
+Let a visitor hear the same phrase with and without the cut. Use a single strong crop
+of the working editor. Leave out settings unrelated to hearing the difference. A long
+page can follow if each section proves something new.
+
+**Try it.** Compare at the same playback position and volume. Does the difference survive
+when the adjectives disappear? Keep a transcript or equivalent for the spoken content.
+
+## Rehearsing a redesign
+
+Use a real task and freeze its content. Save the original view, the candidate and the state
+after the first action. Compare at the same size, crop, scroll position and theme. Reverse
+the order if the difference is close. Record what got easier, what became harder and what
+remains untested. If the only gain is fewer words, try again.

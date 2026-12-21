@@ -1,126 +1,167 @@
 ---
 name: ui
 description: >
-  Design, build, and verify new UI/UX work across web apps, operational tools, mobile views,
-  components, interactive utilities, and product pages, or redesign an interface that needs a new
-  direction. Puts the domain's real artifact and direct manipulation at center stage instead of
-  generic dashboards, eliminates artificial truncation, redundant copy, and decorative controls,
-  and verifies rendered desktop, mobile, and dark states. For budgeted refinement of an existing UI
-  whose direction already works, use polish-ui; for targeted defect fixes on an existing visual, use
-  fix-visual; for step-by-step click-through mechanism explainers, use walk-me-through.
+  Design, build and verify new interfaces or rethink an existing screen. Use for app flows,
+  dashboards, mobile views, interactive graphics, components, utilities and product pages.
+  Study comparable work, compose around real content, remove noise and test the result in use.
+  For sustained refinement of a direction the user likes use polish-ui, for specific visual
+  defects use fix-visual, for step-by-step mechanism explainers use walk-me-through.
 argument-hint: "[what to design or build]"
 ---
 
-<!-- Why this skill is shaped this way: DESIGN.md. Implementation recipes: references/craft.md. Cross-domain transfer sketches: references/examples.md. -->
-
 # UI
 
-Most generated interfaces fail before a single color or border radius is chosen. Asked for a route policy tool, a database import screen, a shift handoff view, or an audio trimmer, a model defaults to an administrative dashboard *about* the domain instead of a working instrument *for* it: an eyebrow badge, three summary stat boxes, equal cards with sentences chopped off in `...`, repeated headings, and filter pills or edit buttons wired to nothing.
+Start with what the person needs to see together. A runner choosing a privacy radius needs
+to see which stretch of the course disappears. A dispatcher needs the whole departure board.
+Both can be quiet. Only one should look like a map.
 
-Dressing that skeleton in fashionable tokens (OKLCH variables, concentric corners, bevelled buttons, custom cubic-beziers) only produces high-polish slop. Surface craft matters, and this skill enforces it, yet craft cannot rescue the wrong representation. Start from the real object the user came to see and act on, derive the layout from its shape, strip every element that carries no task variation, and judge the result rendered in a browser rather than in source code.
+Keep design notes out of the interface. Use the requested medium and deliver the working result.
+Paths here are relative to this file.
 
-Paths below are relative to this file's folder.
+## Look before drawing
 
-## 1. Commit to the real thing before choosing layout
+- Identify the person, the moment, the device and the next action. Find an actual record,
+  image, paragraph or trace, including an awkward one. Use representative fixtures when
+  necessary. Make sample data, estimates and stale readings distinguishable from live facts.
+- Inspect the host in use. Follow its typography, components, navigation, density, interaction
+  conventions and theme unless changing them is part of the brief. Check the actual container
+  size. An embedded tool inherits a frame.
+- For a new direction, inspect two strong human-designed examples doing this job at this scale.
+  Prefer working states, recordings and product screenshots over launch pages and gallery shots.
+  Use supplied or local work where available. If access is limited, work from what you can see
+  and state the gap. Never invent observations.
+- For each example, name **one visible choice, the work it saves, and where it would fail**.
+  Look at what stays fixed when something opens, which marks get the strongest contrast, which
+  edges line up, and what the designer left out. Turn the observation into a test for this screen.
+  “Keeps the selected message in view while replying” can be checked. “Make it feel premium” can't.
 
-Before writing markup or styles, settle four questions in your working notes (never paste this planning scaffolding into the shipped DOM or comments):
+## Choose a composition
 
-1. Who opens this screen, on what screen size, pointer, and lighting, and what job are they trying to finish?
-2. What is the primary domain artifact? Name the concrete object that belongs at the focal center, not a summary table about it: a drawn course over streets and water, actual SQL or code beside observed rows, an HTTP payload beside the client list it produces, a patient handoff timeline sorted by acuity, a waveform with live cut handles, a ledger of real line items.
-3. What is the direct-manipulation loop? Name what the user toggles, edits, drags, filters, or compares, and how the primary artifact updates in place to make the consequence visible.
-4. What are the two ruts to avoid? Name the stock first-generation template for this category (typically KPI stat tiles over a three-card grid with a glowing purple button) and its predictable second-generation opposite (either a warm cream page with an italic serif word and `01 / 02 / 03` labels, or a near-black neon terminal, or a nested card stuffed with workflow badges). State what geometry your domain artifact actually asks for instead.
+On open-ended work, sketch two genuinely different arrangements with the **same content**.
+Try changing what is simultaneous, where the hand acts or what the eye can compare.
+A palette swap doesn't count. Pick the one that removes a lookup, a memory step or a detour
+while preserving the clearest first impression. For a small addition, extend the host directly.
 
-Check visual authority and surface role before styling:
-
-- Inside an existing product or repository, inspect its tokens, components, type scale, casing, and layout primitives first. Match and extend the host system unless the user asked to replace its design direction.
-- On greenfield work, match the surface role to the user's posture:
-  - Operational tools and workspaces (`Operate`) open straight inside the working queue or instrument with quiet chrome, fast keyboard and touch response, and zero page-load choreography.
-  - Reading and analytical surfaces (`Read`) protect a comfortable `60-72ch` column, clear typographic hierarchy, and live inline figures or examples where prose alone would force mental simulation.
-  - Canvas, map, timeline, and editor tools (`Experience`) give the first viewport to the artifact itself and dock compact controls at its edge.
-  - Product pitches and landing pages (`Persuade`) earn attention by putting an authentic, working or data-accurate view of the product in the opening viewport, never invented testimonials, fake logo walls, or abstract gradient orbs.
-
-See [examples.md](references/examples.md) for how unrelated domains and form factors produce completely different layouts, polarities, and densities from the same underlying discipline.
-
-## 2. Guard against the six failure modes that survive token checklists
-
-When a measure becomes a target, models satisfy every CSS rule while still producing conspicuously generated screens. Catch these six structural failures while designing:
-
-| Failure mode | What it looks like | What to build instead |
+| What the person does | What earns the space | What to check |
 | --- | --- | --- |
-| Administrative proxy instead of the artifact | A four-row key-value card stating `"198 race maps clipped"` with `"Irreversible"` and `"Holding 2 steps"` badges. | Draw the actual race course with start and finish flags, and show the `200 m` ends turning into dashed stubs when trimmed. |
-| Decorative controls (false signifiers) | Search boxes, filter tabs, kebab menus, `"Edit inputs"` buttons, or `"Export"` links rendered for realism with no working state change. | Every element that looks interactive must mutate real state or navigate somewhere real. If a control is out of scope, delete it. |
-| Artificially truncated prose and blind suffix clipping | Clamping explanations to two lines (`"Keep personal runs intact while..."`) to keep cards even, or cutting `20261221_route_up.sql` and `20261221_route_down.sql` to identical `20261221_route_...` prefixes. | Write concise, front-loaded sentences and let primary text wrap. Never truncate numbers, dates, prices, or tradeoffs. Middle-truncate long paths or hashes so distinguishing suffixes survive, and expose full values on click or focus. |
-| Redundant copy and restatement stacks | Eyebrow `"IMPORT SETTINGS"`, heading `"Configure Import Settings"`, subtitle `"Review the options below to configure how files import"`, and pill `"2 Options"`. | Say each fact once at the hierarchy level that owns it. Delete eyebrows above headings, corner `"Example"` notes, and instructions that merely narrate clicking a button. |
-| Visual narration and prose clutter | Explaining in a subtitle what the graphic already shows (`"Sharper ball seams with heavy shadow grain."`, `"The +6 kW coil kicks in during peak."`), adding legends, or printing `"Drag the slider to..."` hint footers and unsolicited `"Simulation assumptions"` essays. | Run the silent-stage test: delete every sentence, legend, and field label that the visual, color coupling, or self-describing unit (`1/1000 s`, `-35 dBFS`, `17.5 °C`) already makes obvious. If removing a sentence makes the graphic unclear, sharpen the graphic rather than writing prose. |
-| Generic dashboard shells and pre-content symmetry | Opening a tool with three giant KPI tiles above the real task, wrapping cards inside cards inside trays, or forcing unequal items into a three-column bento grid. | Open directly on the work. Let content cardinality set proportions: open ground with vertical rhythm, a focal canvas or chart above plain controls, an asymmetric split (`1.2fr 1fr`), or flat hairline rows. |
-| Miniature widget-box framing | Wrapping a focused view inside a rounded outer card with a shaded top toolbar (`border-bottom`), a boxed chart, and a shaded bottom toolbar (`border-top`) crammed with `28px` controls. | Unbox the interface onto the open ground. Separate tiers with vertical space (`16-24px`) and an occasional `1px` horizontal rule; give a bounded surface only to an artifact that needs one (a photo, canvas, map, or trace pane). |
-| Status pill confetti | Wrapping readouts (`3 breaths kept`, `+6 kW coil`, `14 min overdue`, `20 shipped`) in tinted rounded background lozenges that visually compete with real buttons. | Reserve rounded bordered or filled shapes strictly for clickable controls. Express status as crisp semantic text (`20 shipped`, `5 of 20 stale`, `Overwrites`) paired with position or a quiet glyph. |
-| Kitchen-sink companion panes | Bolting a summary header, an interactive canvas, a ten-row detail table, and a multi-format export viewer onto the same screen to prove thoroughness. | Commit to one focal stage (or one tight cause-and-effect pair) populated with `3-5` concrete items. Tuck full tables, raw exports, and model assumptions inside a native `<details>` disclosure or secondary toggle. |
-| Technique pileup | Stacking a recessed outer tray, bevelled gradient CTA, floating glass switcher, hold-to-confirm wipe, and shortcut badges onto one small task. | Pick one deliberate structural move that clarifies the domain. Keep surrounding controls plain, full-sized, and quiet. |
+| Scan and act repeatedly | Aligned rows, quiet navigation, a clear selection and actions in predictable locations. Keep the worklist visible when useful. | Can you spot the exception, act, then find the next one without starting over? |
+| Compare | Put alternatives on the same baseline, crop, units or time scale. Line up differences and keep the reference still. | Can you see what changed without remembering the previous tab? |
+| Adjust or explore | Give the image, trace, map or timeline room. Put a handle and its reading at the point of change. A large live value works when that value is the answer. | Move to both limits. Does the effect remain visible around the pointer or thumb? |
+| Enter, edit or confirm | Keep labels, input and consequence together. Put recovery beside the field. Show scope and cost before commitment. | Can you correct one error without losing other work? |
+| Read, discover or decide to buy | Let the story, imagery or product demonstration lead. Give prose a comfortable measure and each section a fresh piece of evidence. | Is the subject recognizable in the first view? Does the next view earn the scroll? |
 
-## 3. Execute the craft floor
+Choose one hierarchy per task. Several panes can form one comparison. A second pane that
+merely retells the first goes. Let the workload set the item count. When width runs out,
+preserve the relationship that matters, even if the layout changes completely. A desktop
+inspector might become a detail view that returns to the same filtered row and scroll position.
 
-Apply these fundamentals directly during implementation. Read [craft.md](references/craft.md) whenever you need exact CSS recipes for OKLCH dark-mode ramps, zero-layout-shift width locking, concentric geometry, responsive disclosure, or gesture timing.
+See [examples.md](references/examples.md) for different jobs involving the same material.
 
-### Language, zero-text-noise discipline, and microcopy
+## Give the work character
 
-Treat every word on a visual interface as a tax on attention. The best interactive visuals carry almost no prose: they let direct visual encoding, physical texture, spatial position, and 1:1 color coupling between control and graphic do the explaining.
+Decide what should be seen first, what rewards a closer look and what should fade into the
+background. Then make one choice that could only have come from this subject.
 
-- **Never narrate what the eye can already see:** Cut subtitle paragraphs under headlines that restate the visual (`"Sharper ball seams with heavy shadow grain"`, `"Removes 1.4 s of dead air while holding pinned silence"`). Pair the bold live number or state (`43.6 kr`, `1/1000 s`, `12.6 s`) directly with the artifact; add a short sentence only when a critical consequence cannot be shown visually.
-- **Let self-describing units replace field labels:** Values such as `1/1000 s`, `ISO 12800`, `-35 dBFS`, `17.5 °C`, and `07:00` already name the quantity. Omit redundant field labels (`"Shutter speed"` above `1/1000 s`, `"Temperature"` above `17.5 °C`) unless two controls share the same unit.
-- **Color-couple controls instead of writing legends:** When a slider, knob, or toggle drives one element on the stage (a threshold rail, force vector, or curve), match the control's color directly to that element on the stage so the connection reads instantly with zero legend box.
-- **Keep controls and copy sparse:** Label buttons in one to three concrete words (`Pre-warm`, `Copy`, `Sign off`, `Natural`) or a universal icon (`▶`, `❚❚`), never bare `Submit` or `Continue`. Attach a unit once per reading (`93%` under `SpO2`, never `SpO2 %` above `93%`), welded with a non-breaking space (`200\u00a0m`, `14\u00a0ms`). Delete `"Drag X or click Y to..."` instructional hints and unsolicited `"Simulation assumptions"` footers unless the user asked for methodology notes. Default to sentence case unless the host repo uses Title Case, and cut self-referential UI praise (`honest`, `calm`, `quiet`, `thoughtful`, `modern`), negative-parallelism slogans (`Not X. Just Y.`), ` · ` badge chains, and emoji icons (`✨`, `🚀`, `⚡`).
+- **Build from the material.** Crop a photograph to expose the detail being judged. Let the
+  actual coastline shape a route view. Use the real pattern of notes as the sequencer's controls.
+  Pick a schematic when it reveals a relationship a realistic rendering would obscure.
+  Resolve the focal image, illustration, typography or data drawing early. Inspect it at
+  delivery size before building the rest around it. If the design depends on a photograph,
+  find or make an appropriate one. A placeholder cannot test that composition.
+- **Look for a detail that works at two scales.** In a print studio's inbox, a thumbnail of each
+  proof can replace the sender avatar. Open one and the same print becomes the work surface.
+  Tap an ink swatch to lift that plate from the image. One detail now helps with recognition,
+  navigation and editing. Look for an equivalent opportunity before adding ornament.
+- **Compose the negative space.** Find a few shared edges. Align the heading, first meaningful
+  glyph, marks and controls to them. Cluster related items tightly and spend larger gaps at
+  changes of subject. Check optical alignment of icons, baselines and numerals at full size.
+  Use uninterrupted space for a horizon or a photograph. Spend it on more rows in a queue.
+- **Control visual weight.** Let the work carry the strongest contrast. Quiet persistent chrome
+  before enlarging headings. Use size, weight, placement and space selectively. Avoid making
+  every label bold or every state a filled pill. A boundary should explain grouping, clipping,
+  elevation or interaction. Remove redundant rings, shaded trays and outer widget frames.
+- **Make color do a job.** A control and its mark can share a hue. Also bind them by position,
+  shape or words. Test without color. Let distinctive color come from the subject or brand.
+  Match the host, or build tonal ramps in OKLCH and tune lightness separately in each theme.
+  Keep text readable over the busiest part of a moving image.
+- **Reject interchangeable styling.** Skip decorative KPI tiles, equal feature cards, glows,
+  floating orbs, gradient lettering, emoji chrome and ornamental numbering. A cream page with
+  italic type or a neon terminal can be just as generic. If the screen could change industries
+  by replacing the nouns, revisit the content and composition. Familiar platform controls can stay.
 
-### Spatial grouping, containment, and surfaces
+Before extending a design, try it with the most demanding real content. A full inbox can
+look calmer after adding a word to an ambiguous icon and removing its surrounding box.
+A chart may need the precise difference printed beside two points that almost touch.
+A landscape can carry the whole interaction if the sun actually disappears behind the ridge
+at the time the control claims. Let the detail prove its value in use.
 
-Start open on the ground, without an outer widget box or shaded top/bottom toolbars. Group related elements through vertical rhythm (`16-24px` between tiers, `4-10px` inside a tier) and single-sided `1px` horizontal rules before introducing any card border. Cap nested bordered or shadowed containers at two levels (`outer frame > inner surface`); most focused tools need only one bounded surface (the visual artifact or trace panel itself) and zero outer cards. Give each control tier its own uncluttered horizontal band (artifact, live verdict, primary preset or mode band, fine-tuning inputs, quiet footer action) instead of packing sliders, toggles, and buttons onto one cramped `30px` strip. Keep interactive controls generous (`40-44px` height, `14-16px` type) on desktop as well as touch unless building a genuinely dense multi-row ledger.
+## Cut the narration
 
-When the primary artifact is physical or perceptual (a photograph, map, print layout, audio signal, or thermal curve), render the actual physical phenomenon with real lighting, texture, optical depth, or pixel-level math rather than a schematic diagram about it. Deleting text only looks refined when the visual itself has physical presence and crisp direct manipulation (dragging a handle on the curve, scrubbing a timeline, hovering a bar to read its value in place). On charts and proportional bars, delete unnecessary scaffolding (card frames, gridlines, Y-axis tick stacks, legends) whenever the live headline and direct visual proportions already carry the exact numbers.
+Cover the subtitle, hints, badges and legend. Restore only what someone would otherwise
+have to guess. First try moving a label onto the thing it identifies, grouping by proximity
+or making an action visible. Then use the shortest natural wording that settles the ambiguity.
 
-Keep passive data flat ("paper") and reserve tactile contrast or borders strictly for clickable controls ("instruments"). Give each boundary one depth cue:
+- Say each fact once where it's used. Drop the eyebrow that repeats the title, the caption
+  describing the chart and the paragraph explaining how to click. Keep editorial prose when
+  reading is the task.
+- Units alone can leave the role unclear. A camera dial can say `1/1000 s`.
+  Two readings of `19 °C` can mean **Room** and **Target**. Keep labels that change a decision,
+  even when there's only one value. Keep accessible names, necessary instructions, data provenance,
+  risks, error recovery and the scope of irreversible actions.
+- Use concrete verbs and sentence case. Attach units once (`200 m`). Write shorter sentences
+  and let them wrap. Never clip a price, difference, primary question or tradeoff to fit a box.
+  Keep distinguishing parts of long identifiers visible and make full values accessible.
+- Give every apparent control a real effect, destination or explained unavailable state.
+  Remove decorative search boxes, inert tabs and fake menus. Never invent social proof.
 
-- In light mode, prefer crisp translucent `1px` (`0.5px` on `2dppx`) shadow rings (`0 0 0 1px rgb(0 0 0 / 0.07)`) plus gentle vertical shadow on floating surfaces, keeping real CSS borders for structural dividers and form inputs.
-- In dark mode, drop shadows disappear against dark grounds; collapse them to a `1px` white-alpha hairline (`rgb(255 255 255 / 0.09)`) over flat neutral tonal steps where higher surfaces sit slightly lighter. Never use neon borders or zero-offset colored glows on dark cards.
-- When nesting rounded boxes within `24px` of padding, step the inner radius down concentrically (`r_inner = max(0, r_outer - padding)`).
-- Keep the outer document frame clean when building a component, focused tool, or embeddable view: avoid wrapping the whole page in an outer card, app-header banner, or `100vh` / `100dvh` body lock, and let content set height naturally.
-- Always provide fallback values on CSS custom properties (`var(--foreground, CanvasText)`, `var(--background, Canvas)`, `color-scheme: light dark`, plus `[hidden] { display: none !important; }`) so standalone pages and embedded components never render white-on-white text, vanishing borders, or leaked `[hidden]` elements when host tokens are absent. Media, studio, or CAD instruments that commit intentionally to a dark surface in all schemes should declare `color-scheme: dark` and explicit dark ground and ink tokens on `:root`.
+## Design the second action
 
-### Typography and numeric alignment
+Build one complete interaction before repeating the pattern. Try it twice.
 
-Use the host project's fonts, or a clean native system stack (`-apple-system, BlinkMacSystemFont, system-ui, sans-serif` paired with `ui-monospace, SFMono-Regular, Menlo, monospace` strictly for code, queries, paths, or machine IDs). Two font families is the ceiling for product UI; zero webfonts is often fastest and cleanest.
+- Show the consequence next to its cause. Keep the relevant object, scale and control stable
+  as other details change. A new recommendation must never silently change the selection.
+  Show what has focus, what is selected and what has actually been applied.
+  After closing, undoing or removing an item, restore focus and position deliberately.
+- Design for a full list, one item, no matches, unknown data, pending work and failure where
+  relevant. Preserve drafts by item. Keep valid context during refresh, signal stale results
+  and make retry safe. Avoid a full-page spinner for a local change.
+- Follow the pointer directly during drag. Provide a tap and keyboard equivalent. Keep frequent
+  and keyboard actions instant. Use short motion only to explain where something went or what
+  caused a change. Anchor it to the trigger, allow reversal and respect reduced motion.
+  Prefer transform and opacity. Skip page-load choreography in daily tools.
 
-Establish unmistakable hierarchy at a squint: promote the primary answer or live verdict into a commanding `22-36px` bold headline (`-0.02em` to `-0.03em` tracking, updating in place as controls move) rather than shrinking every label into a `13px` toolbar strip. Keep working body copy at a comfortable `14-16px` (`15px` default for focused tools) with `1.45-1.6` unitless line-height, and step secondary metadata down through muted ink (`70-75%` foreground mix, still clearing `4.5:1` contrast) rather than shrinking below `12-13px`. Leave body tracking at `0`, set `text-wrap: balance` on headings and `text-wrap: pretty` on short paragraphs (never `balance` on paragraphs), and enable `font-variant-numeric: tabular-nums` on every compared, aligned, or live-updating number.
+For web work use semantic elements, visible focus, generous touch targets (aim for 44 CSS px),
+16px or larger touch inputs and zoomable layouts. Reflow drawings at container size so SVG
+labels stay readable. Reserve changing label widths and use tabular figures for comparisons.
+Supply fallbacks for missing host tokens. See
+[craft.md](references/craft.md) for concrete CSS, contrast, responsive graphics and input recipes.
 
-### Perceptual color
+## Judge the rendered result
 
-Keep `90-95%` of an operational interface within monochrome ink and paper (one neutral ramp, warm or cool, never mixed). Spend color strictly in two places: inside the visual artifact itself (a photograph, map, or syntax block) or on a binary semantic divergence (`ok` vs `risk/loss`, expressed as plain colored text rather than tinted pill backgrounds). Never color-code four separate UI chrome categories on the same screen. Author new palettes in OKLCH (`light-dark(oklch(...), oklch(...))` when supporting forced light and dark themes cleanly) so contrast comes from lightness (`L`) differences rather than oversaturation, re-picking dark-mode accent lightness per role instead of blindly inverting light steps. When mixing low-chroma neutrals in CSS, interpolate in `oklab` or `srgb` rather than `oklch` so powerless neutral hues never arc through pink. Never rely on color alone to distinguish state; pair hue with label, shape, icon, or position.
+1. Capture the working view in its real host or closest available renderer. For responsive web
+   work check wide, intermediate and narrow widths, supported themes and the point where the
+   content barely fits. Inspect actual pixels. A scaled desktop screenshot hides mobile failures.
+2. **At a glance**, does attention land on the work? Squint or reduce the image. Remove competing
+   accents, rules and containers. **At reading size**, cut redundant words, check contrast,
+   wrapping and collisions, then inspect again. Did an action start looking like passive text?
+   Can someone tell what a control changes before touching it? Does the distinctive detail
+   still carry meaning?
+3. Exercise controls, keyboard and touch paths, awkward content, extremes and recovery.
+   Compare before, during and after the action. Look for jumping targets, lost selection,
+   stale output and a thumb or popover covering the result.
+4. Revisit the strongest reference. Name the biggest remaining visible gap. Try a focused
+   alternative and compare matched captures at the same size, state and content. Keep a change
+   only if you can point to the benefit without losing clarity or behavior elsewhere.
+   Recheck a different state. Report limitations honestly when rendering or interaction testing
+   isn't possible.
 
-### Explicit states, layout stability, and input parity
+For local web pages the optional checker uses Python 3 and installed Chromium, Chrome or Edge.
+Run from this skill directory with absolute target and output paths, or use the project's tools.
 
-Design the full state graph the user can reach: initial populated view, direct-manipulation updates, empty or zero state (distinguishing `0` items from `unknown / not run`), loading (delay indicators `150-300ms` so fast operations never flash, and keep prior data visible during refresh), and inline recovery on errors. Isolate user input per scope so switching tabs, rows, or options never silently wipes an edited draft or note.
+```sh
+python3 -I scripts/check_ui.py <html-file-or-url> --shots <scratch-dir>/shots
+python3 -I scripts/check_ui.py <html-file-or-url> --widths 1280x840,728x800,390x844,320x720
+```
 
-Prevent layout shift on interaction: never change `font-weight` on hover or active tabs without reserving width, lock dynamic button labels (`Copy` / `Copied`, `Save` / `Saving...`) in a single `inline-grid` cell (`grid-area: 1 / 1` with inactive text `visibility: hidden`), and reserve widest digit templates (`00:00`) on live timers. Ensure keyboard `:focus-visible` outlines on every control, mark collapsed drawers or hidden panels `inert`, gate hover effects behind `@media (hover: hover) and (pointer: fine)`, provide `>=44px` tap targets and `>=16px` text inputs on `(pointer: coarse)` (preventing mobile browser auto-zoom), and verify `0px` horizontal overflow down to `320-390px`.
-
-### Motion restraint
-
-Gate animation by daily frequency before choosing curves:
-
-- High-frequency and keyboard-driven actions (`100+/day`: arrow-key list traversal, tab switches, command palettes) run in `0ms`.
-- Routine control feedback runs in `100-160ms` on color, opacity, or subtle `:active` press (`scale(0.98)`).
-- Occasional spatial transitions (disclosures, popovers, sheets, explanatory flows) stay under `150-280ms` using a brisk custom `ease-out` (`cubic-bezier(0.22, 1, 0.36, 1)`), with exits faster than entrances.
-- Never use `ease-in` on entrances, never scale from `0` (start near `0.96` with `opacity: 0`), never write `transition: all`, and animate `transform` and `opacity` (or SVG path stroke/opacity for explanatory diagrams) rather than layout geometry. Under `prefers-reduced-motion: reduce`, remove spatial travel and scaling while keeping clear instant state confirmation.
-
-## 4. Subtract twice, then verify rendered pixels
-
-Never declare UI work done from source code alone.
-
-1. Render the actual interface in a browser at desktop width (`1280-1440px`), embed/tablet width (`728px` when relevant), phone width (`390px` or `360px`), and dark mode where supported. For standalone HTML files or running local servers, run:
-
-   ```bash
-   python3 -I scripts/check_ui.py <html-file-or-url> --shots <scratch-dir>/shots
-   python3 -I scripts/check_ui.py <html-file-or-url> --widths 1280x840,728x800,390x844,320x720
-   ```
-
-   Note that plain headless Chrome `--window-size=390,844` clamps viewport width near `500px` and misses phone breakpoints; `check_ui.py` sets real mobile and coarse-pointer emulation over DevTools Protocol (or use a `390px` iframe / mobile preview tool).
-2. Inspect the captured PNGs with your own eyes and run a **silent-stage subtraction pass** twice. First, cover or delete every non-essential word (subtitles, legends, redundant field labels over unit-bearing values, hint lines, disclaimer footers, cross-pane echoes) and put back only the minimum tokens a cold viewer truly needs. Second, examine every remaining box, border, tinted status pill, shaded toolbar, chart gridline, icon, and button asking what task meaning breaks if it is deleted. Remove everything whose answer is "nothing", then inspect again because the first pass exposes leftover framing clutter.
-3. Exercise every interactive control (toggles, edits, keyboard `Tab` / `Escape`, narrow-screen wrapping, and edge-case inputs). Fix every mechanical error reported by `check_ui.py`, remembering that a clean script run is only the floor: the real pass condition is that a cold viewer sees the domain's primary object immediately, understands what each control changes without reading instructions, and spots nothing generic to copy-paste onto an unrelated product.
+Investigate findings in the rendered page. The checker samples resting states. Neither the word
+count nor a clean run measures taste, verifies accessibility or proves an interaction works.

@@ -384,6 +384,31 @@ AUDIT_JS = r"""
     }
   }
 
+  // SVG font-size is in local units. A responsive viewBox can shrink a perfectly
+  // ordinary label to half its intended size. Check visible ink even in charts
+  // hidden from assistive technology in favor of a separate text alternative.
+  const smallLabels = new Set();
+  for (const el of document.querySelectorAll('svg text, svg tspan, svg textPath')) {
+    if (!(el instanceof SVGTextContentElement)) continue;
+    const label = el.closest('text');
+    if (!label || smallLabels.has(label)) continue;
+    if (![...el.childNodes].some(n => n.nodeType === 3 && n.nodeValue.trim())) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility !== 'visible' || effectiveOpacity(el) < 0.25) continue;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height) continue;
+    const m = el.getScreenCTM();
+    if (!m) continue;
+    // Length of the local em's height vector in viewport CSS pixels, including rotation.
+    const scale = cs.writingMode.startsWith('horizontal') ? Math.hypot(m.c, m.d) : Math.hypot(m.a, m.b);
+    const size = parseFloat(cs.fontSize) * scale;
+    if (size > 0 && size < 10) {
+      warnings.push(`small SVG label (~${size.toFixed(1)}px after scaling): ${describe(el)}`);
+      smallLabels.add(label);
+      if (smallLabels.size === 3) break;
+    }
+  }
+
   // 3. Walk visible HTML elements for contrast, truncation, mobile ergonomics, emoji-in-chrome, nesting
   const emojiRe = /\p{Extended_Pictographic}/u;
   const chromeTags = new Set(['BUTTON', 'A', 'H1', 'H2', 'H3', 'NAV', 'SUMMARY', 'LABEL']);
@@ -572,9 +597,8 @@ AUDIT_JS = r"""
       }
     }
 
-    // Instructional hint prose and unsolicited demo disclaimer check
+    // Repeated instructions deserve review. A data provenance label can be essential.
     const hintRe = /\b(?:drag|click|tap|use|move|adjust)\s+(?:the|any|a)\s+(?:slider|line|button|handle|toggle|knob|controls?)\s+to\b/i;
-    const disclaimerRe = /\b(?:illustrative simulation|demo only|placeholder data|for demonstration purposes)\b/i;
     let hintHits = 0;
     for (const el of document.querySelectorAll('p, div, span, small, figcaption')) {
       if (isHiddenOrInert(el) || el.closest('details:not([open])')) continue;
@@ -584,9 +608,6 @@ AUDIT_JS = r"""
       if (!txt || txt.length < 12) continue;
       if (hintHits < 2 && hintRe.test(txt)) {
         warnings.push(`instructional hint prose (${JSON.stringify(txt.slice(0, 60))}); make controls self-evident instead`);
-        hintHits++;
-      } else if (hintHits < 2 && disclaimerRe.test(txt)) {
-        warnings.push(`meta disclaimer text (${JSON.stringify(txt.slice(0, 60))}); remove unsolicited demo boilerplate`);
         hintHits++;
       }
     }
