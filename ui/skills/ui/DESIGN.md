@@ -30,6 +30,8 @@ First-generation AI UI tells (purple-to-indigo gradients, glowing halos, emoji i
 
 The skill handles both generations by separating durable ergonomic and informational laws (which always hurt users when broken) from aesthetic choices (which should vary with the domain, physical environment, and host codebase). Inside an existing project, host tokens and conventions win. On greenfield work, polarity, density, and geometry come from where and how the tool is used: high-glare outdoor mobile use wants crisp light contrast and `44px+` thumb-zone controls; sustained audio or video editing wants quiet dark chrome around the lit timeline; daily operational triage wants flat scannable rows and `0ms` keyboard navigation.
 
+Cold testing on unfamiliar domains also surfaced a structural bloat trap even after first- and second-generation stylistic tells were gone: agents prove effort by stacking three or four companion views of the same state onto one page (for instance, a waveform *plus* a ten-row pause table *plus* a tabbed EDL exporter). `SKILL.md` therefore enforces single-stage economy alongside visual subtraction: commit to one focal stage (or one cause-and-effect split) with three to five representative items, let content size height naturally without `100vh` outer wrappers, and tuck exports or secondary editors behind progressive disclosure.
+
 ## Native portability and system fallbacks
 
 A reusable skill has to work across a hundred setups: macOS, Linux, and Windows; React, Svelte, Vue, plain HTML, or server templates; Claude Code, Codex, Antigravity, or Cursor. Two practical failures showed up repeatedly in reference builds:
