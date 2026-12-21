@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>How should the app load older runs?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      .example {
+        --ink: var(--foreground, CanvasText);
+        --dim: color-mix(in srgb, var(--ink) 70%, transparent);
+        --line: color-mix(in srgb, var(--ink) 11%, transparent);
+        --key: #81439c;
+        --val: #225f99;
+        --ok: #167049;
+        --bad: #a13b17;
+        --warn: #c4551a;
+        display: grid;
+        grid-template-columns: 1.13fr 1fr;
+        border-radius: var(--radius, 11px);
+        box-shadow: 0 0 0 1px var(--line);
+        overflow: hidden;
+      }
+      section {
+        min-width: 0;
+      }
+      .source {
+        display: flex;
+        flex-direction: column;
+        background: color-mix(in srgb, var(--ink) 2.8%, transparent);
+      }
+      .history {
+        border-inline-start: 1px solid var(--line);
+        padding: 10px 17px;
+        display: grid;
+        align-content: space-evenly;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 13px 15px;
+        border-bottom: 1px solid var(--line);
+        flex-wrap: wrap;
+      }
+      code,
+      pre,
+      header {
+        font: 12.5px/1.6 var(--font-mono, ui-monospace, Menlo, monospace);
+        letter-spacing: -0.02em;
+      }
+      header b,
+      header span {
+        font-weight: 550;
+        color: var(--ok);
+      }
+      header span {
+        margin-left: auto;
+        font-size: 12px;
+      }
+      pre {
+        margin: auto 0;
+        padding: 11px 16px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      pre i,
+      header i {
+        color: var(--val);
+        font-style: normal;
+      }
+      pre b {
+        font-weight: 450;
+        color: var(--key);
+      }
+      pre span {
+        display: block;
+      }
+      .repeat {
+        background: color-mix(in srgb, var(--warn) 10%, transparent);
+        box-shadow: inset 2px 0 var(--warn);
+      }
+      pre .repeat {
+        margin-inline: -16px;
+        padding-inline: 16px;
+      }
+      #sync {
+        justify-content: flex-start;
+        align-self: stretch;
+        border-top: 1px solid var(--line);
+        padding: 10px 15px;
+        gap: 9px;
+        min-height: 44px;
+        font-weight: 450;
+        border-radius: 0;
+      }
+      #sync:active {
+        scale: 1;
+      }
+      #sync:focus-visible {
+        outline-offset: -3px;
+      }
+      #sync span {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        height: 17px;
+        width: 28px;
+        border-radius: 12px;
+        background: color-mix(in srgb, var(--ink) 31%, transparent);
+        padding: 2px;
+        transition: background-color 0.15s ease-out;
+      }
+      #sync span:before {
+        content: "";
+        height: 13px;
+        width: 13px;
+        border-radius: 50%;
+        background: white;
+        box-shadow: 0 1px 2px #0002;
+        transition: transform 0.15s ease-out;
+      }
+      #sync[aria-checked="true"] span {
+        background: var(--ink);
+      }
+      #sync[aria-checked="true"] span:before {
+        transform: translateX(11px);
+        background: var(--background, Canvas);
+      }
+      #sync:hover {
+        background: color-mix(in srgb, var(--ink) 3%, transparent);
+      }
+      .run {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        font-size: 13px;
+        font-weight: 530;
+        line-height: 1.3;
+        letter-spacing: -0.01em;
+        min-height: 49px;
+        padding: 5px 17px;
+        margin-inline: -17px;
+      }
+      .run .distance {
+        font-variant-numeric: tabular-nums;
+        color: var(--dim);
+        margin-left: auto;
+        font-size: 12.5px;
+        font-weight: 450;
+      }
+      .run .flag {
+        font-size: 11.5px;
+        font-weight: 550;
+        color: var(--bad);
+        margin-left: 3px;
+      }
+      .run svg {
+        width: 46px;
+        height: 34px;
+        border-radius: 6px;
+        flex-shrink: 0;
+        box-shadow: 0 0 0 1px #0000000c;
+      }
+      .divider {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11.5px;
+        color: var(--dim);
+        padding: 4px 0;
+        letter-spacing: 0.002em;
+      }
+      .divider:after {
+        content: "";
+        flex: 1;
+        border-top: 1px dashed color-mix(in srgb, var(--ink) 21%, transparent);
+      }
+      @media (max-width: 665px) {
+        .example {
+          grid-template-columns: 1fr;
+        }
+        .history {
+          border-inline-start: none;
+          border-top: 1px solid var(--line);
+          padding-block: 7px;
+        }
+        .run {
+          min-height: 41px;
+          padding-block: 4px;
+        }
+        .run svg {
+          width: 41px;
+          height: 30px;
+        }
+        header {
+          padding-block: 10px;
+        }
+        pre {
+          padding-block: 8px;
+        }
+      }
+      @media (max-width: 360px) {
+        header,
+        header span,
+        pre {
+          font-size: 11.5px;
+        }
+        header {
+          padding-inline: 10px;
+          gap: 4px;
+        }
+      }
+      @media (prefers-color-scheme: dark) {
+        .example {
+          --key: #ddb1ef;
+          --val: #94c8fb;
+          --ok: #7dd8ac;
+          --bad: #ffaf7a;
+          --warn: #ff994b;
+        }
+        .run svg {
+          filter: brightness(0.85);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="question">How should the app load older runs?</h1>
+      <p>
+        I’d use the last run’s ID as the cursor. Page numbers let you jump
+        ahead, but a watch sync can shift the list and show the same run twice.
+      </p>
+      <div id="evidence" hidden>
+        <div class="example">
+          <section class="source" aria-label="Second request and response">
+            <header>
+              <b>GET</b><code id="request"></code><span id="status"></span>
+            </header>
+            <pre id="response"></pre>
+            <button id="sync" type="button" role="switch" aria-checked="true">
+              <span aria-hidden="true"></span>Watch syncs between requests
+            </button>
+          </section>
+          <section class="history" aria-label="Run history" aria-live="polite">
+            <div id="first"></div>
+            <div class="divider">Next page</div>
+            <div id="second"></div>
+          </section>
+        </div>
+      </div>
+      <ol id="answers">
+        <li>
+          <b>Cursor</b> —
+          <span
+            >Use cursor pagination for GET /runs. Sort by descending run ID and
+            pass the last ID as an exclusive after cursor. Return next_after or
+            null. Test that syncing a new run between pages causes no duplicates
+            or skips.</span
+          >
+        </li>
+        <li>
+          <b>Page number</b> —
+          <span
+            >Use numbered pages for GET /runs with a stable descending ID order.
+            Return next_page or null. Support direct page jumps and have the
+            client handle duplicates when the collection changes between
+            requests.</span
+          >
+        </li>
+      </ol>
+    </main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      let scope;
+      const sync = $("#sync");
+
+      const records = [
+        { id: 43, km: 6.4 },
+        { id: 42, km: 3.8 },
+        { id: 41, km: 8.2 },
+        { id: 40, km: 5.1 },
+        { id: 39, km: 7.6 },
+      ];
+      // Local endpoint. IDs increase on ingestion. The watch inserts a new head after page one.
+      function getRuns(rows, url) {
+        const query = new URLSearchParams(url.split("?")[1]);
+        const limit = Number(query.get("limit"));
+        const paged = query.has("page"),
+          page = Number(query.get("page"));
+        const eligible = paged
+          ? rows.slice((page - 1) * limit)
+          : rows.filter(
+              (r) => !query.has("after") || r.id < Number(query.get("after")),
+            );
+        const runs = eligible.slice(0, limit);
+        const next =
+          eligible.length > limit ? (paged ? page + 1 : runs.at(-1).id) : null;
+        return { runs, [paged ? "next_page" : "next_after"]: next };
+      }
+      function queryFor(mode, token) {
+        const q = new URLSearchParams({ limit: 2 });
+        if (mode === "page") q.set("page", token ?? 1);
+        else if (token != null) q.set("after", token);
+        return "/runs?" + q;
+      }
+      const scenery = {
+        43: [
+          "Canal loop",
+          "M-1 26L26 19Q35 13 40 14L52 17V40H0Z",
+          "M-4 5L19 0 31 16 15 21 3 16Z",
+          "M7 8L12 20 27 16 34 9 30 4 9 10Z",
+        ],
+        42: [
+          "Lunch run",
+          "M34-3L29 12 38 29 55 37V-3Z",
+          "M0 25L14 17 26 24 28 40H-1Z",
+          "M8 24L19 27 29 20 25 8 15 5 10 17 7 19Z",
+        ],
+        41: [
+          "Park trail",
+          "M0 0H19L15 10 0 19Z",
+          "M14 30L9 16 21 2 41 0 47 26 35 35Z",
+          "M8 23Q12 13 20 16T28 9Q32 4 38 11L33 23 19 27 17 21Z",
+        ],
+        40: [
+          "Evening run",
+          "M-2 8L25 5 51 18V25L21 11-2 15Z",
+          "M14 13L35 17 34 33H10Z",
+          "M7 5L10 22 17 27 33 25 38 15 22 8 8 10",
+        ],
+      };
+      function activity({ id, km }, repeat) {
+        const [name, water, park, route] = scenery[id];
+        const row = document.createElement("div");
+        row.className = "run" + (repeat ? " repeat" : "");
+        row.dataset.id = id;
+        row.innerHTML = `<svg viewBox="0 0 46 34" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <rect width="46" height="34" fill="#eae6df"/>
+ <path d="${park}" fill="#b9dda9"/>
+ <path d="M-5 12L37-1M1 22L52 7M-2 33L52 17M3-4L13 37M14-4L24 36M26-3L36 38M38-2L48 39" stroke="#fff" stroke-width="1.7" fill="none"/>
+ <path d="${water}" fill="#9bcfea"/>
+ <g stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${route}" stroke="white" stroke-width="3.7"/><path d="${route}" stroke="#e9571d" stroke-width="2.1"/></g>
+ </svg><span>${name}</span>${repeat ? '<span class="flag">Repeated</span>' : ""}<span class="distance">${km.toFixed(1)} km</span>`;
+        return row;
+      }
+      function showTrial() {
+        const mode = scope;
+        const rows = records.slice();
+        const first = getRuns(rows, queryFor(mode));
+        if (sync.getAttribute("aria-checked") === "true")
+          rows.unshift({ id: 44, km: 9.1 });
+        const url = queryFor(mode, first.next_page ?? first.next_after);
+        const data = getRuns(rows, url);
+        const seen = new Set(first.runs.map((r) => r.id));
+        $("#first").replaceChildren(
+          ...first.runs.map((r) => activity(r, false)),
+        );
+        $("#second").replaceChildren(
+          ...data.runs.map((r) => activity(r, seen.has(r.id))),
+        );
+        $("#request").textContent = url;
+        $("#status").textContent = "200 OK";
+        const lines = [
+          "{",
+          '  "runs": [',
+          ...data.runs.map(
+            (r, i) =>
+              '    { "id": ' +
+              r.id +
+              ', "km": ' +
+              r.km +
+              " }" +
+              (i < data.runs.length - 1 ? "," : ""),
+          ),
+          "  ],",
+        ];
+        const token = mode === "page" ? "next_page" : "next_after";
+        lines.push('  "' + token + '": ' + data[token], "}");
+        $("#response").replaceChildren(
+          ...lines.map((text, i) => {
+            const line = document.createElement("span");
+            if (seen.has(data.runs[i - 2]?.id)) line.className = "repeat";
+            for (const part of text.split(/("[a-z_]+"|[0-9.]+)/g)) {
+              if (!/^["0-9]/.test(part)) {
+                line.append(part);
+                continue;
+              }
+              const token = document.createElement(part[0] === '"' ? "b" : "i");
+              token.textContent = part;
+              line.append(token);
+            }
+            return line;
+          }),
+        );
+      }
+      sync.onclick = () => {
+        sync.setAttribute(
+          "aria-checked",
+          String(sync.getAttribute("aria-checked") !== "true"),
+        );
+        showTrial();
+      };
+
+      window.decisionView = {
+        paint(index) {
+          scope = index ? "page" : "cursor";
+          showTrial();
+        },
+      };
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Which cover should lead the night race listing?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      .covers {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .cover {
+        position: relative;
+        display: block;
+        padding: 0;
+        min-width: 0;
+        border-radius: var(--curve);
+        overflow: hidden;
+        background: var(--wash);
+        text-align: left;
+      }
+      .cover > svg.art {
+        display: block;
+        width: 100%;
+        height: auto;
+        stroke: none;
+        fill: currentColor;
+        aspect-ratio: 360/242;
+      }
+      .cover[aria-pressed="true"]:after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        box-shadow: inset 0 0 0 1px #0001;
+      }
+      .cover .tick {
+        position: absolute;
+        right: 9px;
+        top: 9px;
+        display: grid;
+        place-items: center;
+        background: #fffc;
+        color: #16161a;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        box-shadow: 0 1px 5px #0002;
+      }
+      .cover[aria-pressed="false"] .tick {
+        display: none;
+      }
+      .cover .listing {
+        display: none;
+      }
+      .mini.covers {
+        grid-template-columns: 1fr;
+        gap: 0;
+        box-shadow: 0 0 0 1px var(--line);
+        border-radius: var(--curve);
+        overflow: hidden;
+      }
+      .mini .cover {
+        display: flex;
+        align-items: center;
+        gap: 15px;
+        background: transparent;
+        padding: 16px;
+        border-radius: 0;
+      }
+      .mini .cover + button {
+        border-top: 1px solid var(--line);
+      }
+      .mini .cover > svg.art {
+        width: 93px;
+        border-radius: 7px;
+      }
+      .mini .listing {
+        display: grid;
+        gap: 4px;
+        padding-right: 25px;
+        font-size: 15px;
+      }
+      .mini .tick {
+        background: var(--ink);
+        color: var(--paper);
+        right: 14px;
+        top: calc(50% - 11px);
+      }
+      .mini .cover[aria-pressed="true"] {
+        background: var(--wash);
+      }
+      .arttools {
+        margin-top: 7px;
+      }
+      @media (max-width: 550px) {
+        .covers {
+          gap: 7px;
+        }
+        .cover .tick {
+          width: 17px;
+          height: 17px;
+          top: 5px;
+          right: 5px;
+        }
+        .tick svg {
+          width: 12px;
+        }
+        .mini .cover {
+          padding: 10px;
+          gap: 10px;
+        }
+        .mini .tick {
+          top: calc(50% - 9px);
+          right: 10px;
+        }
+        .mini .listing {
+          font-size: 13px;
+        }
+        .mini .cover > svg.art {
+          width: 78px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="question">Which cover should lead the night race listing?</h1>
+      <p>
+        I’d use the bridge. You can still pick out the moon and the skyline at
+        feed size. The course illustration puts the distance front and center.
+      </p>
+      <div id="evidence" hidden>
+        <div class="covers"></div>
+        <div class="arttools">
+          <button
+            id="toggle"
+            type="button"
+            class="toggle"
+            role="switch"
+            aria-checked="false"
+          >
+            Show at feed size
+          </button>
+        </div>
+      </div>
+      <ol id="answers">
+        <li>
+          <b>Bridge</b> —
+          <span
+            >Use the bridge illustration for the race listing and feed
+            thumbnail.</span
+          >
+        </li>
+        <li>
+          <b>Course</b> —
+          <span
+            >Use the course illustration for the race listing and feed
+            thumbnail.</span
+          >
+        </li>
+      </ol>
+    </main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      function cover(i) {
+        const bars = Array.from({ length: 35 }, (_, k) => {
+          const x = k * 10 + 12,
+            y = 160 + (x - 180) ** 2 * 0.0022;
+          return `<path d="M${x} 149V${y}"/>`;
+        }).join("");
+        const curves = Array.from(
+          { length: 29 },
+          (_, k) =>
+            `<path d="M${k * 14 - 130} -15 q-20 62 45 100 t55 83 t70 92"/>`,
+        ).join("");
+        const title = (x, y, color) =>
+          `<g transform="translate(${x} ${y})" font-family="Helvetica Neue,Arial,sans-serif" fill="${color}" font-weight="1000" font-size="51" letter-spacing="-3.6"><text textLength="130" lengthAdjust="spacingAndGlyphs">NATT</text><text y="42" textLength="148" lengthAdjust="spacingAndGlyphs">MILEN</text></g>`;
+        const bridge = `<rect width="360" height="242" fill="#2426aa"/>
+ <circle cx="266" cy="97" r="67" fill="#fee38c"/>
+ <g fill="#e1e9ff"><circle cx="187" cy="44" r="1.5"/><circle cx="286" cy="15" r="1"/><circle cx="49" cy="119" r="1.2"/><circle cx="341" cy="73" r="1.5"/><path d="M177 85l1.5 6 6 1-6 1.5-1.5 6-1-6-6-1.5 6-1z"/></g>
+ ${title(16, 60, "#fbf2d6")}
+ <path fill="#585fd2" d="M0 152l48-15 18-1 16-6h20l12 5h36l24-10 15-3 15 8 21-4 18 2 17 10h38l48-24 14 8v92H0z"/>
+ <path fill="#0c1558" d="M0 191v-49l24-10 19 9 44-1 10-6h21v6l52-4v-11l7-1 8 4 12 1v-10l11-3 7 4v13h10v-27l9-10 3-10 2-38 2 38 3 10 8 10v23h16v-8l9-5 9 6v11l27 4 47-7v56z"/>
+ <g fill="#fee38c"><rect x="235" y="106" width="2.5" height="8"/><rect x="241" y="106" width="2.5" height="8"/><rect x="204" y="123" width="3" height="5"/></g>
+ <path d="M0 179H360V242H0Z" fill="#3946ce"/>
+ <path d="M213 180h87l-31 4 27 3-53 4 30 3-44 3 27-6-40-3 46-4z" fill="#ffc859"/>
+ <path d="M0 199h108m14-8h57m-99-6h52m171 6h55m-76 9h54" stroke="#788af7" stroke-width="2"/>
+ <g fill="none" stroke="#090e39" stroke-width="2">${bars}<path d="M0 233Q180 86 360 233" stroke-width="8"/><path d="M0 149H360" stroke-width="8"/><path d="M0 142H360"/></g>
+ <path fill="#090e39" d="M0 161L42 180 52 204H308L318 180 360 161V242H0Z"/>
+ <g fill="#fff3cd" font-size="11.5" letter-spacing="1.3" font-weight="680"><text x="17" y="227">STOCKHOLM</text><text x="341" y="227" text-anchor="end">29 AUG · 21:00</text></g>`;
+        const route = `<rect width="360" height="242" fill="#ff522d"/>
+ <g stroke="#ffb28e" stroke-width=".85" fill="none" opacity=".66">${curves}</g>
+ <path d="M-20 182L62 159 99 180 171 170 211 121 248 116 272 74 308 61 378 67" stroke="#fdd293" stroke-width="27" fill="none"/>
+ <g transform="rotate(-9 115 83)">${title(19, 63, "#281823")}</g>
+ <path fill="none" stroke="#281823" stroke-width="8" stroke-linejoin="round" d="M44 145L68 178 122 199 177 185 214 136 291 158 333 101 291 44 227 63 189 136 88 157 55 130"/>
+ <g fill="#fff6d8" stroke="#281823" stroke-width="3"><circle cx="44" cy="145" r="8"/><circle cx="55" cy="130" r="7"/><circle cx="291" cy="44" r="6"/></g>
+ <g fill="#281823"><path d="M252 138l14 18-23 5zM141 184l22 4-17 13zM216 96l-15 17-6-23z"/></g>
+ <g transform="rotate(10 290 185)" fill="#281823" font-size="38" font-weight="950" letter-spacing="-2.5"><text x="248" y="203">10K</text></g>
+ <path fill="#281823" d="M0 215h360v27H0z"/><g fill="#fff6d8" font-size="11" font-weight="700" letter-spacing="1.3"><text x="15" y="233">STOCKHOLM</text><text x="345" y="233" text-anchor="end">29 AUG · 21:00</text></g>`;
+        return `<svg class="art" viewBox="0 0 360 242" aria-hidden="true" font-family="Helvetica Neue,Arial,sans-serif">${i ? route : bridge}</svg>`;
+      }
+
+      const check =
+        '<svg aria-hidden="true" class="icon" viewBox="0 0 20 20"><path d="M3 10l4.5 4.5L17 5.5"/></svg>';
+      window.decisionView = {
+        mini: false,
+        bind({ choose }) {
+          $(".covers").innerHTML =
+            `${["Bridge", "Course"].map((name, i) => `<button class="cover" aria-label="Choose ${name}" data-cover="${i}">${cover(i)}<span class="listing">Nattmilen · 10 km<small>29 Aug, 21:00 · Stockholm</small></span><span class="tick">${check}</span></button>`).join("")}`;
+          document
+            .querySelectorAll(".cover")
+            .forEach((el, i) => (el.onclick = () => choose(i)));
+          $("#toggle").onclick = () => {
+            this.mini = !this.mini;
+            $(".covers").classList.toggle("mini", this.mini);
+            $("#toggle").setAttribute("aria-checked", this.mini);
+          };
+        },
+        paint(index) {
+          document
+            .querySelectorAll(".cover")
+            .forEach((el, i) => el.setAttribute("aria-pressed", i === index));
+        },
+      };
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

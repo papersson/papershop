@@ -13,7 +13,7 @@ export PATH="$root/.cache/tools/bin:$HOME/.local/bin:$PATH"
 cd "$root"
 
 suites=("$@")
-[ ${#suites[@]} -gt 0 ] || suites=(pins manifests engines worklog present-your-work walk-me-through correctness dare apply-jobs studio visually-explain gate)
+[ ${#suites[@]} -gt 0 ] || suites=(pins manifests engines worklog present-your-work walk-me-through correctness dare decisions apply-jobs studio visually-explain gate)
 studio_env=()
 if [[ " ${suites[*]} " == *" studio "* ]] && [ -z "${STUDIO_ENV:-}" ] && command -v nix >/dev/null; then
   while IFS= read -r var; do studio_env+=("$var"); done < <(
@@ -56,6 +56,7 @@ for suite in "${suites[@]}"; do
     walk-me-through) run walk-me-through python3 -I walk-me-through/skills/walk-me-through/scripts/test_walk.py ;;
     correctness) run correctness python3 correctness/skills/correctness/scripts/test_check_scratchbook.py ;;
     dare) run dare sh -c 'python3 -I dare/skills/dare/scripts/test_numberline.py && python3 -I dare/skills/dare/scripts/test_audit.py' ;;
+    decisions) run decisions python3 -I -m unittest discover -s decisions/tests ;;
     apply-jobs) run apply-jobs python3 -I apply-jobs/skills/apply-jobs/scripts/test_apply_jobs.py ;;
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
     # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).

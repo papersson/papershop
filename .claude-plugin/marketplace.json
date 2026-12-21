@@ -27,6 +27,11 @@
       "description": "Present finished work the way a colleague would tell it: what is now true, why and the key idea, the one catch beside the answer, and what the reader decides next. Quick mode in the chat in under a minute; visual mode as a click-through page with one change per click. Exposition, not proof."
     },
     {
+      "name": "decisions",
+      "source": "./decisions",
+      "version": "0.1.0"
+    },
+    {
       "name": "elicit",
       "source": "./elicit",
       "version": "0.4.4"

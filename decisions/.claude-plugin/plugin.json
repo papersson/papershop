@@ -1,0 +1,8 @@
+{
+  "name": "decisions",
+  "version": "0.1.0",
+  "description": "Save interruptions for choices that change the outcome. Recommend a path and show the smallest example that reveals the trade-off, from a failing test to a cost curve or a design at phone size. Adapts to interactive HTML, native questions, plain chat and unattended runs.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}
