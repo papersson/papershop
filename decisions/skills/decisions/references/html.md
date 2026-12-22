@@ -1,6 +1,6 @@
 # Interactive decisions
 
-Use this when the host can display a page and the user wants a visual decision. A complete answer should still fit in chat. Stay within the host's approval and data boundaries.
+Use one self-contained page per decision. Keep the question, recommendation, evidence, prose and reply controls together inside `.decision`. The shared styles give it a visible border. Keep the outer page transparent.
 
 ## Hand off one page
 
@@ -11,13 +11,15 @@ Use the installed skill directory as the base for the relative paths below. Writ
 ```json
 {
   "question": "Should the export include archived projects?",
-  "recommendation": "I’d include active projects only. The report is for next quarter’s staffing, but it would leave out historical costs.",
+  "recommendation": "I’d include active projects only for next quarter’s staffing. Include archived ones if the report needs historical costs. We can rerun the export either way.",
   "options": [
     {"label": "Active only", "reply": "Export only active projects for the staffing report."},
     {"label": "Include archived", "reply": "Include archived projects in the staffing export and mark them clearly."}
   ]
 }
 ```
+
+For a known sequence, add `"progress": [1, 3]` to the JSON or place `<div class="progress">Decision 1 of 3</div>` just above the heading in a custom page. Omit the counter when the total is unknown or there is just one choice.
 
 Omit `-o` for stdout. Existing files are never overwritten. The helper escapes every field. Don't pass secrets in JSON, command arguments or rendered content.
 
@@ -35,17 +37,18 @@ Omit `-o` for stdout. Existing files are never overwritten. The helper escapes e
   <link rel="stylesheet" href="../assets/decision.css">
 </head>
 <body>
-  <main>
+  <main><div class="decision">
     <h1 id="question">Which projects belong in the staffing export?</h1>
     <p>I’d keep active projects only. Include archived ones if the report needs historical costs.</p>
     <div id="evidence" hidden>
       <div class="sheet pad" role="status" id="sample"></div>
     </div>
+    <p>We can rerun the export if the scope changes.</p>
     <ol id="answers">
       <li><b>Active only</b> — <span>Export the 12 active projects only.</span></li>
       <li><b>Include archived</b> — <span>Export all 16 projects and mark the four archived ones.</span></li>
     </ol>
-  </main>
+  </div></main>
   <script>
     window.decisionView = {
       paint(i) {
@@ -63,6 +66,10 @@ Keep the two asset tags as written. The ordered list is the script-free fallback
 
 ## What changes with the choice
 
+Open on the complete recommendation. For example, if you recommend a shortened label, show that exact label and put it in the first proposed reply. Keep the prose short. Let the evidence explain the result once.
+
+Separate a **premise** (what if the other copy arrived first?) from a **choice** (which copy to keep?). Changing a premise updates the evidence alone. Put values that depend on the scenario in the live comparison, or explicitly qualify them in prose. Read the opening again with the opposite premise selected. A reader should never have to guess which state a sentence describes.
+
 All three methods on `window.decisionView` are optional.
 
 - `bind({choose, update})` runs once before the evidence is revealed. Connect evidence controls here. Call `choose(index)` on a direct selection (zero-based). A premise control such as changing the viewing size should only redraw the example.
@@ -73,5 +80,5 @@ All three methods on `window.decisionView` are optional.
 
 1. Read the actual host's display and reply contracts. In T3 Code, pass the self-contained page to `html_preview`, inspect the image and console, then use `html_render` with the measured height. Use the thread colors, transparent outer canvas and natural height. No server, unrelated navigation or gallery.
 2. Check the real content in the available width and at phone width (about 390 CSS pixels). Check contrast on the active theme, text wrapping, keyboard focus, touch targets, reduced motion and long labels. Preserve distinguishing words. Keep controls steady and secondary detail quiet.
-3. Exercise an alternative and its reverse. Check the actual reply, including a manual edit and any branch that disappeared. Labels and consequences must also make sense with scripts disabled.
+3. Check one outcome against the original data. Edit the reply, switch options and switch back. The evidence and the draft must return together. Change a premise separately. It should leave the choice intact. Check that hidden branches leave no stale terms in the copied text. Labels and consequences must also make sense with scripts disabled.
 4. Copy only stages a reply. If clipboard access fails the page selects it for manual copying. Accept an unambiguous chat answer without making the user paste the draft. Never invent delivery, grant consent on a timer or execute an option from the page.

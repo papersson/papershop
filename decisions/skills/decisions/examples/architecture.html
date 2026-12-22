@@ -183,7 +183,7 @@
     </style>
   </head>
   <body>
-    <main>
+    <main><div class="decision">
       <h1 id="question">Where should we render route previews?</h1>
       <p>
         I’d use a worker for race day. If everyone opens the same course, we can
@@ -315,6 +315,7 @@
           </div>
         </figure>
       </div>
+      <p>I’d keep rendering in the API if most requests are for different routes. We can switch back after queued jobs finish.</p>
       <ol id="answers">
         <li>
           <b>Shared worker</b> —
@@ -334,7 +335,7 @@
           >
         </li>
       </ol>
-    </main>
+    </div></main>
     <script>
       const $ = (selector) => document.querySelector(selector);
       let scope;

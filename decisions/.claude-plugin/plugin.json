@@ -1,7 +1,7 @@
 {
   "name": "decisions",
-  "version": "0.2.0",
-  "description": "Save interruptions for choices that change the outcome. Recommend a path and show the smallest example that reveals the trade-off, from a failing test to a cost curve or a design at phone size. Adapts to interactive HTML, native questions, plain chat and unattended runs. Learns reusable comparison patterns in private local files when permitted. Set PAPERSHOP_DECISIONS_DIR=off to disable.",
+  "version": "0.3.0",
+  "description": "Save interruptions for choices that change the outcome. See one decision at a time, with a recommendation and a concrete example you can explore inside a bordered card. Answer in your own words or edit and copy a reply. Adapts to plain chat, native prompts and unattended work. Learns reusable comparison patterns privately when permitted. Set PAPERSHOP_DECISIONS_DIR=off to disable.",
   "author": {
     "name": "Patrik Persson"
   }

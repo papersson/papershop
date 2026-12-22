@@ -19,8 +19,20 @@ def text(value, field):
 
 
 def from_json(data):
-    if not isinstance(data, dict) or set(data) - {"question", "recommendation", "options"}:
-        raise ValueError("use question, recommendation and options")
+    if not isinstance(data, dict) or set(data) - {"question", "recommendation", "options", "progress"}:
+        raise ValueError("use question, recommendation, options and optional progress")
+    counter = ""
+    if "progress" in data:
+        pair = data["progress"]
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or any(type(n) is not int for n in pair)
+            or not 1 <= pair[0] <= pair[1]
+        ):
+            raise ValueError("progress needs [current, total] starting at 1")
+        if pair[1] > 1:
+            counter = f'<div class="progress">Decision {pair[0]} of {pair[1]}</div>'
     question = text(data.get("question"), "question")
     lead = text(data.get("recommendation"), "recommendation")
     options = data.get("options")
@@ -42,11 +54,12 @@ def from_json(data):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{question}</title>
 {STYLE}
-</head><body><main>
+</head><body><main><div class="decision">
+{counter}
 <h1 id="question">{question}</h1>
 <p>{lead}</p>
 <ol id="answers">{"".join(rows)}</ol>
-</main>
+</div></main>
 {SCRIPT}
 </body></html>"""
 

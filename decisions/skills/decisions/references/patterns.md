@@ -13,7 +13,7 @@ First check whether any question belongs in the conversation. Then choose the mo
 
 ## Worked examples
 
-Open a screenshot when composition matters. Open the corresponding HTML for behavior. Each page works directly from disk with its adjacent assets. Keep the references off the critical path for plain text.
+For a card, inspect the closest live example and its linked screenshots. Each page works from disk with its adjacent assets. For text alone use the distinguishing case directly.
 
 - **Visual direction** · [Desktop comparison](visual-desktop.png) · [Phone feed](visual-mobile.png) · [Live](../examples/visual.html). Compare the same content at the size people actually use. Changing the viewing size must preserve the choice. Check the picture, selected label and reply agree.
 - **Code** · [Live](../examples/coding.html) · [SQLite experiment](../examples/import_runs.py). Both implementations pass a valid batch. Put a damaged file between two valid ones. Run the optional experiment with Python 3 to check the displayed code and results against an in-memory database.
@@ -37,7 +37,7 @@ Open a screenshot when composition matters. Open the corresponding HTML for beha
 
 ## The same choice on smaller hosts
 
-**Text.** “Who gets a vacated spot? I’d give the next runner 12 hours. An open link may fill the spot faster but skips the queue. Reply ‘12 hours’, another duration, or ‘open link’.” If they choose a link and the audience is unknown, ask who may claim it.
+**Text.** “Who gets a vacated spot? I’d give the next runner 12 hours. An open link may fill the spot faster but skips the queue. We can change the rule until the first invitation goes out.” If they choose a link and the audience is unknown, ask who may claim it.
 
 **Native options.** Offer “In order — 12 hours per runner” and “Open link — fastest claim wins”. Accept changes to the time. Ask for the audience only on the open branch.
 

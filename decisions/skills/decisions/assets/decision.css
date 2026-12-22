@@ -25,7 +25,29 @@ main {
   overflow-wrap: anywhere;
   max-width: 720px;
   margin: auto;
-  padding-block: 5px;
+}
+.decision {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 22px);
+  border: 2px solid color-mix(in srgb, var(--ink) 49%, var(--paper));
+  border-radius: calc(var(--curve) + 4px);
+  background: var(--card, var(--paper));
+}
+.progress {
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 10px;
+}
+.decision > p:not(:first-of-type) {
+  margin: 13px 0 0;
+  font-size: 14px;
+}
+.decision > #evidence + p {
+  margin-top: 15px;
+}
+.decision > p strong {
+  color: var(--ink);
 }
 html.standalone {
   padding: 8px;
@@ -150,10 +172,11 @@ footer {
   border-radius: 7px;
 }
 .pick:has(:checked) {
+  font-weight: 620;
   background: color-mix(in srgb, var(--popover, Canvas), white 16%);
   box-shadow:
-    0 1px 3px #2018011f,
-    0 0 0 1px #2018010b;
+    0 1px 3px var(--line),
+    0 0 0 1px var(--line);
 }
 .pick:not(:has(:checked)),
 #edit {

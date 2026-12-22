@@ -226,7 +226,7 @@
     </style>
   </head>
   <body>
-    <main>
+    <main><div class="decision">
       <h1 id="question">How should the app load older runs?</h1>
       <p>
         I’d use the last run’s ID as the cursor. Page numbers let you jump
@@ -250,6 +250,7 @@
           </section>
         </div>
       </div>
+      <p>Choose numbered pages if readers need to jump ahead. Once clients ship, changing the contract takes a coordinated update.</p>
       <ol id="answers">
         <li>
           <b>Cursor</b> —
@@ -270,7 +271,7 @@
           >
         </li>
       </ol>
-    </main>
+    </div></main>
     <script>
       const $ = (selector) => document.querySelector(selector);
       let scope;

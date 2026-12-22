@@ -172,7 +172,7 @@
     </style>
   </head>
   <body>
-    <main>
+    <main><div class="decision">
       <h1 id="question">Should one bad GPX file roll back the whole import?</h1>
       <p>
         I’d commit each file separately so runners can retry just the broken
@@ -233,6 +233,7 @@
           }
         </script>
       </div>
+      <p>Changing the rule later affects future imports. It won’t undo runs already saved.</p>
       <ol id="answers">
         <li>
           <b>Per file</b> —
@@ -251,7 +252,7 @@
           >
         </li>
       </ol>
-    </main>
+    </div></main>
     <script>
       const $ = (selector) => document.querySelector(selector);
       const trial = JSON.parse($("#trial").textContent);
