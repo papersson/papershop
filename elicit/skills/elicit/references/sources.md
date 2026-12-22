@@ -1,7 +1,28 @@
 # Where the rules come from
 
-Each rule in the skill traces to a source below or to the tests described in `../DESIGN.md`. The sources are summarized only as far as the skill uses
-them. Numbers come from the papers' own text and tables, read in October 2026; the last section was added in December 2026.
+These studies inform the design. None evaluates this skill. The sections after the first group
+retain the notes behind versions 0.1–0.4. See [the design](../DESIGN.md) for what to test.
+
+## Choosing and checking a method
+
+- Militello and Hutton, [Applied cognitive task analysis](https://web.mit.edu/16.459/www/Militello98.pdf)
+  (1998). Their interviews locate difficult decisions and elicit the cues, strategies and common
+  mistakes involved. We borrow the questions. A model's answer is a hypothesis about the task,
+  with none of the evidentiary weight of interviewing an experienced practitioner.
+- Zhou et al., [Self-Discover](https://arxiv.org/abs/2402.03620) (2024). They select and adapt
+  reasoning procedures to the task before solving instances. Elicit supplies a few conditional
+  probes and leaves the resulting procedure specific to the request.
+- Cheng et al., [Specular, sections 7.2–7.3](https://arxiv.org/pdf/2607.25333v3#page=9)
+  (2026). Agents with the official TLA+ skills could still omit important behaviour. The full
+  system supplies modelling guidance, tools, checks against real executions and revision loops.
+  The comparison motivates including intermediate evidence and conditions for changing course.
+  It cannot isolate the effect of instructional text.
+- Li et al., [SkillsBench, appendix D.6](https://arxiv.org/pdf/2602.12670v4#page=21)
+  (2026). In their diagnostic comparison, self-generated skills trailed the direct baseline
+  on three configurations. The authors describe confounds including discovery, budgets and
+  shared state. One failure mode matters especially here. A worker can inherit an unjustified
+  assumption from a polished procedure. Carry uncertainty into the handoff, check the original
+  request independently and keep a direct control.
 
 ## Answering only the question asked
 

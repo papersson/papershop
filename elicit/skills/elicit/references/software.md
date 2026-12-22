@@ -1,14 +1,13 @@
 # Software terms of art
 
-Read this whole file after you have written your own fields and terms, never before, so your list is not
-anchored on this one. Then add the terms you missed that are load-bearing for this task, and leave the
-rest. Each entry names a term, where it comes from, and the idea it stands for in a sentence or two. The
-name is what matters: it calls up knowledge you already have.
+Read this after your own pass through the fields and terms. Look for an omission that would
+change the choice of method, an action or a check. Mark additions from this reference.
+These are prompts for judgement. The user's requirements and the project's constraints govern.
 
 ## House principles
 
-Consider these for any code task. Each is enforced by a type rule where the type system can carry it,
-and by a lint rule where it can't.
+Consider which of these apply. Where enforcement is in scope, prefer the type system or a
+specific automated check.
 
 - **Never drop an error:** no empty handlers, discarded results or floating promises.
 - **Make illegal states unrepresentable, and handle every case:** a default arm over a closed union
