@@ -16,7 +16,7 @@ decisive fact, know where to look for evidence and be able to change course if t
 | Property | How to tell |
 | --- | --- |
 | Fidelity | A fresh reader recovers the exact task, audience, limits, supplied facts, unknowns and authority from the block and its named inputs. |
-| Teaching | The reader can explain a concrete mistake, name the underlying idea and recognize another instance. |
+| Teaching | The primer helps a reader recognize the same mistake elsewhere. When the work itself must teach, its audience can check the idea with the conclusion covered. |
 | Discrimination | Changing the fact that decides between two plausible methods changes the relevant advice. A settled choice stays settled. |
 | Restraint | An unknown leads to a check, a conditional instruction or a bounded conclusion. A suggestion never quietly becomes a new requirement. |
 | Procedure | A colleague can start from primary material, obtain an intermediate observation and know what to do if it contradicts expectations. |
@@ -55,7 +55,9 @@ reliably than it can do the task directly. A fluent rationale can entrench an er
 finished work with independent criteria and compare against both the previous skill and the
 original request. Check the primers and handoffs separately to find out where information was
 gained or lost. The [comparison](../../tests/results.md) records the prompts, checks and
-limitations for 0.5.0.
+limitations for 0.5.0. The [follow-up](../../tests/teaching.md) tests whether the audience can
+see or hear the decisive evidence in the finished work. It also checks a request that permits
+only one word.
 
 ### Earlier trials
 

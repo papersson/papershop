@@ -5,6 +5,10 @@ retain the notes behind versions 0.1–0.4. See [the design](../DESIGN.md) for w
 
 ## Choosing and checking a method
 
+- Loewenstein, Thompson and Gentner, [Analogical Learning in Negotiation Teams](https://groups.psych.northwestern.edu/gentner/papers/LoewensteinThompsonGentner03.pdf)
+  (2003). Teams that compared two cases applied a strategy to a new negotiation more often
+  than teams that studied the cases separately. This suggests asking what a learner needs to
+  compare. Whether a particular layout or timing helps is a separate question.
 - Militello and Hutton, [Applied cognitive task analysis](https://web.mit.edu/16.459/www/Militello98.pdf)
   (1998). Their interviews locate difficult decisions and elicit the cues, strategies and common
   mistakes involved. We borrow the questions. A model's answer is a hypothesis about the task,

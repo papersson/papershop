@@ -92,6 +92,12 @@ action, what the audience will notice as a result and how to tell if it landed. 
 strongest example or technique from the explanation when it makes this step easier. Distinguish
 the proposed technique from the user's requirements.
 
+When the audience needs to understand why, cover the conclusion. What could they still
+notice that would change a plausible mistaken belief? Put that observation within their
+reach. If two things must be compared, give the worker a way to line them up so the
+audience can check the relationship without remembering one while inspecting the other.
+A private check by the maker cannot do this for them. Skip this step for a bare result.
+
 End the brief with how to tell the work is done. Describe what an independent observer could
 check, what convincing failure that check would catch and what would distinguish an exceptional
 result. Include a check possible with the available inputs. Mark any test that needs other
