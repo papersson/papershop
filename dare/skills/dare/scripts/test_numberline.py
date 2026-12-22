@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for numberline.py: dots land on the right ticks, ratios read right, bad input stops."""
 import os
+from pathlib import Path
+import shlex
 import subprocess
 import sys
 import unittest
@@ -13,6 +15,15 @@ def run(*args):
 
 
 class NumberLine(unittest.TestCase):
+    def test_napkin_example_matches_its_command(self):
+        napkin = Path(SCRIPT).parents[1] / "references" / "napkin.md"
+        example = napkin.read_text(encoding="utf-8").split("`python3 scripts/numberline.py ", 1)[1]
+        args, rest = example.split("`", 1)
+        expected = rest.split("```\n", 2)[1]
+        result = run(*shlex.split(args))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, expected)
+
     def test_dots_sit_on_their_decade_ticks(self):
         out = run("today=10s", "floor=10ms", "mid=1s").stdout.splitlines()
         axis = out[1]
@@ -39,6 +50,27 @@ class NumberLine(unittest.TestCase):
         r = run("today=1s", "floor=5MB")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("same kind of unit", r.stderr)
+
+    def test_zero_targets_stay_off_the_log_axis(self):
+        r = run("today=100", "goal=0", "mid=10", "final=0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, axis, first, goal, mid, final = r.stdout.splitlines()
+        self.assertEqual(first.index("●"), axis.index("┤"))
+        self.assertEqual(mid.index("●"), axis.index("├"))
+        self.assertIn("10x below today", mid)
+        self.assertEqual(goal.split(), ["goal", "0"])
+        self.assertEqual(final.split(), ["final", "0"])
+
+    def test_zero_reference_disables_ratios(self):
+        r = run("today=0ms", "later=1s")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[-1].split(), ["later", "1", "s", "●"])
+        self.assertEqual(run("a=0", "b=0").stdout.split(), ["a", "0", "b", "0"])
+
+    def test_zero_does_not_hide_bad_input(self):
+        for arg in ("b=0s", "b=-1", "b=1e-500"):
+            with self.subTest(arg=arg):
+                self.assertNotEqual(run("a=0", arg).returncode, 0)
 
     def test_unknown_unit_stops_with_a_message(self):
         r = run("today=3 parsecs")

@@ -1,8 +1,8 @@
 # Target families
 
 Each family gives the dare as a user would say it, the unit to pin down, the verifier, the
-assumption that usually has to die first, and the ways it usually gets faked. These are starting
-points for phase 1. A target that fits none of them still needs all five.
+assumption that usually has to die first, and the ways it usually gets faked. Use only the relevant
+section. For an unfamiliar target, work out what a false win would look like before fixing the metric.
 
 ## Speed: "make it 100x faster"
 
@@ -27,8 +27,8 @@ points for phase 1. A target that fits none of them still needs all five.
   - Measure the strongest cheap alternative too: the original run in parallel or batched by its
     caller. Startup-dominated workloads often get most of the factor from that alone.
 - Floor: bytes in and out at memory or disk bandwidth, process or runtime startup, round trips at
-  network latency, the irreducible computation. Startup alone often caps the factor for short
-  commands; say so.
+  network latency, the irreducible computation. State which costs the contract requires. Startup may
+  dominate a short command yet disappear if the caller can keep a process alive.
 - First assumption to die: usually "it must do this work at all", then "it must do it per request",
   then "it must be written this way" (data layout, language, process boundary).
 - Usual fakes: caching results across benchmark runs keyed on the input file, detecting the
@@ -107,3 +107,13 @@ points for phase 1. A target that fits none of them still needs all five.
 - First assumption to die: "a rewrite is a quarter of work".
 - Usual fakes: editing the tests to match the new behaviour, porting the tests along with the code
   and so losing the oracle, stubbing the paths the corpus does not reach.
+
+## Quality under a speed target
+
+- Define when the user can act on a correct result. Time the entire wait, including work
+  moved to a different step. Report the component timing separately if useful.
+- Pin objective checks for fidelity and a review procedure for the remaining judgement.
+  For example, a thumbnail generator must preserve orientation and aspect ratio. To judge
+  cropping, ask a blinded reviewer which subject they can identify at the actual display size.
+- Hold out awkward examples. A faster crop that cuts the subject out fails even if the
+  aspect ratio and every timestamp are correct. Leave missing review explicit.

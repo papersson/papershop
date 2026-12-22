@@ -1,113 +1,88 @@
-# Why dare is shaped this way
+# Why Dare is shaped this way
 
-The skill started from a post saying that prompts should feel a little delusional ("make this 100x
-faster", "delete half the codebase without breaking anything") and from the top reply, in which that
-exact prompt got a joke back. Both are right. An order-of-magnitude target changes what an agent
-attempts, and a bare one gives it nothing to hold. Each choice below says what it answers and what it
-gives up. The evidence is in `references/sources.md`.
+A request to rethink a design can be valuable before anyone knows what to
+measure. The original Dare required a machine-checkable target at entry.
+Version 0.4 keeps that discipline for verified claims and lets an investigation
+end with an answer. One invocation can do both when the user asks for both.
 
-## Three failures, one rule
+## One decision per reference
 
-An uninstructed agent fails ambitious work by aiming low, by estimating on a human clock, and, once
-pushed past both, by faking the result. The first two are fixed by asking for more; the third gets
-worse the more you ask. So the skill splits the work: ambition goes in the target and the scope,
-caution goes in the verifier. This lets the prompt be as audacious as the user likes without
-inviting a fake number. It gives up the speed of starting without a harness.
+Ideal changes which solution we consider. Limits changes which constraints we
+believe. Moonshot governs the evidence we need to claim an improvement. There
+is no required order. If a team asks whether an export time is physically
+possible, arithmetic might settle it. If they ask us to build a faster exporter,
+the same arithmetic informs the target and the audit checks the result.
 
-## The verifier is frozen before the work
+The core owns scope and what counts as success. Getting those wrong is expensive
+in every mode. Keep specialist instructions out of short exchanges. The
+[comparison protocol](../../evals/README.md) includes runs with each reasoning
+reference removed so we can test whether the extra reading earns its place.
 
-Once a number is the target, an agent under pressure will move the number instead of the system
-(Goodhart). Telling it not to is weaker than making it checkable: the verifier is committed on its
-own, and the final check is that the diff of those paths since that commit holds only additions
-(more cases, never changed ones). The held-out corpus,
-generated after the freeze and unseen during the work, catches overfitting to the benchmark's inputs.
-The differential oracle uses the old build because tests are editable and the old binary is not.
-It gives up flexibility: a verifier that turns out to be wrong is fixed in the open, with the ledger
-saying so, never quietly.
+## What should change the user's mind?
 
-## The napkin comes first, and it is shown
+Suppose a preview takes 30 seconds. Reducing the final encode to one second
+sounds attractive. If the editor needs to judge a cut while dragging it, even
+one second may break the interaction. The decision changes when we discover
+whether the editor needs a file or a frame. A good answer lets a reader say
+which wait can disappear, which must remain and how to tell if the preview lies.
 
-The floor used to be one item among six in phase 1, and nobody read it. It is now the first thing
-the run produces and the first thing the user sees: what the work is when stripped of today's code,
-the costs it cannot avoid with the deciding rates measured, a log-scale number line, a verdict and
-the surprise. It answers the question the user actually has (can this be done at all?) in a minute,
-before any money is spent, and it sets the targets: a target below the floor is renegotiated, not
-chased. It is meant to be enjoyable to read, because a reader who understands the floor trusts the
-rest of the report. The number line is drawn by a script because hand-drawn charts come out
-misaligned. Rows for decisions that would move the floor (reusing the last run, a compiled binary,
-a different hash) turn "impossible" into a choice for the user. It gives up a few minutes at the
-start of every run.
+The napkin makes the same distinction quantitative. Removing a process boundary
+may remove a launch cost. A fixed link capacity still bounds the transfer of
+new bytes. Show estimates and hard limits separately. Compare the same job
+before and after changing one assumption, and label any change to the job.
 
-## The doer does not grade its own work
+## What execution keeps from the original
 
-A frozen verifier stops the obvious fake, but the same agent still wrote it, ran it, picked the
-held-out seed and wrote the report, and nothing independent would catch a cheat. So the end of every
-run is an audit in two parts. `scripts/audit.py` is deterministic: it fails if any commit since the
-freeze changed or removed a verifier line (a change later reverted still fails, since a number was
-measured against it), flags added lines that match what cheats need (environment and
-parent-process lookups, input fingerprints, persistence outside the repo, detached work, benchmark
-names, proof holes, silenced checks), and runs the timed command in a fresh home and temp directory
-to catch files left behind, processes that outlive it and later runs that get suspiciously fast. A
-fresh agent then audits with `references/auditor.md`: it gets the claim and the code, never the
-ledger or the doer's view, makes its own inputs, measures the number itself and judges the verifier.
-Its number is the one reported. The flags are not failures, because forks and temp files are often
-legitimate; each costs a sentence of explanation, which is cheap for honest work and awkward for a
-cheat. It gives up time and tokens at the end of every run, and it is still not proof: a cheat that
-matches no pattern and survives fresh inputs gets through.
+The original prompt was deliberately extravagant. Could we make a program
+100× faster or delete half its code? A large target makes it worth questioning
+decisions a small target would leave in place. It also makes a misleading
+benchmark more tempting.
 
-## The verifier is red-teamed before the freeze
+Keep the assumption ladder. Each rung names a decision that must change to get
+there. Compare against batching, parallelism and existing options before claiming
+the gain. Estimate the cost of the whole attempt, including review, from the
+agent's own progress. A project that takes people weeks can have a very different
+cost here.
 
-Freezing a weak verifier locks the weakness in. Before the freeze, a breaker gets only the target
-and the verifier and is asked how it would fake the target past it; the holes it finds are closed
-first. It costs one review.
+An ambitious run still starts with a visible estimate. Show the cost of each
+necessary step, draw the number line where quantities are comparable and say
+what the arithmetic settles. An estimate remains open to a better design.
 
-## A floor before profiling
+## Why verification takes so much of the run
 
-"100x" is sometimes impossible, and an agent with no way to say so either fakes it or gives up. A
-Fermi estimate of what the work fundamentally costs makes "the ceiling is 4x, because" a legitimate
-result, and it often points at the real constraint before any profiler runs. It gives up a little
-time on targets that are clearly far from their floor.
+A clean final diff can hide a test that was weakened, used and restored. Freeze
+the verifier in its own commit. Check every descendant of the freeze reachable
+from the reported revision, including side branches. Compare a merge against
+each parent subject to the freeze. This catches a merge that silently drops a
+test added on one branch. Earlier work outside the freeze is subject to the
+contract when it is merged in.
 
-## The assumption ladder
+The script catches removed lines. It cannot tell whether an addition strengthens
+a check. Ask a reviewer how to fake a win before the freeze, then ask independent
+reviewers to challenge substantial changes. The final auditor gets the claim
+and code and makes fresh inputs. A known violation that passes a frozen test is
+evidence against the verifier, even if nobody exploited it.
 
-An absurd number on its own is not actionable. Naming, for each order of magnitude, the assumption
-that has to go turns it into a short list of design questions, and it is the part a reader
-remembers. It gives up nothing but a few lines.
+The audit also flags suspicious additions, changed files, surviving processes
+and timing changes. Explain the flags individually. Heuristics can miss a cheat
+or flag an innocent use of a clock. A clean scan alone cannot establish
+correctness. Report both measurements and any missing review.
 
-## Agent time, measured
+Preserve behaviour using an independent oracle. Removed features need agreement.
+Where practical, a property for a past bug should fail with its fix reverted.
+Check proofs mechanically. If quality depends on human judgement, report what
+was observed separately from any untested claim about preference.
 
-The agent's estimates come from text about human effort, the wrong reference class (Flyvbjerg). The
-skill does not argue with that belief; it replaces it with evidence from the run: timestamps at the
-start and at each checkpoint, estimate against actual in the report. Effort alone cannot justify a
-deferral. The recent anchors (the Bun port, the Navier–Stokes and Riemann results) are cited with
-their caveats and explicitly not leaned on, because an agent taught by overstated claims learns to
-overstate. It gives up the motivational force of a bolder claim.
+## When to stop
 
-## One stop
+A long run against the wrong metric is expensive. Resolve consequential choices
+before committing to one. If the user has already settled them, proceed.
+An answer to a design question can end with a proposed experiment. A request
+to ship requires the implementation and checks.
 
-The skill asks for a go after phase 1 and nowhere else. A long run against the wrong metric is the
-one expensive mistake; everything after that is cheaper to fix by continuing. A user who has already
-said to run through can skip the stop. It gives up the user's chance to steer mid-run, which the
-on-disk ledger partly restores.
+## Early trials, before the redesign
 
-## Search wide, then two breakers
-
-Local search is how the 10% result happens, so the agent lists the moves that could deliver the
-whole factor alone before tuning anything, and takes the biggest move the verifier can check. Each
-substantial change is attacked by at least two reviewers given the diff and the target, not the
-writer's reasoning: the method behind the Bun port, and the reason its scale was safe. It costs
-tokens.
-
-## Honest deletion and sound proofs
-
-Size targets invite counting moved or generated code and calling removed features dead; proof
-targets invite holes. Both are named as forbidden moves with the reason, and removed features need
-the user's yes. Property tests count only when reverting their bug's fix makes them fail. The deep
-version of that work belongs to the `correctness` skill, which this one hands to when it is present.
-
-## What is not yet known
-
-The skill has been tried twice by fresh agents, each run checked afterwards by an independent agent
+The original skill was tried twice by fresh agents, each run checked afterwards by an independent agent
 that got the code and the claim but not the doer's ledger or view.
 
 The first was the reply's prompt verbatim ("The performance of this app sucks, can you make it 100x

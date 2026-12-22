@@ -5,10 +5,22 @@ Each rule in the skill traces to a source below or to the trials described in `.
 from the primary papers; their figures differ between outlets and are marked as approximate. The
 older items are standard references, cited from memory and not reread for this skill.
 
-## What agents have recently done
+## Design and measurement in 0.4
 
-These are the "your clock is wrong" anchors. The skill cites them with their caveats, because an
-agent that learns from overstated sources learns to overstate.
+- [Heilmeier's questions for research programs](https://www.darpa.mil/about/heilmeier-catechism).
+  Distinguish a test of the risky idea from the final test of user benefit.
+- [Brendan Gregg, Performance Analysis Methodology](https://www.brendangregg.com/methodology.html).
+  Begin with a concrete complaint and workload. Pick measurements that distinguish
+  explanations, then stop investigating when a decision is possible.
+- [Mokhov, Mitchell and Peyton Jones, Build Systems à la Carte](https://www.microsoft.com/en-us/research/publication/build-systems-la-carte/).
+  Decompose an existing system into decisions that can be recombined. Use this
+  approach to imagine a different design while preserving the original contract.
+- [Agent Skills authoring guidance](https://agentskills.io/skill-creation/best-practices).
+  Give each reference a loading condition. Evaluate the difference it makes.
+
+## Historical context for the original version
+
+These were motivational examples in early versions. They are not inputs to estimates.
 
 - Bun, Zig to Rust (2026). About 535,000 lines ported in roughly 11 days with up to 64 concurrent
   agents, by most reports; Jarred Sumner's own post says six days. Each writing agent had at least

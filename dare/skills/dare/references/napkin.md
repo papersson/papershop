@@ -1,87 +1,73 @@
 # The napkin
 
-Before profiling, before the verifier, work out from first principles the best that could possibly
-be done, and show it to the user. It is the most interesting thing the run produces for a reader: in
-a minute it says whether the dare is easy, hard or impossible, and why. Write it for someone smart
-who has not seen the code.
+For a feasibility question, give the decisive calculation in the reply. For a
+quantitative Moonshot show the estimate before profiling or changing the product.
+Save it in the ledger's directory and revisit it with the result.
 
-## How to work it out
+## Find the cost of each assumption
 
-1. Measure today under the conditions of real use, and say which: cold or warm cache, local disk
-   or network share, how many cores. A nightly job over a shared drive is cold and over the network.
-   If real use cannot be reproduced here, measure what you can and scale the row that changes (a
-   network link instead of local disk) in one line.
-2. Say what the work is, stripped of how the code does it today: "read 2.5 MB, split 60,000 lines
-   into 5 fields, count unique users per endpoint, sort 8 lists of latencies". The floor belongs to
-   the work, not to the current implementation.
-3. List the costs the work cannot avoid: bytes that must move, operations that must run, round
-   trips that must happen, a process that must start. Use the cheat sheet below for each rate.
-4. Measure the one or two rates that decide the answer on this machine instead of trusting the
-   sheet: a hash's speed with `openssl speed` or a one-line loop, startup with `time` on an empty
-   program, disk with `dd`. Mark measured numbers as measured.
-5. Add them up, rounding to one or two significant figures. That is the floor. The ceiling is
-   today divided by the floor.
-6. Ask which decisions would move the floor itself: keeping results from the last run, a compiled
-   binary instead of an interpreter, a different hash or format, work moved to another step. These
-   are the user's to make. Give the floor for the one or two that matter most as extra rows on the
-   number line ("floor, reusing last night"), so the verdict can say what it would take.
-7. Notice what can and cannot overlap or run in parallel: independent files can, a hash chain cannot.
-   Say which costs parallelism removes and which it does not.
+1. Measure today under the conditions of real use. Name the input, hardware,
+   concurrency, cache state and the start and end of the wait. If you have only
+   supplied numbers, use them as given and say what remains unmeasured.
+2. Describe the minimum work in ordinary words. Which bytes must arrive, which
+   effects must happen, what must wait for what? Distinguish the user's promises
+   from the way today's program delivers them. A process launch may be necessary
+   for the current CLI while the job itself requires no new process.
+3. Label the evidence for each rate. Measure the one or two that dominate the
+   estimate when possible. A sample throughput, even the best you've seen, gives
+   an estimate for that implementation. A hard capacity limit can establish a
+   bound. Use the ballparks below only for initial estimates.
+4. Add costs along a chain only where one really must finish before the next
+   starts. Take the longest required chain (critical path). Also bound total work
+   on each shared resource by its capacity. Take the maximum of these bounds to
+   avoid counting the same wait twice. Account for pipeline fill and drain where
+   material. Contention can make the result worse.
+5. For a positive lower bound, today divided by that bound caps the speedup under
+   the stated assumptions. A target below the bound is impossible under those
+   conditions. A target above it still needs a feasible design. If all you have
+   is an estimate, name the experiment that could beat it.
+6. Vary one consequential assumption at a time. Show the difference in time,
+   capability or cost and what would be sacrificed. Keep a changed requirement
+   separate from improvements under the original contract.
 
-For targets that are not time, the same question applies: what is the least this could be? For
-size, count the features the code must keep and what each needs at minimum. For a build, the files
-that actually change and the link. For a rewrite, the size of the code and the rate one agent with
-reviewers ports and verifies it.
+For size or count targets, name what must remain and count it when possible.
+A porting rate forecasts effort. It cannot prove the minimum duration of a port.
+For a qualitative goal use a concrete comparison with a stated test of judgement.
 
-## How to show it
+## Show the finding
 
-Five parts, in this order, in the chat (and saved to `.dare/napkin.md`):
+Keep the opening short. Give the work, a few rows of costs with their evidence,
+a number line for comparable quantities, a verdict and the surprising implication.
+Round to one or two significant figures. Use the skill's `scripts/numberline.py`
+with `today` first. Keep zero off a logarithmic axis and state it explicitly.
+Omit the chart when there are no comparable positive quantities. At the end add
+the achieved result on the same scale.
 
-1. **One sentence on what the work is**, stripped of today's code.
-2. **A small table of the unavoidable costs**: the work in plain words, how much, at what rate,
-   how long. Round everything. Mark each rate as measured or as a ballpark.
-3. **The number line**, drawn by `scripts/numberline.py` with today first, then the target, the
-   floor, a row for each decision that would move the floor, and, at the end of the run, the
-   achieved number. It shows on a log scale how far today is
-   from the floor and whether the target fits.
-4. **The verdict in one sentence**: possible with room to spare, possible only just, or impossible,
-   with the one cost that decides it.
-5. **The surprise**, if there is one: where today's time must be going if it is far from the floor
-   ("today is 140x above the floor, so almost all of today's 8.5 seconds is work the problem does
-   not need"), or the single cost that dominates the floor.
+### Example with illustrative measurements
 
-Keep it to about twenty lines, plus at most one line on the conditions measured (cold, local disk,
-40 cores) when they differ from real use. Plain words over jargon: "start Python" rather than "interpreter
-initialization". No precision you do not have: "~60 ms", not "61.37 ms".
+A batch of 120 independent samples must each soak for two seconds before inspection.
+All samples start together. Can a 30-second batch finish in one second?
 
-### Example
+| Work | Evidence | Elapsed |
+|---|---|---:|
+| Soak all samples | Protocol minimum, concurrent | 2 s |
+| Inspect sequentially after soaking | 120 at an observed 100 ms each | ~12 s |
+| Soak then inspect with one worker | Estimate for this design | ~14 s |
 
-What the work is: read a 2.5 MB log, split its 60,000 lines into fields, and count users and
-latencies per endpoint.
-
-| The work that cannot be skipped | How much | At what rate | Time |
-|---|---|---|---|
-| Start Python | once | measured | 32 ms |
-| Read the file from memory | 2.5 MB | ~5 GB/s | 0.5 ms |
-| Split lines into fields | 300,000 fields | ~50 ns each in Python | 15 ms |
-| Turn text into numbers | 180,000 | ~80 ns each | 14 ms |
-| Floor | | | ~60 ms |
+`python3 scripts/numberline.py today=30s target=1s 'one worker=~14s' 'hold time=2s'`
 
 ```
-                 10 ms    100 ms      1 s      10 s
-                   ├─────────┼─────────┼─────────┤
-today    8.5 s                                  ●
-target   85 ms              ●                       100x below today
-floor   ~60 ms             ●                        142x below today
+                     1 s      10 s      100 s
+                      ├─────────┼─────────┤
+today        30 s                    ●
+target        1 s     ●                      30x below today
+one worker  ~14 s                ●           2.1x below today
+hold time     2 s        ●                   15x below today
 ```
 
-Verdict: 100x is possible, only just: the floor is about 140x below today, and half of the floor is
-starting Python, which no change to this program removes.
-
-The surprise: today takes 140 times longer than the work needs, so nearly all of it is avoidable.
-
-At the end of the run, draw the line again with the achieved number added, so the user sees where
-the work landed between today and the floor.
+Even free inspection leaves a two-second wait. That caps the gain at 15×.
+The one-worker estimate leaves roughly 16 seconds unexplained. Trace the gaps
+between samples before buying more inspection stations.
 
 ## Ballpark rates
 
