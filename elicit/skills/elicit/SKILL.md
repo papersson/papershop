@@ -80,17 +80,22 @@ insight. Use roles or practitioners you know well. Never imply consultation. Kee
 example and any trade-off visible. Omit the catalogue of discarded ideas.
 
 **Brief.** End with a single fenced block in the user's voice. Write in full sentences for a
-colleague who receives only this block and the named inputs. Carry over exact facts, interfaces,
-constraints, intended effect and output format. Include the reasons behind consequential choices.
-Start from the primary material. Give a concrete first move, the sequence where order matters,
-the intermediate evidence to inspect and when to change course.
+capable colleague who receives only this block and the named inputs. Start with the user's
+request. Reuse precise wording. Preserve the facts, constraints, permissions, intended effect,
+interfaces and output format. Leave a sound procedure intact.
 
-Put the most useful piece of expertise **in the block**. Walk the colleague through the hard
-step without making them rediscover it from a method's name. For an algorithm, show what to
-remember, how to update it and why that works. For a creative choice, describe a specific
-action, what the audience will notice as a result and how to tell if it landed. Preserve the
-strongest example or technique from the explanation when it makes this step easier. Distinguish
-the proposed technique from the user's requirements.
+If only the colleague can see a source, put the decision it controls in the block.
+Have them establish the starting state, applicable rules and exceptions there first.
+Distinguish the outcome the user wants from the change needed to reach it. Never assume
+a blank starting point. Check what would be true after the proposed action. Which fact
+in the source could make the action unnecessary or wrong?
+
+What would this colleague plausibly get wrong or miss with the request alone? Spend the
+extra words there. Put the decisive move **in the block**, with the reason beside it. Show
+where to start, what to look for and when to change course. One worked step can carry all
+three. For an algorithm, show what to remember, how to update it and why it works. For a
+creative choice, describe a specific action and what the audience will notice. Make clear
+which choices are suggestions. Leave routine execution to the colleague.
 
 When the audience needs to understand why, cover the conclusion. What could they still
 notice that would change a plausible mistaken belief? Put that observation within their
@@ -98,13 +103,14 @@ reach. If two things must be compared, give the worker a way to line them up so 
 audience can check the relationship without remembering one while inspecting the other.
 A private check by the maker cannot do this for them. Skip this step for a bare result.
 
-End the brief with how to tell the work is done. Describe what an independent observer could
-check, what convincing failure that check would catch and what would distinguish an exceptional
-result. Include a check possible with the available inputs. Mark any test that needs other
-people or resources as optional unless the assignment requires it. Keep working checks out
-of the deliverable unless requested. Never present a proposed check as having passed.
+Finish with an independent check against the user's goal using the original evidence.
+Could a wrong assumption fool both method and check? If so, change the check. Name the
+failure it catches. Make exceptional quality recognizable. Mark checks needing extra
+resources as optional unless required. Keep private checks out of the deliverable unless
+requested. Never claim a proposed check passed.
 
-Before returning, read the block alone against the request. Restore any lost constraint or
-unresolved condition. Remove invented facts, permissions and extra deliverables. Keep the
-procedure and leave the finished answer to the colleague. If the decisive premise changed,
-would the advice change in the right place?
+Read the block alone against the request. Restore lost constraints and uncertainty.
+Remove invented facts, permissions and extra deliverables. Try cutting each addition.
+What mistake would it prevent or what better result would it enable? If neither, leave it
+out. Drop repetition, generic reminders and branches the inputs rule out. A clear request
+may need just one extra sentence. Keep the hard step and leave the answer to the colleague.

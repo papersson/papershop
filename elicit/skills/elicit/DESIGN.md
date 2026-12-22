@@ -47,6 +47,12 @@ wastes the worker's attention. Name any missing source for that worker to check,
 user's permissions. Keeping research outside elicitation makes it portable and leaves its
 factual limits visible.
 
+Start with the user's own request. For each addition, ask what a competent colleague
+might miss without it. A useful sentence can give them a decision to make when they open
+a file. If the file contains a starting balance, the amount needed to reach a target
+depends on what already counts. Checking the new amount alone repeats the same mistake.
+Check the balance after the change against the target.
+
 ## Evidence and limits
 
 [Research notes](references/sources.md) explain the origins and limits of these techniques.
@@ -57,7 +63,8 @@ original request. Check the primers and handoffs separately to find out where in
 gained or lost. The [comparison](../../tests/results.md) records the prompts, checks and
 limitations for 0.5.0. The [follow-up](../../tests/teaching.md) tests whether the audience can
 see or hear the decisive evidence in the finished work. It also checks a request that permits
-only one word.
+only one word. The [0.5.2 comparison](../../tests/handoffs.md) measures the length of the
+brief separately from the whole reply and checks for bad advice a worker can recover from.
 
 ### Earlier trials
 
