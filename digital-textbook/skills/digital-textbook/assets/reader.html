@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="{{lang}}" data-book="{{id}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<script>(d=>{d.classList.add('js');try{const t=JSON.parse(localStorage.getItem('book/'+d.dataset.book+'/type'))||{};for(const k in t)if(t[k])d.dataset[k]=t[k]}catch{}})(document.documentElement)</script>
+<style>{{css}}</style>
+</head>
+<body>
+<div class="bar">
+  <button type="button" id="contents" aria-expanded="false" aria-controls="outline">Contents</button>
+  <a id="here"></a>
+  <div class="right"><button type="button" id="back" hidden>Go back</button><button type="button" id="notes">Notes</button><button type="button" id="aa" aria-label="Type settings">Aa</button></div>
+</div>
+<nav id="outline" aria-label="Contents">{{outline}}</nav>
+<main>
+{{chapters}}
+</main>
+<div id="peek" class="sheet" popover aria-label="Earlier passage"><h2></h2><div class="body"></div><div class="row"><button type="button" id="read-there">Read there</button><button type="button" id="close-peek">Close</button></div></div>
+<div id="book-notes" class="sheet" popover aria-label="Notes"><h2>Notes</h2><p id="none">Select a passage to keep it here.</p><p class="warn" id="lost" hidden>This browser isn't saving notes. Download them before you leave.</p><ol id="kept"></ol><div class="row"><button type="button" id="export">Download notes</button></div></div>
+<div id="type" class="sheet" popover aria-label="Type settings">
+  <fieldset><legend>Size</legend><div class="row"><button type="button" data-set="size" value="0">Small</button><button type="button" data-set="size" value="">Medium</button><button type="button" data-set="size" value="2">Large</button><button type="button" data-set="size" value="3">Largest</button></div></fieldset>
+  <fieldset><legend>Line spacing</legend><div class="row"><button type="button" data-set="leading" value="tight">Tight</button><button type="button" data-set="leading" value="">Normal</button><button type="button" data-set="leading" value="open">Open</button></div></fieldset>
+  <fieldset><legend>Page</legend><div class="row"><button type="button" data-set="paper" value="">Automatic</button><button type="button" data-set="paper" value="light">Light</button><button type="button" data-set="paper" value="dark">Dark</button></div></fieldset>
+</div>
+<button type="button" id="keep" hidden>Keep this passage</button>
+<script>{{js}}</script>
+</body>
+</html>

@@ -13,7 +13,7 @@ export PATH="$root/.cache/tools/bin:$HOME/.local/bin:$PATH"
 cd "$root"
 
 suites=("$@")
-[ ${#suites[@]} -gt 0 ] || suites=(pins manifests engines worklog present-your-work walk-me-through correctness dare decisions apply-jobs ui studio visually-explain gate)
+[ ${#suites[@]} -gt 0 ] || suites=(pins manifests engines worklog present-your-work walk-me-through correctness dare decisions apply-jobs ui digital-textbook studio visually-explain gate)
 studio_env=()
 if [[ " ${suites[*]} " == *" studio "* ]] && [ -z "${STUDIO_ENV:-}" ] && command -v nix >/dev/null; then
   while IFS= read -r var; do studio_env+=("$var"); done < <(
@@ -59,6 +59,7 @@ for suite in "${suites[@]}"; do
     decisions) run decisions python3 -I -m unittest discover -s decisions/tests ;;
     apply-jobs) run apply-jobs python3 -I apply-jobs/skills/apply-jobs/scripts/test_apply_jobs.py ;;
     ui) run ui python3 -I ui/skills/ui/scripts/test_check_ui.py ;;
+    digital-textbook) run digital-textbook python3 -I digital-textbook/skills/digital-textbook/scripts/test_book.py ;;
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
     # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).
     visually-explain) run visually-explain env PATH="$ve_path" uv run --quiet --frozen --project visually-explain pytest -q -rfEs visually-explain/tests ;;

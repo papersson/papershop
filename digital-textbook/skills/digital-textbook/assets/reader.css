@@ -1,0 +1,150 @@
+/* The reader. A book changes the variables in its own theme.css, which loads after this file. */
+:root{
+  color-scheme:light dark;
+  --text:light-dark(oklch(24% .01 250),oklch(92% .005 250));
+  --page:light-dark(oklch(99.4% .001 250),oklch(18.5% .008 250));
+  --spot:light-dark(oklch(44% .09 250),oklch(80% .09 250));
+  --wash:light-dark(oklch(95.5% .012 250),oklch(25% .02 250));
+  --quiet:color-mix(in oklab,var(--text) 72%,var(--page));
+  --rule:color-mix(in oklab,var(--text) 21%,var(--page));
+  --edge:color-mix(in oklab,var(--text) 52%,var(--page)); /* round anything that can be pressed */
+  --raised:light-dark(var(--page),color-mix(in oklab,var(--text) 11%,var(--page))); /* lies on top of the page */
+  --book:Charter,"Bitstream Charter","Source Serif 4",Georgia,serif;
+  --tools:system-ui,sans-serif;
+  --measure:39rem;--size:1.25rem;--leading:1.56;--bar:3.5rem;
+}
+:root[data-paper=light]{color-scheme:light}
+:root[data-paper=dark]{color-scheme:dark}
+:root[data-size="0"]{--size:1.09rem}:root[data-size="2"]{--size:1.44rem}:root[data-size="3"]{--size:1.72rem}
+:root[data-leading=tight]{--leading:1.42}:root[data-leading=open]{--leading:1.76}
+*,::before,::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--text);font:400 1rem/1.4 var(--tools);overflow-wrap:break-word}
+a{color:var(--spot);text-decoration-thickness:.055em;text-underline-offset:.16em;text-decoration-color:color-mix(in oklab,var(--spot) 50%,var(--page))}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:2px solid var(--spot);outline-offset:3px;border-radius:2px}
+
+/* The text */
+main{width:calc(100% - 2.5rem);max-width:var(--measure);margin:0 auto;padding:clamp(2rem,5vw,4rem) 0 40vh;font:400 var(--size)/var(--leading) var(--book);font-variant-numeric:tabular-nums}
+main [id]{scroll-margin-top:calc(var(--bar) + 1rem)}
+main>*+section{margin-top:5rem;padding-top:2.6rem;border-top:1px solid var(--rule)}
+h1,h2,h3{text-wrap:balance;margin:0}
+h1{font-size:clamp(2.6rem,9vw,4.2rem);line-height:1.04;letter-spacing:-.034em;font-weight:600;margin-bottom:2rem}
+h2{font-size:clamp(1.95rem,5vw,2.5rem);line-height:1.12;letter-spacing:-.024em;font-weight:600;margin-bottom:1.3rem}
+h3{font-size:1.24em;line-height:1.2;letter-spacing:-.014em;font-weight:600;margin:2.3em 0 .6em}
+main>article h2{font-size:1.55em;letter-spacing:-.018em;margin:2.2em 0 .65em}
+main p{margin:0;text-wrap:pretty}
+main p+p,main p+:is(ul,ol,dl,blockquote),main :is(ul,ol,dl,blockquote)+p{margin-top:.92em}
+main .lead{font-size:1.14em;line-height:calc(var(--leading) - .1)}
+main dfn{font-style:normal;font-weight:650}
+main blockquote{margin:1.2em 0;padding-left:1.2em}
+main .aside{font:400 .84em/1.45 var(--tools);color:var(--quiet);margin-block:1.3em}
+figure{margin:2em 0;font-family:var(--tools);font-size:max(.84em,1rem);line-height:1.4}
+figure svg,figure img{display:block;width:100%;height:auto}
+figure.panel{--in:clamp(.9rem,4vw,1.8rem);margin-inline:calc(-1*min(var(--in),max(0rem,(100vw - 100%)/2 - .25rem)));padding:1.3rem var(--in);background:var(--wash)}
+figcaption{color:var(--quiet);text-wrap:pretty;margin-top:.8em}
+figcaption:first-child{margin:0 0 .6em;color:var(--text);font-weight:600}
+/* One look for everything in a figure that can be pressed or moved */
+figure :is(button,select){min-height:44px;padding:.4em .9em;background:var(--raised);border:1px solid var(--edge);border-radius:.4em;font-weight:550}
+figure button[aria-pressed=true]{border-color:var(--spot);background:var(--wash);color:var(--spot);box-shadow:inset 0 0 0 1px var(--spot)}
+figure select{max-width:100%}
+figure input{accent-color:var(--spot)}
+figure input:is([type=checkbox],[type=radio]){width:1.2em;height:1.2em;margin:0;flex:none}
+figure label:has([type=checkbox],[type=radio]){display:inline-flex;align-items:center;gap:.5em;min-height:44px}
+figure input[type=range]{display:block;width:100%;height:44px;margin:0;touch-action:pan-y pinch-zoom}
+/* A question. Choosing shows what happens in every case. Without scripts and on paper it is all there already. */
+.question.question>:is(ol,ul){list-style:none;margin:1em 0 0;padding:0;display:grid;gap:.6em}
+.question.question li{margin:0}
+.question>p:not(.sum)>strong{display:block;margin-top:.5em}
+figure .question .option{display:block;width:100%;min-height:44px;padding:.6em .85em;text-align:left;font:inherit;color:inherit;background:var(--raised);border:1px solid var(--edge);border-radius:.4em}
+figure .question .option[aria-pressed=true]{color:inherit;background:var(--raised);border-color:var(--text);box-shadow:inset 0 0 0 1px var(--text)}
+figure .question .option[aria-disabled=true]{cursor:default}
+.question .why{margin:.5em .85em .8em}
+.question .option .why{display:block;margin:.2em 0 0}
+.question .sum.sum{margin-top:1.1em}
+@media screen{.js .question:not(.answered) :is(.why,.sum){display:none}}
+figure :is(.answered,:root:not(.js) .question) [data-right] .option{border-color:var(--spot);background:var(--wash);box-shadow:inset 0 0 0 1px var(--spot)}
+.question .said{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;vertical-align:baseline;padding:.5em .9em .5em 0;border-bottom:1px solid var(--rule)}
+th{font-weight:600}
+code{font:.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+/* An aside: smaller, stepped in, with a line that turns back where the chapter goes on. */
+details{margin:1.4em 0;position:relative}
+details[open]{padding:0 0 1.1em 1.5em;margin-bottom:1.8em}
+details[open]>summary{margin-left:-1.667em}
+details[open]>:is(p,ul,ol,dl,blockquote){font-size:.92em;line-height:1.5}
+details[open]>:last-child{margin-bottom:0}
+details figure.panel{margin-inline:0}
+details[open]::before{content:"";position:absolute;left:.3em;top:44px;bottom:0;width:.7em;border:1px solid var(--quiet);border-width:0 0 1px 1px;pointer-events:none}
+summary{font:600 .9em/1.4 var(--tools);color:var(--spot);cursor:pointer;min-height:44px;align-content:center;padding-left:1.2em;text-indent:-1.2em}
+.live{display:none}
+.js .live{display:revert}
+
+/* The bar and the list of chapters */
+.bar{display:none}
+.js .bar{position:sticky;top:0;z-index:5;height:var(--bar);background:var(--page);display:grid;grid-template-columns:minmax(max-content,1fr) minmax(0,auto) minmax(max-content,1fr);align-items:center;gap:1rem;padding:0 clamp(.8rem,2.5vw,2.4rem)}
+.bar{font-size:min(1rem,5vw)}
+.bar button,.bar a{min-height:44px;min-width:44px;display:inline-flex;align-items:center;gap:.5em;background:none;border:0;padding:0;font-weight:550;color:var(--quiet);text-decoration:none}
+:is(.bar,.row) :is(button,a):active{opacity:.6}
+.bar #here{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block;align-content:center}
+.bar .right{justify-self:end;display:flex;gap:1.1rem}
+.bar .right button{justify-content:center}
+.bar #here{min-width:0}
+@media (max-width:40rem){.js .bar{gap:min(.6rem,3vw)}.bar .right{gap:min(.7rem,3.5vw)}.js .bar:has(#back:not([hidden])) #here{visibility:hidden;width:0}}
+#outline{max-width:var(--measure);margin:2rem auto 0;width:calc(100% - 2.5rem)}
+#outline h2{font:650 .875rem/1.35 var(--tools);letter-spacing:0;margin:1.5rem 0 .3rem}
+#outline ol{list-style:none;margin:0;padding:0;position:relative}
+#outline ol ol{padding-left:1.05rem}
+#outline a{display:flex;justify-content:space-between;gap:.8rem;padding:.34rem 0;line-height:1.25;color:var(--quiet);text-decoration:none;text-wrap:pretty}
+#outline ol ol a{font-size:.94rem}
+#outline a.seen{color:var(--text)}
+#outline a[aria-current]{color:var(--spot)}
+#outline a[data-n]::after{content:attr(data-n);font-weight:450;font-variant-numeric:tabular-nums}
+#outline .route{position:absolute;left:-.95rem;top:0;overflow:visible;pointer-events:none}
+.route path{fill:none;stroke:var(--rule);stroke-width:1.4;stroke-linejoin:round}
+.route path+path{stroke:var(--spot);stroke-width:2.5}
+.js #outline section:not(.open) ol ol{display:none}
+.js #outline{position:fixed;z-index:6;inset:var(--bar) auto 0 0;margin:0;width:min(21rem,100vw);max-width:none;padding:.6rem 1.4rem 2rem 2.4rem;background:var(--page);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.js #outline:not(.shown){display:none}
+@media(min-width:76rem){.js #outline{left:max(0px,calc((100vw - 100rem)/2));width:min(21rem,calc((100vw - var(--measure))/2 - 1.5rem))}}
+@media(max-width:75.99rem){.js #outline{background:var(--raised);border-right:1px solid var(--rule)}#outline a{min-height:44px;align-items:center}}
+
+/* Looking something up, keeping a passage, settings */
+.sheet{position:fixed;z-index:9;margin:0;inset:auto;width:min(27rem,calc(100vw - 1.6rem));max-height:min(32rem,72vh);overflow:auto;padding:1.1rem 1.25rem;border:1px solid var(--rule);border-radius:.7rem;background:var(--raised);color:var(--text);box-shadow:0 1px 2px light-dark(rgb(0 0 0/.06),transparent),0 10px 30px light-dark(rgb(0 0 0/.1),transparent)}
+.sheet h2{font:650 1rem/1.3 var(--tools);letter-spacing:0;margin:0 0 .7rem}
+#peek .body{font:400 1.06rem/1.5 var(--book)}
+#peek .body>*{margin:0 0 .8em}
+.row{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;align-items:center}
+.row button,.row a{min-height:44px;display:inline-flex;align-items:center;background:none;border:0;padding:0;color:var(--spot);font-weight:600;text-decoration:none}
+#type fieldset{border:0;margin:0 0 .5rem;padding:0}#type legend{padding:0;color:var(--quiet)}
+#type button[aria-pressed=true]{text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:2px}
+#type button:not([aria-pressed=true]){color:var(--quiet)}
+#keep{position:absolute;z-index:8;min-height:44px;padding:0 1rem;border:0;border-radius:.5rem;background:var(--text);color:var(--page);font-weight:600}
+#kept li{margin:0 0 1.3rem}#kept{list-style:none;margin:0;padding:0}
+#kept q{display:block;quotes:none;font:400 1rem/1.45 var(--book)}
+#kept textarea{width:100%;margin-top:.5rem;padding:.5rem;border:1px solid var(--edge);border-radius:.4rem;background:none;min-height:3.6rem}
+#resume{font:500 1rem/1.4 var(--tools);margin:0 0 2rem}
+.warn{color:var(--quiet)}
+@media(hover:hover){
+:is(.bar :is(button,a),#outline a:not([aria-current])):hover{color:var(--text)}
+figure button:hover:not([aria-disabled=true],[aria-pressed=true]){border-color:var(--spot);background:var(--wash)}
+}
+/* Panels come from their own edge and leave faster than they came. For somebody at the keyboard they are simply there. */
+@media(prefers-reduced-motion:no-preference){
+figure button{transition:scale .15s cubic-bezier(.19,1,.22,1)}
+figure button:active:not([aria-disabled=true]){scale:.98}
+:root:not(.keys) .sheet{opacity:0;translate:0 5px;transition:opacity .12s,translate .12s,display .12s allow-discrete,overlay .12s allow-discrete}
+:root:not(.keys) .sheet:popover-open{opacity:1;translate:0 0;transition-duration:.18s;transition-timing-function:cubic-bezier(.19,1,.22,1)}
+@starting-style{:root:not(.keys) .sheet:popover-open{opacity:0;translate:0 5px}}
+}
+@media(prefers-reduced-motion:no-preference) and (max-width:75.99rem){
+.js:not(.keys) #outline{transition:translate .26s cubic-bezier(.19,1,.22,1),display .26s allow-discrete}
+.js:not(.keys) #outline:not(.shown){translate:-100% 0;transition-duration:.15s}
+@starting-style{.js:not(.keys) #outline.shown{translate:-100% 0}}
+}
+@media print{details::details-content{content-visibility:visible;height:auto}h2,h3{break-after:avoid}.bar,#outline,.sheet,#keep,#resume,figure button:not(.option),.live{display:none!important}figure .question .option.option{background:none!important;box-shadow:none!important;border:1px solid var(--rule)!important}figure [data-right] .option.option{border:2px solid var(--text)!important}main{max-width:none;width:auto;padding:0;font-size:11pt}main>*+section{break-before:page;border:0;margin:0}figure,table{break-inside:avoid}a{color:inherit}}
+@media(forced-colors:active){figure button[aria-pressed=true]{outline:2px solid}figure .answered [data-right] .option{outline:3px solid Highlight}.route path{stroke:GrayText}.route path+path{stroke:Highlight}}

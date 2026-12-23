@@ -17,6 +17,7 @@ A small Claude Code plugin marketplace.
 | [`dare`](./dare/skills/dare/SKILL.md) | Rethink a design from first principles, trace a supposed limit to its source, or pursue an ambitious engineering target. See which assumptions cost the most, what an ideal solution would change and how cheaply you can get there. For major changes, estimate the bounds, freeze the checks and have an independent reviewer try fresh inputs. |
 | [`apply-jobs`](./apply-jobs) | Set up and run a local-first job search on Windows, macOS, or Linux: OS- and harness-aware preflight with browser auto-setup, three frontier LaTeX CV variations with portrait support and ATS checks, proactive market and role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later. |
 | [`ui`](./ui) | Design, build, and verify new UI/UX work across web apps, operational tools, mobile views, and standalone pages. Starts from the domain's primary artifact and direct causal controls rather than generic dashboards, strips artificial truncation, redundant copy, and dead controls, and checks rendered desktop, mobile, and dark states with a standard-library browser script. |
+| [`digital-textbook`](./digital-textbook) | Turn a subject and trusted sources into a digital book that teaches it from first principles and is a pleasure to read. It finds the chain of problems that leads to the subject, writes around an example that develops, draws the figures, and sets it as one offline HTML file with contents, look-ups, notes and a saved place. It can also set a text you already like without changing its words. |
 
 ## Install
 
@@ -42,6 +43,7 @@ claude plugin install correctness@papershop
 claude plugin install dare@papershop
 claude plugin install apply-jobs@papershop
 claude plugin install ui@papershop
+claude plugin install digital-textbook@papershop
 ```
 
 `worklog` also ships a Nix flake (it has a Python engine to build); see

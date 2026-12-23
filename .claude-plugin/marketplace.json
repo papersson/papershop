@@ -88,6 +88,12 @@
       "source": "./ui",
       "version": "0.2.0",
       "description": "Design and build interfaces around what people need to see together. Study comparable product screens, try different layouts with the same content, remove redundant copy and test what happens after the first action. Covers app flows, mobile views, interactive graphics and product pages, with an optional browser checker."
+    },
+    {
+      "name": "digital-textbook",
+      "source": "./digital-textbook",
+      "version": "0.1.0",
+      "description": "Turn a subject and trusted sources into a digital book that teaches it from first principles and is a pleasure to read: a chain of problems, an example that develops, figures, and an offline reader with contents, look-ups, notes and a saved place. Also sets an existing text without changing its words."
     }
   ]
 }
