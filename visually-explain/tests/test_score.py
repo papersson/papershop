@@ -51,12 +51,18 @@ def _verdicts(out):
 
 
 def rule_names(source: str, tuples: bool = False) -> set[str]:
-    """Every rule name a module reports, read where it is reported: lint's `Finding(…, rule, …)`, checked's
-    `(sentence, t, rule, who, says, fix)`. A name that is not written there, as a string, fails."""
+    """Every rule name a module reports, read where it is reported: lint's `Finding(…, rule, …)` or
+    `{…, "rule": rule, …}`, checked's `(sentence, t, rule, who, says, fix)`. A name that is not written there, as a
+    string, fails."""
     names = set()
     for node in ast.walk(ast.parse(source)):
         if not tuples and isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Finding":
             arg = node.args[2] if len(node.args) > 2 else next((k.value for k in node.keywords if k.arg == "rule"), None)
+        elif not tuples and isinstance(node, ast.Dict) and "rule" in (
+                keys := [k.value if isinstance(k, ast.Constant) else None for k in node.keys]):
+            arg = node.values[keys.index("rule")]
+            if isinstance(arg, ast.Attribute) and arg.attr == "rule":  # a Finding passed on: read where it was made
+                continue
         elif tuples and isinstance(node, ast.Tuple) and len(node.elts) == 6:
             arg = node.elts[2]
         else:
@@ -68,7 +74,12 @@ def rule_names(source: str, tuples: bool = False) -> set[str]:
 
 
 def test_the_table_places_every_rule_of_lint_and_checked_in_one_dimension():
-    said = rule_names(inspect.getsource(lint))
+    # Left out: `measured` passes on what checked reports, read below; `refused_findings` lists chapters that could
+    # not be built, which score.card never reads.
+    source = inspect.getsource(lint)
+    for apart in (lint.measured, lint.refused_findings):
+        source = source.replace(inspect.getsource(apart), "")
+    said = rule_names(source)
     told = set().union(*(rule_names(inspect.getsource(rule), tuples=True) for rule in checked.RULES))
     assert told == set(checked.NAMES) and said | told == set(score.RULES)
     assert {d for d, _ in score.RULES.values()} <= set(score.DIMENSIONS)
@@ -76,6 +87,8 @@ def test_the_table_places_every_rule_of_lint_and_checked_in_one_dimension():
     assert list(score.DIMENSIONS) == ["eye", "sync", "voice", "breath", "picture", "real", "clean", "look"]
     with pytest.raises(AssertionError):  # a rule whose name is not written where it is reported is not read past
         rule_names('def jitter(s):\n    name = "jitter"\n    return [Finding(0, 0.0, name, name, name)]')
+    with pytest.raises(AssertionError):
+        rule_names('def jitter(s):\n    name = "jitter"\n    return [{"rule": name}]')
 
 
 def test_every_rule_name_the_fixture_films_bring_out_is_placed(tmp_path, voice):

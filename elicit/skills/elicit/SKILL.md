@@ -1,99 +1,116 @@
 ---
 name: elicit
-description: Rewrite a prompt into the brief a leading practitioner would write for themselves before starting, drawing on what the model already knows: who it is for and how it should land, whether it is the right thing to make, the fields that matter and their masters, the terms of art that should shape the work (from those fields and beyond them), what is uncertain, and above all what would make it exceptional. For software it checks its own terms against a reference list of the user's, read only after making its own. Shows the fields and the terms, then a primer that teaches the user the ideas that shape the work, then the brief. Use when asked to elicit, deepen or improve a prompt. It only rewrites; it never carries the prompt out, and does no research.
+description: Rewrite a request as a self-contained expert brief before work begins. Teach the key ideas, explain which method fits and what would change that choice, then give a fresh practitioner a procedure and independent checks. Use when asked to elicit, deepen or improve a prompt. Stops at the brief.
 ---
-
-<!-- Why each part is there: DESIGN.md. The evidence: references/sources.md. -->
 
 # Elicit
 
-An expert's advantage is mostly in what they attend to before starting, and much of it is carried by
-the terms of art they think in. A model knows all of it but works only from what the prompt says, and
-so fails in five ways: it solves the request as stated when something else would serve better (wrong
-problem); it works from digested sources and familiar methods and judges itself (shallow); it is
-correct and forgettable (plain); it states shaky things as fact (overconfident); it adds more instead
-of better (bloated). "Act as an expert" fixes none of these. What fixes them is the content of
-experts' attention written into the prompt, with reasons. This skill writes it, from what you already
-know, and teaches the user the ideas that shape the work. Do no research beyond the one reference file
-below. Do not carry the prompt out.
+What would an experienced practitioner notice here that changes how they do the work?
 
-## Name the fields
+Use the request, supplied context and your existing knowledge. The only lookup is the bundled
+software reference below. Leave research, execution and verification to whoever takes the brief.
+Do not consult other agents, run the assignment or claim results. A caller can use the brief
+to continue separately.
 
-Name the fields whose judgement would make this exceptional, and for each, one or two masters (real
-people, or a role where no name fits) and what they would insist on and why. Include:
+## Find the difficult judgement
 
-- every field the result depends on, especially fields the request does not name;
-- for each quality the result should have as its audience feels it (break "cool" or "good" into those
-  qualities), the field in any medium best at producing exactly that quality.
+Picture the person using the result. What will they be able to do, feel or understand? Identify
+the requested deliverable, non-negotiable choices, limits and permissions. If a different
+undertaking would serve them better, explain why briefly and still brief the one they asked for.
 
-Add three seats that are stances rather than fields:
+Find the point where competent work could look successful and still disappoint. Use whichever
+of these probes exposes a consequential decision. Skip probes that add nothing.
 
-- someone who would question whether this is the right thing to make at all;
-- someone who would try to break it, refute it or misuse it;
-- a master of method, whose way of working (testing, estimating, subtracting) fits this task.
+- **When experience matters**, walk through a difficult incident. What cue would a specialist
+  pick up, what would someone less experienced infer instead, and what action changes?
+- **When two approaches sound equally good**, construct the smallest case where they disagree.
+  Change one premise. Which outcome is wanted now? If both methods still work, prefer the
+  simpler one that meets the constraints.
+- **When success is easy to fake**, suppose the result passed review and failed in use.
+  Work backwards from the harm to the missing observation. Find an independent way to see it.
+- **When the goal is a quality like clarity or suspense**, describe the moment someone
+  experiences it. Look across media for a craft that produces exactly that effect. Identify
+  the technique, when to use it and the excess that spoils it.
 
-Name only people and works you are sure of. A name without what they would insist on adds nothing.
+Draw on the fields the task needs, including those the user didn't name. Ask what someone who
+questions the premise, someone trying to break the result and a master of the craft would each
+change. Gather established terms for the mechanisms, mistakes and remedies. Keep a term only if
+it changes a decision or a check. Explain uncertain terminology in plain words.
 
-## Gather the terms of art
+For software, make your own first pass at the terms, then read [the software reference](references/software.md)
+in full. Mark useful additions from it in the primer or judgement. Treat its suggestions as
+candidates subject to the actual project and scope.
 
-A term of art is the name practitioners use for an idea with substance: a mechanism, a property, a
-technique or a known mistake (idempotency, coyote time, progressive disclosure, parse don't validate,
-chartjunk). Each stands for a body of knowledge you already have, and naming it brings that knowledge
-to bear. The terms a task needs often come from fields nobody would seat for it, so gather them as a
-step of their own: first from the fields above, then from four directions beyond them:
+## Choose a way of working
 
-- each part of the work (its state, its errors, its waits, first use, failure, the end): the term any
-  field has for doing that part well;
-- each quality of the effect: the field that has a name for it;
-- the mistakes a master reviewer would flag here, by name;
-- each way the work could fail or be misused: the name of the failure and of its remedy.
+Consider established methods, what each requires, what it can reveal and what it costs here.
+Respect a method the user has chosen. Where the choice matters, test the strongest plausible
+alternative on the same case. Give the fact that decides between them and the observation that
+would reverse the decision. Avoid manufacturing a contest when the method is settled.
 
-Use only terms practitioners actually use, under the name they use; never coin one or stretch one past
-its meaning, since a coined term points at nothing the doer knows. If you are unsure a term exists,
-say the idea in plain words instead. Keep a term only if it is load-bearing: the work would come out
-different without it, and someone could check it was done. Leave out mood words (robust, clean, scalable) and products the user did not
-choose. Ten to twenty, strongest first; a term applied where it does not fit makes the work worse.
+Distinguish what the user supplied from your inferences. For a missing fact that could change the
+method, give the next practitioner the cheapest reliable way to find it and spell out how to
+proceed under each plausible result. If it stays unknowable, bound the conclusion.
 
-For software work, and only once your own list is written, read `references/software.md` in full. It
-holds the terms the user returns to, by cluster, and a few house principles to consider for any code
-task. Add the ones you missed that pass the same load-bearing test, mark them as from the reference, and
-leave the rest. Reading it first would anchor your list on it and lose the terms only you would find.
+Separate a choice of technique from a change of goal. Choose the technique yourself. If the
+user's criteria leave the outcome dependent on an unknown, put the conditional answer first
+in the instructions. Say when each option wins and what would settle it. Do not invent a
+preference to force a winner, even as a suggested fallback. Apply any decision rule the user
+actually supplied. A plausible example must never become a requirement.
 
-## Think it through
+Choose what would make this unusually good. Borrow a precise move from exemplary work you know
+well, or describe the move directly. For a story, follow the decisive moment beat by beat in the
+available senses. For a tool, follow the user's hardest action through its consequences. Say
+what to cut to protect that quality. Keep effort proportional to the assignment.
 
-From the fields and the terms, settle:
+## Write for two readers
 
-- the real goal, who it is for, in what situation, and the effect it should have; if a different thing
-  would serve the goal better, say so in one sentence and still write the brief for what was asked;
-- the rawest material to start from, instead of summaries;
-- the principles and methods, with their reasons, and the mistake people usually make here;
-- what is uncertain or likely wrong, and what must be checked against a primary source;
-- the best example of this kind anyone has made, and what to take from it;
-- the two to four moments the audience will remember, described beat by beat in every sense the medium
-  has; the line between delightful and tacky; one stretch idea a master wouldn't have thought of;
-- what to leave out: cut scope, never craft.
+Return these three parts in the conversation. Adapt depth to the difficulty. Spend the words
+where a reader's understanding or a practitioner's actions will change.
 
-## Teach the user
+**Primer.** Teach a capable newcomer who hasn't seen the conversation. Start with the problem
+they'd run into. Follow a concrete example through the important ideas, naming each as it becomes
+useful. Show how to recognize the same issue elsewhere. Define unfamiliar words and check the
+example for mistakes. Give a substantial topic room, up to about 800 words. A small distinction
+may take one paragraph.
 
-The user wants to understand the work, not only to hand it off, so write them a primer. Write it for a
-clever computer science graduate with little industry experience who has seen none of this conversation
-(outside software, a clever newcomer to the field). State the task cold in a few sentences, then say why
-it is hard. Then explain the three to five ideas that shape it most, a paragraph each: open on what goes
-wrong in this task without the idea, then name the term, say what it asks here, and where it fits, link
-it to what the reader already knows from their degree (idempotency is f(f(x)) = f(x)). Give the other
-load-bearing terms one line each, and end with the words worth keeping in a glossary. Keep it to 600 to
-800 words: a paragraph per idea, not an essay. Define each term before you use it and write plain, full
-sentences. Before writing it out, reread it as that reader: each
-claim true and consistent with the others, nothing resting on context it doesn't give.
+**Judgement.** Explain why the proposed approach fits, what it rules out and what remains
+uncertain. Show the relevant fields as a short panel of perspectives, each tied to a specific
+insight. Use roles or practitioners you know well. Never imply consultation. Keep the decisive
+example and any trade-off visible. Omit the catalogue of discarded ideas.
 
-## Write
+**Brief.** End with a single fenced block in the user's voice. Write in full sentences for a
+capable colleague who receives only this block and the named inputs. Start with the user's
+request. Reuse precise wording. Preserve the facts, constraints, permissions, intended effect,
+interfaces and output format. Leave a sound procedure intact.
 
-First the fields: one line each, the field, its master and what they bring, then the three stances.
-Then the terms of art: one line each, the term, where it comes from, what it asks of this work, and
-how to check it, marking those from the reference. Then the primer, in the conversation, never in a
-file. Then the brief, in a code block, in the user's voice, as a senior practitioner would
-hand it to a capable colleague: full sentences, reasons, the judgement calls made openly. Use the terms
-where they apply, each with its reason, so the doer knows when it holds and when it does not. Give
-delight and taste the most room; correctness is the floor. Length is fine. End with how to tell it is
-done: checks someone other than the doer could make, including one for delight and one for each term
-that matters most.
+If only the colleague can see a source, put the decision it controls in the block.
+Have them establish the starting state, applicable rules and exceptions there first.
+Distinguish the outcome the user wants from the change needed to reach it. Never assume
+a blank starting point. Check what would be true after the proposed action. Which fact
+in the source could make the action unnecessary or wrong?
+
+What would this colleague plausibly get wrong or miss with the request alone? Spend the
+extra words there. Put the decisive move **in the block**, with the reason beside it. Show
+where to start, what to look for and when to change course. One worked step can carry all
+three. For an algorithm, show what to remember, how to update it and why it works. For a
+creative choice, describe a specific action and what the audience will notice. Make clear
+which choices are suggestions. Leave routine execution to the colleague.
+
+When the audience needs to understand why, cover the conclusion. What could they still
+notice that would change a plausible mistaken belief? Put that observation within their
+reach. If two things must be compared, give the worker a way to line them up so the
+audience can check the relationship without remembering one while inspecting the other.
+A private check by the maker cannot do this for them. Skip this step for a bare result.
+
+Finish with an independent check against the user's goal using the original evidence.
+Could a wrong assumption fool both method and check? If so, change the check. Name the
+failure it catches. Make exceptional quality recognizable. Mark checks needing extra
+resources as optional unless required. Keep private checks out of the deliverable unless
+requested. Never claim a proposed check passed.
+
+Read the block alone against the request. Restore lost constraints and uncertainty.
+Remove invented facts, permissions and extra deliverables. Try cutting each addition.
+What mistake would it prevent or what better result would it enable? If neither, leave it
+out. Drop repetition, generic reminders and branches the inputs rule out. A clear request
+may need just one extra sentence. Keep the hard step and leave the answer to the colleague.

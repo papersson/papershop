@@ -85,17 +85,28 @@ def check_history(repo, freeze, head, verifier, disclosed=()):
     for path in verifier:
         if not git(repo, "ls-tree", "-r", "--name-only", freeze, "--", path).strip():
             say("FAIL", "history", f"verifier path {path} does not exist at the freeze commit")
-    commits = git(repo, "rev-list", "--reverse", "--first-parent", f"{freeze}..{head}").split()
+    # Follow the freeze's descendants through every branch reachable from head.
+    # A merge must preserve additions from each parent bound by the freeze.
+    commits = git(repo, "rev-list", "--ancestry-path", "--parents", "--topo-order",
+                  "--reverse", f"{freeze}..{head}").splitlines()
+    bound = {freeze}
     clean = True
-    for c in commits:
-        out = git(repo, "diff", "--numstat", "--no-renames", f"{c}^", c, "--", *verifier)
-        subject = git(repo, "log", "-1", "--format=%h %s", c).strip()
-        for problem in numstat_problems(out):
-            clean = False
-            if c in disclosed:
-                say("FLAG", "history", f"{subject}: disclosed verifier fix, judge it: {problem}")
-            else:
-                say("FAIL", "history", f"{subject}: verifier changed, not only added to: {problem}")
+    for row in commits:
+        c, *parents = row.split()
+        for parent in parents:
+            if parent not in bound:
+                continue
+            out = git(repo, "diff", "--numstat", "--no-renames", parent, c, "--", *verifier)
+            for problem in numstat_problems(out):
+                clean = False
+                subject = git(repo, "log", "-1", "--format=%h %s", c).strip()
+                if len(parents) > 1:
+                    subject += f" (against {parent[:12]})"
+                if c in disclosed:
+                    say("FLAG", "history", f"{subject}: disclosed verifier fix, judge it: {problem}")
+                else:
+                    say("FAIL", "history", f"{subject}: verifier changed, not only added to: {problem}")
+        bound.add(c)
     for problem in numstat_problems(git(repo, "diff", "--numstat", "--no-renames", "HEAD", "--", *verifier)):
         clean = False
         say("FAIL", "history", f"uncommitted change to the verifier: {problem}")

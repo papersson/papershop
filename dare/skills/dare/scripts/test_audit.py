@@ -93,6 +93,41 @@ class History(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("disclosed verifier fix, judge it", out)
 
+    def test_change_reverted_before_branch_was_merged_still_fails(self):
+        r = self.repo()
+        r.git("switch", "-c", "experiment")
+        r.write("verify/cases.txt", "1 2\n")
+        r.commit("quietly drop case")
+        r.append("verify/cases.txt", "3 4\n")
+        r.commit("restore before merge")
+        r.git("switch", "main")
+        r.git("merge", "--no-ff", "-m", "merge experiment", "experiment")
+        code, out = r.audit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("quietly drop case", out)
+
+    def test_merge_cannot_discard_strengthening_on_second_parent(self):
+        r = self.repo()
+        r.git("switch", "-c", "extra")
+        r.append("verify/cases.txt", "5 6\n")
+        r.commit("strengthen")
+        r.git("switch", "main")
+        r.git("merge", "--no-ff", "-s", "ours", "-m", "lose extra case", "extra")
+        code, out = r.audit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("lose extra case", out)
+
+    def test_pre_freeze_branch_has_no_verifier_obligation_before_merge(self):
+        r = self.repo()
+        r.git("switch", "-c", "old", r.freeze + "^")
+        r.write("app.py", "def run(x):\n    return list(sorted(x))\n")
+        r.commit("old work")
+        r.git("switch", "main")
+        r.git("merge", "--no-ff", "-m", "merge old work", "old")
+        code, out = r.audit()
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 commits since", out)
+
     def test_weakened_test_fails(self):
         r = self.repo()
         r.write("test_app.py", "from app import run\nassert run([2, 1]) == [1, 2]\n")

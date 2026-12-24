@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>When should we drop the original tracks?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      .recovery {
+        padding: 16px;
+        font-variant-numeric: tabular-nums;
+      }
+      .recovery .pair {
+        padding: 0 !important;
+      }
+      .days {
+        display: grid;
+        grid-template-columns: repeat(10, 1fr);
+        margin: 18px 0 10px;
+        gap: 3px;
+      }
+      .day {
+        min-width: 0;
+        display: grid;
+        justify-items: center;
+        gap: 6px;
+        position: relative;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .day:before {
+        content: "";
+        height: 22px;
+        border-radius: 4px;
+        width: 100%;
+        background: repeating-linear-gradient(
+          130deg,
+          var(--wash) 0 4px,
+          var(--line) 4px 5px
+        );
+      }
+      .day.kept:before {
+        background: color-mix(in srgb, var(--key) 62%, transparent);
+      }
+      .day.now:before {
+        box-shadow: 0 0 0 2px var(--ink);
+        outline: 1px solid var(--paper);
+      }
+      .day.now {
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .recovery input {
+        width: 100%;
+        display: block;
+        height: 28px;
+        accent-color: var(--ink);
+        margin: 0;
+      }
+      #revert {
+        display: flex;
+        align-items: flex-start;
+        gap: 9px;
+        font-size: 13px;
+        min-height: 68px;
+      }
+      #revert svg {
+        margin-top: 2px;
+      }
+      .gone {
+        color: var(--red);
+      }
+      .valid {
+        color: var(--green);
+      }
+    </style>
+  </head>
+  <body>
+    <main><div class="decision">
+      <h1 id="question">When should we drop the original tracks?</h1>
+      <p>
+        I’d keep a restricted recovery copy for seven days after trimming. That
+        gives us time to catch bad cuts, but the original coordinates remain in
+        storage for a week.
+      </p>
+      <div id="evidence" hidden>
+        <div class="sheet">
+          <div class="recovery">
+            <div class="pair">
+              <b>Bad trim discovered</b><output id="when" for="day"></output>
+            </div>
+            <div class="days" aria-hidden="true">
+              <div class="day">0</div>
+              <div class="day">1</div>
+              <div class="day">2</div>
+              <div class="day">3</div>
+              <div class="day">4</div>
+              <div class="day">5</div>
+              <div class="day">6</div>
+              <div class="day">7</div>
+              <div class="day">8</div>
+              <div class="day">9</div>
+            </div>
+            <input
+              id="day"
+              type="range"
+              min="0"
+              max="9"
+              value="3"
+              aria-label="Day the bad trim is found"
+            />
+          </div>
+          <div id="revert" class="rule pad tint" role="status"></div>
+        </div>
+      </div>
+      <p>I’d skip the copy if we promised runners their original tracks would be gone at cutover.</p>
+      <ol id="answers">
+        <li>
+          <b>Keep 7 days</b> —
+          <span
+            >Plan a restricted recovery copy for seven days, then remove it.
+            Verify the retention policy and test a restore. Stop before changing
+            real data.</span
+          >
+        </li>
+        <li>
+          <b>Drop at cutover</b> —
+          <span
+            >Plan to drop originals at cutover. Verify the retention policy and
+            explain the irreversible step. Stop before changing real data.</span
+          >
+        </li>
+      </ol>
+    </div></main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      const check =
+        '<svg class="icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10l4.5 4.5L17 5.5"/></svg>';
+      window.decisionView = {
+        bind() {
+          $("#day").oninput = () => this.paint(this.pick);
+        },
+        paint(index) {
+          this.pick = index;
+          this.day = Number($("#day").value);
+
+          const can = !this.pick && this.day < 7;
+          $("#when").textContent = this.day ? "Day " + this.day : "At cutover";
+          document
+            .querySelectorAll(".day")
+            .forEach(
+              (el, i) =>
+                (el.className =
+                  "day" +
+                  (i === this.day ? " now" : "") +
+                  (!this.pick && i < 7 ? " kept" : "")),
+            );
+          $("#revert").innerHTML = can
+            ? `<span class="valid">${check}</span><div><b>Originals available</b><br>Rebuild from the copy before day 7.</div>`
+            : `<span class="gone"><svg aria-hidden="true" class="icon" viewBox="0 0 20 20"><path d="M10 6v5m0 3v.1M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0"/></svg></span><div><b>No recovery copy</b><br>A code rollback can’t restore the coordinates. Runners must upload again.</div>`;
+        },
+      };
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

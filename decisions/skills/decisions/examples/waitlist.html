@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Who gets a place when a runner drops out?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      .wait .pair select {
+        font-size: 14px;
+        background: var(--paper);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        min-height: 34px;
+        padding: 4px 7px;
+        max-width: 100%;
+      }
+      .wait .pair {
+        min-height: 56px;
+      }
+      .wait .pair b {
+        font-size: 13px;
+      }
+      #offer {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 22px 10px;
+        padding: 21px 16px;
+      }
+      #offer > div {
+        display: grid;
+        gap: 5px;
+        font-size: 13px;
+      }
+      #offer strong {
+        font-size: 14px;
+        font-variant-numeric: tabular-nums;
+      }
+      .slot {
+        height: 8px;
+        border-radius: 5px;
+        background: var(--line);
+      }
+      .slot.on {
+        background: var(--key);
+      }
+      .slot.next {
+        background: repeating-linear-gradient(
+          130deg,
+          var(--key) 0 2px,
+          transparent 2px 6px
+        );
+        border: 1px solid var(--key);
+      }
+      @media (max-width: 550px), (pointer: coarse) {
+        .wait .pair select {
+          font-size: 16px;
+          min-height: 44px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main><div class="decision">
+      <h1 id="question">Who gets a place when a runner drops out?</h1>
+      <p>
+        I’d offer it to the first person on the waitlist for 12 hours. An open
+        link may fill the place faster, but someone who signed up yesterday
+        could beat someone who waited a month.
+      </p>
+      <div id="evidence" hidden>
+        <div class="sheet wait">
+          <div class="pair">
+            <b id="sub"></b
+            ><select id="child" aria-labelledby="sub"></select>
+          </div>
+          <div id="offer" class="rule tint" aria-live="polite"></div>
+        </div>
+      </div>
+      <p>I’d use a link if the race starts too soon to wait. We can revise the policy before the first invitation goes out.</p>
+      <ol id="answers">
+        <li>
+          <b>In order</b> —
+          <span
+            >Allow 12 hours per runner in waitlist order. Do not send
+            invitations.</span
+          >
+        </li>
+        <li>
+          <b>Open link</b> —
+          <span
+            >Offer each place to the first person on the waitlist to claim it.
+            Do not send invitations.</span
+          >
+        </li>
+      </ol>
+    </div></main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      window.decisionView = {
+        hours: 12,
+        group: "waitlist",
+        bind({ choose }) {
+          $("#child").onchange = (e) => {
+            if (this.pick) this.group = e.target.value;
+            else this.hours = +e.target.value;
+            choose(this.pick);
+          };
+        },
+        branch() {
+          return this.pick ? this.group : this.hours;
+        },
+        paint(index) {
+          this.pick = index;
+          $("#sub").textContent = this.pick
+            ? "Who gets the link?"
+            : "How long can each runner decide?";
+          const menu = $("#child");
+          menu.replaceChildren(
+            ...(this.pick
+              ? [
+                  ["Everyone waiting", "waitlist"],
+                  ["All club members", "club"],
+                ]
+              : [
+                  ["2 hours", 2],
+                  ["12 hours", 12],
+                  ["24 hours", 24],
+                ]
+            ).map(([label, v]) => new Option(label, v)),
+          );
+          menu.value = this.branch();
+          const end = { 2: "Mon 10:00", 12: "Mon 20:00", 24: "Tue 08:00" }[
+            this.hours
+          ];
+          const open = this.group === "club";
+          const times = this.pick
+            ? [
+                [
+                  "Mon 08:00",
+                  open
+                    ? "All 240 members get the link"
+                    : "All 16 waiting runners get the link",
+                ],
+                [
+                  "First claim",
+                  open
+                    ? "Any member can take the spot"
+                    : "Only a waitlisted runner can claim it",
+                ],
+              ]
+            : [
+                ["Mon 08:00", "Mira gets the offer first"],
+                [end, "Leo gets the offer if Mira hasn’t claimed it"],
+              ];
+          $("#offer").innerHTML = times
+            .map(
+              ([a, b], i) =>
+                `<div><strong>${a}</strong><div class="slot ${i ? "next" : "on"}"></div>${b}</div>`,
+            )
+            .join("");
+        },
+        reply() {
+          return (
+            (this.pick
+              ? "Offer each freed place first come, first served to " +
+                (this.group === "club"
+                  ? "all club members."
+                  : "everyone on the waitlist.")
+              : "Offer each freed place in waitlist order. Allow " +
+                this.hours +
+                " hours per runner before passing it on.") +
+            " This is the policy choice only. Do not send invitations."
+          );
+        },
+      };
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "digital-textbook",
+  "version": "0.1.0",
+  "description": "Turn a subject and trusted sources into a digital book that teaches it from first principles and is a pleasure to read: a chain of problems, an example that develops, figures, and an offline reader with contents, look-ups, notes and a saved place. Also sets an existing text without changing its words.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}

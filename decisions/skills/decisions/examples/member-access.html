@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Which messages should new members see?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      #log {
+        margin: 0;
+        padding: 7px 17px;
+        border-radius: var(--radius, 12px);
+        --line: color-mix(in srgb, currentColor 13%, transparent);
+        --dim: color-mix(in srgb, currentColor 70%, transparent);
+        box-shadow: 0 0 0 1px var(--line);
+        font-size: 14px;
+        letter-spacing: -0.01em;
+      }
+      article {
+        display: grid;
+        grid-template-columns: 34px 1fr auto;
+        column-gap: 11px;
+        align-items: center;
+        padding: 11px 0;
+      }
+      article + article {
+        border-top: 1px solid var(--line);
+      }
+      .person {
+        width: 34px;
+        height: 34px;
+        border-radius: 50%;
+        align-self: start;
+        margin-top: 3px;
+      }
+      .name {
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        margin-bottom: 1px;
+      }
+      .name small,
+      .boundary,
+      .access {
+        font-size: 12px;
+        font-weight: 450;
+        color: var(--dim);
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .boundary {
+        gap: 10px;
+        font-weight: 500;
+        line-height: 1.55;
+      }
+      .boundary:before,
+      .boundary:after {
+        content: "";
+        flex: 1;
+        border-top: 1px dashed color-mix(in srgb, currentColor 33%, transparent);
+      }
+      .access {
+        gap: 6px;
+        min-width: 77px;
+        justify-content: flex-end;
+      }
+      .access svg,
+      small svg {
+        height: 16px;
+        width: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.55;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      small svg {
+        width: 13px;
+        height: 13px;
+      }
+      [data-shown="true"] .access {
+        color: #177252;
+      }
+      [data-shown="true"] .off,
+      [data-shown="false"] .on {
+        display: none;
+      }
+      [data-shown="false"] .person {
+        filter: grayscale(1);
+        opacity: 0.69;
+      }
+      [data-shown="false"] .message {
+        color: var(--dim);
+      }
+      .message,
+      .person {
+        transition:
+          color 0.14s ease-out,
+          opacity 0.14s ease-out,
+          filter 0.14s ease-out;
+      }
+      #plain {
+        font-size: 14px;
+      }
+      @media (max-width: 550px) {
+        #log {
+          padding: 5px 12px;
+          font-size: 13px;
+        }
+        article {
+          grid-template-columns: 28px 1fr;
+          column-gap: 9px;
+          position: relative;
+        }
+        .person {
+          height: 28px;
+          width: 28px;
+          margin-top: 1px;
+        }
+        .access {
+          position: absolute;
+          right: 0;
+          top: 11px;
+          gap: 4px;
+        }
+        .access svg {
+          width: 14px;
+        }
+        .name {
+          padding-right: 65px;
+          gap: 5px;
+          margin-bottom: 4px;
+        }
+      }
+
+      @media (prefers-color-scheme: dark) {
+        [data-shown="true"] .access {
+          color: #80d2ae;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main><div class="decision">
+      <h1 id="question">Which messages should new members see?</h1>
+      <p>
+        I’d share the welcome post and messages sent after they join. That gives
+        them the meeting point without opening up past conversations.
+      </p>
+      <div id="evidence" hidden>
+        <svg
+          style="position: absolute; width: 0; height: 0"
+          aria-hidden="true"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <defs>
+            <g id="ava">
+              <rect width="40" height="40" fill="#fad7ae" />
+              <path fill="#623828" d="M7 29Q3 6 19 5Q35 4 33 32Z" />
+              <path fill="#b14b33" d="M2 42Q3 28 20 27Q37 27 38 42Z" />
+              <path fill="#e7a171" d="M16 21V29Q19 35 24 29V21" />
+              <path
+                fill="#ffc297"
+                d="M11 16C11 4 29 4 29 16V20Q27 27 21 27Q11 27 11 16"
+              />
+              <path
+                fill="#623828"
+                d="M10 19Q7 6 19 6Q30 5 31 19Q25 16 22 10Q19 16 10 17"
+              />
+              <path
+                d="M18 22q2 2 4 0M16 18v1m8-1v1"
+                fill="none"
+                stroke="#573225"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </g>
+            <g id="leo">
+              <rect width="40" height="40" fill="#bad9e0" />
+              <path fill="#356680" d="M1 43Q1 28 20 27Q38 27 39 43Z" />
+              <path fill="#945337" d="M16 21V29Q19 35 24 29V21" />
+              <rect x="10" y="7" width="20" height="21" rx="9" fill="#b7754d" />
+              <path
+                fill="#302725"
+                d="M10 20Q5 15 8 11Q7 4 14 6Q17 0 23 5Q29 2 31 9Q36 11 30 21L27 12Q18 15 14 12L11 21Z"
+              />
+              <path
+                d="M17 23q3 2 5 0M15 18v1m9-1v1"
+                fill="none"
+                stroke="#32221e"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </g>
+            <g id="eye">
+              <path d="M1.5 10Q10-3.5 18.5 10Q10 23.5 1.5 10Z" />
+              <circle cx="10" cy="10" r="2.6" />
+            </g>
+            <g id="lock">
+              <rect x="4" y="8" width="12" height="9.5" rx="2" />
+              <path d="M6.5 8V6a3.5 3.5 0 0 1 7 0v2" />
+            </g>
+          </defs>
+        </svg>
+        <div
+          id="log"
+          role="group"
+          aria-label="Messages visible to Sam under the selected policy"
+        >
+          <article id="msg0">
+            <svg class="person" aria-hidden="true" viewBox="0 0 40 40">
+              <use href="#ava" />
+            </svg>
+            <div class="message">
+              <div class="name">
+                Mira<small
+                  ><svg aria-hidden="true" viewBox="0 0 20 20">
+                    <path d="M9 2l9 9M10 3L6 8H2l10 10v-4l5-4M7 13l-5 5" /></svg
+                  >Welcome post</small
+                >
+              </div>
+              Thursday runs start at the east gate at 18:30.
+            </div>
+            <div class="access">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <use class="on" href="#eye" />
+                <use class="off" href="#lock" /></svg
+              ><span></span>
+            </div>
+          </article>
+          <article id="msg1">
+            <svg class="person" aria-hidden="true" viewBox="0 0 40 40">
+              <use href="#leo" />
+            </svg>
+            <div class="message">
+              <div class="name">Leo</div>
+              Pick me up at my place, 14 Birch Lane.
+            </div>
+            <div class="access">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <use class="on" href="#eye" />
+                <use class="off" href="#lock" /></svg
+              ><span></span>
+            </div>
+          </article>
+          <div class="boundary">Sam joins the club</div>
+          <article id="msg2">
+            <svg class="person" aria-hidden="true" viewBox="0 0 40 40">
+              <use href="#ava" />
+            </svg>
+            <div class="message">
+              <div class="name">Mira</div>
+              Welcome, Sam! Are you joining us tonight?
+            </div>
+            <div class="access">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <use class="on" href="#eye" />
+                <use class="off" href="#lock" /></svg
+              ><span></span>
+            </div>
+          </article>
+        </div>
+      </div>
+      <p>I’d share more history only with the earlier participants’ agreement. Hiding a message later can’t make someone forget it.</p>
+      <ol id="answers">
+        <li>
+          <b>Welcome + new</b> —
+          <span
+            >For club chat, show new members the designated welcome post and
+            messages sent after they join. Keep all other earlier messages
+            private.</span
+          >
+        </li>
+        <li>
+          <b>New only</b> —
+          <span
+            >For club chat, show new members only messages sent after they join.
+            Exclude all earlier posts, including the welcome post.</span
+          >
+        </li>
+        <li>
+          <b>Full history</b> —
+          <span
+            >For club chat, propose full history for new members, including
+            earlier conversations. Review the change with existing members
+            before any rollout.</span
+          >
+        </li>
+      </ol>
+    </div></main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      window.decisionView = {
+        paint(index) {
+          const scope = ["welcome", "new", "all"][index];
+          document.querySelectorAll("article").forEach((el, i) => {
+            const visible =
+              i === 2 || scope === "all" || (scope === "welcome" && i === 0);
+            el.dataset.shown = String(visible);
+            el.querySelector(".access span").textContent = visible
+              ? "Visible"
+              : "Hidden";
+          });
+        },
+      };
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

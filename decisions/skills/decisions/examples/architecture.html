@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Where should we render route previews?</title>
+    <link rel="stylesheet" href="../assets/decision.css" />
+    <style>
+      figure {
+        margin: 0;
+        border-radius: var(--radius, 12px);
+        overflow: hidden;
+        --ink: var(--foreground, CanvasText);
+        --paper: var(--background, Canvas);
+        --wire: color-mix(in srgb, var(--ink) 32%, var(--paper));
+        --light: color-mix(in srgb, var(--ink) 12%, var(--paper));
+        --faint: color-mix(in srgb, var(--ink) 7%, transparent);
+        --face: color-mix(in srgb, var(--paper), white 50%);
+        --text: color-mix(in srgb, var(--ink) 76%, var(--paper));
+        --accent-ink: #ac4608;
+        --signal: #eb661a;
+        box-shadow: 0 0 0 1px var(--light);
+        background: color-mix(in srgb, var(--ink) 1.8%, transparent);
+      }
+      figcaption {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 13px;
+        padding: 6px 9px 3px 16px;
+        gap: 4px;
+        line-height: 1.55;
+        letter-spacing: -0.01em;
+      }
+      .picker {
+        display: inline-flex;
+        position: relative;
+        align-items: center;
+        white-space: nowrap;
+        gap: 3px;
+        vertical-align: baseline;
+        font-weight: 580;
+        border-bottom: 1px dashed var(--wire);
+        cursor: pointer;
+      }
+      .picker svg {
+        width: 12px;
+        height: 12px;
+      }
+      select {
+        position: absolute;
+        inset: -10px -2px;
+        opacity: 0;
+        width: calc(100% + 4px);
+        height: calc(100% + 20px);
+        cursor: pointer;
+        font-size: 16px;
+      }
+      .picker:has(:focus-visible) {
+        outline: 2px solid var(--ring, Highlight);
+        outline-offset: 3px;
+        border-radius: 3px;
+      }
+      #replay {
+        color: var(--text);
+        font-size: 12px;
+        padding: 0 8px;
+        gap: 5px;
+      }
+      #replay:hover,
+      .picker:hover {
+        background: var(--faint);
+      }
+      #stage {
+        position: relative;
+        background: radial-gradient(
+            circle,
+            var(--faint) 0.85px,
+            transparent 1px
+          )
+          center/16px 16px;
+        mask-image: linear-gradient(
+          to bottom,
+          transparent,
+          #000 7%,
+          #000 94%,
+          transparent
+        );
+      }
+      #flow {
+        display: block;
+        width: 100%;
+        height: 194px;
+      }
+      #flow text {
+        fill: currentColor;
+        font: 540 13px var(--font-sans, system-ui, sans-serif);
+        letter-spacing: -0.15px;
+        text-anchor: middle;
+      }
+      #flow .title {
+        font-weight: 600;
+      }
+      #flow .wire {
+        stroke: var(--wire);
+        stroke-width: 1.5;
+        stroke-linecap: round;
+        fill: none;
+      }
+      #flow .unit {
+        fill: var(--face);
+        stroke: var(--light);
+        stroke-width: 1.25;
+      }
+      #flow .live {
+        fill: var(--signal);
+        stroke: var(--face);
+        stroke-width: 1.5;
+      }
+      .diagramIcon {
+        fill: none;
+        stroke: var(--text);
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .signal {
+        fill: var(--signal);
+      }
+      #flow .edge {
+        stroke: var(--light);
+        fill: none;
+      }
+      .road {
+        stroke: white;
+        fill: none;
+        stroke-width: 3;
+      }
+      #flow .route {
+        fill: none;
+        stroke: #f15416;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        stroke-width: 3.2;
+      }
+      #flow .under {
+        stroke: white;
+        stroke-width: 5.8;
+      }
+      #flow .glow {
+        fill: var(--signal);
+        opacity: 0;
+      }
+      #flow .surface {
+        filter: drop-shadow(0 1px 1.4px #241b1112);
+      }
+      @media (max-width: 540px) {
+        figcaption {
+          font-size: 12px;
+          padding: 4px 5px 2px 10px;
+        }
+        #replay {
+          min-width: 44px;
+        }
+        #replay span {
+          display: none;
+        }
+        #flow text {
+          font-size: 11.5px;
+        }
+        #flow {
+          height: 190px;
+        }
+      }
+
+      @media (prefers-color-scheme: dark) {
+        figure {
+          --face: color-mix(in srgb, var(--paper), white 8%);
+          --accent-ink: #ffb181;
+          --signal: #ff8c49;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main><div class="decision">
+      <h1 id="question">Where should we render route previews?</h1>
+      <p>
+        I’d use a worker for race day. If everyone opens the same course, we can
+        merge duplicate jobs and render it once. The cost is another service to
+        run and monitor.
+      </p>
+      <div id="evidence" hidden>
+        <figure>
+          <figcaption>
+            <div>
+              Two runners open
+              <span class="picker"
+                ><span id="what">the same route</span
+                ><svg aria-hidden="true" viewBox="0 0 12 12">
+                  <path
+                    d="M2.5 4.5 6 8l3.5-3.5"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    fill="none"
+                  /></svg
+                ><select
+                  id="scenario"
+                  aria-label="Routes opened at the same time"
+                >
+                  <option value="same">the same route</option>
+                  <option value="other">different routes</option>
+                </select></span
+              >
+              at once.
+            </div>
+            <button id="replay" type="button" aria-label="Replay requests">
+              <svg aria-hidden="true" viewBox="0 0 20 20">
+                <path d="M3 3v5h5M3 8a7 7 0 1 1 .8 6" /></svg
+              ><span>Replay</span>
+            </button>
+          </figcaption>
+          <div id="stage">
+            <svg
+              id="flow"
+              xmlns="http://www.w3.org/2000/svg"
+              role="img"
+              aria-labelledby="meaning"
+            >
+              <title id="meaning"></title>
+              <defs>
+                <g id="server" class="diagramIcon">
+                  <rect x="-13" y="-11" width="26" height="9" rx="2.5" />
+                  <rect x="-13" y="2" width="26" height="9" rx="2.5" />
+                  <path d="M-8-6.5h3M-8 6.5h3" />
+                  <g stroke="none" class="signal">
+                    <circle cx="8" cy="-6.5" r="1.6" />
+                    <circle cx="8" cy="6.5" r="1.6" />
+                  </g>
+                </g>
+                <g id="queue" class="diagramIcon">
+                  <path d="M-14 3l14 7 14-7M-14 9l14 7 14-7" />
+                  <path
+                    d="M0-12l14 7-14 7-14-7Z"
+                    stroke="var(--signal)"
+                    fill="var(--signal)"
+                    fill-opacity=".16"
+                  />
+                </g>
+                <g id="worker" class="diagramIcon">
+                  <rect x="-11" y="-11" width="22" height="22" rx="4" />
+                  <path
+                    d="M-6-14v3m6-3v3m6-3v3M-6 14v-3m6 3v-3m6 3v-3M-14-6h3m-3 6h3m-3 6h3M14-6h-3m3 6h-3m3 6h-3"
+                  />
+                  <rect
+                    x="-5.5"
+                    y="-5.5"
+                    width="11"
+                    height="11"
+                    rx="1.5"
+                    stroke="var(--signal)"
+                    fill="var(--signal)"
+                    fill-opacity=".14"
+                  />
+                </g>
+                <g id="mobile" class="diagramIcon">
+                  <rect
+                    x="-10"
+                    y="-17"
+                    width="20"
+                    height="34"
+                    rx="4"
+                    fill="var(--face)"
+                  />
+                  <path d="M-3-14h6m-5 27h4" />
+                  <path d="m-5 4 3-6 4 3 3-6" stroke="var(--signal)" />
+                </g>
+                <g id="laptop" class="diagramIcon">
+                  <rect
+                    x="-15"
+                    y="-12"
+                    width="30"
+                    height="20"
+                    rx="2.6"
+                    fill="var(--face)"
+                  />
+                  <path d="M-19 9h38l-3 3h-32z" fill="var(--face)" />
+                  <path d="m-8 2 5-7 6 4 4-6" stroke="var(--signal)" />
+                </g>
+                <clipPath id="frame">
+                  <rect x="-45" y="-26" height="52" width="90" rx="7" />
+                </clipPath>
+                <g id="terrain" clip-path="url(#frame)">
+                  <rect x="-45" y="-26" width="90" height="52" fill="#eae6df" />
+                  <path fill="#badfa8" d="M-16-26H13L24 0 4 15-26 20Z" />
+                  <path
+                    fill="#9dceea"
+                    d="M-46 17L-23 11Q-8 10-1 5Q12-6 21 5L46 13V27H-46Z"
+                  />
+                  <path
+                    class="road"
+                    d="M-49-12L4-29M-32-30L-22 12M-44 10L-12 0Q-2-2 2-9L14-18 50-7M24-28L16-3M43-24L31 8M-34-4L-44-1M-10-25L-5 3M35-21l14 5"
+                  />
+                  <path
+                    class="road"
+                    style="stroke-width: 1.3"
+                    d="M-43 16L-19 8Q-4 5 4 1T24 3L47 10M-18 8L10-21M-14-19L4-5M-38-16l6 23"
+                  />
+                </g>
+              </defs>
+              <g id="graph"></g>
+            </svg>
+          </div>
+        </figure>
+      </div>
+      <p>I’d keep rendering in the API if most requests are for different routes. We can switch back after queued jobs finish.</p>
+      <ol id="answers">
+        <li>
+          <b>Shared worker</b> —
+          <span
+            >Render route previews in a background worker. Deduplicate queued
+            and running jobs by route version and render settings, including
+            visibility. Have both requests use the same result. Test concurrent
+            requests across API servers.</span
+          >
+        </li>
+        <li>
+          <b>In the API</b> —
+          <span
+            >Render uncached route previews directly on each API server. Accept
+            duplicate work on simultaneous misses for now. Bound concurrency and
+            measure render time before adding a queue.</span
+          >
+        </li>
+      </ol>
+    </div></main>
+    <script>
+      const $ = (selector) => document.querySelector(selector);
+      let scope;
+      const flow = $("#flow"),
+        graph = $("#graph"),
+        scenario = $("#scenario");
+      const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+      let stop = () => {};
+      function draw(replay = false) {
+        stop();
+        const shared = scope === "worker";
+        const same = scenario.value === "same";
+        const requests = ["A", same ? "A" : "B"];
+        // Each API handles one cold miss. Only the worker architecture shares pending jobs.
+        const jobs = shared ? [...new Set(requests)] : requests;
+        const w = flow.clientWidth,
+          h = flow.clientHeight,
+          mid = h / 2 - 9,
+          small = w < 510;
+        if (!w) return;
+        const row = 46;
+        const left = w * 0.065,
+          api = w < 450 ? w * 0.105 : w * 0.226,
+          q = w < 450 ? w * 0.338 : w * 0.414,
+          cpu = w < 450 ? w * 0.567 : w * 0.632,
+          out = w < 450 ? w * 0.848 : w * 0.875;
+        const y = [mid - row, mid + row];
+        const mapScale = Math.min(1, w / 417);
+        const size = small ? Math.min(0.85, w / 440) : 1;
+        const r = 24 * size;
+        const hasDevice = w >= 450;
+        const groups = [],
+          paths = [],
+          nodes = [],
+          steps = [];
+        const segment = (from, fy, to, ty, start, duration) => {
+          const m = (from + to) / 2;
+          const d =
+            "M" +
+            from +
+            " " +
+            fy +
+            " H" +
+            (from + (m - from) * 0.23) +
+            " C" +
+            (m + 5) +
+            " " +
+            fy +
+            " " +
+            (m - 5) +
+            " " +
+            ty +
+            " " +
+            (to - (to - m) * 0.23) +
+            " " +
+            ty +
+            " H" +
+            to;
+          paths.push('<path d="' + d + '" class="wire"/>');
+          const i = steps.length;
+          steps.push({ start, duration });
+          paths.push(
+            '<circle class="live" r="4.3" opacity="0" data-i="' + i + '"/>',
+          );
+        };
+        function node(x, y, icon, title, time) {
+          nodes.push(
+            `<g transform="translate(${x} ${y})"><g transform="scale(${size})"><rect class="unit surface" x="-24" y="-24" width="48" height="48" rx="11"/><use href="#${icon}"/><rect class="glow" data-time="${time}" x="-24" y="-24" width="48" height="48" rx="11"/></g><text y="${r + 17}">${title}</text></g>`,
+          );
+        }
+        function map(route, cy, when, label) {
+          const line =
+            route === "A"
+              ? "M-28-15L-22 8Q-8 7 3 0Q11-4 18 0L32 5 36-11"
+              : "M-36 7L-29 1 -11-6 -15-18 2-23 14-18 20-6 33-2";
+          nodes.push(
+            `<g transform="translate(${out} ${cy})"><g transform="scale(${mapScale})"><use class="surface" href="#terrain" ${route === "B" ? 'transform="scale(1 -1)"' : ""}/><rect class="edge" x="-45" y="-26" height="52" width="90" rx="7"/><g ${route === "B" ? 'transform="scale(1 -1)"' : ""}><path class="route under" d="${line}"/><path class="route" pathLength="1" data-when="${when}" d="${line}"/></g></g><text class="title" y="${mapScale * 26 + 16}">${label}</text></g>`,
+          );
+        }
+        y.forEach((cy, i) => {
+          if (hasDevice) {
+            nodes.push(
+              `<use href="#${i ? "laptop" : "mobile"}" transform="translate(${left} ${cy}) scale(${size})"/>`,
+            );
+            segment(left + 21 * size, cy, api - r, cy, 0, 290);
+          }
+          if (shared) {
+            node(api, cy, "server", "API " + (i + 1), 290);
+            segment(api + r, cy, q - r, mid, 290, 400);
+          } else {
+            const end = api + Math.min(cpu - api, 142 * size);
+            groups.push(
+              `<rect class="unit surface" x="${api - r}" y="${cy - r}" width="${end - api + r * 2}" height="${r * 2}" rx="11"/>`,
+            );
+            for (const [x, icon, time] of [
+              [api, "server", 290],
+              [end, "worker", 740],
+            ]) {
+              nodes.push(
+                `<g transform="translate(${x} ${cy}) scale(${size})"><use href="#${icon}"/><rect class="glow" data-time="${time}" x="-24" y="-24" width="48" height="48" rx="11"/></g>`,
+              );
+            }
+            nodes.push(
+              `<text x="${(api + end) / 2}" y="${cy + r + 17}">API ${i + 1}</text>`,
+            );
+            segment(api + r, cy, end - r, cy, 290, 450);
+            segment(end + r, cy, out - 45 * mapScale, cy, 800, 400);
+            map(
+              requests[i],
+              cy,
+              1200,
+              same ? "Render " + (i + 1) : "Map " + requests[i],
+            );
+          }
+        });
+        if (shared) {
+          node(q, mid, "queue", w < 390 ? "Queue" : "Keyed queue", 690);
+          node(cpu, mid, "worker", "Worker", 1050);
+          jobs.forEach((job, i) => {
+            const cy = jobs.length === 1 ? mid : y[i];
+            segment(q + r, mid, cpu - r, mid, 690 + i * 500, 360);
+            segment(cpu + r, mid, out - 45 * mapScale, cy, 1100 + i * 500, 400);
+            map(job, cy, 1500 + i * 500, same ? "1 render" : "Map " + job);
+          });
+        }
+        graph.innerHTML = groups.join("") + paths.join("") + nodes.join("");
+        $("#what").textContent = scenario.selectedOptions[0].textContent;
+        $("#meaning").textContent = shared
+          ? same
+            ? "Both servers submit the same key. The queue merges the requests and the worker renders one map."
+            : "The worker renders two different maps in sequence."
+          : same
+            ? "Each API server renders a copy of the same map."
+            : "Each API server renders its own map in parallel.";
+        if (!replay || reduce.matches) return;
+        const dots = [...graph.querySelectorAll(".live")].map((dot) => {
+          const path = dot.previousElementSibling;
+          return {
+            dot,
+            path,
+            length: path.getTotalLength(),
+            ...steps[dot.dataset.i],
+          };
+        });
+        const routes = [...graph.querySelectorAll("[data-when]")];
+        const flashes = [...graph.querySelectorAll("[data-time]")];
+        let id,
+          start = performance.now();
+        function frame(now) {
+          const t = now - start;
+          for (const { dot, path, length, start, duration } of dots) {
+            const u = (t - start) / duration;
+            dot.setAttribute("opacity", u >= 0 && u < 1 ? 1 : 0);
+            if (u < 0 || u >= 1) continue;
+            const pt = path.getPointAtLength(length * u);
+            dot.setAttribute("cx", pt.x);
+            dot.setAttribute("cy", pt.y);
+          }
+          for (const line of routes) {
+            line.style.strokeDasharray = "1";
+            line.style.strokeDashoffset = Math.min(
+              1,
+              Math.max(0, 1 - (t - line.dataset.when) / 310),
+            );
+          }
+          for (const box of flashes)
+            box.style.opacity =
+              Math.max(0, 1 - Math.abs(t - box.dataset.time) / 190) * 0.17;
+          if (t < 2360) id = requestAnimationFrame(frame);
+        }
+        frame(start);
+        stop = () => cancelAnimationFrame(id);
+      }
+      scenario.onchange = () => draw(true);
+      $("#replay").onclick = () => draw(true);
+      reduce.onchange = () => {
+        $("#replay").hidden = reduce.matches;
+        draw();
+      };
+      $("#replay").hidden = reduce.matches;
+
+      window.decisionView = {
+        paint(index) {
+          scope = index ? "api" : "worker";
+          draw(true);
+        },
+      };
+      new ResizeObserver(() => draw()).observe(flow);
+    </script>
+    <script src="../assets/decision.js"></script>
+  </body>
+</html>

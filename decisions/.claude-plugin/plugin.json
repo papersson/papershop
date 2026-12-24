@@ -1,0 +1,8 @@
+{
+  "name": "decisions",
+  "version": "0.3.0",
+  "description": "Save interruptions for choices that change the outcome. See one decision at a time, with a recommendation and a concrete example you can explore inside a bordered card. Answer in your own words or edit and copy a reply. Adapts to plain chat, native prompts and unattended work. Learns reusable comparison patterns privately when permitted. Set PAPERSHOP_DECISIONS_DIR=off to disable.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}

@@ -27,9 +27,14 @@
       "description": "Present finished work the way a colleague would tell it: what is now true, why and the key idea, the one catch beside the answer, and what the reader decides next. Quick mode in the chat in under a minute; visual mode as a click-through page with one change per click. Exposition, not proof."
     },
     {
+      "name": "decisions",
+      "source": "./decisions",
+      "version": "0.3.0"
+    },
+    {
       "name": "elicit",
       "source": "./elicit",
-      "version": "0.4.4"
+      "version": "0.5.2"
     },
     {
       "name": "polish-ui",
@@ -51,8 +56,8 @@
     {
       "name": "dare",
       "source": "./dare",
-      "version": "0.3.0",
-      "description": "Start with napkin math on the best possible result, shown as a log-scale number line; set an engineering target an order of magnitude past comfortable (100x faster, half the code, every bug as a property, a whole rewrite), freeze a verifier the work cannot fake, estimate in agent time, chase it, then have it audited by a script and an independent agent before reporting the verified number, the floor and estimated against actual time."
+      "version": "0.4.0",
+      "description": "Rethink a design from first principles, trace a supposed limit to its source, or pursue an ambitious engineering target. See which assumptions cost the most, what an ideal solution would change and how cheaply you can get there. For major changes, estimate the bounds, freeze the checks and have an independent reviewer try fresh inputs."
     },
     {
       "name": "visually-explain",
@@ -77,6 +82,24 @@
       "source": "./apply-jobs",
       "version": "0.1.0",
       "description": "Set up and run a local-first job search with an AI agent: OS- and harness-aware preflight with browser auto-setup, 3 frontier LaTeX CV variations with portrait support and ATS checks, proactive market/role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later."
+    },
+    {
+      "name": "ui",
+      "source": "./ui",
+      "version": "0.2.0",
+      "description": "Design and build interfaces around what people need to see together. Study comparable product screens, try different layouts with the same content, remove redundant copy and test what happens after the first action. Covers app flows, mobile views, interactive graphics and product pages, with an optional browser checker."
+    },
+    {
+      "name": "digital-textbook",
+      "source": "./digital-textbook",
+      "version": "0.1.0",
+      "description": "Turn a subject and trusted sources into a digital book that teaches it from first principles and is a pleasure to read: a chain of problems, an example that develops, figures, and an offline reader with contents, look-ups, notes and a saved place. Also sets an existing text without changing its words."
+    },
+    {
+      "name": "requirements-engineering",
+      "source": "./requirements-engineering",
+      "version": "0.1.0",
+      "description": "Find out what a project's stakeholders want and what a solution must satisfy, in the established vocabulary of requirements engineering. Works on new and existing projects, from a brief, code, docs, notes or interviews. Returns one short page to correct, with a counterexample and the next question to ask, then carries what was agreed into later work. A compact course loads with the skill."
     }
   ]
 }

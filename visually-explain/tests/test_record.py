@@ -92,12 +92,12 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                         used_ids.add(branch.value)
                 else:
                     # Pass-through from another Refusal (.id), helper parameter (`id`), figure._type_problems (`rid`),
-                    # or make._read_chapter_attempts_from_disk (`r_id`)
+                    # scene._refuse (`rid`, its callers read below), or make._read_chapter_attempts_from_disk (`r_id`)
                     rel_path = path.relative_to(FILM_DIR).as_posix()
                     ok = (
                         (isinstance(id_arg, ast.Attribute) and id_arg.attr == "id")
                         or (isinstance(id_arg, ast.Name) and id_arg.id == "id")
-                        or (rel_path == "figure.py" and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
+                        or (rel_path in ("figure.py", "scene.py") and isinstance(id_arg, ast.Name) and id_arg.id == "rid")
                         or (rel_path == "make/build.py" and isinstance(id_arg, ast.Name) and id_arg.id == "r_id")
                     )
                     assert ok, f"{path}:{node.lineno}: non-literal Refusal id {ast.dump(id_arg)}"
@@ -107,9 +107,9 @@ def test_refusal_ids_table_naming_and_zero_unused_entries():
                 )
                 assert node.args[0].value in story.REFUSAL_IDS, f"{path}:{node.lineno}: {node.args[0].value!r}"
                 used_ids.add(node.args[0].value)
-            elif name == "refuse" and path.name == "figure.py":
+            elif (name, path.name) in (("refuse", "figure.py"), ("_refuse", "scene.py")):
                 assert len(node.args) >= 3 and isinstance(node.args[2], ast.Constant) and isinstance(node.args[2].value, str), (
-                    f"{path}:{node.lineno}: refuse() must take string literal id"
+                    f"{path}:{node.lineno}: {name}() must take string literal id"
                 )
                 assert node.args[2].value in story.REFUSAL_IDS, f"{path}:{node.lineno}: {node.args[2].value!r}"
                 used_ids.add(node.args[2].value)

@@ -3,8 +3,9 @@
 
     numberline.py "today=8.5s" "target=85ms" "floor=~60ms" [--width 10]
 
-The first value is the reference; every other row says how far it is from it. Values take a unit:
-time (ns, us, µs, ms, s, min, h), bytes (B, KB, MB, GB, TB) or a plain count (k, M, G, T). A
+The first value is the reference. Only positive values get dots on the log scale.
+Zero rows display their value alone. Ratios require a positive reference and value.
+Units can be time (ns, us, µs, ms, s, min, h), bytes (B, KB, MB, GB, TB) or a plain count (k, M, G, T). A
 leading ~ marks an estimate and is kept in the label. All values must share one kind of unit.
 """
 import argparse
@@ -29,8 +30,9 @@ def parse(arg):
     for kind, table in KINDS:
         if unit in table:
             value = float(number) * table[unit]
-            if value <= 0:
-                sys.exit(f"numberline: {raw!r} must be above zero on a log scale")
+            # A positive number that underflowed must not be reported as zero.
+            if value == 0 and re.search("[1-9]", number.partition("e")[0]):
+                sys.exit(f"numberline: {raw!r} is too small to represent")
             return label.strip(), value, kind, f"{approx}{number} {unit}".strip()
     sys.exit(f"numberline: unknown unit {unit!r} in {raw!r}")
 
@@ -66,12 +68,17 @@ def draw(items, width):
     if len(kinds) != 1:
         sys.exit("numberline: all values need the same kind of unit (time, bytes or count)")
     kind = kinds.pop()
-    lo = math.floor(math.log10(min(v for _, v, _, _ in items)) + 1e-9)
-    hi = math.ceil(math.log10(max(v for _, v, _, _ in items)) - 1e-9)
-    hi = max(hi, lo + 1)
-    span = (hi - lo) * width
     lab_w = max(len(l) for l, _, _, _ in items)
     val_w = max(len(t) for _, _, _, t in items)
+    rows = [f"{label:<{lab_w}}  {text:>{val_w}}" for label, _, _, text in items]
+    positive = [v for _, v, _, _ in items if v > 0]
+    if not positive:
+        return "\n".join(rows)
+
+    lo = math.floor(math.log10(min(positive)) + 1e-9)
+    hi = math.ceil(math.log10(max(positive)) - 1e-9)
+    hi = max(hi, lo + 1)
+    span = (hi - lo) * width
     margin = 3  # room for the first tick's label to center on the axis start
     pad = lab_w + val_w + 4 + margin
 
@@ -91,13 +98,14 @@ def draw(items, width):
     axis[0], axis[-1] = "├", "┤"
     lines = [" " * (pad - margin) + "".join(head).rstrip(), " " * pad + "".join(axis)]
     ref_label, ref = items[0][0], items[0][1]
-    for i, (label, value, _, text) in enumerate(items):
+    for i, (_, value, _, _) in enumerate(items):
+        if value == 0:
+            continue
         c = col(value)
-        row = f"{label:<{lab_w}}  {text:>{val_w}}  " + " " * (margin + c) + "●"
-        if i > 0:
-            row += " " * (span - c + 2) + ratio_text(ref_label, ref, value)
-        lines.append(row.rstrip())
-    return "\n".join(lines)
+        rows[i] += " " * (2 + margin + c) + "●"
+        if i > 0 and ref > 0:
+            rows[i] += " " * (span - c + 2) + ratio_text(ref_label, ref, value).rstrip()
+    return "\n".join(lines + rows)
 
 
 def main():
