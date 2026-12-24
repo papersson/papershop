@@ -1,0 +1,8 @@
+{
+  "name": "requirements-engineering",
+  "version": "0.1.0",
+  "description": "Find out what a project's stakeholders want and what a solution must satisfy, in the established vocabulary of requirements engineering. Works on new and existing projects, from a brief, code, docs, notes or interviews. Returns one short page to correct, with a counterexample and the next question to ask, then carries what was agreed into later work. A compact course loads with the skill.",
+  "author": {
+    "name": "Patrik Persson"
+  }
+}

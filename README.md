@@ -18,6 +18,7 @@ A small Claude Code plugin marketplace.
 | [`apply-jobs`](./apply-jobs) | Set up and run a local-first job search on Windows, macOS, or Linux: OS- and harness-aware preflight with browser auto-setup, three frontier LaTeX CV variations with portrait support and ATS checks, proactive market and role advice, curated job shortlisting, human-in-the-loop ATS form filling behind a pre-submit checkout card, and an application ledger for instant recall when companies reply weeks later. |
 | [`ui`](./ui) | Design, build, and verify new UI/UX work across web apps, operational tools, mobile views, and standalone pages. Starts from the domain's primary artifact and direct causal controls rather than generic dashboards, strips artificial truncation, redundant copy, and dead controls, and checks rendered desktop, mobile, and dark states with a standard-library browser script. |
 | [`digital-textbook`](./digital-textbook) | Turn a subject and trusted sources into a digital book that teaches it from first principles and is a pleasure to read. It finds the chain of problems that leads to the subject, writes around an example that develops, draws the figures, and sets it as one offline HTML file with contents, look-ups, notes and a saved place. It can also set a text you already like without changing its words. |
+| [`requirements-engineering`](./requirements-engineering/skills/requirements-engineering/SKILL.md) | Find out what a project's stakeholders want and what a solution must satisfy, in the field's established vocabulary. Works on a new project or an existing one, from a brief, code, docs, notes or interview transcripts. Returns one page of at most 400 words to correct: the goal, a counterexample, numbered corrections and the next step. What you agree on is then carried into later work. A compact course on requirements engineering is part of the skill and loads with it. |
 
 ## Install
 
@@ -44,13 +45,14 @@ claude plugin install dare@papershop
 claude plugin install apply-jobs@papershop
 claude plugin install ui@papershop
 claude plugin install digital-textbook@papershop
+claude plugin install requirements-engineering@papershop
 ```
 
 `worklog` also ships a Nix flake (it has a Python engine to build); see
 [`worklog/README.md`](./worklog/README.md) for the flake input and home-manager
 wiring. `prose` is pure Markdown — no build, install via the
 plugin command above. `present-your-work` is Markdown, standard-library Python scripts, and one JavaScript and one CSS
-file for its pages, with nothing to build; its page checks drive an installed Chrome or Chromium. `elicit` and `correctness` are pure Markdown; `dare` uses Markdown and two standard-library Python scripts. The audit uses Git and its optional timing check uses Bash. `polish-ui` is Markdown and JSON, with no build step; it uses the target project's preview tools. `ui` is Markdown and one standard-library Python script that drives an installed Chrome or Chromium. `walk-me-through` is Markdown, one JavaScript and one CSS file, and standard-library Python scripts that drive an installed Chrome or Chromium. `studio` runs through its own `bin/studio`, which loads its own flake (see
+file for its pages, with nothing to build; its page checks drive an installed Chrome or Chromium. `elicit`, `correctness` and `requirements-engineering` are pure Markdown; `dare` uses Markdown and two standard-library Python scripts. The audit uses Git and its optional timing check uses Bash. `polish-ui` is Markdown and JSON, with no build step; it uses the target project's preview tools. `ui` is Markdown and one standard-library Python script that drives an installed Chrome or Chromium. `walk-me-through` is Markdown, one JavaScript and one CSS file, and standard-library Python scripts that drive an installed Chrome or Chromium. `studio` runs through its own `bin/studio`, which loads its own flake (see
 [`studio/README.md`](./studio/README.md)). The retired `tutor` plugin's lessons rebuild with the kit
 each one copied; `nix develop .#tutor` still provides that kit's system tools (Manim's cairo and
 pango, espeak-ng, ffmpeg, the IBM Plex fonts).
