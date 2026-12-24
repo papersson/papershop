@@ -81,6 +81,8 @@ edited. Plugin hooks don't run this way: studio's shoot-activity hook only matte
 - Verify visual work with studio's own stills and sheets (`bin/studio still`, `sheets`), which run
   headless on any machine; agent-browser is not installed in cloud sessions.
 - Stage by explicit path and commit only what you changed: other sessions may share this checkout.
+- After pushing, look at the latest finished check on main. If it's failing, say since when, and repair it
+  unless someone already is.
 
 ## Releasing a plugin
 
