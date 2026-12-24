@@ -1,9 +1,11 @@
 """Headless Chromium end-to-end integration tests for Cutroom (desktop + mobile)."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
+import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import tempfile
@@ -86,7 +88,8 @@ def _free_port() -> int:
 @contextmanager
 def _browser_session(chromium: str, url: str, width: int = 1440, height: int = 900):
     debug_port = _free_port()
-    with tempfile.TemporaryDirectory(prefix="cutroom-chrome-") as user_data:
+    # Chrome's helpers can still be writing here when its main process has gone, so a late file is no failure.
+    with tempfile.TemporaryDirectory(prefix="cutroom-chrome-", ignore_cleanup_errors=True) as user_data:
         proc = subprocess.Popen(
             [
                 chromium,
@@ -102,6 +105,7 @@ def _browser_session(chromium: str, url: str, width: int = 1440, height: int = 9
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
         try:
             ws_url = None
@@ -141,6 +145,8 @@ def _browser_session(chromium: str, url: str, width: int = 1440, height: int = 9
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            with suppress(OSError):  # none left
+                os.killpg(proc.pid, signal.SIGKILL)
 
 
 def _wait_for(cdp: CDPClient, js_expr: str, timeout: float = 8.0) -> object:

@@ -205,7 +205,7 @@ def test_a_pool_whose_voice_cannot_start_says_so(monkeypatch):
     env = {**os.environ, "XDG_CACHE_HOME": str(tmp_path), "HF_HOME": str(tmp_path / "hf"), "HF_HUB_OFFLINE": "1"}
     words.HOME.mkdir(parents=True)
     pool = subprocess.Popen([sys.executable, "-m", "film.words"], cwd=words.Path(words.__file__).parents[1], env=env,
-                            preexec_fn=lambda: os.sched_setaffinity(0, {0}))  # one worker
+                            preexec_fn=lambda: os.sched_setaffinity(0, {min(os.sched_getaffinity(0))}))  # one worker
     out = []
     asker = threading.Thread(target=lambda: out.append(pytest.raises(RuntimeError, words._ask, "Hello.")), daemon=True)
     try:
