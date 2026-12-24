@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from film import cast, checked, folder, lint, make, score, sound, story, words, writers
+from film import cast, checked, folder, lint, make, score, sound, story, taste, words, writers
 from film.pictures import frames, stage
 from test_make import ONE_PLAN, TWO_PLAN, chapter_text
 import test_ways
@@ -1691,12 +1691,16 @@ def test_render_chapter_with_voice_change_is_refused(monkeypatch, tmp_path, capf
 # --- Decision 10: without --voice, prompt byte-identical to 3a2289d, fixture pins & sound unchanged -------
 
 def test_without_voice_prompt_byte_identical_and_fixtures_unchanged(monkeypatch, tmp_path, capsys):
-    # 1. Writer's WHOLE chapter prompt is pinned: the voice adds nothing to it (re-pinned 17 Dec 2026, after taste rules 1.9 and 6.5 were sharpened in taste.toml)
+    # 1. The writer's chapter prompt is pinned, all but the taste rules, so the voice adds nothing to it. The rules
+    #    are left out because taste.toml changes on purpose; test_taste checks that they arrive in the prompt.
     plan = story.parse_plan(ONE_PLAN, 1)
     prompts = []
     monkeypatch.setattr(writers, "write", lambda prompt, *a, **k: prompts.append(prompt) or (None, ""))
     writers.chapter(plan, 1, request="tag table")
-    assert hashlib.sha256(prompts[0].encode()).hexdigest() == "c8404101d3e8c0c0c85e3847f5a6ff217a60bc771c95f2df99b39846ac667cf9"
+    rules = taste.for_prompt("chapter")
+    assert prompts[0].count(rules) == 1
+    rest = prompts[0].replace(rules, taste.PLACEHOLDER)
+    assert hashlib.sha256(rest.encode()).hexdigest() == "d01811bf9f624b58c14df09c1e9fc88863d9fcf1dd1c6332df3e8057fb8ac26d"
 
     # 2. Fixture films' pinned frames match suite's existing pins (test_ways.BEFORE)
     for name in ("hash", "closure", "loan"):
