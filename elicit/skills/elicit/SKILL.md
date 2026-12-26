@@ -15,8 +15,14 @@ to continue separately.
 ## Find the difficult judgement
 
 Picture the person using the result. What will they be able to do, feel or understand? Identify
-the requested deliverable, non-negotiable choices, limits and permissions. If a different
-undertaking would serve them better, explain why briefly and still brief the one they asked for.
+the requested deliverable, non-negotiable choices, limits and permissions.
+
+Is this one instance of a larger job? A backlog, a repeat failure or a recurring
+manual correction can be a clue. What would it take to resolve the other cases or
+prevent the next one? If a different undertaking would serve them better, say why
+briefly in the judgement unless they've ruled it out. Keep the brief to the requested
+scope. When they want the whole class addressed, include how to check coverage and
+spot exceptions.
 
 Find the point where competent work could look successful and still disappoint. Use whichever
 of these probes exposes a consequential decision. Skip probes that add nothing.
