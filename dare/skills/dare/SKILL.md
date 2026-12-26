@@ -1,6 +1,6 @@
 ---
 name: dare
-description: Rethink an engineering problem from first principles, investigate an apparent tool or API limit, or pursue and verify an ambitious improvement. Use for "dare", "think bigger", "what's the best fix if we had infinite time?", "is this really impossible?", moonshots, 10x or 100x targets, major rewrites and ports. Respect requests for advice or investigation only. Skip routine fixes with a known answer.
+description: Rethink an engineering problem from first principles, investigate an apparent tool or API limit, or pursue and verify an ambitious improvement. Use for "dare", "think bigger", "what's the best fix if we had infinite time?", "is this really impossible?", eliminating a whole class of failures, moonshots, 10x or 100x targets, major rewrites and ports. Respect requests for advice or investigation only. Skip routine fixes with a known answer.
 ---
 
 # Dare
@@ -20,6 +20,15 @@ ask the user to select a mode.
   property as cheaply as possible.
 - **“Are we really stuck with this?”** Read [Limits](references/limits.md). Trace the
   claim to the mechanism. Give evidence for the narrowest limit you can defend.
+- **“Why does this keep happening?”** When asked to tackle the whole problem,
+  establish what counts and how much you can see. Trace reports back to distinct
+  incidents. Group them by demonstrated cause. Similar symptoms can hide different
+  faults. For each cause, give a fresh example and its expected result. Check
+  each fix on both the original cases and the new example. Account for every
+  report, including duplicates and unexplained cases. Say what evidence would
+  close each gap. Look for a change that prevents the next incident or catches
+  it early. Propose any extra access or recurring jobs separately unless already
+  authorized.
 - **“How far could we get?”** For a quantitative question use the
   [napkin](references/napkin.md). Check a doubtful premise with Limits. When the user
   only wants the arithmetic, give it directly.
