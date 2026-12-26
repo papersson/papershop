@@ -578,10 +578,7 @@ def test_review_html_ab_vote_and_blinded_director_audit_contract() -> None:
 
 def test_review_browser_ab_vote_and_blinded_director_audit(tmp_path: Path, chromium: str) -> None:
     """Verify A/B cut vote and post-watch-only director audit in live headless Chromium."""
-    import tempfile
-    import time
-    import urllib.request
-    from review_browser import CDPClient, STUB, bundle_server, wait_for
+    from review_browser import STUB, browser_session, bundle_server, wait_for
 
     review.write_page(tmp_path, "Two-cut review", director_audit=True)
     review.write_json(tmp_path / "glossary.json", review.glossary())
@@ -611,57 +608,30 @@ def test_review_browser_ab_vote_and_blinded_director_audit(tmp_path: Path, chrom
             str(tmp_path / name),
         ], check=True)
 
-    with bundle_server(tmp_path) as url, tempfile.TemporaryDirectory() as profile:
-        proc = subprocess.Popen(
-            [
-                chromium, "--headless=new", "--no-sandbox", "--disable-gpu",
-                "--remote-debugging-port=0", f"--user-data-dir={profile}", "about:blank",
-            ],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-        )
-        try:
-            ws_url = ""
-            for _ in range(100):
-                assert proc.stderr is not None
-                line = proc.stderr.readline()
-                if "DevTools listening on " in line:
-                    base = line.split("DevTools listening on ", 1)[1].strip()
-                    host_port = base.removeprefix("ws://").split("/", 1)[0]
-                    pages = json.loads(urllib.request.urlopen(f"http://{host_port}/json/list", timeout=5).read())
-                    ws_url = next(p["webSocketDebuggerUrl"] for p in pages if p.get("type") == "page")
-                    break
-                time.sleep(0.05)
-            assert ws_url
-            client = CDPClient(ws_url)
-            try:
-                client.call("Page.enable")
-                client.call("Runtime.enable")
-                client.call("Log.enable")
-                client.call("Page.addScriptToEvaluateOnNewDocument", {"source": STUB})
-                client.call("Page.navigate", {"url": url})
-                wait_for(client, "document.getElementById('abLabel')?.textContent === 'Compared to cut 1:'")
-                assert client.eval("!document.getElementById('abVote').hidden") is True
-                # Strictly hidden before Done for now (zero anchoring bias)
-                assert client.eval("document.getElementById('audit').hidden") is True
-                assert client.eval("document.querySelectorAll('.audit-item').length") == 0
+    with bundle_server(tmp_path) as url, browser_session(chromium) as client:
+        client.call("Page.enable")
+        client.call("Runtime.enable")
+        client.call("Log.enable")
+        client.call("Page.addScriptToEvaluateOnNewDocument", {"source": STUB})
+        client.call("Page.navigate", {"url": url})
+        wait_for(client, "document.getElementById('abLabel')?.textContent === 'Compared to cut 1:'")
+        assert client.eval("!document.getElementById('abVote').hidden") is True
+        # Strictly hidden before Done for now (zero anchoring bias)
+        assert client.eval("document.getElementById('audit').hidden") is True
+        assert client.eval("document.querySelectorAll('.audit-item').length") == 0
 
-                # Click Better A/B vote
-                client.eval("document.querySelector('[data-ab=\"Better\"]').click()")
-                wait_for(client, "window.reviewDB.read('ab-cut-2')?.text === 'Better'")
-                assert client.eval("document.querySelector('[data-ab=\"Better\"]').getAttribute('aria-pressed')") == "true"
+        # Click Better A/B vote
+        client.eval("document.querySelector('[data-ab=\"Better\"]').click()")
+        wait_for(client, "window.reviewDB.read('ab-cut-2')?.text === 'Better'")
+        assert client.eval("document.querySelector('[data-ab=\"Better\"]').getAttribute('aria-pressed')") == "true"
 
-                # Tap Done for now -> director audit drawer reveals the 2 unmatched notes
-                client.eval("document.getElementById('done').click()")
-                wait_for(client, "!document.getElementById('audit').hidden && document.querySelectorAll('.audit-item').length === 2")
-                client.eval("document.querySelector('.audit-item [data-audit-verdict=\"Real catch\"]').click()")
-                wait_for(client, "window.reviewDB.read('audit-c2-r1-1')?.text === 'Real catch'")
+        # Tap Done for now -> director audit drawer reveals the 2 unmatched notes
+        client.eval("document.getElementById('done').click()")
+        wait_for(client, "!document.getElementById('audit').hidden && document.querySelectorAll('.audit-item').length === 2")
+        client.eval("document.querySelector('.audit-item [data-audit-verdict=\"Real catch\"]').click()")
+        wait_for(client, "window.reviewDB.read('audit-c2-r1-1')?.text === 'Real catch'")
 
-                # Reopen hides audit drawer immediately
-                client.eval("document.getElementById('reopen').click()")
-                wait_for(client, "document.getElementById('audit').hidden")
-                assert client.console_errors == []
-            finally:
-                client.close()
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
+        # Reopen hides audit drawer immediately
+        client.eval("document.getElementById('reopen').click()")
+        wait_for(client, "document.getElementById('audit').hidden")
+        assert client.console_errors == []

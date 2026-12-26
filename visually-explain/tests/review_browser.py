@@ -246,11 +246,10 @@ def wait_for(client, expression):
                          + '\n' + str(client.console_errors))
 
 
-def check(folder: Path, chromium: str) -> None:
-    shots = folder / 'shots'
-    shots.mkdir(exist_ok=True)
-    with bundle_server(folder) as url, tempfile.TemporaryDirectory(
-            prefix='film-review-chrome-') as profile:
+@contextmanager
+def browser_session(chromium: str):
+    """Own Chromium, its client and its profile for the same lifetime."""
+    with tempfile.TemporaryDirectory(prefix='film-review-chrome-') as profile:
         log = open(Path(profile) / 'chrome.log', 'w+')
         args = [
             chromium, '--headless=new', '--disable-gpu', '--autoplay-policy=no-user-gesture-required',
@@ -279,6 +278,35 @@ def check(folder: Path, chromium: str) -> None:
             with urllib.request.urlopen(f'http://127.0.0.1:{port}/json') as response:
                 pages = json.load(response)
             client = CDPClient(next(p for p in pages if p['type']=='page')['webSocketDebuggerUrl'])
+            yield client
+        finally:
+            # Orderly shutdown waits for profile writers before TemporaryDirectory removes it.
+            if client:
+                try:
+                    client.call('Browser.close')
+                except (EOFError, OSError):
+                    pass
+                finally:
+                    client.close()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=10)
+            finally:
+                # Also reap any remaining processes in this browser's isolated process group.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                log.close()
+
+
+def check(folder: Path, chromium: str) -> None:
+    shots = folder / 'shots'
+    shots.mkdir(exist_ok=True)
+    with bundle_server(folder) as url:
+        with browser_session(chromium) as client:
             client.call('Runtime.enable')
             client.call('Page.enable')
             client.call('Emulation.setDeviceMetricsOverride', {
@@ -517,27 +545,6 @@ def check(folder: Path, chromium: str) -> None:
             print('passed browser: HTTP assets, two taps, retry, reload, one subscription, '
                   'overlapping saves, failed-save reload, range reload, snapshots, null db, 10s timeout, '
                   'candidates, playing/paused 390/1440 layouts')
-        finally:
-            # Orderly shutdown waits for profile writers before TemporaryDirectory removes it.
-            if client:
-                try:
-                    client.call('Browser.close')
-                except (EOFError, OSError):
-                    pass
-                finally:
-                    client.close()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=10)
-            finally:
-                # Also reap any remaining processes in this browser's isolated process group.
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                log.close()
 
 
 

@@ -483,42 +483,31 @@ def test_per_film_hook_and_sse_live_events(tmp_path: Path) -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{port}"
 
-    events_seen: list[str] = []
-
-    def _listen_sse() -> None:
-        try:
-            with urllib.request.urlopen(f"{base}/api/events", timeout=5) as resp:
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if line.startswith("data:"):
-                        events_seen.append(line)
-                        break
-        except Exception:
-            pass
-
     try:
-        sse_thread = threading.Thread(target=_listen_sse, daemon=True)
-        sse_thread.start()
-        time.sleep(0.15)
+        # The server sends this comment after it has subscribed this connection.
+        with urllib.request.urlopen(f"{base}/api/events", timeout=5) as events:
+            assert events.readline() == b": connected\n"
+            code, res = _http_json(
+                f"{base}/api/films/live-film/status",
+                method="POST",
+                body={"status": "feedback_ready"},
+            )
+            assert code == 200
+            assert res["hook_triggered"] is True
+            data = next(line for line in events if line.startswith(b"data:"))
+            assert "live-film" in json.loads(data.removeprefix(b"data:"))["changed"]
 
-        # Trigger Feedback ready -> should fire per-film hook AND push SSE update event
-        code, res = _http_json(
-            f"{base}/api/films/live-film/status",
-            method="POST",
-            body={"status": "feedback_ready"},
-        )
-        assert code == 200
-        assert res["hook_triggered"] is True
-
-        sse_thread.join(timeout=4.0)
-        assert any("live-film" in ev for ev in events_seen), f"Expected SSE event, got {events_seen}"
-
+        # The command creates the marker before it exits. Cutroom logs the
+        # result only after the subprocess has finished.
+        log = film_dir / "cutroom" / "hook.log"
         deadline = time.monotonic() + 3.0
-        while not marker.is_file() and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            if log.is_file() and "exit=" in log.read_text(encoding="utf-8"):
+                break
             time.sleep(0.05)
-        assert marker.is_file()
+        assert log.is_file()
+        assert "exit=0 " in log.read_text(encoding="utf-8")
         assert marker.read_text(encoding="utf-8") == "live-film"
-        assert (film_dir / "cutroom" / "hook.log").is_file()
 
         # Clear hook via CLI
         assert cutroom.main(["hook", str(film_dir), "--clear"]) == 0
