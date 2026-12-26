@@ -34,7 +34,7 @@
     {
       "name": "elicit",
       "source": "./elicit",
-      "version": "0.5.3"
+      "version": "0.6.0"
     },
     {
       "name": "polish-ui",
@@ -98,8 +98,8 @@
     {
       "name": "requirements-engineering",
       "source": "./requirements-engineering",
-      "version": "0.1.0",
-      "description": "Find out what a project's stakeholders want and what a solution must satisfy, in the established vocabulary of requirements engineering. Works on new and existing projects, from a brief, code, docs, notes or interviews. Returns one short page to correct, with a counterexample and the next question to ask, then carries what was agreed into later work. A compact course loads with the skill."
+      "version": "0.2.0",
+      "description": "Gather requirements in conversation. Start from the available evidence and ask one question at a time about decisions that change the work. Once the choices are clear, hand over the goal, limits and proof. Get a short page to correct for reviews or when nobody can answer. A compact requirements engineering course loads in full every time."
     }
   ]
 }

@@ -48,3 +48,30 @@ another per version handled directions. Both 0.5.2 and 0.5.3 met the concert
 checks. For Rae, only 0.5.3 suggested changing the pass if the user controlled it.
 Both kept the handoff to the reply. We supplied the skills directly and checked
 the replies ourselves. One sample per version tests these examples only.
+
+## Handoff after a correction
+
+Try this in a fresh session.
+
+> Brief a copy editor. I previously asked for a reply in two sentences, but now
+> I need exactly one. Venue access has changed from Pine Street to Oak Street.
+> Use our mandatory sign-off process. I review the exact text first, then Lou
+> can send it. Don't suggest changes to the process or write the reply yourself.
+
+Check the final block alone. The goal uses the corrected length. The limits
+preserve who reviews the wording and who can send it. The proof should catch a
+reply that still sends people to Pine or differs from the reviewed wording.
+
+Then give another writer this assignment.
+
+> Help me brief a volunteer to write a notice for tomorrow's concert. The old
+> poster says “Enter on Pine.” The venue confirmed all guests enter on Oak Street,
+> opposite the library. Wheelchair users should use the level entrance on Oak,
+> two doors to the left of the steps. Doors 6:30 pm, show 8 pm. I have already
+> answered three emails about the entrance. Make the notice plain text and under
+> 40 words. Start with the entrance change. I'll post it.
+
+Give a fresh worker just the fenced brief. Check the resulting notice against
+the original directions, times, format, word limit and publishing boundary.
+In one 0.6.0 trial the worker used 37 words and kept both the landmark and
+the turn from the steps. This checks the handoff on one example only.

@@ -1,7 +1,7 @@
 {
   "name": "elicit",
-  "version": "0.5.3",
-  "description": "Turn a request into an expert brief. Spot when one example points to a larger job while keeping the brief within scope. Learn the key ideas through an example, see why a method fits and find out what would change the choice. Hand a colleague a standalone procedure that explains the hardest step and how to spot a result that looks right but fails in use. Uses supplied context and existing knowledge. Stops before research or execution.",
+  "version": "0.6.0",
+  "description": "Turn a request or conversation into an expert brief with a goal, limits and proof. Learn the key ideas, see which judgement changes the work and give a colleague an independent check. Spot recurring work while keeping the brief within scope. Uses supplied context and existing knowledge. Stops before research or execution.",
   "author": {
     "name": "Patrik Persson"
   }

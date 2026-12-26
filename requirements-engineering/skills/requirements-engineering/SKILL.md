@@ -1,12 +1,10 @@
 ---
 name: requirements-engineering
 description: >
-  Do the requirements engineering for a project, in the established vocabulary of the field. Works on a new
-  project or an existing one, from whatever there is: a conversation, a brief, a codebase, docs, AI
-  transcripts, or notes and transcripts of an interview. Returns one short page to correct, then keeps what
-  was agreed and carries it into later work. Use for "what are the requirements", "what does the client
-  actually want", "are we building the right thing", "write down what we've decided", or before planning
-  something new. Not for writing code, a technical design or a test plan.
+  Gather requirements before planning work. Check available evidence, interview the user one decision at
+  a time, then hand over the goal, limits and proof. Also review existing requirements or summarize
+  interview notes. Use for "interview me before we start", "what does the client actually want",
+  "are we building the right thing" or "write down what we've decided". Stops at the requirements.
 ---
 
 # Requirements engineering
@@ -26,17 +24,54 @@ coin a term. If the field has one that isn't listed, use it and define it.
 Watch the project's ordinary words too, such as done, empty, approved or polished. People ask about jargon, and
 nobody asks about "done". When a word has two meanings that lead to different results, show a case.
 
-## Evidence
+## Before asking
+
+Read the relevant brief, decisions, code, tests, documents or interview notes you have permission to use.
+Follow one real example through the current process. What can you settle from the evidence? What could still
+go wrong for the person using the result even if everything worked as specified?
 
 - Code, tests and generated docs show a design. They don't show what anyone wanted.
 - Transcripts and notes mix what a stakeholder said with what an agent or the note-taker added. An agent's proposal
   isn't a requirement until someone with the authority to decide has agreed to it, and an agent's summary is
   second-hand.
 - What someone did last time is better evidence than what they say they'd like.
-- If nothing is in the person's own words, say so at the top. The goal is then your guess and the first thing for them
-  to correct.
+- When you lack the stakeholder's own account, identify whose interpretation you have. Treat an inferred goal
+  as a guess.
 
-## The page
+## Interview
+
+If asked for a review, use the correction page below. If the decisions are settled, go straight to the
+handoff. If nobody can answer an open decision or the user wants no questions, use the correction page
+to show what is known and what depends on that decision. Honour any requested format.
+
+Otherwise ask **one question and wait**. Start with the unknown that changes the most downstream work.
+Show a concrete case where two reasonable readings lead to different results. Give your best reading
+and a short reason, leaving room for a different answer. If you need to understand what happened,
+ask about the last real incident before suggesting an explanation. Make the question easy to answer aloud.
+
+For example, a club's grant depends on attendance. The organiser asks for a headcount. “If twelve people
+book and nine arrive, should the report say twelve or nine? I'd count the nine arrivals because that's
+what the grant covers.” If they need a count for setting out chairs instead, drop the check-in questions.
+
+After each answer, update what you know. Drop settled questions and branches the answer ruled out.
+Ask again only if the answer would change the outcome, a real constraint or how to tell it works.
+Leave routine implementation choices to the builder. Stop before planning or building while the decision
+is open. Never count silence or a recommendation as agreement.
+
+## Handoff
+
+Give a short brief someone can use without the conversation. Preserve the user's words for settled terms.
+Use these three headings unless the user requested a different format.
+
+- **Goal**. Who needs what outcome, and why? Distinguish it from a suggested way of getting there.
+- **Limits**. What must remain true? Carry forward agreed scope, constraints, permissions and required steps.
+- **Proof**. What could someone compare with independent evidence to tell whether it worked in use?
+  Include a case where an easier check could pass while the person still loses out.
+
+Attribute consequential decisions and separate remaining assumptions from agreements. If a brief already
+exists, update it once. Skip a second round of confirmation when nothing material is open.
+
+## Correction page
 
 At most 400 words, for someone reading on a phone. If it doesn't fit, cut the smaller corrections first. Open with
 what could change the plan, which may be that nothing new should be built. Then:
@@ -59,13 +94,13 @@ build or rewrite anything from it.
 
 ## Afterwards
 
-- Update the page with what was agreed, by whom and why. Words whose meaning was settled become the project's
-  **glossary**. If other documents disagree with the page, offer to fix them.
+- Update the brief or page with what was agreed, by whom and why. Words whose meaning was settled become the project's
+  **glossary**. If other documents disagree with it, offer to fix them.
 - Quote the requirements and glossary entries that matter, in the agreed words, in every later brief to a person
   or an agent. This is where they usually get lost.
 - When work comes back, verify it against its specification, then validate it: take the counterexample through
   again in real use.
-- When an agreement changes, change the page first, then whatever depends on it.
+- When an agreement changes, change the brief or page first, then whatever depends on it.
 
 ---
 

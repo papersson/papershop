@@ -1,6 +1,6 @@
 ---
 name: elicit
-description: Rewrite a request as a self-contained expert brief before work begins. Teach the key ideas, explain which method fits and what would change that choice, then give a fresh practitioner a procedure and independent checks. Use when asked to elicit, deepen or improve a prompt. Stops at the brief.
+description: Rewrite a request as a self-contained expert brief with a goal, limits and proof. Teach the key ideas, explain the hard judgement and give a fresh practitioner an independent check. Use when asked to elicit, deepen or improve a prompt or turn a conversation into a brief. Stops at the brief.
 ---
 
 # Elicit
@@ -58,7 +58,7 @@ Distinguish what the user supplied from your inferences. For a missing fact that
 method, give the next practitioner the cheapest reliable way to find it and spell out how to
 proceed under each plausible result. If it stays unknowable, bound the conclusion.
 
-Separate a choice of technique from a change of goal. Choose the technique yourself. If the
+Separate a choice of technique from a change of goal. Leave routine methods open. If the
 user's criteria leave the outcome dependent on an unknown, put the conditional answer first
 in the instructions. Say when each option wins and what would settle it. Do not invent a
 preference to force a winner, even as a suggested fallback. Apply any decision rule the user
@@ -86,9 +86,14 @@ insight. Use roles or practitioners you know well. Never imply consultation. Kee
 example and any trade-off visible. Omit the catalogue of discarded ideas.
 
 **Brief.** End with a single fenced block in the user's voice. Write in full sentences for a
-capable colleague who receives only this block and the named inputs. Start with the user's
-request. Reuse precise wording. Preserve the facts, constraints, permissions, intended effect,
-interfaces and output format. Leave a sound procedure intact.
+capable colleague who receives only this block and the named inputs. Organize it under
+**Goal**, **Limits** and **Proof** unless the user specifies another format. If the conversation
+already settled these, carry them forward once, including corrections.
+
+Start the goal with the request. What should the recipient be able to do or experience?
+In the limits, preserve the facts, constraints, permissions, interfaces and output format.
+Keep a required procedure intact and distinguish it from suggested techniques. Omit
+empty sections. A short request can express all three in a few lines.
 
 If only the colleague can see a source, put the decision it controls in the block.
 Have them establish the starting state, applicable rules and exceptions there first.
@@ -109,7 +114,7 @@ reach. If two things must be compared, give the worker a way to line them up so 
 audience can check the relationship without remembering one while inspecting the other.
 A private check by the maker cannot do this for them. Skip this step for a bare result.
 
-Finish with an independent check against the user's goal using the original evidence.
+For proof, finish with an independent check against the user's goal using the original evidence.
 Could a wrong assumption fool both method and check? If so, change the check. Name the
 failure it catches. Make exceptional quality recognizable. Mark checks needing extra
 resources as optional unless required. Keep private checks out of the deliverable unless
