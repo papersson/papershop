@@ -12,12 +12,22 @@ leave alone**. When several protect the same passage, defend it in every later e
 | First reader | the text in order, and who it's for | Stop at the first sentence you couldn't follow or didn't care about. Then go on and find the others. Where did you want to skip? Could you see each next question coming? |
 | Checker | the text and the sources, not your notes | Work out every number, rule and figure again from the sources and the rules in the text. What is wrong, unsupported or stronger than its source? Is each statement true where it stands, with only the rules given so far? What did the sources leave open that the text papers over? |
 | Someone from the field | the text only, not your list | Which words would you not find in the literature, or find used differently? Which ideas have an established name that the text never gives? Where do the story's words and the field's words get confused? Look up what you're unsure of. |
-| Figure reader | the text with a picture of each figure in its place. For a question, one picture before choosing and one after | Read in order. At each figure, say in a few seconds what it shows and what you'd do. For a question, write down your answer before opening the second picture. Which idea did you take from it? What in it is wrong, disagrees with the text, was given away just above, or had to be puzzled over? Would you miss it? |
+| Figure reader | the working book, or pictures of each figure in its passage before and after a choice | Read in order. Say what each figure shows and what you'd do. Write down your answer before revealing the result. What did you have to puzzle over? Would you miss the figure? |
 | Editor | the text only | What would nobody miss? Where does the voice slip into a formula? |
 | Newcomer to a case | the text, then a new problem in a different setting | Solve it, showing which idea you used. |
 
-Don't skip the figure reader because you've looked at the figures yourself. In the ferry and train course that reader found something wrong in most
-of fifteen figures their maker had been over several times. Show the corrected ones to someone new, or say that nobody has seen them.
+Give the figure reader the page as someone would see it, including the next visible lines. Stop
+before the answer. What do you already know, which mark told you and what are you guessing?
+Read the alternative text. Count the objects and compare the same scene elsewhere. A ferry ramp
+was hinged to the boat in one drawing and to the quay in another.
+
+In the working book try the first action by touch and by keyboard. Then try the smallest neighbouring
+target. Does the right thing change? Can you still see the choice and its consequence together?
+Show corrections to someone new, or say who has seen them.
+
+If the author supplied a quality reference, compare an ordinary passage and a difficult one from
+each book. Where does one let you work something out that the other simply reports? Name a passage
+you'd protect in the revision. Leave the first reader's unprompted pass independent of this comparison.
 
 For the newcomer, use the problem and answer you put aside in step 1. A good one catches a person who
 remembers the words but missed the idea. Give the same problem to a reader who hasn't seen the

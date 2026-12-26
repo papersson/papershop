@@ -17,12 +17,18 @@ an argument leans on something said chapters ago.
 The reader already has a contents list whose line follows the page, look-ups, notes, a saved place, type
 settings, dark mode and print. With scripts off, the page is the whole book in order.
 
+`--browser` needs Playwright and Chromium. It checks the width where the contents first stay
+open, looks for overlapping figure boxes and, on a long enough page, tries returning to a saved
+paragraph after a reload. Look at any overlap in context. A bounding box can't tell you where
+the ink is. The structural checks expect the markup of this reader. When working on a book
+with its own reader, keep its tests for navigation, exercises and notes.
+
 ## When you revise
 
 Ids are permanent, because notes and saved places hang on them. Edit the chapter files and keep each id with its thought. If a passage now says
 the opposite, remove its id and let it get a new one.
 
-Before replacing a copy that somebody has been reading, keep the old `book.html` and run `check.py BOOK_DIR --since OLD.html`. It lists the passages
+Before replacing a copy that somebody has been reading, keep the old `book.html` and run `scripts/check.py BOOK_DIR --since OLD.html`. It lists the passages
 that are gone. Where another passage took over the thought, put `<span id="the-old-id" data-moved></span>` at its start. Old notes,
 links and the saved place then lead there. A note whose passage has no successor stays in the list with its quotation. Keep the file's name and
 place too, since browsers may tie notes to them.
@@ -48,6 +54,18 @@ what would be lost without it.
 
 Then look at it. Take screenshots of the opening, a page of plain text, each figure, the contents and a look-up,
 at phone and desktop size, light and dark. Print it to a file as well, and look at the figures there. Read a few pages in it.
+
+## Where a picture meets the words
+
+When a gesture leads the eye down a page, let the lines beside it follow its shape. A floated image
+with CSS `shape-outside` can do this. Start with transparent edges and look at them against both
+colours of the reader's paper. Embed the image in the offline file and give it a width and height
+so the lines have somewhere to go before the picture loads.
+
+Check the whole passage where the margin changes. Open the contents and a look-up, enlarge the
+type and try widths on either side of the change. Look at the actual ink of the first capital,
+quotation marks and list numbers. If a sentence between two people becomes a stack of short
+lines on a phone, let it sit above them. Read in document order with the layout removed too.
 
 ## When the text is someone else's
 

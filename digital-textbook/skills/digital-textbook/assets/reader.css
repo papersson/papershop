@@ -110,7 +110,9 @@ summary{font:600 .9em/1.4 var(--tools);color:var(--spot);cursor:pointer;min-heig
 .js #outline section:not(.open) ol ol{display:none}
 .js #outline{position:fixed;z-index:6;inset:var(--bar) auto 0 0;margin:0;width:min(21rem,100vw);max-width:none;padding:.6rem 1.4rem 2rem 2.4rem;background:var(--page);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .js #outline:not(.shown){display:none}
-@media(min-width:76rem){.js #outline{left:max(0px,calc((100vw - 100rem)/2));width:min(21rem,calc((100vw - var(--measure))/2 - 1.5rem))}}
+/* At the width where contents first stay open, leave room for the figure
+   margin and the lip of a frame that projects beyond it. */
+@media(min-width:76rem){.js #outline{left:max(0px,calc((100vw - 100rem)/2));width:min(21rem,calc((100vw - var(--measure))/2 - 2.75rem))}}
 @media(max-width:75.99rem){.js #outline{background:var(--raised);border-right:1px solid var(--rule)}#outline a{min-height:44px;align-items:center}}
 
 /* Looking something up, keeping a passage, settings */

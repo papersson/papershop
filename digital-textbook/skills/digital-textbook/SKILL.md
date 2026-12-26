@@ -4,7 +4,7 @@ description: >
   Turn a subject and trusted sources into a digital book that teaches it from first principles and is a
   pleasure to read, as one HTML file that works offline. Finds the chain of problems that leads to the
   subject, writes the chapters around an example that develops, draws the figures and sets it all in a
-  reader with contents, look-ups, notes and a saved place. Also sets an existing text the author likes
+  reader with contents, look-ups, notes and a saved place. Also sets and illustrates an existing book
   without changing its words. Use for "write a primer", "make a course on X", "teach me X as a book",
   "turn these notes into a textbook", "make this essay a beautiful digital book". Not for researching
   the subject, a single click-through explanation, slides, a film, reference docs or a style edit.
@@ -34,6 +34,10 @@ order is the problem, say so once and show the opening you'd try.
 
 If you can't tell which one they want, ask before changing a word.
 
+If the author gives you a book they admire, read its opening and a difficult stretch before choosing
+your example. What could the reader work out for themselves there? Give them that opportunity in the
+new subject. Let the people, places and look come from this book.
+
 ## Steps
 
 1. **Ground.** Write down who reads it, what they already know, and one thing they should be able to do
@@ -43,22 +47,25 @@ If you can't tell which one they want, ask before changing a word.
    or disagree, record it and tell the author. Don't fill the hole from memory without saying so.
    In the same file, list the field's own words for every idea the book will teach (*The field's own words* in
    `references/chain.md`).
-2. **Chain.** Read `references/chain.md`. Find the starting point, the steps and the example, and write
-   them on one screen with the first two paragraphs of the book. Show the author. This is the cheapest
-   moment to learn that the book starts in the wrong place. If nobody is there to answer, continue and
-   say which choice you'd want checked.
-3. **Write.** Read `references/writing.md`. Write in order, in one voice, in one context, planning each
-   figure with the paragraph beside it (`references/figures.md`). When you know what the next paragraph
-   must not give away, you can put the question in the right place.
-4. **Set.** Read `references/reader.md`. `scripts/build.py` puts the chapters into the reader. Give the book
-   its own look, taken from its subject.
+2. **Chain.** Read `references/chain.md`. Fit the starting point, the steps and the example on one
+   screen to check the order. For the first reading, take steps 3 and 4 through the opening and the
+   first short chapter. Include the first place the reader has to work something out.
+3. **Write.** Read `references/writing.md`. Write in order, in one voice, in one context. Plan each
+   figure with the paragraph beside it. Decide where to ask a question before writing the sentence
+   that gives the answer away.
+4. **Set.** Read `references/reader.md` and, for illustrations or figures, `references/figures.md`.
+   Build the first reading with `scripts/build.py`. For an existing book choose a representative
+   passage. Include the drawing or interaction that helps the reader over the difficult step.
+   Show it in the actual reader before carrying the approach through the book. Ask where they'd
+   stop reading. If they've already chosen a sample, use it. If working unattended, continue and
+   say which judgement still needs a reader.
 5. **Review.** Read `references/review.md`. Fresh readers who haven't seen your reasoning find where they got
    lost, recompute the facts, look for words the field doesn't use, say what each figure told them, and try the idea on a new problem. Fix what they
    find. If the words are yours, make the book shorter (the end of `references/writing.md`). Then read the whole
    of it once more from the first line.
 
-A short piece can be one chapter whose sections are the steps of the chain. A very short one may only need
-the first section of this file. Skip the figures when the words already do it.
+A short piece can be one chapter whose sections are the steps of the chain. The first reading can
+then be one section. Some passages are best left to the words alone.
 
 ## What to hand over
 

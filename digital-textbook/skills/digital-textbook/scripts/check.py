@@ -2,8 +2,8 @@
 """Check a built book. Python 3.9+. The browser checks also need Playwright, and say so when it is missing.
 
   check.py BOOK_DIR            faults first (exit 1), then observations to judge for yourself
-  check.py BOOK_DIR --browser  also open it at phone and desktop sizes, with and without scripts, with type twice the
-                               size and as it prints, and answer every question in a figure
+  check.py BOOK_DIR --browser  also test the layout, returning to a saved passage, questions, print,
+                               enlarged type and reading without scripts
   check.py BOOK_DIR --since OLD.html
                                also list the passages of an earlier book.html that are gone, since notes may hang on them
 """
@@ -13,6 +13,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 VOID = {"br", "img", "hr", "input", "meta", "link", "source", "wbr", "col", "area", "base", "embed", "track"}
+PASSAGES = {"p", "h1", "h2", "h3", "li", "figure", "summary", "blockquote"}
 
 
 class Book(HTMLParser):
@@ -22,6 +23,7 @@ class Book(HTMLParser):
         self.stack, self.ids, self.links, self.remote = [], [], [], []
         self.words, self.terms, self.paragraphs, self.figures = [], [], [], []
         self.asks, self.dead = [], []
+        self.anchors, self.passages = set(), {}
         self.chapter = self.block = None
 
     def within(self, name):
@@ -34,6 +36,10 @@ class Book(HTMLParser):
         a = dict(attrs)
         if "id" in a:
             self.ids.append(a["id"])
+            if self.inside("main"):
+                self.anchors.add(a["id"])
+                if tag in PASSAGES or "data-moved" in a:
+                    self.passages[a["id"]] = []
         if tag == "a" and a.get("href", "").startswith("#"):
             self.links.append(a["href"][1:])
         for name in ("src", "poster") + (("href",) if tag == "link" else ()):
@@ -79,6 +85,10 @@ class Book(HTMLParser):
     def handle_data(self, data):
         if not self.inside("main") or self.inside("script", "style", "svg"):
             return
+        for _, attrs in self.stack:
+            excerpt = self.passages.get(attrs.get("id"))
+            if excerpt is not None and len(excerpt) < 12:
+                excerpt.extend(data.split()[:12 - len(excerpt)])
         if self.inside("dfn") and not self.terms[-1][3]:
             self.terms[-1][0] += data
         if self.inside("p") and self.paragraphs:
@@ -140,18 +150,91 @@ def check(page):
 
 def gone(old, new):
     """Passages of an earlier book.html whose ids lead nowhere in the new one."""
-    body = old[old.index("<main"):]
-    found = re.findall(r'<(p|h1|h2|h3|li|figure|summary|blockquote)\b[^>]*\bid="([^"]+)"[^>]*>(.*?)</\1>', body, re.S)
-    now = set(re.findall(r'\bid="([^"]+)"', new))
+    # A paragraph inside a figure can have its own saved note. An id in
+    # the reader's toolbar cannot stand in for one in the book.
+    before, after = Book(), Book()
+    before.feed(old)
+    after.feed(new)
     lines = []
-    for _, i, inner in found:
-        if i not in now:
-            words = " ".join(re.sub(r"<(svg|style)\b.*?</\1>|<[^>]+>", " ", inner, flags=re.S).split()[:12])
+    for i, excerpt in before.passages.items():
+        if i not in after.anchors:
+            words = " ".join(excerpt)
             lines.append(f'{i} is gone: "{words}...". If another passage took over, put <span id="{i}" data-moved></span> at its start')
     return lines
 
 
 SHOWN = "s=>[...document.querySelectorAll(s)].filter(e=>!e.closest('details:not([open])')).map(e=>e.checkVisibility())"
+
+
+# Compare visible outer figures in reading order. Illustrations floating in
+# paragraphs can intentionally share a bounding box with the text.
+LAYOUT = """async () => {
+    await document.fonts.ready;
+    const issues = [], root = document.documentElement;
+    const excess = root.scrollWidth - root.clientWidth;
+    if (excess > 0) issues.push('the page scrolls ' + excess + ' px sideways');
+    const nav = document.querySelector('#outline');
+    const pinned = nav?.checkVisibility() && matchMedia('(min-width:76rem)').matches;
+    if (pinned && nav.scrollWidth > nav.clientWidth + 1)
+        issues.push('the contents scroll sideways');
+    const edge = pinned ? nav.getBoundingClientRect().right : 0;
+    let last;
+    for (const el of document.querySelectorAll('main figure, main img')) {
+        if (el.parentElement.closest('figure') || !el.checkVisibility()) continue;
+        const box = el.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        const name = el.id || el.closest('[id]')?.id || el.tagName;
+        if (pinned && box.left < edge - 1)
+            issues.push(name + ' extends behind the contents');
+        if (el.tagName !== 'FIGURE') continue;
+        if (box.left < -1) issues.push(name + ' extends off the left edge');
+        if (last && Math.min(last.right, box.right) > Math.max(last.left, box.left) + 1 &&
+                    Math.min(last.bottom, box.bottom) > Math.max(last.top, box.top) + 1)
+            issues.push('figure boxes overlap: ' + last.name + ' and ' + name);
+        last = {name, ...box.toJSON()};
+    }
+    return issues;
+}"""
+
+
+def check_return(tab):
+    """Leave a passage in view, reload and follow the reader's own link back."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    # Use a paragraph in normal flow, far enough from either end to scroll
+    # to the top. Short books may have no such paragraph.
+    target = tab.evaluate("""() => {
+        const root = document.documentElement;
+        if (!root.dataset.book) return null;
+        const bar = document.querySelector('.bar').getBoundingClientRect().bottom;
+        const places = [...document.querySelectorAll('main > :is(header,section,article) > p[id]')]
+            .filter(p => p.checkVisibility() && p.id !== 'resume')
+            .map(p => ({id:p.id, y:p.getBoundingClientRect().top + scrollY - bar - 4}))
+            .filter(p => p.y > 200 && p.y < root.scrollHeight - innerHeight);
+        if (!places.length) return null;
+        const place = places[Math.floor(places.length / 2)];
+        scrollTo({top:place.y, behavior:'instant'});
+        return place.id;
+    }""")
+    if not target:
+        return []
+    try:
+        tab.wait_for_function("""id => localStorage.getItem('book/' +
+            document.documentElement.dataset.book + '/place') === JSON.stringify(id)""",
+            arg=target, timeout=3000)
+    except PlaywrightTimeout:
+        return [f"the reader didn't save the passage at #{target}"]
+    tab.reload()
+    resume = tab.locator("#resume a")
+    if not resume.is_visible() or resume.get_attribute("href") != "#" + target:
+        return [f"after reloading, the link back to #{target} is missing or points elsewhere"]
+    resume.click()
+    visible = tab.evaluate("""id => {
+        const box = document.getElementById(id).getBoundingClientRect();
+        return box.top >= document.querySelector('.bar').getBoundingClientRect().bottom - 1 &&
+               box.top < innerHeight;
+    }""", target)
+    return [] if visible else [f"returning to #{target} leaves its start out of view"]
 
 
 def browse(path):
@@ -165,7 +248,7 @@ def browse(path):
         own = shutil.which("chromium") or shutil.which("google-chrome")
         browser = p.chromium.launch(**({"executable_path": own} if own else {}))
         for scripts in (True, False):
-            for width, height in ((320, 640), (390, 844), (820, 1100), (1440, 900)):
+            for width, height in ((320, 640), (390, 844), (820, 1100), (1216, 900), (1440, 900)):
                 context = browser.new_context(viewport={"width": width, "height": height}, java_script_enabled=scripts)
                 tab = context.new_page()
                 where = f"{width} px" + ("" if scripts else ", scripts off")
@@ -173,10 +256,13 @@ def browse(path):
                 tab.on("request", lambda r: r.url.startswith("http") and faults.append(f"{where}: asked the network for {r.url}"))
                 tab.goto(path.resolve().as_uri())
                 if scripts:
+                    if width == 390:
+                        faults.extend(check_return(tab))
                     for size in ("", "3"):
-                        wide = tab.evaluate("s=>{s?document.documentElement.dataset.size=s:0;return document.documentElement.scrollWidth-innerWidth}", size)
-                        if wide > 0:
-                            faults.append(f"{where}{', largest type' if size else ''}: the page scrolls {wide} px sideways")
+                        if size:
+                            tab.evaluate("document.documentElement.dataset.size='3'")
+                        label = where + (", largest type" if size else "")
+                        faults.extend(f"{label}: {issue}" for issue in tab.evaluate(LAYOUT))
                     tab.evaluate("delete document.documentElement.dataset.size;document.querySelectorAll('main details').forEach(d=>d.open=true)")
                     if any(tab.evaluate(SHOWN, ".question :is(.why,.sum)")):
                         faults.append(f"{where}: a figure shows its answer before anyone has chosen")
@@ -184,13 +270,11 @@ def browse(path):
                     if not all(tab.evaluate(SHOWN, ".question :is(.option,.why,.sum)")):
                         faults.append(f"{where}: on paper a figure loses its options or its answer")
                     tab.emulate_media(media="screen")
-                    for ask in tab.locator(".question").all():
+                    for ask in tab.locator("main figure .question").all():
                         ask.locator("button.option").first.click()
                     if not all(tab.evaluate(SHOWN, ".question :is(.why,.sum)")):
                         faults.append(f"{where}: choosing doesn't show every outcome")
-                    wide = tab.evaluate("document.documentElement.scrollWidth-innerWidth")
-                    if wide > 0:
-                        faults.append(f"{where}, after answering: the page scrolls {wide} px sideways")
+                    faults.extend(f"{where}, after answering: {issue}" for issue in tab.evaluate(LAYOUT))
                 elif tab.locator("main p").first.is_hidden() or tab.locator("main .live:visible").count():
                     faults.append(f"{where}: the text is hidden, or a control that needs scripts is showing")
                 elif not all(tab.evaluate(SHOWN, ".question :is(.option,.why,.sum)")):
@@ -203,11 +287,9 @@ def browse(path):
             tab = browser.new_page(viewport={"width": width, "height": 800})
             tab.goto(path.resolve().as_uri())
             tab.evaluate("document.querySelectorAll('main details').forEach(d=>d.open=true)")
-            for ask in tab.locator(".question").all():
+            for ask in tab.locator("main figure .question").all():
                 ask.locator("button.option").first.click()
-            wide = tab.evaluate("document.documentElement.scrollWidth-innerWidth")
-            if wide > 0:
-                faults.append(f"{width} px, browser type at 200%: the page scrolls {wide} px sideways")
+            faults.extend(f"{width} px, browser type at 200%: {issue}" for issue in tab.evaluate(LAYOUT))
             tab.close()
         browser.close()
     return [], sorted(set(faults))

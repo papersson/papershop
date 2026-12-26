@@ -90,8 +90,9 @@ example of.
 
 Somebody will wonder whether the subject's name is an established term, who came up with it and when. Find out, and answer it in a note or at the end with a source.
 
-## One screen for the author
+## From the chain to the first reading
 
-Show the starting point, the steps in order with the question each one answers, the example with its failures, and two
-opening paragraphs. If you are torn between two beginnings, show both openings. People find it much easier
-to say which page they'd keep reading than to describe the page they want.
+Write down the starting point, the question each step answers and the failures of the example.
+Use this to spot a missing step. Someone new to the subject can agree to every heading and still
+lose interest on page one. Give them enough of the finished opening to reach a question they can
+answer. If two beginnings are in doubt, let them read both and say where they'd keep going.

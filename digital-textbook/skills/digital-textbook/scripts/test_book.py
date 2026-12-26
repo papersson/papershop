@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """python3 -I test_book.py"""
-import json, sys, tempfile, unittest
+import json, shutil, sys, tempfile, unittest
 sys.dont_write_bytecode = True
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -114,9 +114,61 @@ class Books(unittest.TestCase):
         page = self.page()
         self.assertEqual((check.gone(old, page), check.check(page)[0]), ([], []))
 
+    def test_a_quote_inside_a_figure_keeps_its_own_address(self):
+        old = '<main><figure id="print"><p id="key">The <em>second</em> impression.</p></figure></main>'
+        new = '<nav id="key"></nav><main><figure id="print"><p id="replacement">New.</p></figure></main>'
+        missing = check.gone(old, new)
+        self.assertEqual(len(missing), 1)
+        self.assertIn('key is gone: "The second impression.', missing[0])
+        moved = new.replace(' id="key"', '').replace('New.', '<span id="key" data-moved></span>New.')
+        self.assertEqual(check.gone(old, moved), [])
+        self.assertEqual(len(check.gone(moved, new)), 1)
+
     def test_a_term_used_before_its_definition_is_reported(self):
         self.write(ONE.replace("The sea", "The tide"), TWO)
         self.assertTrue(any('"tide" is used 1 time' in n for n in check.check(self.page())[1]))
+
+
+class Reader(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise unittest.SkipTest("The browser cases need Playwright and Chromium, as for check.py --browser")
+        engine = sync_playwright().start()
+        cls.addClassCleanup(engine.stop)
+        exe = shutil.which("chromium") or shutil.which("google-chrome") or engine.chromium.executable_path
+        if not Path(exe).is_file():
+            raise unittest.SkipTest("The browser cases need Chromium, as for check.py --browser")
+        cls.browser = engine.chromium.launch(executable_path=exe)
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = build.new(Path(tmp.name) / "prints")
+        story = "<p>A print takes two impressions.</p>" * 40
+        for key in ("first", "second"):
+            story += f'<figure id="{key}" class="panel"><figcaption>{key}</figcaption><p>Ink.</p></figure>'
+        (self.dir / "chapters/introduction.html").write_text(ONE.replace("</header>", story + "</header>"))
+        self.page = self.browser.new_page(offline=True, viewport={"width": 1216, "height": 900}, reduced_motion="reduce")
+        self.addCleanup(self.page.close)
+        self.page.goto(build.build(self.dir).as_uri())
+
+    def test_margins_and_neighbouring_figures(self):
+        self.assertTrue(self.page.locator("#outline").is_visible())
+        self.assertEqual(self.page.evaluate(check.LAYOUT), [])
+        self.page.add_style_tag(content="#first{margin-left:-6rem} #second{width:120vw;transform:translateY(-5rem)}")
+        issues = " ".join(self.page.evaluate(check.LAYOUT))
+        for problem in ("behind the contents", "scrolls", "overlap"):
+            self.assertIn(problem, issues)
+
+    def test_return_link_after_reloading(self):
+        self.assertEqual(check.check_return(self.page), [])
+        (self.dir / "figures.js").write_text("document.querySelector('#resume')?.remove();")
+        self.page.goto(build.build(self.dir).as_uri())
+        self.assertIn("link back", " ".join(check.check_return(self.page)))
 
 
 if __name__ == "__main__":

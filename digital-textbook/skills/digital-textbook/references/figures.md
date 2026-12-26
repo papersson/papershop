@@ -7,6 +7,22 @@ book a place to come back to. Know which of the two you're drawing.
 The step that is hardest to follow needs the picture most, and it's usually drawn last or forgotten. If the reader must
 remember who had what from a drawing two screens back, draw it again as it stands now, and crop it to the part that matters.
 
+## Follow something through the book
+
+Look for something that changes hands, changes meaning or goes missing. Find the sentence that
+introduces it. Where could seeing it again let the reader notice a change? In a Christmas draw, once
+Vera has taken the slip bearing Maj's name, nobody else can draw Maj. At the end a child studies a
+slip. We see only the back. She gets to keep her secret.
+
+Try a scene where a gesture, expression or viewpoint matters. Show it beside the words that
+introduce it. For a series, use the approved drawing as a reference so people and objects stay
+recognisable. Use supplied art or draw it yourself. If an image model is available and appropriate,
+try it here, within the author's permissions for sharing references and spending money.
+
+Keep exact values, labels and connections in code. You can draw one slip and let a calculation
+place one copy for every possible draw. Check the facts the picture implies too. A scene showing
+four people with just two presents contradicts a promise that everyone gets one.
+
 ## Show every case, or ask one question
 
 Most figures in the ferry and train course once had something to press or drag. The person it was written for tried them and
@@ -22,7 +38,11 @@ nine became still pictures, five became one question each, one was cut and one s
    bend. Put it on the thing it changes, say in words what to do and what to look for, and have it change one assumption while
    every result stays in view.
 
-Make the still version first, and write down what a control would add. In one study readers preferred
+Make the still version first. What could someone notice after one action? If many cases are worth
+exploring, start with a revealing pair. In the Christmas draw, changing just one name gives the
+person left out a present. Show the overall result even if the reader never touches a slip.
+
+In one study readers preferred
 interactive figures and learned about the same from still ones, so liking a figure is no proof that it teaches
 ([study](https://onlinelibrary.wiley.com/doi/10.1111/test.12324)).
 
@@ -66,9 +86,7 @@ no option works and that's the point. In a book that isn't in English add `data-
 - **Making a guess look measured.** Say in the figure when a value is invented or hypothetical.
 - **Words that could belong to the page.** Labels, results and captions in the same type, size and column as the text
   read like stray paragraphs. Give the figure its own typeface or size, set its words in from its edges, and make it a
-  little wider than the text. `<figure class="panel">` does this with a plain tinted ground. Then give it a frame
-  of the book's own (below). Cover the drawing with your hand.
-  It should still be plain which words are the figure's.
+  little wider than the text. `<figure class="panel">` does this with a plain tinted ground.
 - **Things jumping.** When a control changes something, the figure keeps its size, so the eye can stay on one spot. Don't make a
   chosen label bolder either, since it pushes its neighbours. Answers to a question may open below it.
 - **Every figure with its own habits.** The page has one look for buttons, menus, boxes to tick and sliders. Use them as they come. Use one title size and
@@ -77,8 +95,10 @@ no option works and that's the point. In a book that isn't in English add `data-
 
 ## A frame of the book's own
 
-A figure that readers use, or that has words in it, gets a frame. Every such figure in the book gets the same one. A picture
-that's only there to be looked at can go without.
+Cover the pictures. Can you tell where to act, where the answer appears and where the story resumes?
+If the instructions or results could pass for the next paragraph, give these figures a common frame.
+A timetable with several choices might need a ticket around it. A question under four portraits
+can sit directly on the page if the distinction is already clear.
 
 Take the frame from the setting of the example. List the things in that place which people already use to hold or show
 information, such as what they'd carry, hang up, fill in or look through. Choose the one whose parts match what your figures
@@ -103,7 +123,7 @@ fail.
 - **The whole book, scrolled quickly.** It will be seen in every chapter. The lightest line that still says what it is wins.
 - **Dark mode, a phone, and paper.** A warm paper can turn to mud in the dark, so choose that surface separately.
 
-Show the author two or three, applied to the same real figure, before using one throughout. If there's nobody to ask, choose,
+If the frame is in doubt, show two or three on the same real figure. If there's nobody to ask, choose,
 and write down in the plan what you tried and why you chose it. If nothing
 in the setting fits, the plain ground is better than a costume.
 
@@ -125,7 +145,9 @@ pieces of code sharing a wrong assumption will agree, so derive the second from 
 
 ## Make it work for everyone
 
-Inline SVG or HTML in a `<figure>` with a `<figcaption>`. Use the page's own variables (`--text`, `--quiet`,
+Use a `<figure>` with a `<figcaption>` for a diagram or question. A spot illustration can be an
+`<img>` in the passage. Give it alternative text for what the reader needs from it, or `alt=""`
+when the words already convey it. Use the page's own variables (`--text`, `--quiet`,
 `--rule`, `--spot`, `--wash`, `--page`, `--raised`, and `--edge` round anything that can be pressed) so light and dark both work. Look at every drawing in the dark: a
 figure drawn in the accent on a ground of the accent disappears there. Never let colour be the only difference.
 Give a drawing an `aria-label` that says what it shows, or `aria-hidden="true"` if the text beside it already does.
