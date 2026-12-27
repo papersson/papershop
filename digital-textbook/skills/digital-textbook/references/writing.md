@@ -5,6 +5,10 @@ came to be told things clearly, in a good order.
 
 Each move below says what it gives the reader and when it starts to annoy them. None of them is a quota.
 
+Before a difficult passage, read one of [the examples](passages.md) that faces the same difficulty.
+Close it. What might this reader try first? Let them get far enough to see why it works or where it
+breaks. Sometimes that takes a page. Sometimes it takes a well-placed word.
+
 **Say the thing, then what follows from it.** Most paragraphs take one thought from its start to its end and
 run to about four sentences. In the course described in `SKILL.md`, the disliked edition had a middle
 sentence length of 9 words, and a quarter of its sentences were six words or shorter. In the one people
@@ -108,7 +112,7 @@ beautifully about this subject, reread them if you can, and notice what they'd n
 
 - Read it from the first line as someone who knows only what the page has told them. Mark the first sentence
   that uses something not yet explained.
-- Make it shorter (below).
+- Save the draft for [review](review.md). Try the cuts below when you revise it.
 - Look for the habits of machine writing: "not X but Y", three of everything, a colon before a reveal, a last
   line that repeats the paragraph, dashes everywhere. A skill or guide for editing prose helps here. Don't let it
   flatten the voice.
@@ -119,8 +123,9 @@ beautifully about this subject, reread them if you can, and notice what they'd n
 
 ## Make it shorter
 
-Do this as a pass of its own, once the figures are in and the reviewers' faults are fixed. The course people liked still lost a fifth of its
-words this way, from every chapter, and kept all its definitions and every step. Cut whole thoughts. Squeezing words out of sentences
+Try this once the figures are in and the reviewers' faults are fixed, before comparing the two readings.
+The course people liked lost a fifth of its words this way and kept all its definitions and every step.
+Some drafts need more room. Cut whole thoughts. Squeezing words out of sentences
 gives you the clipped style of the first edition. This is what went.
 
 - **What the figure beside it already shows.** The text tells the reader which case to look at and what's odd about it. "Try the

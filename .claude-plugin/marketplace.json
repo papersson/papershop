@@ -92,8 +92,8 @@
     {
       "name": "digital-textbook",
       "source": "./digital-textbook",
-      "version": "0.2.0",
-      "description": "Teach a subject from first principles in one offline HTML book. Try the opening in the actual reader, follow a running example through the illustrations and check what readers can work out. Includes contents, look-ups, notes and a saved place. Can also set and illustrate an existing book without changing its words."
+      "version": "0.3.0",
+      "description": "Teach a subject from first principles in one offline HTML book. Show a working opening, follow an example through the illustrations and review each chapter against passages from published writers. Compare revisions without telling the reader which came first. Includes contents, look-ups, notes and a saved place. Can also set and illustrate an existing book without changing its words."
     },
     {
       "name": "requirements-engineering",

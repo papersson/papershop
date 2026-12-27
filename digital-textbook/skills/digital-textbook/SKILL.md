@@ -34,9 +34,11 @@ order is the problem, say so once and show the opening you'd try.
 
 If you can't tell which one they want, ask before changing a word.
 
-If the author gives you a book they admire, read its opening and a difficult stretch before choosing
-your example. What could the reader work out for themselves there? Give them that opportunity in the
-new subject. Let the people, places and look come from this book.
+**Before writing your own text**, read an opening and a difficult stretch. Start with Andy
+Matuschak and Michael Nielsen's essays in [the reading guide](references/passages.md), or use
+a book the author admires for its writing. A book they trust for the facts may be quite
+different. What could the reader work out for themselves there? Give them that opportunity
+in the new subject. Let the voice, people and look come from this book.
 
 ## Steps
 
@@ -48,7 +50,7 @@ new subject. Let the people, places and look come from this book.
    In the same file, list the field's own words for every idea the book will teach (*The field's own words* in
    `references/chain.md`).
 2. **Chain.** Read `references/chain.md`. Fit the starting point, the steps and the example on one
-   screen to check the order. For the first reading, take steps 3 and 4 through the opening and the
+   screen to check the order. For the first reading, take steps 3 to 5 through the opening and the
    first short chapter. Include the first place the reader has to work something out.
 3. **Write.** Read `references/writing.md`. Write in order, in one voice, in one context. Plan each
    figure with the paragraph beside it. Decide where to ask a question before writing the sentence
@@ -56,13 +58,17 @@ new subject. Let the people, places and look come from this book.
 4. **Set.** Read `references/reader.md` and, for illustrations or figures, `references/figures.md`.
    Build the first reading with `scripts/build.py`. For an existing book choose a representative
    passage. Include the drawing or interaction that helps the reader over the difficult step.
-   Show it in the actual reader before carrying the approach through the book. Ask where they'd
-   stop reading. If they've already chosen a sample, use it. If working unattended, continue and
-   say which judgement still needs a reader.
-5. **Review.** Read `references/review.md`. Fresh readers who haven't seen your reasoning find where they got
-   lost, recompute the facts, look for words the field doesn't use, say what each figure told them, and try the idea on a new problem. Fix what they
-   find. If the words are yours, make the book shorter (the end of `references/writing.md`). Then read the whole
-   of it once more from the first line.
+   If they've already chosen a sample, use it.
+5. **Review.** Follow [the review](references/review.md) on the first reading and each chapter
+   as you lay it out. Get an unprompted reading and compare passages doing the same job.
+   When you revise, have someone new read both versions without knowing which is which. For supplied prose
+   keep the words intact and review the setting. Check the facts, the field's terms and the
+   figures independently. Once the book is together, read from the beginning and try the new
+   case from step 1.
+
+Show the reviewed sample in the actual reader before carrying the approach through the book.
+Ask where they'd stop reading. If working unattended, continue and say which judgement still
+needs a reader.
 
 A short piece can be one chapter whose sections are the steps of the chain. The first reading can
 then be one section. Some passages are best left to the words alone.
