@@ -62,7 +62,7 @@ the host directly.
 | --- | --- | --- |
 | Come back after a break | Lead with the goal, the latest meaningful change and any decision still open. Keep the evidence one step away. | Without reading the history, can you tell what needs you and what can proceed? |
 | Scan and act repeatedly | Aligned rows, quiet navigation, a clear selection and actions in predictable locations. Keep the worklist visible when useful. | Can you spot the exception, act, then find the next one without starting over? |
-| Compare | Put alternatives on the same baseline, crop, units or time scale. Line up differences and keep the reference still. | Can you see what changed without remembering the previous tab? |
+| Compare | Open on the comparison when that is the task. Match baseline, crop, units or time scale. Line up differences and keep the reference still. | Can you see what changed without remembering the previous tab? |
 | Adjust or explore | Give the image, trace, map or timeline room. Put a handle and its reading at the point of change. A large live value works when that value is the answer. | Move to both limits. Does the effect remain visible around the pointer or thumb? |
 | Enter, edit or confirm | Keep labels, input and consequence together. Put recovery beside the field. Show scope and cost before commitment. | Can you correct one error without losing other work? |
 | Read, discover or decide to buy | Let the story, imagery or product demonstration lead. Give prose a comfortable measure and each section a fresh piece of evidence. | Is the subject recognizable in the first view? Does the next view earn the scroll? |
@@ -141,7 +141,8 @@ Figma's [original tips](references/screens/figma-before.png) with the
   and let them wrap. Never clip a price, difference, primary question or tradeoff to fit a box.
   Keep distinguishing parts of long identifiers visible and make full values accessible.
 - Give every apparent control a real effect, destination or explained unavailable state.
-  Remove decorative search boxes, inert tabs and fake menus. Never invent social proof.
+  Remove decorative search boxes, inert tabs and fake menus. Avoid inventing a sign-off step
+  for someone who asked to inspect or annotate. Never invent social proof.
 
 ## Design the second action
 
@@ -163,6 +164,8 @@ Build one complete interaction before repeating the pattern. Try it twice.
 - Design for a full list, one item, no matches, unknown data, pending work and failure where
   relevant. Preserve drafts by item. Keep valid context during refresh, signal stale results
   and make retry safe. Avoid a full-page spinner for a local change.
+  Try an input the product cannot handle. If the main view stops, check that a preview,
+  export or replay cannot silently carry on with the example values.
 - Follow the pointer directly during drag. Provide a tap and keyboard equivalent. Keep frequent
   and keyboard actions instant. Use short motion only to explain where something went or what
   caused a change. Anchor it to the trigger, allow reversal and respect reduced motion.
@@ -186,12 +189,15 @@ Supply fallbacks for missing host tokens. See
    Can someone tell what a control changes before touching it? Does the distinctive detail
    still carry meaning? If the text says “B”, find B in the picture without guessing.
 3. Exercise controls, keyboard and touch paths, awkward content, extremes and recovery.
+   Move the pending item away from the top of a queue. Can you still find it? Opening a
+   record, selecting it and finishing the work may all be different events.
    Compare before, during and after the action. Look for jumping targets, lost selection,
    stale output and a thumb or popover covering the result.
 4. Reopen the most relevant image beside the render. Test the choice you took from it.
    Name the biggest remaining visible gap. Try a focused alternative and compare matched
-   captures at the same size, state and content. Keep a change
-   only if you can point to the benefit without losing clarity or behavior elsewhere.
+   captures at the same size and state. Reuse the exact artwork and data so a better
+   illustration can't win a layout comparison. Keep a change only if you can point to
+   the benefit without losing clarity or behavior elsewhere.
    Recheck a different state. In the handoff, point to one visible result of the comparison
    and any untested behavior. Leave the critique out of the interface.
 

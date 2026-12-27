@@ -73,6 +73,7 @@ Start with the user's complaint. Keep the visual language and behavior they like
    recover their place without starting over? Test a repeated action in both the compact and
    expanded views. Keep required actions reachable without hover and beside long values.
    If the interface says “Saved”, reopen the item to check the change survived.
+   When a choice is invalid, check the preview and any replay for contradictory instructions.
 7. **Color carries meaning.** Keep a consistent hue for the same object or state. Give it
    another cue too. Check that the meaning survives without color.
 8. **Made for the screen it will be seen on.** Do not truncate text or hold it to a narrow column
