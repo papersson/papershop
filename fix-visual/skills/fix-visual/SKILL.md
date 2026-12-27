@@ -1,85 +1,101 @@
 ---
 name: fix-visual
 description: >
-  Fix a page, tool, slide, deck, diagram or film frame the agent made, against the corrections the
-  user keeps making: anything the job does not need, no single place to look, generic boxes instead
-  of the real thing, text where a picture would do, unlabelled things, unclear what to do, colour
-  without meaning, the wrong screen size, and visible defects. Use when the user invokes /fix-visual
-  or says it is cluttered, confusing, generic, "where should I look", "keep it clean". For film
-  pacing, sound and voice-picture sync, use the checks in visually-explain or studio.
+  Repair a page, tool, slide, deck, diagram or film frame. Use for /fix-visual, targeted UI
+  fixes, clutter, unclear labels, generic visuals, clipped content or "where should I look?"
+  Compare the rendered defect with reference images, then check the repaired view in use.
+  Preserve the existing direction. For film pacing, sound and voice-picture sync, use
+  visually-explain or studio.
 ---
 
 # fix-visual
 
-The user invokes this when something you made looks wrong to them. Look at it as they will see it,
-find what they keep objecting to, fix it, and show them the result.
+Fix the named artifact or, by default, the last visual you produced in this session.
+Start with the user's complaint. Keep the visual language and behavior they liked.
 
-## What to fix
+## Compare before changing anything
 
-By default, the last visual thing you produced in this session. If the user names a file, page,
-slide or frame, fix that. If they add a complaint ("too many tabs", "where do I look?"), fix that
-first and then go through the rest.
+1. **Reproduce the complaint.** Capture the actual view at its intended size, including a
+   phone layout when relevant. Save the state where it fails. For a film, inspect stills and
+   play through the change. For an interaction, try the step before and the way back.
+   Match feedback to the version the person saw. Check whether the current version still fails.
+2. **Always open the closest reference below as an image.** Paths are relative to this file.
+   Use an image viewer or render the file locally. Inspect any supplied target and the nearest
+   working example in the host, too. They set the direction. Pick the detail that explains
+   the problem, even if the rest of the picture would be wrong here.
 
-## How
+   | Complaint | Images to open | Question for the original |
+   | --- | --- | --- |
+   | Too busy, too many containers | [Linear sidebar](references/screens/linear-sidebar.png) and [inbox](references/screens/linear-inbox.png) | Which boundary or change in emphasis tells you where you are? |
+   | Unclear controls | Figma [before](references/screens/figma-before.png) and [after](references/screens/figma-after.png) | Can you predict the effect of each control before touching it? |
+   | Tools crowd out the work | [Figma canvas](references/screens/figma-canvas.png) or [Claude artifact](references/screens/claude-artifact.png) | What needs to stay visible while editing? |
+   | Hard to read a chart | Tide Guide [day](references/screens/tide-guide.webp) and [tables](references/screens/tide-tables.webp) | Can you locate one reading and compare it with another? |
+   | A diagram, slide or frame fails to explain | [Moon phases](references/screens/moon-phases.png) | Can you trace one cause to its effect without holding a previous view in memory? |
 
-1. **Look at it rendered, as the user will see it.** Open it at the size they will use: the desktop
-   window, and a phone if it is a page someone will read on one. Take screenshots with
-   `agent-browser` (see `agent-browser --help`). Judge only what you have seen. For a film, look at
-   stills from each scene and at short motion clips around every change.
-2. **List the problems against the checklist below**, each tied to a place ("top bar: three rows of
-   tabs", "slide 4: title, caption and body text at once").
-3. **Fix them in the source**, then render again and compare before and after side by side. Keep a
-   fix only if the after is better at the thing the user asked for.
-4. **Open the result where the user can see it**: `open <path>` on the Mac, or their browser for a
-   served page. Then say in a few lines what you changed and why, by place.
+   The [image guide](references/screens.md) gives sources and limits. For a different medium
+   or problem also inspect a strong example of that specific job. If a file fails, open its
+   credited source or a comparable accessible image within the brief. If you cannot see the
+   pictures or reproduce the defect, state the gap. A caption cannot verify a visual.
+3. **Locate the failure and name what must survive.** For example, the extra frame around
+   every result competes with the selected row. The selection still has to be unmistakable.
+   Use the checklist to catch related problems. Leave unrelated styling alone.
+4. **Make the smallest effective repair in the source.** Compare matched captures side by
+   side with the same content, size, theme and state. Reopen the reference and check the
+   detail you borrowed. Repeat the failing action and check a neighboring state. Keep the
+   change only if it helps without creating a new problem.
+5. **Show the corrected result** in the requested medium or give a direct link. Say where
+   the change helps and what you could verify. Keep design notes off the work itself.
 
-Fix only the problems. Do not take the occasion to restyle what the user has not objected to.
+## What to check
 
-## Checklist, most common first
-
-1. **Nothing the job does not need.** Go through every element that is not the content or a control
-   the task needs, and remove it unless you can say who needs it. The usual offenders are:
-   - keyboard-shortcut labels, counters, status fields, chapter or page numbers;
-   - extra rows of tabs, corner labels, footnotes, notes about the page itself;
-   - duplicated navigation, and annotations that restate what is drawn.
-2. **One place to look.** At each moment, one thing should hold the eye. Reveal things in the order
-   the story needs them rather than laying everything out at the start. Give the thing that matters
-   size, position and contrast; let the rest step back. A slide or frame carries one short line of
-   text at most when the picture does the work.
-3. **Draw the real thing.** Show what an object actually is, not a labelled box: a document as a
-   page of text, a chunk as a piece cut from it, an index as its entries. Draw the step that carries
-   the point: if two rankings are merged, show both rankings and the merge.
-4. **A picture where a picture explains better.** When a concept, a structure or a comparison
-   reaches the viewer as paragraphs, a term list or a table, draw it instead and keep the words for
-   what only words can say.
-5. **Everything shown is named.** Each thing on screen that the viewer must tell apart gets a short
-   label saying what it is, and each number gets its unit. Mark an example as an example.
-6. **Obvious to use.** A page or tool someone will work in says on its first screen, in one line,
-   what to do there. It has a visible control for each action the job needs, including the basic
-   ones (delete, undo, go back). The whole task fits on one page with nothing to run elsewhere.
-7. **Colour carries meaning.** Use a few colours, each standing for one kind of thing, consistently
-   across the piece. Do not strip colour out so that everything looks alike, and do not add hues for
-   decoration.
+1. **Cut twice.** Cover shortcut hints, counters, secondary status, extra tabs, repeated headings,
+   nested frames and captions. Remove what nobody misses. Look again after the first cut.
+   Keep warnings, provenance, essential controls and accessible names. Keep tabs if switching
+   gives each drawing room and the task needs one at a time. For comparison, keep the differences
+   together.
+2. **One place to look.** Give the crucial step enough size, contrast and breathing room.
+   Reveal things in the order the story needs them. In motion, watch at normal speed.
+   Can you see and read the step before the next change, without having to pause?
+3. **Draw the real thing.** Show a document as a page of text, a chunk as a piece cut from it,
+   an index as its entries. If two rankings merge, show both rankings and the merge.
+   If the subject is a product, show someone using the interface and the result of the action.
+   Give that image the space a decorative analogy was taking up.
+4. **Match the question.** Draw a relationship or sequence that a wall of words obscures.
+   Keep an aligned table when someone needs to look up exact values. Try putting a small
+   drawing next to each row if they need to spot a pattern as well.
+5. **Distinguish what matters.** Move a label to the object it names. State the unit once per
+   scale or column. Distinguish facts, estimates and examples. Preserve the difference between
+   values with the same unit, such as a current reading and a target. If a sentence refers
+   to A and B, locate both marks in the final picture without using the source file.
+6. **Obvious to use.** Try the first action without instructions. If someone would hesitate,
+   expose the control or give it a clearer verb. Add a short instruction only if still needed.
+   Check the return path. Can someone collapse “Show all”, dismiss a detail, undo an edit or
+   recover their place without starting over? Test a repeated action in both the compact and
+   expanded views. Keep required actions reachable without hover and beside long values.
+   If the interface says “Saved”, reopen the item to check the change survived.
+7. **Color carries meaning.** Keep a consistent hue for the same object or state. Give it
+   another cue too. Check that the meaning survives without color.
 8. **Made for the screen it will be seen on.** Do not truncate text or hold it to a narrow column
    without reason. Check the layout at the sizes it will be read at, phone included when that is
-   likely.
+   likely. Redraw a small chart at its actual width and check the smallest type at normal zoom.
 9. **No visible defects.** Look for flicker, a soft or low-resolution render, text cut off or
-   overlapping, an element scaled past its frame, and a label touching a drawing.
-10. **Do not swing to the other extreme.** If the last correction was "too much", the fix is less of
-    it, not none: keep the numbers, motion or detail the piece needs. If the user asked for a middle
-    ground, find one.
+   overlapping, an element scaled past its frame, and a label touching a drawing. Check moving
+   content at normal speed and pause where two things cross or a label changes.
+10. **Check for overcorrection.** A cleaner view should still have character. Spend recovered
+    space on the drawing, the important difference or a comfortable pause between groups.
+    Restore any number, movement or detail that made the original easier to understand.
 
-Two corrections are matters of taste and apply only when the user raises them. When they say it looks
-generic or like a default AI look, make one deliberate choice of your own (a typeface, a palette, a
-drawing style) and say what it is. When they call it flat or sterile, add depth, texture and small
-ongoing motion where the medium allows it.
+When the complaint is “generic”, try removing decorative left borders, repeated pills
+and strings of labels separated by centered dots. Replace a stock icon or summary tile with the real
+object, such as a proof thumbnail that opens into the artwork. For “flat”, try stronger
+separation of foreground and background. Motion can help track an object through a change.
+Check the still frame too. Avoid adding idle motion to a screen people need to read.
 
 ## Films
 
-This skill covers what is on screen in a frame or a scene: clutter, focus, what is drawn, labels,
-colour and defects. Pacing, pauses, sound levels and keeping the picture in step with the voice
-belong to the film plugins' own checks (visually-explain's director loop, studio's `check` and
-audio checks); run those as well when the piece is a film.
+Inspect the frame and watch the sequence. Use the film's own checks for pacing, pauses,
+sound levels and voice sync where available, including visually-explain's director loop or
+studio's `check` and audio checks.
 
 ## Examples
 

@@ -8,8 +8,14 @@ photographer chasing the last light, it might mean a single ridgeline. Study com
 interfaces, try different compositions with the same content and verify the next action.
 Cut text that repeats the picture. Keep the distinctions that make it useful.
 
-[Read the prompt](skills/ui/SKILL.md), [compare example briefs](skills/ui/references/examples.md)
-or [see the design rationale and sources](skills/ui/DESIGN.md).
+Start with [the prompt](skills/ui/SKILL.md). It requires looking at Linear's inbox and
+Figma's canvas before design work, then checking a visible choice against the result.
+The [ten reference images](skills/ui/references/screens.md) travel with the skill.
+Open them with an image viewer. A screenshot can show where a control sits. To find out
+whether it works, try it in the target application.
+
+[Compare example briefs](skills/ui/references/examples.md) or
+[see the design rationale and sources](skills/ui/DESIGN.md).
 
 ## When to use which visual skill
 
@@ -29,7 +35,9 @@ claude plugin marketplace add papersson/papershop
 claude plugin install ui@papershop
 ```
 
-Invoke `/ui` (or ask naturally to design or build an interface, screen, component, or tool). In other coding agents (Codex, Antigravity, Cursor), point the agent at `ui/skills/ui/SKILL.md` or copy `ui/skills/ui` into your skills directory.
+Invoke `/ui` with what to design or build. For example, “Design a phone view to compare two
+heating schedules.” Other agents can read `ui/skills/ui/SKILL.md` in place or install the whole
+`ui/skills/ui` directory. Keep the references beside the prompt.
 
 ## Rendered verification
 

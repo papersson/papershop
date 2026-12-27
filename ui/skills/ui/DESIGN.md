@@ -13,9 +13,13 @@ test. The host still has authority over a local addition.
 
 ## Learn from the decision behind the pixels
 
-These are observations from product screenshots and the designers' accounts, followed by
-tests to run elsewhere. They are starting points for judgment, never a required reading list
-or a source of assets.
+Start with the two required images in the [image guide](references/screens.md).
+In Linear, one row stands out from close neighbors. In Figma, the work stands out
+between two quiet panels. The question for both is what someone needs to notice
+while everything else stays within reach. The guide and its images also ship inside
+`fix-visual` so either plugin works on its own. Use the images for critique only.
+
+The following sources offer further examples and tests for particular tasks.
 
 - [Linear's interface refresh](https://linear.app/now/behind-the-latest-design-refresh)
   reduces emphasis on persistent navigation. In the before and after images, some toolbar

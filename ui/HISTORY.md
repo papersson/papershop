@@ -1,5 +1,11 @@
 # History
 
+## 0.3.0 (2026-12-27)
+
+- Inspect Linear and Figma at the start of every design. Compare a visible choice against the finished work. Ten local images include two views of a mobile chart and a pair of revisions to the same controls.
+- Test what remains clear after cutting text, expanding a record and coming back. Keep action feedback in context and check transitions in motion.
+- Move the generic invocation hint to the README so the entry point works with strict skill frontmatter validators.
+
 ## 0.2.0 (2026-12-21)
 
 - Choose the composition from the task. Study comparable product screens, compare alternatives with the same content and verify a second action.
