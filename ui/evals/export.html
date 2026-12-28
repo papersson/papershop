@@ -28,6 +28,17 @@
     width: 100%; margin-top: 5px; border: 1px solid oklch(.702 .026 235); border-radius: 6px;
     color: inherit; background: white; font: inherit; min-height: 44px; padding: 8px 10px;
   }
+  select {
+    appearance: none;
+    padding-inline: 14px 40px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='%23172933' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 11px center;
+  }
+  select:dir(rtl) { background-position: left 11px center }
+  @media (forced-colors: active) {
+    select { appearance: auto; background-image: none; padding-inline: 10px }
+  }
   form { --accent: oklch(.416 .0698 186.6) }
   button { color: white; border-color: var(--accent); background: var(--accent); cursor: pointer; font-weight: 600 }
   input { width: 18px; height: 18px; margin: 0 7px 0 0; accent-color: var(--accent) }
