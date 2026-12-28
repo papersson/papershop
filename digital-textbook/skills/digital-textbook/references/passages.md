@@ -47,6 +47,10 @@ connects the paragraph to the meditation app that follows? Put the sentence back
 Near the end of the essay the authors suggest a related exercise. They take the
 parallel construction out of a familiar quotation and ask the reader to restore it.
 
+For placement, follow the lines around Maggie Appleton's illustration in the lab
+passage and compare them with the timeline further down. Try the phone layout too.
+[Study both treatments](composition.md#study-two-pages) before choosing how to set a drawing.
+
 ### Introduce a difficult idea
 
 In [*Quantum computing for the very curious*](https://quantum.country/qcvc#connecting-qubits-to-bits),

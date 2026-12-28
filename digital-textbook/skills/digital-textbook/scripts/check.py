@@ -23,6 +23,7 @@ class Book(HTMLParser):
         self.stack, self.ids, self.links, self.remote = [], [], [], []
         self.words, self.terms, self.paragraphs, self.figures = [], [], [], []
         self.asks, self.dead = [], []
+        self.lookups, self.citations = {}, []
         self.anchors, self.passages = set(), {}
         self.chapter = self.block = None
 
@@ -58,6 +59,11 @@ class Book(HTMLParser):
             if a.get("aria-hidden") == "true" or "aria-label" in a or "aria-labelledby" in a:
                 self.figures[-1]["named"] = True
         classes = (a.get("class") or "").split()
+        if self.inside("main"):
+            if (tag == "p" and "source" in classes) or (tag == "figure" and "data-lookup" in a):
+                self.lookups[a.get("id")] = "source" if tag == "p" else "figure"
+            if tag == "a" and "cite" in classes:
+                self.citations.append(a.get("href", ""))
         if "question" in classes:
             self.asks.append({"figure": self.figures[-1]["id"] if self.inside("figure") else None, "options": 0, "right": 0, "why": 0, "verdict": False})
         if self.within("question"):
@@ -103,6 +109,12 @@ def check(page):
     faults += [f"two elements have the id {i}" for i in sorted({i for i in book.ids if book.ids.count(i) > 1})]
     faults += [f"a link points to #{i}, which doesn't exist" for i in sorted(set(book.links) - set(book.ids))]
     faults += [f"needs the network: {u}" for u in book.remote]
+    for anchor, kind in book.lookups.items():
+        if not anchor or anchor not in book.links:
+            faults.append(f"optional {kind} {anchor or '(no id)'} needs a link in its passage")
+    for href in book.citations:
+        if not href.startswith("#") or book.lookups.get(href[1:]) != "source":
+            faults.append(f"citation {href} must point to a source paragraph")
     for f in book.figures:
         if not f["caption"]:
             faults.append(f"figure {f['id']} has no caption")
@@ -166,6 +178,54 @@ def gone(old, new):
 SHOWN = "s=>[...document.querySelectorAll(s)].filter(e=>!e.closest('details:not([open])')).map(e=>e.checkVisibility())"
 
 
+# A contour can leave a narrow strip of prose. Measure the lines the browser
+# actually broke, joining inline spans and ignoring the natural paragraph end.
+WRAPS = """() => {
+    const notes = [];
+    const drawings = [...document.querySelectorAll('main img, main svg, main figure, main [data-art]')]
+        .filter(el => el.checkVisibility() && getComputedStyle(el).float !== 'none');
+    if (!drawings.length) return notes;
+    const paragraphs = [...document.querySelectorAll('main p')]
+        .filter(p => !p.closest('figure,.lookup') && p.checkVisibility())
+        .map(p => [p, p.getBoundingClientRect()]);
+    const range = document.createRange();
+    for (const art of drawings) {
+        const box = art.getBoundingClientRect(), name = art.closest('[id]')?.id || art.tagName;
+        let shortest = Infinity, longest = 0;
+        for (const [p, rect] of paragraphs) {
+            if (rect.bottom <= box.top || rect.top >= box.bottom) continue;
+            const lines = [], tolerance = parseFloat(getComputedStyle(p).lineHeight) * .45;
+            const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+            for (let node; (node = walker.nextNode());) {
+                if (node.parentElement.closest('svg, [data-art], script, style')) continue;
+                let start = 0;
+                for (const ch of node.data) {
+                    range.setStart(node, start);
+                    start += ch.length;
+                    range.setEnd(node, start);
+                    const r = range.getBoundingClientRect();
+                    if (!r.width) continue;
+                    const y = r.top + r.height/2;
+                    if (!lines.length || Math.abs(y - lines.at(-1).y) > tolerance)
+                        lines.push({y, count:0});
+                    lines.at(-1).count++;
+                }
+            }
+            let run = 0;
+            for (const {y,count} of lines.slice(0,-1)) {
+                if (y < box.top || y > box.bottom) continue;
+                shortest = Math.min(shortest,count);
+                run = count < 25 ? run+1 : 0;
+                longest = Math.max(longest,run);
+            }
+        }
+        if (isFinite(shortest)) notes.push(name + ': shortest line beside drawing ' + shortest +
+            ' characters' + (longest ? ', up to ' + longest + ' consecutive lines under 25' : ''));
+    }
+    return notes;
+}"""
+
+
 # Compare visible outer figures in reading order. Illustrations floating in
 # paragraphs can intentionally share a bounding box with the text.
 LAYOUT = """async () => {
@@ -178,20 +238,30 @@ LAYOUT = """async () => {
     if (pinned && nav.scrollWidth > nav.clientWidth + 1)
         issues.push('the contents scroll sideways');
     const edge = pinned ? nav.getBoundingClientRect().right : 0;
-    let last;
-    for (const el of document.querySelectorAll('main figure, main img')) {
-        if (el.parentElement.closest('figure') || !el.checkVisibility()) continue;
+    const seen = [];
+    for (const el of document.querySelectorAll('main figure, main img, main svg, main [data-art], main :is(h1,h2,h3)')) {
+        if (el.parentElement.closest('figure,[data-art],svg') || !el.checkVisibility()) continue;
         const box = el.getBoundingClientRect();
         if (!box.width || !box.height) continue;
         const name = el.id || el.closest('[id]')?.id || el.tagName;
+        const heading = el.matches('h1,h2,h3');
+        if (heading) {
+            for (const art of seen)
+                if (art.floating && art.bottom > box.top + 1)
+                    issues.push(art.name + ' runs into the next heading ' + name);
+            continue;
+        }
         if (pinned && box.left < edge - 1)
             issues.push(name + ' extends behind the contents');
-        if (el.tagName !== 'FIGURE') continue;
+        const floating = getComputedStyle(el).float !== 'none';
+        if (!floating && !el.matches('figure,[data-art],img')) continue;
         if (box.left < -1) issues.push(name + ' extends off the left edge');
-        if (last && Math.min(last.right, box.right) > Math.max(last.left, box.left) + 1 &&
-                    Math.min(last.bottom, box.bottom) > Math.max(last.top, box.top) + 1)
-            issues.push('figure boxes overlap: ' + last.name + ' and ' + name);
-        last = {name, ...box.toJSON()};
+        for (const other of seen) {
+            if (Math.min(other.right, box.right) > Math.max(other.left, box.left) + 1 &&
+                Math.min(other.bottom, box.bottom) > Math.max(other.top, box.top) + 1)
+                issues.push('figure boxes overlap: ' + other.name + ' and ' + name);
+        }
+        seen.push({name, floating, ...box.toJSON()});
     }
     return issues;
 }"""
@@ -237,19 +307,77 @@ def check_return(tab):
     return [] if visible else [f"returning to #{target} leaves its start out of view"]
 
 
+LOOKUPS = "main p.source, main figure[data-lookup]"
+
+
+def check_lookups(tab, touch):
+    """Follow the book's links. Inspect the intended target, even if its script never ran."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    issues = []
+    for item in tab.locator(LOOKUPS).all():
+        name = item.get_attribute("id")
+        link = item.evaluate_handle("""el => [...document.querySelectorAll('main a[href^="#"]')]
+            .find(a => a.getAttribute('href') === '#' + el.id)""").as_element()
+        if not link:
+            issues.append(f"no link in the text opens #{name}")
+            continue
+        if item.is_visible():
+            issues.append(f"#{name} is already showing before the lookup")
+            continue
+        link.evaluate("a => a.scrollIntoView({block:'center',behavior:'instant'})")
+        try:
+            if touch:
+                link.tap(timeout=2000)
+            else:
+                # Tab from immediately before the link. A programmatic focus would
+                # miss a marker accidentally taken out of the keyboard order.
+                link.evaluate("""a => {
+                    const start = document.createElement('span');
+                    start.tabIndex = -1;
+                    a.before(start);
+                    start.focus({preventScroll:true});
+                    start.remove();
+                }""")
+                tab.keyboard.press("Tab")
+                if not link.evaluate("a=>a===document.activeElement"):
+                    issues.append(f"Tab didn't reach the link for #{name}")
+                    continue
+                if item.evaluate("e=>e.matches('p.source')") and not item.is_visible():
+                    issues.append(f"focusing the citation didn't show #{name}")
+                tab.keyboard.press("Enter")
+        except PlaywrightTimeout:
+            issues.append(f"couldn't reach the link for #{name}")
+            continue
+        if not item.is_visible() or tab.locator(".lookup:popover-open").count() != 1:
+            issues.append(f"the link didn't open just #{name}")
+        elif item.evaluate("""e => {
+            const box=e.closest('.lookup'), r=box.getBoundingClientRect();
+            const close=box.querySelector(':scope > .row button')?.getBoundingClientRect();
+            return !close || close.bottom > r.bottom+1 || r.left < -1 || r.right > innerWidth+1 ||
+                   r.top < -1 || r.bottom > innerHeight+1 || box.scrollWidth > box.clientWidth+1;
+        }"""):
+            issues.append(f"#{name} doesn't fit its lookup")
+        tab.keyboard.press("Escape")
+        if tab.locator(".lookup:popover-open").count() or not link.evaluate("a=>a===document.activeElement"):
+            issues.append(f"Escape didn't close #{name} and return to the link")
+    return issues
+
+
 def browse(path):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return ["browser checks skipped: install Playwright and a browser for Python, or open the book at 390 and 1440 pixels yourself"], []
     import shutil
-    faults = []
+    faults, notes = [], []
     with sync_playwright() as p:
         own = shutil.which("chromium") or shutil.which("google-chrome")
         browser = p.chromium.launch(**({"executable_path": own} if own else {}))
         for scripts in (True, False):
             for width, height in ((320, 640), (390, 844), (820, 1100), (1216, 900), (1440, 900)):
-                context = browser.new_context(viewport={"width": width, "height": height}, java_script_enabled=scripts)
+                context = browser.new_context(viewport={"width": width, "height": height}, java_script_enabled=scripts,
+                                              has_touch=width == 390, reduced_motion="reduce")
                 tab = context.new_page()
                 where = f"{width} px" + ("" if scripts else ", scripts off")
                 tab.on("pageerror", lambda e: faults.append(f"{where}: {e}"))
@@ -263,12 +391,17 @@ def browse(path):
                             tab.evaluate("document.documentElement.dataset.size='3'")
                         label = where + (", largest type" if size else "")
                         faults.extend(f"{label}: {issue}" for issue in tab.evaluate(LAYOUT))
+                        notes.extend(f"{label}: {note}" for note in tab.evaluate(WRAPS))
                     tab.evaluate("delete document.documentElement.dataset.size;document.querySelectorAll('main details').forEach(d=>d.open=true)")
+                    if width in (320, 390, 1216):
+                        faults.extend(f"{where}: {issue}" for issue in check_lookups(tab, width == 390))
                     if any(tab.evaluate(SHOWN, ".question :is(.why,.sum)")):
                         faults.append(f"{where}: a figure shows its answer before anyone has chosen")
                     tab.emulate_media(media="print")
                     if not all(tab.evaluate(SHOWN, ".question :is(.option,.why,.sum)")):
                         faults.append(f"{where}: on paper a figure loses its options or its answer")
+                    if not all(tab.evaluate(SHOWN, LOOKUPS)):
+                        faults.append(f"{where}: a source or optional figure disappears on paper")
                     tab.emulate_media(media="screen")
                     for ask in tab.locator("main figure .question").all():
                         ask.locator("button.option").first.click()
@@ -279,20 +412,24 @@ def browse(path):
                     faults.append(f"{where}: the text is hidden, or a control that needs scripts is showing")
                 elif not all(tab.evaluate(SHOWN, ".question :is(.option,.why,.sum)")):
                     faults.append(f"{where}: a figure hides its options or its answer")
+                if not scripts and not all(tab.evaluate(SHOWN, LOOKUPS)):
+                    faults.append(f"{where}: a source or optional figure disappears without scripts")
                 context.close()
         browser.close()
         # Somebody who has set their browser's own type to twice the usual size.
         browser = p.chromium.launch(args=["--blink-settings=defaultFontSize=32"], **({"executable_path": own} if own else {}))
         for width in (320, 390, 820, 1440):
-            tab = browser.new_page(viewport={"width": width, "height": 800})
+            tab = browser.new_page(viewport={"width": width, "height": 800}, reduced_motion="reduce")
             tab.goto(path.resolve().as_uri())
             tab.evaluate("document.querySelectorAll('main details').forEach(d=>d.open=true)")
             for ask in tab.locator("main figure .question").all():
                 ask.locator("button.option").first.click()
+            if width == 320:
+                faults.extend(f"{width} px, browser type at 200%: {issue}" for issue in check_lookups(tab, False))
             faults.extend(f"{width} px, browser type at 200%: {issue}" for issue in tab.evaluate(LAYOUT))
             tab.close()
         browser.close()
-    return [], sorted(set(faults))
+    return notes, sorted(set(faults))
 
 
 if __name__ == "__main__":
@@ -313,8 +450,8 @@ if __name__ == "__main__":
             sys.exit(f"check: {since} doesn't exist")
         notes += gone(since.read_text(encoding="utf-8"), page.read_text(encoding="utf-8"))
     if "--browser" in sys.argv:
-        skipped, found = browse(page)
-        notes += skipped
+        observations, found = browse(page)
+        notes += observations
         faults += found
     for f in faults:
         print("FAULT  " + f)

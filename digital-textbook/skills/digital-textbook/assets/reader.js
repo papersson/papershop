@@ -22,9 +22,15 @@ const wide=matchMedia('(min-width:76rem)');
 const barBottom=()=>$('.bar').getBoundingClientRect().bottom;
 const chapterNow=()=>scrollY+innerHeight>=root.scrollHeight-2?chapters.at(-1):
   chapters.filter(c=>c.getBoundingClientRect().top<=barBottom()+innerHeight*.2).pop()||chapters[0];
-const blockNow=()=>blocks.find(b=>b.offsetParent&&b.getBoundingClientRect().bottom>barBottom()+8);
+const blockNow=()=>blocks.find(b=>b.offsetParent&&!b.closest('.lookup')&&b.getBoundingClientRect().bottom>barBottom()+8);
 const goTo=(target,push=true)=>{
   for(let d=target.closest('details');d;d=d.parentElement.closest('details'))d.open=true;
+  const lookup=lookups.get(target.closest('.lookup'));
+  if(lookup){
+    lookup.first.scrollIntoView({block:'center'});
+    lookup.open(lookup.first,'activate');
+    return;
+  }
   if(push)history.pushState(null,'','#'+target.id);
   target.scrollIntoView();target.tabIndex=-1;target.focus({preventScroll:true});update();
 };
@@ -91,15 +97,81 @@ new ResizeObserver(()=>draw()).observe(nav);
 // Looking something up leaves the page where it is
 const peek=$('#peek');let back;
 function place(sheet,near){
-  const r=near.getBoundingClientRect();sheet.showPopover();
+  const r=near.getBoundingClientRect();
+  if(!sheet.matches(':popover-open'))sheet.showPopover();
+  sheet.scrollTop=0;
   const h=sheet.offsetHeight,w=sheet.offsetWidth;
   sheet.style.left=Math.max(12,Math.min(innerWidth-w-12,r.left))+'px';
   sheet.style.top=(r.bottom+h+12<innerHeight?r.bottom+8:Math.max(8,r.top-h-8))+'px';
 }
+// Keep the original in reading order for print, fragment links, saved notes and scripts-off reading.
+// Only enhance material that actually has a link. The browser manages light dismissal and Escape.
+const lookups=new Map();
+if('showPopover' in HTMLElement.prototype){
+  const anchors=new Map();
+  for(const a of $$('a[href^="#"]',main)){
+    const id=a.getAttribute('href').slice(1);
+    if(!anchors.has(id))anchors.set(id,[]);
+    anchors.get(id).push(a);
+  }
+  for(const item of $$('p.source[id],figure[data-lookup][id]',main)){
+    const refs=anchors.get(item.id);
+    if(!refs)continue;
+    const source=item.matches('p'), close=el('button',{type:'button',textContent:'Close'});
+    const box=el('div',{className:'sheet lookup',popover:'auto',tabIndex:-1});
+    box.setAttribute('role','region');
+    box.setAttribute('aria-label',source?'Source':'Figure');
+    item.before(box);box.append(item,el('div',{className:'row'},close));
+    let opener,preview,leaving,returning;
+    function open(a,mode){
+      clearTimeout(leaving);
+      opener=a;preview=mode==='hover';
+      place(box,a);
+      for(const ref of refs)ref.setAttribute('aria-expanded',String(ref===a));
+      if(mode==='activate')box.focus({preventScroll:true});
+    }
+    function dismiss(){
+      returning=true;box.hidePopover();
+      opener.focus({preventScroll:true});returning=false;
+    }
+    close.onclick=dismiss;
+    box.addEventListener('beforetoggle',e=>{
+      if(e.newState==='closed')for(const ref of refs)ref.setAttribute('aria-expanded','false');
+    });
+    box.onkeydown=e=>{
+      if(e.key==='Escape'){e.preventDefault();dismiss()}
+    };
+    box.onfocusout=e=>{
+      if(!returning&&e.relatedTarget&&!box.contains(e.relatedTarget))box.hidePopover();
+    };
+    function leave(){
+      clearTimeout(leaving);
+      leaving=setTimeout(()=>{if(preview&&!box.matches(':hover,:focus-within'))box.hidePopover()},200);
+    }
+    box.onpointerenter=()=>clearTimeout(leaving);
+    box.onpointerleave=leave;
+    for(const a of refs){
+      a.setAttribute('aria-controls',item.id);
+      a.setAttribute('aria-expanded','false');
+      if(!source)continue;
+      a.onpointerenter=e=>{
+        if(e.pointerType==='mouse'&&!$(':popover-open:not(.lookup)')&&!$('.lookup:focus-within')&&
+           !a.matches(':focus'))open(a,'hover');
+      };
+      a.onpointerleave=leave;
+      a.onfocus=()=>{if(!returning&&root.classList.contains('keys')&&!box.matches(':popover-open'))open(a,'focus')};
+      a.onblur=e=>{if(opener===a&&!box.contains(e.relatedTarget))box.hidePopover()};
+    }
+    lookups.set(box,{open,first:refs[0]});
+  }
+  addEventListener('beforeprint',()=>{for(const box of lookups.keys())box.hidePopover()});
+}
 main.addEventListener('click',e=>{
   const a=e.target.closest('a[href^="#"]');if(!a||e.metaKey||e.ctrlKey||e.shiftKey)return;
-  const target=find(a.hash.slice(1));if(!target)return;
+  const target=find(a.getAttribute('href').slice(1));if(!target||!peek.showPopover)return;
   e.preventDefault();
+  const lookup=lookups.get(target.closest('.lookup'));
+  if(lookup)return lookup.open(a,'activate');
   if(a.closest('#resume')||target.matches('main>*'))return goTo(target);
   $('h2',peek).textContent=whereabouts(target);
   const copies=target.matches('h2,h3')?[target.nextElementSibling]:[target];
@@ -175,6 +247,12 @@ $('#type').onclick=e=>{const b=e.target.closest('[data-set]');if(b){settings[b.d
 $('#aa').onclick=()=>place($('#type'),$('#aa'));
 
 // Coming back
+const linked=location.hash&&find(location.hash.slice(1));
+if(linked&&lookups.has(linked.closest('.lookup'))){
+  // The browser focuses the fragment after this script. Keep focus inside the open lookup.
+  linked.tabIndex=-1;
+  goTo(linked,false);
+}
 const last=read('place');const spot=last&&find(last);
 if(spot&&!location.hash&&spot!==blocks[0]&&!spot.closest('details:not([open])')){
   chapters[0].prepend(el('p',{id:'resume'},el('a',{href:'#'+spot.id,textContent:'Continue in '+whereabouts(spot)})));

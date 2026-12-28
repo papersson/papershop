@@ -3,6 +3,9 @@
 A figure belongs where the reader would otherwise have to hold several things in their head, or picture
 something they've never seen. A picture of the setting may also be there because it's lovely, and makes the
 book a place to come back to. Know which of the two you're drawing.
+[Compose the page](composition.md) around the passage. Page art can sit directly in the prose.
+Use the guidance on labels and frames below when the reader must distinguish instructions,
+results or data from the story.
 
 The step that is hardest to follow needs the picture most, and it's usually drawn last or forgotten. If the reader must
 remember who had what from a drawing two screens back, draw it again as it stands now, and crop it to the part that matters.
@@ -24,6 +27,11 @@ place one copy for every possible draw. Check the facts the picture implies too.
 four people with just two presents contradicts a promise that everyone gets one.
 
 ## Show every case, or ask one question
+
+First decide what the reader needs in sight. A register they might consult can
+[open from its name](reader.md#sources-and-optional-figures). If the reader needs two
+entries to work something out, show those two together in the passage. There is no quota
+per section. Use the choices below for the figures that do the teaching.
 
 Most figures in the ferry and train course once had something to press or drag. The person it was written for tried them and
 said they weren't intuitive most of the time: before a control could teach anything, they had to work out what it was for. Of sixteen figures,

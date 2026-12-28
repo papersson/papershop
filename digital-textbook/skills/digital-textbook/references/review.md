@@ -60,7 +60,9 @@ significance of the seat in the interview would spoil that discovery too.
 
 Test consequential edits in context, with the same lead-in and enough of what follows
 to see the effect. For a change of order show the whole passage affected. For a layout
-change show both pages at the same size. Label the versions A and B in either order.
+change use the working reader at the same size for both versions. Have someone find the
+two things they need to compare, open a source and pick up the sentence again. A screenshot
+can reveal a collision or a missing label. It cannot test that return journey. Label the versions A and B in either order.
 Give a fresh reader only the audience, the two versions and the same task for each.
 A filename like `revised.html`, a visible diff or a shared conversation gives the game
 away. Keep the key, earlier comments and reasons for the edit to yourself.
@@ -74,6 +76,18 @@ Allow a tie. Keep the original in a tie on style. Correct factual errors regardl
 of preference. Rebuild, recheck what changed, and read the chapter through.
 Repeat only for a remaining problem you can locate. When the book is together, read
 from the first line once more.
+
+## Read the whole chapter on the page
+
+Try the [two scales](composition.md#read-the-chapter-at-two-scales) before approving a layout.
+Find the busiest stretch. Close every optional lookup and try to work through it. If an
+essential fact disappears, put it back beside the sentence that needs it. If an illustration
+moves to the wrong paragraph when the type grows, change the placement.
+
+Keep the blind comparison for the words and for what a reader could work out. An AI review
+of screenshots can flag discrepancies worth checking in the book. Give the intended reader
+the working page to judge its look and pace. When nobody has tried it, leave that judgement
+open. A vote among screenshot readers cannot settle it.
 
 ## Independent checks
 

@@ -40,7 +40,9 @@ main p+p,main p+:is(ul,ol,dl,blockquote),main :is(ul,ol,dl,blockquote)+p{margin-
 main .lead{font-size:1.14em;line-height:calc(var(--leading) - .1)}
 main dfn{font-style:normal;font-weight:650}
 main blockquote{margin:1.2em 0;padding-left:1.2em}
-main .aside{font:400 .84em/1.45 var(--tools);color:var(--quiet);margin-block:1.3em}
+main :is(.aside,.source){font:400 .84em/1.45 var(--tools);color:var(--quiet);margin-block:1.3em}
+main a.cite{display:inline-block;min-width:1.5rem;min-height:1.5rem;text-align:center;vertical-align:super;font:600 .72em/1.1 var(--tools);text-decoration:none}
+main a.cite:is(:hover,[aria-expanded=true]){text-decoration:underline}
 figure{margin:2em 0;font-family:var(--tools);font-size:max(.84em,1rem);line-height:1.4}
 figure svg,figure img{display:block;width:100%;height:auto}
 figure.panel{--in:clamp(.9rem,4vw,1.8rem);margin-inline:calc(-1*min(var(--in),max(0rem,(100vw - 100%)/2 - .25rem)));padding:1.3rem var(--in);background:var(--wash)}
@@ -118,6 +120,21 @@ summary{font:600 .9em/1.4 var(--tools);color:var(--spot);cursor:pointer;min-heig
 /* Looking something up, keeping a passage, settings */
 .sheet{position:fixed;z-index:9;margin:0;inset:auto;width:min(27rem,calc(100vw - 1.6rem));max-height:min(32rem,72vh);overflow:auto;padding:1.1rem 1.25rem;border:1px solid var(--rule);border-radius:.7rem;background:var(--raised);color:var(--text);box-shadow:0 1px 2px light-dark(rgb(0 0 0/.06),transparent),0 10px 30px light-dark(rgb(0 0 0/.1),transparent)}
 .sheet h2{font:650 1rem/1.3 var(--tools);letter-spacing:0;margin:0 0 .7rem}
+/* A closed lookup occupies no lines. Restore paragraph spacing across its place. */
+@media screen{
+  main .lookup+p{margin-top:.92em}
+  main .lookup{width:min(27rem,100vw - 24px);padding:min(1.1rem,5vw) min(1.25rem,4vw) 0;
+    font:400 max(1rem,.84em)/1.5 var(--tools);overflow-wrap:anywhere;overscroll-behavior:contain;scroll-padding-bottom:4rem}
+  main .lookup:has(figure){width:min(39rem,100vw - 24px)}
+  main .lookup :is(td,th){padding-right:min(.9em,3vw)}
+  main .lookup>:is(.source,figure){margin:0;padding:0;background:none;font:inherit;color:inherit}
+  main .lookup>.row{position:sticky;bottom:0;background:var(--raised);justify-content:flex-end;padding:.3em 0}
+}
+@media print{
+  main .lookup[popover]{display:contents!important}
+  main :focus-visible{outline:none}
+  main .lookup>.row{display:none}
+}
 #peek .body{font:400 1.06rem/1.5 var(--book)}
 #peek .body>*{margin:0 0 .8em}
 .row{display:flex;flex-wrap:wrap;gap:.3rem 1.2rem;align-items:center}

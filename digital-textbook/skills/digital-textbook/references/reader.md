@@ -9,8 +9,8 @@ other chapter is a `<section id>` with an `<h2>`, and `<h3>` for its sections. A
 a section when its heading is too long for the contents or for the bar on a phone, about 20 characters there. A book of one chapter is a single
 `<article id>` with an `<h1>`, and `<h2>` for its sections. Then the sections are the chain.
 
-What the text can use: `<p class="lead">` for the opening, `<dfn>` for a definition, `<p class="aside">` for a source
-or a note, `<details class="answer">` for anything the reader should try first, `<code>`, tables, lists, `figure`.
+What the text can use: `<p class="lead">` for the opening, `<dfn>` for a definition, `<p class="aside">` for a short aside,
+`<details class="answer">` for anything the reader should try first, `<code>`, tables, lists, `figure`.
 A link to an earlier passage, `<a href="#its-id">`, opens it in place so the reader keeps their line. Use one when
 an argument leans on something said chapters ago.
 
@@ -19,7 +19,11 @@ settings, dark mode and print. With scripts off, the page is the whole book in o
 
 `--browser` needs Playwright and Chromium. It checks the width where the contents first stay
 open, looks for overlapping figure boxes and, on a long enough page, tries returning to a saved
-paragraph after a reload. Look at any overlap in context. A bounding box can't tell you where
+paragraph after a reload. It tries the source and figure links by keyboard and touch,
+checks Escape and looks for the originals in print and without scripts. On floated images,
+SVGs, figures and wrappers marked `data-art`, it reports the shortest wrapped lines and runs
+under 25 characters, ignoring paragraph endings. Treat those counts as prompts to read the
+passage, especially across languages. Look at any overlap in context. A bounding box can't tell you where
 the ink is. The structural checks expect the markup of this reader. When working on a book
 with its own reader, keep its tests for navigation, exercises and notes.
 
@@ -52,20 +56,42 @@ Leave out what everybody's generated page has: purple gradients, glowing shapes,
 pills, cream paper with an italic serif, and "01 02 03" above the headings. For each border, icon and caption ask
 what would be lost without it.
 
+[Place each drawing](composition.md) in the passage that introduces it. Embed the artwork in
+the offline file. Give images a width and height so the space is there before they load.
+
 Then look at it. Take screenshots of the opening, a page of plain text, each figure, the contents and a look-up,
 at phone and desktop size, light and dark. Print it to a file as well, and look at the figures there. Read a few pages in it.
 
-## Where a picture meets the words
+## Sources and optional figures
 
-When a gesture leads the eye down a page, let the lines beside it follow its shape. A floated image
-with CSS `shape-outside` can do this. Start with transparent edges and look at them against both
-colours of the reader's paper. Embed the image in the offline file and give it a width and height
-so the lines have somewhere to go before the picture loads.
+Put the marker on the claim and the source under its paragraph. Give each source a unique id
+and a short, descriptive link label in the book's language. Match the number in both places
+so it works on paper. Include enough detail to identify the source offline. Here the register
+and its entries are invented for the example.
 
-Check the whole passage where the margin changes. Open the contents and a look-up, enlarge the
-type and try widths on either side of the change. Look at the actual ink of the first capital,
-quotation marks and list numbers. If a sentence between two people becomes a stack of short
-lines on a phone, let it sit above them. Read in document order with the layout removed too.
+```html
+<p>Mara planted the first tree in March.<a class="cite" href="#march" aria-label="Source 1">1</a>
+Her son checks the other <a href="#register">planting dates</a>.</p>
+<p class="source" id="march">1. Mara’s orchard register, page 3, entry for tag 8.</p>
+<figure id="register" data-lookup>
+  <figcaption>Planting dates in Mara’s register</figcaption>
+  <table>
+    <tr><th>Month</th><th>Tag</th></tr>
+    <tr><td>March</td><td>8</td></tr>
+    <tr><td>April</td><td>4</td></tr>
+    <tr><td>May</td><td>11</td></tr>
+  </table>
+</figure>
+```
+
+Hover over a source number or tab to it for a preview. Tap or activate either link to
+read the item in place. Escape or Close returns to the link. The reader keeps one open at
+a time. Print and scripts-off reading show the originals in order. **My notes** belongs to
+the reader's own saved passages.
+
+Use `data-lookup` for optional reference figures. Leave questions, controls and comparisons
+needed for the next step on the page. A normal `<figure>` stays visible. Keep ordinary links
+to earlier passages as they are. Reserve `<p class="aside">` for a short visible aside.
 
 ## When the text is someone else's
 

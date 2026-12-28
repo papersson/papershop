@@ -53,9 +53,10 @@ in the new subject. Let the voice, people and look come from this book.
    screen to check the order. For the first reading, take steps 3 to 5 through the opening and the
    first short chapter. Include the first place the reader has to work something out.
 3. **Write.** Read `references/writing.md`. Write in order, in one voice, in one context. Plan each
-   figure with the paragraph beside it. Decide where to ask a question before writing the sentence
-   that gives the answer away.
-4. **Set.** Read `references/reader.md` and, for illustrations or figures, `references/figures.md`.
+   figure with its paragraph, including what the reader must see together. Decide where to ask a
+   question before writing the sentence that gives the answer away.
+4. **Set.** Read [the reader guide](references/reader.md). For illustrated pages, follow
+   [the composition guide](references/composition.md) and [the figure guide](references/figures.md).
    Build the first reading with `scripts/build.py`. For an existing book choose a representative
    passage. Include the drawing or interaction that helps the reader over the difficult step.
    If they've already chosen a sample, use it.

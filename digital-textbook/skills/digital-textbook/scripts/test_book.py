@@ -89,6 +89,14 @@ class Books(unittest.TestCase):
         for part in ("#gone", "x.test", "two elements", "no caption", "aria-label"):
             self.assertIn(part, found)
 
+    def test_lookups_need_a_link_and_citations_need_a_source(self):
+        broken = ('<p><a class="cite" href="#pull">1</a></p><p class="source" id="orphan">1. Report</p>'
+                  '<figure id="dates" data-lookup><figcaption>April</figcaption></figure>')
+        self.write(ONE, TWO.replace("</section>", broken + "</section>"))
+        faults = " ".join(check.check(self.page())[0])
+        for message in ("citation #pull", "source orphan", "figure dates"):
+            self.assertIn(message, faults)
+
     def test_a_question_in_a_figure(self):
         ask = '''<figure><figcaption>When is it high?</figcaption><div class="question"><p>The moon is overhead at noon. <strong>Choose the next high tide.</strong></p>
 <ol><li><div class="option">18:00</div><p class="why">Low water.</p></li><li data-right><div class="option">00:25</div><p class="why">The far bulge.</p></li></ol></div></figure>'''
@@ -155,6 +163,92 @@ class Reader(unittest.TestCase):
         self.page = self.browser.new_page(offline=True, viewport={"width": 1216, "height": 900}, reduced_motion="reduce")
         self.addCleanup(self.page.close)
         self.page.goto(build.build(self.dir).as_uri())
+
+    def example(self):
+        # Exercise the exact snippets an author copies from the guides.
+        refs = Path(__file__).resolve().parents[1] / "references"
+
+        def snippet(guide, language):
+            return (refs / guide).read_text(encoding="utf-8").split("```" + language + "\n")[1].split("```")[0]
+
+        art = snippet("composition.md", "html")
+        links = snippet("reader.md", "html")
+        (self.dir / "theme.css").write_text(snippet("composition.md", "css"), encoding="utf-8")
+        chapter = ('<article id="orchard"><h1>The orchard</h1>' + art + links +
+                   '<figure id="pair"><figcaption>Both trees</figcaption><p>8 and 6</p></figure>'
+                   '<h2>Next spring</h2><p>Try again.</p></article>')
+        (self.dir / "chapters/introduction.html").write_text(chapter, encoding="utf-8")
+        path = build.build(self.dir)
+        self.assertEqual(check.check(path.read_text(encoding="utf-8"))[0], [])
+        self.page.goto(path.as_uri())
+        return path
+
+    def test_source_preview_and_optional_figure_leave_the_comparison_in_view(self):
+        self.example()
+        tab = self.page
+        self.assertEqual(check.check_lookups(tab, False), [])
+        marker = tab.locator("a.cite")
+        marker.hover()
+        self.assertTrue(tab.locator("#march").is_visible())
+        tab.keyboard.press("Escape")
+        self.assertFalse(tab.locator("#march").is_visible())
+        marker.click()
+        self.assertTrue(tab.locator("#march").is_visible())
+        tab.locator('a[href="#register"]').click()
+        self.assertTrue(tab.locator("#register").is_visible())
+        self.assertFalse(tab.locator("#march").is_visible())
+        self.assertTrue(tab.locator("#pair").is_visible())
+        tab.locator(".lookup:popover-open button").click()
+        self.assertTrue(tab.locator('a[href="#register"]:focus').count())
+        self.assertFalse(tab.locator("#register").is_visible())
+        tab.get_by_role("button", name="My notes").click()
+        self.assertTrue(tab.locator("#book-notes").is_visible())
+
+    def test_lookups_on_a_phone_and_in_the_static_book(self):
+        path = self.example()
+        for scripts in (True, False):
+            tab = self.browser.new_page(offline=True, java_script_enabled=scripts, has_touch=True,
+                                        viewport={"width":390, "height":844}, reduced_motion="reduce")
+            self.addCleanup(tab.close)
+            tab.goto(path.as_uri())
+            if scripts:
+                self.assertEqual(check.check_lookups(tab, True), [])
+                self.assertEqual(tab.evaluate(check.WRAPS), [])
+                tab.emulate_media(media="print")
+            self.assertEqual(tab.evaluate(check.SHOWN, check.LOOKUPS), [True, True])
+            self.assertTrue(tab.locator("#pair").is_visible())
+
+    def test_a_direct_link_keeps_keyboard_focus_after_loading(self):
+        path = self.example()
+        self.page.goto(path.as_uri() + "#register")
+        self.page.reload()
+        self.assertTrue(self.page.locator("#register").is_visible())
+        self.page.keyboard.press("Escape")
+        self.assertFalse(self.page.locator("#register").is_visible())
+        self.assertTrue(self.page.locator('a[href="#register"]:focus').count())
+
+    def test_a_saved_source_can_be_reached_from_my_notes(self):
+        self.example()
+        tab = self.page
+        tab.evaluate("""() => localStorage.setItem('book/' + document.documentElement.dataset.book +
+            '/notes', JSON.stringify([{id:'march', quote:'orchard register', note:'Verify'}]))""")
+        tab.reload()
+        tab.locator("#notes").click()
+        tab.locator("#kept a").click()
+        self.assertTrue(tab.locator("#march").is_visible())
+        tab.keyboard.press("Escape")
+        self.assertTrue(tab.locator("a.cite:focus").count())
+
+    def test_wrapped_art_reports_short_runs_and_crossing_a_heading(self):
+        self.example()
+        tab = self.page
+        self.assertEqual(tab.evaluate(check.LAYOUT), [])
+        self.assertIn("tag-six: shortest line", " ".join(tab.evaluate(check.WRAPS)))
+        tab.add_style_tag(content="#tag-six{width:80%;max-width:none;height:1200px;shape-outside:none;margin:0}")
+        self.assertRegex(" ".join(tab.evaluate(check.WRAPS)), r"up to ([2-9]|\d{2,}) consecutive")
+        issues = " ".join(tab.evaluate(check.LAYOUT))
+        self.assertIn("tag-six runs into the next heading", issues)
+        self.assertIn("figure boxes overlap: tag-six and pair", issues)
 
     def test_margins_and_neighbouring_figures(self):
         self.assertTrue(self.page.locator("#outline").is_visible())
