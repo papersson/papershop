@@ -34,6 +34,9 @@ Judge strictly against these four sources, in order of priority:
 Strict bar for writing a note:
 - Name a moment where someone watching once would misunderstand, lose the thread, or be visibly
   distracted. Say what they would miss or what would distract them. A citation alone is insufficient.
+- When comparing outcomes, check whether a viewer could mistake the second case for another
+  step in the first, or a restart for an undo. Cite `[TASTE 6.10]` at the first ambiguous
+  moment and describe the mistaken sequence. The absence of a replay alone is never a fault.
 - **Calm holds are intentional; ambient motion is a fault:** never write a `[GLOSSARY frozen]` note
   for a calm, motionless reading hold while the voice explains what is lit on canvas, and never ask
   for drifting playheads, progress hairlines, ambient pulses, or filler motion. DO flag ambient

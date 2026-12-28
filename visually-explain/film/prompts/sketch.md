@@ -23,6 +23,10 @@ not count.
   or marker legend) before populating it with cases.
 - **A clear turn:** know the exact moment where the viewer's intuition flips or the mechanism
   clicks, and give it room to land (a beat pause or silent `T` title card works well).
+- **Comparing outcomes:** If the second case could look like one more step, consider a short
+  replay. Signal a new attempt, visibly restore the shared starting state, then repeat just
+  enough to recognise it. Keep the actors, framing and order fixed. Vary one input or action
+  and show the consequence. Skip the replay if the distinction is already clear.
 - **Every beat earns its place:** cut throat-clearing, meta-talk ("In this video..."), and chapter
   recaps that repeat what the viewer already saw.
 - **The eye knows where to look (single-spotlight staging):** hold exactly one active referent at

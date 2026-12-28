@@ -37,6 +37,12 @@ c: Frames the handshake around two side-by-side sequence ledgers rather than mes
 """
 
 
+@pytest.fixture(autouse=True)
+def _stub_silent_viewer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These workflow tests use byte labels for movies. test_chronology exercises both real streams.
+    monkeypatch.setattr(final, "_silent_chronology", lambda director, cut: "The client sends a number.")
+
+
 def _copy_tcp_fixture(film_dir: Path) -> None:
     if film_dir.exists():
         shutil.rmtree(film_dir)
@@ -766,6 +772,7 @@ def test_detail_flow_two_rounds_staging_pick_append_and_teachback(
     assert "sequence jump" not in tb_calls[0][1]
 
     teachback = (out_dir / "final" / "teach-back.md").read_text(encoding="utf-8")
+    assert "## Silent chronology\nThe client sends a number." in teachback
     takeaway_pos = teachback.index("Each side must hear its own starting number echoed back in three trips.")
     retelling_pos = teachback.index("A client and server each choose a starting sequence number.")
     assert takeaway_pos < retelling_pos

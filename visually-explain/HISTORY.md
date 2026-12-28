@@ -1,5 +1,9 @@
 # Visually explain release history
 
+## 0.15.0
+
+Writers can replay a comparison from the same starting state and change one action when the alternative could look like the next step. Final review adds one fresh viewing of a silent copy before the usual viewing with sound. Both accounts appear in `teach-back.md`, and either viewer can flag a gap.
+
 ## 0.4.0
 
 Added a DIY evals loop (`script/eval-rollup`, `script/eval-suite`, `evals/dev6/`, severity-gated stopping, grounded teach-back, and review page verdict logging), an offline click-through HTML compiler (`script/film-walkthrough`), shared `--basis` overlays and `film status`, cross-chapter stateful figures (`F <id> continue`) with a 15-icon SVG pack, and early-reveal / slow-scan prompt fixes. Split `stage`, `sync`, and `make` into levelized packages, cleared all 441 static gate diagnostics to zero, fixed code-wrapping, light-ground emphasis, and ElevenLabs timing edge cases, and pruned ~5,879 lines of low-signal `sync` heuristics and tests.

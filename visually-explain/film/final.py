@@ -36,9 +36,8 @@ supplies the spine. Terminal family and file errors end the command with one lin
    Lint, render, build `sheet.png`, and record each round in
    `DIR/final/rounds.md`. After the sheet attempt and history append, atomically mark a rendered
    round in `roundN/rendered.txt` with its duration (or `unknown`) and UTC time.
-4. Write the final cut path to `DIR/final/final.txt` and run no-context teach-back in
-   `DIR/final/teach-back/` (`film.mp4` only). A nonempty regular `retelling.txt` produces
-   `teach-back.md` naming the published film.
+4. Write the final cut path to `DIR/final/final.txt`. Separate fresh viewers recount the
+   silent picture and the film with sound. Both accounts go in `final/teach-back.md`.
 
 `note` steps:
 1. Require a published, nonempty film. Refuse before writing if a note is pending or a newer
@@ -104,7 +103,7 @@ from typing import Literal
 
 from film import story, words as speech
 from film.final_io import (
-    EARLY_SPINE_NOTE, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
+    EARLY_SPINE_NOTE, MEDIA_TIMEOUT, PACKAGE_ROOT, SLOTS, PremiseCard, SketchResult,
     append_his_note, append_round_record, archive_path, atomic_write_text, check_path, check_run, check_sketch,
     clear_or_archive, copy_reference, copy_regular_file,
     copy_tree, film_seconds, is_real_dir, is_real_file, make_sheet, newest_cut, one_line,
@@ -1357,8 +1356,43 @@ def parse_teachback(raw: str) -> TeachbackResult:
     )
 
 
+def _viewer_account(director: Family, video: Path, prompt: str, output: str) -> str:
+    msg = _prompt(prompt, video=video.name, output=output)
+    write(director, msg, video.parent, video=video)
+    path = video.parent / output
+    try:
+        raw = path.read_text(encoding="utf-8").strip() if is_real_file(path) else ""
+    except (OSError, UnicodeError):
+        raise SystemExit(f"teach-back: cannot read {path}") from None
+    if not raw:
+        raise SystemExit(f"teach-back: missing or empty {path}")
+    return raw
+
+
+def _silent_chronology(director: Family, cut: Path) -> str:
+    """Keep the original audio, captions and chapter titles out of the first viewing."""
+    with tempfile.TemporaryDirectory(dir=cut.parent, prefix="chronology-") as work:
+        video = Path(work) / "film.mp4"
+        code, _, err, timed_out = run_proc([
+            "ffmpeg", "-v", "error", "-nostdin", "-i", str(cut), "-map", "0:V:0",
+            "-map_metadata", "-1", "-map_metadata:s:v", "-1", "-map_chapters", "-1",
+            "-c:v", "copy", str(video),
+        ], MEDIA_TIMEOUT)
+        if code:
+            reason = "timed out" if timed_out else err.strip() or f"exit {code}"
+            raise SystemExit(f"teach-back: silent chronology failed (ffmpeg: {reason})")
+        try:
+            return _viewer_account(director, video, "chronology", "chronology.txt")
+        except (FamilyFailed, OSError, SystemExit):
+            # Keep the log at the path reported by _turn even after the temporary cut goes away.
+            log = video.parent / f"{director.name}.log"
+            if is_real_file(log):
+                log.replace(cut.parent / log.name)
+            raise
+
+
 def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: Family) -> Path:
-    """Run no-context teach-back in `final_dir/teach-back/` holding only `film.mp4`."""
+    """Give each viewer only its own copy of the film, without the premise or earlier notes."""
     tb_dir = final_dir / "teach-back"
     teach_path = final_dir / "teach-back.md"
     if not director.can_watch:
@@ -1369,25 +1403,15 @@ def _run_teachback(final_dir: Path, final_video: Path, takeaway: str, director: 
         copied = False
     if not copied:
         raise SystemExit(f"teach-back: cannot copy {final_video} to {tb_dir / 'film.mp4'}")
-    retelling_path = tb_dir / "retelling.txt"
-    msg = _prompt("teachback", video="film.mp4", output="retelling.txt")
-    write(director, msg, tb_dir, video=tb_dir / "film.mp4")
-    try:
-        raw = (
-            retelling_path.read_text(encoding="utf-8").strip()
-            if is_real_file(retelling_path)
-            else ""
-        )
-        if not raw:
-            raise SystemExit(f"teach-back: missing or empty {retelling_path}")
-    except (OSError, UnicodeError):
-        raise SystemExit(f"teach-back: cannot read {retelling_path}") from None
-    parsed = parse_teachback(raw)
+    chronology = _silent_chronology(director, tb_dir / "film.mp4")
+    raw = _viewer_account(director, tb_dir / "film.mp4", "teachback", "retelling.txt")
+    parsed = parse_teachback(f"{chronology}\n{raw}")
     try:
         atomic_write_text(
             teach_path,
             f"# Teach-back\nFilm: {final_video}\nStatus: {parsed.status}\n\n"
-            f"## Premise takeaway\n{takeaway}\n\n## Retelling\n{raw}\n",
+            f"## Premise takeaway\n{takeaway}\n\n## Silent chronology\n{chronology}\n\n"
+            f"## Retelling\n{raw}\n",
         )
     except OSError as exc:
         raise SystemExit(f"teach-back: cannot write {teach_path}: {exc}") from None

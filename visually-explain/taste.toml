@@ -575,6 +575,16 @@ also = ["chapter"]
 plan = "Start from how standard textbooks and the best teachers explain this mechanism — their worked example, order, terms and usual mistake — unless the request asks otherwise, because canonical teaching builds on proven intuition. Name a real product's internals (how Python's dict, Postgres or Kafka does it) only when the request asks about that product; otherwise teach the mechanism in general, because a wrong claim about a real system is worse than none."
 chapter = "Name a real product's internals (such as how Python's dict, Postgres or Kafka does it) only when the request asks about that product; otherwise teach the mechanism in general, because a wrong claim about a real system is worse than none."
 
+[[rule]]
+id = "6.10"
+principle = "Real and concrete, in the order a mind needs"
+rule = "A viewer can tell a different outcome from the next event in the same sequence, even with the sound off. Replay is optional."
+home = "plan"
+also = ["chapter"]
+[rule.say]
+plan = "When comparing outcomes, identify the shared starting state and the one input or action that leads to a different result. If the second case could look like another step, consider a short replay from that state. Skip it when the distinction is already clear."
+chapter = "For a replay, signal the new attempt and visibly restore the shared starting state. Keep the actors, framing and order fixed. Vary one input or action and show its consequence. Make the restart distinct from an undo inside the worked example."
+
 # 7. Everything on screen means something
 
 [[rule]]

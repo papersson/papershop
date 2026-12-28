@@ -64,6 +64,14 @@ Every explainer follows eleven deterministic rules (enforced by `film lint --onl
 10. **Punctuation-anchored breaths, mid-phrase silence audit & mandatory direct audio listening (`0.14.0`):** never splice breaths by brittle hardcoded integer word indices — always use `words.insert_breaths_by_anchor(spoken, tokens, [(word_with_punct, occ, extra_s), ...])` (which enforces punctuation endings, post-word valleys, and `-70 dBFS` studio room tone). Run `words.audit_mid_phrase_silences` / `qc.audit_chapter_audio` to catch any `>= 0.35 s` mid-phrase dead-air cutout, **and always listen directly to rendered mixed MP4 audio slices** (via `read_file` on extracted WAV/MP4 audio or `--listen`) before marking a cut ready!
 11. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
 
+### Comparing outcomes
+
+If two alternatives could look like successive steps, consider a short replay. Signal a new attempt and visibly restore the shared starting state. Keep the actors, camera and order fixed. Vary one input or action and show the consequence. Skip the replay when the comparison is already clear.
+
+For example, two workers see 7. A saves 8. B sends its own 8 and the total stays at 8. To show the alternative, return to 7, repeat A’s write and let B send `+1` instead. The database reaches 9. A viewer should see two ways to count the same sales, without mistaking the reset for a database rollback.
+
+### Choose the clips
+
 For each sketch, find the turn where the viewer can first see how the explanation works. Use the sentence times in `film.json` beside each MP4 to cut on complete thoughts.
 
 Show **two clips per sketch**, about 10–30 seconds each. Never send three whole films. Run these commands for X = a, b and c, replacing OPEN_LENGTH, TURN_START and TURN_LENGTH with seconds for that sketch.
@@ -88,7 +96,9 @@ cat DIR/final/teach-back.md
 
 The pick supplies the spine. Finals render at **60 fps** by default (pass `--fps 30` for quicker draft iterations; sketches stay at 30 fps). GPT directs and writes by default. A rewrite answering your note becomes the new baseline, including when the director cites a note in `his-notes.md` by starting a numbered item with `[His note]`. The director reviews each cut on its own. If a rewrite based on director feedback alone draws as many must-fix notes as it answered or more, the loop stops and keeps the earlier cut. The loop also stops at zero notes or after three writer rounds by default. Flag any unanswered notes at the cap. Choose roles independently with `--writer` and `--director`. Claude can write, but as director it sees only sheets and cannot do teach-back.
 
-Tell the person the film is ready and give them **the MP4 named in final.txt**. A fresh instance of the director model watches only the film and retells it in three sentences. Compare that retelling with the intended takeaway in the report. Say briefly what landed and what the viewer missed.
+Read both accounts in `teach-back.md`. A fresh viewer sees only the silent film and recounts events in order. A second fresh viewer watches with sound. Compare both accounts with the intended sequence and takeaway. Did the silent viewer join two alternatives into one sequence, invent an extra action or mistake a replay for an undo? Flag the first misleading moment with its timestamp even if narration resolved it. A fact explained only in speech is fine when the visible sequence is clear.
+
+Give the person **the MP4 named in final.txt**. Say briefly what landed and what the viewers missed. If a viewing failed, say which check is still pending.
 
 ## Take notes and recover interrupted work
 

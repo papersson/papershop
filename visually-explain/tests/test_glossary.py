@@ -34,6 +34,7 @@ PROMPT_NAMES: tuple[str, ...] = (
     "judge",
     "detail",
     "teachback",
+    "chronology",
 )
 
 # Literal tokens of the notation, output schema, or SVG syntax that code reads directly,
@@ -93,6 +94,9 @@ ALLOW_NOTATION_TOKENS: dict[str, dict[str, str]] = {
     },
     "detail": {
         r"^Length:": "premise card field 'Length:' included via {premise} in detail.md, parsed by film/final.py (read_premise)",
+    },
+    "chronology": {
+        r"`GAP:": "silent chronology gap prefix parsed by film/final.py (parse_teachback)",
     },
     "teachback": {
         r"`GAP:": "grounded retelling prefix 'GAP:' parsed by film/final.py (parse_teachback)",
@@ -267,6 +271,7 @@ ALLOW_ORDINARY_ENGLISH: dict[str, dict[str, str]] = {
         r"\bpremise card\b": "premise card document name in detail.md",
     },
     "teachback": {},
+    "chronology": {},
 }
 
 _PAREN_NOTE_RE: re.Pattern[str] = re.compile(r"\s*\([^)]*\)$")
@@ -725,6 +730,11 @@ def _capture_prompts_as_sent(
             watch="Watch the whole cut with sound: previous/film/film.mp4",
             output="notes.md",
         ),
+    ))
+    captured.append((
+        "chronology",
+        "final._prompt(chronology)",
+        final._prompt("chronology", video="film.mp4", output="chronology.txt"),
     ))
     captured.append((
         "teachback",

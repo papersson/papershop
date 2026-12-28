@@ -184,7 +184,13 @@ a licence, lists the pair for the user and puts the old version back: first keep
 again on the film as it then is, from `polish/rounds/K/film`, as a round. Exit 2 is a refusal: read
 the reason, take the change back and list the pair.
 
-**11. Fresh readers, at least once in every pass.** Readers see what the film fails to say, which you
+**11. Fresh readers, at least once in every pass.** First give a fresh viewer only the silent
+film, without the request, script, stills or notes. Ask “What happened, in order? Where was
+the sequence unclear?” Keep their account before revealing the explanation. Compare it with
+the intended events. Mark the first time two alternatives look like consecutive actions or a
+restart looks like an undo. A replay is one possible remedy when the difference matters.
+
+Use separate readers for the comparison below. Readers see what the film fails to say, which you
 cannot: ask them when the card stops moving, and before stopping in any case. Still six to nine
 moments both films cover, matched by idea; per reader, copy each pair by a new coin flip to
 `pair1-A.png`, `pair1-B.png` and so on, in an empty folder. Give each of three subagents new to the

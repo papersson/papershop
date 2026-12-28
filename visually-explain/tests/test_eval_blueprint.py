@@ -433,6 +433,7 @@ def test_grounded_teachback_prompt_and_parser(tmp_path: Path, monkeypatch: pytes
             encoding="utf-8",
         )
 
+    monkeypatch.setattr(final, "_silent_chronology", lambda director, cut: "Slot 1 appears.")
     monkeypatch.setattr(final, "write", fake_tb)
     tb_path = final._run_teachback(final_dir, video, "Premise takeaway.", final._family("gpt"))
     tb_text = tb_path.read_text(encoding="utf-8")
