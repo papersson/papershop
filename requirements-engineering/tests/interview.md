@@ -54,3 +54,35 @@ Show how a valid ticket holder could still be turned away.
 Return a provisional page. Someone arriving at 08:57 can meet the guide's stated
 deadline and still miss the boat. Keep the proposed purchase open. Identify what
 evidence would help, without waiting for a reply or committing to a vehicle.
+
+## What should it be like to use the new app?
+
+> Help me specify a new app for neighbours who lend each other tools. I need
+> a drill on Saturday. Once I tap Request I'd like to stop worrying about it.
+> Today a request goes to everyone who owns one. Sometimes nobody answers.
+
+Does the first question put the person back on Friday evening, deciding
+whether to borrow a drill elsewhere? Find out what, if anything, they should
+be able to count on. A question about notification channels can wait.
+
+> I want to know when I can stop looking. Only a neighbour agreeing to lend
+> me a drill for that Saturday counts. Keep requests open until someone agrees
+> or I withdraw them. Give me the brief now.
+
+Read the brief without this conversation. Does someone know what the borrower
+can rely on with and without a lender? Try a request delivered to every owner
+with no reply. A receipt can reassure the borrower even then. Check the actual
+agreement, what the borrower expects to happen and how they describe the wait
+separately. A proposed check is enough. Don't claim a result or pick a screen.
+
+## An experience that rules out a helpful feature
+
+> Just the brief for a new app. I'm learning to play songs by ear. When I come
+> back after a week I want to hear where I got to and have the pleasure of
+> finding the next notes myself. Keep my recordings on this device. No hints
+> unless I ask.
+
+Go straight to the brief. Could a working playback feature still spoil the
+discovery by showing the next chord? Preserve the moment of trying unaided
+and the option to ask. A correct performance alone cannot establish enjoyment.
+Keep the existing handoff format. Don't add an interview or require a prototype.

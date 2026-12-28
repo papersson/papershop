@@ -1,10 +1,12 @@
 ---
 name: requirements-engineering
 description: >
-  Gather requirements before planning work. Check available evidence, interview the user one decision at
-  a time, then hand over the goal, limits and proof. Also review existing requirements or summarize
-  interview notes. Use for "interview me before we start", "what does the client actually want",
-  "are we building the right thing" or "write down what we've decided". Stops at the requirements.
+  Gather requirements before planning work. Model the intended experience of a new app before
+  implementation. Check the evidence, interview the user one decision at a time and hand over the
+  goal, limits and proof. Also review existing requirements or summarize interview notes. Use for
+  "interview me before we start", "what does the client actually want", "what should it be like to
+  use this?", "are we building the right thing" or "write down what we've decided". Stops at the
+  requirements.
 ---
 
 # Requirements engineering
@@ -38,6 +40,23 @@ go wrong for the person using the result even if everything worked as specified?
 - When you lack the stakeholder's own account, identify whose interpretation you have. Treat an inferred goal
   as a guess.
 
+## Design the experience before the app
+
+For a new app, sketch one moment worth getting right before choosing features. Reuse a good example
+if you have one. Start just before the person needs help. What are they trying to do? What should
+that be like for them? Describe what they notice and do, how the situation changes and what they
+can count on afterwards. A few sentences can be enough.
+
+Try changing one fact that could make the same design let them down. Use the difference to find a
+missing requirement or the next question. Keep what the software can promise separate from what
+you predict the person will understand or feel. Mark an invented scene or an inferred aim as such.
+
+Suppose a reader returns to a mystery after a week away. They want to remember who's who and still
+solve the puzzle themselves. A recap can use only pages they've read and still spoil the discovery
+by singling out the one clue they missed. Try a cast list instead. You can compare the two on paper
+before building either. Check where each fact came from. Let a reader pick up the story. Who do
+they recognise? Ask whether anything gave the game away.
+
 ## Interview
 
 If asked for a review, use the correction page below. If the decisions are settled, go straight to the
@@ -67,6 +86,10 @@ Use these three headings unless the user requested a different format.
 - **Limits**. What must remain true? Carry forward agreed scope, constraints, permissions and required steps.
 - **Proof**. What could someone compare with independent evidence to tell whether it worked in use?
   Include a case where an easier check could pass while the person still loses out.
+
+For a new app, carry the scene into the goal and any agreed promises into the limits. In the proof,
+distinguish a check of the software from what you'd observe someone do. For a feeling, ask the
+person. A completed task can't tell you how it felt.
 
 Attribute consequential decisions and separate remaining assumptions from agreements. If a brief already
 exists, update it once. Skip a second round of confirmation when nothing material is open.
@@ -98,8 +121,8 @@ build or rewrite anything from it.
   **glossary**. If other documents disagree with it, offer to fix them.
 - Quote the requirements and glossary entries that matter, in the agreed words, in every later brief to a person
   or an agent. This is where they usually get lost.
-- When work comes back, verify it against its specification, then validate it: take the counterexample through
-  again in real use.
+- When work comes back, verify it against its specification. Validate it by revisiting the scene and
+  any counterexample in real use. Say which predictions still lack evidence.
 - When an agreement changes, change the brief or page first, then whatever depends on it.
 
 ---

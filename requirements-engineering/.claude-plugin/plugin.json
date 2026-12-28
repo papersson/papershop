@@ -1,7 +1,7 @@
 {
   "name": "requirements-engineering",
-  "version": "0.2.0",
-  "description": "Gather requirements in conversation. Start from the available evidence and ask one question at a time about decisions that change the work. Once the choices are clear, hand over the goal, limits and proof. Get a short page to correct for reviews or when nobody can answer. A compact requirements engineering course loads in full every time.",
+  "version": "0.3.0",
+  "description": "Gather requirements in conversation. For a new app, model a moment of use before choosing features. Separate what the software can promise from what someone might understand or feel. Ask one question at a time about decisions that change the work. Hand over the goal, limits and proof, or a short page to correct. Includes a compact requirements engineering course.",
   "author": {
     "name": "Patrik Persson"
   }
