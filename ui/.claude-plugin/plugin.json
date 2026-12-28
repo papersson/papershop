@@ -1,7 +1,7 @@
 {
   "name": "ui",
-  "version": "0.3.0",
-  "description": "Design and build interfaces around what people need to see together. Inspect bundled Linear and Figma images first, study comparable work, remove redundant copy and test what happens after the first action. Includes offline visual references and an optional browser checker.",
+  "version": "0.4.0",
+  "description": "Design and build interfaces around what people need to see together. Inspect Linear and Figma, start with real content and controls, add only essential text and test the next action. Includes ten offline reference images and an optional browser checker.",
   "author": {
     "name": "Patrik Persson"
   }

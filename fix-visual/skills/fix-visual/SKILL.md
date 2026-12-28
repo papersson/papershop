@@ -2,7 +2,7 @@
 name: fix-visual
 description: >
   Repair a page, tool, slide, deck, diagram or film frame. Use for /fix-visual, targeted UI
-  fixes, clutter, unclear labels, generic visuals, clipped content or "where should I look?"
+  fixes, clutter, too much text, unclear labels, generic visuals, clipping or "where should I look?"
   Compare the rendered defect with reference images, then check the repaired view in use.
   Preserve the existing direction. For film pacing, sound and voice-picture sync, use
   visually-explain or studio.
@@ -27,6 +27,7 @@ Start with the user's complaint. Keep the visual language and behavior they like
    | Complaint | Images to open | Question for the original |
    | --- | --- | --- |
    | Too busy, too many containers | [Linear sidebar](references/screens/linear-sidebar.png) and [inbox](references/screens/linear-inbox.png) | Which boundary or change in emphasis tells you where you are? |
+   | Too much text | [Linear inbox](references/screens/linear-inbox.png) | Which words belong to the work and which are the designer's notes outside it? |
    | Unclear controls | Figma [before](references/screens/figma-before.png) and [after](references/screens/figma-after.png) | Can you predict the effect of each control before touching it? |
    | Tools crowd out the work | [Figma canvas](references/screens/figma-canvas.png) or [Claude artifact](references/screens/claude-artifact.png) | What needs to stay visible while editing? |
    | Hard to read a chart | Tide Guide [day](references/screens/tide-guide.webp) and [tables](references/screens/tide-tables.webp) | Can you locate one reading and compare it with another? |
@@ -36,9 +37,10 @@ Start with the user's complaint. Keep the visual language and behavior they like
    or problem also inspect a strong example of that specific job. If a file fails, open its
    credited source or a comparable accessible image within the brief. If you cannot see the
    pictures or reproduce the defect, state the gap. A caption cannot verify a visual.
-3. **Locate the failure and name what must survive.** For example, the extra frame around
-   every result competes with the selected row. The selection still has to be unmistakable.
-   Use the checklist to catch related problems. Leave unrelated styling alone.
+3. **Locate the failure and name what must survive.** Removing a frame around every result
+   should leave the selection unmistakable. Preserve essential controls, accessible names,
+   warnings, provenance and required wording. For a UI, try the affected area without
+   optional text first. Leave unrelated styling and content alone.
 4. **Make the smallest effective repair in the source.** Compare matched captures side by
    side with the same content, size, theme and state. Reopen the reference and check the
    detail you borrowed. Repeat the failing action and check a neighboring state. Keep the
@@ -46,13 +48,28 @@ Start with the user's complaint. Keep the visual language and behavior they like
 5. **Show the corrected result** in the requested medium or give a direct link. Say where
    the change helps and what you could verify. Keep design notes off the work itself.
 
+## Which words stay in a UI?
+
+In a working copy, remove optional text **all at once**, including the space for titles,
+hints, badges, summaries and captions. Start with the actual content, controls and their
+labels. Check what the surrounding app already tells you.
+
+Try the task from that version. **What would someone miss, misread or do wrong here?**
+First try moving a label, grouping related items or naming the action more precisely.
+Restore only the missing information, beside the thing it explains and when it matters.
+Keep risks visible before commitment and show recovery where the error occurs. Cover the
+restored words in the final render. Cut anything the layout now makes clear, including
+recaps of visible choices. Repeat a fact only when it answers a different question.
+
+“Repeat weekly” needs no sentence explaining the checkbox. If saving will email everyone
+again, show that consequence beside the checked option before the person saves.
+
 ## What to check
 
-1. **Cut twice.** Cover shortcut hints, counters, secondary status, extra tabs, repeated headings,
-   nested frames and captions. Remove what nobody misses. Look again after the first cut.
-   Keep warnings, provenance, essential controls and accessible names. Keep tabs if switching
-   gives each drawing room and the task needs one at a time. For comparison, keep the differences
-   together.
+1. **Cut twice.** Cover shortcut hints, counters, secondary status, extra tabs, nested frames
+   and repeated captions. Remove what nobody misses. Look again after the first cut.
+   Keep tabs if switching gives each drawing room and the task needs one at a time.
+   For comparison, keep the differences together.
 2. **One place to look.** Give the crucial step enough size, contrast and breathing room.
    Reveal things in the order the story needs them. In motion, watch at normal speed.
    Can you see and read the step before the next change, without having to pause?
@@ -67,11 +84,10 @@ Start with the user's complaint. Keep the visual language and behavior they like
    scale or column. Distinguish facts, estimates and examples. Preserve the difference between
    values with the same unit, such as a current reading and a target. If a sentence refers
    to A and B, locate both marks in the final picture without using the source file.
-6. **Obvious to use.** Try the first action without instructions. If someone would hesitate,
-   expose the control or give it a clearer verb. Add a short instruction only if still needed.
-   Check the return path. Can someone collapse “Show all”, dismiss a detail, undo an edit or
-   recover their place without starting over? Test a repeated action in both the compact and
-   expanded views. Keep required actions reachable without hover and beside long values.
+6. **Obvious to use.** Try the first action without instructions. On forms, check that labels
+   stay visible after placeholders disappear. Can someone collapse “Show all”, dismiss a detail,
+   undo an edit or recover their place? Test a repeated action in compact and expanded views.
+   Keep required actions reachable without hover and beside long values.
    If the interface says “Saved”, reopen the item to check the change survived.
    When a choice is invalid, check the preview and any replay for contradictory instructions.
 7. **Color carries meaning.** Keep a consistent hue for the same object or state. Give it

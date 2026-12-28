@@ -6,7 +6,8 @@ The skill asks what a person needs to see together. For a rider catching a conne
 might mean nine trains on the same time scale with the deadline drawn across them. For a
 photographer chasing the last light, it might mean a single ridgeline. Study comparable
 interfaces, try different compositions with the same content and verify the next action.
-Cut text that repeats the picture. Keep the distinctions that make it useful.
+Start each state without optional text. Add words where someone would otherwise miss a
+fact, confuse two choices or make a mistake.
 
 Start with [the prompt](skills/ui/SKILL.md). It requires looking at Linear's inbox and
 Figma's canvas before design work, then checking a visible choice against the result.
@@ -14,8 +15,8 @@ The [ten reference images](skills/ui/references/screens.md) travel with the skil
 Open them with an image viewer. A screenshot can show where a control sits. To find out
 whether it works, try it in the target application.
 
-[Compare example briefs](skills/ui/references/examples.md) or
-[see the design rationale and sources](skills/ui/DESIGN.md).
+[Compare example briefs](skills/ui/references/examples.md), [see the design rationale and
+sources](skills/ui/DESIGN.md) or [test how ui and fix-visual handle text](evals/README.md).
 
 ## When to use which visual skill
 

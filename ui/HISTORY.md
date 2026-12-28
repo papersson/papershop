@@ -1,5 +1,9 @@
 # History
 
+## 0.4.0 (2026-12-28)
+
+- Start each screen and state with the content and controls. Add words only for something a person would otherwise miss, misread or do wrong. Check again in the rendered interface.
+
 ## 0.3.0 (2026-12-27)
 
 - Inspect Linear and Figma at the start of every design. Compare a visible choice against the finished work. Ten local images include two views of a mobile chart and a pair of revisions to the same controls.

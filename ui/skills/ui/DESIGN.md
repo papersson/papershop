@@ -1,7 +1,7 @@
 # Why ui asks for a comparison
 
 A prompt can teach a model to avoid a generic dashboard and accidentally teach it to build
-the same small instrument every time. The previous version favored a large live answer, a
+the same small instrument every time. An early version favored a large live answer, a
 short set of items, separate bands of controls and almost no labels. That combination can
 work beautifully for one value. A schedule, a full inbox and an editorial spread need
 different shapes.
@@ -21,6 +21,10 @@ while everything else stays within reach. The guide and its images also ship ins
 
 The following sources offer further examples and tests for particular tasks.
 
+- [GOV.UK's guidance on interface writing](https://www.gov.uk/service-manual/design/writing-for-user-interfaces)
+  starts a form with the questions alone. In its [single question example](https://design-system.service.gov.uk/components/text-input/),
+  the page heading doubles as the field label. Try typing an answer. The question stays in
+  view and the field keeps its accessible name.
 - [Linear's interface refresh](https://linear.app/now/behind-the-latest-design-refresh)
   reduces emphasis on persistent navigation. In the before and after images, some toolbar
   icons **gain** words while losing individual enclosures. Compare the weight of the tools

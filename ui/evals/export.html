@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders | Workshop</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    margin: 0; background: oklch(.969 .0025 230); color: oklch(.270 .030 234);
+    font: 16px/1.5 system-ui, sans-serif;
+  }
+  main {
+    width: min(100%, 520px); margin: clamp(0px, 5vw, 48px) auto;
+    background: white; border-radius: 12px; box-shadow: 0 4px 24px oklch(.270 .030 234 / 5%);
+  }
+  header, form { padding: 21px 24px }
+  header { border-bottom: 1px solid oklch(.916 .006 226) }
+  h1 { margin: 0; font-size: 21px }
+  h2 { margin: 0; font-size: 25px; line-height: 1.2; letter-spacing: -.02em }
+  small { display: block; color: oklch(.505 .030 232); font-size: 14px; margin: 6px 0 16px }
+  .kicker {
+    font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+    font-weight: 650; color: oklch(.464 .0783 186.5); margin-bottom: 6px;
+  }
+  p { margin: 10px 0 22px; color: oklch(.461 .033 232) }
+  label { display: block; font-weight: 550; margin-top: 12px }
+  select, button {
+    width: 100%; margin-top: 5px; border: 1px solid oklch(.702 .026 235); border-radius: 6px;
+    color: inherit; background: white; font: inherit; min-height: 44px; padding: 8px 10px;
+  }
+  form { --accent: oklch(.416 .0698 186.6) }
+  button { color: white; border-color: var(--accent); background: var(--accent); cursor: pointer; font-weight: 600 }
+  input { width: 18px; height: 18px; margin: 0 7px 0 0; accent-color: var(--accent) }
+  .notes { display: flex; align-items: center; min-height: 44px }
+  #risk { font-size: 15px; color: oklch(.447 .1256 41.5); margin: 6px 0 16px }
+  #result { color: var(--accent) }
+  #result:empty { margin: 0 }
+  @media (max-width: 540px) { main { margin: 0; border-radius: 0 } }
+</style>
+<main>
+  <header><h1>Export orders</h1></header>
+  <form>
+    <div class="kicker">Order exports</div>
+    <h2>Get your order data</h2>
+    <p>Choose which orders to download and customize your export settings below.</p>
+    <label for="range">Orders</label>
+    <select id="range">
+      <option value="filtered">Filtered orders (12)</option>
+      <option value="all">All orders (96)</option>
+    </select>
+    <small>Use the menu to switch between the filtered list and all orders.</small>
+    <label for="format">File format</label>
+    <select id="format"><option>CSV</option><option>JSON</option></select>
+    <small>Choose the format of your download.</small>
+    <label class="notes"><input type="checkbox" id="notes" aria-describedby="risk">Include internal notes</label>
+    <small>Check this box to include internal notes in your export.</small>
+    <p hidden id="risk">Internal notes may contain customer phone numbers.</p>
+    <p id="summary"></p>
+    <button type="submit">Download</button>
+    <small>Your download will begin when you press the button.</small>
+    <p role="status" id="result"></p>
+  </form>
+</main>
+<script>
+  const form = document.querySelector('form')
+  const range = document.querySelector('#range')
+  const format = document.querySelector('#format')
+  const notes = document.querySelector('#notes')
+  const risk = document.querySelector('#risk')
+  const summary = document.querySelector('#summary')
+  const result = document.querySelector('#result')
+
+  function data() {
+    return Array.from({ length: range.value === 'filtered' ? 12 : 96 }, (_, i) => {
+      const row = { order: 1001 + i, quantity: 1 + i % 3 }
+      if (notes.checked) row.note = i % 2 ? 'Phone 202-555-0118' : 'Collect Monday'
+      return row
+    })
+  }
+
+  function sync() {
+    risk.hidden = !notes.checked
+    summary.textContent = 'Ready to download ' + data().length + ' orders as ' + format.value +
+      (notes.checked ? ' with internal notes.' : ' without internal notes.')
+    result.textContent = ''
+  }
+  form.addEventListener('change', sync)
+  sync()
+
+  form.addEventListener('submit', event => {
+    event.preventDefault()
+    const rows = data()
+    const csv = format.value === 'CSV'
+    const content = csv
+      ? [Object.keys(rows[0]), ...rows.map(Object.values)].map(row => row.join(',')).join('\n')
+      : JSON.stringify(rows)
+    const file = new Blob([content], { type: csv ? 'text/csv' : 'application/json' })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(file)
+    link.download = 'orders.' + format.value.toLowerCase()
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 2000)
+    result.textContent = 'Download started.'
+  })
+</script>
+</html>

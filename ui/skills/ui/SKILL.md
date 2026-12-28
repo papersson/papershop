@@ -3,19 +3,19 @@ name: ui
 description: >
   Design, build and verify new interfaces or rethink an existing screen. Use for app flows,
   dashboards, mobile views, interactive graphics, components, utilities and product pages.
-  Inspect real product images, compose around the work, remove noise and test the result in use.
+  Inspect real product images, start with the work, add only essential text and test in use.
   For sustained refinement of a direction the user likes use polish-ui, for specific visual
   defects use fix-visual, for step-by-step mechanism explainers use walk-me-through.
 ---
 
 # UI
 
-Start with what the person needs to see together. A runner choosing a privacy radius needs
+What does the person need to see together? A runner choosing a privacy radius needs
 to see which stretch of the course disappears. A dispatcher needs the whole departure board.
 Both can be quiet. Only one should look like a map.
 
-Keep design notes out of the interface. Use the requested medium and deliver the working result.
-Paths here are relative to this file.
+**Start every screen and state with no optional text.** Keep design notes out of the interface.
+Use the requested medium and deliver the working result. Paths here are relative to this file.
 
 ## Look before drawing
 
@@ -23,7 +23,7 @@ Paths here are relative to this file.
 and [Figma’s canvas](references/screens/figma-canvas.png) as images.** Use an image viewer
 or render the files locally. Reading the captions or listing files cannot show you the design.
 In Linear, find two rows in different states. In Figma, trace one connection between screens.
-What draws your eye first in each? What stays quiet enough for that to work?
+What draws your eye first? What can you tell without a sentence explaining it?
 
 Use the [image guide](references/screens.md) for a closer match, including mobile charts,
 editors, conversation, navigation and labels. Keep one observation from the pixels in your
@@ -48,6 +48,32 @@ Let the user's task and host determine its shape.
   Look at what stays fixed when something opens, which marks get the strongest contrast, which
   edges line up, and what the designer left out. Turn the observation into a test for this screen.
   “Keeps the selected message in view while replying” can be checked. “Make it feel premium” can't.
+
+## Start with the work
+
+Make the first sketch from the real content and controls alone. Include the labels people
+need to find and use them. An article, a message and a table of results are all content.
+Preserve requested wording, accessible names and required disclosures. Check what the host
+already says. Don't reserve space by default for an eyebrow, title, subtitle, hint, badge,
+summary or caption. Give that space to the work.
+
+Try the task. Before adding any words, ask **what would someone miss, misread or do wrong
+here without them?** If you can't point to a specific loss, leave them out. Try grouping,
+position or a clearer control first. If a gap remains, state just the missing fact beside
+the thing it clarifies, in the state that needs it.
+
+Under “Delivery”, go straight to dates and prices. Skip “Choose a delivery option below”.
+If tomorrow’s delivery depends on ordering by noon, put that cutoff beside tomorrow’s date.
+
+- Use concrete verbs and sentence case. For a close call compare Figma's
+  [original tips](references/screens/figma-before.png) with the
+  [revision](references/screens/figma-after.png). Which control would you use to add space?
+- Attach units once (`200 m`). Two readings of `19 °C` can mean **Room** and **Target**.
+  Keep the role clear even with one value. Preserve provenance, necessary instructions,
+  risks, error recovery and the scope of irreversible actions.
+- Skip recaps of visible choices. Repeat a fact only when it answers a different question.
+  A label on a peak locates it. The same reading in an aligned column lets you compare days.
+  See Tide Guide’s [day](references/screens/tide-guide.webp) and [tables](references/screens/tide-tables.webp).
 
 ## Choose a composition
 
@@ -120,34 +146,13 @@ A chart may need the precise difference printed beside two points that almost to
 A landscape can carry the whole interaction if the sun actually disappears behind the ridge
 at the time the control claims. Let the detail prove its value in use.
 
-## Cut the narration
-
-Cover the subtitle, hints, badges and legend. What can someone still identify, compare and do?
-First try moving a label onto the thing it identifies, grouping by proximity or making an
-action visible. Restore the few words that prevent a wrong reading. For a close call compare
-Figma's [original tips](references/screens/figma-before.png) with the
-[revision](references/screens/figma-after.png). Which control would you use to add space?
-
-- Drop the eyebrow that repeats the title, the caption describing the chart and the paragraph
-  explaining how to click. Repeat a fact only when it does a second job. A label on a peak
-  locates it. The same reading in an aligned column lets you compare days. See Tide Guide’s
-  [day](references/screens/tide-guide.webp) and [tables](references/screens/tide-tables.webp).
-  Keep editorial prose when reading is the task.
-- Units alone can leave the role unclear. A camera dial can say `1/1000 s`.
-  Two readings of `19 °C` can mean **Room** and **Target**. Keep labels that change a decision,
-  even when there's only one value. Keep accessible names, necessary instructions, data provenance,
-  risks, error recovery and the scope of irreversible actions.
-- Use concrete verbs and sentence case. Attach units once (`200 m`). Write shorter sentences
-  and let them wrap. Never clip a price, difference, primary question or tradeoff to fit a box.
-  Keep distinguishing parts of long identifiers visible and make full values accessible.
-- Give every apparent control a real effect, destination or explained unavailable state.
-  Remove decorative search boxes, inert tabs and fake menus. Avoid inventing a sign-off step
-  for someone who asked to inspect or annotate. Never invent social proof.
-
 ## Design the second action
 
 Build one complete interaction before repeating the pattern. Try it twice.
 
+- Give every apparent control a real effect, destination or explained unavailable state.
+  Remove decorative search boxes, inert tabs and fake menus. Avoid inventing a sign-off step
+  for someone who asked to inspect or annotate. Never invent social proof.
 - Show the consequence next to its cause. Keep the relevant object, scale and control stable
   as other details change. A new recommendation must never silently change the selection.
   Show what has focus, what is selected and what has actually been applied. For a small
@@ -184,10 +189,12 @@ Supply fallbacks for missing host tokens. See
    work check wide, intermediate and narrow widths, supported themes and the point where the
    content barely fits. Inspect actual pixels. A scaled desktop screenshot hides mobile failures.
 2. **At a glance**, does attention land on the work? Squint or reduce the image. Remove competing
-   accents, rules and containers. **At reading size**, cut redundant words, check contrast,
-   wrapping and collisions, then inspect again. Did an action start looking like passive text?
-   Can someone tell what a control changes before touching it? Does the distinctive detail
-   still carry meaning? If the text says “B”, find B in the picture without guessing.
+   accents, rules and containers. **At reading size**, cover the added copy and try the task
+   again. Cut what the layout now makes clear. Can you spot the action and predict its effect
+   without hovering? On forms, type into the fields. Labels must stay visible after placeholders
+   disappear. If the text says “B”, find B in the picture without guessing. Check contrast,
+   wrapping and collisions. Keep prices, differences, questions and tradeoffs fully visible.
+   Keep long identifiers distinguishable and their full values accessible.
 3. Exercise controls, keyboard and touch paths, awkward content, extremes and recovery.
    Move the pending item away from the top of a queue. Can you still find it? Opening a
    record, selecting it and finishing the work may all be different events.

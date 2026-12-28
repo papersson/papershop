@@ -74,8 +74,8 @@
     {
       "name": "fix-visual",
       "source": "./fix-visual",
-      "version": "0.2.0",
-      "description": "Repair a specific problem on a page, tool, slide, diagram or film frame. Inspect the actual failure and matching reference images, preserve useful detail, then compare the same state before and after the fix. Includes ten offline examples."
+      "version": "0.3.0",
+      "description": "Repair a specific problem on a page, tool, slide, diagram or film frame. For cluttered interfaces, try the task without optional text and restore only what people need. Inspect matching reference images and compare the same state before and after the fix. Includes ten offline examples."
     },
     {
       "name": "apply-jobs",
@@ -86,8 +86,8 @@
     {
       "name": "ui",
       "source": "./ui",
-      "version": "0.3.0",
-      "description": "Design and build interfaces around what people need to see together. Inspect bundled Linear and Figma images first, study comparable work, remove redundant copy and test what happens after the first action. Includes offline visual references and an optional browser checker."
+      "version": "0.4.0",
+      "description": "Design and build interfaces around what people need to see together. Inspect Linear and Figma, start with real content and controls, add only essential text and test the next action. Includes ten offline reference images and an optional browser checker."
     },
     {
       "name": "digital-textbook",

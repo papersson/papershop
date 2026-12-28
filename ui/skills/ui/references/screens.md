@@ -7,11 +7,14 @@ publisher retains its work. Keep the pictures, logos and example data out of the
 
 ## How can a busy list stay quiet?
 
-Open [Linear’s inbox](screens/linear-inbox.png). Find the selected issue, then the unread
-one. The filled row and the small dot answer different questions. Follow the right edge
-down the list. Times are easy to compare without a box around each one. Try combining
-selection and unread on the same row of your own design. Can you still see both? Ignore
-the fade at the edge of this illustration. Real records need to stay legible.
+Open [Linear’s inbox](screens/linear-inbox.png). Cover the notes outside the window.
+“Increased density” is for someone studying the design. Inside, the first subject
+follows the toolbar directly. Cover “mentioned you” instead. Can you still tell why
+that issue reached you? Try this distinction on your own screen.
+
+Find the selected issue, then the unread one. The filled row and the small dot answer
+different questions. Can you see both when they coincide in your design? Follow the
+times down the right edge. Ignore the fade here. Real records need to stay legible.
 
 Now compare the [two sidebars](screens/linear-sidebar.png). The selected destination
 holds its place while the other destinations lose emphasis. A quieter sidebar can be
