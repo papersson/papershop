@@ -23,7 +23,7 @@ In a search lesson, a shopper types `bily` and finds nothing. Trying every possi
 
 Give each event a stable name that says what happens. Put the direction with the sentence that owns it. A named cue resolves to the spoken word even when an earlier sentence is inserted. Use a fresh name on each return to a scene. A repeated name resolves to the first occurrence. Use `@word#2` for the second occurrence within a sentence.
 
-This excerpt demonstrates timing. A full chapter needs its own narration and length checks. Declare the figure as `F lamps | two lamps and a proposed shelf` on `L paper | ink and wash`. Both lamps keep their original proportions.
+This excerpt demonstrates timing. A full chapter needs its own narration and length checks. Declare the figure as `F lamps | two lamps and a proposed shelf` on `L paper | ink and wash`. Both lamps keep their original proportions. The optional `nano-banana` skill ships a matching brief in `examples/film-shot.json`. Its anchors are fractions of the frame measured from the top left. Multiply by the frame width and height, then check against the actual drawing before placing type. For instance, the proposed shelf sits at 0.351852 of 1080 px, or 380 px from the top.
 
 ```text
 B Two lamps | F lamps

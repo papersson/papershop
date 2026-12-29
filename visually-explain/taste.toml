@@ -361,9 +361,9 @@ home = "plan"
 also = ["drawing", "figure"]
 status = "for now"
 [rule.say]
-plan = "For a beginner, start with one familiar example and reuse its recognisable objects through the explanation. A person earns a place by demonstrating the mechanism. When motion carries the cause, show the actual path and order."
-drawing = "Follow the chosen look. Give each recurring object a distinctive silhouette, consistent proportions and space for exact lettering. Keep still parts fixed across poses. Draw a hand only where its action explains the mechanism."
-figure = "Reuse the same illustrated scene and framing for a comparison. Leave the picture still while the narration directs attention to a new detail. Typeset labels and compute measured geometry from the same values. Animate the change itself when the path or order matters."
+plan = "For a beginner, start with a familiar situation and reuse its recognisable objects through the explanation. A person earns a place by demonstrating the mechanism. When motion carries the cause, show the actual path and order."
+drawing = "Follow the chosen look. Give each recurring object a distinctive silhouette, consistent proportions and space for exact lettering. Keep still parts fixed across poses. Include a person only when their action explains the mechanism."
+figure = "Reuse the same illustrated scene and framing for a comparison. Leave the picture still while the narration directs attention to a new detail. Typeset labels and compute measured geometry from the same values. Animate the action itself when the path or order matters."
 
 [[rule]]
 id = "5.8"

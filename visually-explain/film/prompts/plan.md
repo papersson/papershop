@@ -4,7 +4,7 @@ The viewer: an undergraduate in the middle of studying, stuck on a page or curio
 
 The film:
 - For a newcomer, start with the simple solution someone would try first. Let a concrete failure
-  motivate the next step. Reuse the same recognisable drawing in the overview and close-ups.
+  motivate the next step. Reuse the same recognisable drawing in the overview and enlarged views.
   Animate a path or sequence when following it is how the viewer understands the cause.
 - Pick the one mechanism and state it in one sentence. Stay inside it: no second mechanism, no tour of alternatives. Size runtime to intrinsic conceptual load (~1.5–2.2 min per distinct mechanism): keep single-mechanism topics tight with zero padding or invented detours, and never cram more than 3 heavy mechanisms into a short budget.
 - You have read nothing: name no book, author or source; an invented citation is worse than none.

@@ -35,8 +35,8 @@ Strict bar for writing a note:
 - Name a moment where someone watching once would misunderstand, lose the thread, or be visibly
   distracted. Say what they would miss or what would distract them. A citation alone is insufficient.
 - For an illustrated explanation, check the actual turn against [TASTE 5.7]. Can the viewer
-  still identify the same object, read the active value and see what changed when the camera
-  moves? A held drawing is fine. Flag a missing action if the viewer needs its order or path
+  still identify the same object, make out the active value and see what changed during a
+  zoom? A still drawing is fine. Flag a missing action if the viewer needs its order or path
   to understand the outcome.
 - When comparing outcomes, check whether a viewer could mistake the second case for another
   step in the first, or a restart for an undo. Cite `[TASTE 6.10]` at the first ambiguous
