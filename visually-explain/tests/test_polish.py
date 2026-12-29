@@ -301,7 +301,9 @@ def test_two_tidies_at_once_pass_over_what_the_other_removes(tmp_path):
         f = make.Folder(tmp_path / f"film{_}")
         for i in range(150):
             e = _pic_entry(f, f"k{i}", 1, b"x" * 200_000)
-            os.utime(e, (1e9, 1e9))
+            # k0 must be evicted even when directory iteration breaks the other age ties.
+            when = 1e9 - 1 if i == 0 else 1e9
+            os.utime(e, (when, when))
         errors = []
         threads = [threading.Thread(target=_guard, args=(f, errors)) for _ in range(2)]
         [t.start() for t in threads]
