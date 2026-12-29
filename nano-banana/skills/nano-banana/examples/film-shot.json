@@ -1,0 +1,13 @@
+{
+  "purpose": "Which of the two lamps fits beneath a shelf 46 cm above the desk?",
+  "frame": [1920, 1080],
+  "blank": ["Space above the short lamp for the shelf measurement"],
+  "fixed": ["Viewpoint", "Desk baseline", "Lamp positions", "Shade heights of 32 cm and 65 cm"],
+  "moves": ["Proposed shelf line appears", "Emphasis shifts to the lamp that fits"],
+  "anchors": {
+    "baseline": [0.5, 0.777778],
+    "shortShade": [0.317708, 0.481481],
+    "tallShade": [0.682292, 0.175926],
+    "shelf": [0.5, 0.351852]
+  }
+}

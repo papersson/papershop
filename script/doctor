@@ -24,6 +24,8 @@ else
   node_major="$(node --version 2>/dev/null | sed 's/^v\([0-9]*\).*/\1/')"
   [ "${node_major:-0}" -ge 22 ] && ok+=("node $node_major") || missing+=("node 22+: studio's engines and tests | install Node 22")
 fi
+have uv && [ -x "$root/nano-banana/skills/nano-banana/scripts/banana.py" ] &&
+  ok+=("nano-banana launcher") || missing+=("nano-banana launcher | script/bootstrap")
 [ -f "$site/soundfile.py" ] && ok+=("studio kit") || missing+=("studio kit: studio commands and tests | script/bootstrap")
 [ -d "$site/kokoro" ] && ok+=("kokoro") || missing+=("kokoro: local narration | script/bootstrap --kokoro (needs huggingface.co)")
 browsers=("$root"/studio/skills/studio/.cache/browser/*/*/*headless*)

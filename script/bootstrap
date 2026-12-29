@@ -102,6 +102,9 @@ extras=(--extra audio --extra align)
 uv sync --quiet --frozen --inexact "${extras[@]}" --project "$kit"
 printf '%s\n' audio align $([ "$kokoro" = 0 ] || echo kokoro) $(cat "$kit/.extras" 2>/dev/null) | awk 'NF && !seen[$0]++' > "$kit/.extras.tmp" && mv "$kit/.extras.tmp" "$kit/.extras"
 
+# Cache the standalone image helper. --help never invokes a provider.
+uv run --quiet --script "$root/nano-banana/skills/nano-banana/scripts/banana.py" --help >/dev/null
+
 # worklog's plugin hook drops this shim; outside the plugin (a cloud session) nothing else would.
 if ! command -v worklog >/dev/null; then
   mkdir -p "$HOME/.local/bin"

@@ -5,6 +5,11 @@
   },
   "plugins": [
     {
+      "name": "nano-banana",
+      "source": "./nano-banana",
+      "version": "0.1.0"
+    },
+    {
       "name": "worklog",
       "source": "./worklog",
       "version": "0.5.0"

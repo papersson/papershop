@@ -26,6 +26,7 @@ echo "lock flake.lock: $(hash "$root/flake.lock")"
 echo "lock studio/flake.lock: $(hash "$root/studio/flake.lock")"
 echo "lock studio kit uv.lock: $(hash "$kit/uv.lock")"
 echo "lock live engine package-lock: $(hash "$root/studio/skills/studio/engines/live/package-lock.json")"
+echo "pin Pillow (nano-banana): $(grep -oE 'pillow==[0-9.]+' "$root/nano-banana/skills/nano-banana/scripts/banana.py" | version)"
 echo "pin duckdb (worklog): $(sed -n 's/.*"duckdb\([^"]*\)".*/\1/p' "$root/worklog/scripts/worklog.py" | head -1)"
 echo "sops: $(first sops --version | version)"
 echo "age: $(first age --version | version)"
@@ -60,6 +61,7 @@ echo "ffmpeg (visually-explain): $(first "$root/.cache/tools/ffmpeg-bin/bin/ffmp
 echo "pin kokoro weights: $(sed -n 's/^KOKORO_REVISION = "\(.\{12\}\).*/\1/p' "$kit/src/studio_kit/narration.py")"
 
 if [ "${1:-}" = --tools ]; then
+  if command -v agy >/dev/null; then echo "Antigravity CLI (optional): $(first agy --version | version)"; fi
   studio_path="$PATH"
   if command -v nix >/dev/null; then
     studio_path="$(nix --extra-experimental-features 'nix-command flakes' develop "$root#studio" -c printenv PATH 2>/dev/null)"

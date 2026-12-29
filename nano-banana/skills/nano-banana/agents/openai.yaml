@@ -1,0 +1,4 @@
+interface:
+  display_name: "Nano Banana"
+  short_description: "Illustrate, direct a series, or test a layered scene"
+  default_prompt: "Use $nano-banana to illustrate the key change in this example and check the result against the source."

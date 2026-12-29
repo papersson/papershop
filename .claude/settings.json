@@ -1,5 +1,6 @@
 {
   "enabledPlugins": {
+    "nano-banana@papershop": false,
     "worklog@papershop": false,
     "prose@papershop": false,
     "studio@papershop": false,
