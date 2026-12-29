@@ -11,6 +11,11 @@ one for sketch `b`, and one for sketch `c`. Different means different in the ord
 in the central visual picture; swapping names, colours, or an opening hook on the same spine
 does not count.
 
+For a beginner, lead with a spine that tries the obvious solution on a familiar example and
+shows where it fails. Use mostly still illustrations if the viewer can reason from them. When
+order or movement explains the failure, plan the action the viewer must follow. Make the
+other two approaches genuinely different. Respect any requested treatment.
+
 Third, write one line per chosen sketch explaining how its order of ideas and central picture
 differ from the other two.
 

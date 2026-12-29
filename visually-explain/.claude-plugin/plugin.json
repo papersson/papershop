@@ -1,7 +1,7 @@
 {
   "name": "visually-explain",
-  "version": "0.15.0",
-  "description": "Turn one sentence into a narrated explainer film. Compare the opening and turning point of three sketches, then pick one to finish. A director watches each cut and a writer revises it. Two fresh viewers recount the finished film, one with the sound off and one with it on. Give notes in chat or on the review page, or ask for a quick one-shot draft.",
+  "version": "0.16.0",
+  "description": "Make narrated explainers. For beginners, start with an illustrated example, guide attention with the voice and animate actions where order or movement matters. Compare three sketches, develop the chosen one and check the result with and without sound. Also supports quick drafts and revisions.",
   "author": {
     "name": "Patrik Persson"
   }

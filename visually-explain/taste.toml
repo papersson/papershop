@@ -336,7 +336,7 @@ id = "5.4"
 principle = "The picture is the explanation"
 rule = "Each kind of thing has its own shape, told apart without reading a label."
 home = "drawing"
-say = "Tell kinds apart by their labels, their place and their proportions when they are plain boxes, and by shape only where a shape is the idea."
+say = "Make different kinds recognisable from their shapes before adding labels. Use simple boxes when the subject really is a row of cells or slots."
 
 [[rule]]
 id = "5.5"
@@ -356,14 +356,14 @@ say = "When one thing asks and another replies, show the reply coming back too s
 [[rule]]
 id = "5.7"
 principle = "The picture is the explanation"
-rule = "Diagrams, not characters: the picture is drawn the way a lecturer draws on a board — boxes, arrows, labels and the structure itself, plain on purpose; no characters and no objects standing beside the idea (a tag, a grinder, a pointing hand). Clean vector on the dark ground, not a sketched marker look; a familiar thing keeps its familiar shape where that shape is the idea."
+rule = "For beginners, prefer a mostly still ink illustration of one worked example. Lead the eye with the voice. Animate the action when the viewer needs to follow its order, path or change of state."
 home = "plan"
 also = ["drawing", "figure"]
 status = "for now"
 [rule.say]
-plan = "The picture is a diagram, drawn the way a lecturer draws on a board: boxes, arrows, labels and the structure itself, plain on purpose. Every member is a plain labelled box or a row of plain boxes by default, and its description says so in those words (a key is \"a plain labelled box holding the key\", a table is \"a row of eight plain boxes\", a function is \"a plain labelled box\"). Never a character or an object standing for the idea or beside it: no tag, bucket, cup, tray, machine, grinder, magnifying glass or a pointing hand. The one exception is a shape that is the idea itself (a database as a cylinder, axes for a plane, an arrow for a vector), named as that shape."
-drawing = "The picture is a diagram, drawn the way a lecturer draws on a board, plain on purpose, in clean vector on the dark ground (not a sketched marker look). Draw the member as plain rectangles (corners at most r6), straight lines and plain arrowheads only, unless its brief names a shape that is the idea itself (a cylinder, axes, an arrow). No object shapes: no tag with a hole, bucket, cup, tray, machine, icon or face; no decoration. A box that holds text is an empty closed rect large enough for it at 48 px; a row of things is a row of equal boxes; a pointer is a plain arrow; follow the brief's look for fills."
-figure = "Draw diagrams the way a lecturer draws on a board: boxes, arrows, labels and the structure itself, plain on purpose, in clean vector on the dark ground (not a sketched marker look). Never add characters or objects standing beside the idea; keep a familiar shape only where that shape is the idea."
+plan = "For a beginner, start with one familiar example and reuse its recognisable objects through the explanation. A person earns a place by demonstrating the mechanism. When motion carries the cause, show the actual path and order."
+drawing = "Follow the chosen look. Give each recurring object a distinctive silhouette, consistent proportions and space for exact lettering. Keep still parts fixed across poses. Draw a hand only where its action explains the mechanism."
+figure = "Reuse the same illustrated scene and framing for a comparison. Leave the picture still while the narration directs attention to a new detail. Typeset labels and compute measured geometry from the same values. Animate the change itself when the path or order matters."
 
 [[rule]]
 id = "5.8"
@@ -673,7 +673,7 @@ figure = "Keep only terse domain anchors (names, values, minimal SQL tokens, vec
 [[rule]]
 id = "8.1"
 principle = "It looks made, and your films look like one set"
-rule = "One ground for all films: flat, dark and neutral."
+rule = "Keep one ground throughout a film. Prefer paper for illustrated beginner sketches. The quick planner defaults to night unless the request specifies a look."
 home = "stage"
 covers = "all"
 where = "`cast.GROUND = \"night\"`, `cast.look_line`, `cast.look`, `writers.look_named`. Tests: `test_cast.py::test_a_film_with_no_word_about_its_look_is_on_night_the_same_ground_for_every_title`, `test_cast.py::test_an_ordinary_word_in_a_request_is_no_ask_for_another_ground`, `test_writers.py::test_a_plan_keeps_a_look_only_where_the_request_asks_for_it`."

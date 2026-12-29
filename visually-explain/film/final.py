@@ -729,7 +729,7 @@ def _stage_round_dir(
     if not is_real_dir(rdir) or any(item.name not in allowed for item in rdir.iterdir()):
         raise SystemExit(f"film: occupied round {rdir}")
     prev_dir = rdir / "previous"
-    copy_tree(prev_film, prev_dir / "film", include_video=True)
+    copy_tree(prev_film, prev_dir / "film", include_video=True, scenes=True)
     if prev_sheet is not None:
         copy_regular_file(prev_sheet, prev_dir / "sheet.png")
     copy_regular_file(premise_path, rdir / "premise.md")
@@ -863,7 +863,7 @@ def _run_round(
     keep_dir = out_dir / ".keep" / f"final-round{round_num}"
     with _turn(label, round_num, "render", writer, rdir, whose=whose, count=note_count, now=now):
         if extra is None:
-            copy_tree(source, film)
+            copy_tree(source, film, scenes=True)
             copy_regular_file(source.parent / "treatment.md", rdir / "treatment.md")
         readings = speech.read_pronunciations(source) if speech.read_voice(source).is_local else {}
         readings.update(targets or {})

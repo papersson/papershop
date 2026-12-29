@@ -98,7 +98,12 @@ match its sentence and explains nothing more. If the taste file names ways to le
 which this film uses, and where; the plan's `E` line carries the ones the stage draws (`E strong, underline`). With a reference, say concretely what it does: the ground, the type,
 how much is on screen at once, where the subject sits and how large, how real the content is.
 
-**4. A picture for each idea**, by its shape. A path through systems: a map with the real names. A
+**4. A picture for each idea**, by its shape. For a beginner, follow the
+[illustrated workflow](illustrated.md) when a stable example carries the lesson.
+Check a return to the map against its original drawing. After a script edit,
+watch from the preceding sentence through the next focus change.
+
+A path through systems: a map with the real names. A
 changing value: it travels and changes as the voice says so. A smooth quantity: a curve; bars are for
 separate things. A list: rows arriving. Before and after: one picture changing in place. An
 application: its window (a `W` screen). Draw it as a figure (below): assembled from cast members, it

@@ -1,6 +1,6 @@
 ---
 name: visually-explain
-description: Make a narrated explainer video with drawings that move with the words. Show short clips from three sketches, develop the viewer's pick, and revise the film from notes. Use for animated explanations, quick drafts, and changes to films made here. For slides or editing unrelated footage, use another tool.
+description: Make narrated explainer videos with illustrated scenes, word-timed focus and animation where movement explains the idea. Show short clips from three sketches, develop the viewer's pick, and revise the film from notes. Use for animated explanations, quick drafts, and changes to films made here. For slides or editing unrelated footage, use another tool.
 ---
 
 # Visually explain
@@ -23,6 +23,12 @@ For the full flow, have all three CLIs on PATH and signed in.
 - **Quota or single-provider fallback:** If one CLI hits a usage cap, stay inside this skill rather than building an ad-hoc script outside it. Pass `--families gemini` (or `--families claude,gemini`) to `film sketch`, and pass `--writer gemini --director gemini` (or `--writer claude --director gemini`) to `film detail`, `film note`, and `film resume`. If `film sketch` exits nonzero only because one slot or the prediction failed, check `DIR/sketches.md` and proceed with the rendered slots.
 - The local voice needs no key. If weights or build tools are missing, run `script/bootstrap` from the marketplace root. Use its Nix shell (`nix develop .#visually-explain`) if you need ffmpeg for clips.
 
+## Choose what needs to move
+
+For a beginner, **start with an illustrated explanation**. Read [the illustrated workflow](references/illustrated.md) before sketching. Try the obvious idea first and let its failure motivate the next step. Keep a familiar example in view. Use mostly still ink drawings with exact type set in code. For generated art, the guide covers the optional `nano-banana` handoff. Guide the eye with the narrator’s words, a spotlight and occasional camera moves. Reuse those same drawings on a small map as the explanation grows.
+
+If the viewer must follow a handoff, a race, a physical path or a changing state to understand the cause, animate that action directly. Keep the surrounding drawing stable. Respect an explicit visual direction and the style of a film under revision. The three sketches still need distinct teaching approaches.
+
 ## Show three ways to explain it
 
 Substitute the person's answers, depth (`quick`, `mechanism`, or `deep`; optional `--minutes N` ceiling) and output folder for the placeholders. Keep using the same DIR through delivery and revisions. Run long steps in the background and tell the person what you're preparing.
@@ -38,7 +44,7 @@ film sketch --request "SENTENCE" --audience "AUDIENCE" --depth mechanism --out D
 
 The premise card names the one thing to remember. Three teaching spines give different ways to get there. Gemini, Claude and GPT each write one sketch in parallel. If a family fails on a sketch, the next tries it. The run makes frame sheets, records a blind judge's prediction in `DIR/prediction.md` and lists the results in `DIR/sketches.md`.
 
-Read the summary and look at the sheets (`DIR/sheet-a.png` and likewise for b and c). Diagrams (`F <id>`) may be static SVGs (`cast/<id>.svg`) or pure-Python procedural scenes (`cast/<id>.py` using `from film import ui`, driven by `> <id>.cue name [@word]` for continuous container morphs, live typing, and synced CC0 foley on the same `film-raster` + segment-cache pipeline). Before spending multi-round `film detail` compute, run the 2-second style-frame and grayscale luminance-hierarchy gate on the strongest sketch (and optionally compile the 44 ms interactive click-through check) to confirm squint-test hierarchy, subtract-first restraint (delete any chrome whose removal breaks nothing), flat stepped surfaces (`matte`, `surface`/`surface2`/`surface3`, `1px` `ring`, `1.5–2px` lines, `4–5px` dots, `20–56px` tiered typography, calibrated `accent`/`positive`/`caution`/`warn` + `*_fill`), one entrance per container, and legibility without colour:
+Read the summary and look at the sheets (`DIR/sheet-a.png` and likewise for b and c). Diagrams (`F <id>`) may be static SVGs (`cast/<id>.svg`) or pure-Python procedural scenes (`cast/<id>.py` using `from film import ui`, driven by `> <id>.cue name [@word]` for continuous container morphs, live typing, and synced CC0 foley on the same `film-raster` + segment-cache pipeline). Before spending multi-round `film detail` compute, run the 2-second style-frame and grayscale luminance-hierarchy gate on the strongest sketch (and optionally compile the 44 ms interactive click-through check) to confirm squint-test hierarchy, subtract-first restraint (delete any chrome whose removal breaks nothing), consistent ink and readable lettering on paper (or the calibrated surfaces and type scale on matte), one entrance per container, and legibility without colour:
 
 ```sh
 film sheet DIR/sketch-X/film --grayscale
@@ -63,6 +69,8 @@ Every explainer follows eleven deterministic rules (enforced by `film lint --onl
 9. **Consistent CC0 acoustic grammar — `fault`/`anomaly` vs. safe guards (`0.13.0–0.14.0`):** use `film.sound.render_contact(kind, emphasis, index)` (100% recorded CC0 samples with seeded `±1.5%` pitch / `±1.2 dB` level jitter and `subtle`/`normal`/`strong` layers, zero oscillators). Reserve the bundled CC0 **`fault`** (alias **`anomaly`**) descending double-thud strictly for bad outcomes (lost updates, oversells, deadlocks, stale overwrites), distinct from `sever`/`lock`/`click` on safe defensive guards.
 10. **Punctuation-anchored breaths, mid-phrase silence audit & mandatory direct audio listening (`0.14.0`):** never splice breaths by brittle hardcoded integer word indices — always use `words.insert_breaths_by_anchor(spoken, tokens, [(word_with_punct, occ, extra_s), ...])` (which enforces punctuation endings, post-word valleys, and `-70 dBFS` studio room tone). Run `words.audit_mid_phrase_silences` / `qc.audit_chapter_audio` to catch any `>= 0.35 s` mid-phrase dead-air cutout, **and always listen directly to rendered mixed MP4 audio slices** (via `read_file` on extracted WAV/MP4 audio or `--listen`) before marking a cut ready!
 11. **Concept-budget-driven runtime:** pick `--depth quick|mechanism|deep` from intrinsic conceptual load (`~1.5–2.2 min` per distinct mechanism), keeping `--minutes` only as an explicit ceiling.
+
+For a procedural picture, tie each event to a unique named cue on the spoken word, such as `> lamps.cue fits @fits`. Keep that direction with its sentence during edits. Check the actual rendered turn after inserting or moving narration.
 
 ### Comparing outcomes
 
@@ -112,7 +120,7 @@ After a crash or usage limit, explain the last error. Once resolved, run `film r
 
 ## Quick one-shot draft
 
-When they ask for a quick draft, use a separate folder. For a chapter change, use the second command on that draft.
+When they ask for a quick draft, use a separate folder. Apply the same beginner-first treatment with the native cast and the requested look. The quick planner keeps its night ground unless the request specifies another style. For a chapter change, use the second command on that draft.
 
 ```sh
 film make --request "SENTENCE" --audience "AUDIENCE" --depth mechanism --out DIR

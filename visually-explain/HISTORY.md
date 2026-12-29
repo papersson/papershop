@@ -1,5 +1,9 @@
 # Visually explain release history
 
+## 0.16.0
+
+Beginner sketches start with one illustrated example. Named word cues guide the spotlight, the same drawings return on the map, and motion shows causes that depend on order or movement. The illustrated guide includes a working paper scene. Revision and voice-only rounds now keep procedural cast files.
+
 ## 0.15.0
 
 Writers can replay a comparison from the same starting state and change one action when the alternative could look like the next step. Final review adds one fresh viewing of a silent copy before the usual viewing with sound. Both accounts appear in `teach-back.md`, and either viewer can flag a gap.

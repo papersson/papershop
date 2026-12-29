@@ -21,6 +21,7 @@ REFERENCE_DOCS = (
     PACKAGE_ROOT / "DESIGN.md",
     PACKAGE_ROOT / "GLOSSARY.md",
     PACKAGE_ROOT / "TASTE.md",
+    PACKAGE_ROOT / "skills" / "visually-explain" / "references" / "illustrated.md",
 )
 EXAMPLE_FIGURES_DIR = PACKAGE_ROOT / "tests" / "fixtures" / "figures"
 SLOTS: tuple[str, str, str] = ("a", "b", "c")
@@ -333,7 +334,7 @@ def restore_rollback(work_dir: Path, keep_dir: Path) -> None:
     copy_regular_file(keep_dir / "treatment.md", work_dir / "treatment.md")
 
 
-def copy_tree(src: Path, dst: Path, *, include_video: bool = False) -> None:
+def copy_tree(src: Path, dst: Path, *, include_video: bool = False, scenes: bool = False) -> None:
     """Copy chapter inputs including refused.json (plus optional `film.mp4`), skipping all symlinks."""
     if not is_real_dir(src):
         return
@@ -345,6 +346,12 @@ def copy_tree(src: Path, dst: Path, *, include_video: bool = False) -> None:
             continue
         if is_real_dir(item):
             copy_tree(item, dst / item.name, include_video=include_video)
+            if scenes and item.name == "cast":
+                # A film revision needs the procedural drawings. Off-topic
+                # reference examples and unrelated Python files stay out.
+                for scene in sorted(item.glob("*.py")):
+                    if not scene.name.startswith("."):
+                        copy_regular_file(scene, dst / item.name / scene.name)
         elif is_real_file(item):
             wanted = item.suffix.lower() in TEXT_EXTS or item.name == "refused.json"
             if wanted or (include_video and item.name == "film.mp4"):

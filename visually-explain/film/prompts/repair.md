@@ -11,6 +11,8 @@ diagrams, while keeping your teaching spine:
 {spine}
 
 Remember:
+- Preserve the chosen drawing and its named word cues when revising a sentence. Check the
+  next spotlight and camera target after an insertion. Keep the same object on the map.
 - Keep every `<text>` at least 48 px at 1920x1080, wholly on the ground or one solid shape, with
   no overlapping text and no forbidden SVG attributes (`style`, `class`, `tspan`,
   `dominant-baseline`).
