@@ -59,7 +59,7 @@ for suite in "${suites[@]}"; do
     dare) run dare sh -c 'python3 -I dare/skills/dare/scripts/test_numberline.py && python3 -I dare/skills/dare/scripts/test_audit.py' ;;
     decisions) run decisions python3 -I -m unittest discover -s decisions/tests ;;
     apply-jobs) run apply-jobs python3 -I apply-jobs/skills/apply-jobs/scripts/test_apply_jobs.py ;;
-    ui) run ui sh -c 'python3 -I ui/tests/test_references.py && python3 -I ui/skills/ui/scripts/test_check_ui.py' ;;
+    ui) run ui sh -c 'python3 -I -m unittest discover -s ui/tests && python3 -I ui/skills/ui/scripts/test_check_ui.py' ;;
     digital-textbook) run digital-textbook python3 -I digital-textbook/skills/digital-textbook/scripts/test_book.py ;;
     studio) run studio env ${studio_env[@]+"${studio_env[@]}"} uv run --quiet --frozen --extra audio --project studio/skills/studio/kit pytest -q studio/skills/studio/kit/tests ;;
     # The plugin's own tests; the verifier's slow suite is run on its own (visually-explain/verifier/README.md).

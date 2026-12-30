@@ -59,6 +59,20 @@ visible when quoting it. Save drafts by conversation.
 send in a test environment and undo. Check draft, filter, focus and scroll position at
 each step. A polished first frame says little about this sequence.
 
+## Inspecting a part
+
+**Finding a crack** requires enough image detail to see a hairline at the base of a lug.
+Compare two suspect parts at the same magnification. Keep the point under inspection in
+view when switching between them.
+
+**Recalling a batch** requires distinguishing visually identical parts. Lot numbers
+`KC-38091-7B` and `KC-38019-7B` differ in the middle. Show the digits together where
+the operator makes the choice. Here a larger photograph could push the evidence out of view.
+
+**Try it.** Use the same records, photographs, zoom and selection controls in both versions.
+Ask which part has a crack, then which belongs to lot `KC-38019-7B`. At working size,
+which answer requires opening records one by one? Let the actual job break the tie.
+
 ## Import failure
 
 **Debugging the importer** calls for the transaction block next to the observed effects.
@@ -69,9 +83,20 @@ source and result together instead of stacking two long panes.
 **Recovering the import** calls for the affected records, the problem field and a safe retry.
 A person correcting a date needs the offending value and accepted format. SQL would be noise.
 
-**Try it.** Give the first and last files nearly identical names. Check that the part
-distinguishing them survives the narrow layout. Retry the failed row. Is it clear what
-was already saved?
+**Try it.** Start with a single valid `April.csv`. Reset the test store. Now import these
+three files, in order, through the same file picker. In this example each contains one
+record, the depot is optional and each file commits separately.
+
+| Filename | Date | Depot | Expected |
+| --- | --- | --- | --- |
+| `North-quay-inspection-2026-04-rev-017-final.csv` | 2026-04-28 | Pier 2 | Saved |
+| `North-quay-inspection-2026-04-rev-018-final.csv` | 2026-04-31 | | Rejected |
+| `North-quay-inspection-2026-04-rev-019-final.csv` | 2026-04-30 | Pier 2 | Saved |
+
+Use a 320 CSS pixel sidebar and enlarge text to 200%. Can you identify the rejected
+revision without hovering? Both ends of these names match. Correct the middle record to
+`2026-04-29` and retry. Check the write log for one new save of 018 and no rewrites of
+017 or 019. Three rows on screen alone can't prove that. Reset and repeat the simple import.
 
 ## Audio editor and product page
 
@@ -89,7 +114,8 @@ when the adjectives disappear? Keep a transcript or equivalent for the spoken co
 
 ## Rehearsing a redesign
 
-Use a real task and freeze its content. Save the original view, the candidate and the state
-after the first action. Compare at the same size, crop, scroll position and theme. Reverse
-the order if the difference is close. Record what got easier, what became harder and what
-remains untested. If the only gain is fewer words, try again.
+Use a real task and freeze its content. Compare the original and the candidate at the same
+size, crop, scroll position and theme. Match recordings at the same event, such as the first
+keystroke, release or arrival of a response. Check where attention and focus land. Reverse
+the viewing order if the difference is close. Record what got easier, what became harder
+and what remains untested. If the only gain is fewer words, try again.

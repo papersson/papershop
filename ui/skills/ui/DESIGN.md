@@ -29,6 +29,11 @@ One lesson for a general skill is to keep the conditions of a decision with its 
 A published screen can have a useful layout and inconsistent sample dates. Check whether
 the user can do the work, independently of how closely the result resembles the screen.
 
+For a local change, start with the request and the host's accepted behavior. A project
+may already specify which users can see a comment, which verb describes publication or
+where focus returns after a dialog. Keep that decision with its owner. A screenshot
+from another product can help place a warning. It cannot determine who needs one.
+
 The following sources offer further examples and tests for particular tasks.
 
 - [GOV.UK's guidance on interface writing](https://www.gov.uk/service-manual/design/writing-for-user-interfaces)
@@ -83,6 +88,15 @@ Across these cases, the important check was what the viewer could still tell aft
 These are design exercises and screenshot judgments. They do not measure user performance
 or establish that a different model will follow the prompt.
 
+## Why interrupt the first action?
+
+Repeated input can express two different intentions. Reopening a drawer during its exit
+should work immediately. Repeating a payment while confirmation is pending should leave
+one charge. A blanket delay harms the drawer and can still fail on a slow payment.
+Test a change of mind by controlling the order of the responses. Test a commitment in
+a simulation by counting effects, including what happens after rejection and retry.
+An interface can display one receipt for two charges.
+
 ## Verification has limits
 
 The optional checker uses Python's standard library and an installed Chromium-family
@@ -92,10 +106,45 @@ warning estimates the em size after transforms, with a deliberately low warning 
 It cannot judge the meaning of a label, text baked into an image, or whether someone can
 read a particular typeface over changing imagery. Its word count is a diagnostic.
 
+Three checks illustrate the boundary.
+
+- For readable text on a solid background, compare the unrounded contrast with the
+  [WCAG text thresholds](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html).
+  Ordinary 16px text in `#7a7a7a` on white measures about 4.29:1 and needs attention.
+  At `#767676` it measures about 4.54:1. Letters and numbers in different scripts count
+  equally. Inspect gradients, images, translucent layers and unusual faces directly.
+- [W3C's focus examples](https://www.w3.org/WAI/standards-guidelines/act/rules/6cfa84/)
+  distinguish a reachable hidden control from a focus guard that redirects immediately.
+  The default scan identifies candidates. On a disposable page, `--tab-order` samples
+  actual stops after the capture. It can run application handlers. Follow focus through
+  the task manually too, including reverse navigation and any embedded or shadow content.
+- A closed select can lose part of its current value on a page that fits perfectly.
+  Compare the width of the selected label with the space inside the control's padding.
+  The arrow and font rendering vary by platform, so treat this as a warning. A long
+  unselected option says nothing about the value on screen. For bordered radio and
+  checkbox labels, the checker compares direct text rectangles with the label edges.
+  Inspect custom controls, embedded labels and enlarged text in use.
+
 A clean capture can still show the wrong object, hide a tradeoff or lose a draft on return.
 Inspect the image and exercise the task. Use the project's own tools for native surfaces.
 No particular browser harness, network service, paid font or sibling plugin is required by
 the core prompt.
+
+## Maintaining this skill
+
+When a review reveals a recurring failure, keep the source, the decision it supports,
+an exception and a test that could disprove it. Verify the decision against current
+behavior before promoting it. A preference for one project belongs in that project.
+
+- Put a choice that changes across tasks in [paired examples](references/examples.md).
+  Put conditional implementation checks in [craft](references/craft.md). Keep a new
+  picture or recording beside its source, limits and a task to try.
+- Automate a reliable measurement with both failing and passing cases. Reserve judgments
+  about hierarchy, meaning and acceptable tradeoffs for inspection of the working result.
+- Compare the same unseen task in fresh sessions without the skill, with the old prompt
+  and with the candidate. Keep the answer key outside the installed skill. Check discovery,
+  observed reference use, behavior and visual regressions separately. Retain the smallest
+  change that helps and record remaining uncertainty.
 
 ## Neighboring skills
 

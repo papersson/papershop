@@ -4,7 +4,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 # Publisher images, stills from launch videos and interaction clips reviewed in
@@ -49,13 +48,23 @@ def local_links(document, skill):
     for href in re.findall(r"\]\(([^)]+)\)", document.read_text(encoding="utf-8")):
         if href.startswith("https://"):
             continue
-        path = (document.parent / href).resolve(strict=True)
+        path = (document.parent / href.split("#", 1)[0]).resolve(strict=True)
         path.relative_to(skill.resolve())
         paths.add(path)
     return paths
 
 
 class ReferenceTests(unittest.TestCase):
+    def test_local_links_resolve_in_the_skill_or_plugin_that_ships_them(self):
+        plugin = ROOT / "ui"
+        skill = plugin / "skills/ui"
+        for guide in skill.rglob("*.md"):
+            with self.subTest(guide=guide.name):
+                local_links(guide, skill)
+        for guide in [plugin / "README.md", *sorted((plugin / "evals").glob("*.md"))]:
+            with self.subTest(guide=guide.name):
+                local_links(guide, plugin)
+
     def test_installed_media(self):
         for name in ("ui", "fix-visual"):
             skill = ROOT / name / "skills" / name

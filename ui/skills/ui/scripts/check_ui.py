@@ -17,9 +17,11 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 NO_BROWSER = (
@@ -146,7 +148,7 @@ class CDPClient:
         while len(self._rx) < n:
             chunk = self.sock.recv(max(65536, n - len(self._rx)))
             if not chunk:
-                raise RuntimeError("CDP WebSocket closed while reading frame")
+                raise ConnectionError("CDP WebSocket closed while reading frame")
             self._rx += chunk
         out, self._rx = self._rx[:n], self._rx[n:]
         return out
@@ -170,7 +172,7 @@ class CDPClient:
             if mask_key:
                 payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
             if opcode == 0x8:
-                raise RuntimeError("CDP WebSocket closed by browser")
+                raise ConnectionError("CDP WebSocket closed by browser")
             if opcode == 0x9:
                 self._send_frame(0xA, payload)
                 continue
@@ -251,7 +253,7 @@ AUDIT_JS = r"""
   function relLum(rgb) {
     const chan = rgb.slice(0, 3).map(v => {
       const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     });
     return 0.2126 * chan[0] + 0.7152 * chan[1] + 0.0722 * chan[2];
   }
@@ -268,7 +270,8 @@ AUDIT_JS = r"""
     const cls = (typeof el.className === 'string' && el.className.trim())
       ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.')
       : '';
-    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 42);
+    const label = tag === 'select' ? el.selectedOptions[0]?.label : el.innerText || el.textContent;
+    const txt = (label || '').replace(/\s+/g, ' ').trim().slice(0, 42);
     return `${tag}${id}${cls}` + (txt ? ` (${JSON.stringify(txt)})` : '');
   }
 
@@ -293,11 +296,14 @@ AUDIT_JS = r"""
     return op;
   }
 
+  // Transparent pages use the browser's Canvas color for the document's actual scheme.
+  // A detached canvas always resolves system colors as light in Chromium.
+  canvas.style.cssText = 'display:none !important; color-scheme:inherit !important; color:Canvas !important';
+  document.documentElement.appendChild(canvas);
+  const base = parseColor(getComputedStyle(canvas).color, mode.scheme);
+  canvas.remove();
+
   function effectiveBg(el) {
-    const rootScheme = getComputedStyle(document.documentElement).colorScheme || '';
-    const base = (mode.scheme === 'dark' && (rootScheme.includes('dark') || mode.hasDarkMedia))
-      ? [18, 18, 20, 1]
-      : [255, 255, 255, 1];
     const chain = [];
     let cur = el;
     while (cur && cur.nodeType === 1) {
@@ -364,12 +370,25 @@ AUDIT_JS = r"""
     }
   }
 
-  // 2. Hidden focus traps (focusable descendants inside opacity:0 or 0-height clipped containers lacking inert)
+  // 2. aria-hidden removes content from the accessibility tree, not the Tab order.
+  // A candidate can redirect focus. Only the opt-in keyboard pass observes stops.
   const focusables = document.querySelectorAll(
-    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    'a[href], button, input, select, textarea, summary, iframe, audio[controls], video[controls], [tabindex], [contenteditable]'
   );
   for (const el of focusables) {
-    if (isHiddenOrInert(el)) continue;
+    const editingHost = el.isContentEditable && !el.parentElement?.isContentEditable && !el.hasAttribute('tabindex');
+    if (el.tabIndex < 0 && !editingHost) continue;
+    if (el.matches(':disabled') || el.closest('[inert]')) continue;
+    const style = getComputedStyle(el);
+    // Closed details can retain client rectangles even though their contents can't be tabbed to.
+    if (style.interactivity === 'inert' || style.visibility !== 'visible' ||
+        !(el.checkVisibility?.() ?? el.getClientRects().length)) continue;
+    if (el.closest('[aria-hidden="true" i]')) {
+      if (!mode.tabOrder) {
+        warnings.push(`possible Tab stop hidden by aria-hidden: ${describe(el)} (verify with Tab on a test page)`);
+      }
+      continue;
+    }
     let anc = el.parentElement;
     while (anc && anc !== document.body && anc !== document.documentElement) {
       if (anc.tagName === 'LABEL') { anc = anc.parentElement; continue; }
@@ -453,20 +472,56 @@ AUDIT_JS = r"""
 
     // Contrast check on direct readable text (skip disabled controls)
     const isDisabled = el.matches(':disabled, [aria-disabled="true"]') || el.closest('[disabled], [aria-disabled="true"]');
-    if (directText && /[A-Za-z0-9]/.test(directText) && !isDisabled && op >= 0.8 && contrastFailures < 6) {
-      const fg = blend(parseColor(cs.color, mode.scheme), effectiveBg(el));
+    if (directText && /[\p{L}\p{N}]/u.test(directText) && !isDisabled && op >= 0.8 && contrastFailures < 6) {
       const bg = effectiveBg(el);
+      const fg = blend(parseColor(cs.color, mode.scheme), bg);
       const ratio = contrastRatio(fg, bg);
       const fontSize = parseFloat(cs.fontSize || '16');
       const fontWeight = parseInt(cs.fontWeight || '400', 10) || 400;
-      const isLarge = fontSize >= 24 || (fontSize >= 18.5 && fontWeight >= 600);
-      const minRatio = isLarge ? 3.0 : 4.2;
+      // 18pt regular or 14pt bold at 96 CSS px per inch. Compare before rounding.
+      const isLarge = fontSize >= 24 || (fontSize >= 14 * 96 / 72 && fontWeight >= 700);
+      const minRatio = isLarge ? 3 : 4.5;
       if (ratio < 1.5) {
         errors.push(`invisible text (${ratio.toFixed(2)}:1 contrast): ${describe(el)}`);
         contrastFailures++;
       } else if (ratio < minRatio) {
-        warnings.push(`low text contrast (${ratio.toFixed(2)}:1, target >=${minRatio}:1): ${describe(el)}`);
+        const rounded = ratio.toFixed(2);
+        const reading = Number(rounded) >= minRatio
+          ? `just below ${minRatio}:1`
+          : `${rounded}:1, target >=${minRatio}:1`;
+        warnings.push(`low text contrast (${reading}): ${describe(el)}`);
         contrastFailures++;
+      }
+    }
+
+    // Closed selects can clip their own value without overflowing the document. Allow
+    // the full content width here, since the native arrow varies between platforms.
+    if (el.tagName === 'SELECT' && !el.multiple && el.size <= 1 && el.selectedOptions.length &&
+        cs.writingMode === 'horizontal-tb' && cs.textTransform === 'none' && cs.font &&
+        cs.textIndent === '0px' && op >= 0.8 && truncationHits < 6) {
+      ctx.font = cs.font;
+      ctx.letterSpacing = cs.letterSpacing === 'normal' ? '0px' : cs.letterSpacing;
+      const available = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const needed = ctx.measureText(el.selectedOptions[0].label).width;
+      if (needed > available + 2) {
+        warnings.push(`selected option may be clipped (~${Math.round(needed)}px in ${Math.round(available)}px): ${describe(el)}`);
+        truncationHits++;
+      }
+    }
+
+    // Text can spill into a neighboring choice while the page itself still fits.
+    if (el.tagName === 'LABEL' && directText && ['radio', 'checkbox'].includes(el.control?.type) &&
+        parseFloat(cs.borderLeftWidth) && parseFloat(cs.borderRightWidth) && truncationHits < 6) {
+      const range = new Range();
+      const outside = [...el.childNodes].some(node => {
+        if (node.nodeType !== Node.TEXT_NODE || !node.data.trim()) return false;
+        range.setStart(node, node.data.length - node.data.trimStart().length);
+        range.setEnd(node, node.data.trimEnd().length);
+        return [...range.getClientRects()].some(r => r.left < rect.left - 2 || r.right > rect.right + 2);
+      });
+      if (outside) {
+        warnings.push(`choice text extends outside its label: ${describe(el)}`);
+        truncationHits++;
       }
     }
 
@@ -671,7 +726,7 @@ DEAD_CONTROL_CANDIDATES_JS = r"""
 
 
 def target_to_url(target):
-    if re.match(r"^https?://", target, re.I) or target.startswith("file://"):
+    if re.match(r"^https?://", target, re.IGNORECASE) or target.startswith("file://"):
         return target
     path = Path(target).resolve()
     if path.is_dir():
@@ -682,22 +737,6 @@ def target_to_url(target):
     if not path.is_file():
         raise SystemExit(f"{path}: file does not exist")
     return path.as_uri()
-
-
-def has_dark_stylesheet(cdp):
-    res = cdp.call("Runtime.evaluate", {
-        "expression": """(() => {
-          for (const s of document.styleSheets) {
-            let rules; try { rules = s.cssRules; } catch (_) { continue; }
-            for (const r of (rules || [])) {
-              if ((r.cssText || '').includes('prefers-color-scheme: dark') || (r.cssText || '').includes('color-scheme')) return true;
-            }
-          }
-          return false;
-        })()""",
-        "returnByValue": True,
-    })
-    return bool(res.get("result", {}).get("value"))
 
 
 def check_dead_controls(cdp):
@@ -778,12 +817,103 @@ def parse_viewports(widths_arg):
     return tuple(out)
 
 
-def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
-    chrome = chrome or find_chrome()
-    if not chrome:
-        raise RuntimeError(NO_BROWSER)
+TAB_STOP_JS = r"""
+async function () {
+  // Give synchronous redirects and the next paint a chance to move focus.
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const hidden = '[aria-hidden="true" i]';
+  let el = document.activeElement;
+  if (el?.closest(hidden)) {
+    // A dialog sentinel can redirect focus asynchronously (W3C ACT rule 6cfa84).
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    el = document.activeElement;
+  }
+  if (!el || !document.hasFocus() || (el === document.body && el.tabIndex < 0)) return {outside: true};
+  if (this.has(el)) return null;
+  this.add(el);
+  const name = (el.getAttribute('aria-label') || el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 42);
+  const desc = el.localName + (el.id ? '#' + el.id : '') + (name ? ' (' + name + ')' : '');
+  return {desc, hidden: Boolean(el.closest(hidden))};
+}
+"""
 
-    url = target_to_url(target)
+
+def check_tab_order(cdp, warnings, limit=50):
+    """Sample real forward Tab stops in the main document of a trusted test page."""
+    seen = cdp.call("Runtime.evaluate", {"expression": "new WeakSet()"})["result"]["objectId"]
+    stops = []
+    wrapped = False
+    try:
+        for _ in range(limit):
+            for event in ("rawKeyDown", "keyUp"):
+                cdp.call("Input.dispatchKeyEvent", {
+                    "type": event, "key": "Tab", "code": "Tab", "windowsVirtualKeyCode": 9,
+                })
+            result = cdp.call("Runtime.callFunctionOn", {
+                "objectId": seen, "functionDeclaration": TAB_STOP_JS,
+                "awaitPromise": True, "returnByValue": True,
+            })
+            if "exceptionDetails" in result:
+                raise RuntimeError(f"Tab probe failed: {result['exceptionDetails']['text']}")
+            stop = result["result"]["value"]
+            if not stop:
+                break
+            if stop.get("outside"):
+                # Autofocus may have started us halfway down the page. Allow one wrap.
+                if wrapped:
+                    break
+                wrapped = True
+                continue
+            stops.append(stop["desc"])
+            if stop["hidden"]:
+                warnings.append(f"Tab reached a control hidden by aria-hidden at stop {len(stops)}: {stop['desc']}")
+        else:
+            warnings.append(f"Tab sample stopped at {limit} steps. Check the remaining controls manually.")
+    finally:
+        cdp.call("Runtime.releaseObject", {"objectId": seen})
+    return stops
+
+
+@contextmanager
+def chromium_environment():
+    """Shorten Linux socket paths without moving files outside the caller's temp directory."""
+    tmp = tempfile.gettempdir()
+    # Chromium adds a private directory and /SingletonSocket to the 108-byte Unix path.
+    if not sys.platform.startswith("linux") or len(os.fsencode(tmp)) <= 60:
+        yield None
+        return
+    fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        alias = f"/proc/{os.getpid()}/fd/{fd}"
+        if not os.path.samefile(tmp, alias):
+            raise RuntimeError("Cannot shorten Chromium's temporary socket path")
+        yield dict(os.environ, TMPDIR=alias)
+    finally:
+        os.close(fd)
+
+
+def connect_page(proc, profile, log):
+    port_file = Path(profile) / "DevToolsActivePort"
+    deadline = time.monotonic() + 15
+    while proc.poll() is None and time.monotonic() < deadline:
+        if port_file.is_file():
+            lines = port_file.read_text().splitlines()
+            if len(lines) >= 2:
+                port = int(lines[0])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as response:
+                    pages = json.load(response)
+                for page in pages:
+                    if page.get("type") == "page":
+                        return CDPClient(page["webSocketDebuggerUrl"])
+        time.sleep(0.05)
+    log.seek(0)
+    reason = log.read().decode(errors="replace")[-1200:].strip()
+    raise RuntimeError(f"Chromium failed to open an inspectable page. {reason}")
+
+
+@contextmanager
+def browser_session(chrome):
+    """Keep the browser, DevTools client and disposable profile together."""
     headless = "--headless" if "headless" in Path(chrome).name else "--headless=new"
     cmd = [
         chrome,
@@ -801,57 +931,58 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
     if platform.system() == "Linux":
         cmd.append("--no-sandbox")
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    cdp = None
-    try:
-        port = None
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            line = proc.stderr.readline()
-            if not line:
-                if proc.poll() is not None:
-                    break
-                continue
-            match = re.search(r"ws://127\.0\.0\.1:(\d+)/\S+", line)
-            if match:
-                port = int(match.group(1))
-                break
-        if port is None:
-            raise RuntimeError("Chromium failed to open a local DevTools port")
+    with tempfile.TemporaryDirectory(prefix="ui-") as profile, chromium_environment() as env:
+        cmd.insert(1, f"--user-data-dir={profile}")
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log, env=env)
+            try:
+                cdp = connect_page(proc, profile, log)
+                try:
+                    yield cdp
+                finally:
+                    # Let Chromium flush and stop its profile writers before removing the directory.
+                    try:
+                        cdp.call("Browser.close")
+                    except ConnectionError:
+                        pass  # The browser can close the socket before acknowledging Browser.close.
+                    finally:
+                        cdp.close()
+                    proc.wait(timeout=10)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
 
-        pages = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5).read())
-        page_ws = next((p["webSocketDebuggerUrl"] for p in pages if p.get("type") == "page"), None)
-        if not page_ws:
-            raise RuntimeError("Chromium reported no inspectable page target")
 
-        cdp = CDPClient(page_ws)
+def navigate(cdp, url):
+    result = cdp.call("Page.navigate", {"url": url})
+    if result.get("errorText"):
+        raise RuntimeError(f"Navigation failed: {result['errorText']}")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        state = cdp.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True})
+        if state.get("result", {}).get("value") == "complete":
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("Page did not finish loading within 15 seconds")
+    cdp.call("Runtime.evaluate", {
+        "expression": "new Promise(r => requestAnimationFrame(() => setTimeout(r, 60)))",
+        "awaitPromise": True,
+    })
+
+
+def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS, tab_order=False, double_text=False):
+    chrome = chrome or find_chrome()
+    if not chrome:
+        raise RuntimeError(NO_BROWSER)
+
+    url = target_to_url(target)
+    with browser_session(chrome) as cdp:
         cdp.call("Page.enable")
         cdp.call("Runtime.enable")
         cdp.call("Log.enable")
         cdp.call("DOM.enable")
-
-        # Prime initial viewport before navigation
-        cdp.call("Emulation.setDeviceMetricsOverride", {
-            "width": 1280, "height": 840, "deviceScaleFactor": 2, "mobile": False
-        })
-        cdp.call("Page.navigate", {"url": url})
-
-        # Wait for loadEventFired
-        load_deadline = time.monotonic() + 15.0
-        while time.monotonic() < load_deadline:
-            if any(ev.get("method") == "Page.loadEventFired" for ev in cdp.events):
-                break
-            cdp.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True})
-            state = cdp.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True})
-            if state.get("result", {}).get("value") == "complete":
-                break
-            time.sleep(0.05)
-
-        # Allow one animation frame / microtask settle
-        cdp.call("Runtime.evaluate", {
-            "expression": "new Promise(r => requestAnimationFrame(() => setTimeout(r, 60)))",
-            "awaitPromise": True,
-        })
 
         report = {
             "url": url,
@@ -860,21 +991,9 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
             "viewports": {},
             "shots": {},
         }
+        if double_text:
+            report["textScale"] = 2
 
-        # Collect uncaught JS exceptions & severe browser logs
-        for ev in cdp.events:
-            if ev.get("method") == "Runtime.exceptionThrown":
-                details = ev.get("params", {}).get("exceptionDetails", {})
-                desc = details.get("exception", {}).get("description") or details.get("text") or "Runtime exception"
-                report["errors"].append(f"[runtime] {desc.splitlines()[0]}")
-            elif ev.get("method") == "Log.entryAdded":
-                entry = ev.get("params", {}).get("entry", {})
-                if entry.get("level") == "error" and entry.get("source") != "favicon":
-                    text = entry.get("text", "")
-                    if "favicon.ico" not in text:
-                        report["warnings"].append(f"[console] {text[:140]}")
-
-        dark_supported = has_dark_stylesheet(cdp)
         if shots_dir:
             Path(shots_dir).mkdir(parents=True, exist_ok=True)
 
@@ -893,14 +1012,25 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
                     {"name": "hover", "value": "none" if is_mobile else "hover"},
                 ]
             })
+            # Start fresh after an interactive or enlarged sample to avoid compounding changes.
+            if vp_idx == 0 or tab_order or double_text:
+                navigate(cdp, url)
             # Flush any CSS color/surface transitions triggered by scheme or media switches
             # so static contrast checks and screenshots capture settled resting states.
-            cdp.call("Runtime.evaluate", {
+            settled = cdp.call("Runtime.evaluate", {
                 "expression": """new Promise(resolve => {
                   const freeze = document.createElement('style');
                   freeze.setAttribute('data-ui-audit-freeze', '');
                   freeze.textContent = '*, *::before, *::after { transition: none !important; }';
                   (document.head || document.documentElement).appendChild(freeze);
+                  if (__DOUBLE_TEXT__) {
+                    // Measure before writing. Otherwise nested elements inherit already enlarged text.
+                    // Leave the root size (and rem breakpoints) alone.
+                    const elements = [...document.querySelectorAll('body, body *')].filter(el =>
+                      el instanceof HTMLElement && !el.matches('script, style, noscript, template'));
+                    const sizes = elements.map(el => parseFloat(getComputedStyle(el).fontSize));
+                    elements.forEach((el, i) => el.style.setProperty('font-size', sizes[i] * 2 + 'px', 'important'));
+                  }
                   if (document.body) void document.body.offsetHeight;
                   for (const anim of document.getAnimations()) {
                     if (anim instanceof CSSTransition) {
@@ -911,16 +1041,18 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
                     freeze.remove();
                     requestAnimationFrame(resolve);
                   });
-                })""",
+                })""".replace("__DOUBLE_TEXT__", json.dumps(double_text)),
                 "awaitPromise": True,
             })
+            if "exceptionDetails" in settled:
+                raise RuntimeError(f"Could not prepare {vp_name}: {settled['exceptionDetails']['text']}")
 
             mode_cfg = json.dumps({
                 "name": "desktop-light" if vp_idx == 0 else vp_name,
                 "expectedWidth": width,
                 "mobile": is_mobile,
                 "scheme": scheme,
-                "hasDarkMedia": dark_supported,
+                "tabOrder": tab_order,
             })
             eval_res = cdp.call("Runtime.evaluate", {
                 "expression": AUDIT_JS.replace("__MODE_JSON__", mode_cfg),
@@ -946,6 +1078,16 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
             }
             if vp_idx == 0:
                 report["words"] = val.get("wordCount", 0)
+            if shots_dir:
+                shot = cdp.call("Page.captureScreenshot", {"format": "png"})
+                suffix = "-2x-text" if double_text else ""
+                shot_path = Path(shots_dir) / f"{vp_name}{suffix}.png"
+                shot_path.write_bytes(base64.b64decode(shot["data"]))
+                report["shots"][vp_name] = str(shot_path)
+
+            if tab_order:
+                report["viewports"][vp_name]["tabOrder"] = check_tab_order(cdp, vp_warnings)
+
             for e in vp_errors:
                 tagged = f"[{vp_name}] {e}"
                 if tagged not in report["errors"]:
@@ -955,25 +1097,20 @@ def audit_target(target, shots_dir=None, chrome=None, viewports=VIEWPORTS):
                 if tagged not in report["warnings"]:
                     report["warnings"].append(tagged)
 
-            if shots_dir:
-                shot = cdp.call("Page.captureScreenshot", {"format": "png"})
-                shot_path = Path(shots_dir) / f"{vp_name}.png"
-                shot_path.write_bytes(base64.b64decode(shot["data"]))
-                report["shots"][vp_name] = str(shot_path)
+        # Collect uncaught JS exceptions & severe browser logs
+        for ev in cdp.events:
+            if ev.get("method") == "Runtime.exceptionThrown":
+                details = ev.get("params", {}).get("exceptionDetails", {})
+                desc = details.get("exception", {}).get("description") or details.get("text") or "Runtime exception"
+                report["errors"].append(f"[runtime] {desc.splitlines()[0]}")
+            elif ev.get("method") == "Log.entryAdded":
+                entry = ev.get("params", {}).get("entry", {})
+                if entry.get("level") == "error" and entry.get("source") != "favicon":
+                    text = entry.get("text", "")
+                    if "favicon.ico" not in text:
+                        report["warnings"].append(f"[console] {text[:140]}")
 
         return report
-    finally:
-        if cdp is not None:
-            cdp.close()
-        proc.terminate()
-        try:
-            proc.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=2)
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                stream.close()
 
 
 def main(argv=None):
@@ -983,6 +1120,14 @@ def main(argv=None):
     parser.add_argument("target", help="Path to an HTML file (or directory with index.html) or http(s):// URL")
     parser.add_argument("--shots", metavar="DIR", help="Directory to save PNG screenshots for each tested viewport")
     parser.add_argument("--widths", metavar="SPEC", help="Comma-separated WxH[:light|dark] viewports, e.g. 1280x840,728x800,390x844,320x720")
+    parser.add_argument("--double-text", action="store_true", help=(
+        "Stress a test page by doubling existing HTML body text at each viewport, keeping root units fixed. "
+        "This synthetic check differs from browser zoom."
+    ))
+    parser.add_argument("--tab-order", action="store_true", help=(
+        "Send up to 50 Tab presses per viewport after capture. Use only on trusted test pages "
+        "where running keyboard and focus handlers is safe."
+    ))
     parser.add_argument("--json", action="store_true", help="Print structured JSON report")
     args = parser.parse_args(argv)
 
@@ -992,10 +1137,16 @@ def main(argv=None):
         return 2
 
     viewports = parse_viewports(args.widths)
-    report = audit_target(args.target, shots_dir=args.shots, chrome=chrome, viewports=viewports)
+    report = audit_target(args.target, shots_dir=args.shots, chrome=chrome, viewports=viewports,
+                          tab_order=args.tab_order, double_text=args.double_text)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if args.double_text:
+            print("Synthetic 2× HTML text with the original root font size")
+        if args.tab_order:
+            for name, result in report["viewports"].items():
+                print(f"TAB   [{name}] " + (" -> ".join(result["tabOrder"]) or "no stops observed"))
         for err in report["errors"]:
             print(f"ERROR {err}")
         for warn in report["warnings"]:

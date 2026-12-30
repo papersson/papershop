@@ -1,11 +1,10 @@
 ---
 name: ui
 description: >
-  Design, build and verify new interfaces or rethink an existing screen. Use for app flows,
-  dashboards, mobile views, interactive graphics, components, utilities and product pages.
-  Inspect real product images, start with the work, add only essential text and test in use.
-  For sustained refinement of a direction the user likes use polish-ui, for specific visual
-  defects use fix-visual, for step-by-step mechanism explainers use walk-me-through.
+  Design, build or review app flows, dashboards, mobile screens, interactive graphics,
+  components, utilities and product pages. Keep reviews read-only. Use fix-visual for
+  specific defects, polish-ui to refine an accepted direction and walk-me-through for
+  step-by-step mechanism explainers.
 ---
 
 # UI
@@ -14,8 +13,13 @@ What does the person need to see together? A runner choosing a privacy radius ne
 to see which stretch of the course disappears. A dispatcher needs the whole departure board.
 Both can be quiet. Only one should look like a map.
 
+Match the request. For advice or critique, leave files untouched. Lead with blocked tasks
+and access barriers. Point to the state and location, what goes wrong, the smallest useful
+change and anything unverified. For a build, implement and test the requested scope. Keep a
+copy pass or a component change local.
+
 **Start every screen and state with no optional text.** Keep design notes out of the interface.
-Use the requested medium and deliver the working result. Paths here are relative to this file.
+Paths here are relative to this file.
 
 ## Look before drawing
 
@@ -28,25 +32,24 @@ What draws your eye first? What can you tell without a sentence explaining it?
 Use the [image and clip guide](references/screens.md) for a closer match. For a changing
 list, compare [late search results](references/clips/vercel-find.mp4) with
 [a deliberate sort](references/clips/notion-sort.mp4). Which rows should move?
-Note one detail you saw, the decision it changes here and how to check it.
 
 - Identify the person, the moment, the device and the next action. Find an actual record,
   image, paragraph or trace, including an awkward one. Use representative fixtures when
   necessary. Make sample data, estimates and stale readings distinguishable from live facts.
-- Inspect the host in use. Follow its typography, components, navigation, density, interaction
-  conventions and theme unless changing them is part of the brief. Check the actual container
-  size. For an [in-conversation tool](references/screens/claude-artifact.png), keep the
-  question and what changes in reach. Use the host’s existing frame and controls.
+- Inspect the host in use at the actual container size. Check its accepted decisions,
+  product terms and component behavior. Follow its type, navigation, density and theme unless
+  the brief changes them. A shipped screen alone can't explain a policy or its rationale.
+  In a [conversation](references/screens/claude-artifact.png), keep the question and result in reach.
 - For a new direction, inspect two strong human-designed examples doing this job at this scale.
   Count a bundled picture only where it fits. Prefer working states, recordings and product
   screenshots over launch pages. For motion, play the transition. If playback fails, inspect
   successive frames and flag unverified timing. Inspect supplied references and respect source
   limits. If a picture fails to open, try its credited source or a comparable accessible image
   within those limits. Report any gaps. Never invent observations.
-- For each example, name **one visible choice, the work it saves, and where it would fail**.
-  Look at what stays fixed when something opens, which marks get the strongest contrast, which
-  edges line up, and what the designer left out. Turn the observation into a test for this screen.
-  “Keeps the selected message in view while replying” can be checked. “Make it feel premium” can't.
+- For each example, name **one visible choice, the work it saves and where it would fail**.
+  When examples disagree, find the constraint that changes the answer. Does a technician
+  need to spot a crack or distinguish two identical-looking lots? Test that choice here.
+  A still can show placement. Check dismissal, focus and timing in use.
 
 ## Start with the work
 
@@ -76,12 +79,11 @@ If tomorrow’s delivery depends on ordering by noon, put that cutoff beside tom
 
 ## Choose a composition
 
-On open-ended work, sketch two genuinely different arrangements with the **same content**.
-Try changing what is simultaneous, where the hand acts or what the eye can compare.
-A palette swap doesn't count. Pick the one that removes a lookup, a memory step or a detour
-while preserving the clearest first impression. If the person is choosing a direction, show
-the alternatives at the same size with the real work in view. For a small addition, extend
-the host directly.
+On open-ended work, sketch two genuinely different arrangements. Change what is simultaneous,
+where the hand acts or what the eye can compare. Give both the **same records, actions and
+level of finish**. Compare at working size, including the original on a redesign. Which
+removes a lookup, a memory step or a detour? Show both if the person is choosing a direction.
+For a small addition, extend the host directly.
 
 | What the person does | What earns the space | What to check |
 | --- | --- | --- |
@@ -132,22 +134,28 @@ background. Then make one choice that could only have come from this subject.
   shape or words. Test without color. Let distinctive color come from the subject or brand.
   Match the host, or build tonal ramps in OKLCH and tune lightness separately in each theme.
   Keep text readable over the busiest part of a moving image.
-- **Reject interchangeable styling.** Skip decorative KPI tiles, equal feature cards, glows,
-  floating orbs, gradient lettering, emoji chrome and ornamental numbering. Try spacing and
-  alignment before reaching for colored edge strips, rows of pills or centered dots between
-  every pair of labels. A cream page with italic type or a neon terminal can be just as generic.
-  If replacing the nouns could change industries, revisit the content and composition.
-  Familiar platform controls can stay.
+- **Reject interchangeable styling.** Skip decorative tiles, glows, gradient lettering and
+  emoji chrome. If replacing the nouns could change industries, revisit the content and
+  composition. Familiar platform controls can stay.
 
-Before extending a design, try it with the most demanding real content. A full inbox can
-look calmer after adding a word to an ambiguous icon and removing its surrounding box.
-A chart may need the precise difference printed beside two points that almost touch.
-A landscape can carry the whole interaction if the sun actually disappears behind the ridge
-at the time the control claims. Let the detail prove its value in use.
+Put ordinary and difficult records through the same controls. Try near-identical names,
+missing details or values that nearly overlap. Enlarge text in the narrowest real container.
+Read the selected value inside each closed control. A page can fit while a choice is clipped.
+Can someone still pick the right item, see what changed and recover? Recheck ordinary data.
 
 ## Design the second action
 
-Build one complete interaction before repeating the pattern. Try it twice.
+Build one complete interaction. **Try the next action before the first settles.**
+
+- **Change of mind.** Reopen a closing menu. Reverse a choice and let the older response
+  arrive last. After callbacks finish, content, selection and focus must reflect the latest intent.
+- **Commitment.** In a local test, submit with the keyboard. Check that the first request
+  has actually started. While it's pending, try the button. Count requests and confirmed
+  effects. One visible row could hide two sends. Fail the request, keep the draft, retry
+  and confirm one effect. If the service accepts repeat requests, verify its guarantee
+  directly. Only show success after confirmation. Never make a live transaction to test this.
+
+Follow the work through the states that matter.
 
 - Give every apparent control a real effect, destination or explained unavailable state.
   Remove decorative search boxes, inert tabs and fake menus. Avoid inventing a sign-off step
@@ -157,17 +165,14 @@ Build one complete interaction before repeating the pattern. Try it twice.
   Show what has focus, what is selected and what has actually been applied. For a small
   success like Copy, try changing the control in place and announcing the result accessibly.
   Reserve space for it beside the longest value. Keep failures visible until resolved.
-- Pair a request with its result. Let someone expand the full record, collapse it again
-  and continue from the same spot. Exercise a shared action in the preview and full view.
-  Group attachments with the record. Defer heavy details until needed if they slow first use.
-  Save, close and reopen to verify persistence. Try returning after the underlying data changes.
-  After closing, undoing or removing an item, restore focus and position deliberately.
+- Expand the full record, collapse it and continue from the same spot. Exercise shared
+  actions in preview and full view. Save, close and reopen to verify persistence. Return
+  after the data changes. Restore focus and position after closing, undoing or removing.
 - When timing is part of the task, decide what the person should know before they act.
   A quiz can hide the answer on screen and give it away in audio. Check the picture, sound
   and accessible announcements before the reveal, after it and on replay.
-- Design for a full list, one item, no matches, unknown data, pending work and failure where
-  relevant. Preserve drafts by item. Keep valid context during refresh, signal stale results
-  and make retry safe. Avoid a full-page spinner for a local change.
+- Match an empty view to its cause. Create a first record, clear a filter or retry a failed
+  load. Preserve drafts by item and valid context during refresh. Signal stale results.
   Try an input the product cannot handle. If the main view stops, check that a preview,
   export or replay cannot silently carry on with the example values.
 - Follow the pointer directly during drag. Provide a tap and keyboard equivalent. Keep frequent
@@ -179,8 +184,8 @@ Build one complete interaction before repeating the pattern. Try it twice.
 For web work use semantic elements, visible focus, generous touch targets (aim for 44 CSS px),
 16px or larger touch inputs and zoomable layouts. Reflow drawings at container size so SVG
 labels stay readable. Reserve changing label widths and use tabular figures for comparisons.
-Supply fallbacks for missing host tokens. See
-[craft.md](references/craft.md) for concrete CSS, contrast, responsive graphics and input recipes.
+Supply fallbacks for missing host tokens. Use the relevant [craft checks](references/craft.md)
+for graphics, forms, overlays, gestures, shared components and motion.
 
 ## Judge the rendered result
 
@@ -194,11 +199,11 @@ Supply fallbacks for missing host tokens. See
    disappear. If the text says “B”, find B in the picture without guessing. Check contrast,
    wrapping and collisions. Keep prices, differences, questions and tradeoffs fully visible.
    Keep long identifiers distinguishable and their full values accessible.
-3. Exercise controls, keyboard and touch paths, awkward content, extremes and recovery.
+3. Exercise controls, keyboard and touch paths, interruptions and recovery.
    Move the pending item away from the top of a queue. Can you still find it? Opening a
    record, selecting it and finishing the work may all be different events.
-   Compare before, during and after the action. Look for jumping targets, lost selection,
-   stale output and a thumb or popover covering the result.
+   Compare before, during and after. Check for jumping targets, stale output and a thumb
+   or popover covering the result. Verify the effect outside the visible feedback.
 4. Reopen the most relevant image beside the render. Test the choice you took from it.
    Name the biggest remaining visible gap. Try a focused alternative and compare matched
    captures at the same size and state. Reuse the exact artwork and data so a better
@@ -213,7 +218,9 @@ Run from this skill directory with absolute target and output paths, or use the 
 ```sh
 python3 -I scripts/check_ui.py <html-file-or-url> --shots <scratch-dir>/shots
 python3 -I scripts/check_ui.py <html-file-or-url> --widths 1280x840,728x800,390x844,320x720
+python3 -I scripts/check_ui.py <test-page> --widths 320x720 --double-text --shots <scratch-dir>/shots
 ```
 
-Investigate findings in the rendered page. The checker samples resting states. Neither the word
-count nor a clean run measures taste, verifies accessibility or proves an interaction works.
+On disposable pages, `--double-text` enlarges existing HTML text with the root size fixed.
+Check actual zoom separately. `--tab-order` sends Tab and runs focus handlers. Verify findings
+in use. A clean run cannot establish accessibility, visual quality or correct behavior.

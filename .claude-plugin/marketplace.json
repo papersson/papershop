@@ -91,8 +91,8 @@
     {
       "name": "ui",
       "source": "./ui",
-      "version": "0.5.0",
-      "description": "Design and build interfaces around what people need to see together. Inspect Linear and Figma, start with real content and controls, add only essential text and test the next action. Includes 27 offline reference images, three interaction clips and an optional browser checker."
+      "version": "0.6.0",
+      "description": "Design, build or review an interface around what people need to see together. Study real products, compare alternatives and test with difficult data, interrupted actions and failed requests. Includes 27 offline reference images, three interaction clips and an optional Chromium checker for layout, contrast and keyboard focus."
     },
     {
       "name": "digital-textbook",

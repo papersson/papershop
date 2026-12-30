@@ -1,6 +1,6 @@
 # ui
 
-A general UI/UX skill for creating and redesigning software interfaces across web applications, operational tools, mobile screens, interactive explainers, and standalone HTML utilities.
+One skill for designing, building and reviewing interfaces across products.
 
 The skill asks what a person needs to see together. For a rider catching a connection, that
 might mean nine trains on the same time scale with the deadline drawn across them. For a
@@ -8,6 +8,11 @@ photographer chasing the last light, it might mean a single ridgeline. Study com
 interfaces, try different compositions with the same content and verify the next action.
 Start each state without optional text. Add words where someone would otherwise miss a
 fact, confuse two choices or make a mistake.
+
+Try a second action before the first settles. Reopen a closing menu and check that
+the old callback leaves it open. Try sending a second invitation while the first is
+pending in a simulation. Count how many went out. One person in the list can hide
+two deliveries.
 
 Start with [the prompt](skills/ui/SKILL.md). It requires looking at Linear's inbox and
 Figma's canvas before design work, then checking a visible choice against the result.
@@ -25,7 +30,7 @@ sources](skills/ui/DESIGN.md) or [test ui and fix-visual on sample tasks](evals/
 
 | Skill | Job |
 | --- | --- |
-| `ui` | Create a new interface, component, screen, or interactive page, or replace an existing UI's structure and design direction. |
+| `ui` | Create a new interface or rethink an existing screen. A request for critique gets prioritized findings and suggested changes, leaving the files intact. |
 | `polish-ui` | Iteratively hill-climb an existing UI whose direction you already want to keep, within a time or round budget. |
 | `fix-visual` | Fix concrete defects or recurring complaints on a visual artifact an agent already produced, without restyling the rest. |
 | `walk-me-through` | Explain how a technical mechanism works step by step as a fixed-stage click-through HTML page (one change per click). |
@@ -45,9 +50,31 @@ heating schedules.” Other agents can read `ui/skills/ui/SKILL.md` in place or 
 
 ## Rendered verification
 
-`ui/skills/ui/scripts/check_ui.py` uses only the Python 3 standard library (`python3 -I`) and an installed Chromium, Google Chrome, or Microsoft Edge binary (`UI_CHROME` overrides discovery). It renders a local HTML file or live localhost URL across desktop light (`1280x840`), desktop dark (`1280x840`), and mobile coarse-pointer (`390x844`) states, saves optional PNG captures, and flags likely problems including tiny scaled SVG labels, runtime exceptions, low contrast, horizontal overflow, truncation, inert controls, focus traps and small touch inputs. Inspect the screenshots and try the interactions separately.
+The [checker](skills/ui/scripts/check_ui.py) uses the Python 3 standard library and an
+installed Chromium, Chrome or Edge binary. Set `UI_CHROME` to override discovery. It
+renders desktop light and dark at 1280×840 and a coarse-pointer view at 390×844.
+It flags likely problems including tiny scaled SVG labels, runtime exceptions, low
+contrast, overflow, clipped values in closed selects, text outside bordered radio
+or checkbox labels, inert controls, hidden focus and small touch targets.
 
 ```bash
 python3 -I ui/skills/ui/scripts/check_ui.py path/to/view.html --shots /tmp/ui-shots
-python3 -I ui/skills/ui/scripts/check_ui.py http://localhost:3000/schedule --shots /tmp/ui-shots
+python3 -I ui/skills/ui/scripts/check_ui.py path/to/test.html --widths 320x720 --double-text --shots /tmp/ui-shots
+python3 -I ui/skills/ui/scripts/check_ui.py path/to/test.html --tab-order --json
 ```
+
+On a test page, `--double-text` measures the existing HTML elements in the body, then
+doubles their computed font sizes. It leaves the root size and viewport alone. Inspect
+the `-2x-text.png` captures alongside the ordinary ones. This is a stress test. Check
+browser zoom, newly inserted content, drawings and embedded views separately.
+
+By default the checker sends no keys. It warns about possible Tab stops hidden from
+assistive technology. Use `--tab-order` only on a trusted test page where keyboard and
+focus handlers can safely run. After each screenshot it sends up to 50 Tab presses,
+reports observed stops in the main document and checks where focus lands after a
+redirect. Both optional probes reload for each viewport. Browser storage can persist
+across reloads.
+
+Inspect the captures and test the task separately. These checks cannot verify screen
+reader output, the software keyboard on a phone or the effects of a submission. See
+[the exercises](evals/README.md) for a repeatable comparison with and without the skill.

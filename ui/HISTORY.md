@@ -1,5 +1,18 @@
 # History
 
+## 0.6.0 (2026-12-30)
+
+- Separate critique from implementation. Use the host's accepted behavior and test
+  competing examples on the same task. Try difficult data and an interrupted action.
+- Add targeted checks for form recovery, delayed results, menu dismissal, gestures,
+  reduced motion and shared components. Keep the 27 images and three clips unchanged.
+- Check ordinary text against 4.5:1 across writing systems and respect explicit themes.
+  Flag clipped select values and possible Tab stops under `aria-hidden`. Add opt-in
+  `--double-text` and `--tab-order` probes. Handle long Linux temporary paths in Chromium.
+- Fix a visible strip on a closed disclosure and test the CSS examples in the browser.
+- Extend the evaluation briefs and count simulated invitations independently of
+  the access list. Compare reference use, behavior and visual outcomes separately.
+
 ## 0.5.0 (2026-12-30)
 
 - Add 17 images and three interaction clips to the guide shared with `fix-visual`.

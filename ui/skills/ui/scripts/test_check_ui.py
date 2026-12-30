@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for check_ui.py. Browser checks skip cleanly with the fix named if no Chromium/Chrome is installed."""
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -7,8 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_ui  # noqa: E402
-
+import check_ui
 
 GOOD_HTML = """<!doctype html>
 <html lang="en">
@@ -128,6 +129,228 @@ SLOP_HTML = """<!doctype html>
 
 
 class CheckUITests(unittest.TestCase):
+    def audit_fragment(self, fragment, **options):
+        if not check_ui.find_chrome():
+            self.skipTest(check_ui.NO_BROWSER)
+        with tempfile.TemporaryDirectory() as tmp:
+            page = Path(tmp) / "probe.html"
+            page.write_text(GOOD_HTML.replace("<main>", "<main>" + fragment), encoding="utf-8")
+            return check_ui.audit_target(str(page), **options)
+
+    def test_contrast_uses_the_same_threshold_across_scripts(self):
+        report = self.audit_fragment("""
+          <section style="font:16px sans-serif; color:#7a7a7a; background:white">
+            <p id="en">Saved</p><p id="el" lang="el">Αποθηκεύτηκε</p>
+            <p id="ar" lang="ar" dir="rtl">تم الحفظ</p>
+            <p id="num">١٢</p><p id="mixed" lang="ar">تم الحفظ 2</p>
+            <p id="ok" style="color:#767676">Saved</p>
+            <p id="punctuation">···</p>
+          </section>
+        """)
+        self.assertEqual(report["errors"], [])
+        for result in report["viewports"].values():
+            warnings = result["warnings"]
+            self.assertEqual(len(warnings), 5, warnings)
+            for label, warning in zip(("en", "el", "ar", "num", "mixed"), warnings):
+                self.assertIn("4.29:1, target >=4.5:1", warning)
+                self.assertIn(f"p#{label} ", warning)
+
+    def test_large_text_has_a_separate_minimum(self):
+        report = self.audit_fragment("""
+          <section style="font:18pt sans-serif; color:#888; background:white">
+            <p>Large enough</p>
+            <p style="font:bold 14pt sans-serif">Bold enough</p>
+            <p id="small" style="font:600 14pt sans-serif">Semibold</p>
+            <p id="light" style="color:#999">Below three</p>
+          </section>
+        """)
+        for result in report["viewports"].values():
+            warnings = result["warnings"]
+            self.assertEqual(len(warnings), 2, warnings)
+            self.assertIn("target >=4.5:1): p#small", warnings[0])
+            self.assertIn("target >=3:1): p#light", warnings[1])
+
+    def test_rounding_does_not_change_or_obscure_the_contrast_result(self):
+        # These are 4.49986:1 and 4.50003:1 respectively. Both round to 4.50:1.
+        report = self.audit_fragment("""
+          <section style="font:16px sans-serif; background:white">
+            <p id="below" style="color:#77767c">Below</p>
+            <p id="above" style="color:#71796f">Above</p>
+          </section>
+        """, viewports=check_ui.VIEWPORTS[:1])
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertIn("p#below", report["warnings"][0])
+        self.assertIn("just below 4.5:1", report["warnings"][0])
+
+    def test_closed_select_checks_only_the_displayed_option(self):
+        report = self.audit_fragment("""
+          <style>
+            select { appearance: none; font: 16px monospace; height: 48px; width: 110px;
+                     padding: 0 24px 0 8px; border: 1px solid; }
+          </style>
+          <select id="fits"><option>Editor</option><option>On-call supervisor</option></select>
+          <select id="large" style="font-size:32px"><option>Editor</option></select>
+          <select id="label"><option label="On-call supervisor">Lead</option></select>
+          <select id="collapsed" hidden><option>On-call supervisor</option></select>
+          <select id="list" multiple><option selected>On-call supervisor</option></select>
+        """)
+        for result in report["viewports"].values():
+            self.assertEqual(result["errors"], [])
+            warnings = result["warnings"]
+            self.assertEqual(len(warnings), 2, warnings)
+            for tag, warning in zip(("select#large", "select#label"), warnings):
+                self.assertIn("selected option may be clipped", warning)
+                self.assertIn(tag, warning)
+
+    def test_choice_text_can_escape_its_border_without_page_overflow(self):
+        report = self.audit_fragment("""
+          <style>
+            .choice { display:flex; align-items:center; gap:8px; border:1px solid;
+                      width:102px; min-height:48px; font:16px monospace }
+            .choice input { margin:0; flex:0 0 16px }
+          </style>
+          <label class="choice"><input type="radio">Viewer</label>
+          <label class="choice" style="font-size:32px" id="large"><input type="radio">Viewer</label>
+          <label class="choice" style="font-size:32px; width:100%"><input type="radio">Viewer</label>
+        """)
+        for result in report["viewports"].values():
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(len(result["warnings"]), 1, result)
+            self.assertIn("choice text extends outside its label", result["warnings"][0])
+            self.assertIn("label#large", result["warnings"][0])
+
+    def test_double_text_keeps_root_units_and_scales_nested_text_once_per_viewport(self):
+        fragment = """
+          <style>input { max-width: 100% }</style>
+          <div style="font:16px monospace"><div><div>
+            <select id="role" style="font:inherit; appearance:none; width:7rem;
+              padding-inline:8px 24px; height:48px; border:1px solid">
+              <option>Editor</option>
+            </select>
+          </div></div></div>
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            normal = self.audit_fragment(fragment, shots_dir=tmp)
+            large = self.audit_fragment(fragment, shots_dir=tmp, double_text=True)
+            self.assertEqual(normal["warnings"], [])
+            self.assertEqual(large["textScale"], 2)
+            self.assertEqual(len(list(Path(tmp).glob("*.png"))), 6)
+            labels = []
+            for result in large["viewports"].values():
+                warnings = [w for w in result["warnings"] if "select#role" in w]
+                self.assertEqual(len(warnings), 1, warnings)
+                self.assertIn("in 78px", warnings[0])
+                labels.append(warnings[0])
+            self.assertEqual(len(set(labels)), 1, labels)
+
+    def test_explicit_scheme_beats_the_system_preference(self):
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                report = self.audit_fragment(f"""
+                  <style>
+                    :root {{ color-scheme: {theme} }}
+                    body {{ background: transparent }}
+                  </style>
+                  <p>Inherited ink on the browser canvas</p>
+                  <p id="bad" style="color:Canvas">Missing on that canvas</p>
+                """)
+                for result in report["viewports"].values():
+                    self.assertEqual(result["warnings"], [])
+                    self.assertEqual(len(result["errors"]), 1, result)
+                    self.assertIn("p#bad", result["errors"][0])
+
+    def test_hidden_tab_candidates_and_observed_stops(self):
+        fragment = """
+          <button id="first" onclick="void 0">Start</button>
+          <button aria-hidden="true" id="self">Visit</button>
+          <section aria-hidden="true">
+            <button id="nested" aria-hidden="false">Visit</button>
+            <button id="aria" aria-disabled="true">Visit</button>
+            <button id="native" disabled tabindex="0">Skip</button>
+            <fieldset disabled><button id="fieldset">Skip</button></fieldset>
+            <button id="negative" tabindex="-2">Skip</button>
+            <button id="none" hidden>Skip</button>
+            <button id="invisible" style="visibility:hidden">Skip</button>
+            <div inert><button id="inert">Skip</button></div>
+            <div style="content-visibility:hidden"><button id="skipped">Skip</button></div>
+            <details><summary tabindex="-1">More</summary><button id="closed">Skip</button></details>
+            <input id="hidden" type="hidden" tabindex="0">
+            <a href="#end" id="sentinel">Jump</a>
+          </section>
+          <button id="end" onclick="void 0">Finish</button>
+          <script>
+            document.addEventListener('focusin', e => {
+              if (e.target.id === 'sentinel') document.getElementById('end').focus();
+            });
+          </script>
+        """
+        for active in (False, True):
+            report = self.audit_fragment(fragment, tab_order=active)
+            self.assertEqual(report["errors"], [])
+            for result in report["viewports"].values():
+                warnings = result["warnings"]
+                expected = ["button#self", "button#nested", "button#aria"]
+                if active:
+                    self.assertIn("button#end", " ".join(result["tabOrder"]))
+                else:
+                    self.assertNotIn("tabOrder", result)
+                    expected.append("a#sentinel")
+                self.assertEqual(len(warnings), len(expected), warnings)
+                for tag, warning in zip(expected, warnings):
+                    self.assertIn(tag, warning)
+                    self.assertIn("aria-hidden", warning)
+                    self.assertIn("Tab reached" if active else "possible Tab stop", warning)
+
+    def test_tab_order_uses_real_keys_without_affecting_resting_captures(self):
+        fragment = """
+          <button onclick="void 0">Continue</button><button onclick="void 0">Continue</button>
+          <div aria-hidden="true"><button hidden id="appears">New</button></div>
+          <script>
+            document.addEventListener('keydown', e => {
+              if (e.isTrusted && e.key === 'Tab') {
+                document.getElementById('appears').hidden = false;
+                document.querySelector('main').style.background = 'salmon';
+              }
+            });
+          </script>
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = self.audit_fragment(fragment, shots_dir=Path(tmp) / "before")
+            self.assertEqual(baseline["warnings"], [])
+            checked = self.audit_fragment(fragment, shots_dir=Path(tmp) / "after", tab_order=True)
+            for key, result in checked["viewports"].items():
+                self.assertEqual(Path(checked["shots"][key]).read_bytes(), Path(baseline["shots"][key]).read_bytes())
+                self.assertIn("button#appears", " ".join(result["warnings"]))
+                self.assertEqual(len([s for s in result["tabOrder"] if "Continue" in s]), 2)
+
+    def test_tab_order_wraps_past_autofocus(self):
+        report = self.audit_fragment("""
+          <button aria-hidden="true" id="earlier">Open</button>
+          <button autofocus onclick="void 0">Start here</button>
+        """, tab_order=True, viewports=check_ui.VIEWPORTS[:1])
+        self.assertIn("button#earlier", " ".join(report["warnings"]))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux Chromium socket paths")
+    def test_cli_with_long_temp_directory(self):
+        if not check_ui.find_chrome():
+            self.skipTest(check_ui.NO_BROWSER)
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp) / ("isolated-" * 10)
+            private.mkdir()
+            page = Path(tmp) / "probe.html"
+            page.write_text(GOOD_HTML, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-I", check_ui.__file__, str(page), "--widths", "390x844", "--tab-order", "--json"],
+                env=dict(os.environ, TMPDIR=str(private)), capture_output=True, check=False, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["warnings"], [])
+            self.assertEqual(report["viewports"]["mobile-390"]["tabOrder"], [
+                "input#note", "button#apply (Apply zero offset)",
+            ])
+            self.assertEqual(list(private.glob("ui-*")), [])
+
     def test_target_to_url_rejects_missing_file(self):
         with self.assertRaises(SystemExit):
             check_ui.target_to_url("/nonexistent/ui/page.html")
@@ -239,9 +462,9 @@ class CheckUITests(unittest.TestCase):
             bad = Path(tmp) / "bad.html"
             good.write_text(GOOD_HTML, encoding="utf-8")
             bad.write_text(SLOP_HTML, encoding="utf-8")
-            r_good = subprocess.run([sys.executable, "-I", str(script), str(good)], capture_output=True, text=True)
+            r_good = subprocess.run([sys.executable, "-I", str(script), str(good)], capture_output=True, text=True, check=False)
             self.assertEqual(r_good.returncode, 0, r_good.stdout + r_good.stderr)
-            r_bad = subprocess.run([sys.executable, "-I", str(script), str(bad)], capture_output=True, text=True)
+            r_bad = subprocess.run([sys.executable, "-I", str(script), str(bad)], capture_output=True, text=True, check=False)
             self.assertEqual(r_bad.returncode, 1, r_bad.stdout + r_bad.stderr)
 
 
