@@ -1,5 +1,12 @@
 # History
 
+## 0.5.0 (2026-12-30)
+
+- Add 17 images and three interaction clips to the guide shared with `fix-visual`.
+  Pick by task after the usual Linear and Figma comparison. Examples include choosing
+  a currency, cooking from a recipe and keeping a search result steady as matches arrive.
+- Check reference selection separately from the result on a new task with changing rows.
+
 ## 0.4.0 (2026-12-28)
 
 - Start each screen and state with the content and controls. Add words only for something a person would otherwise miss, misread or do wrong. Check again in the rendered interface.

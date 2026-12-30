@@ -25,11 +25,10 @@ or render the files locally. Reading the captions or listing files cannot show y
 In Linear, find two rows in different states. In Figma, trace one connection between screens.
 What draws your eye first? What can you tell without a sentence explaining it?
 
-Use the [image guide](references/screens.md) for a closer match, including mobile charts,
-editors, conversation, navigation and labels. Keep one observation from the pixels in your
-working notes. Tie it to a choice and a way to check it here. A row highlight and an unread
-mark, for example, must still be distinguishable when they coincide. Borrow the distinction.
-Let the user's task and host determine its shape.
+Use the [image and clip guide](references/screens.md) for a closer match. For a changing
+list, compare [late search results](references/clips/vercel-find.mp4) with
+[a deliberate sort](references/clips/notion-sort.mp4). Which rows should move?
+Note one detail you saw, the decision it changes here and how to check it.
 
 - Identify the person, the moment, the device and the next action. Find an actual record,
   image, paragraph or trace, including an awkward one. Use representative fixtures when
@@ -40,10 +39,10 @@ Let the user's task and host determine its shape.
   question and what changes in reach. Use the host’s existing frame and controls.
 - For a new direction, inspect two strong human-designed examples doing this job at this scale.
   Count a bundled picture only where it fits. Prefer working states, recordings and product
-  screenshots over launch pages. For motion, play the relevant transition. Inspect supplied
-  references and respect source limits. If a picture fails to open, try its credited source
-  or a comparable accessible image within those limits.
-  If you can't inspect images, say what remains unverified. Never invent observations.
+  screenshots over launch pages. For motion, play the transition. If playback fails, inspect
+  successive frames and flag unverified timing. Inspect supplied references and respect source
+  limits. If a picture fails to open, try its credited source or a comparable accessible image
+  within those limits. Report any gaps. Never invent observations.
 - For each example, name **one visible choice, the work it saves, and where it would fail**.
   Look at what stays fixed when something opens, which marks get the strongest contrast, which
   edges line up, and what the designer left out. Turn the observation into a test for this screen.

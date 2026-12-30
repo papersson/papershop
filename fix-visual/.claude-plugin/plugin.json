@@ -1,7 +1,7 @@
 {
   "name": "fix-visual",
-  "version": "0.3.0",
-  "description": "Repair a specific problem on a page, tool, slide, diagram or film frame. For cluttered interfaces, try the task without optional text and restore only what people need. Inspect matching reference images and compare the same state before and after the fix. Includes ten offline examples.",
+  "version": "0.4.0",
+  "description": "Repair a specific problem on a page, tool, slide, diagram or film frame. For cluttered interfaces, try the task without optional text and restore only what people need. Compare the same state before and after the fix. Includes 27 offline reference images and three interaction clips.",
   "author": {
     "name": "Patrik Persson"
   }

@@ -16,8 +16,18 @@ test. The host still has authority over a local addition.
 Start with the two required images in the [image guide](references/screens.md).
 In Linear, one row stands out from close neighbors. In Figma, the work stands out
 between two quiet panels. The question for both is what someone needs to notice
-while everything else stays within reach. The guide and its images also ship inside
-`fix-visual` so either plugin works on its own. Use the images for critique only.
+while everything else stays within reach. The guide, images and clips also ship inside
+`fix-visual` so either plugin works on its own. Use the examples for critique only.
+
+The rest of the guide pairs a decision with a way it could go wrong. For instance, an
+unsolicited update can put a different result under your pointer. A deliberate sort
+should move the rows. A rule that says “keep lists still” fails one of those cases.
+The [Vercel and Notion recordings](references/screens.md) let you tell them apart.
+
+John Phamous describes how Vercel [teaches agents product design](https://vercel.com/blog/teaching-agents-product-design-at-vercel).
+One lesson for a general skill is to keep the conditions of a decision with its source.
+A published screen can have a useful layout and inconsistent sample dates. Check whether
+the user can do the work, independently of how closely the result resembles the screen.
 
 The following sources offer further examples and tests for particular tasks.
 

@@ -11,12 +11,15 @@ fact, confuse two choices or make a mistake.
 
 Start with [the prompt](skills/ui/SKILL.md). It requires looking at Linear's inbox and
 Figma's canvas before design work, then checking a visible choice against the result.
-The [ten reference images](skills/ui/references/screens.md) travel with the skill.
-Open them with an image viewer. A screenshot can show where a control sits. To find out
-whether it works, try it in the target application.
+The [guide](skills/ui/references/screens.md) groups 27 offline images and three short clips
+by the decision they help with. For example, compare [Mela’s recipe](skills/ui/references/screens/mela-recipe.png)
+with [cooking mode](skills/ui/references/screens/mela-cooking.png), or watch
+[late search results](skills/ui/references/clips/vercel-find.mp4) and
+[a deliberate sort](skills/ui/references/clips/notion-sort.mp4). Try the relevant action
+in the target application.
 
 [Compare example briefs](skills/ui/references/examples.md), [see the design rationale and
-sources](skills/ui/DESIGN.md) or [test how ui and fix-visual handle text](evals/README.md).
+sources](skills/ui/DESIGN.md) or [test ui and fix-visual on sample tasks](evals/README.md).
 
 ## When to use which visual skill
 

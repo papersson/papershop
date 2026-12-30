@@ -29,14 +29,16 @@ Start with the user's complaint. Keep the visual language and behavior they like
    | Too busy, too many containers | [Linear sidebar](references/screens/linear-sidebar.png) and [inbox](references/screens/linear-inbox.png) | Which boundary or change in emphasis tells you where you are? |
    | Too much text | [Linear inbox](references/screens/linear-inbox.png) | Which words belong to the work and which are the designer's notes outside it? |
    | Unclear controls | Figma [before](references/screens/figma-before.png) and [after](references/screens/figma-after.png) | Can you predict the effect of each control before touching it? |
+   | Wrong result opens | Open [Vercel Find](references/screens/vercel-find.jpg) and play [late matches](references/clips/vercel-find.mp4) | When results arrive, does Enter still act on the item you chose? |
+   | Hard to compare choices | [Airbnb homes](references/screens/airbnb-compare.png) or [Stripe currencies](references/screens/stripe-currency.png) | Which difference must stay visible while you decide? |
    | Tools crowd out the work | [Figma canvas](references/screens/figma-canvas.png) or [Claude artifact](references/screens/claude-artifact.png) | What needs to stay visible while editing? |
    | Hard to read a chart | Tide Guide [day](references/screens/tide-guide.webp) and [tables](references/screens/tide-tables.webp) | Can you locate one reading and compare it with another? |
    | A diagram, slide or frame fails to explain | [Moon phases](references/screens/moon-phases.png) | Can you trace one cause to its effect without holding a previous view in memory? |
 
-   The [image guide](references/screens.md) gives sources and limits. For a different medium
-   or problem also inspect a strong example of that specific job. If a file fails, open its
-   credited source or a comparable accessible image within the brief. If you cannot see the
-   pictures or reproduce the defect, state the gap. A caption cannot verify a visual.
+   The [image and clip guide](references/screens.md) gives sources, limits and more cases.
+   For a different medium or problem, inspect a strong example of that job. If a file fails,
+   open its credited source or a comparable accessible example within the brief. If you cannot
+   see the pictures or reproduce the defect, state the gap. A caption cannot verify a visual.
 3. **Locate the failure and name what must survive.** Removing a frame around every result
    should leave the selection unmistakable. Preserve essential controls, accessible names,
    warnings, provenance and required wording. For a UI, try the affected area without
