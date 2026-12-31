@@ -12,7 +12,6 @@ import os
 import shutil
 import struct
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -414,7 +413,7 @@ def test_concurrent_keep_speech_writers_never_overwrite_and_render_from_publishe
     text = "Concurrent writers publish once and share the same kept speech."
     ws = story.split_words(text)
 
-    # 1. Two threads race past the initial unlocked lookup; only one synthesises and both return its entry
+    # Force both initial lookups to miss. The timeout is only a deadlock guard.
     film_t = tmp_path / "threads"
     keep_t = film_t / ".cache" / "voice"
     local_t = film_t / words.LOCAL_CACHE
@@ -425,14 +424,14 @@ def test_concurrent_keep_speech_writers_never_overwrite_and_render_from_publishe
 
     def synced_load(*a, **k):
         res = orig_load(*a, **k)
-        barrier.wait(timeout=5.0)
+        assert res is None
+        barrier.wait(timeout=30.0)
         return res
 
     def racing_ask(t: str):
         with ask_lock:
             freq = 220.0 if not ask_calls else 440.0
             ask_calls.append(freq)
-        time.sleep(0.05)
         return _synthetic_ask(t, freq=freq)
 
     with monkeypatch.context() as m:
@@ -447,92 +446,58 @@ def test_concurrent_keep_speech_writers_never_overwrite_and_render_from_publishe
     assert np.array_equal(r1.samples, r2.samples)
     assert r1.starts == r2.starts and r1.ends == r2.ends
     on_disk_audio, on_disk_toks = words.read_local_cache(words.local_cache_path(local_t, text), text)
-    want_samples, _ = words.finish(on_disk_audio, on_disk_toks)
+    want_samples, timed = words.finish(on_disk_audio, on_disk_toks)
     assert np.array_equal(r1.samples, want_samples)
+    assert (r1.starts, r1.ends) == words.align(text, ws, timed)
 
-    # 2. Cross-process lock: another process holds flock, publishes a 330 Hz entry, then releases;
-    #    the waiting writer must reuse that 330 Hz entry without synthesising or overwriting it
-    film_p = tmp_path / "flock_reuse"
-    keep_p = film_p / ".cache" / "voice"
-    local_p = film_p / words.LOCAL_CACHE
-    local_p.mkdir(parents=True, exist_ok=True)
-    kept_p = words.local_cache_path(local_p, text)
-    lock_p = kept_p.with_name(f".{kept_p.stem}.lock")
-    raw_330, toks_330 = _synthetic_ask(text, freq=330.0)
-    compressed_330, q_330, valid_toks_330 = words._pack_local_cache(kept_p, text, raw_330, toks_330)
-    want_330, _ = words.finish(q_330, valid_toks_330)
 
-    orig_flock = words._acquire_flock
-    entered_flock = threading.Event()
+@pytest.mark.parametrize("damaged", [False, True], ids=["published", "damaged"])
+def test_keep_speech_rechecks_entry_after_flock_contention(tmp_path, monkeypatch, damaged):
+    """Publish only after a real failed lock attempt on a separate open file description."""
+    text = "Concurrent writers publish once and share the same kept speech."
+    ws = story.split_words(text)
+    keep = tmp_path / ".cache" / "voice"
+    local = tmp_path / words.LOCAL_CACHE
+    local.mkdir()
+    kept = words.local_cache_path(local, text)
+    lock = kept.with_name(f".{kept.stem}.lock")
+    raw, tokens = _synthetic_ask(text, freq=330.0)
+    compressed, quantized, valid_tokens = words._pack_local_cache(kept, text, raw, tokens)
+    published = b"corrupt" if damaged else compressed
+    flock = fcntl.flock
+    contended = acquired = False
 
-    def tracked_flock(lf, cache_dir, stop=None):
-        entered_flock.set()
-        return orig_flock(lf, cache_dir, stop=stop)
+    with lock.open("a+") as holder:
+        flock(holder, fcntl.LOCK_EX)
 
-    with monkeypatch.context() as m:
-        _block_pool(m)
-        m.setattr(words, "_acquire_flock", tracked_flock)
-        with open(lock_p, "a+") as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX)
-            result_box: list[words.Spoken] = []
-            err_box: list[BaseException] = []
+        def publish_on_contention(lf, operation):
+            nonlocal contended, acquired
+            assert operation == fcntl.LOCK_EX | fcntl.LOCK_NB
+            try:
+                flock(lf, operation)
+            except BlockingIOError:
+                # The holder now wins. Re-raise so the waiter takes the real retry path.
+                assert not contended and not kept.exists()
+                contended = True
+                kept.write_bytes(published)
+                flock(holder, fcntl.LOCK_UN)
+                raise
+            acquired = True
 
-            def worker() -> None:
-                try:
-                    result_box.append(words.speak(text, ws, keep_p, keep_speech=True))
-                except BaseException as e:
-                    err_box.append(e)
+        _block_pool(monkeypatch)
+        monkeypatch.setattr(fcntl, "flock", publish_on_contention)
+        if damaged:
+            with pytest.raises(words.VoiceError) as err:
+                words.speak(text, ws, keep, keep_speech=True)
+            assert str(kept) in str(err.value) and len(str(err.value).splitlines()) == 1
+        else:
+            result = words.speak(text, ws, keep, keep_speech=True)
+            samples, timed = words.finish(quantized, valid_tokens)
+            assert np.array_equal(result.samples, samples)
+            assert (result.starts, result.ends) == words.align(text, ws, timed)
 
-            t = threading.Thread(target=worker)
-            t.start()
-            assert entered_flock.wait(timeout=5.0)
-            time.sleep(0.08)
-            assert t.is_alive()
-            kept_p.write_bytes(compressed_330)
-            fcntl.flock(holder, fcntl.LOCK_UN)
-            t.join(timeout=5.0)
-            assert not t.is_alive()
-
-    assert not err_box, err_box
-    assert len(result_box) == 1 and np.array_equal(result_box[0].samples, want_330)
-    assert kept_p.read_bytes() == compressed_330
-
-    # 3. Cross-process lock: if another process leaves a damaged entry before releasing flock,
-    #    the waiting writer refuses it and never replaces it
-    film_bad = tmp_path / "flock_bad"
-    keep_bad = film_bad / ".cache" / "voice"
-    local_bad = film_bad / words.LOCAL_CACHE
-    local_bad.mkdir(parents=True, exist_ok=True)
-    kept_bad = words.local_cache_path(local_bad, text)
-    lock_bad = kept_bad.with_name(f".{kept_bad.stem}.lock")
-    entered_flock.clear()
-
-    with monkeypatch.context() as m:
-        _block_pool(m)
-        m.setattr(words, "_acquire_flock", tracked_flock)
-        with open(lock_bad, "a+") as holder:
-            fcntl.flock(holder, fcntl.LOCK_EX)
-            bad_err: list[BaseException] = []
-
-            def worker_bad() -> None:
-                try:
-                    words.speak(text, ws, keep_bad, keep_speech=True)
-                except BaseException as e:
-                    bad_err.append(e)
-
-            t = threading.Thread(target=worker_bad)
-            t.start()
-            assert entered_flock.wait(timeout=5.0)
-            time.sleep(0.08)
-            assert t.is_alive()
-            kept_bad.write_bytes(b"corrupt")
-            fcntl.flock(holder, fcntl.LOCK_UN)
-            t.join(timeout=5.0)
-            assert not t.is_alive()
-
-    assert len(bad_err) == 1 and isinstance(bad_err[0], words.VoiceError)
-    assert str(kept_bad) in str(bad_err[0]) and len(str(bad_err[0]).splitlines()) == 1
-    assert kept_bad.read_bytes() == b"corrupt"
+    assert contended and acquired
+    assert kept.read_bytes() == published
 
 
 def test_atomic_write_interrupted_leaves_no_partial_or_tmp_file(tmp_path, monkeypatch):
