@@ -100,6 +100,7 @@ class _LocalOptions(TypedDict, total=False):
     local_cache: Path
     keep_speech: bool
     stop: words.StopSignal
+    publish_local: Callable[[Path, Path], None]
     on_miss: Callable[[], object] | None
     use_index: bool
 
@@ -145,6 +146,14 @@ class Speaker:
             if err is not None and self._error is None:
                 self._error = err
             return self._error
+
+    def _publish_local(self, staged: Path, destination: Path) -> None:
+        # Film.close sets _error under this same lock. Keep compression, staging
+        # and file flush outside it. Only the atomic rename can precede a stop.
+        with self._lock:
+            if self._error is not None:
+                raise self._error
+            os.replace(staged, destination)
 
     def pairs(self, ch: story.Chapter) -> list[tuple[str, SpeechContext]]:
         if not self.voice.is_local:
@@ -201,6 +210,8 @@ class Speaker:
             options: _LocalOptions = {}
             if _accepts_kw(words.speak, "stop"):
                 options["stop"] = self._fail
+            if _accepts_kw(words.speak, "publish_local"):
+                options["publish_local"] = self._publish_local
             if isinstance(context, tuple):
                 options["position"] = context
             if self.keep_speech:

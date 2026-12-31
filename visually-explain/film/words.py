@@ -1147,7 +1147,12 @@ def _decode_eleven(text: str, resp: Mapping[str, object]) -> tuple[np.ndarray, l
     return _voice_boundary(run)
 
 
-def _write_cache(path: Path, write_fn: Callable[[BinaryIO], object]) -> os.stat_result:
+def _write_cache(
+    path: Path,
+    write_fn: Callable[[BinaryIO], object],
+    *,
+    publish: Callable[[Path, Path], None] | None = None,
+) -> os.stat_result:
     """Write a cache entry atomically and return the written temp file's stat before rename;
     any OS error becomes a plain one-line VoiceError."""
     tmp = None
@@ -1158,7 +1163,10 @@ def _write_cache(path: Path, write_fn: Callable[[BinaryIO], object]) -> os.stat_
             write_fn(f)
             f.flush()
             st = os.fstat(f.fileno())
-        os.replace(tmp, path)
+        if publish is None:
+            os.replace(tmp, path)
+        else:
+            publish(tmp, path)
         return st
     except OSError as e:
         if tmp is not None:
@@ -1829,6 +1837,7 @@ def _keep_local_entry(
     text: str,
     produce: Callable[[], tuple[np.ndarray, object]],
     *,
+    publish: Callable[[Path, Path], None] | None = None,
     stop: Callable[[], Exception | None] | None = None,
 ) -> tuple[np.ndarray, list[tuple[str, float, float]]]:
     """Under per-entry thread and cross-process locks, validate and reuse an existing kept entry (refusing
@@ -1848,7 +1857,8 @@ def _keep_local_entry(
             raw_audio, raw_tokens = produce()
             _stopped(stop)
             compressed, audio_q, valid_tokens = _pack_local_cache(kept_path, text, raw_audio, raw_tokens)
-            _write_cache(kept_path, lambda f: f.write(compressed))
+            _stopped(stop)
+            _write_cache(kept_path, lambda f: f.write(compressed), publish=publish)
             return audio_q, valid_tokens
 
 
@@ -2049,6 +2059,7 @@ def speak(
     local_cache: Path | None = None,
     position: Position | None = None,
     keep_speech: bool = False,
+    publish_local: Callable[[Path, Path], None] | None = None,
     on_paid: Callable[[int], object] | None = None,
     key_fn: Callable[[], str | None] | None = None,
     stop: StopSignal | None = None,
@@ -2088,7 +2099,9 @@ def speak(
                         on_miss()
                     return _ask(spoken_text)
 
-                audio_q, raw_tokens = _keep_local_entry(kept_path, spoken_text, produce, stop=stop)
+                audio_q, raw_tokens = _keep_local_entry(
+                    kept_path, spoken_text, produce, stop=stop, publish=publish_local,
+                )
                 samples, tokens = finish(audio_q, raw_tokens)
                 starts, ends = align(text, words, tokens)
                 return Spoken(samples, starts, ends)
@@ -2125,15 +2138,17 @@ def speak(
         if voice is None or voice.is_local:
             audio, tokens = _ask(spoken_text)
             _stopped(stop)
-            wrote_stat = None
+            wrote_stat = _write_cache(
+                path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)), publish=publish_local,
+            )
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
             audio, tokens, wrote_stat = _ask_eleven(
                 text, voice, previous_text, cache_dir,
                 on_paid=on_paid, key_fn=key_fn, stop=stop, voice_cache_path=path,
             )
-        if wrote_stat is None:
-            wrote_stat = _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
+            if wrote_stat is None:
+                wrote_stat = _write_cache(path, lambda f: np.savez(f, audio=audio, tokens=json.dumps(tokens)))
         samples, tokens = finish(audio, tokens)
         starts, ends = align(text, words, tokens)
         audio_digest = _record_voice_index(keep, path, samples, tokens, stat_result=wrote_stat)

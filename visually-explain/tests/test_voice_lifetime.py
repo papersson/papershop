@@ -218,3 +218,73 @@ def test_worker_guard_failure_reaches_caller(tmp_path, monkeypatch):
         _finished(film)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("committed", [False, True])
+def test_local_stop_orders_publication_against_retry(tmp_path, monkeypatch, keep, committed):
+    """Stop just before or after rename. Only a committed take may survive a retry."""
+    ready, release, exited = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    text = "One take."
+    monkeypatch.setattr(words, "WORKERS", 1)
+    monkeypatch.setattr(make, "DRAIN_TIMEOUT", 0.0)
+
+    def ask(line):
+        calls.append(220 if not calls else 440)
+        return _synthetic_ask(line, freq=calls[-1])
+
+    monkeypatch.setattr(words, "_ask", ask)
+
+    async def exercise():
+        film = make.Film(tmp_path, keep_speech=keep)
+        publish = film.speaker._publish_local
+        speak = film.speaker.speak
+
+        def paused(staged, destination):
+            assert staged.is_file()
+            if committed:
+                publish(staged, destination)
+            ready.set()
+            assert release.wait(10)
+            if not committed:
+                publish(staged, destination)
+
+        def tracked(*args, **kwargs):
+            try:
+                return speak(*args, **kwargs)
+            finally:
+                exited.set()
+
+        monkeypatch.setattr(film.speaker, "_publish_local", paused)
+        monkeypatch.setattr(film.speaker, "speak", tracked)
+
+        async def retry():
+            other = make.Film(tmp_path, keep_speech=keep)
+            try:
+                return await asyncio.wait_for(other.say(1, text), 10)
+            finally:
+                await other.aclose()
+
+        film.say(1, text)
+        try:
+            assert await asyncio.to_thread(ready.wait, 10)
+            await asyncio.wait_for(film.aclose(), 5)
+            assert not exited.is_set()
+            # Ordinary cache writers can publish a replacement while the first
+            # writer is parked. Kept writers serialize on the per-entry lock.
+            if not keep:
+                await retry()
+        finally:
+            release.set()
+        assert await asyncio.to_thread(exited.wait, 10)
+        actual = await retry()
+        assert calls == ([220] if committed else [220, 440])
+        raw, tokens = _synthetic_ask(text, freq=calls[-1])
+        if keep:
+            raw = words.quantize_pcm16(raw).astype(np.float32) / 32768
+        expected, _ = words.finish(raw, tokens)
+        assert np.array_equal(actual.samples, expected)
+        assert not list(tmp_path.rglob("*.tmp"))
+
+    asyncio.run(exercise())
