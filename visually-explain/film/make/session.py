@@ -343,6 +343,7 @@ class Film:
             tuple[int, int, SpeechKey, str, SpeechContext, asyncio.Future[words.Spoken]]
         ] = asyncio.PriorityQueue()
         self.said: dict[SpeechKey, asyncio.Future[words.Spoken]] = {}
+        self._sequence = 0
         self._closed = False
         self._busy: set[asyncio.Task[object]] = set()
         self._readers: dict[asyncio.Future[words.Spoken], list[asyncio.Future[words.Spoken]]] = {}
@@ -361,9 +362,10 @@ class Film:
         for future in self.said.values():
             if not future.done():
                 future.cancel()
-            elif future not in self._readers and not future.cancelled() and (error := future.exception()):
-                # A streamed sentence can disappear when its draft is refused.
-                log(f"discarded draft speech failed: {error}")
+            elif not future.cancelled() and (error := future.exception()) is not None:
+                # A streamed line may be discarded, or all its readers may leave.
+                if all(reader.cancelled() for reader in self._readers.get(future, ())):
+                    log(f"unused speech failed: {error}")
         for task in self.voices:
             if not self.voice.is_local or task not in self._busy:
                 task.cancel()
@@ -461,14 +463,16 @@ class Film:
         key: SpeechKey = text if self.voice.is_local and context is None else (text, context)
         if key not in self.said or self.said[key].cancelled():
             self.said[key] = asyncio.get_running_loop().create_future()
-            self.sentences.put_nowait((n, len(self.said), key, text, context, self.said[key]))
+            self._sequence += 1
+            self.sentences.put_nowait((n, self._sequence, key, text, context, self.said[key]))
         return self.said[key]
 
     def say(self, n: int, text: str, context: SpeechContext = None) -> asyncio.Future[words.Spoken]:
         """Each reader can cancel its wait independently of the shared take."""
         take = self._enqueue(n, text, context)
         reader = asyncio.shield(take)
-        self._readers.setdefault(take, []).append(reader)
+        if not take.done() or take.exception() is not None:
+            self._readers.setdefault(take, []).append(reader)
         return reader
 
     def line(self, n: int, line: str) -> None:
@@ -512,7 +516,8 @@ class Film:
                     self.newly_spoken.add(key)
                 if not done.cancelled():
                     done.set_result(res)
-            except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+                self._readers.pop(done, None)
+            except (asyncio.CancelledError, KeyboardInterrupt, SystemExit, GeneratorExit):
                 done.cancel()
                 raise
             except BaseException as e:

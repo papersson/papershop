@@ -75,6 +75,7 @@ def test_shutdown_joins_active_take_and_starts_no_more(tmp_path, monkeypatch, ca
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     closing = asyncio.Event()
     calls = []
+    lock = threading.Lock()
     failure = words.VoiceError("second sentence failed")
     close = make.Film.close
 
@@ -83,8 +84,10 @@ def test_shutdown_joins_active_take_and_starts_no_more(tmp_path, monkeypatch, ca
         closing.set()
 
     def ask(text):
-        calls.append(text)
-        if len(calls) == 1:
+        with lock:
+            calls.append(text)
+            first = len(calls) == 1
+        if first:
             started.set()
             assert release.wait(10)
             finished.set()
@@ -148,5 +151,70 @@ def test_independent_readers_and_abandoned_queue_entry(tmp_path, monkeypatch):
         film.line(1, "S Late draft.")
         with pytest.raises(RuntimeError, match="closed"):
             film.say(1, "Too late.")
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_local_answer_past_shutdown_deadline_cannot_publish(tmp_path, monkeypatch, capsys, keep):
+    """Cancellation of to_thread alone does not stop the thread. Check after it really exits."""
+    started, release, exited = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    original = make.Speaker.speak
+
+    def trace(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        finally:
+            exited.set()
+
+    def ask(text):
+        calls.append(text)
+        started.set()
+        assert release.wait(10)
+        return _synthetic_ask(text)
+
+    monkeypatch.setattr(words, "WORKERS", 1)
+    monkeypatch.setattr(make, "DRAIN_TIMEOUT", 0.0)
+    monkeypatch.setattr(make.Speaker, "speak", trace)
+    monkeypatch.setattr(words, "_ask", ask)
+
+    async def exercise():
+        film = make.Film(tmp_path, keep_speech=keep)
+        film.say(1, "Already running.")
+        film.say(1, "Must never start.")
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            await asyncio.wait_for(film.aclose(), 5)
+            _finished(film)
+            assert not exited.is_set()
+        finally:
+            release.set()
+        assert await asyncio.to_thread(exited.wait, 10)
+        assert calls == ["Already running."]
+        assert not list(tmp_path.rglob("*.xz"))
+        assert not list(tmp_path.rglob("*.npz"))
+
+    asyncio.run(exercise())
+    assert "still running" in capsys.readouterr().err
+
+
+def test_worker_guard_failure_reaches_caller(tmp_path, monkeypatch):
+    """A pytest provider guard raises a BaseException. Leaving its reader waiting would hang."""
+    monkeypatch.setattr(words, "WORKERS", 1)
+
+    def guard(text):
+        pytest.fail("unexpected synthesis")
+
+    monkeypatch.setattr(words, "_ask", guard)
+
+    async def exercise():
+        film = make.Film(tmp_path)
+        try:
+            with pytest.raises(pytest.fail.Exception, match="unexpected synthesis"):
+                await asyncio.wait_for(film.say(1, "A guarded line."), 5)
+        finally:
+            await film.aclose()
+        _finished(film)
 
     asyncio.run(exercise())
