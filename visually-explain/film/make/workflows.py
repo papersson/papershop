@@ -361,7 +361,7 @@ async def make(
                 say(_format_not_clean_line(film.refused_chapters, film.f / "faults.txt"))
                 raise SystemExit(EXIT_NOT_CLEAN)
         finally:
-            film.close()
+            await film.aclose()
 
 async def redo(
     root: Path,
@@ -666,4 +666,4 @@ async def redo(
                     say(await asyncio.to_thread(summary, lints, final_ch, said))
                     lints.flush()
         finally:
-            film.close()
+            await film.aclose()

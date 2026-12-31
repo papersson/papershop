@@ -1606,7 +1606,21 @@ async def render(
     with frames.pin_tools():
         film = Film(root, voice_, f=f, text_min=floor, keep_speech=keep_speech, fps=fps_)
         try:
+            film.fail_fast = True
             film.plan, film.look = plan, cast.look(plan)
+            # Resolve the selected kept inputs through the normal shared futures
+            # before a missing sentence can start the local pool.
+            kept = root / words.LOCAL_CACHE
+            if voice_.is_local and kept.is_dir():
+                present = []
+                for n, (ch, _) in chapters.items():
+                    for text, context in film.speaker.pairs(ch):
+                        position = context if isinstance(context, tuple) else None
+                        spoken = words.local_text(text, f.cache / "voice", kept, position=position)
+                        path = words.local_cache_path(kept, spoken)
+                        if path.exists() or path.is_symlink():
+                            present.append(film.say(n, text, context))
+                await asyncio.gather(*present)
             all_chapters = from_disk(film.f, text_min=floor)[1] if only is not None else chapters
             film.every = _every(all_chapters)
             film.window_sizes = window_sizes(plan, film.every)
@@ -1642,7 +1656,7 @@ async def render(
                 say(f"elevenlabs characters newly paid for: {film.speaker.paid}")
             film.f.tidy(len(plan.heads))
         finally:
-            film.close()
+            await film.aclose()
 
 @overload
 def staged(root: Path, voices: Literal[False] = False, *, strict_craft: bool = True) -> list[tuple[story.Chapter, stage.Timeline, dict[str, cast.Drawing]]]: ...

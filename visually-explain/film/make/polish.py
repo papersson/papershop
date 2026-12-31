@@ -2097,7 +2097,7 @@ async def redo_sentences(
         try:
             return await _run_in_film(owned)
         finally:
-            owned.close()
+            await owned.aclose()
 
 async def _qc_rounds(
     root: Path,
@@ -2183,7 +2183,7 @@ async def _qc_rounds(
             if not film.voice.is_local:
                 log(f"elevenlabs characters newly paid for: {film.speaker.paid}")
         finally:
-            film.close()
+            await film.aclose()
 
 def qc(root: Path, chapter_n: int | None = None, listen: bool = False, rounds: int = 0) -> None:
     """Run QC on each rendered chapter, keeping qc.jsonl and faults.txt.

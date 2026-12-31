@@ -336,16 +336,45 @@ class Film:
             tuple[int, int, SpeechKey, str, SpeechContext, asyncio.Future[words.Spoken]]
         ] = asyncio.PriorityQueue()
         self.said: dict[SpeechKey, asyncio.Future[words.Spoken]] = {}
+        self._closed = False
+        self._busy: set[asyncio.Task[object]] = set()
+        self._readers: dict[asyncio.Future[words.Spoken], list[asyncio.Future[words.Spoken]]] = {}
+        self._render_failed = False
+        self.fail_fast = False
         voice_workers = words.WORKERS if voice.is_local else words.ELEVEN_CONCURRENCY
         self.voices = [asyncio.ensure_future(self._voice()) for _ in range(voice_workers)]
 
     def close(self) -> None:
-        writers.drain_records()
-        if self.voice.is_local:
+        """End admission. Only a local call already in flight may finish normally."""
+        if self._closed:
             return
-        for v in self.voices:
-            v.cancel()
-        self.speaker.drain()
+        self._closed = True
+        for future in self.said.values():
+            if not future.done():
+                future.cancel()
+            elif future not in self._readers and not future.cancelled() and (error := future.exception()):
+                # A streamed sentence can disappear when its draft is refused.
+                log(f"discarded draft speech failed: {error}")
+        for task in self.voices:
+            if not self.voice.is_local or task not in self._busy:
+                task.cancel()
+        if not self.voice.is_local:
+            self.speaker.drain()
+        writers.drain_records()
+
+    async def aclose(self) -> None:
+        """Join this film's workers without shutting down the loop's shared executor."""
+        self.close()
+        if self._busy and self.voice.is_local:
+            _, stalled = await asyncio.wait(self.voices, timeout=DRAIN_TIMEOUT)
+            if stalled:
+                log(f"film: {len(stalled)} local voice worker(s) still running after {DRAIN_TIMEOUT:g} s")
+                for task in stalled:
+                    task.cancel()
+        results = await asyncio.gather(*self.voices, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+                raise result
 
     def start_step[T](
         self,
@@ -417,19 +446,26 @@ class Film:
         return (f"the film waited longest on {worst}: {took(worst):.1f} s of {self.steps[last][1] - self.f.t0:.1f} s "
                 f"(path: {' < '.join(path)})")
 
-    def say(self, n: int, text: str, context: SpeechContext = None) -> asyncio.Future[words.Spoken]:
-        """The sentence spoken, once however often it is asked for: a repaired chapter's lines come again,
-        and only the sentences that changed are new."""
+    def _enqueue(self, n: int, text: str, context: SpeechContext = None) -> asyncio.Future[words.Spoken]:
+        if self._closed:
+            raise RuntimeError("film voice session is closed")
         key: SpeechKey = text if self.voice.is_local and context is None else (text, context)
-        if key not in self.said:
+        if key not in self.said or self.said[key].cancelled():
             self.said[key] = asyncio.get_running_loop().create_future()
             self.sentences.put_nowait((n, len(self.said), key, text, context, self.said[key]))
         return self.said[key]
 
+    def say(self, n: int, text: str, context: SpeechContext = None) -> asyncio.Future[words.Spoken]:
+        """Each reader can cancel its wait independently of the shared take."""
+        take = self._enqueue(n, text, context)
+        reader = asyncio.shield(take)
+        self._readers.setdefault(take, []).append(reader)
+        return reader
+
     def line(self, n: int, line: str) -> None:
         """A line of chapter n as it is written: a local sentence goes to the voice at once. A paid ElevenLabs
         voice waits until the chapter parses, so refused drafts are never paid for and previous_text matches render."""
-        if self.voice.is_local and line.startswith("S "):
+        if not self._closed and self.voice.is_local and line.startswith("S "):
             text = story.unmarked(line[2:].strip())
             # Drafts can restart. Wait for pairs() to supply the sentence number
             # when this line could have a position-specific reading.
@@ -441,26 +477,45 @@ class Film:
             else:
                 has_match = any(k.chapter == n and k.text == text for k in words.read_pronunciations(self.f.root))
             if not has_match:
-                self.say(n, text)
+                self._enqueue(n, text)
 
     async def _voice(self) -> None:
-        while True:
+        worker = asyncio.current_task()
+        assert worker is not None
+        while not self._closed and not self._render_failed:
             _, _, key, text, prev, done = await self.sentences.get()
+            readers = self._readers.get(done)
+            if readers and all(reader.cancelled() for reader in readers):
+                done.cancel()
+                continue
             missed = False
 
             def mark_miss() -> None:
                 nonlocal missed
+                if self._closed or self._render_failed:
+                    raise words.VoiceError("film stopped before synthesis")
                 missed = True
 
+            self._busy.add(worker)
             try:
                 res = await asyncio.to_thread(self.speaker.speak, text, prev, mark_miss)
                 if missed:
                     self.newly_spoken.add(key)
                 if not done.cancelled():
                     done.set_result(res)
-            except Exception as e:
+            except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as e:
+                # A fixed render has no replacement draft. A writer can still
+                # repair a discarded line without losing unrelated speech.
+                if self.fail_fast:
+                    self._render_failed = True
                 if not done.cancelled():
                     done.set_exception(e)
+                else:
+                    log(f"voice work failed during shutdown: {e}")
+            finally:
+                self._busy.remove(worker)
 
     def draw(self, member: story.Member, plan: story.Plan, text: str | None = None) -> None:
         """Start member's drawing, unless one of exactly this cast line and look is under way (a repaired plan's
