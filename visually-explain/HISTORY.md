@@ -1,5 +1,9 @@
 # Visually explain release history
 
+## 0.16.1
+
+A failed or cancelled render stops queued narration and waits up to 60 seconds for active local voice work. A damaged saved take now stops the render before it requests missing lines. Cancelling one reader leaves a shared take available to the others.
+
 ## 0.16.0
 
 Beginner sketches start with one illustrated example. Named word cues guide the spotlight, the same drawings return on the map, and motion shows causes that depend on order or movement. The illustrated guide includes a working paper scene. Revision and voice-only rounds now keep procedural cast files.

@@ -67,7 +67,7 @@
     {
       "name": "visually-explain",
       "source": "./visually-explain",
-      "version": "0.16.0",
+      "version": "0.16.1",
       "description": "Make narrated explainers. For beginners, start with an illustrated example, guide attention with the voice and animate actions where order or movement matters. Compare three sketches, develop the chosen one and check the result with and without sound. Also supports quick drafts and revisions."
     },
     {
