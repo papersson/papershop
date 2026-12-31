@@ -99,6 +99,7 @@ class _LocalOptions(TypedDict, total=False):
     position: words.Position
     local_cache: Path
     keep_speech: bool
+    stop: words.StopSignal
     on_miss: Callable[[], object] | None
     use_index: bool
 
@@ -198,6 +199,8 @@ class Speaker:
             on_miss()  # monkeypatched words.speak without on_miss: treat as synthesized
         if self.voice.is_local:
             options: _LocalOptions = {}
+            if _accepts_kw(words.speak, "stop"):
+                options["stop"] = self._fail
             if isinstance(context, tuple):
                 options["position"] = context
             if self.keep_speech:
@@ -269,6 +272,10 @@ class Speaker:
             raise
         else:
             ex.shutdown(wait=True)
+
+class _Stopped(words.VoiceError):
+    """The owner closed admission while a local worker was waiting."""
+
 
 class Film:
     """What one film's steps share: its folder, its clock, its drawings, the voice and the cores."""
@@ -349,6 +356,8 @@ class Film:
         if self._closed:
             return
         self._closed = True
+        if self.voice.is_local:
+            self.speaker._fail(_Stopped("film stopped"))
         for future in self.said.values():
             if not future.done():
                 future.cancel()
@@ -485,7 +494,7 @@ class Film:
         while not self._closed and not self._render_failed:
             _, _, key, text, prev, done = await self.sentences.get()
             readers = self._readers.get(done)
-            if readers and all(reader.cancelled() for reader in readers):
+            if readers is not None and all(reader.cancelled() for reader in readers):
                 done.cancel()
                 continue
             missed = False
@@ -493,7 +502,7 @@ class Film:
             def mark_miss() -> None:
                 nonlocal missed
                 if self._closed or self._render_failed:
-                    raise words.VoiceError("film stopped before synthesis")
+                    raise _Stopped("film stopped before synthesis")
                 missed = True
 
             self._busy.add(worker)
@@ -504,6 +513,7 @@ class Film:
                 if not done.cancelled():
                     done.set_result(res)
             except (asyncio.CancelledError, KeyboardInterrupt, SystemExit):
+                done.cancel()
                 raise
             except BaseException as e:
                 # A fixed render has no replacement draft. A writer can still
@@ -512,7 +522,7 @@ class Film:
                     self._render_failed = True
                 if not done.cancelled():
                     done.set_exception(e)
-                else:
+                elif not isinstance(e, _Stopped):
                     log(f"voice work failed during shutdown: {e}")
             finally:
                 self._busy.remove(worker)

@@ -1846,6 +1846,7 @@ def _keep_local_entry(
             if os.path.lexists(kept_path):
                 return _read_local_cache(kept_path, text)
             raw_audio, raw_tokens = produce()
+            _stopped(stop)
             compressed, audio_q, valid_tokens = _pack_local_cache(kept_path, text, raw_audio, raw_tokens)
             _write_cache(kept_path, lambda f: f.write(compressed))
             return audio_q, valid_tokens
@@ -2123,6 +2124,7 @@ def speak(
             on_miss()
         if voice is None or voice.is_local:
             audio, tokens = _ask(spoken_text)
+            _stopped(stop)
             wrote_stat = None
         else:
             cache_dir = eleven_cache if eleven_cache is not None else keep.parents[1] / "elevenlabs_cache"
