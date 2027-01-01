@@ -14,8 +14,9 @@ the old callback leaves it open. Try sending a second invitation while the first
 pending in a simulation. Count how many went out. One person in the list can hide
 two deliveries.
 
-Start with [the prompt](skills/ui/SKILL.md). It requires looking at Linear's inbox and
-Figma's canvas before design work, then checking a visible choice against the result.
+[The prompt](skills/ui/SKILL.md) requires opening and visually inspecting every bundled
+and supplied reference image on every use, including reviews. Then choose the closest
+examples and check a visible choice against the result.
 The [guide](skills/ui/references/screens.md) groups 27 offline images and three short clips
 by the decision they help with. For example, compare [Mela’s recipe](skills/ui/references/screens/mela-recipe.png)
 with [cooking mode](skills/ui/references/screens/mela-cooking.png), or watch

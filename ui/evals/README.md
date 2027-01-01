@@ -9,7 +9,10 @@ the test double and previous outputs out of the workspace. Test locally without 
    the same. Asking for the skill explicitly tests what happens after it loads. To test
    discovery, make it available in a separate run and omit its name.
 2. Record actual file and image opens where observable. A read receipt and a self-report
-   carry different evidence. Keep both separate from judgments about the result.
+   carry different evidence. For `ui`, compare the images actually displayed before work
+   began with every file in `references/screens/` and every supplied reference image.
+   Flag omissions, including runs that open only Linear and Figma. Mark unobservable
+   coverage unknown. Judge the result separately.
 3. Give the evaluator anonymous outputs. Replay each in a fresh browser context at
    390×844 and 1280×840. Compare the same action, state and crop. Inspect focus, overflow,
    wrapping and collisions, then try enlarged text in a narrow container. Keep visual

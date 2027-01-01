@@ -1,5 +1,10 @@
 # History
 
+## 0.6.1 (2027-01-01)
+
+- Open and visually inspect every bundled and supplied reference image on every use,
+  including reviews. Choose examples for closer comparison only after the full pass.
+
 ## 0.6.0 (2026-12-30)
 
 - Separate critique from implementation. Use the host's accepted behavior and test

@@ -13,7 +13,8 @@ test. The host still has authority over a local addition.
 
 ## Learn from the decision behind the pixels
 
-Start with the two required images in the [image guide](references/screens.md).
+Inspect every bundled and supplied reference image on each use. Choose comparisons
+from the [image guide](references/screens.md) after seeing the whole set.
 In Linear, one row stands out from close neighbors. In Figma, the work stands out
 between two quiet panels. The question for both is what someone needs to notice
 while everything else stays within reach. The guide, images and clips also ship inside

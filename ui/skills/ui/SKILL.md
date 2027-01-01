@@ -21,15 +21,24 @@ copy pass or a component change local.
 **Start every screen and state with no optional text.** Keep design notes out of the interface.
 Paths here are relative to this file.
 
-## Look before drawing
+## Inspect every reference image first
 
-**Every time, before sketching or editing, open [Linear’s inbox](references/screens/linear-inbox.png)
-and [Figma’s canvas](references/screens/figma-canvas.png) as images.** Use an image viewer
-or render the files locally. Reading the captions or listing files cannot show you the design.
-In Linear, find two rows in different states. In Figma, trace one connection between screens.
-What draws your eye first? What can you tell without a sentence explaining it?
+**Every time you use this skill, before giving advice, reviewing, sketching or editing,
+open and visually inspect every reference image.** Include every file in
+`references/screens/` and every image supplied or linked as a reference for the task.
+Use an image viewer or render each image locally at a size where you can see the details.
+Captions, filenames, a sample of images and memory from a previous run never count.
 
-Use the [image and clip guide](references/screens.md) for a closer match. For a changing
+Check off each image as you view it. Respect source limits. If an image fails to open,
+try another viewer or the same image at its credited source. Identify any image you
+still couldn't inspect and report the gap. A substitute cannot count as the original.
+
+In [Linear’s inbox](references/screens/linear-inbox.png), find two rows in different
+states. In [Figma’s canvas](references/screens/figma-canvas.png), trace one connection
+between screens. What draws your eye first? What can you tell without an explanation?
+
+After the full pass, use the [image and clip guide](references/screens.md) to choose
+which examples to study more closely and which clips to play. For a changing
 list, compare [late search results](references/clips/vercel-find.mp4) with
 [a deliberate sort](references/clips/notion-sort.mp4). Which rows should move?
 
@@ -43,10 +52,8 @@ list, compare [late search results](references/clips/vercel-find.mp4) with
 - For a new direction, inspect two strong human-designed examples doing this job at this scale.
   Count a bundled picture only where it fits. Prefer working states, recordings and product
   screenshots over launch pages. For motion, play the transition. If playback fails, inspect
-  successive frames and flag unverified timing. Inspect supplied references and respect source
-  limits. If a picture fails to open, try its credited source or a comparable accessible image
-  within those limits. Report any gaps. Never invent observations.
-- For each example, name **one visible choice, the work it saves and where it would fail**.
+  successive frames and flag unverified timing. Never invent observations.
+- For each example you apply, name **one visible choice, the work it saves and where it would fail**.
   When examples disagree, find the constraint that changes the answer. Does a technician
   need to spot a crack or distinguish two identical-looking lots? Test that choice here.
   A still can show placement. Check dismissal, focus and timing in use.
